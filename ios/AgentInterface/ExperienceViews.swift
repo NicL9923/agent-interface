@@ -67,37 +67,18 @@ enum EventCopy {
 struct TodayMorningBrief: Decodable {
   var botId: String; var botName: String; var messageId: String; var text: String; var createdAt: String
 }
-struct ConfirmationField: Decodable, Equatable {
-  var label: String
-  var value: String
-}
-struct TodayActionConfirmation: Decodable, Identifiable, Equatable {
-  var id: String
-  var botId: String
-  var botName: String? = nil
-  var kind: String? = nil
-  var title: String
-  var summary: String
-  var target: String? = nil
-  var fields: [ConfirmationField]? = nil
-  var status: String
-}
-struct TodayLearningRevisionState: Decodable {
-  var text: String
-}
-struct TodayLearningRevision: Decodable, Identifiable {
-  var id: String; var target: String; var name: String; var action: String; var reason: String; var next: TodayLearningRevisionState
-}
 struct TodayLearningProposal: Decodable, Identifiable {
-  var botId: String; var botName: String; var revision: TodayLearningRevision
+  var botId: String; var botName: String; var revision: LearningRevision
   var id: String { "\(botId):\(revision.id)" }
 }
 struct TodayOverview: Decodable {
   var generatedAt: String; var since: String; var items: [TodayItem]; var events: [TodayEvent]; var unavailableBots: [String]; var frontier: String; var hasMore: Bool; var upcoming: [Routine]?
   var morningBrief: TodayMorningBrief? = nil
   var readyDrafts: [TodayReadyDraft]? = nil
-  var confirmations: [TodayActionConfirmation]? = nil
+  var confirmations: [ActionConfirmation]? = nil
   var tasks: [TodayNativeTask]? = nil
+  var taskCounts: TaskCounts? = nil
+  var nextTaskOffset: Int? = nil
   var learningProposals: [TodayLearningProposal]? = nil
   func recentMessage(_ item: TodayItem) -> TodayMessage? {
     guard let message = item.latestMessage, let date = message.createdAt.flatMap(ServerDate.parse), let since = ServerDate.parse(since), date > since else { return nil }
@@ -134,11 +115,12 @@ struct TodayView: View {
   @Environment(\.colorScheme) private var scheme
   @State private var value: TodayOverview?
   @State private var taskForm: TaskForm?
+  @State private var openPages = 0
   @State private var error: String?
   /// A refresh the person asked for. Each action below has its own flag, so one item working never
   /// greys out the rest of Today.
   @State private var refreshing = false
-  @State private var busyProposals: Set<String> = []
+  @State private var reviewing: TodayLearningProposal?
   @State private var markingCaughtUp = false
   @State private var briefExpanded = false
   @State private var loadId = UUID()
@@ -173,7 +155,7 @@ struct TodayView: View {
         Section {
           TodaySummary(agenda: agenda, checkedAll: value.unavailableBots.isEmpty, scroll: scroll)
         } footer: {
-          Text("\(agenda.working.count) at work · Checked \(checkedAt.map { When.format($0, inline: true) } ?? When.format(value.generatedAt, inline: true))")
+          Text("\(agenda.openCount) open \(agenda.openCount == 1 ? "task" : "tasks") · \(agenda.working.count) at work · Checked \(checkedAt.map { When.format($0, inline: true) } ?? When.format(value.generatedAt, inline: true))")
             .font(.caption).foregroundStyle(Palette.muted)
         }.listRowBackground(Color.clear)
         tasks(agenda, priority: true)
@@ -181,21 +163,11 @@ struct TodayView: View {
           Section {
             ForEach(confirmations) { confirmation in
               ActionConfirmationCardView(
-                confirmation: ActionConfirmation(
-                  id: confirmation.id,
-                  botId: confirmation.botId,
-                  botName: confirmation.botName,
-                  kind: confirmation.kind,
-                  title: confirmation.title,
-                  summary: confirmation.summary,
-                  target: confirmation.target,
-                  fields: confirmation.fields?.map { ActionConfirmationField(label: $0.label, value: $0.value) },
-                  status: confirmation.status
-                ),
+                confirmation: confirmation,
+                pending: { self.value?.confirmations?.contains(confirmation) == true },
                 showBotName: true,
                 onOpen: { open($0) },
-                onDone: { applied = nil; Task { await load(manual: true) } },
-                onError: { error = $0 }
+                onDone: { applied = nil; Task { await load(manual: true) } }
               )
             }
           } header: { sectionTitle("Actions to confirm") }
@@ -210,23 +182,16 @@ struct TodayView: View {
         if let proposals = value.learningProposals, !proposals.isEmpty {
           Section {
             ForEach(proposals) { proposal in
-              VStack(alignment: .leading, spacing: 6) {
-                Text("\(proposal.botName) · \(proposal.revision.name)").font(.headline)
-                if !proposal.revision.reason.isEmpty {
-                  Text(proposal.revision.reason).font(.caption).foregroundStyle(Palette.muted)
-                }
-                Text(proposal.revision.next.text).font(.footnote).lineLimit(5)
-                let working = busyProposals.contains(proposal.id)
-                HStack(spacing: 12) {
-                  Button("Approve") {
-                    Task { await decideProposal(proposal, decision: "approve") }
-                  }.buttonStyle(.accentProminent).disabled(working)
-                  Button("Reject", role: .destructive) {
-                    Task { await decideProposal(proposal, decision: "reject") }
-                  }.buttonStyle(.bordered).disabled(working)
-                  if working { ProgressView().controlSize(.small).accessibilityLabel("Saving decision") }
-                }
-              }.padding(.vertical, 4).buttonStyle(.borderless)
+              Button { reviewing = proposal } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                  Text("\(proposal.botName) · \(proposal.revision.targetLabel) · \(proposal.revision.name)")
+                    .font(.headline).foregroundStyle(.primary)
+                  if !proposal.revision.reason.isEmpty {
+                    Text(proposal.revision.reason).font(.caption).foregroundStyle(Palette.muted)
+                  }
+                  Text("Review change").font(.subheadline)
+                }.padding(.vertical, 4)
+              }.accessibilityIdentifier("today.learning.\(proposal.revision.id)")
             }
           } header: { sectionTitle("Memory & skill updates") }
             .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.learning)
@@ -273,7 +238,10 @@ struct TodayView: View {
             .listRowBackground(Palette.raised(scheme))
         }
         Section {
-          if value.events.isEmpty { Text("You're caught up. New results will appear here.").font(.subheadline).foregroundStyle(Palette.muted) }
+          if value.events.isEmpty && !value.hasMore {
+            Text(agenda.caughtUp && value.unavailableBots.isEmpty ? "You're caught up. New results will appear here." : "No new recap results.")
+              .font(.subheadline).foregroundStyle(Palette.muted)
+          }
           ForEach(value.events) { event in
             let name = botName(event.botId)
             Button { open(event.botId, routine: event.routineId) } label: {
@@ -283,11 +251,13 @@ struct TodayView: View {
           if value.hasMore {
             Text("More results are waiting. Mark this page caught up to see them.").font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
           }
-          HStack(spacing: 8) {
-            Button(value.hasMore ? "Mark this page caught up" : "Mark caught up") { markCaughtUp(value) }
-              .font(.subheadline.weight(.medium)).tint(Palette.accent)
-              .disabled(markingCaughtUp || !store.connected).accessibilityIdentifier("markTodaySeen")
-            if markingCaughtUp { ProgressView().controlSize(.small).accessibilityLabel("Marking caught up") }
+          if !value.events.isEmpty || value.hasMore {
+            HStack(spacing: 8) {
+              Button(value.hasMore ? "Mark this page caught up" : "Mark caught up") { markCaughtUp(value) }
+                .font(.subheadline.weight(.medium)).tint(Palette.accent)
+                .disabled(markingCaughtUp || !store.connected).accessibilityIdentifier("markTodaySeen")
+              if markingCaughtUp { ProgressView().controlSize(.small).accessibilityLabel("Marking caught up") }
+            }
           }
         } header: {
           VStack(alignment: .leading, spacing: 4) {
@@ -338,6 +308,13 @@ struct TodayView: View {
       }
     }
     // A Section can have several presentation hosts in a List. Present the editor once.
+    .sheet(item: $reviewing) { item in
+      TodayLearningReview(item: item) {
+        store.buzz(.decided)
+        applied = nil
+        Task { await load(manual: true) }
+      }.appStore(store)
+    }
     .sheet(item: $taskForm) { item in
       TaskEditor(form: item, overview: $value, saved: refreshTasks).appStore(store)
     }
@@ -349,7 +326,7 @@ struct TodayView: View {
     .refreshable { await load(manual: true) }
     // A split-view transition can cancel the view task while its first read is pending.
     .onAppear { Task { await load() } }
-    .onChange(of: store.scope) { _, _ in taskForm = nil; value = nil; applied = nil; checkedAt = nil; Task { await load() } }
+    .onChange(of: store.scope) { _, _ in taskForm = nil; reviewing = nil; openPages = 0; value = nil; applied = nil; checkedAt = nil; Task { await load() } }
     .pollWhileActive(id: store.scope ?? "", every: .seconds(30)) { await load() }
   }
   private func refreshTasks() async {
@@ -362,7 +339,10 @@ struct TodayView: View {
   private func tasks(_ agenda: TodayAgenda, priority: Bool) -> some View {
     TodayTasks(agenda: agenda, priority: priority, checkedAt: checkedAt, open: { task in
       openSource(task.botId, task.sourceMessageId)
-    }, refresh: refreshTasks, form: $taskForm).id("\(store.scope ?? ""):task-priority-\(priority)")
+    }, refresh: refreshTasks, more: {
+      openPages += 1
+      await refreshTasks()
+    }, loading: refreshing, form: $taskForm).id("\(store.scope ?? ""):task-priority-\(priority)")
   }
   private func openSource(_ botID: String, _ messageID: String?) {
     openBot()
@@ -402,9 +382,17 @@ struct TodayView: View {
     guard store.scope != nil else { return }
     now = Date()
     let id = UUID(); loadId = id
-    let since = value == nil ? nil : applied
-    let response: (value: TodayOverview?, etag: String?)? = await store.run(busy: manual ? $refreshing : nil, error: $error, current: { loadId == id }) {
-      try await $0.api.changed("/today", since: since)
+    let since = value == nil || openPages > 0 ? nil : applied
+    let response: (value: TodayOverview?, etag: String?)? = await store.run(busy: manual ? $refreshing : nil, error: $error, current: { loadId == id }) { context in
+      var result: (value: TodayOverview?, etag: String?) = try await context.api.changed("/today", since: since)
+      if openPages > 0, var snapshot = result.value, let offset = snapshot.nextTaskOffset {
+        let first = TrackedTaskList(tasks: snapshot.tasks ?? [], nextOffset: offset)
+        let page = try await first.expanded(in: context, completed: false, pages: openPages)
+        snapshot.tasks = page.tasks
+        snapshot.nextTaskOffset = page.nextOffset
+        result.value = snapshot
+      }
+      return result
     }
     guard let response else { return }
     if let overview = response.value { value = overview; applied = response.etag }
@@ -414,10 +402,6 @@ struct TodayView: View {
   private var actionError: Binding<String?> {
     Binding(get: { error }, set: { error = $0; if $0 != nil { store.buzz(.failed) } })
   }
-  /// One item's in-flight flag inside a set of them.
-  private func flag(_ ids: Binding<Set<String>>, _ id: String) -> Binding<Bool> {
-    Binding(get: { ids.wrappedValue.contains(id) }, set: { if $0 { ids.wrappedValue.insert(id) } else { ids.wrappedValue.remove(id) } })
-  }
   private func markCaughtUp(_ snapshot: TodayOverview) {
     guard !markingCaughtUp else { return }
     markingCaughtUp = true
@@ -426,17 +410,7 @@ struct TodayView: View {
       if marked != nil { store.buzz(.decided); await load() }
     }
   }
-  private func decideProposal(_ proposal: TodayLearningProposal, decision: String) async {
-    guard !busyProposals.contains(proposal.id) else { return }
-    busyProposals.insert(proposal.id)
-    let ok: EmptyResponse? = await store.run(busy: flag($busyProposals, proposal.id), error: actionError) {
-      try await $0.api.write(
-        "/bots/\(APIClient.component(proposal.botId))/learning/proposals/\(APIClient.component(proposal.revision.id))/\(decision)",
-        [String: String]()
-      )
-    }
-    if ok != nil { store.buzz(.decided); applied = nil; await load(manual: true) }
-  }
+
 }
 
 /// How Today shows a long morning brief: cut to a few lines until the person asks for the rest.
@@ -478,25 +452,59 @@ extension APIClient {
   func markTodaySeen(_ snapshot: TodayOverview) async throws {
     let _: [String: Bool] = try await write("/today/seen", ["seenAt": snapshot.generatedAt, "frontier": snapshot.frontier], method: "PUT")
   }
-  func decideConfirmation(botId: String, id: String, decision: String, note: String? = nil) async throws {
-    struct Body: Encodable { var decision: String; var note: String? }
+}
+
+enum ConfirmationDecision: String, Encodable { case approved, declined }
+struct ConfirmationsResponse: Decodable { var confirmations: [ActionConfirmation] }
+
+extension RequestContext {
+  /// All external action approvals in Today and chat require a fresh check when enabled.
+  /// Decline remains available without unlocking. A Vault grant never authorizes a decision.
+  @MainActor func decideConfirmation(
+    _ item: ActionConfirmation, decision: ConfirmationDecision, note: String? = nil,
+    gate: BiometricGate = .shared
+  ) async throws {
+    struct Body: Encodable { var decision: ConfirmationDecision; var note: String? }
+    try checkCurrent()
+    guard item.status == "pending", let scope, !scope.isEmpty else { throw StaleRequest() }
+    if decision == .approved && gate.isEnabled(for: scope) {
+      let epoch = gate.lockEpoch
+      let outcome = await gate.verify(reason: item.approvalLabel, scope: scope, requireFresh: true)
+      try checkCurrent()
+      switch outcome {
+      case .authenticated: break
+      case .cancelled: throw StaleRequest()
+      case .failed(let message), .unavailable(let message): throw APIError(message: message, status: 0)
+      }
+      let pending: ConfirmationsResponse = try await api.get("/confirmations?confirmationId=\(APIClient.component(item.id))")
+      try checkCurrent()
+      guard gate.lockEpoch == epoch, gate.isEnabled(for: scope) else { throw StaleRequest() }
+      // The list adds a display name that the chat response omits.
+      guard var latest = pending.confirmations.first(where: { $0.id == item.id }) else {
+        throw APIError(message: "This request is no longer pending. Refresh to see the latest decisions.", status: 409)
+      }
+      latest.botName = item.botName
+      guard latest == item else {
+        throw APIError(message: "This request changed. Refresh and review it again.", status: 409)
+      }
+    }
     let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-    let _: EmptyResponse = try await write(
-      "/bots/\(APIClient.component(botId))/confirmations/\(APIClient.component(id))",
+    let _: EmptyResponse = try await api.write(
+      "/bots/\(APIClient.component(item.botId))/confirmations/\(APIClient.component(item.id))",
       Body(decision: decision, note: trimmed?.isEmpty == false ? trimmed : nil)
     )
   }
 }
 
-/// Interactive confirmation card shared by Today and 1:1 chat. Pressing Return on the optional note
-/// field submits Approve, and settling records a lingering receipt in `SettledRequests`.
+/// Only a named decision button can send a response. Return finishes editing the note.
 struct ActionConfirmationCardView: View {
   var confirmation: ActionConfirmation
+  var pending: @MainActor () -> Bool
   var disabled = false
   var showBotName = false
   var onOpen: ((String) -> Void)? = nil
   var onDone: (() -> Void)? = nil
-  var onError: ((String?) -> Void)? = nil
+  @FocusState private var editingNote: Bool
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @State private var note = ""
@@ -521,14 +529,14 @@ struct ActionConfirmationCardView: View {
         Text(confirmation.summary).font(.subheadline).foregroundStyle(.secondary)
       }
       if let target = confirmation.target, !target.isEmpty {
-        Text(target).font(.caption).foregroundStyle(Palette.muted)
+        Text("Target: \(target)").font(.subheadline).textSelection(.enabled)
       }
       if let fields = confirmation.fields, !fields.isEmpty {
         VStack(alignment: .leading, spacing: 4) {
           ForEach(Array(fields.enumerated()), id: \.offset) { _, field in
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
               Text("\(field.label):").font(.caption.weight(.semibold)).foregroundStyle(Palette.muted)
-              Text(field.value).font(.caption).foregroundStyle(.primary)
+              Text(field.value).font(.subheadline).foregroundStyle(.primary).textSelection(.enabled)
             }
           }
         }
@@ -540,31 +548,30 @@ struct ActionConfirmationCardView: View {
         Text(settled == "approved" ? "Approved. Continuing…" : "Declined.")
           .font(.footnote).foregroundStyle(Palette.muted)
       } else {
-        TextField("Optional note…", text: $note)
+        let label = "Note to \(confirmation.botName ?? "assistant") (optional)"
+        Text(label).font(.subheadline).accessibilityHidden(true)
+        TextField("Add a note", text: $note)
+          .accessibilityLabel(label)
           .textFieldStyle(.roundedBorder)
+          .focused($editingNote)
           .submitLabel(.done)
           .disabled(busy || disabled)
-          .onSubmit {
-            guard !busy, !disabled, settled == nil else { return }
-            Task { await decide("approved") }
-          }
+          .onSubmit { editingNote = false }
           .accessibilityIdentifier("confirmationNote.\(confirmation.id)")
-        HStack(spacing: 12) {
-          Button("Approve") { Task { await decide("approved") } }
+        if let cardError { ErrorBanner(message: cardError) }
+        WrapLayout {
+          Button("Decline") { Task { await decide(.declined) } }
+            .buttonStyle(.bordered)
+            .disabled(busy || disabled)
+          Button(confirmation.approvalLabel) { Task { await decide(.approved) } }
             .buttonStyle(.accentProminent)
             .disabled(busy || disabled)
           if busy { ProgressView().controlSize(.small).accessibilityLabel("Sending decision") }
-          Button("Decline", role: .destructive) { Task { await decide("declined") } }
-            .buttonStyle(.bordered)
-            .disabled(busy || disabled)
           if let onOpen {
             Button("Open chat") { onOpen(confirmation.botId) }
               .buttonStyle(.bordered)
               .disabled(busy)
           }
-        }
-        if let cardError, onError == nil {
-          ErrorBanner(message: cardError)
         }
       }
     }
@@ -573,23 +580,24 @@ struct ActionConfirmationCardView: View {
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("confirmation.\(confirmation.id)")
   }
-  private func decide(_ decision: String) async {
-    guard !busy, !disabled, settled == nil else { return }
+  private func decide(_ decision: ConfirmationDecision) async {
+    guard !busy, !disabled, settled == nil, pending() else { return }
+    editingNote = false
     cardError = nil
-    onError?(nil)
     let ok: Void? = await store.run(
       busy: $busy,
-      error: Binding(get: { cardError }, set: { cardError = $0; onError?($0); if $0 != nil { store.buzz(.failed) } })
+      error: Binding(get: { cardError }, set: { cardError = $0; if $0 != nil { store.buzz(.failed) } }),
+      current: pending
     ) {
-      try await $0.api.decideConfirmation(botId: confirmation.botId, id: confirmation.id, decision: decision, note: note)
+      try await $0.decideConfirmation(confirmation, decision: decision, note: note)
     }
     guard ok != nil else { return }
     store.buzz(.decided)
-    settled = decision
+    settled = decision.rawValue
     SettledRequests.shared.remember(
       botId: confirmation.botId,
       requestId: "confirm:\(confirmation.id)",
-      text: decision == "approved" ? "Approved: \(confirmation.title)" : "Declined: \(confirmation.title)"
+      text: decision == .approved ? "Approved: \(confirmation.title)" : "Declined: \(confirmation.title)"
     )
     onDone?()
   }
@@ -600,6 +608,14 @@ struct MemoryDocument: Decodable, Identifiable {
   var target: String; var label: String; var revision: String; var enabled: Bool
   var entries: [MemoryEntry]; var charLimit: Int; var charCount: Int
   var id: String { target }
+  func visible(_ item: MemoryDraft, filter: String, focus: String?) -> Bool {
+    let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty, item.id != focus, !item.entryId.isEmpty,
+      let saved = entries.first(where: { $0.id == item.entryId }),
+      saved.text == item.text, !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return true }
+    return saved.text.localizedCaseInsensitiveContains(query)
+  }
   func drafts() -> [MemoryDraft] { entries.map(MemoryDraft.init) }
   func isChanged(_ drafts: [MemoryDraft]) -> Bool { drafts.map { MemoryEntry(id: $0.entryId, text: $0.text) } != entries }
 }
@@ -665,6 +681,7 @@ struct MemoryDrawer: View {
   @State private var pendingForget: MemoryForgetRequest?
   @State private var confirmReload = false
   @State private var reloadAfterDismiss = false
+  @State private var filter = ""
   @State private var pendingEntryFocus: String?
   @FocusState private var focusedEntry: String?
   @AccessibilityFocusState private var focusedFailure: String?
@@ -681,6 +698,17 @@ struct MemoryDrawer: View {
               Text("Changes apply at the next safe turn boundary. Chat history stays unchanged.")
               Text("Anyone with access to this assistant can reach its memory.")
             }.font(.footnote).foregroundStyle(Palette.muted)
+          }
+          if let value, !filter.isEmpty || value.documents.contains(where: { !$0.entries.isEmpty }) {
+            TextField("Filter memories", text: $filter).autocorrectionDisabled().accessibilityIdentifier("memoryFilter")
+            if !filter.isEmpty { Button("Clear filter") { filter = "" } }
+            let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !query.isEmpty && !value.documents.contains(where: { doc in
+              doc.entries.contains { $0.text.localizedCaseInsensitiveContains(query) }
+            }) {
+              Text(changed ? "No saved memories match this filter. Unsaved edits are still shown." : "No saved memories match this filter.")
+                .font(.footnote).foregroundStyle(Palette.muted)
+            }
           }
           if !store.connected { Text(value == nil ? "Reconnect to load and edit profile memory." : "You are offline. Reconnect to edit these notes.").font(.footnote).foregroundStyle(Palette.muted) }
           if let refresh = value?.refresh, !refresh.revision.isEmpty, refresh.busy, notices.isEmpty {
@@ -700,7 +728,7 @@ struct MemoryDrawer: View {
           Button("Reload profile memory", action: requestReload).disabled(busy)
         } }
       }.accessibilityIdentifier("memoryForm").householdListBackground()
-        .task(id: "\(store.scope ?? ""):\(botId)") { value = nil; drafts = [:]; await load() }
+        .task(id: "\(store.scope ?? ""):\(botId)") { value = nil; drafts = [:]; filter = ""; await load() }
         .onChange(of: changed, initial: true) { _, dirty in onDirtyChange(dirty) }
         .onAppear { onDirtyChange(changed) }
         .onChange(of: savingTarget != nil || pendingForget != nil, initial: true) { _, saving in onSavingChange(saving) }
@@ -768,7 +796,7 @@ struct MemoryDrawer: View {
       if items.isEmpty {
         Text("Nothing saved here yet. Add a fact you want this profile to remember.").font(.subheadline).foregroundStyle(Palette.muted)
       }
-      ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+      ForEach(items.enumerated().filter { document.visible($0.element, filter: filter, focus: focusedEntry) }, id: \.element.id) { index, item in
         VStack(alignment: .leading, spacing: 8) {
           Text("\(target == "user" ? "Profile fact" : "Assistant note") \(index + 1)").font(.footnote).foregroundStyle(Palette.muted).accessibilityHidden(true)
           if conflict || !document.enabled || !store.connected {
@@ -868,10 +896,22 @@ struct SchedulePreview: Decodable {
   var botId: String; var schedule: String; var timezone: String; var nextRuns: [String]; var kind: String
   /// Full run date and time in the routine's timezone, which decides when the schedule fires, like the web.
   func label(_ run: String, locale: Locale = .current) -> String {
+    Self.label(run, timezone: timezone, locale: locale)
+  }
+  static func label(_ run: String, timezone: String, locale: Locale) -> String {
     guard let date = ServerDate.parse(run) else { return run }
     let zone = TimeZone(identifier: timezone)
     let formatter = Self.formatters.formatter(locale: locale, zone: zone ?? .gmt)
     return formatter.string(from: date) + (zone == nil ? " UTC" : "")
+  }
+  /// Distinguish the two occurrences of the same wall time when clocks fall back.
+  func runLabel(_ run: String, locale: Locale = .current) -> String {
+    Self.runLabel(run, timezone: timezone, locale: locale)
+  }
+  static func runLabel(_ run: String, timezone: String, locale: Locale = .current) -> String {
+    let time = Self.label(run, timezone: timezone, locale: locale)
+    guard let date = ServerDate.parse(run), let abbreviation = TimeZone(identifier: timezone)?.abbreviation(for: date) else { return time }
+    return time + " " + abbreviation
   }
   /// One formatter per locale and timezone, made once: a preview lists several runs, each redrawn.
   static let formatters = ScheduleFormatterCache()
@@ -912,15 +952,15 @@ final class ScheduleFormatterCache: @unchecked Sendable {
 struct RoutineRunReceipt: Codable {
   var requestId: String; var routineId: String; var botId: String; var status: String; var message: String?; var startedAt: String; var finishedAt: String?
   var nextRunAt: String?; var ownerStatus: String?
-  /// A finished trial no longer blocks starting another.
+  /// A finished run no longer blocks starting another.
   var finished: Bool { status == "completed" || status == "failed" || status == "skipped" || (status == "uncertain" && ownerStatus == "unknown") }
   var summary: String {
     let head: String
     switch status {
-    case "accepted": head = "Trial run started. WildBots will finish it even if you close this screen."
-    case "completed": head = "Trial run completed."
-    case "failed": head = "Trial run failed."
-    case "skipped": head = "Trial run skipped."
+    case "accepted": head = "Run started. WildBots will finish it even if you close this screen."
+    case "completed": head = "Run completed."
+    case "failed": head = "Run failed."
+    case "skipped": head = "Run skipped."
     default: head = "The run's outcome is unknown. Review its result before starting another."
     }
     let result = message.flatMap { $0.isEmpty ? nil : head + " " + $0 } ?? head
@@ -928,44 +968,80 @@ struct RoutineRunReceipt: Codable {
     return result
   }
 }
-/// The button and result list under a routine's schedule, shared by the card and the editor.
-struct RoutineSchedulePreview: View {
-  var request: RoutineScheduleRequest
-  var onReady: ((RoutineScheduleRequest) -> Void)? = nil
-  @Environment(AppStore.self) private var store
-  @State private var preview: SchedulePreview?
-  @State private var requested: RoutineScheduleRequest?
-  @State private var busy = false
-  @State private var error: String?
-  var body: some View {
-    Button(busy ? "Checking schedule…" : "Preview schedule") { load() }
-      .disabled(busy || request.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
-      .onChange(of: request) { _, _ in requested = nil; preview = nil; error = nil }
-    if let preview, requested == request, preview.botId == request.botId {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(preview.kind == "once" ? "Scheduled run" : "Next runs").font(.subheadline.bold())
-        Text(request.timezone == nil ? "Server timezone: \(preview.timezone)" : "Routine timezone: \(preview.timezone)").font(.footnote)
-        ForEach(preview.nextRuns, id: \.self) { Text(preview.label($0)).font(.footnote) }
-      }
-    }
-    if let error, requested == request { ErrorBanner(message: error) }
+/// The editor previews even when the preview row is outside the visible part of the form.
+@MainActor @Observable final class RoutinePreviewLoader {
+  private var requested: RoutineScheduleRequest?
+  private var preview: SchedulePreview?
+  private var revision = 0
+  private(set) var busy = false
+  private(set) var error: String?
+
+  func result(for request: RoutineScheduleRequest) -> SchedulePreview? {
+    requested == request ? preview : nil
   }
-  private func load() {
-    let asked = request
-    busy = true; error = nil; preview = nil; requested = asked
-    Task {
-      let value: SchedulePreview? = await store.run(busy: $busy, error: $error, current: { requested == asked }) {
-        try await $0.api.write("/routines/preview", asked)
+
+  func load(_ request: RoutineScheduleRequest, store: AppStore, debounce: Bool = false) async {
+    revision += 1
+    let attempt = revision
+    requested = request
+    error = nil
+    preview = nil
+    busy = false
+    let schedule = request.schedule.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !schedule.isEmpty else { return }
+    if debounce {
+      do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+      guard revision == attempt else { return }
+    }
+    busy = true
+    defer { if revision == attempt { busy = false } }
+    let outcome: Result<SchedulePreview, Error>? = await store.attempt {
+      try await $0.api.write("/routines/preview", request)
+    }
+    guard revision == attempt else { return }
+    switch outcome {
+    case .success(let value)?:
+      guard value.botId == request.botId, value.schedule == schedule,
+        request.timezone == nil || value.timezone == request.timezone,
+        !value.timezone.isEmpty, !value.nextRuns.isEmpty, value.nextRuns.allSatisfy({ ServerDate.parse($0) != nil }) else {
+        error = "Could not confirm the schedule. Preview it again."
+        return
       }
-      if let value, requested == asked { preview = value; onReady?(asked) }
+      preview = value
+    case .failure(let failure)?: error = failure.localizedDescription
+    case nil: break
     }
   }
 }
-/// A saved routine's preview, results link and one-off trial, like the web card's controls.
+
+struct RoutineSchedulePreview: View {
+  var request: RoutineScheduleRequest
+  var enabled: Bool
+  var loader: RoutinePreviewLoader
+  @Environment(AppStore.self) private var store
+  var body: some View {
+    Button(loader.busy ? "Checking schedule…" : "Preview schedule") {
+      Task { await loader.load(request, store: store) }
+    }.disabled(loader.busy || request.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.connected)
+    if let preview = loader.result(for: request) {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(enabled ? (preview.nextRuns.count == 1 ? "Next run" : "Next runs") : "Paused · No runs scheduled").font(.subheadline.bold())
+        Text(request.timezone == nil ? "Server timezone: \(preview.timezone)" : "Routine timezone: \(preview.timezone)").font(.footnote)
+        if enabled {
+          ForEach(preview.nextRuns, id: \.self) { Text(preview.runLabel($0)).font(.footnote) }
+        }
+      }
+    }
+    if let error = loader.error { ErrorBanner(message: error) }
+  }
+}
+
 struct RoutineEnhancements: View {
   var routine: Routine
   var disabled = false
+  var onRun: () async -> Void
   @Environment(AppStore.self) private var store
+  @State private var preview = RoutinePreviewLoader()
   @State private var receipt: RoutineRunReceipt?
   @State private var busy = false
   @State private var error: String?
@@ -973,12 +1049,12 @@ struct RoutineEnhancements: View {
   @State private var retrySameRun = false
   private var receiptKey: String { "routine.run.\(store.scope ?? "").\(routine.id)" }
   var body: some View {
-    RoutineSchedulePreview(request: RoutineScheduleRequest(routine))
+    RoutineSchedulePreview(request: RoutineScheduleRequest(routine), enabled: routine.enabled, loader: preview)
     NavigationLink("View results") { RoutineResultsView(botId: routine.botId, routineId: routine.id) }
     if let receipt, !receipt.finished {
       Button(busy ? "Checking…" : "Check run status") { checkRun(receipt.requestId) }.disabled(busy || disabled || !store.connected)
     } else {
-      Button(busy ? "Starting…" : "Try once") { startRun() }.disabled(busy || disabled || !store.connected)
+      Button(busy ? "Starting…" : "Run now") { startRun() }.disabled(busy || disabled || !store.connected)
     }
     if retrySameRun {
       Button("Retry the same request") { runConfirm = true }.disabled(busy || disabled || !store.connected)
@@ -988,7 +1064,7 @@ struct RoutineEnhancements: View {
     }
     Text(receipt.map { !$0.finished } == true
       ? "Check the saved run's status before starting another. Checking does not run it again."
-      : "Try once runs this routine now. WildBots may move the next run or finish a one-time routine. Paused recurring routines stay paused.").font(.caption).foregroundStyle(Palette.muted)
+      : "Runs the saved instructions now and delivers results as usual. \(routine.runImpact)").font(.caption).foregroundStyle(Palette.muted)
       .task(id: "\(store.scope ?? ""):\(routine.id)") {
         receipt = UserDefaults.standard.data(forKey: receiptKey).flatMap { try? JSONDecoder().decode(RoutineRunReceipt.self, from: $0) }
       }
@@ -1048,7 +1124,9 @@ struct RoutineEnhancements: View {
       switch await store.attempt(busy: $busy, { (context) -> RoutineRunReceipt in
         try await context.api.write("/routines/\(APIClient.component(routine.id))/run", ["requestId": requestId])
       }) {
-      case .success(let value)?: saveReceipt(value, key: key)
+      case .success(let value)?:
+        saveReceipt(value, key: key)
+        if routine.enabled && routine.oneTime { await onRun() }
       case .failure(let failure)?:
         if let failure = failure as? APIError, (400..<500).contains(failure.status) {
           error = failure.localizedDescription
@@ -1067,7 +1145,9 @@ struct RoutineEnhancements: View {
     switch await store.attempt({ (context) -> RoutineRunReceipt in
       try await context.api.get("/routines/\(APIClient.component(routine.id))/runs/\(APIClient.component(id))")
     }) {
-    case .success(let value)?: saveReceipt(value, key: key); retrySameRun = false
+    case .success(let value)?:
+      saveReceipt(value, key: key); retrySameRun = false
+      if routine.enabled && routine.oneTime { await onRun() }
     case .failure(let failure)?:
       error = failure.localizedDescription
       if (failure as? APIError)?.status == 404 { retrySameRun = true }

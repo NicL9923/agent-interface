@@ -225,6 +225,7 @@ it("saves purpose, notes and lead from Group settings, then reads the room again
   expect(write).toHaveBeenCalledWith("/groups/room/context", {
     requestId: expect.any(String),
     purpose: "Plan the weekend",
+    expectedRoster: { botIds: ["ranch", "planner"], audience: "household" },
     notes: "Gate code 1234",
     leadMemberId: null,
   });
@@ -253,4 +254,99 @@ it("refuses notes over the server's byte limit and settings while disconnected",
   );
   expect(container.querySelector<HTMLInputElement>("dialog input")!.disabled).toBe(true);
   expect(write).not.toHaveBeenCalled();
+});
+
+it("keeps a private roster edit unsaved until the household history warning is confirmed", async () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  const bootstrap = boot("simple");
+  bootstrap.bots.push({
+    id: "personal",
+    name: "Sage",
+    model: "m",
+    activity: "idle",
+    shared: false,
+    ownerId: "one",
+  });
+  state.room = {
+    ...room,
+    members: [...room.members, { member_id: "personal", profile: "personal", handle: "personal" }],
+  };
+  state.context = {
+    purpose: "Plans",
+    notes: "Earlier notes",
+    routing: "lead",
+    lead_member_id: "personal",
+  };
+  await act(async () =>
+    root.render(
+      createElement(GroupRoomView, {
+        bootstrap,
+        roomId: "room",
+        canSend: true,
+        onChanged: vi.fn(),
+      }),
+    ),
+  );
+  await click("Group settings");
+  const personal = container.querySelectorAll<HTMLInputElement>("dialog input[type=checkbox]")[2];
+  await act(async () => personal.click());
+  expect(container.querySelector("fieldset")?.textContent).toContain("Only you");
+  expect(container.querySelector("fieldset")?.textContent).toContain("Household");
+  await click("Save settings");
+  expect(document.activeElement?.textContent).toBe("Keep private");
+  expect(container.querySelector("[role=alertdialog]")?.textContent).toContain("earlier messages");
+  await click("Keep private");
+  expect(write).not.toHaveBeenCalled();
+  await click("Save settings");
+  vi.mocked(write).mockRejectedValueOnce(new Error("Review the changed group."));
+  await click("Share conversation");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(container.querySelector("[role=alert]")?.textContent).toContain(
+    "Review the changed group.",
+  );
+  expect(container.querySelector<HTMLTextAreaElement>("dialog textarea")?.value).toBe(
+    "Earlier notes",
+  );
+  await click("Save settings");
+  expect(write).toHaveBeenCalledTimes(1);
+  vi.mocked(write)
+    .mockResolvedValueOnce({ room })
+    .mockRejectedValueOnce(new Error("Notes unavailable"))
+    .mockResolvedValueOnce({ context: {} });
+  await click("Share conversation");
+  expect(write).toHaveBeenCalledWith(
+    "/groups/room",
+    expect.objectContaining({
+      botIds: ["ranch", "planner"],
+      rosterReview: {
+        currentBotIds: ["ranch", "planner", "personal"],
+        proposedBotIds: ["ranch", "planner"],
+        currentAudience: "private",
+        proposedAudience: "household",
+        shareConversation: true,
+      },
+    }),
+    "PATCH",
+  );
+  expect(write).toHaveBeenCalledWith(
+    "/groups/room/context",
+    expect.objectContaining({
+      leadMemberId: null,
+      expectedRoster: { botIds: ["ranch", "planner"], audience: "household" },
+    }),
+  );
+  expect(container.querySelector("[role=alert]")?.textContent).toContain("Conversation shared");
+  await click("Save settings");
+  expect(container.querySelector("dialog")).toBeNull();
+  expect(vi.mocked(write).mock.calls.map(([path]) => path)).toEqual([
+    "/groups/room",
+    "/groups/room",
+    "/groups/room/context",
+    "/groups/room/context",
+  ]);
 });

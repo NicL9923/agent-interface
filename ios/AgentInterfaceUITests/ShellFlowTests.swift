@@ -154,7 +154,10 @@ import XCTest
     live.tapWhenReady()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10), "The live conversation opens, not a read-only history")
     XCTAssertTrue(app.textViews["messageComposer"].waitForExistence(timeout: 5))
-    XCTAssertFalse(app.buttons["Back to results"].exists)
+    app.navigationBars["Ranch hand"].buttons.firstMatch.tapWhenReady()
+    XCTAssertTrue(live.waitForExistence(timeout: 10))
+    XCTAssertEqual(field.value as? String, "house")
+    XCTAssertTrue(app.buttons["discoveryTab.search"].isSelected)
   }
 
   func testGroupRowsSitBesideAssistantsAndOpenLikeAConversation() throws {
@@ -204,6 +207,21 @@ import XCTest
     // The reply arrives by the stream's notice, well before the 30-second fallback poll.
     XCTAssertTrue(app.staticTexts["Fixture live reply: the smoker is free Sunday."].waitForExistence(timeout: 15), app.debugDescription)
     try capture("06-group-live")
+  }
+
+  func testRemovingTheLastPersonalAssistantRequiresAnExplicitShare() {
+    let app = launch(["GROUP", "PRIVATE_GROUP"], home: true)
+    app.buttons["room.fixture-room"].tapWhenReady(timeout: 15)
+    app.buttons["groupSettings"].tapWhenReady()
+    let personal = app.switches["groupMember.personal"].firstMatch
+    if !personal.waitUntilHittable(timeout: 3) { app.swipeUp() }
+    personal.tapWhenReady()
+    app.buttons["saveGroupSettings"].tapWhenReady()
+    app.alerts.buttons["Keep private"].tapWhenReady()
+    XCTAssertTrue(app.navigationBars["Group settings"].exists)
+    app.buttons["saveGroupSettings"].tapWhenReady()
+    app.alerts.buttons["Share conversation"].tapWhenReady()
+    XCTAssertTrue(app.navigationBars["Group settings"].waitForDisappearance())
   }
 
   func testGroupShowsWhoIsWorkingAndSavesItsPurposeFromSettings() throws {
@@ -400,7 +418,7 @@ import XCTest
     try capture("07-computer-watching")
     control.tap()
     XCTAssertTrue(control.wait(until: "label == %@", "Hand back"), control.label)
-    XCTAssertTrue(status.wait(until: "label CONTAINS %@", "You have control"), status.label)
+    XCTAssertTrue(status.wait(until: "label CONTAINS %@", "You control the desktop"), status.label)
     try capture("08-computer-control")
     // The keyboard types straight into the desktop, and the row above it adds keys it lacks. The
     // input is the focused text view; typing into it works with a software or hardware keyboard.
@@ -453,6 +471,22 @@ import XCTest
     control.tapWhenReady()
     XCTAssertTrue(control.wait(until: "label == %@", "Take over"), control.label)
     XCTAssertFalse(app.buttons["computerKeyboard"].exists, "Watching offers no keyboard")
+  }
+
+  func testTerminalCanReturnDesktopBeforeOpeningShell() {
+    let app = launch(home: true)
+    app.openSettingsFromProfileMenu(timeout: 15)
+    app.descendants(matching: .any)["sharedComputer"].tapWhenReady()
+    let control = app.buttons["computerControl"]
+    XCTAssertTrue(control.wait(until: "enabled == true", timeout: 15))
+    control.tapWhenReady()
+    XCTAssertTrue(control.wait(until: "label == %@", "Hand back"))
+    app.buttons["computerTerminal"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["You control the desktop"].waitForExistence(timeout: 5))
+    app.buttons["terminalHandBack"].tapWhenReady()
+    XCTAssertTrue(app.buttons["terminalHandBack"].waitForDisappearance())
+    app.buttons["terminalClose"].tapWhenReady()
+    XCTAssertTrue(control.wait(until: "label == %@", "Take over"))
   }
 
   func testTerminalConfirmsThenTypesIntoAShellAndEndsIt() throws {

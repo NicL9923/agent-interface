@@ -1,0 +1,48 @@
+{
+  "request": "POST /api/channels",
+  "response": {
+    "channel": {
+      "botId": "trips",
+      "parentBotId": "garden",
+      "ownerId": "local-one",
+      "topic": "Trips",
+      "name": "#Trips",
+      "description": "Plan visits to public gardens.",
+      "createdAt": "2026-10-01T12:00:00.000Z"
+    },
+    "bot": {
+      "id": "trips",
+      "name": "#Trips",
+      "harness": "codex",
+      "description": "Plan visits to public gardens.",
+      "model": "gpt-mini",
+      "modelName": "gpt-mini",
+      "provider": "openai",
+      "shared": false,
+      "ownerId": "local-one",
+      "activity": "idle",
+      "sessionId": "trips",
+      "instructions": "You are a focused topic channel for \"Trips\", sharing personal context with Garden.\n\nKeep conversations centered on Trips while drawing on shared personal facts when helpful.",
+      "enabledMcpServers": [],
+      "enabledSkills": [],
+      "enabledTools": [],
+      "availableMcpServers": [],
+      "credential": {
+        "id": "cred-codex",
+        "label": "Household Codex",
+        "source": "cli_login",
+        "state": "connected"
+      },
+      "avatar": {
+        "mode": "geometric",
+        "shape": "fox",
+        "color": "#FF9800",
+        "eyes": "round",
+        "accessory": "hat",
+        "eyeWidth": 1,
+        "eyeHeight": 1,
+        "eyeSpacing": 1
+      }
+    }
+  }
+}

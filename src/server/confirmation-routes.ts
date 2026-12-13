@@ -16,6 +16,14 @@ export function installConfirmationRoutes(
     const userId = signedIn(req).id;
     const bots = await visibleBots(runtime, store, userId);
     const names = new Map(bots.map((bot) => [bot.id, bot.name]));
+    // A fresh device verification must be able to recheck a specific request beyond the list limit.
+    const { confirmationId } = z.object({ confirmationId: id.optional() }).parse(req.query);
+    if (confirmationId) {
+      const item = store.confirmations.get(confirmationId);
+      if (!item || item.status !== "pending" || !names.has(item.botId))
+        return { confirmations: [] };
+      return { confirmations: [{ ...item, botName: names.get(item.botId) ?? item.botId }] };
+    }
     const confirmations = store.confirmations
       .listPendingForBots(bots.map((bot) => bot.id))
       .map((item) => ({ ...item, botName: names.get(item.botId) ?? item.botId }));

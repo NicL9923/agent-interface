@@ -98,7 +98,9 @@ struct HarnessSheetTarget: Identifiable { let id: String }
 struct BotSettingsView: View {
   let initialBot: Bot?
   var close: (() -> Void)?
-  init(bot: Bot?, close: (() -> Void)? = nil) {
+  let onPersonalCreated: ((String) -> Void)?
+  init(bot: Bot?, close: (() -> Void)? = nil, onPersonalCreated: ((String) -> Void)? = nil) {
+    self.onPersonalCreated = onPersonalCreated
     initialBot = bot
     self.close = close
     #if DEBUG
@@ -441,7 +443,7 @@ struct BotSettingsView: View {
 
   /// The form for `bot`, or for a new assistant, with the harness it runs on or would start on.
   func loadedForm(_ bot: Bot?) -> BotInput {
-    var loaded = BotInput(bot: bot, fallback: store.bootstrap?.bots.first)
+    var loaded = BotInput(bot: bot, fallback: store.bootstrap?.bots.first, newPersonal: onPersonalCreated != nil)
     loaded.harness = bot.map(Harness.of) ?? Harness.defaultChoice(store.bootstrap?.harnesses)
     return loaded
   }

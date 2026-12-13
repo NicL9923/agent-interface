@@ -1,7 +1,94 @@
 {
-  "request": "GET /api/deliverables",
+  "request": "GET /api/deliverables?kind=all",
   "response": {
     "items": [
+      {
+        "id": "card:garden:garden-draft-1:pickup2__revises__pickup",
+        "kind": "card",
+        "botId": "garden",
+        "botName": "Garden",
+        "messageId": "garden-draft-1",
+        "createdAt": "2026-10-01T11:59:00.000Z",
+        "title": "Arrange pickup",
+        "subtitle": "Email draft",
+        "card": {
+          "id": "pickup2__revises__pickup",
+          "type": "email",
+          "title": "Arrange pickup",
+          "to": ["coop@example.test"],
+          "body": "Can we collect the plants on Saturday?"
+        }
+      },
+      {
+        "id": "card:garden:garden-draft-1:visit",
+        "kind": "card",
+        "botId": "garden",
+        "botName": "Garden",
+        "messageId": "garden-draft-1",
+        "createdAt": "2026-10-01T11:59:00.000Z",
+        "title": "Collect plants",
+        "subtitle": "Calendar event",
+        "card": {
+          "id": "visit",
+          "type": "event",
+          "title": "Collect plants",
+          "start": "2026-10-03T10:00:00-05:00"
+        }
+      },
+      {
+        "id": "card:garden:garden-draft-0:pickup",
+        "kind": "card",
+        "botId": "garden",
+        "botName": "Garden",
+        "messageId": "garden-draft-0",
+        "createdAt": "2026-10-01T11:58:00.000Z",
+        "title": "Arrange pickup",
+        "subtitle": "Email draft",
+        "card": {
+          "id": "pickup",
+          "type": "email",
+          "title": "Arrange pickup",
+          "to": ["coop@example.test"],
+          "body": "Can we collect the plants on Friday?"
+        }
+      },
+      {
+        "id": "view:garden:garden-reply:0",
+        "kind": "view",
+        "botId": "garden",
+        "botName": "Garden",
+        "messageId": "garden-reply",
+        "createdAt": "2026-10-01T11:55:00.000Z",
+        "title": "Trip budget",
+        "subtitle": "Interactive view",
+        "inlineDoc": {
+          "version": 1,
+          "title": "Trip budget",
+          "html": "<p>$45</p>"
+        }
+      },
+      {
+        "id": "card:garden:garden-reply:trip",
+        "kind": "card",
+        "botId": "garden",
+        "botName": "Garden",
+        "messageId": "garden-reply",
+        "createdAt": "2026-10-01T11:55:00.000Z",
+        "title": "Saturday in Austin",
+        "subtitle": "Itinerary · 1 items",
+        "card": {
+          "id": "trip",
+          "type": "itinerary",
+          "title": "Saturday in Austin",
+          "items": [
+            {
+              "id": "stop",
+              "title": "Botanical garden",
+              "time": "10 AM"
+            }
+          ]
+        }
+      },
       {
         "id": "card:household:message-assistant:groceries",
         "kind": "card",

@@ -142,6 +142,12 @@
       }
     ],
     "unavailableBots": ["archive"],
+    "taskCounts": {
+      "open": 0,
+      "completed": 0,
+      "due": 0,
+      "decisions": 0
+    },
     "readyDrafts": [
       {
         "botId": "garden",

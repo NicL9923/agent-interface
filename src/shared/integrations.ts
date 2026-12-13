@@ -32,6 +32,8 @@ export interface IntegrationConnection {
   profile: string;
   /** Where the connection credentials are stored (`bot`, `owner`, or `household`). */
   scope?: IntegrationScope;
+  /** Next configured credential for this profile if the current stored key is removed. */
+  fallback?: "owner" | "household" | "host_env";
   /** Authentication mode for custom MCP servers. */
   auth?: "none" | "bearer" | "oauth";
   account?: string;

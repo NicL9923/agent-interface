@@ -109,6 +109,7 @@ function MemoryEditor({
 }) {
   const [entries, setEntries] = useState(document.entries.map((entry) => ({ ...entry })));
   const { busy: saving, error, run, setError } = useAction();
+  const [focused, setFocused] = useState<number>();
   const [conflict, setConflict] = useState(false);
   const [forget, setForget] = useState<string | null>(null);
   const headingId = useId(),
@@ -135,7 +136,9 @@ function MemoryEditor({
   };
   useEffect(() => {
     if (pendingEntryFocus.current === null) return;
-    const field = sectionRef.current?.querySelectorAll("textarea")[pendingEntryFocus.current];
+    const field = sectionRef.current?.querySelector<HTMLTextAreaElement>(
+      `textarea[data-entry-index="${pendingEntryFocus.current}"]`,
+    );
     field?.focus();
     pendingEntryFocus.current = null;
   }, [entries.length]);
@@ -183,6 +186,7 @@ function MemoryEditor({
         if (cause instanceof ApiError && cause.status === 409) setConflict(true);
       },
     });
+  const needle = filter.trim().toLowerCase();
   return (
     <section
       ref={sectionRef}
@@ -237,8 +241,17 @@ function MemoryEditor({
         </p>
       )}
       {entries.map((entry, index) => {
-        const needle = filter.trim().toLowerCase();
-        if (needle && entry.id && !entry.text.toLowerCase().includes(needle)) return null;
+        const saved = document.entries[index];
+        // Saved entries stay in order. New entries are appended and never filtered.
+        if (
+          needle &&
+          saved &&
+          focused !== index &&
+          entry.text === saved.text &&
+          entry.text.trim() &&
+          !saved.text.toLowerCase().includes(needle)
+        )
+          return null;
         return (
           <div
             className="memory-entry mt-0 mb-5 [&>button]:mt-1.5 [&_label]:flex [&_label]:flex-col [&_label]:gap-2 [&_label]:text-sm [&_label]:leading-[1.5] [&_textarea]:max-h-[min(32rem,50dvh)] [&_textarea]:min-h-[112px] [&_textarea]:w-full [&_textarea]:resize-y [&_textarea]:p-3 [&_textarea]:text-base [&_textarea]:leading-[1.55] [&_textarea[readonly]]:cursor-text [&_textarea[readonly]]:resize-none [&_textarea[readonly]]:border-dashed [&_textarea[readonly]]:bg-rail [&_textarea[readonly]]:text-ink"
@@ -247,6 +260,9 @@ function MemoryEditor({
             <label>
               {document.target === "user" ? "Profile fact" : "Assistant note"} {index + 1}
               <MemoryText
+                data-entry-index={index}
+                onFocus={() => setFocused(index)}
+                onBlur={() => setFocused(undefined)}
                 value={entry.text}
                 readOnly={locked}
                 aria-label={`${document.target === "user" ? "Profile fact" : "Assistant note"} ${index + 1}`}
@@ -403,6 +419,7 @@ export function MemoryPanel({
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [saveGenerations, setSaveGenerations] = useState<Record<string, number>>({});
   const [notices, setNotices] = useState<Record<string, string>>({});
+  const filterField = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState("");
   const [confirmReload, setConfirmReload] = useState(false);
   const reloadButton = useRef<HTMLButtonElement>(null);
@@ -485,11 +502,12 @@ export function MemoryPanel({
           <strong>Assistant: {memory.profile}</strong>
           <p>Changes apply at the next safe turn boundary. Chat history stays unchanged.</p>
           <p>Anyone with access to this assistant can reach its memory.</p>
-          {memory.documents.some((doc) => doc.entries.length > 0) && (
+          {(filter || memory.documents.some((doc) => doc.entries.length > 0)) && (
             <label className="memory-filter">
               <span className="sr-only">Filter memories</span>
               <input
                 type="search"
+                ref={filterField}
                 className="mt-2 w-full"
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
@@ -497,6 +515,27 @@ export function MemoryPanel({
               />
             </label>
           )}
+          {filter && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilter("");
+                filterField.current?.focus();
+              }}
+            >
+              Clear filter
+            </button>
+          )}
+          {filter.trim() &&
+            !memory.documents.some((doc) =>
+              doc.entries.some((entry) =>
+                entry.text.toLowerCase().includes(filter.trim().toLowerCase()),
+              ),
+            ) && (
+              <p role="status">
+                No saved memories match this filter.{changed && " Unsaved edits are still shown."}
+              </p>
+            )}
         </div>
       )}
       {loading && <p role="status">Loading profile memory...</p>}

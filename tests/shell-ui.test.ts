@@ -8,6 +8,7 @@ import { api, ApiError, uploadFile, write } from "../src/client-api";
 import { applyMergePatch } from "../src/shared/merge-patch";
 import { defaultPreferences } from "../src/shared/types";
 import { submissionKey } from "../src/app/storage";
+import { settleAccount } from "../src/app/account-epoch";
 import { OUTAGE_GRACE_MS } from "../src/app/outage";
 import { CHECKING_CONNECTION } from "../src/app/use-conversation";
 import type { Bootstrap, Conversation, Preferences, PreferencesPatch } from "../src/shared/types";
@@ -230,7 +231,7 @@ describe("command palette", () => {
     expect(
       mount.container.querySelector<HTMLInputElement>('[aria-label="Search conversations"]')?.value,
     ).toBe("north gate");
-    expect(api).toHaveBeenCalledWith("/search?q=north+gate");
+    expect(api).toHaveBeenCalledWith("/search?q=north+gate", { signal: expect.any(AbortSignal) });
   });
 });
 
@@ -1227,5 +1228,194 @@ describe("preferences while saves wait", () => {
     await held.saves[0].refuse();
     expect(toastText()).toContain("The server refused that change.");
     expect(held.stored().theme).toBe("system");
+  });
+});
+
+describe("household navigation", () => {
+  const press = async (label: string) => {
+    const button = mount.container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+    await act(async () => button.click());
+    await loaded();
+  };
+
+  it("creates a personal assistant from setup and returns with that assistant selected", async () => {
+    const created = { ...boot.bots[0], id: "sage", name: "Sage", shared: false, ownerId: "one" };
+    vi.mocked(write).mockImplementation(async <T>(path: string) => {
+      if (path === "/bots") {
+        boot = { ...boot, bots: [...boot.bots, created] };
+        return created as T;
+      }
+      if (path === "/bots/sage/avatar") return {} as T;
+      if (path === "/preferences/main") return { ...boot.preferences, mainBotId: "sage" } as T;
+      throw new Error(`Unexpected write ${path}`);
+    });
+    await render();
+    await click("Choose");
+    await loaded();
+    expect(mount.container.querySelector("details")?.open).toBe(false);
+    await click("Create a personal assistant");
+    await loaded();
+    await typeInto(mount.container.querySelector("#create-name")!, "Sage");
+    await press("Next: role and model");
+    await press("Create assistant");
+    await loaded();
+    expect(write).toHaveBeenCalledWith(
+      "/bots",
+      expect.objectContaining({ name: "Sage", shared: false }),
+    );
+    const selected = mount.container.querySelector(
+      '[aria-label="Your personal assistants"] [aria-current="true"]',
+    )!;
+    expect(selected.textContent).toContain("Sage");
+    await click("Make main", selected);
+    expect(write).toHaveBeenCalledWith("/preferences/main", { botId: "sage" }, "PUT");
+    expect(mount.container.querySelector(".main-bot")?.textContent).toContain("Sage");
+    expect(write).not.toHaveBeenCalledWith("/preferences/check-ins", expect.anything(), "PUT");
+  });
+
+  it("returns from the current chat to the filtered second page and focused result, including on phone Back", async () => {
+    stubMatchMedia(true);
+    boot.bots[0].sessionId = "current";
+    const fallback = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+      if (!path.startsWith("/search")) return fallback(path, options) as Promise<T>;
+      const id = path.includes("cursor=more") ? "second" : "first";
+      return {
+        hits: [
+          { botId: "shared", sessionId: "current", title: id, snippet: "fence", messageId: id },
+        ],
+        nextCursor: id === "first" ? "more" : undefined,
+        unavailableBots: [],
+      } as T;
+    });
+    await render();
+    await press("Search & saved");
+    const panel = mount.container.querySelector<HTMLElement>(".discovery-panel")!;
+    const filter = panel.querySelector("select")!;
+    await act(async () => {
+      filter.value = "shared";
+      filter.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await typeInto(panel.querySelector("input")!, "fence");
+    await click("Search", panel.querySelector("form")!);
+    await click("Load more results");
+    const hit = panel.querySelectorAll<HTMLButtonElement>(".today-row")[1]!;
+    panel.scrollTop = 245;
+    await act(async () => hit.click());
+    await press("Back to results");
+    expect(document.activeElement).toBe(hit);
+    expect(panel.scrollTop).toBe(245);
+    expect(panel.querySelector("input")?.value).toBe("fence");
+    expect(filter.value).toBe("shared");
+    await act(async () => hit.click());
+    await act(async () =>
+      window.dispatchEvent(new PopStateEvent("popstate", { state: { wbDepth: 0 } })),
+    );
+    expect(document.activeElement).toBe(hit);
+    expect(new URL(location.href).searchParams.get("view")).toBe("find");
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.filter(([path]) => path.startsWith("/search"))
+        .map(([path]) => path),
+    ).toEqual(["/search?q=fence&botId=shared", "/search?q=fence&botId=shared&cursor=more"]);
+  });
+
+  it("restores Saved and its source row, then forgets results and query when the account changes", async () => {
+    boot.bots[0].sessionId = "current";
+    const fallback = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+      if (path === "/saved")
+        return [
+          {
+            id: "only",
+            kind: "session",
+            title: "Sage's note",
+            botId: "shared",
+            messageId: "answer",
+            sessionId: "current",
+            createdAt: "2026-10-01T12:00:00Z",
+          },
+        ] as T;
+      return fallback(path, options) as Promise<T>;
+    });
+    await render();
+    await press("Search & saved");
+    const panel = mount.container.querySelector<HTMLElement>(".discovery-panel")!;
+    await typeInto(panel.querySelector("input")!, "first account");
+    await click("Saved items", panel);
+    const saved = panel.querySelector<HTMLButtonElement>(".saved-row .today-row")!;
+    panel.scrollTop = 142;
+    await act(async () => saved.click());
+    await press("Back to results");
+    expect(document.activeElement).toBe(saved);
+    expect(panel.scrollTop).toBe(142);
+    expect(new URL(location.href).searchParams.get("tab")).toBe("saved");
+    await click("Search", panel);
+    expect(panel.querySelector("input")?.value).toBe("first account");
+    boot = { ...boot, user: { ...boot.user, id: "two" } };
+    await act(async () => settleAccount({ user: "two" }));
+    await advance(0);
+    await press("Search & saved");
+    expect(
+      mount.container.querySelector<HTMLInputElement>('[aria-label="Search conversations"]')?.value,
+    ).toBe("");
+    expect(saved.isConnected).toBe(false);
+    expect(panel.isConnected).toBe(false);
+  });
+
+  it("returns through Outputs to Today with selection, filter, scroll and focus intact", async () => {
+    const fallback = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+      if (path.startsWith("/today"))
+        return {
+          events: [],
+          items: [],
+          unavailableBots: [],
+          generatedAt: new Date().toISOString(),
+        } as T;
+      if (path.startsWith("/deliverables"))
+        return {
+          items: ["Map", "Ticket"].map((title) => ({
+            id: title,
+            botId: "shared",
+            title,
+            kind: "file",
+            botName: "Shared",
+            messageId: "answer",
+          })),
+        } as T;
+      return fallback(path, options) as Promise<T>;
+    });
+    await render();
+    await click("Today", mount.container.querySelector('[aria-label="Household"]')!);
+    await loaded();
+    const today = mount.container.querySelector<HTMLElement>(".today-panel")!;
+    today.scrollTop = 83;
+    await click("Outputs", today);
+    await loaded();
+    const outputs = mount.container.querySelector<HTMLElement>(".outputs-panel")!;
+    await click("Files", outputs);
+    await act(async () => outputs.querySelectorAll<HTMLButtonElement>(".outputs-item")[1].click());
+    outputs.scrollTop = 340;
+    await click("Open in chat", outputs);
+    await press("Back to Outputs");
+    expect(document.activeElement?.textContent).toContain("Open in chat");
+    expect(outputs.scrollTop).toBe(340);
+    expect(outputs.querySelector("h2")?.textContent).toBe("Ticket");
+    expect(new URL(location.href).searchParams.get("kind")).toBe("file");
+    await press("Back to Today");
+    expect(document.activeElement?.textContent).toContain("Outputs");
+    expect(today.scrollTop).toBe(83);
+    expect(new URL(location.href).searchParams.get("view")).toBe("today");
+  });
+
+  it("opens Automations from Household", async () => {
+    await render();
+    await click("Automations", mount.container.querySelector('[aria-label="Household"]')!);
+    await loaded();
+    expect(mount.container.querySelector(".view-tabs [aria-pressed=true]")?.textContent).toBe(
+      "Automations",
+    );
   });
 });

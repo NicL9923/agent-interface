@@ -707,6 +707,53 @@ describe("the record's other guards", () => {
     expect(tab.text()).toContain("Enter local workspace");
   });
 
+  it.each([true, false])(
+    "rechecks uncertain logout and only clears content for a confirmed end (%s)",
+    async (ended) => {
+      signedInAs("one");
+      const tab = await openTab("/?bot=ranch");
+      const key = "agent-interface:submission:one:home";
+      data.set(key, JSON.stringify({ text: "Keep this" }));
+      holding = ["POST /auth/logout"];
+      await signOutFrom(tab);
+      if (ended) cookie = null;
+      const before = calls.length;
+      await answerHeld("POST /auth/logout", {
+        status: 504,
+        body: { code: "CONNECTION_UNAVAILABLE" },
+      });
+      await advance(0);
+      expect(calls.slice(before).map((item) => item.call)).toContain("GET /bootstrap?roster=lean");
+      expect(data.has(key)).toBe(!ended);
+      if (ended) showsNothingOf(tab);
+      else
+        expect(
+          document.querySelector('[role="alertdialog"] [role="alert"]')?.textContent,
+        ).toContain("You’re still signed in");
+    },
+  );
+
+  it("keeps the warning and the local draft when the session recheck is inconclusive", async () => {
+    signedInAs("one");
+    const tab = await openTab("/?bot=ranch");
+    const key = "agent-interface:draft:one:home";
+    data.set(key, JSON.stringify({ text: "Only here", dirty: true, attachments: [] }));
+    holding = ["POST /auth/logout", "GET /bootstrap"];
+    await signOutFrom(tab);
+    await answerHeld("POST /auth/logout", { status: 502, body: { error: "Gateway failed" } });
+    expect(
+      document.querySelector<HTMLButtonElement>('[role="alertdialog"] button.danger')?.disabled,
+    ).toBe(true);
+    await answerHeld("GET /bootstrap", {
+      status: 401,
+      body: { error: "Upstream authorization failed" },
+    });
+    expect(document.querySelector('[role="alertdialog"] [role="alert"]')?.textContent).toContain(
+      "Couldn’t confirm sign-out",
+    );
+    expect(data.get(key)).toContain("Only here");
+  });
+
   it("drops member one at its own sign-out when storage refuses every write, though it cannot tell other tabs", async () => {
     signedInAs("one");
     const tab = await openTab("/?bot=ranch");

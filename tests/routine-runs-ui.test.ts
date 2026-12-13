@@ -138,7 +138,7 @@ beforeEach(() => {
       finishedAt: "2026-10-06T09:00:15Z",
     }),
     run("c2", "cert", "Certificate check", "2026-10-06T09:30:00Z", {
-      preview: "All 4 certificates are valid.",
+      preview: "All **4 certificates** are [valid](https://example.com).",
     }),
     run("s1", "supply", "Feed order", "2026-10-06T11:00:00Z", {
       status: "running",
@@ -232,6 +232,7 @@ describe("routine runs in the conversation", () => {
       "Certificate expires in 2 days.",
     );
     expect(valid.querySelector(".sr-only")!.textContent).toBe("Succeeded");
+    expect(valid.querySelector(".run-success")).not.toBeNull();
     expect(valid.querySelector(".routine-run-preview")!.textContent).toBe(
       "All 4 certificates are valid.",
     );

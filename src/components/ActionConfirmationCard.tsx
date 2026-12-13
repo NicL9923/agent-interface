@@ -2,10 +2,22 @@ import { useEffect, useRef, useState } from "react";
 import { request } from "../client-api";
 import { attentionAnchor } from "../app/transcript-logic";
 import { rememberSettled } from "../app/waiting-input";
-import { imeKey } from "../app/ime";
-import { CONFIRMATION_KIND_LABELS, type ActionConfirmation } from "../shared/confirmations";
+import { FormMessage } from "./ui/form-message";
+import {
+  CONFIRMATION_KIND_LABELS,
+  CONFIRMATION_LIMITS,
+  type ActionConfirmation,
+} from "../shared/confirmations";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
+import { Textarea } from "./ui/textarea";
+
+const approvalLabels: Record<ActionConfirmation["kind"], string> = {
+  send_email: "Approve email",
+  delete_data: "Approve deletion",
+  publish: "Approve publishing",
+  payment: "Approve payment",
+  external_write: "Approve external action",
+};
 
 export function ActionConfirmationCard({
   item,
@@ -13,15 +25,14 @@ export function ActionConfirmationCard({
   showBotName = false,
   onOpen,
   onDone,
-  onError,
 }: {
   item: ActionConfirmation;
   disabled?: boolean;
   showBotName?: boolean;
   onOpen?: (botId: string) => void;
   onDone?: () => void;
-  onError?: (message: string) => void;
 }) {
+  const [error, setError] = useState<{ id: string; message: string } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [noteState, setNoteState] = useState<{ id: string; text: string }>({
     id: item.id,
@@ -55,7 +66,7 @@ export function ActionConfirmationCard({
     inFlightRef.current = true;
     const targetId = item.id;
     setBusyId(targetId);
-    onError?.("");
+    setError(null);
     try {
       await request("POST /bots/:id/confirmations/:confirmationId", {
         params: { id: item.botId, confirmationId: targetId },
@@ -72,7 +83,10 @@ export function ActionConfirmationCard({
     } catch (err) {
       if (!mountedRef.current || activeItemIdRef.current !== targetId) return;
       inFlightRef.current = false;
-      onError?.(err instanceof Error ? err.message : "Could not save decision.");
+      setError({
+        id: targetId,
+        message: err instanceof Error ? err.message : "Could not save decision.",
+      });
     } finally {
       if (mountedRef.current && activeItemIdRef.current === targetId)
         setBusyId((current) => (current === targetId ? null : current));
@@ -96,7 +110,7 @@ export function ActionConfirmationCard({
         {item.summary}
       </p>
       {(item.target || item.fields.length > 0) && (
-        <dl className="today-triage-fields m-0 grid gap-1.5 rounded-[10px] bg-surface px-2.5 py-2 text-[0.8125rem] [&>div]:grid [&>div]:grid-cols-[minmax(76px,auto)_1fr] [&>div]:gap-2 [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere] [&_dt]:font-semibold [&_dt]:text-muted-text">
+        <dl className="today-triage-fields m-0 grid gap-1.5 rounded-[10px] bg-surface px-2.5 py-2 text-[0.8125rem] [&>div]:grid [&>div]:grid-cols-[minmax(0,35%)_minmax(0,1fr)] [&>div]:gap-2 [&_dd]:m-0 [&_dd]:whitespace-pre-wrap [&_dd]:[overflow-wrap:anywhere] [&_dt]:[overflow-wrap:anywhere] [&_dt]:font-semibold [&_dt]:text-muted-text">
           {item.target && (
             <div>
               <dt>Target</dt>
@@ -124,28 +138,19 @@ export function ActionConfirmationCard({
           {settled === "approved" ? "Approved. Continuing…" : "Declined."}
         </p>
       ) : (
-        <form
-          className="today-triage-controls grid gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void decide("approved");
-          }}
-        >
-          <Input
-            value={note}
-            placeholder="Optional note…"
-            disabled={busy || disabled}
-            onChange={(event) => setNoteState({ id: item.id, text: event.target.value })}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || imeKey(event.nativeEvent)) return;
-              event.preventDefault();
-              void decide("approved");
-            }}
-          />
+        <div className="today-triage-controls grid gap-2">
+          <label className="grid gap-1">
+            Note to {item.botName || "assistant"} (optional)
+            <Textarea
+              rows={2}
+              maxLength={CONFIRMATION_LIMITS.decisionNoteMax}
+              value={note}
+              disabled={busy || disabled}
+              onChange={(event) => setNoteState({ id: item.id, text: event.target.value })}
+            />
+          </label>
+          {error?.id === item.id && <FormMessage tone="error">{error.message}</FormMessage>}
           <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-            <Button type="submit" className="primary" disabled={busy || disabled}>
-              Approve
-            </Button>
             <Button
               type="button"
               disabled={busy || disabled}
@@ -153,13 +158,21 @@ export function ActionConfirmationCard({
             >
               Decline
             </Button>
+            <Button
+              type="button"
+              className="primary"
+              disabled={busy || disabled}
+              onClick={() => void decide("approved")}
+            >
+              {approvalLabels[item.kind]}
+            </Button>
             {onOpen && (
               <Button type="button" disabled={busy} onClick={() => onOpen(item.botId)}>
                 Open chat
               </Button>
             )}
           </div>
-        </form>
+        </div>
       )}
     </article>
   );

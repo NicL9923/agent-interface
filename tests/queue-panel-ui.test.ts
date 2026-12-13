@@ -3,12 +3,12 @@ import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearResponseCache, setCsrf } from "../src/client-api";
 import { QUEUE_EVENT } from "../src/app/use-conversation";
-import { Composer } from "../src/app/Composer";
+import { Composer, useStopResponse } from "../src/app/Composer";
 import type { Draft } from "../src/app/storage";
 import { QUEUE_POLL_MS, QueuePanel } from "../src/components/QueuePanel";
 import type { QueuedMessage } from "../src/shared/queue";
 import type { Bootstrap, Bot } from "../src/shared/types";
-import { advance, button, mountRoot, typeInto, type Mount } from "./ui-harness";
+import { deferredReply, advance, button, mountRoot, typeInto, type Mount } from "./ui-harness";
 import { bodyText } from "./helpers/wire-text";
 
 // The panel runs through the real client API against a fake server at fetch, which refuses and
@@ -424,20 +424,22 @@ describe("durable Move to draft handoff in Composer", () => {
     capabilities: { queueManagement: { supported: false } },
   };
 
-  it("preserves cancelled queued message when switching bots before DELETE resolves, and merges it upon returning", async () => {
+  it("checks available space before cancellation and holds a whole move if a slot is taken in flight", async () => {
+    const file = (id: string) => ({ id, name: id + ".txt", mime: "text/plain" });
+    const files = Array.from({ length: 9 }, (_, i) => file(String(i)));
     const draftsByBot: Record<string, Draft> = {
-      ranch: { botId: "ranch", userId: "one", text: "Existing note", attachments: [] },
-      kitchen: { botId: "kitchen", userId: "one", text: "Kitchen draft", attachments: [] },
+      ranch: { botId: "ranch", userId: "one", text: "Note", attachments: files },
     };
-    let resolveCancel!: (reply: Reply) => void;
+    const cancel = deferredReply<Reply>();
+    let uploading = true;
     routes["GET /api/bots/ranch/queue"] = () => ({
-      body: { items: [{ id: "q1", text: "Move me safely" }] },
+      body: {
+        items: [
+          { id: "q1", text: "Whole move", attachments: [files[0], file("extra"), file("extra")] },
+        ],
+      },
     });
-    routes["DELETE /api/bots/ranch/queue/q1"] = () =>
-      new Promise<Reply>((resolve) => {
-        resolveCancel = resolve;
-      });
-
+    routes["DELETE /api/bots/ranch/queue/q1"] = () => cancel.promise;
     const renderComposer = (bot: Bot, sending = false, draftReady = true) =>
       mount.render(
         createElement(Composer, {
@@ -454,7 +456,18 @@ describe("durable Move to draft handoff in Composer", () => {
             draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
           },
           draftReady,
-          uploads: [],
+          uploads: uploading
+            ? [
+                {
+                  id: "up",
+                  userId: "one",
+                  botId: "ranch",
+                  status: "queued",
+                  file: new File(["x"], "photo.txt"),
+                  progress: 0,
+                },
+              ]
+            : [],
           refusals: [],
           dismissRefusals: vi.fn(),
           previews: {},
@@ -477,25 +490,97 @@ describe("durable Move to draft handoff in Composer", () => {
 
     await renderComposer(codex);
     await advance(0);
-    expect(texts()).toEqual(["Move me safely"]);
-
-    // Click Move to draft -> DELETE is in flight
     await press("Move queued message 1 to draft");
-
-    // User switches to another bot (whose harness doesn't even mount LiveQueue) before DELETE resolves
-    await renderComposer(botB);
-    expect(draftsByBot.kitchen!.text).toBe("Kitchen draft");
-
-    // DELETE resolves while user is on Kitchen
-    await act(async () => {
-      resolveCancel({ body: { items: [] } });
-    });
-    // Kitchen's draft is untouched
-    expect(draftsByBot.kitchen!.text).toBe("Kitchen draft");
-    // User switches back to Ranch -> staged message merges cleanly into Ranch's draft
+    expect(calls.some(({ call }) => call.startsWith("DELETE"))).toBe(false);
+    expect(mount.container.textContent).toContain("Free 1 attachment slot");
+    uploading = false;
     await renderComposer(codex);
-    expect(draftsByBot.ranch!.text).toBe("Existing note\n\nMove me safely");
+    await press("Move queued message 1 to draft");
+    draftsByBot.ranch = { ...draftsByBot.ranch, attachments: [...files, file("late")] };
+    await renderComposer(codex);
+    await act(async () => cancel.resolve({ body: { items: [] } }));
+    expect(draftsByBot.ranch.text).toBe("Note");
+    expect(mount.container.textContent).toContain("Free 1 attachment slot");
+    draftsByBot.ranch = { ...draftsByBot.ranch, attachments: files };
+    await renderComposer(codex);
+    expect(draftsByBot.ranch.text).toBe("Note\n\nWhole move");
+    expect(draftsByBot.ranch.attachments).toEqual([...files, file("extra")]);
   });
+  it.each(["another assistant", "a panel without a composer"])(
+    "keeps a queued message when opening %s before cancellation finishes",
+    async (destination) => {
+      const draftsByBot: Record<string, Draft> = {
+        ranch: { botId: "ranch", userId: "one", text: "Existing note", attachments: [] },
+        kitchen: { botId: "kitchen", userId: "one", text: "Kitchen draft", attachments: [] },
+      };
+      let resolveCancel!: (reply: Reply) => void;
+      routes["GET /api/bots/ranch/queue"] = () => ({
+        body: { items: [{ id: "q1", text: "Move me safely" }] },
+      });
+      routes["DELETE /api/bots/ranch/queue/q1"] = () =>
+        new Promise<Reply>((resolve) => {
+          resolveCancel = resolve;
+        });
+
+      const renderComposer = (bot: Bot, sending = false, draftReady = true) =>
+        mount.render(
+          createElement(Composer, {
+            boot: fullBoot,
+            selected: bot,
+            botId: bot.id,
+            prompts: [],
+            state: "working",
+            active: true,
+            connectionLost: false,
+            connectionShown: false,
+            draft: draftsByBot[bot.id]!,
+            setDraft: (update) => {
+              draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
+            },
+            draftReady,
+            uploads: [],
+            refusals: [],
+            dismissRefusals: vi.fn(),
+            previews: {},
+            uploading: false,
+            upload: vi.fn(),
+            retryUpload: vi.fn(),
+            cancelUpload: vi.fn(),
+            pending: null,
+            receipt: null,
+            sending,
+            send: vi.fn(async () => {}),
+            retry: vi.fn(),
+            discard: vi.fn(),
+            reviewed: false,
+            setReviewed: vi.fn(),
+            stopping: false,
+            onStop: vi.fn(),
+          }),
+        );
+
+      await renderComposer(codex);
+      await advance(0);
+      expect(texts()).toEqual(["Move me safely"]);
+
+      // Click Move to draft -> DELETE is in flight
+      await press("Move queued message 1 to draft");
+
+      if (destination === "another assistant") await renderComposer(botB);
+      else await mount.render(createElement("div"));
+      expect(draftsByBot.kitchen!.text).toBe("Kitchen draft");
+
+      // Cancellation resolves with no composer for the original assistant.
+      await act(async () => {
+        resolveCancel({ body: { items: [] } });
+      });
+      expect(draftsByBot.ranch!.text).toBe("Existing note");
+      expect(draftsByBot.kitchen!.text).toBe("Kitchen draft");
+      // User switches back to Ranch -> staged message merges cleanly into Ranch's draft
+      await renderComposer(codex);
+      expect(draftsByBot.ranch!.text).toBe("Existing note\n\nMove me safely");
+    },
+  );
 
   it("preserves cancelled queued message when a send starts before DELETE resolves, and merges once sending ends", async () => {
     let draft: Draft = { botId: "ranch", userId: "one", text: "", attachments: [] };
@@ -562,3 +647,35 @@ describe("durable Move to draft handoff in Composer", () => {
     expect(draft.text).toBe("Do not drop me");
   });
 });
+
+it.each([true, false])(
+  "clears only the completed stop when chats overlap, first finishes first %s",
+  async (inOrder) => {
+    const a = deferredReply<Reply>(),
+      b = deferredReply<Reply>();
+    routes["POST /api/bots/a/stop"] = () => a.promise;
+    routes["POST /api/bots/b/stop"] = () => b.promise;
+    const report = vi.fn();
+    function Controls({ id }: { id: string }) {
+      const { stopping, stop } = useStopResponse(id, report);
+      return createElement("button", { disabled: stopping, onClick: () => stop() }, "Stop");
+    }
+    const show = (id: string) => mount.render(createElement(Controls, { id }));
+    const control = () => mount.container.querySelector("button")!;
+    await show("a");
+    await act(async () => control().click());
+    await show("b");
+    await act(async () => control().click());
+    await show("a");
+    expect(control().disabled).toBe(true);
+    await show(inOrder ? "b" : "a");
+    await act(async () => (inOrder ? a : b).resolve({ status: 400, body: { error: "Wrong run" } }));
+    expect(report).not.toHaveBeenCalled();
+    expect(control().disabled).toBe(true);
+    await show(inOrder ? "a" : "b");
+    expect(control().disabled).toBe(false);
+    await act(async () => (inOrder ? b : a).resolve({ body: {} }));
+    await show(inOrder ? "b" : "a");
+    expect(control().disabled).toBe(false);
+  },
+);

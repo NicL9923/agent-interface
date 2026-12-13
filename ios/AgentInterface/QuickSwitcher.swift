@@ -2,9 +2,10 @@ import SwiftUI
 
 /// A place the quick switcher can open.
 enum QuickSwitchTarget: Hashable {
-  case bot(String), room(String), today, search, usage, settings
+  case bot(String), room(String), today, search, outputs, usage, settings
   /// The typed words go into this assistant's draft, the main assistant's.
   case ask(String, String)
+  case mainAction(MainAction)
 }
 
 /// What the quick switcher lists for a query: matching assistants, pinned first, then the
@@ -19,6 +20,7 @@ enum QuickSwitch {
   static let places: [Entry] = [
     Entry(target: .today, title: "Today", symbol: "calendar"),
     Entry(target: .search, title: "Search & saved", symbol: "magnifyingglass"),
+    Entry(target: .outputs, title: "Outputs", symbol: "doc.text"),
     Entry(target: .usage, title: "Usage", symbol: "gauge.with.dots.needle.50percent"),
     Entry(target: .settings, title: "Settings", symbol: "gearshape"),
   ]
@@ -33,7 +35,14 @@ enum QuickSwitch {
     let chats = GroupRows.ordered(rooms).filter { matches($0.name) }.map { Entry(target: .room($0.id), title: $0.name, symbol: "bubble.left.and.bubble.right") }
     // With a main assistant, typed words can go straight to it, after everything they name.
     let ask = mainBot.flatMap { bot in needle.isEmpty ? nil : Entry(target: .ask(bot.id, needle), title: "Ask \(bot.name): \u{201C}\(needle)\u{201D}", symbol: "sparkles") }
-    return assistants + chats + places.filter { matches($0.title) } + (ask.map { [$0] } ?? [])
+    var entries = assistants + chats + places.filter { matches($0.title) }
+    if let mainBot {
+      let capture = "Brain dump to \(mainBot.name)"
+      if matches(capture) { entries.append(Entry(target: .mainAction(.capture), title: capture, symbol: "sparkles")) }
+      if matches("New topic channel") { entries.append(Entry(target: .mainAction(.channel), title: "New topic channel", symbol: "number")) }
+    }
+    if let ask { entries.append(ask) }
+    return entries
   }
 }
 
@@ -62,8 +71,11 @@ struct QuickSwitcher: View {
   @State private var detent: PresentationDetent = .large
   @FocusState private var focused: Bool
   private var matching: [QuickSwitch.Entry] {
-    QuickSwitch.entries(query: query, bots: store.bootstrap?.bots ?? [], pinned: store.homePreferences?.favorites ?? [], rooms: store.groupCatalog?.rooms ?? [],
-      main: store.bootstrap?.preferences.mainBotId)
+    let main = store.bootstrap.flatMap { boot in
+      store.mainAssistant.flatMap { MainAssistant.eligible($0, userId: boot.user.id) ? $0.id : nil }
+    }
+    return QuickSwitch.entries(query: query, bots: store.bootstrap?.bots ?? [], pinned: store.homePreferences?.favorites ?? [], rooms: store.groupCatalog?.rooms ?? [],
+      main: main)
   }
   var body: some View {
     let entries = matching
@@ -128,11 +140,13 @@ struct QuickSwitcher: View {
     switch target {
     case .bot(let id): "quickSwitch.\(id)"
     case .today: "quickSwitch.today"
+    case .outputs: "quickSwitch.outputs"
     case .room(let id): "quickSwitch.room.\(id)"
     case .search: "quickSwitch.search"
     case .usage: "quickSwitch.usage"
     case .settings: "quickSwitch.settings"
     case .ask: "quickSwitch.ask"
+    case .mainAction(let action): "quickSwitch.\(action.rawValue)"
     }
   }
 }

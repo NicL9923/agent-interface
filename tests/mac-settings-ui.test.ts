@@ -6,8 +6,12 @@ import { MacSettings, macStatus } from "../src/app/MacSettings";
 import type { LinkedMac, LinkedMacs } from "../src/shared/mac";
 import { button, click, mountRoot } from "./ui-harness";
 
-vi.mock("../src/client-api", async () =>
-  (await import("./helpers/request-mock")).withRequest({ api: vi.fn(), write: vi.fn() }),
+vi.mock("../src/client-api", async (original) =>
+  (await import("./helpers/request-mock")).withRequest({
+    ...(await original<typeof import("../src/client-api")>()),
+    api: vi.fn(),
+    write: vi.fn(),
+  }),
 );
 
 const now = Date.parse("2026-11-08T18:00:00Z");
@@ -61,12 +65,23 @@ describe("Mac status", () => {
 });
 
 describe("Macs in Settings", () => {
-  it("stays hidden while the server has Mac links off or the list cannot be read", async () => {
+  it("hides disabled Macs and retries a failed initial load without inventing an empty list", async () => {
     vi.mocked(api).mockResolvedValueOnce({ available: false, reason: "off", devices: [] });
     expect((await render()).textContent).toBe("");
     vi.mocked(api).mockRejectedValueOnce(new Error("offline"));
-    expect((await render()).textContent).toBe("");
+    const container = await render();
+    expect(container.textContent).toContain("Couldn’t load Macs");
+    expect(container.textContent).not.toContain("No Macs linked");
+    vi.mocked(api).mockResolvedValueOnce(listed([mac({})]));
+    await click("Retry", container);
+    expect(container.textContent).toContain("Studio");
+    vi.mocked(api).mockRejectedValueOnce(new Error("offline"));
+    await click("Refresh", container);
+    expect(container.textContent).toContain("Studio");
+    expect(container.querySelector("time")?.dateTime).toBeTruthy();
     expect(vi.mocked(api).mock.calls.map((call) => call[0])).toEqual([
+      "/mac/devices",
+      "/mac/devices",
       "/mac/devices",
       "/mac/devices",
     ]);

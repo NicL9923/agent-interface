@@ -105,6 +105,31 @@ const contentPrefixes = (user: string) => [
   `agent-interface:group-send:${user}:`,
   `agent-interface:form-reply:${user}:`,
 ];
+/** Only local work without a confirmed server copy needs a sign-out warning. */
+export function hasUnsyncedContent(user: string) {
+  const prefixes = contentPrefixes(user);
+  try {
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (
+        !key ||
+        (key !== groupCreateKey(user) && !prefixes.some((prefix) => key.startsWith(prefix)))
+      )
+        continue;
+      const record = localRead<Draft & { state?: string; elsewhere?: boolean }>(key);
+      if (!record) continue;
+      if (key.startsWith(draftKey(user, ""))) {
+        if (record.dirty || record.otherDraft) return true;
+      } else if (key.startsWith(`agent-interface:form-reply:${user}:`)) {
+        if (!record.elsewhere && (record.state === "editing" || record.state === "checking"))
+          return true;
+      } else return true;
+    }
+  } catch {
+    // The active draft and uploads are also checked in memory.
+  }
+  return false;
+}
 /** Removes the records of `user` that hold their content. Every name includes the account, so no other member's go. */
 export function forgetAccountContent(user: string) {
   const prefixes = contentPrefixes(user),

@@ -41,6 +41,9 @@ struct ComputerWindowView: View {
 @MainActor @Observable final class SecondaryChatModel {
   let botId: String
   var conversation: Conversation?
+  var needsReview: Bool {
+    conversation?.attention?.isEmpty == false || conversation?.confirmations?.isEmpty == false
+  }
   var draft = ""
   var pending: PendingSubmission?
   /// Original untrimmed draft text captured at send time so reconciliation clears the draft cleanly
@@ -247,10 +250,11 @@ struct SecondaryConversationWindow: View {
                   ProgressView("Opening \(bot.name)…").frame(maxWidth: .infinity).padding(32)
                 } else {
                   let messages = (model.conversation?.messages ?? []).filter(\.isConversationVisible)
-                  if messages.isEmpty {
+                  if messages.isEmpty && !model.needsReview {
                     Text("No messages yet.").font(.footnote).foregroundStyle(Palette.muted).frame(maxWidth: .infinity).padding(24)
                   }
                   ForEach(messages) { messageRow($0) }
+                  pendingActions(bot: bot)
                 }
                 Color.clear.frame(height: 1).id("secondary-end")
               }
@@ -262,6 +266,14 @@ struct SecondaryConversationWindow: View {
             }
             .onChange(of: model.conversation?.messages.last?.id) { _, _ in
               proxy.scrollTo("secondary-end", anchor: .bottom)
+            }
+            .safeAreaInset(edge: .bottom) {
+              if model.needsReview {
+                Button("Needs your help. Review", systemImage: "arrow.down.circle") {
+                  proxy.scrollTo("secondary-end", anchor: .bottom)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44).background(.regularMaterial)
+              }
             }
           }
           composer(bot: bot)
@@ -307,6 +319,21 @@ struct SecondaryConversationWindow: View {
     .onChange(of: store.scope) { _, _ in
       model.reset()
       previewFile = nil
+    }
+  }
+
+  @ViewBuilder private func pendingActions(bot: Bot) -> some View {
+    ForEach(model.conversation?.attention ?? []) { request in
+      AttentionView(request: request, botId: bot.id)
+    }
+    ForEach(model.conversation?.confirmations ?? []) { confirmation in
+      ActionConfirmationCardView(
+        confirmation: confirmation, pending: { model.conversation?.confirmations?.contains(confirmation) == true },
+        disabled: !store.connected,
+        onDone: { Task { await model.load(using: store) } }
+      )
+      .padding(14)
+      .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 16))
     }
   }
 

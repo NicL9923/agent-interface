@@ -1,5 +1,26 @@
 import XCTest
 @MainActor final class DiscoveryFlowTests: XCTestCase {
+  func testHouseholdAutomationsAndLargeTextTabSelection() {
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString
+    app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+    app.launch()
+    let link = app.buttons["openAutomations"]
+    XCTAssertTrue(link.waitForExistence(timeout: 15))
+    if !link.canTap { app.swipeUp() }
+    link.tapWhenReady()
+    XCTAssertTrue(app.buttons["refreshAutomations"].waitForExistence(timeout: 10))
+    let automations = app.buttons["discoveryTab.automations"].firstMatch, saved = app.buttons["discoveryTab.saved"]
+    XCTAssertTrue(automations.isSelected)
+    XCTAssertGreaterThanOrEqual(automations.frame.minY, saved.frame.maxY)
+    saved.tapWhenReady()
+    XCTAssertTrue(saved.isSelected)
+    XCTAssertTrue(app.buttons["savedItem-saved-1"].waitForExistence(timeout: 5))
+  }
+
   func testSharedWebpageIsReviewedAndImportedWithoutSending() {
     let app=XCUIApplication();app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_RESET"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_SHARE"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"]=UUID().uuidString;app.launch()
     XCTAssertTrue(app.navigationBars["Review shared content"].waitForExistence(timeout:10),app.debugDescription)
@@ -15,7 +36,7 @@ import XCTest
     let app=XCUIApplication();app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_RESET"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"]=UUID().uuidString;app.launch()
     if !app.buttons["openDiscovery"].waitForExistence(timeout:3) { app.navigationBars.buttons.firstMatch.tap() }
     app.buttons["openDiscovery"].tapWhenReady()
-    XCTAssertTrue(app.buttons["Saved items"].waitForExistence(timeout:5));app.buttons["Saved items"].tap()
+    XCTAssertTrue(app.buttons["discoveryTab.saved"].waitForExistence(timeout:5));app.buttons["discoveryTab.saved"].tap()
     XCTAssertTrue(app.buttons["savedItem-saved-2"].waitForExistence(timeout:5));app.buttons["savedItem-saved-2"].tap()
     let saved=app.staticTexts["Fixture saved reply: brisket on Sunday."]
     expectation(for:NSPredicate(format:"hittable == true"),evaluatedWith:saved);waitForExpectations(timeout:10)
@@ -43,10 +64,16 @@ import XCTest
     for _ in 0..<20 where !(save.canTap && toolbarEnd.exists && save.frame.minY >= toolbarEnd.frame.maxY) { app.swipeDown() }
     XCTAssertTrue(app.staticTexts["Fixture: five easy dinners."].exists,app.debugDescription);save.tap()
     XCTAssertTrue(app.staticTexts["Saved. Find it in Saved items."].waitForExistence(timeout:5));app.buttons["Back to results"].tap()
-    app.buttons["Saved items"].tap();XCTAssertTrue(app.buttons["savedItem-saved-1"].waitForExistence(timeout:5))
+    app.buttons["discoveryTab.saved"].tap();XCTAssertTrue(app.buttons["savedItem-saved-1"].waitForExistence(timeout:5))
     XCTAssertTrue(app.buttons["savedItem-saved-1"].label.contains(" · Conversation · Saved "),app.buttons["savedItem-saved-1"].label);XCTAssertTrue(app.buttons["Remove Saved conversation"].exists)
-    app.buttons["Automations"].tap();XCTAssertTrue(app.staticTexts["Morning report"].waitForExistence(timeout:5));XCTAssertTrue(app.buttons["Pause"].exists)
+    app.buttons["discoveryTab.automations"].tap();XCTAssertTrue(app.staticTexts["Morning report"].waitForExistence(timeout:5));XCTAssertTrue(app.buttons["Pause"].exists)
     XCTAssertTrue(app.buttons["refreshAutomations"].exists);XCTAssertTrue(app.staticTexts["Upcoming work, recent failures, recipients and 30-day usage."].exists)
+    app.buttons["usageTimeframe"].tapWhenReady()
+    app.buttons["Last 7 days"].tapWhenReady()
+    let week = app.staticTexts["Upcoming work, recent failures, recipients and 7-day usage."]
+    XCTAssertTrue(week.waitForExistence(timeout: 5))
+    app.buttons["refreshAutomations"].tapWhenReady()
+    XCTAssertTrue(week.waitForExistence(timeout: 5))
     let attachment=XCTAttachment(screenshot:app.screenshot());attachment.name="Native automation oversight";attachment.lifetime = .keepAlways;add(attachment)
   }
 }

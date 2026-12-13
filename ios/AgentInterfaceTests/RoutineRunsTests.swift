@@ -9,6 +9,17 @@ import XCTest
     RoutineRun(id: id, routineId: routineId, routineName: name, startedAt: startedAt, finishedAt: finishedAt ?? startedAt, status: status)
   }
 
+  func testPreviewUsesPlainWordsAndKeepsFailureOrDeliveryState() {
+    var result = run("one", nil)
+    result.preview = "All **4 certificates** are [valid](https://example.com)."
+    XCTAssertEqual(RoutineRunRules.preview(result), "All 4 certificates are valid.")
+    result.deliveryFailed = true
+    XCTAssertTrue(RoutineRunRules.flagged(result))
+    result.status = .failed
+    result.error = "Retry **tomorrow**"
+    XCTAssertEqual(RoutineRunRules.preview(result), "Retry tomorrow")
+  }
+
   func testDecodesStatusesAndReadsMissingOrNewerOnesAsUnknown() throws {
     let json = #"""
     {"runs":[

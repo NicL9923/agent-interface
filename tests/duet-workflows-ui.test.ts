@@ -141,7 +141,7 @@ it("supports inline Today triage for confirmations, learning proposals, tasks, a
   expect(container.textContent).toContain("Draft vendor comparison");
   expect(container.textContent).toContain("Ready for review");
 
-  await click("Approve");
+  await click("Approve email");
   expect(write).toHaveBeenCalledWith("/bots/sage/confirmations/conf-1", { decision: "approved" });
 
   await click("Mark done");
@@ -182,7 +182,8 @@ it("retains draft edits across Today refreshes and retries only the unanswered a
     { revision: 1, retryDelivery: true },
     "PATCH",
   );
-  await click("Edit");
+  await click("More");
+  await click("Edit task");
   const field = container.querySelector<HTMLInputElement>('[aria-label="Task notes"]')!;
   await typeInto(field, "Unsaved notes");
   vi.mocked(api).mockResolvedValue({
@@ -234,6 +235,140 @@ const task = {
   completedAt: null,
   completedBy: null,
 };
+
+it.each(["working", "done"])(
+  "confirms deletion of a %s task and rejects a stale confirmation",
+  async (status) => {
+    let current = { ...task, status };
+    vi.mocked(api).mockImplementation(async (url) =>
+      url === "/tasks?status=done"
+        ? { tasks: [current] }
+        : { ...today, tasks: status === "done" ? [] : [current] },
+    );
+    vi.mocked(write).mockResolvedValue({ ok: true });
+    await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+    if (status === "done") await click("Completed tasks");
+    await click("More");
+    const trigger = button("Delete task");
+    trigger.focus();
+    await click("Delete task");
+    const dialog = () => container.querySelector("dialog")!;
+    expect(dialog().textContent).toContain("Check fence");
+    expect(document.activeElement).toBe(button("Keep task", dialog()));
+    await click("Keep task");
+    expect(document.activeElement).toBe(trigger);
+    expect(write).not.toHaveBeenCalled();
+    await click("Delete task");
+    current = { ...current, revision: 5, title: "Check gate" };
+    await click("Refresh");
+    expect(button("Delete task", dialog()).disabled).toBe(true);
+    expect(dialog().textContent).toContain("Check gate");
+    await click("Keep task");
+    expect(write).not.toHaveBeenCalled();
+    await click("Delete task");
+    await click("Delete task", dialog());
+    expect(write).toHaveBeenCalledWith("/tasks/fence?revision=5", {}, "DELETE");
+  },
+);
+
+it("names the assignment audience and keeps edits local to the task", async () => {
+  vi.mocked(api).mockResolvedValue(today);
+  vi.mocked(write).mockResolvedValue({ task });
+  await render(
+    createElement(TodayPanel, {
+      bootstrap: { ...bootstrap, bots: [{ ...mainBot, shared: true }] },
+      onOpen: vi.fn(),
+    }),
+  );
+  await click("+ New task");
+  expect(container.textContent).toContain("Shared with your household");
+  await typeInto(
+    container.querySelector<HTMLInputElement>('[aria-label="Task title"]')!,
+    task.title,
+  );
+  vi.mocked(api).mockResolvedValue({ ...today, tasks: [task] });
+  await click("Assign to Sage");
+  expect(write).toHaveBeenCalledWith("/tasks", { botId: "sage", title: task.title, notify: true });
+  expect(container.textContent).toContain("No new recap results");
+  await click("More");
+  await click("Edit task");
+  expect(container.textContent).toContain("Edits update the task only");
+  await typeInto(container.querySelector<HTMLInputElement>('[aria-label="Task notes"]')!, "Cedar");
+  await click("Save");
+  expect(write).toHaveBeenLastCalledWith(
+    "/tasks/fence",
+    { revision: 4, title: task.title, notes: "Cedar" },
+    "PATCH",
+  );
+});
+
+it.each([
+  ["Reopen", { reopen: true }],
+  ["Ask to resume", { resume: true }],
+] as const)("sends the distinct %s command from completed tasks", async (action, change) => {
+  vi.mocked(api).mockImplementation(async (url) =>
+    url === "/tasks?status=done" ? { tasks: [{ ...task, status: "done" }] } : today,
+  );
+  vi.mocked(write).mockResolvedValue({ task });
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  await click("Completed tasks");
+  await click(action);
+  expect(write).toHaveBeenCalledWith("/tasks/fence", { revision: 4, ...change }, "PATCH");
+});
+
+it("separates the check-in schedule from quiet notifications and a timed alarm", async () => {
+  const preferences = {
+    ...bootstrap.preferences,
+    checkIns: { enabled: true, everyHours: 2, timezone: "America/Chicago" },
+    notifications: { timezone: "UTC", quietStart: "12:00", quietEnd: "14:00", batchMinutes: 5 },
+  };
+  vi.mocked(api).mockResolvedValue({
+    ...today,
+    tasks: [{ ...task, followUpAt: "2026-11-27T04:00:00Z" }],
+  });
+  await render(
+    createElement(TodayPanel, { bootstrap: { ...bootstrap, preferences }, onOpen: vi.fn() }),
+  );
+  await click("Reschedule");
+  expect(container.textContent).toContain("Check-ins pause during quiet hours");
+  expect(container.textContent).toContain("separate alarm");
+  const local = new Date("2026-11-27T13:00:00Z");
+  await typeInto(
+    container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!,
+    new Date(local.getTime() - local.getTimezoneOffset() * 60000).toISOString().slice(0, 16),
+  );
+  expect(container.textContent).toContain("Check-ins run about every 2 hours");
+  expect(container.textContent).toContain("Notifications are quiet");
+});
+
+it("shows one next action for a due question and browses the rest of the open tasks", async () => {
+  const question = { ...task, status: "needs_input", followUpAt: "2020-01-01T00:00:00Z" };
+  vi.mocked(api).mockImplementation(async (url) =>
+    url === "/tasks?status=open&offset=50"
+      ? { tasks: [{ ...task, id: "last", title: "Last task" }] }
+      : {
+          ...today,
+          tasks: [question],
+          taskCounts: { open: 51, completed: 2, due: 1, decisions: 0 },
+          nextTaskOffset: 50,
+        },
+  );
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  const summary = container.querySelector(".today-summary")!;
+  expect(summary.textContent).toContain("51 open tasks");
+  expect(summary.textContent).toContain("0 decisions");
+  expect(summary.textContent).toContain("1 follow-up due");
+  const card = container.querySelector("article")!;
+  expect(card.querySelector("button")?.textContent).toBe("Reply");
+  expect(card.textContent).not.toContain("Delete");
+  await click("Later", card);
+  expect(card.textContent).toContain("Check-ins are off");
+  await click("Cancel", card);
+  await click("Show more open tasks");
+  expect(container.textContent).toContain("Last task");
+  expect(container.querySelectorAll("h3")).toHaveLength(0);
+  expect(container.querySelector("h2")?.textContent).toContain("Next actions");
+});
 
 it("reviews individual proposals from the brief, keeping source navigation and external handoff separate", async () => {
   const cards = [email, proposal];
@@ -398,7 +533,7 @@ it("moves a follow-up ahead of decisions when due even if the server returns an 
   const summary = container.querySelector(".today-summary")!;
   expect(summary.textContent).toContain("2 decisions");
   expect(summary.textContent).toContain("0 follow-ups due");
-  expect(summary.textContent).toContain("1 completed");
+  expect(summary.textContent).toContain("1 recap result");
   expect(container.querySelector("article")?.textContent).toContain("Review plan");
   await click("Reschedule");
   const picker = container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
@@ -415,7 +550,7 @@ it("moves a follow-up ahead of decisions when due even if the server returns an 
   expect(document.activeElement).toBe(first);
   await click("2 decisions", summary);
   expect(document.activeElement?.textContent).toContain("Review plan");
-  await click("1 completed", summary);
+  await click("1 recap result", summary);
   expect(document.activeElement?.textContent).toContain("Since you were away");
 });
 

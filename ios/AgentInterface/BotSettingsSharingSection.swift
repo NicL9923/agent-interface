@@ -194,6 +194,7 @@ extension BotSettingsView {
       value.confirmModel = confirmed
       let created: Bot = try await api.write("/bots", value, method: "POST")
       guard store.scope == startedScope, store.api === api else { return }
+      onPersonalCreated?(created.id)
       if let servers = created.enabledMcpServers { form.enabledMcpServers = servers }
       savedForm = form
       do {

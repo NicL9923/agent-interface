@@ -264,7 +264,7 @@ export function createNativeExperienceHandler({
           store.nativeRoutines.trialReceipt(requestId, senderId, routineId, bot.id);
         const previous = read();
         if (previous) return previous as ExperienceResult<R["operation"]>;
-        if (input.operation === "run_receipt") throw new NotFound("Trial receipt not found.");
+        if (input.operation === "run_receipt") throw new NotFound("Run receipt not found.");
         runRoutineNow(routineId, { requestId, senderId, botId: bot.id });
         return read()! as ExperienceResult<R["operation"]>;
       }

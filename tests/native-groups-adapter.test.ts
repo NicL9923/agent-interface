@@ -1,3 +1,11 @@
+import cookie from "@fastify/cookie";
+import Fastify from "fastify";
+import { installAuth } from "../src/server/auth.js";
+import { installCollaborationRoutes } from "../src/server/collaboration.js";
+import { loadConfig } from "../src/server/config.js";
+import { errorHandler } from "../src/server/http-error.js";
+import { fakeRuntime, signIn } from "./helpers/server.js";
+import { botFixture } from "./helpers/runtime-fixtures.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InvalidInput, NotFound } from "../src/shared/errors.js";
@@ -86,6 +94,130 @@ async function waitUntil(check: () => Promise<boolean>, what: string) {
   }
   throw new Error(`Timed out waiting for ${what}.`);
 }
+
+it("binds household consent to the reviewed roster and audience before exposing existing messages, file references and notes", async () => {
+  const { store, adapter } = setup();
+  const app = Fastify();
+  const origin = "https://groups.invalid";
+  await app.register(cookie);
+  await installAuth(
+    app,
+    store,
+    loadConfig({
+      NODE_ENV: "production",
+      APP_ORIGIN: origin,
+      GOOGLE_CLIENT_ID: "fixture",
+      HOUSEHOLD_EMAILS: "one@example.invalid,two@example.invalid",
+    }),
+  );
+  app.setErrorHandler(errorHandler({ production: true }));
+  const runtime = fakeRuntime({
+    listBots: async () => ["alpha", "beta", "gamma"].map((id) => botFixture({ id })),
+    routines: async () => [],
+    groupRequest: (input) => adapter.handle(input),
+  });
+  await installCollaborationRoutes(app, runtime, store);
+  const one = signIn(store, origin, "one");
+  const two = signIn(store, origin, "two");
+  store.presentations.savePresentation("gamma", { shared: false, ownerId: "one" });
+  store.presentations.savePresentation("beta", { shared: false });
+  const currentBotIds = ["alpha", "gamma"];
+  const botIds = ["alpha", "beta"];
+  const rosterReview = {
+    currentBotIds,
+    proposedBotIds: botIds,
+    currentAudience: "private",
+    proposedAudience: "household",
+    shareConversation: true,
+  };
+  store.nativeGroups.createRoom({
+    id: "crew",
+    name: "Crew",
+    createdBy: "one",
+    leadBotId: "alpha",
+    memberBotIds: currentBotIds,
+  });
+  store.nativeGroups.setRoomContextExtras("crew", { notes: "Earlier notes", routing: "everyone" });
+  store.nativeGroups.appendMessage({
+    roomId: "crew",
+    senderId: "one",
+    senderKind: "human",
+    senderName: "One",
+    text: "Earlier message",
+    threadId: null,
+    round: 0,
+    mentions: [],
+    files: [{ id: "letter", name: "letter.txt", mime: "text/plain" }],
+  });
+  const url = "/api/groups/crew";
+  const patch = (review?: unknown, ids = botIds) =>
+    app.inject({
+      method: "PATCH",
+      url,
+      headers: one,
+      payload: { requestId: randomUUID(), botIds: ids, rosterReview: review },
+    });
+  const other = (suffix = "") => app.inject({ url: url + suffix, headers: two });
+  try {
+    for (const review of [undefined, { ...rosterReview, shareConversation: false }]) {
+      const result = await patch(review);
+      expect(result.statusCode).toBe(409);
+      expect(result.json().code).toBe("group_sharing_required");
+    }
+    for (const changed of [
+      { currentBotIds: ["beta", "gamma"] },
+      { proposedBotIds: ["alpha", "gamma"] },
+      { currentAudience: "household" },
+      { proposedAudience: "private" },
+    ]) {
+      expect((await patch({ ...rosterReview, ...changed })).json().code).toBe(
+        "group_roster_changed",
+      );
+    }
+    expect((await patch({ ...rosterReview, shareConversation: "yes" })).statusCode).toBe(400);
+    // Two callers opened the same private roster. A queued confirmation cannot overwrite the first edit.
+    const [first, stale] = await Promise.all([
+      patch(undefined, ["alpha", "beta", "gamma"]),
+      patch(rosterReview),
+    ]);
+    expect(first.statusCode).toBe(200);
+    expect(stale.json().code).toBe("group_roster_changed");
+    expect((await other()).statusCode).toBe(404);
+    expect((await other("/log")).statusCode).toBe(404);
+    expect(
+      (await patch({ ...rosterReview, currentBotIds: ["alpha", "beta", "gamma"] })).statusCode,
+    ).toBe(200);
+    // A still-open private settings editor must not post its draft into the now-shared room.
+    const context = (expectedRoster: unknown) =>
+      app.inject({
+        method: "POST",
+        url: url + "/context",
+        headers: one,
+        payload: {
+          requestId: randomUUID(),
+          notes: "Private draft",
+          purpose: "",
+          leadMemberId: null,
+          expectedRoster,
+        },
+      });
+    for (const expectedRoster of [
+      { botIds, audience: "private" },
+      { botIds: currentBotIds, audience: "household" },
+    ]) {
+      const staleNotes = await context(expectedRoster);
+      expect(staleNotes.statusCode).toBe(409);
+      expect(staleNotes.json().code).toBe("group_roster_changed");
+    }
+    expect((await other()).json().context.notes).toBe("Earlier notes");
+    expect((await other("/log")).json().events[0].payload).toMatchObject({
+      text: "Earlier message",
+      files: [{ id: "letter", name: "letter.txt" }],
+    });
+  } finally {
+    await app.close();
+  }
+});
 
 describe("native group adapter", () => {
   it("lists, creates idempotently, and refuses rooms with fewer than two assistants", async () => {

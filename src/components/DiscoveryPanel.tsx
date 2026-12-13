@@ -1,7 +1,7 @@
 import type { SaveItem } from "../shared/api";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
-import { useAction } from "../app/use-action";
+import { useAction, type ActionContext } from "../app/use-action";
 import { useStableCallback } from "../app/use-stable-callback";
 import { FormMessage } from "./ui/form-message";
 import { NativeSelect } from "./ui/native-select";
@@ -63,7 +63,7 @@ export function DiscoveryPanel({
   });
   const [query, setQuery] = useState("");
   const [botFilter, setBotFilter] = useState("");
-  const [usageDays, setUsageDays] = useState<7 | 30 | 90>(30);
+  if (botFilter && !bootstrap.bots.some((bot) => bot.id === botFilter)) setBotFilter("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
   const [saved, setSaved] = useState<SavedItem[]>([]);
@@ -75,6 +75,9 @@ export function DiscoveryPanel({
   const searchInput = useRef<HTMLInputElement>(null);
   const activeTab = useRef<HTMLButtonElement>(null);
   const returning = useRef(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const resultPosition = useRef({ top: 0, index: -1 });
+  const openingHistory = useRef(false);
   const name = (id: string, fallback = "Assistant") =>
     bootstrap.bots.find((bot) => bot.id === id)?.name || fallback;
   const pinKey = (bot: string, session: string, message?: string) =>
@@ -88,6 +91,7 @@ export function DiscoveryPanel({
   const { busy, error, notice, run, setNotice, reset } = useAction();
   const changeTab = useStableCallback((next: typeof tab) => {
     reset();
+    openingHistory.current = false;
     setSavingKey(null);
     setPage(null);
     setTab(next);
@@ -106,7 +110,18 @@ export function DiscoveryPanel({
     changeTab(tabRequest.tab);
   }, [tabRequest, changeTab]);
   // Each search outdates the ones before it, so a slow answer for older words never replaces newer results.
-  const searchSeq = useRef(0);
+  const pendingSearch = useRef<AbortController | null>(null);
+  const [searchNotice, setSearchNotice] = useState("");
+  // Activity disconnects effects while a chat covers the list. Invalidate reads even if
+  // a response is already queued, and allow the next panel action to start immediately.
+  useEffect(
+    () => () => {
+      pendingSearch.current?.abort();
+      openingHistory.current = false;
+      reset();
+    },
+    [reset],
+  );
   const searched = useRef("");
   const missing = useRef({ bots: new Set<string>(), routines: false });
   const [searchedKey, setSearchedKey] = useState("");
@@ -114,8 +129,19 @@ export function DiscoveryPanel({
   const [searchError, setSearchError] = useState("");
   const find = useStableCallback(
     async (text: string, filterBot: string = botFilter, cursor?: string) => {
-      const seq = ++searchSeq.current;
+      if (!text.trim()) return;
+      if (openingHistory.current) {
+        reset();
+        openingHistory.current = false;
+      }
+      pendingSearch.current?.abort();
+      const controller = new AbortController();
+      pendingSearch.current = controller;
       const key = `${text.trim()}\0${filterBot}`;
+      if (key !== searched.current) {
+        setHits([]);
+        setSearchNotice("");
+      }
       searched.current = key;
       if (!cursor) setNextCursor(undefined);
       setSearchedKey(key);
@@ -123,13 +149,14 @@ export function DiscoveryPanel({
       setSearchError("");
       try {
         const result = await request("GET /search", {
+          signal: controller.signal,
           query: {
             q: text.trim(),
             ...(filterBot ? { botId: filterBot } : {}),
             ...(cursor ? { cursor } : {}),
           },
         });
-        if (seq !== searchSeq.current) return;
+        if (controller.signal.aborted) return;
         setHits((current) => (cursor ? [...current, ...result.hits] : result.hits));
         setNextCursor(result.nextCursor);
         // A later page cannot fill gaps above its cursor.
@@ -142,13 +169,16 @@ export function DiscoveryPanel({
             : "",
           missing.current.routines ? "Routine results may be incomplete." : "",
         ].filter(Boolean);
-        setNotice(
+        setSearchNotice(
           warnings.join(" ") || (cursor || result.hits.length ? "" : "No matching conversations."),
         );
       } catch (cause) {
-        if (seq === searchSeq.current) setSearchError((cause as Error).message);
+        if (!controller.signal.aborted) setSearchError((cause as Error).message);
       } finally {
-        if (seq === searchSeq.current) setSearching(false);
+        if (!controller.signal.aborted) {
+          pendingSearch.current = null;
+          setSearching(false);
+        }
       }
     },
   );
@@ -156,15 +186,26 @@ export function DiscoveryPanel({
   useEffect(() => {
     const text = query.trim();
     const key = `${text}\0${botFilter}`;
-    if (tab !== "search" || key !== searched.current) {
-      searchSeq.current++;
+    if (pendingSearch.current && (pendingSearch.current.signal.aborted || tab !== "search")) {
+      pendingSearch.current?.abort();
+      pendingSearch.current = null;
+      if (!hits.length) searched.current = "";
+      setSearching(false);
+    }
+    if (key !== searched.current) {
+      pendingSearch.current?.abort();
+      pendingSearch.current = null;
+      if (openingHistory.current) {
+        reset();
+        openingHistory.current = false;
+      }
       searched.current = "";
       setSearching(false);
       setSearchError("");
       setSearchedKey("");
       setNextCursor(undefined);
       setHits([]);
-      if (tab === "search") setNotice("");
+      setSearchNotice("");
     }
     if (tab !== "search" || key === searched.current) return;
     if (text.length < SEARCH_MIN_CHARS) return;
@@ -173,7 +214,7 @@ export function DiscoveryPanel({
       if (key !== searched.current) void find(text, botFilter);
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [query, botFilter, tab, find, setNotice]);
+  }, [query, botFilter, tab, find, reset, hits.length]);
   // A pointer user opens search to type. On touch, focusing would cover the page with the keyboard.
   useEffect(() => {
     if (window.matchMedia?.("(pointer: fine)").matches) searchInput.current?.focus();
@@ -184,19 +225,25 @@ export function DiscoveryPanel({
     lastSearchId.current = search.id;
     changeTab("search");
     setQuery(search.text);
-    if (search.text.trim()) void find(search.text);
+    setBotFilter("");
+    if (search.text.trim()) void find(search.text, "");
   }, [search, changeTab, find]);
   const live = (hit: { botId: string; sessionId?: string; messageId?: string }) =>
     !!onOpenMessage &&
     !!hit.messageId &&
     !!hit.sessionId &&
     bootstrap.bots.find((bot) => bot.id === hit.botId)?.sessionId === hit.sessionId;
-  const [prevLoadScope, setPrevLoadScope] = useState(`${tab}\0${usageDays}`);
-  const loadScope = `${tab}\0${usageDays}`;
-  if (prevLoadScope !== loadScope) {
-    setPrevLoadScope(loadScope);
-    setPage(null);
-  }
+  // Change the picker, caption and rows together, only after a successful read.
+  const usageDays = overview?.days ?? 30;
+  const loadOverview = useStableCallback(
+    async ({ current }: ActionContext, days: number = usageDays) => {
+      const result = await request(
+        "GET /automations",
+        days === 30 ? undefined : { query: { days } },
+      );
+      if (current()) setOverview({ ...result, days: result.days ?? days });
+    },
+  );
   useEffect(() => {
     void run(async ({ current }) => {
       if (tab === "saved") {
@@ -212,15 +259,9 @@ export function DiscoveryPanel({
           );
         }
       }
-      if (tab === "automations") {
-        const value = await request(
-          "GET /automations",
-          usageDays === 30 ? undefined : { query: { days: usageDays } },
-        );
-        if (current()) setOverview(value);
-      }
+      if (tab === "automations") await loadOverview({ current });
     });
-  }, [tab, usageDays, bootstrap.user.id, run]);
+  }, [tab, bootstrap.user.id, run, loadOverview]);
   async function history(
     botId: string,
     sessionId: string,
@@ -230,6 +271,7 @@ export function DiscoveryPanel({
     title?: string,
   ) {
     await run(async ({ current }) => {
+      if (!page) openingHistory.current = true;
       const params = { botId, sessionId };
       let value: HistoryPage;
       try {
@@ -251,6 +293,7 @@ export function DiscoveryPanel({
       messageId = value.targetMessageId ?? messageId;
       if (messageId && !value.messages.some((message) => message.id === messageId))
         throw new Error("This saved reply is unavailable. Its original history changed.");
+      openingHistory.current = false;
       setSavedMessage(messageId);
       setPageTitle(
         title ||
@@ -270,7 +313,10 @@ export function DiscoveryPanel({
   }, [page, savedMessage]);
   useEffect(() => {
     if (!page && returning.current) {
-      activeTab.current?.focus();
+      const { top, index } = resultPosition.current;
+      const row = panel.current?.querySelectorAll<HTMLElement>(".today-row")[index];
+      if (panel.current) panel.current.scrollTop = top;
+      (row ?? activeTab.current)?.focus({ preventScroll: true });
       returning.current = false;
     }
   }, [page]);
@@ -342,16 +388,29 @@ export function DiscoveryPanel({
     [bootstrap.bots, page],
   );
   return (
-    <div className="discovery-panel mx-auto min-h-0 flex-1 box-border w-full max-w-[960px] overflow-y-auto [--discovery-padding:24px] [padding:var(--discovery-padding)_clamp(16px,5vw,64px)] max-[600px]:[--discovery-padding:16px] max-[600px]:p-[var(--discovery-padding)] [&>h3]:mt-8 [&_h2]:mt-[18px] [&_h2]:mb-1.5 [&_h2]:text-lg [&_h3]:m-0 [&_h3]:mb-1 [&_h3]:text-[0.9375rem] [&_button:not(.today-row)]:px-3 [&_button:not(.today-row)]:py-[7px] [&_button:not(.today-row)]:text-[0.8125rem] max-[600px]:[&_button:not(.today-row)]:min-h-[44px] [&_.today-row-copy_small]:text-[0.8125rem] [&_.today-row-copy_small]:leading-normal">
+    <div
+      ref={panel}
+      onClickCapture={(event) => {
+        if (page) return;
+        const row = (event.target as Element).closest(".today-row");
+        if (!row) return;
+        const container = event.currentTarget;
+        resultPosition.current = {
+          top: container.scrollTop,
+          index: Array.from(container.querySelectorAll(".today-row")).indexOf(row),
+        };
+      }}
+      className="discovery-panel @container [overflow-wrap:anywhere] mx-auto min-h-0 flex-1 box-border w-full max-w-[960px] overflow-y-auto [--discovery-padding:24px] [padding:var(--discovery-padding)_clamp(16px,5vw,64px)] max-[600px]:[--discovery-padding:16px] max-[600px]:p-[var(--discovery-padding)] [&_.history-heading_h2]:mt-[18px] [&_.history-heading_h2]:mb-1.5 [&_.history-heading_h2]:text-lg [&_h2]:m-0 [&_h2]:mb-1 [&_h2]:text-[0.9375rem] [&_button:not(.today-row)]:px-3 [&_button:not(.today-row)]:py-[7px] [&_button:not(.today-row)]:text-[0.8125rem] max-[600px]:[&_button:not(.today-row)]:min-h-[44px] [&_.today-row-copy_small]:text-[0.8125rem] [&_.today-row-copy_small]:leading-normal"
+    >
       <nav
-        className="view-tabs mb-[18px] inline-flex gap-0.5 rounded-[11px] border border-line bg-rail p-[3px] max-[600px]:flex"
+        className="view-tabs mb-[18px] flex flex-col gap-0.5 @min-[22rem]:inline-flex @min-[22rem]:flex-row rounded-[11px] border border-line bg-rail p-[3px]"
         aria-label="Search, saved items and automations"
       >
         {(["search", "saved", "automations"] as const).map((value) => (
           <button
             key={value}
             ref={tab === value ? activeTab : undefined}
-            className="rounded-lg border-0 px-3.5 py-1.5 text-muted-text aria-pressed:bg-raised aria-pressed:text-ink aria-pressed:shadow-[0_1px_3px_#0000001a] max-[600px]:flex-1"
+            className="min-w-0 whitespace-normal rounded-lg border-0 px-3.5 py-1.5 text-muted-text aria-pressed:bg-raised aria-pressed:text-ink aria-pressed:shadow-[0_1px_3px_#0000001a] max-[600px]:flex-1"
             aria-pressed={tab === value}
             onClick={() => changeTab(value)}
           >
@@ -359,8 +418,11 @@ export function DiscoveryPanel({
           </button>
         ))}
       </nav>
-      {!page && (error || searchError) && (
+      {!page && (error || (tab === "search" && searchError)) && (
         <FormMessage tone="error">{error || searchError}</FormMessage>
+      )}
+      {!page && tab === "search" && searchNotice && (
+        <FormMessage tone="notice">{searchNotice}</FormMessage>
       )}
       {notice && <FormMessage tone="notice">{notice}</FormMessage>}
       {busy && <p role="status">Loading...</p>}
@@ -513,7 +575,7 @@ export function DiscoveryPanel({
                 </div>
                 {bootstrap.bots.length > 1 && (
                   <NativeSelect
-                    className="min-w-0 max-w-[36%] phone:max-w-none phone:flex-1"
+                    className="min-w-0 max-w-[36%] phone:max-w-none phone:flex-[1_1_10rem]"
                     aria-label="Filter search by assistant"
                     value={botFilter}
                     onChange={(event) => setBotFilter(event.target.value)}
@@ -571,7 +633,7 @@ export function DiscoveryPanel({
                         {hit.updatedAt && (
                           <>
                             {" "}
-                            <span className="discovery-meta-part inline-block whitespace-nowrap">
+                            <span className="discovery-meta-part inline-block max-w-full">
                               · Updated <When value={hit.updatedAt} />
                             </span>
                           </>
@@ -640,7 +702,7 @@ export function DiscoveryPanel({
                           : item.messageId
                             ? "Reply"
                             : "Conversation"}{" "}
-                        <span className="discovery-meta-part inline-block whitespace-nowrap">
+                        <span className="discovery-meta-part inline-block max-w-full">
                           · Saved <When value={item.createdAt} />
                         </span>
                       </small>
@@ -651,8 +713,9 @@ export function DiscoveryPanel({
                     aria-label={`Remove ${item.title}`}
                     disabled={busy}
                     onClick={() =>
-                      void run(async () => {
+                      void run(async ({ current }) => {
                         await request("DELETE /saved/:id", { params: { id: item.id } });
+                        if (!current()) return;
                         setSaved(saved.filter((row) => row.id !== item.id));
                         if (item.kind === "session" && item.sessionId)
                           setPinned((previous) => {
@@ -671,16 +734,11 @@ export function DiscoveryPanel({
           )}
           {tab === "automations" && (
             <>
-              <div className="discovery-toolbar flex items-center justify-between gap-3">
+              <div className="discovery-toolbar flex flex-wrap items-center justify-between gap-3">
                 <p className="muted discovery-hint mt-2 mb-3">
-                  Upcoming work, recent failures, recipients and 30-day usage.
+                  Upcoming work, recent failures, recipients and {usageDays}-day usage.
                 </p>
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async () => setOverview(await request("GET /automations")))
-                  }
-                >
+                <button disabled={busy} onClick={() => void run(loadOverview)}>
                   Refresh
                 </button>
               </div>
@@ -689,7 +747,7 @@ export function DiscoveryPanel({
                   className="automation-row border-b border-line py-3.5 [overflow-wrap:anywhere] [&>strong]:text-[0.9375rem] [&_p:not(.form-error)]:my-0.5 [&_p:not(.form-error)]:text-sm [&_p:not(.form-error)]:leading-[1.6] [&_p:not(.form-error)]:text-muted-text"
                   key={row.id}
                 >
-                  <h3>{row.name}</h3>
+                  <h2>{row.name}</h2>
                   <p>
                     {name(row.botId)} ·{" "}
                     <span
@@ -748,7 +806,7 @@ export function DiscoveryPanel({
                       <button
                         disabled={busy}
                         onClick={() =>
-                          void run(async () => {
+                          void run(async (context) => {
                             const { stopped } = await request("POST /routines/:id/stop", {
                               params: { id: row.id },
                             });
@@ -757,7 +815,7 @@ export function DiscoveryPanel({
                                 ? `Stopped ${row.name}.`
                                 : `${row.name} had already finished.`,
                             );
-                            setOverview(await request("GET /automations"));
+                            await loadOverview(context);
                           })
                         }
                       >
@@ -781,17 +839,13 @@ export function DiscoveryPanel({
                           <button
                             disabled={busy}
                             onClick={() =>
-                              void run(async () => {
+                              void run(async (context) => {
                                 await request("POST /routines/:id/run", {
                                   params: { id: row.id },
                                   body: { requestId: crypto.randomUUID() },
                                 });
                                 setNotice(`Started ${row.name}.`);
-                                setOverview(
-                                  await request("GET /automations", {
-                                    query: { days: usageDays },
-                                  }),
-                                );
+                                await loadOverview(context);
                               })
                             }
                           >
@@ -801,16 +855,12 @@ export function DiscoveryPanel({
                         <button
                           disabled={busy}
                           onClick={() =>
-                            void run(async () => {
+                            void run(async (context) => {
                               await request("PATCH /routines/:id/state", {
                                 params: { id: row.id },
                                 body: { enabled: !row.enabled },
                               });
-                              setOverview(
-                                await request("GET /automations", {
-                                  query: { days: usageDays },
-                                }),
-                              );
+                              await loadOverview(context);
                             })
                           }
                         >
@@ -836,11 +886,15 @@ export function DiscoveryPanel({
                 </p>
               )}
               <div className="today-section-heading">
-                <h3>Usage over {usageDays} days</h3>
+                <h2>Usage over {usageDays} days</h2>
                 <NativeSelect
                   aria-label="Usage timeframe"
                   value={String(usageDays)}
-                  onChange={(event) => setUsageDays(Number(event.target.value) as 7 | 30 | 90)}
+                  disabled={busy}
+                  onChange={(event) => {
+                    const days = Number(event.target.value);
+                    void run((context) => loadOverview(context, days));
+                  }}
                 >
                   <option value="7">Last 7 days</option>
                   <option value="30">Last 30 days</option>
@@ -851,7 +905,7 @@ export function DiscoveryPanel({
                 Recorded main-session usage. Estimates and provider invoices may differ. Auxiliary
                 calls are not included.
               </p>
-              <Usage rows={overview?.usage || []} name={name} />
+              <Usage days={usageDays} rows={overview?.usage || []} name={name} />
               {!!overview?.unavailableBots.length && (
                 <p role="status">
                   Usage unavailable for {overview.unavailableBots.length} assistant(s).
@@ -864,7 +918,15 @@ export function DiscoveryPanel({
     </div>
   );
 }
-function Usage({ rows, name }: { rows: UsageSummary[]; name: (id: string) => string }) {
+function Usage({
+  rows,
+  name,
+  days,
+}: {
+  days: number;
+  rows: UsageSummary[];
+  name: (id: string) => string;
+}) {
   const cost = (value: number | null) => (value === null ? "Unknown" : `$${value.toFixed(2)}`);
   const reported = (row: UsageSummary) =>
     cost(row.actualCost) + (row.actualCost !== null && row.partial ? " (partial)" : "");
@@ -872,7 +934,7 @@ function Usage({ rows, name }: { rows: UsageSummary[]; name: (id: string) => str
     <>
       <div className="usage-table-wrapper overflow-x-auto max-[600px]:hidden">
         <table className="usage-table w-full border-collapse text-sm tabular-nums [&_td]:border-b [&_td]:border-line [&_td]:px-2.5 [&_td]:py-3 [&_td]:text-left [&_td]:align-top [&_th]:border-b [&_th]:border-line [&_th]:px-2.5 [&_th]:py-3 [&_th]:text-left [&_th]:align-top [&_thead_th]:text-[0.8125rem] [&_thead_th]:font-medium [&_thead_th]:text-muted-text [&_tbody_th]:font-semibold">
-          <caption className="sr-only">Recorded main-session usage over 30 days</caption>
+          <caption className="sr-only">Recorded main-session usage over {days} days</caption>
           <thead>
             <tr>
               <th scope="col">Assistant</th>

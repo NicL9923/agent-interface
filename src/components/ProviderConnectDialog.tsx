@@ -327,6 +327,8 @@ export function ProviderConnectDialog({
     }
   };
 
+  const effectiveScope: ProviderAccountScope =
+    selectedOption?.source === "cli_login" || !canManageHousehold ? "personal" : scope;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!selectedOption || busy) return;
@@ -334,12 +336,6 @@ export function ProviderConnectDialog({
     setError("");
     setCopyStatus("");
     try {
-      const effectiveScope: ProviderAccountScope =
-        selectedOption.source === "cli_login"
-          ? "personal"
-          : canManageHousehold
-            ? scope
-            : "personal";
       const result = await request("POST /provider-accounts", {
         body: {
           harness,
@@ -565,6 +561,7 @@ export function ProviderConnectDialog({
                   onChange={(event) => {
                     const next = event.target.value as NativeHarnessKind;
                     switchHarness(next);
+                    setScope("personal");
                     setLabel("");
                     setApiKey("");
                     setEnvVar("");
@@ -596,6 +593,10 @@ export function ProviderConnectDialog({
                     aria-pressed={chosen}
                     disabled={busy}
                     onClick={() => {
+                      if (chosen) return;
+                      setScope("personal");
+                      setApiKey("");
+                      setEnvVar("");
                       setMethodKey(option.kind);
                       setLabel(defaultLabelFor(harness, option));
                       if (option.kind === "host_env" && method?.defaultEnvVar) {
@@ -675,6 +676,15 @@ export function ProviderConnectDialog({
                   <option value="household">Shared household (all assistants)</option>
                 </NativeSelect>
               </label>
+            )}
+            {selectedOption && (
+              <p role="status" className="m-0 text-sm">
+                {selectedOption.source === "cli_login"
+                  ? "Owned by you. Your personal assistants and household assistants can use this sign-in."
+                  : effectiveScope === "household"
+                    ? "Owned by the household. Available to all assistants."
+                    : "Owned by you. Available to your personal assistants."}
+              </p>
             )}
             <div className="provider-connect-actions flex flex-wrap justify-end gap-2 pt-1">
               <Button type="button" disabled={busy} onClick={onClose}>

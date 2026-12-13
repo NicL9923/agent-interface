@@ -74,6 +74,7 @@ it("shows bot avatars in history and reveals the matched exchange", async () => 
   await act(async () =>
     root.render(createElement(DiscoveryPanel, { bootstrap, onRoutine: () => {} })),
   );
+  await typeInto(container.querySelector("input")!, "gate");
   await act(async () =>
     container
       .querySelector("form")!
@@ -194,6 +195,7 @@ it("offers Save reply on a saved answer but not on a progress line before it", a
       }),
     ),
   );
+  await typeInto(container.querySelector("input")!, "gate");
   await act(async () =>
     container
       .querySelector("form")!
@@ -246,6 +248,7 @@ it("opens the current page of a matching identity and scrolls to the answer", as
       }),
     ),
   );
+  await typeInto(container.querySelector("input")!, "gate");
   await act(async () =>
     container
       .querySelector("form")!
@@ -295,6 +298,7 @@ it("opens a search conversation without a highlight when the matching row was re
       }),
     ),
   );
+  await typeInto(container.querySelector("input")!, "gate");
   await act(async () =>
     container
       .querySelector("form")!
@@ -332,8 +336,9 @@ it("searches as the person types, after a pause, and drops answers for older wor
   await act(async () => vi.advanceTimersByTimeAsync(299));
   expect(api).not.toHaveBeenCalled();
   await act(async () => vi.advanceTimersByTimeAsync(1));
-  expect(api).toHaveBeenCalledExactlyOnceWith("/search?q=ga");
+  expect(api).toHaveBeenCalledExactlyOnceWith("/search?q=ga", { signal: expect.any(AbortSignal) });
   await typeInto(input, "gate");
+  expect(vi.mocked(api).mock.calls[0][1]?.signal?.aborted).toBe(true);
   // Enter searches at once; the pause that follows does not search the same words again.
   await act(async () =>
     container
@@ -422,6 +427,43 @@ const archivedHit = {
   title: "Gate plan",
   snippet: "A saved plan",
 };
+it("abandons a pending archive when a new query replaces its result", async () => {
+  let finish!: (page: unknown) => void;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.includes("/history/")) return pending;
+    if (path === "/search?q=gate") return { hits: [archivedHit], unavailableBots: [] };
+    if (path === "/search?q=hay")
+      return { hits: [{ ...archivedHit, title: "Hay prices" }], unavailableBots: [] };
+    throw new Error("Unexpected " + path);
+  });
+  await act(async () =>
+    root.render(
+      createElement(DiscoveryPanel, {
+        bootstrap: discoveryBoot,
+        onRoutine: vi.fn(),
+        search: { text: "gate", id: 1 },
+      }),
+    ),
+  );
+  await act(async () => container.querySelector<HTMLButtonElement>(".today-row")!.click());
+  await typeInto(container.querySelector("input")!, "hay");
+  await click("Search", container.querySelector("form")!);
+  await act(async () =>
+    finish({
+      botId: "ranch",
+      sessionId: "history",
+      offset: 0,
+      hasMore: false,
+      messages: [{ id: "old", role: "assistant", text: "Outdated answer" }],
+    }),
+  );
+  expect(container.querySelector(".today-row")?.textContent).toContain("Hay prices");
+  expect(container.textContent).not.toContain("Outdated answer");
+});
+
 it("labels each search destination, uses the current assistant name and shows optional update time", async () => {
   const updatedAt = "2026-10-28T12:00:00Z";
   vi.mocked(api).mockResolvedValue({
@@ -592,7 +634,7 @@ it("returns to the same results and drops a pagination answer that arrives after
   await click("Next page");
   await act(async () => container.querySelector<HTMLButtonElement>(".discovery-back")!.click());
   expect(container.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("gate");
-  expect(document.activeElement).toBe(container.querySelector('.view-tabs [aria-pressed="true"]'));
+  expect(document.activeElement).toBe(container.querySelector(".discovery-results .today-row"));
   await act(async () =>
     finish({
       ...page,
@@ -853,4 +895,60 @@ it("continues search without losing previous hits, warns about outages and disca
   await typeInto(input, "barn");
   await act(async () => resolvePage({ hits: [hit("Third gate")], unavailableBots: [] }));
   expect(container.textContent).not.toContain("Third gate");
+});
+
+it("keeps the last successful usage period on failure and refreshes it after Stop run", async () => {
+  let fail = false;
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (fail) throw new Error("Try again");
+    const days = Number(new URL(path, location.origin).searchParams.get("days") ?? 30);
+    return {
+      days,
+      unavailableBots: [],
+      routines: [{ id: "r1", name: "Morning", running: true, botId: "ranch", enabled: true }],
+      usage: [
+        {
+          botId: "ranch",
+          sessions: days,
+          inputTokens: 300,
+          outputTokens: 40,
+          actualCost: null,
+          estimatedCost: null,
+          partial: false,
+        },
+      ],
+    };
+  });
+  vi.mocked(write).mockResolvedValue({ stopped: true });
+  await act(async () =>
+    root.render(createElement(DiscoveryPanel, { bootstrap: discoveryBoot, onRoutine: vi.fn() })),
+  );
+  await click("Automations", container.querySelector(".view-tabs")!);
+  const select = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Usage timeframe"]',
+  )!;
+  const pick = (days: number) =>
+    act(async () => {
+      select.value = String(days);
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  const verify = (days: number) => {
+    expect(select.value).toBe(String(days));
+    expect(container.textContent).toContain(`Usage over ${days} days`);
+    expect(container.querySelector("caption")?.textContent).toContain(`over ${days} days`);
+    expect(container.querySelector("tbody")?.textContent).toContain(String(days));
+  };
+  verify(30);
+  for (const days of [7, 90, 30]) {
+    await pick(days);
+    verify(days);
+    await click("Refresh");
+    verify(days);
+    await click("Stop run");
+    verify(days);
+  }
+  fail = true;
+  await pick(7);
+  expect(container.textContent).toContain("Try again");
+  verify(30);
 });

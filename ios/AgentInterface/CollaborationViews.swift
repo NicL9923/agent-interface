@@ -30,7 +30,7 @@ struct RoutineResultsView: View {
   var body: some View {
     List {
       Section {
-        Text("Recent runs saved by the server, including scheduled runs and trials.").foregroundStyle(.secondary)
+        Text("Recent scheduled and manual runs saved by WildBots.").foregroundStyle(.secondary)
         Button("Refresh results") { revision += 1 }.disabled(busy)
         if busy { ProgressView("Loading routine history…") }
         if let notice { NoticeBanner(message: notice) { self.notice = nil } }
@@ -701,6 +701,8 @@ struct GroupConversationView: View {
           } header: {
             if let members = identity.members {
               VStack(alignment: .leading, spacing: 4) {
+                Text(GroupRosterReview.audience(self.members.map(\.profile), bots: store.knownBots)?.label ?? "Check group access")
+                  .font(.footnote.weight(.semibold))
                 Text(members).font(.footnote).foregroundStyle(Palette.muted)
                 if let purpose = session.state?.context?.purpose, !purpose.isEmpty { Text(purpose).font(.footnote).foregroundStyle(.primary) }
               }.textCase(nil)

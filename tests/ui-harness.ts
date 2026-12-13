@@ -160,3 +160,12 @@ export const renderedProps = (element: Element) => {
     );
   return (element as unknown as Record<string, unknown>)[key];
 };
+
+/** Gate an in-flight API reply until the interaction under test has finished. */
+export function deferredReply<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}

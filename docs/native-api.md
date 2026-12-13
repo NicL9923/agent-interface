@@ -257,11 +257,17 @@ sign-in.
   email can include its `previous` draft. Send `{ botId, messageId, cardId }` to
   `PUT /api/today/reviewed` for an idempotent, account-specific receipt. The source must
   still be visible. No external action or read marker changes.
+  The first 50 open tasks appear in `tasks`. The visible totals in `taskCounts` include
+  `open`, `completed`, `due`, and `decisions`. A due task counts toward `due` only in the
+  summary. Pass `nextTaskOffset` to `GET /api/tasks?status=open&offset=…` to continue.
+  Subsequent pages return up to 100 tasks and an optional `nextOffset`.
 - **Tasks** accept `followUpAt` with a UTC offset or Z and return UTC timestamps. Omit the
   field on PATCH to keep it, or send null to clear it. Due tasks sort ahead of other open tasks.
   Tasks require `revision` on PATCH and as a query parameter on DELETE. Refresh on
-  `409 task_conflict`. Send either `retryDelivery: true` or `reopen: true` alone with the revision.
-- **Routine previews** accept an optional IANA `timezone`. A trial can return `skipped` with
+  `409 task_conflict`. Send `retryDelivery: true`, `reopen: true` or `resume: true` alone
+  with the revision. Both reopen and resume require a completed task. Only resume queues
+  a new assignment with its current notes.
+- **Routine previews** accept an optional IANA `timezone`. A manual run can return `skipped` with
   a reason in `message` and optional `nextRunAt`.
 
 ## Active API route index

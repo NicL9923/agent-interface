@@ -19,6 +19,33 @@ export interface RoutineOutput {
   messages: Message[];
   previewOnly: boolean;
 }
+export type GroupAudience = "private" | "household";
+export interface GroupRosterSnapshot {
+  botIds: string[];
+  audience: GroupAudience;
+}
+export interface GroupRosterReview {
+  currentBotIds: string[];
+  proposedBotIds: string[];
+  currentAudience: GroupAudience;
+  proposedAudience: GroupAudience;
+  shareConversation: boolean;
+}
+
+/** An unowned assistant is household-visible. Missing assistants make the audience unknown. */
+export function groupAudience(
+  ids: string[],
+  lookup: (id: string) => { shared?: boolean; ownerId?: string } | undefined,
+): GroupAudience | undefined {
+  const bots = ids.map(lookup);
+  if (!bots.length || bots.some((bot) => !bot)) return undefined;
+  return bots.some((bot) => bot?.shared === false && bot.ownerId) ? "private" : "household";
+}
+
+export function sameGroupMembers(a: string[], b: string[]) {
+  return a.length === b.length && a.every((id) => b.includes(id));
+}
+
 export interface GroupMember {
   member_id: string;
   profile: string;

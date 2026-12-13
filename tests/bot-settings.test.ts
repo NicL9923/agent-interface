@@ -1509,7 +1509,7 @@ describe("routines in Automation", () => {
     schedule: "0 7 * * *",
     kind: "cron",
     timezone: "UTC",
-    nextRuns: [],
+    nextRuns: ["2026-10-01T07:00:00Z"],
   };
   beforeEach(() => {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -1573,6 +1573,128 @@ describe("routines in Automation", () => {
     expect(editor().querySelectorAll(".routine-preview-control")).toHaveLength(1);
     expect(scroll).toHaveBeenCalledWith({ block: "start" });
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("previews the paused weekly recipe automatically and keeps local time across fall-back", async () => {
+    await open();
+    await click("Automation");
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.mocked(write).mockResolvedValueOnce({
+      ...preview,
+      schedule: "0 16 * * 0",
+      timezone: "America/Chicago",
+      nextRuns: ["2026-10-25T21:00:00Z", "2026-11-01T22:00:00Z"],
+    });
+    const meal = [...container.querySelectorAll<HTMLButtonElement>(".routine-preset")].find(
+      (option) => option.textContent?.includes("Weekly meal plan"),
+    )!;
+    await act(async () => meal.click());
+    const editor = container.querySelector<HTMLFormElement>(".routine-manager > form")!;
+    const save = editor.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(save.disabled).toBe(true);
+    expect(save.textContent).toBe("Save paused routine");
+    expect(editor.textContent).toContain("Every Sunday at 4:00 PM");
+    expect(editor.querySelector(".routine-schedule")).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(write).toHaveBeenCalledWith("/routines/preview", {
+      botId: bot.id,
+      schedule: "0 16 * * 0",
+    });
+    expect(editor.textContent).toContain("America/Chicago");
+    expect(editor.textContent).toContain("Paused · No runs scheduled");
+    expect(editor.querySelector("time")).toBeNull();
+    expect(save.disabled).toBe(false);
+    await act(async () => checkbox("Run on schedule").click());
+    expect(save.textContent).toBe("Enable weekly routine");
+    const times = [...editor.querySelectorAll("time")];
+    expect(times.map((t) => t.dateTime)).toEqual(["2026-10-25T21:00:00Z", "2026-11-01T22:00:00Z"]);
+    expect(times.map((t) => t.textContent)).toEqual([
+      expect.stringMatching(/4:00.*PM/),
+      expect.stringMatching(/4:00.*PM/),
+    ]);
+    expect(times[0].textContent).not.toEqual(times[1].textContent);
+    await typeInto(editor.querySelector<HTMLInputElement>('input[type="time"]')!, "08:15");
+    expect(save.disabled).toBe(true);
+    expect(editor.querySelector("time")).toBeNull();
+    const day = editor.querySelectorAll("select")[1];
+    await act(async () => {
+      day.value = "2";
+      day.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await typeInto(
+      editor.querySelector<HTMLInputElement>('input[placeholder="Server default"]')!,
+      "Pacific/Honolulu",
+    );
+    vi.mocked(write).mockResolvedValueOnce({
+      ...preview,
+      schedule: "15 8 * * 2",
+      timezone: "Pacific/Honolulu",
+      nextRuns: ["2026-10-27T18:15:00Z"],
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(write).toHaveBeenLastCalledWith("/routines/preview", {
+      botId: bot.id,
+      schedule: "15 8 * * 2",
+      timezone: "Pacific/Honolulu",
+    });
+    expect(editor.textContent).toContain("Every Tuesday at 8:15 AM");
+    await click("Enable weekly routine", editor);
+    expect(write).toHaveBeenLastCalledWith(
+      "/routines",
+      expect.objectContaining({
+        schedule: "15 8 * * 2",
+        timezone: "Pacific/Honolulu",
+        enabled: true,
+      }),
+    );
+  });
+
+  it("keeps arbitrary schedules editable as Custom and refuses a failed preview", async () => {
+    await open();
+    const schedule = "15 6 * * MON,WED";
+    serve("/routines", [{ ...morning, schedule, enabled: false }]);
+    await click("Automation");
+    await click("Edit", container.querySelector(".routine-card")!);
+    const editor = container.querySelector(".routine-manager > form")!;
+    expect(editor.querySelector("select")!.selectedOptions[0].textContent).toBe("Custom");
+    expect(editor.querySelector<HTMLInputElement>(".routine-schedule")!.value).toBe(schedule);
+    vi.mocked(write).mockRejectedValueOnce(new Error("Schedule unavailable"));
+    await click("Preview schedule", editor);
+    expect(editor.textContent).toContain("Schedule unavailable");
+    expect(editor.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+    vi.mocked(write).mockResolvedValueOnce({ ...preview, schedule });
+    await click("Preview schedule", editor);
+    await click("Save paused routine", editor);
+    expect(write).toHaveBeenLastCalledWith(
+      "/routines/r1",
+      expect.objectContaining({ schedule, enabled: false }),
+      "PUT",
+    );
+  });
+
+  it("reveals recognized schedules under Custom without altering their saved text", async () => {
+    await open();
+    const schedule = "5 0 * * SUN";
+    serve("/routines", [{ ...morning, schedule, timezone: "America/Chicago" }]);
+    await click("Automation");
+    const card = container.querySelector(".routine-card")!;
+    expect(card.textContent).toContain("Every Sunday at 12:05 AM (America/Chicago)");
+    await click("Edit", card);
+    const editor = container.querySelector(".routine-manager > form")!;
+    const mode = editor.querySelector("select")!;
+    expect(mode.value).toBe("Weekly");
+    await act(async () => {
+      mode.value = "Custom";
+      mode.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(editor.querySelector<HTMLInputElement>(".routine-schedule")!.value).toBe(schedule);
   });
 
   it("returns focus to the edited routine after saving the previewed schedule", async () => {

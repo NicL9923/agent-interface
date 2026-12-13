@@ -46,9 +46,11 @@ extension AppStore {
       next.attachments.append(file)
     }
     if !files.isEmpty {
-      let missing = files.filter { incoming in !next.attachments.contains { $0.id == incoming.id } }
+      var seen = Set(next.attachments.map(\.id))
+      let missing = files.filter { seen.insert($0.id).inserted }
       let slots = max(0, UploadRules.maxAttachments - next.attachments.count - uploads.items.filter { $0.botId == botId }.count)
-      next.attachments.append(contentsOf: missing.prefix(slots))
+      guard missing.count <= slots else { return false }
+      next.attachments.append(contentsOf: missing)
     }
     updateDraft(next)
     return true
@@ -150,7 +152,15 @@ extension AppStore {
     guard selectedBotId == id, draftReady, !holdsAdditions(id) else { return }
     let now = Date(), saved = savedAdditions()
     if saved.contains(where: { $0.lapsed(at: now) }) { storeAdditions(saved.filter { !$0.lapsed(at: now) }) }
-    let ready = Array(savedAdditions().filter { $0.botId == id }.prefix { !$0.opens })
+    var ready: [DraftAddition] = []
+    var occupied = Set(draft.attachments.map(\.id))
+    let capacity = occupied.count + max(0, attachmentSlots(id))
+    for addition in savedAdditions() where addition.botId == id {
+      guard !addition.opens else { break }
+      occupied.formUnion((addition.attachments ?? []).map(\.id))
+      guard occupied.count <= capacity else { break }
+      ready.append(addition)
+    }
     let combinedText = ready.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
     let combinedFiles = ready.flatMap { $0.attachments ?? [] }
     guard !ready.isEmpty, !combinedText.isEmpty || !combinedFiles.isEmpty,

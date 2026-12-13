@@ -120,6 +120,32 @@ describe("integration connections", () => {
     expect(button("Cancel sign-in")).toBeTruthy();
     expect(sessionStorage.getItem("integration-flow:bot")).toBe("oauth");
   });
+  it("identifies the household key, affected visible assistants and fallback before removal", async () => {
+    catalog.connections = [
+      connection({ id: "key:openai", name: "OpenAI", scope: "household", fallback: "host_env" }),
+    ];
+    await render();
+    await click("Remove household key");
+    const warning = document.getElementById(
+      button("Keep connected").getAttribute("aria-describedby")!,
+    )!;
+    expect(warning.textContent).toContain("Ranch hand");
+    expect(warning.textContent).toContain("host environment");
+    expect(warning.textContent).not.toContain("will lose access");
+    expect(write).not.toHaveBeenCalled();
+    await click("Remove household key");
+    expect(write).toHaveBeenCalledWith("/integrations/key%3Aopenai/disconnect", {
+      profile: "bot",
+      scope: "household",
+    });
+  });
+  it("keeps inherited household keys read-only for personal assistant managers", async () => {
+    catalog.canManageHousehold = false;
+    catalog.connections = [connection({ id: "key:openai", scope: "household", botIds: [] })];
+    await render();
+    expect(button("Remove household key").disabled).toBe(true);
+    expect(container.textContent).not.toContain("This assistant");
+  });
   it("requires confirmation before disconnecting a shared account", async () => {
     vi.mocked(write).mockImplementation(async () => {
       catalog.connections = [
@@ -363,11 +389,11 @@ it("renders IntegrationsDialog and submits scoped OAuth custom MCP connections",
   );
   const selects = form.querySelectorAll<HTMLSelectElement>("select");
   await act(async () => {
-    selects[0]!.value = "household";
+    selects[0]!.value = "oauth";
     selects[0]!.dispatchEvent(new Event("change", { bubbles: true }));
   });
   await act(async () => {
-    selects[1]!.value = "oauth";
+    selects[1]!.value = "household";
     selects[1]!.dispatchEvent(new Event("change", { bubbles: true }));
   });
   const scopesInput = form.querySelector<HTMLInputElement>(

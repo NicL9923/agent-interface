@@ -63,18 +63,18 @@ import WidgetKit
   }
 
   func stop(_ assistant: WidgetSnapshot.Assistant, runId: String) {
-    guard let scope = snapshot?.scope, !runId.isEmpty else { return }
-    send(WatchAction(scope: scope, kind: .stop(botId: assistant.id, name: assistant.name, runId: runId)), fallbackNotice: "Stop queued for iPhone.")
+    guard let snapshot, !snapshot.isStale(at: .now), snapshot.assistants.contains(assistant), !runId.isEmpty else { return }
+    send(WatchAction(scope: snapshot.scope, kind: .stop(botId: assistant.id, name: assistant.name, runId: runId)), fallbackNotice: "Stop queued for iPhone.")
   }
 
   func decline(_ assistant: WidgetSnapshot.Assistant, approvalId: String) {
-    guard let scope = snapshot?.scope else { return }
-    send(WatchAction(scope: scope, kind: .decline(botId: assistant.id, name: assistant.name, approvalId: approvalId)), fallbackNotice: "Decline queued for iPhone.")
+    guard let snapshot, !snapshot.isStale(at: .now), snapshot.assistants.contains(assistant) else { return }
+    send(WatchAction(scope: snapshot.scope, kind: .decline(botId: assistant.id, name: assistant.name, approvalId: approvalId)), fallbackNotice: "Decline queued for iPhone.")
   }
 
   func review(_ assistant: WidgetSnapshot.Assistant) {
-    guard let scope = snapshot?.scope else { return }
-    send(WatchAction(scope: scope, kind: .review(botId: assistant.id)), fallbackNotice: "Open WildBots on iPhone to review.")
+    guard let snapshot, !snapshot.isStale(at: .now), snapshot.assistants.contains(assistant) else { return }
+    send(WatchAction(scope: snapshot.scope, kind: .review(botId: assistant.id)), fallbackNotice: "Open WildBots on iPhone to review.")
   }
 
   func queueDraft(to assistant: WidgetSnapshot.Assistant, text: String) {

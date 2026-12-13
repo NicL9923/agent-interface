@@ -66,3 +66,104 @@ test.describe("in a short phone view", () => {
     expect(await overlayOnTop(page, ".find-bar")).toEqual({ overlap: true, onTop: true });
   });
 });
+
+test.describe("Approval in a narrow chat", () => {
+  test.use({ serviceWorkers: "block" });
+  test("advanced chat keeps a long identity clear of the model picker at double text size", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 720 });
+    const name = "Ranch Hand for the north and south pastures";
+    await page.route(/\/api\/bootstrap(\?|$)/, async (route) => {
+      const headers = { ...route.request().headers() };
+      delete headers["if-none-match"];
+      const response = await route.fetch({ headers });
+      const body = await response.json();
+      if (!body.bots) return route.fulfill({ response });
+      body.preferences.presentation = "advanced";
+      Object.assign(
+        body.bots.find((bot: { id: string }) => bot.id === "ranch"),
+        { name, shared: false, ownerId: body.user.id },
+      );
+      await route.fulfill({ json: body });
+    });
+    await signIn(page);
+    await assistants(page)
+      .getByRole("button", { name: /Ranch Hand for the north/ })
+      .click();
+    await page.addStyleTag({ content: "html {font-size:200% !important}" });
+    const header = page.locator(".chat-header");
+    const details = header.locator(".chat-identity");
+    await expect(details).toHaveAccessibleName(
+      /Ranch Hand for the north and south pastures.*Only you/,
+    );
+    const chip = header.locator(".model-chip");
+    await expect(chip).toBeVisible();
+    await expect(header.locator(".chat-audience")).toBeInViewport();
+    const audience = await header.locator(".chat-audience").boundingBox();
+    const model = await chip.boundingBox();
+    expect(audience!.width).toBeGreaterThan(40);
+    expect(audience!.x + audience!.width).toBeLessThanOrEqual(model!.x);
+    expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await details.click();
+    await expect(page.getByRole("dialog").first()).toBeVisible();
+  });
+
+  test("a phone keeps the audience visible and Enter in an approval note never makes a decision", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 680 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const decisions: unknown[] = [];
+    await page.route(/\/api\/bots\/ranch\/conversation(\?|$)/, async (route) => {
+      const headers = { ...route.request().headers() };
+      delete headers["if-none-match"];
+      const body = await (await route.fetch({ headers })).json();
+      await route.fulfill({
+        json: {
+          ...body,
+          confirmations: decisions.length
+            ? []
+            : [
+                {
+                  id: "invoice",
+                  botId: "ranch",
+                  botName: "Ranch Hand",
+                  kind: "send_email",
+                  title: "Send invoice",
+                  summary: "Invoice 12",
+                  target: "store@example.test",
+                  fields: [],
+                  status: "pending",
+                  createdAt: "2026-10-01T12:00:00Z",
+                  decidedAt: null,
+                  decidedBy: null,
+                  decisionNote: null,
+                },
+              ],
+        },
+      });
+    });
+    await page.route("**/api/bots/ranch/confirmations/invoice", async (route) => {
+      decisions.push(route.request().postDataJSON());
+      await route.fulfill({ json: { ok: true } });
+    });
+    await signIn(page);
+    await assistants(page)
+      .getByRole("button", { name: /Ranch Hand/ })
+      .click();
+    const identity = page.locator(".chat-identity");
+    await expect(identity).toHaveAccessibleName(/Ranch Hand.*Household/);
+    await expect(identity.locator(".chat-audience")).toBeInViewport();
+    const note = page.getByRole("textbox", { name: /Note to Ranch Hand/ });
+    await note.fill("Wait.");
+    await note.press("Enter");
+    await note.pressSequentially("Wrong date.");
+    await expect(note).toHaveValue("Wait.\nWrong date.");
+    expect(decisions).toEqual([]);
+    await page.getByRole("button", { name: "Decline", exact: true }).click();
+    await expect
+      .poll(() => decisions)
+      .toEqual([{ decision: "declined", note: "Wait.\nWrong date." }]);
+  });
+});

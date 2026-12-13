@@ -153,6 +153,7 @@ it("picks only the member's own personal assistants and explains the others", as
   await act(async () =>
     root.render(
       createElement(MainAssistantPicker, {
+        onCreate: vi.fn(),
         boot,
         onChoose: (id: string | null) => chooseMain(id, vi.fn()),
         onMakePersonal,
@@ -193,6 +194,7 @@ it("says why choosing failed and stays open", async () => {
   await act(async () =>
     root.render(
       createElement(MainAssistantPicker, {
+        onCreate: vi.fn(),
         boot,
         onChoose: (id: string | null) => chooseMain(id, vi.fn()),
         onMakePersonal: vi.fn(),

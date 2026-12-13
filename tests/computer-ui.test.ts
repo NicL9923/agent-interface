@@ -333,10 +333,37 @@ describe("shared computer", () => {
     expect(desktop.viewOnly).toBe(true);
   });
 
+  it("keeps handback visible in Terminal and follows control changes while the desktop is hidden", async () => {
+    const desktop = await connectedDesktop();
+    await click("Take over");
+    await click("Terminal");
+    expect(desktop.viewOnly).toBe(false);
+    expect(button("Hand back").closest("[hidden]")).toBeNull();
+    expect(container.textContent).toContain("You control the desktop");
+    await click("Hand back");
+    expect(write).toHaveBeenCalledWith("/computer/control", {
+      action: "release",
+      viewerId: "viewer-1",
+    });
+    expect(desktop.viewOnly).toBe(true);
+    await click("Desktop");
+    await click("Take over");
+    await click("Terminal");
+    status = { ...status, control: { kind: "human", mine: false, name: "Dana" } };
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(container.textContent).not.toContain("Hand back");
+    expect(desktop.viewOnly).toBe(true);
+    await click("Desktop");
+    expect(container.textContent).toContain("Dana has control");
+  });
+
   it("reconnects with a fresh ticket in watch mode without replaying a takeover", async () => {
     const desktop = await connectedDesktop();
     await click("Take over");
+    await click("Terminal");
     await act(async () => desktop.dispatchEvent(new Event("disconnect")));
+    expect(button("Hand back").closest("[hidden]")).toBeNull();
+    expect(button("Hand back").disabled).toBe(true);
     expect(desktop.viewOnly).toBe(true);
     await act(async () => vi.advanceTimersByTimeAsync(2500));
     const replacement = mocks.desktops.at(-1)!;

@@ -136,6 +136,12 @@
             ]
           }
         }
+        if environment["AGENT_INTERFACE_UI_OUTPUTS_RETRY"] == "1" {
+          FixtureProtocol.messages = [
+            ["id": "ask", "role": "user", "text": "Plan our Saturday in Austin."],
+            ["id": "check", "role": "assistant", "text": "Start at the botanical garden before the crowds arrive."],
+          ]
+        }
         if environment["AGENT_INTERFACE_UI_COORDINATION"] == "1" {
           FixtureProtocol.messages = [
             ["id": "cron", "role": "user", "text": "Scheduled job handoff: hay, water, and bunny check", "origin": ["kind": "scheduled", "visibility": "activity", "title": "Bunny care"]],
@@ -172,6 +178,11 @@
             ["member_id": "ranch", "profile": "ranch", "handle": "ranch", "display_name": "Ranch hand"],
             ["member_id": "kitchen", "profile": "kitchen", "handle": "kitchen", "display_name": "Kitchen companion"]],
             "latest": ["text": "Brisket, if the smoker is free.", "at": "2026-10-31T10:00:00.000Z", "author": "Kitchen companion"]]]
+          if environment["AGENT_INTERFACE_UI_PRIVATE_GROUP"] == "1" {
+            var members = FixtureProtocol.groupRooms[0]["members"] as! [[String: Any]]
+            members.append(["member_id": "personal", "profile": "personal", "handle": "personal", "display_name": "My assistant"])
+            FixtureProtocol.groupRooms[0]["members"] = members
+          }
           FixtureProtocol.groupEvents = [
             ["event_id": "group-1", "seq": 1, "kind": "message.user", "created_at": 1_790_000_000, "sender": ["id": "native-test-two", "name": "Second test member"],
              "payload": ["text": "What should we cook on Sunday?", "thread_id": "thread-1"]],
@@ -439,6 +450,19 @@
     /// AGENT_INTERFACE_UI_HANDOFF: an assistant's computer handoff until it is handed back or declined.
     nonisolated(unsafe) static var handoffOpen = true
     nonisolated(unsafe) static var trackedTasks: [[String: Any]] = []
+    static var testingDecisions: Bool { ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_DECISIONS"] == "1" }
+    nonisolated(unsafe) static var unexpectedDecision = false
+    nonisolated(unsafe) static var decided = false
+    static var confirmations: [[String: Any]] {
+      decided ? [] : [["id": "invoice", "botId": "ranch", "botName": "Ranch hand", "kind": "send_email",
+        "title": "Send invoice", "summary": "Invoice 12", "target": "store@example.test", "status": "pending"]]
+    }
+    static var learningChange: [String: Any] {
+      ["id": "gate", "target": "memory", "itemId": "gate-1", "name": "Gates", "version": 2,
+       "action": "update", "status": "pending", "reason": "Pasture access", "actor": "learning",
+       "createdAt": "2026-10-01T12:00:00Z", "previous": ["status": "active", "text": "Keep gate closed."],
+       "next": ["status": "active", "text": "Line one\nLine two\nLine three\nLine four\nLine five\nLock the shed."]]
+    }
     nonisolated(unsafe) static var reviewedCards = Set<String>()
     nonisolated(unsafe) static var failedReview = false
     static func reviewOverview() -> [String: Any] {
@@ -462,6 +486,7 @@
     nonisolated(unsafe) static var todayReads = 0
     nonisolated(unsafe) static var todayFrontier = "0"
     nonisolated(unsafe) static var todaySince = "2026-09-30T13:30:00Z"
+    nonisolated(unsafe) static var failedChecklistOnce = false
     nonisolated(unsafe) static var cardState: [String: Any] = ["checkedIds": [], "notes": [:]]
     nonisolated(unsafe) static var integrationChecked = false
     nonisolated(unsafe) static var integrationDisconnected = false
@@ -470,6 +495,8 @@
     ]
     /// Assistants made through New assistant, and how many of their avatar saves should fail.
     nonisolated(unsafe) static var createdBots: [[String: Any]] = []
+    nonisolated(unsafe) static var channels: [[String: Any]] = []
+    nonisolated(unsafe) static var failedOutputsOnce = false
     nonisolated(unsafe) static var settingsOverrides: [String: [String: Any]] = [:]
     nonisolated(unsafe) static var settingsLoadFailed = false
     nonisolated(unsafe) static var settingsSaveFailed = false
@@ -713,6 +740,42 @@
         object = ["state": "done", "text": "The north gate is closed."]
       } else if path.hasSuffix("/voice/speak") {
         object = ["url": "/api/voice/audio/\(UUID().uuidString.lowercased())", "mime": "audio/wav", "expiresAt": "2026-10-02T12:05:00Z"]
+      } else if path == "/api/deliverables" {
+        if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_OUTPUTS_RETRY"] == "1", !Self.failedOutputsOnce {
+          Self.failedOutputsOnce = true
+          status = 503
+          object = ["error": "Outputs are temporarily unavailable."]
+        } else {
+          let params = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+          func value(_ key: String) -> String? { params.first { $0.name == key }?.value }
+          let rows: [[String: Any]] = [
+            ["id": "map", "botId": "ranch", "botName": "Ranch hand", "kind": "file", "messageId": "done",
+             "title": "Trail map.pdf", "file": ["id": "map", "name": "Trail map.pdf", "mime": "application/pdf"]],
+            ["id": "trip", "botId": "personal", "botName": "My assistant", "kind": "card", "messageId": "check",
+             "title": "Saturday in Austin", "subtitle": "Itinerary",
+             "card": ["type": "itinerary", "id": "trip", "title": "Saturday in Austin", "items": [["id": "stop", "title": "Botanical garden"]]]],
+          ]
+          object = ["items": rows.filter { row in
+            let title = [row["title"], row["subtitle"]].compactMap { $0 as? String }.joined(separator: " ")
+            return (value("kind") == "all" || row["kind"] as? String == value("kind"))
+              && (value("botId") == nil || row["botId"] as? String == value("botId"))
+              && (value("q").map { title.localizedStandardContains($0) } ?? true)
+          }]
+        }
+      } else if path == "/api/channels", method == "POST", let topic = body["topic"] as? String {
+        let id = topic.lowercased()
+        if Self.bots.contains(where: { $0["id"] as? String == id }) {
+          status = 409
+          object = ["error": "An assistant already uses this name."]
+        } else {
+          let bot: [String: Any] = ["id": id, "name": "#\(topic)", "model": "configured-model", "shared": false,
+            "ownerId": "native-test", "activity": "idle"]
+          let channel: [String: Any] = ["botId": id, "parentBotId": "personal", "ownerId": "native-test", "topic": topic,
+            "name": "#\(topic)", "description": body["description"] ?? "", "createdAt": "2026-12-01T12:00:00Z"]
+          Self.createdBots.append(bot)
+          Self.channels.append(channel)
+          object = ["channel": channel, "bot": bot]
+        }
       } else if path == "/api/search", let hits = TranscriptFixtures.searchHits(request.url!, Self.messages) {
         object = ["hits": hits, "unavailableBots": []]
       } else if path == "/api/search", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_SEARCH_PAGES"] == "1" {
@@ -755,6 +818,7 @@
         }
         object = [
           "user": Self.user,
+          "channels": Self.channels,
           "household": [
             Self.user,
             [
@@ -823,6 +887,25 @@
           // A fresh installation with no harness set up (`not_configured`).
           object = (object as! [String: Any]).merging(["bots": [], "connection": ["connected": false, "code": "not_configured", "detail": "Fixture: no assistant harness is set up."]]) { $1 }
         }
+      } else if Self.testingDecisions && path == "/api/bots/ranch/confirmations/invoice" {
+        if !Self.unexpectedDecision && body["decision"] as? String == "declined" && body["note"] as? String == "Wait" {
+          Self.decided = true
+          object = ["ok": true]
+        } else {
+          status = 409
+          Self.unexpectedDecision = true
+          object = ["error": "Unexpected decision"]
+        }
+      } else if Self.testingDecisions && path == "/api/bots/ranch/learning" {
+        object = ["settings": ["autoApply": false, "memoryCharBudget": 12000, "skillCountBudget": 40] as [String: Any],
+          "entries": [], "skills": [], "pending": [Self.learningChange]]
+      } else if Self.testingDecisions && path == "/api/today" {
+        object = ["confirmations": Self.confirmations, "items": [], "events": [], "unavailableBots": [],
+          "learningProposals": [["botId": "ranch", "botName": "Ranch hand", "revision": Self.learningChange] as [String: Any]],
+          "generatedAt": "2026-10-01T13:30:00Z", "since": Self.todaySince, "frontier": "0", "hasMore": false]
+      } else if Self.testingDecisions && path == "/api/bots/ranch/conversation" {
+        object = ["botId": "ranch", "messages": [], "activity": ["state": "blocked"], "files": [],
+          "attention": [], "draft": Self.draft, "confirmations": Self.confirmations]
       } else if path.hasSuffix("/conversation") {
         if let delay = Self.conversationDelay, Self.delayedReads.remove(ObjectIdentifier(self)) == nil {
           // Each read is answered after the delay, and a read of a chat not on screen yet, as Home's
@@ -897,7 +980,7 @@
           ]
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_EXPERIENCE"] == "1" {
-          object = ["botId": path.components(separatedBy: "/")[3], "messages": [["id": "fixture-cards", "role": "assistant", "text": "Fixture grocery suggestion.\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"groceries\",\"type\":\"checklist\",\"title\":\"Grocery checklist\",\"items\":[{\"id\":\"milk\",\"text\":\"Milk\"}]}]}\n```"]], "activity": ["state": "idle"], "approvals": [], "files": [], "attention": [], "draft": Self.draft, "readPosition": Self.readPosition]
+          object = ["botId": path.components(separatedBy: "/")[3], "messages": [["id": "fixture-cards", "role": "assistant", "text": "Fixture grocery suggestion.\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"groceries\",\"type\":\"checklist\",\"title\":\"Grocery checklist\",\"items\":[{\"id\":\"milk\",\"text\":\"Milk\"},{\"id\":\"eggs\",\"text\":\"Eggs\"}]}]}\n```"]], "activity": ["state": "idle"], "approvals": [], "files": [], "attention": [], "draft": Self.draft, "readPosition": Self.readPosition]
         }
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CHAT_CARDS"] == "1" {
           object = ["botId": path.components(separatedBy: "/")[3], "messages": Self.chatCardMessages, "activity": ["state": "idle"],
@@ -980,7 +1063,16 @@
           Self.groupRooms.append(room); object = ["room": room]
         } else { Self.groupCatalogReads += 1; object = ["supported": true, "canSend": true, "rooms": Self.groupRooms] }
       } else if path.hasPrefix("/api/groups/") {
-        if path.hasSuffix("/messages") {
+        if method == "PATCH", let ids = body["botIds"] as? [String], !Self.groupRooms.isEmpty {
+          let review = body["rosterReview"] as? [String: Any]
+          if review?["shareConversation"] as? Bool == true && ids == ["ranch", "kitchen"] {
+            Self.groupRooms[0]["members"] = ids.map { ["member_id": $0, "profile": $0, "handle": $0] }
+            object = ["room": Self.groupRooms[0]]
+          } else {
+            status = 409
+            object = ["error": "Review the current group."]
+          }
+        } else if path.hasSuffix("/messages") {
           let event: [String: Any] = ["event_id": body["requestId"] ?? "event", "seq": Self.groupEvents.count + 1, "kind": "message.user", "created_at": Date().timeIntervalSince1970, "payload": ["text": body["text"] ?? "", "thread_id": body["threadId"] ?? "thread-1"],
             "sender": ["id": "native-test", "name": "Local test member"]]
           Self.groupEvents.append(event); object = ["accepted": true]
@@ -1017,10 +1109,17 @@
         let revision = task["revision"] as? Int, revision == body["revision"] as? Int {
         task["revision"] = revision + 1
         if let followUp = body["followUpAt"] { task["followUpAt"] = followUp }
-        if body["reopen"] as? Bool == true { task["status"] = "working" }
+        if body["resume"] as? Bool == true {
+          task["status"] = "working"
+          task["summary"] = "Fixture resume sent"
+        } else if body["reopen"] as? Bool == true { task["status"] = "working" }
         else if let next = body["status"] as? String { task["status"] = next }
         Self.trackedTasks[0] = task
         object = ["task": task]
+      } else if path == "/api/tasks/tracked-1", method == "DELETE", let revision = Self.trackedTasks.first?["revision"] as? Int,
+        request.url?.query == "revision=\(revision)" {
+        Self.trackedTasks.removeFirst()
+        object = ["ok": true]
       } else if path == "/api/tasks", method == "GET", request.url?.query == "status=done" {
         object = ["tasks": Self.trackedTasks.filter { $0["status"] as? String == "done" }]
       } else if path == "/api/today", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_TODAY_REVIEW"] == "1" {
@@ -1062,9 +1161,20 @@
         if method == "PATCH" { Self.memoryEntries = (body["entries"] as? [[String: Any]] ?? []).enumerated().map { index, entry in var entry = entry; if entry["id"] == nil { entry["id"] = "m-new-\(index)" }; return entry } }
         if method == "DELETE" { Self.memoryEntries.removeAll { $0["id"] as? String == body["entryId"] as? String } }
         object = ["botId": "ranch", "profile": "default", "scope": "profile", "owner": "WildBots", "documents": [["target": "memory", "label": "Memory", "revision": "fixture-revision", "enabled": true, "entries": Self.memoryEntries, "charLimit": 2200, "charCount": 42]], "notice": "Explicit simulator fixture. Saved edits refresh at the next safe turn boundary without changing chat history."]
+      } else if path.hasSuffix("/cards/trip/state"), path != "/api/bots/personal/messages/check/cards/trip/state" {
+        status = 404
+        object = ["error": "Itinerary belongs to a different message."]
       } else if path.contains("/cards/") && path.hasSuffix("/state") {
-        if method == "PUT" { Self.cardState = body }
-        object = Self.cardState
+        if method == "PUT", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_CHECKLIST_RETRY"] == "1",
+          !Self.failedChecklistOnce {
+          Self.failedChecklistOnce = true
+          Self.lock.unlock(); Thread.sleep(forTimeInterval: 2); Self.lock.lock()
+          status = 409
+          object = ["error": "Fixture save failed."]
+        } else {
+          if method == "PUT" { Self.cardState = body }
+          object = Self.cardState
+        }
       } else if path.hasSuffix("/run") && path.hasPrefix("/api/routines/") {
         let nextId = body["requestId"] as? String ?? ""
         if nextId == Self.trialRequestId { status = 409; object = ["error": "A completed run needs a new request ID"] }
@@ -1076,9 +1186,14 @@
       } else if path.contains("/runs/") && path.hasPrefix("/api/routines/") {
         object = ["requestId": Self.trialRequestId ?? "", "routineId": "trial", "botId": "ranch", "status": "completed", "message": "Fixture first run completed", "startedAt": "2026-10-01T13:00:00Z", "finishedAt": "2026-10-01T13:01:00Z"]
       } else if path == "/api/routines/templates" {
-        object = [["id": "morning", "name": "Morning brief", "schedule": "0 7 * * *", "description": "Fixture morning brief from connected sources.", "prompt": "Read the calendar and report today's household tasks. Do not modify anything."]]
+        object = [
+          ["id": "morning", "name": "Morning brief", "schedule": "0 7 * * *", "description": "Fixture morning brief from connected sources.", "prompt": "Read the calendar and report today's household tasks. Do not modify anything."],
+          ["id": "meals", "name": "Weekly meal plan", "schedule": "0 16 * * 0", "description": "Dinner ideas on Sunday.", "prompt": "Plan weeknight dinners and a grocery list."],
+        ]
       } else if path == "/api/routines/preview" {
-        object = ["botId": "ranch", "schedule": body["schedule"] ?? "0 7 * * *", "timezone": body["timezone"] ?? "America/Chicago", "nextRuns": ["2026-10-02T12:00:00Z", "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"], "kind": "cron"]
+        let weekly = body["schedule"] as? String == "0 16 * * 0"
+        let dates = weekly ? ["2026-10-25T21:00:00Z", "2026-11-01T22:00:00Z"] : ["2026-10-02T12:00:00Z", "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"]
+        object = ["botId": body["botId"] ?? "ranch", "schedule": body["schedule"] ?? "0 7 * * *", "timezone": body["timezone"] ?? "America/Chicago", "nextRuns": dates, "kind": "cron"]
       } else if path == "/api/integrations" {
         object = ["profile": "ranch", "canManage": true, "connections": [
           ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
@@ -1231,7 +1346,9 @@
       } else if path == "/api/preferences/main" {
         // As the server: only the member's own personal assistant, and a new one starts without check-ins.
         let botId = body["botId"] as? String
-        if let botId, botId != "personal" {
+        if let botId, botId != "personal", !Self.createdBots.contains(where: {
+          $0["id"] as? String == botId && $0["ownerId"] as? String == "native-test" && $0["shared"] as? Bool == false
+        }) {
           status = 409; object = ["error": "That assistant can't be your main assistant. Shared with the household.", "code": "main_not_personal"]
         } else {
           if Self.preferences["mainBotId"] as? String != botId { Self.preferences["checkIns"] = nil }
@@ -1368,9 +1485,18 @@
         var bot = body
         bot["id"] = "created-\(Self.createdBots.count + 1)"
         bot["activity"] = "idle"
+        if bot["shared"] as? Bool == false { bot["ownerId"] = "native-test" }
         bot.removeValue(forKey: "confirmModel")
         Self.createdBots.append(bot)
         object = bot
+      } else if path == "/api/mac/devices" {
+        if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_MAC_RETRY"] == "1" {
+          if Self.designFailures.insert("mac-list").inserted {
+            status = 503; object = ["error": "Could not load devices"]
+          } else { object = ["available": true, "devices": [["id": "mac-one", "name": "Studio", "online": true]]] }
+        } else { object = ["available": false, "devices": []] }
+      } else if path == "/api/auth/logout", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_FAILED_LOGOUT"] == "1" {
+        status = 503; object = ["error": "Sign-out unavailable"]
       } else if path == "/api/provider-accounts" {
         let codexVersion = Self.providerCliUpdated ? "0.120.0" : "0.119.0"
         let codexUpdate: [String: Any] = [
@@ -1410,7 +1536,8 @@
               "vendor": "openai",
               "cliAvailable": true,
               "cliVersion": codexVersion,
-              "sources": ["cli_login", "stored_key"],
+              "sources": ["cli_login", "stored_key", "host_env"],
+              "defaultEnvVar": "OPENAI_API_KEY",
               "hostLoginDetected": true,
               "hostLoginLabel": "test@localhost.invalid",
               "update": codexUpdate,

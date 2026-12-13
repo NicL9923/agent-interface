@@ -418,14 +418,14 @@ struct BotInput: Encodable, Equatable {
   /// sends it; on a new server, sending it starts a fresh session. An older server ignores it.
   var harness: String?
   var credentialId: String?
-  init(bot: Bot? = nil, fallback: Bot? = nil) {
+  init(bot: Bot? = nil, fallback: Bot? = nil, newPersonal: Bool = false) {
     name = bot?.name ?? ""
     description = bot?.description ?? ""
     instructions = bot?.instructions ?? ""
     model = bot?.model ?? fallback?.model ?? ""
     provider = bot?.provider ?? fallback?.provider
     enabledMcpServers = bot?.enabledMcpServers
-    shared = bot?.shared ?? true
+    shared = bot?.shared ?? !newPersonal
   }
   /// Whether saving makes an assistant everyone could see this person's personal one.
   func hidesFromHousehold(_ bot: Bot?) -> Bool {
@@ -499,6 +499,8 @@ struct Bootstrap: Codable, Equatable {
   var nativeApp: NativeAppInfo?
   /// The native harnesses new bots can use. Older single-runtime servers omit it.
   var harnesses: [HarnessOption]? = nil
+  /// Omitted when this member's main assistant has no topics.
+  var channels: [TopicChannel]? = nil
 }
 
 extension Bootstrap {

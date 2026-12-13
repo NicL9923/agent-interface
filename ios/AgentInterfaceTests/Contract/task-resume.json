@@ -1,0 +1,23 @@
+{
+  "request": "PATCH /api/tasks/00000000-0000-4000-8000-000000000001",
+  "response": {
+    "task": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "revision": 5,
+      "delivery": "accepted",
+      "botId": "household",
+      "title": "Compare grocery prices",
+      "notes": "Check Market and Co-op weekly ads.",
+      "status": "working",
+      "summary": "Co-op is $14 cheaper this week.",
+      "followUpAt": "2026-10-02T14:30:00.000Z",
+      "sourceMessageId": "harness-user-00000000-0000-4000-8000-000000000002",
+      "createdBy": "bot:household",
+      "createdAt": "2026-10-01T12:00:00.000Z",
+      "updatedAt": "2026-10-01T12:00:00.000Z",
+      "completedAt": null,
+      "completedBy": null,
+      "botName": "Household"
+    }
+  }
+}

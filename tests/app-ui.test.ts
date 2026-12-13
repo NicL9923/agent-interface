@@ -2718,9 +2718,7 @@ describe("conversation state", () => {
     bootstrap.bots[0] = { ...original, shared: false };
     try {
       await render();
-      expect(container.querySelector(".chat-title")?.textContent).toContain(
-        "Personal, visible to the household",
-      );
+      expect(container.querySelector(".chat-audience")?.textContent).toBe("Household");
       expect(container.textContent).not.toContain("Your personal assistant");
     } finally {
       bootstrap.bots[0] = original;

@@ -1139,3 +1139,28 @@ describe("streaming placeholders, code block upgrades, breaks, and first-party i
     expect(container.querySelector("strong")?.textContent).toBe("bold");
   });
 });
+
+it("waits for the saved message before accepting answers in a closed streaming form", async () => {
+  stubMatchMedia();
+  const text =
+    '```agent-ui\n{"version":1,"cards":[{"id":"q","type":"form","title":"Trip","fields":[{"id":"city","kind":"text","label":"Destination"}]}]}\n```\n\nMore details';
+  const show = (live: boolean) =>
+    act(async () =>
+      root.render(
+        createElement(ReplyMarkdown, {
+          text,
+          live,
+          botId: "ranch",
+          messageId: live ? "run-inflight" : "harness-reply-run",
+          userId: "one",
+        }),
+      ),
+    );
+  await show(true);
+  expect(container.textContent).toContain("Preparing card");
+  expect(container.textContent).toContain("More details");
+  expect(container.querySelector("input")).toBeNull();
+  await show(false);
+  expect(container.textContent).toContain("Destination");
+  expect(container.querySelector("input")).not.toBeNull();
+});

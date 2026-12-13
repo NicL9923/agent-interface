@@ -82,8 +82,35 @@ struct MacDevice: Codable, Equatable, Identifiable {
   }
 }
 
+/// Owned by a single Settings account. Discard a late response after an account change.
+@MainActor @Observable final class MacSettingsState {
+  var list: MacDeviceList?
+  var checked: Date?
+  var failed = false
+  var refreshing = false
+
+  func load(_ store: AppStore) async {
+    guard !refreshing, let api = store.api else { return }
+    let scope = store.scope
+    refreshing = true
+    defer { refreshing = false }
+    do {
+      let response = try await MacDeviceList.load(api)
+      guard !Task.isCancelled, api === store.api, scope == store.scope else { return }
+      list = response.available ? response : nil
+      checked = Date()
+      failed = false
+    } catch {
+      guard !Task.isCancelled, api === store.api, scope == store.scope else { return }
+      if (error as? APIError)?.status == 404 { list = nil; failed = false }
+      else { failed = true }
+    }
+  }
+}
+
 struct MacsView: View {
-  @Binding var list: MacDeviceList?
+  let state: MacSettingsState
+  private var list: MacDeviceList? { state.list }
   @Environment(AppStore.self) private var store
   @State private var revoking: MacDevice?
   @State private var busy = false
@@ -91,6 +118,13 @@ struct MacsView: View {
 
   var body: some View {
     Form {
+      if state.failed {
+        Section {
+          Text("Couldn’t load Macs")
+          if let checked = state.checked { Text("Last updated \(checked.formatted())").font(.footnote) }
+          Button("Retry") { Task { await reload() } }
+        }
+      }
       Section {
         if (list?.devices ?? []).isEmpty {
           Text("No Macs linked").foregroundStyle(Palette.muted)
@@ -99,7 +133,7 @@ struct MacsView: View {
           HStack {
             VStack(alignment: .leading, spacing: 4) {
               Text(mac.name)
-              Text(mac.status()).font(.caption).foregroundStyle(mac.online ? Palette.accent : Palette.muted)
+              if !state.failed { Text(mac.status()).font(.caption).foregroundStyle(mac.online ? Palette.accent : Palette.muted) }
               if let details = mac.detailsLine {
                 Text(details).font(.caption2).foregroundStyle(Palette.muted)
               }
@@ -122,10 +156,10 @@ struct MacsView: View {
       ToolbarItem(placement: .topBarTrailing) {
         Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
           .accessibilityLabel("Refresh Macs")
-          .disabled(busy || store.sessionExpired)
+          .disabled(busy || state.refreshing || store.sessionExpired)
       }
     }
-    .disabled(busy || store.sessionExpired)
+    .disabled(busy || state.refreshing || store.sessionExpired)
     .refreshable { await reload() }
     .confirmationDialog(
       "Revoke \(revoking?.name ?? "this Mac")?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
@@ -138,8 +172,7 @@ struct MacsView: View {
   }
 
   private func reload() async {
-    guard let api = store.api else { return }
-    do { list = try await MacDeviceList.load(api) } catch { self.error = error.localizedDescription }
+    await state.load(store)
   }
 
   private func revoke(_ mac: MacDevice) async {
@@ -148,7 +181,8 @@ struct MacsView: View {
     defer { busy = false }
     do {
       try await MacDeviceList.revoke(mac.id, api: api)
-      list?.devices?.removeAll { $0.id == mac.id }
+      guard api === store.api else { return }
+      state.list?.devices?.removeAll { $0.id == mac.id }
       await reload()
     } catch {
       self.error = error.localizedDescription

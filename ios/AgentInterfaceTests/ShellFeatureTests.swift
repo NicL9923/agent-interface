@@ -364,6 +364,23 @@ import XCTest
   }
 
   // MARK: Search, switcher, sheets and pickers
+  func testSavedReplyNeedsBothTheAssistantAndItsCurrentSessionForLiveNavigation() throws {
+    let bots = [try bot("ranch", session: "current")]
+    var item = SavedItem(id: "id", botId: "ranch", kind: "session", sessionId: "current",
+      messageId: "message", title: "North fence", createdAt: "")
+    XCTAssertEqual(DiscoveryView.liveMessage(item, bots: bots), "message")
+    item.botId = "other"
+    XCTAssertNil(DiscoveryView.liveMessage(item, bots: bots))
+    item.botId = "ranch"
+    item.sessionId = "archive"
+    XCTAssertNil(DiscoveryView.liveMessage(item, bots: bots))
+    item.sessionId = "current"
+    item.kind = "routine"
+    XCTAssertNil(DiscoveryView.liveMessage(item, bots: bots))
+    item.kind = "session"
+    item.messageId = nil
+    XCTAssertNil(DiscoveryView.liveMessage(item, bots: bots))
+  }
   func testOnlyHitsInTheAssistantsCurrentSessionOpenTheLiveChat() throws {
     func hit(_ session: String, message: String? = "m1", routine: String? = nil) throws -> SearchHit {
       var fields = #""botId":"ranch","botName":"Ranch","sessionId":"\#(session)","title":"t","snippet":"s""#
@@ -385,7 +402,7 @@ import XCTest
     let bots = try [bot("alpha"), bot("kitchen"), bot("ranch")]
     let rooms = [room("quiet", "Quiet room"), room("supper", "Supper planning", at: "2026-10-31T10:00:00Z")]
     let all = QuickSwitch.entries(query: "", bots: bots, pinned: ["ranch", "kitchen"], rooms: rooms)
-    XCTAssertEqual(all.map(\.target), [.bot("ranch"), .bot("kitchen"), .bot("alpha"), .room("supper"), .room("quiet"), .today, .search, .usage, .settings])
+    XCTAssertEqual(all.map(\.target), [.bot("ranch"), .bot("kitchen"), .bot("alpha"), .room("supper"), .room("quiet"), .today, .search, .outputs, .usage, .settings])
     XCTAssertEqual(QuickSwitch.entries(query: "kit", bots: bots, pinned: []).map(\.target), [.bot("kitchen")])
     XCTAssertEqual(QuickSwitch.entries(query: "supper", bots: bots, pinned: [], rooms: rooms).map(\.target), [.room("supper")])
     XCTAssertEqual(QuickSwitch.entries(query: "settings", bots: bots, pinned: []).map(\.target), [.settings])

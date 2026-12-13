@@ -631,7 +631,7 @@ function migrateRoutineReceipts(db: DatabaseSync) {
   db.exec(`INSERT OR IGNORE INTO native_trial_receipts(request_id, bot_id, routine_id, sender_id, status, message)
     SELECT request_id, bot_id, routine_id, user_id,
       CASE WHEN status IN ('completed','failed','skipped') THEN status ELSE 'uncertain' END,
-      'No detailed receipt was saved. Check the routine history before starting another trial.'
+      'No detailed receipt was saved. Check the routine history before starting another run.'
     FROM routine_trials`);
 }
 function addColumn(db: DatabaseSync, table: string, column: string, definition: string) {

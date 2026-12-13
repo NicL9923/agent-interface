@@ -28,6 +28,7 @@ struct IntegrationConnection: Codable, Equatable, Identifiable {
   var owner: String
   var profile: String
   var scope: String? = nil
+  var fallback: String? = nil
   var auth: String? = nil
   var account: String?
   /// How the assistant reaches this service: its environment variable or MCP server.
@@ -42,7 +43,25 @@ struct IntegrationConnection: Codable, Equatable, Identifiable {
   var botIds: [String]
   /// Where the connection is used, worded like the web card.
   func assistantsLabel(name: (String) -> String?) -> String {
-    botIds.isEmpty ? "This assistant" : botIds.map { name($0) ?? $0 }.joined(separator: ", ")
+    let names = botIds.map { name($0) ?? $0 }.joined(separator: ", ")
+    if scope == "owner" || scope == "household" {
+      let audience = scope == "owner" ? "Personal assistants" : "Household"
+      return names.isEmpty ? audience : "\(audience) · Known assistants: \(names)"
+    }
+    return names.isEmpty ? "This assistant" : names
+  }
+  var removal: String {
+    guard id.hasPrefix("key:") else { return "Disconnect" }
+    if scope == "household" { return "Remove household key" }
+    return scope == "owner" ? "Remove personal key" : "Remove assistant key"
+  }
+  func removalPrompt(name lookup: (String) -> String?) -> String {
+    let audience = assistantsLabel(name: lookup)
+    guard id.hasPrefix("key:") else { return "Disconnect \(name)? \(audience). Assistants using it will lose access." }
+    let alternative = ["host_env": "the host environment", "owner": "a personal key", "household": "a household key"]
+    let detail = fallback.flatMap { alternative[$0] }.map { "The selected assistant may still connect through \($0)." }
+      ?? "Assistants using this key may lose access. Other credentials may still work."
+    return "\(removal)? \(name) · \(audience). \(detail)"
   }
   var recommendsConnect: Bool { ["not_connected", "unsupported", "expired", "missing_permission"].contains(status) }
   var statusTint: Color {
@@ -88,7 +107,7 @@ struct IntegrationFlow: Codable, Equatable {
   }
 }
 enum IntegrationInput {
-  static let intro = "Each assistant has its own connections. Connecting an account for one assistant doesn't give another assistant access."
+  static let intro = "Connections can belong to one assistant, your personal assistants or the household. Check the scope before connecting or removing a key."
   /// Servers are reached over the network, so only a full web address can work.
   static func validServerURL(_ text: String) -> Bool {
     guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -175,6 +194,15 @@ struct IntegrationsView: View {
   @State private var editingScope = "bot"
   private var profile: String { botId ?? selectedProfile }
   private var allowOwnerScope: Bool { store.bootstrap?.bots.first { $0.id == profile }?.shared == false }
+  private func assistantName(_ id: String) -> String? { store.bootstrap?.bots.first { $0.id == id }?.name }
+  private func audience(_ scope: String?) -> String {
+    if scope == "household" { return "Household vault. Available to all assistants." }
+    if scope == "owner" { return "Your personal vault. Available to your personal assistants." }
+    return "Assistant vault. Only \(assistantName(profile) ?? "this assistant") can use this connection."
+  }
+  private func canWrite(_ scope: String?) -> Bool {
+    catalog?.canManage == true && (scope != "household" || catalog?.allowsHousehold == true) && (scope != "owner" || allowOwnerScope)
+  }
   private var flowKey: String { "integration.flow.\(store.scope ?? "").\(profile)" }
   var body: some View {
     Group {
@@ -187,6 +215,7 @@ struct IntegrationsView: View {
         }
         catalog = nil
         flow = nil
+        mcpScope = "bot"; mcpToken = ""; editingScope = "bot"; fields = [:]
         if let flowId = UserDefaults.standard.string(forKey: flowKey) {
           flow = IntegrationFlow(kind: "instructions", status: "pending", flowId: flowId, message: "Restoring sign-in status…")
         }
@@ -221,16 +250,18 @@ struct IntegrationsView: View {
               }
             } footer: { Text("Credentials stay encrypted in WildBots. Secret fields are cleared after saving.") }
             if let error { Text(error).foregroundStyle(.red) }
+            let scope = connection.id.hasPrefix("key:") ? editingScope : connection.scope
+            Text(audience(scope)).font(.footnote)
             Button("Connect") { Task { await operate(connection, "connect"); if error == nil { editing = nil; fields = [:] } } }
-              .disabled(busy || connection.setup.contains { $0.required && (fields[$0.key] ?? "").trimmingCharacters(in: .whitespaces).isEmpty })
+              .disabled(busy || !canWrite(scope) || connection.setup.contains { $0.required && (fields[$0.key] ?? "").trimmingCharacters(in: .whitespaces).isEmpty })
           }.navigationTitle("Connect \(connection.name)").toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = nil; fields = [:] }.disabled(busy) }
           }
         }
       }
       .sheet(isPresented: $custom, onDismiss: { mcpToken = ""; if let url = safeURL(flow?.url), flow?.status == "pending" { browser = IntegrationBrowser(url: url) } }) { customForm }
-      .confirmationDialog("Disconnect \(disconnecting?.name ?? "this connection")? Assistants using it will lose access.", isPresented: $showDisconnect, titleVisibility: .visible) {
-        Button("Disconnect", role: .destructive) { if let connection = disconnecting { Task { await operate(connection, "disconnect") } } }
+      .confirmationDialog(disconnecting?.removalPrompt(name: assistantName) ?? "Disconnect?", isPresented: $showDisconnect, titleVisibility: .visible) {
+        Button(disconnecting?.removal ?? "Disconnect", role: .destructive) { if let connection = disconnecting { Task { await operate(connection, "disconnect") } } }
       }
   }
   /// One connection and its sign-in flow, as a block for a chat card. A missing or unmanageable
@@ -338,13 +369,13 @@ struct IntegrationsView: View {
           fields = Dictionary(uniqueKeysWithValues: connection.setup.compactMap { field in field.defaultValue.map { (field.key, $0) } })
           editingScope = (connection.scope == "household" && catalog?.allowsHousehold != true) ? "bot" : (connection.scope ?? "bot")
           if connection.setup.isEmpty { Task { await operate(connection, "connect") } } else { editing = connection }
-        }.disabled(busy || !canManage || flow?.status == "pending")
+        }.disabled(busy || !canManage || (!connection.id.hasPrefix("key:") && !canWrite(connection.scope)) || flow?.status == "pending")
         if connection.recommendsConnect { connectButton.buttonStyle(.accentProminent) }
         else { connectButton }
       }
       if connection.actions.disconnect {
-        Button("Disconnect", role: .destructive) { disconnecting = connection; showDisconnect = true }
-          .disabled(busy || !canManage || (connection.scope == "household" && catalog?.allowsHousehold != true))
+        Button(connection.removal, role: .destructive) { disconnecting = connection; showDisconnect = true }
+          .disabled(busy || !canManage || !canWrite(connection.scope))
       }
     }.padding(.vertical, 8).buttonStyle(.borderless)
     }
@@ -375,21 +406,22 @@ struct IntegrationsView: View {
         if !mcpURL.isEmpty && !IntegrationInput.validServerURL(mcpURL) {
           Text("Enter the full server address, starting with https://.").font(.caption).foregroundStyle(.red).accessibilityIdentifier("mcpURLError")
         }
+        Picker("Sign-in method", selection: $mcpAuth) {
+          Text("No sign-in").tag("none"); Text("Sign in with browser").tag("oauth"); Text("Access token").tag("bearer")
+        }.onChange(of: mcpAuth) { _, _ in mcpToken = ""; mcpScope = "bot" }
         Picker("Scope", selection: $mcpScope) {
           Text("This assistant only").tag("bot")
           if allowOwnerScope { Text("My personal assistants").tag("owner") }
           if catalog?.allowsHousehold == true { Text("Household (all assistants)").tag("household") }
         }
-        Picker("Sign-in method", selection: $mcpAuth) {
-          Text("No sign-in").tag("none"); Text("Sign in with browser").tag("oauth"); Text("Access token").tag("bearer")
-        }.onChange(of: mcpAuth) { _, _ in mcpToken = "" }
         if mcpAuth == "bearer" { SecureField("Access token", text: $mcpToken) }
         if mcpAuth == "oauth" {
           TextField("OAuth scopes (optional)", text: $mcpOAuthScopes)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
         }
         if let error { Text(error).foregroundStyle(.red) }
-        Button("Add connection") { Task { await addCustom() } }.disabled(busy || mcpName.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) == nil || !IntegrationInput.validServerURL(mcpURL) || mcpAuth == "bearer" && mcpToken.isEmpty)
+        Text(audience(mcpScope)).font(.footnote)
+        Button("Add connection") { Task { await addCustom() } }.disabled(busy || !canWrite(mcpScope) || mcpName.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) == nil || !IntegrationInput.validServerURL(mcpURL) || mcpAuth == "bearer" && mcpToken.isEmpty)
       }.navigationTitle("Custom connection").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { custom = false }.disabled(busy) } }
     }
   }
@@ -409,11 +441,11 @@ struct IntegrationsView: View {
     catch { self.error = error.localizedDescription; if (error as? APIError)?.status == 401 { store.report(error) } }
   }
   private func operate(_ connection: IntegrationConnection, _ action: String) async {
-    guard let api = store.api, !busy else { return }
+    let scope = action == "connect" && connection.id.hasPrefix("key:") ? editingScope : connection.scope
+    guard let api = store.api, !busy, profile == connection.profile, canWrite(scope) else { return }
     busy = true; error = nil
     do {
       if action == "connect" {
-        let scope = connection.id.hasPrefix("key:") ? editingScope : connection.scope
         let value: IntegrationFlow = try await api.write("/integrations/\(APIClient.component(connection.id))/connect", IntegrationConnectInput(profile: profile, fields: fields, scope: scope))
         guard store.api === api, connection.profile == profile else { busy = false; return }
         fields = [:]; flow = value

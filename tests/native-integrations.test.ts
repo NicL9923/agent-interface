@@ -97,6 +97,42 @@ function setup(
 }
 
 describe("native integrations and custom MCP manager", () => {
+  it("reports the effective key audience and the credential left after scoped removal", async () => {
+    const { handler } = setup();
+    const id = "key:openai";
+    for (const [profile, scope] of [
+      ["alpha", "household"],
+      ["personal-one", "owner"],
+      ["beta", "bot"],
+    ] as const) {
+      await handler.handle({
+        operation: "connect",
+        profile,
+        scope,
+        id,
+        fields: { api_key: "stored-" + scope },
+      });
+    }
+    const key = async (profile: string) =>
+      (
+        (await handler.handle({ operation: "list", profile })) as IntegrationCatalog
+      ).connections.find((item) => item.id === id)!;
+    const shared = await key("alpha");
+    expect(shared.botIds.sort()).toEqual(["alpha", "personal-two"]);
+    expect(shared.fallback).toBe("host_env");
+    const personal = await key("personal-one");
+    expect(personal.botIds.sort()).toEqual(["personal-one", "personal-one-b"]);
+    expect(personal.fallback).toBe("household");
+    expect(
+      await handler.handle({ operation: "disconnect", profile: "alpha", scope: "household", id }),
+    ).toMatchObject({
+      owner: "Host environment",
+      status: "connected",
+      actions: { disconnect: false },
+    });
+    expect((await key("beta")).fallback).toBe("host_env");
+    expect(handler.envForBot("beta").OPENAI_API_KEY).toBe("stored-bot");
+  });
   it("lists env-configured and vault-stored API keys without exposing secrets, and isolates per bot", async () => {
     const { store, handler } = setup();
     const initial = (await handler.handle({

@@ -3,10 +3,58 @@ import SwiftUI
 extension View {
   /// The one confirmation every sign-out goes through, from Settings and from the profile menu.
   /// Nothing signs out until the person confirms; `signedOut` runs once the sign-out went through.
-  func signOutConfirmation(isPresented: Binding<Bool>, store: AppStore, signedOut: @escaping () -> Void = {}) -> some View {
-    confirmationDialog("Sign out on this device? Your personal drafts stay saved for your next sign-in.", isPresented: isPresented, titleVisibility: .visible) {
-      Button("Sign out", role: .destructive) { Task { if await store.signOut() { signedOut() } } }
+  func signOutConfirmation(isPresented: Binding<Bool>, store: AppStore, returnToWork: @escaping () -> Void = {}, signedOut: @escaping () -> Void = {}) -> some View {
+    sheet(isPresented: isPresented) {
+      SignOutSheet(store: store, cancel: { isPresented.wrappedValue = false }, returnToWork: returnToWork, signedOut: {
+        isPresented.wrappedValue = false
+        signedOut()
+      })
     }
+  }
+}
+
+private struct SignOutSheet: View {
+  let store: AppStore
+  let cancel: () -> Void
+  let returnToWork: () -> Void
+  let signedOut: () -> Void
+  @State private var busy = false
+  @State private var failure: String?
+  @State private var savedWork = false
+
+  private var unsynced: Bool {
+    savedWork || store.draft.dirty == true || !store.pendings.isEmpty || !store.additions.isEmpty ||
+      !store.uploads.items.isEmpty || store.preferencesDraft != nil
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 18) {
+        Text("Sign out on this device? Your personal drafts stay saved for your next sign-in.")
+          .font(.headline).accessibilityAddTraits(.isHeader)
+        if unsynced {
+          Text("Some work hasn’t synced. Review drafts, form answers, pending messages, uploads and settings before signing out.")
+        }
+        if let failure { ErrorBanner(message: failure) }
+        Button(role: .destructive) {
+          guard !busy else { return }
+          busy = true
+          failure = nil
+          Task {
+            if await store.signOut() { signedOut() }
+            else { failure = store.error ?? "Couldn’t confirm sign-out. Reconnect and try again." }
+            busy = false
+          }
+        } label: {
+          Text(busy ? "Signing out…" : "Sign out").frame(maxWidth: .infinity, minHeight: 44)
+        }.buttonStyle(.borderedProminent).accessibilityIdentifier("confirmSignOut")
+        Button(unsynced ? "Back to work" : "Stay signed in") {
+          cancel()
+          if unsynced { returnToWork() }
+        }.frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("cancelSignOut")
+      }.padding().disabled(busy)
+    }.presentationDetents([.medium, .large]).interactiveDismissDisabled(busy)
+      .onAppear { savedWork = store.hasLocalSignOutWork() }
   }
 }
 
@@ -43,8 +91,9 @@ struct PreferencesView: View {
   @State private var discardConfirm = false
   @State private var signOutConfirm = false
   @State private var changeServerConfirm = false
+  @State private var macs = MacSettingsState()
+  @State private var macScope: String?
   @State private var quietError: String?
-  @State private var macs: MacDeviceList?
   @State private var securityError: String?
   @State private var securityBusy = false
   @State private var shortcutSendEnabled = false
@@ -88,18 +137,28 @@ struct PreferencesView: View {
           NavigationLink { IntegrationsView() } label: {
             settingsRow("Integrations & MCP", icon: "puzzlepiece.extension", detail: "Custom MCP servers, OAuth, and API keys")
           }.accessibilityIdentifier("integrations")
-          // Hidden while the server has no Mac link key, and on servers from before Mac links.
-          if let macs, macs.available {
-            NavigationLink { MacsView(list: $macs) } label: {
-              settingsRow("Macs", icon: "laptopcomputer", detail: macs.summary)
-            }.accessibilityIdentifier("macs")
+          if macScope == store.scope {
+            if let list = macs.list {
+              NavigationLink { MacsView(state: macs) } label: {
+                settingsRow("Macs", icon: "laptopcomputer", detail: macs.failed ? "Couldn’t load Macs" : list.summary)
+              }.accessibilityIdentifier("macs")
+            } else if macs.failed {
+              HStack {
+                Text("Couldn’t load Macs")
+                Spacer()
+                Button("Retry") { Task { await macs.load(store) } }.disabled(macs.refreshing).accessibilityIdentifier("retryMacs")
+              }
+            }
           }
           NavigationLink { ProviderAccountsView() } label: {
             settingsRow("Model accounts", icon: "cpu", detail: "Codex, Claude Code, and API keys")
           }.accessibilityIdentifier("modelAccounts")
         // Polls only while the app is in front; returning starts again with a fresh read.
         }.task(id: scenePhase == .active) { if scenePhase == .active { await watchComputer() } }
-          .task(id: store.scope) { if let api = store.api { macs = try? await MacDeviceList.load(api) } }
+          .task(id: store.scope) {
+            if macScope != store.scope { macs = MacSettingsState(); macScope = store.scope }
+            await macs.load(store)
+          }
         if let error = store.error {
           Section {
             ErrorBanner(message: error, dismiss: { store.dismissError() })
@@ -173,7 +232,7 @@ struct PreferencesView: View {
         }
         Section {
           SettingsSwitchRow(title: "Require \(biometricGate.biometryLabel)",
-            detail: "Protects Passwords & logins, vault unlock prompts, and sensitive approvals on this device.",
+            detail: "Protects Passwords & logins. Every external action approval in Today and chat requires a fresh check. You can decline without unlocking.",
             isOn: Binding(get: { biometricGate.isEnabled(for: store.scope) }, set: { next in toggleBiometricLock(next) }),
             identifier: "biometricLockToggle", disabled: securityBusy || store.scope == nil)
           SettingsSwitchRow(title: "Allow Shortcuts to send messages",
@@ -243,7 +302,7 @@ struct PreferencesView: View {
           Button("Discard changes", role: .destructive) { store.discardPreferenceChanges(); closeSheet() }
         }
         .onChange(of: store.scope) { _, _ in dismiss() }
-        .signOutConfirmation(isPresented: $signOutConfirm, store: store) { closeSheet() }
+        .signOutConfirmation(isPresented: $signOutConfirm, store: store, returnToWork: { if !saveFailed { closeSheet() } }) { closeSheet() }
         .confirmationDialog("Change the app server? Sign-out will revoke this device's session and notifications first.", isPresented: $changeServerConfirm, titleVisibility: .visible) {
           Button("Change server") { Task { await store.changeConnection(); if store.api == nil { closeSheet() } } }
         }

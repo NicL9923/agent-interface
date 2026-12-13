@@ -120,7 +120,7 @@ export class NativeScheduler {
     if (this.stopped) throw new InvalidInput("The native routine scheduler is stopped.");
     const claim = this.repository.claimManual(routineId, this.now(), trial);
     void this.launch(claim).catch((error: unknown) => {
-      this.repository.recordFailure(claim.run.id, this.now(), "Routine trial did not complete.");
+      this.repository.recordFailure(claim.run.id, this.now(), "Routine run did not complete.");
       this.options.onError?.(error);
     });
   }

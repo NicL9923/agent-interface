@@ -89,6 +89,7 @@ function LoadedBotSettings({
   onClose,
   onSaved,
   onCreated,
+  personal = false,
   onDeleted,
   onOpenRoutine,
   onOpenDetails,
@@ -105,6 +106,7 @@ function LoadedBotSettings({
   initialTab?: SettingsTab;
   onClose: () => void;
   onSaved: () => void;
+  personal?: boolean;
   /** Called once a new assistant exists, so the app can open its conversation. */
   onCreated?: (botId: string) => void;
   onDeleted?: (botId: string) => void;
@@ -137,7 +139,10 @@ function LoadedBotSettings({
 
   // What the form and avatar last matched on the server; saves move it forward.
   const [baseline, setBaseline] = useState<{ form: BotForm; avatar: AvatarConfig }>(() => ({
-    form: formFromBot(existing, bootstrap),
+    form: {
+      ...formFromBot(existing, bootstrap),
+      ...(!existing && personal ? { shared: false } : {}),
+    },
     avatar: existing?.avatar || defaultAvatar,
   }));
   const savedName = baseline.form.name || existing?.name || "";

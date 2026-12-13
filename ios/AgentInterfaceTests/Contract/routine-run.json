@@ -6,7 +6,6 @@
     "botId": "household",
     "status": "accepted",
     "startedAt": "2026-10-01T12:00:00.000Z",
-    "executionId": "00000000-0000-4000-8000-000000000002",
-    "message": "Routine trial started."
+    "executionId": "00000000-0000-4000-8000-000000000002"
   }
 }

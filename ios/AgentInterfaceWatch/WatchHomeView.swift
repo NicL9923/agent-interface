@@ -8,50 +8,52 @@ struct WatchHomeView: View {
     NavigationStack {
       Group {
         if let snapshot = session.snapshot, !snapshot.assistants.isEmpty {
-          List {
-            if let status = session.statusMessage {
-              Section {
-                Text(status).font(.footnote).foregroundStyle(.secondary)
+          TimelineView(.explicit(snapshot.timelineDates(now: .now))) { context in
+            List {
+              let stale = snapshot.isStale(at: context.date)
+              if stale {
+                refreshSection(snapshot, stale: true)
+                if let status = session.statusMessage { Text(status).font(.footnote) }
+                Section("Drafts") {
+                  ForEach(snapshot.ordered) { pinnedRow($0) }
+                }
+              } else {
+                if let status = session.statusMessage {
+                  Section {
+                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                  }
+                }
+                let ordered = snapshot.ordered
+                let attention = ordered.filter(\.needsAttention)
+                let working = ordered.filter(\.isWorking)
+                let pinned = ordered.filter { $0.pinned && !$0.needsAttention && !$0.isWorking }
+                if !attention.isEmpty {
+                  Section("Needs you") {
+                    ForEach(attention) { assistantRow($0, snapshot: snapshot) }
+                  }
+                }
+                if !working.isEmpty {
+                  Section("Working") {
+                    ForEach(working) { assistantRow($0, snapshot: snapshot) }
+                  }
+                }
+                if !pinned.isEmpty {
+                  Section("Pinned") {
+                    ForEach(pinned) { pinnedRow($0) }
+                  }
+                }
+                if attention.isEmpty && working.isEmpty && pinned.isEmpty {
+                  Section {
+                    Label("All caught up", systemImage: "checkmark.circle.fill")
+                      .foregroundStyle(.green)
+                    ForEach(ordered.prefix(4)) { pinnedRow($0) }
+                  }
+                }
+                refreshSection(snapshot, stale: false)
               }
-            }
-            let ordered = snapshot.ordered
-            let attention = ordered.filter(\.needsAttention)
-            let working = ordered.filter(\.isWorking)
-            let pinned = ordered.filter { $0.pinned && !$0.needsAttention && !$0.isWorking }
-            if !attention.isEmpty {
-              Section("Needs you") {
-                ForEach(attention) { assistantRow($0, snapshot: snapshot) }
-              }
-            }
-            if !working.isEmpty {
-              Section("Working") {
-                ForEach(working) { assistantRow($0, snapshot: snapshot) }
-              }
-            }
-            if !pinned.isEmpty {
-              Section("Pinned") {
-                ForEach(pinned) { pinnedRow($0) }
-              }
-            }
-            if attention.isEmpty && working.isEmpty && pinned.isEmpty {
-              Section {
-                Label("All caught up", systemImage: "checkmark.circle.fill")
-                  .foregroundStyle(.green)
-                ForEach(ordered.prefix(4)) { pinnedRow($0) }
-              }
-            }
-            Section {
-              Button {
-                session.refresh()
-              } label: {
-                Label(session.busy ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
-              }
-              .disabled(session.busy)
-              Text("Updated \(snapshot.generatedAt, style: .relative) ago")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
             }
           }
+          .id(snapshot.generatedAt)
         } else {
           VStack(spacing: 10) {
             Image(systemName: "bubble.left.and.bubble.right")
@@ -69,6 +71,21 @@ struct WatchHomeView: View {
         }
       }
       .navigationTitle("WildBots")
+    }
+  }
+
+  private func refreshSection(_ snapshot: WidgetSnapshot, stale: Bool) -> some View {
+    Section {
+      if stale {
+        Label("Activity may be out of date", systemImage: "clock.badge.exclamationmark")
+          .font(.footnote).foregroundStyle(.orange)
+      }
+      Text("Updated \(snapshot.generatedAt, style: .relative) ago")
+        .font(.caption2).foregroundStyle(.secondary)
+      Button { session.refresh() } label: {
+        Label(session.busy ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
+      }
+      .disabled(session.busy)
     }
   }
 

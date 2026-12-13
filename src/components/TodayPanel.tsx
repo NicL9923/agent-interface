@@ -12,26 +12,33 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { EmailDraftCard } from "./EmailDraftCard";
 import { AttentionCard } from "../app/AttentionCard";
 import { downloadIcs } from "../lib/ics";
+import { Dialog } from "./ui/dialog";
+import { isTimeInQuietHours } from "../shared/quiet-hours";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
 import { eventHeadline } from "../shared/event-copy";
 import { mainBot } from "../shared/main-assistant";
 import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards";
-import { TASK_STATUS_LABELS, type NativeTask, type UpdateTaskInput } from "../shared/tasks";
+import {
+  TASK_STATUS_LABELS,
+  type NativeTask,
+  type TaskListResponse,
+  type UpdateTaskInput,
+} from "../shared/tasks";
 import type { Bootstrap, Bot } from "../shared/types";
 import type { TodayItem, TodayLearningProposal, TodayReadyDraft } from "../shared/experience";
 
 const TODAY_SECTION_CLASS =
-  "today-section mt-7 [&>h3]:mb-3 [&_h3]:m-0 [&_h3]:text-xs [&_h3]:leading-[1.5] [&_h3]:font-[650] [&_h3]:tracking-[0.07em] [&_h3]:text-muted-text [&_h3]:uppercase [&_h3>span]:ml-1 [&_h3>span]:tabular-nums";
+  "today-section mt-7 [&>h2]:mb-3 [&_h2]:m-0 [&_h2]:text-xs [&_h2]:leading-[1.5] [&_h2]:font-[650] [&_h2]:tracking-[0.07em] [&_h2]:text-muted-text [&_h2]:uppercase [&_h2>span]:ml-1 [&_h2>span]:tabular-nums";
 const TODAY_HEADING_CLASS =
   "today-section-heading flex flex-wrap items-center justify-between gap-x-4 gap-y-1 [&_button]:min-h-9 [&_button]:border-0 [&_button]:px-0 [&_button]:py-2 [&_button]:text-left [&_button]:text-[0.8125rem] [&_button]:text-brand phone:[&_button]:min-h-[44px]";
 const TODAY_ROW_CLASS =
   "today-row flex min-h-[72px] w-full items-center gap-3 rounded-[10px] border-0 px-3 py-3.5 text-left phone:px-2 [&>.icon]:text-muted-text [&_small]:mt-1 [&_small]:block [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] [&_small]:text-muted-text [&_small]:[overflow-wrap:anywhere] [&_strong]:block [&_strong]:text-[0.9375rem] [&_strong]:leading-[1.5] [&_strong]:font-semibold [&_strong]:[overflow-wrap:anywhere]";
 const TODAY_TRIAGE_CARD_CLASS =
-  "today-triage-card grid min-w-0 gap-2 rounded-2xl border border-line bg-raised px-4 py-3.5 [overflow-wrap:anywhere] [&_button]:inline-flex [&_button]:min-h-9 [&_button]:items-center [&_button]:gap-1.5 [&_button]:px-3 [&_button]:py-2 [&_button]:text-sm phone:[&_button]:min-h-[44px]";
+  "today-triage-card grid min-w-0 grid-cols-1 gap-2 rounded-2xl border border-line bg-raised px-4 py-3.5 [overflow-wrap:anywhere] [&_button]:inline-flex [&_button]:min-h-9 [&_button]:items-center [&_button]:gap-1.5 [&_button]:px-3 [&_button]:py-2 [&_button]:text-sm phone:[&_button]:min-h-[44px]";
 const TODAY_TRIAGE_TOP_CLASS =
-  "today-triage-top flex items-center justify-between gap-2 text-[0.8125rem] text-muted-text";
+  "today-triage-top flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-muted-text";
 const TODAY_PILL_CLASS =
   "today-pill inline-flex items-center rounded-full bg-accent-soft px-[9px] py-0.5 text-xs font-semibold text-brand";
 const TODAY_SUMMARY_TEXT_CLASS =
@@ -255,21 +262,54 @@ function localTime(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
+function taskAudience(bot?: Bot) {
+  if (!bot) return "Visible to everyone with access to this chat";
+  return bot.shared || !bot.ownerId ? "Shared with your household" : "Only you can open this chat";
+}
+
+function followUpHint(date: Date, preferences: Bootstrap["preferences"]) {
+  const { checkIns, notifications } = preferences;
+  const lines = [];
+  if (!checkIns?.enabled) lines.push("Check-ins are off.");
+  else if (isTimeInQuietHours("22:00", "07:00", checkIns.timezone, date))
+    lines.push("Check-ins pause during quiet hours, 10 PM to 7 AM in " + checkIns.timezone + ".");
+  else
+    lines.push(
+      "Check-ins run about every " +
+        (checkIns.everyHours === 1 ? "hour." : checkIns.everyHours + " hours."),
+    );
+  if (
+    notifications?.quietStart &&
+    notifications.quietEnd &&
+    isTimeInQuietHours(
+      notifications.quietStart,
+      notifications.quietEnd,
+      notifications.timezone,
+      date,
+    )
+  )
+    lines.push("Notifications are quiet at this time.");
+  return lines.join(" ");
+}
+
 function TaskCard({
   task,
-  userId,
+  bootstrap,
   due = false,
   onDone,
   onOpen,
 }: {
   task: NativeTask;
-  userId: string;
+  bootstrap: Bootstrap;
   due?: boolean;
   onDone: (saved?: NativeTask) => Promise<void>;
   onOpen: (botId: string, messageId?: string) => void;
 }) {
   const { busy, error, run, setError } = useAction();
   const [form, setForm] = useState<"edit" | "reply" | "followUp" | null>(null);
+  const [more, setMore] = useState(false);
+  const [deleting, setDeleting] = useState<NativeTask | null>(null);
+  const assistant = bootstrap.bots.find((bot) => bot.id === task.botId);
   const [followUp, setFollowUp] = useState("");
   const localDate = new Date(followUp);
   const validTime = !!followUp && localTime(localDate) === followUp;
@@ -286,6 +326,7 @@ function TaskCard({
     setError("");
     setEditRevision(task.revision);
     setForm(next);
+    setMore(false);
   }
 
   function update(patch: Omit<UpdateTaskInput, "revision">) {
@@ -307,19 +348,31 @@ function TaskCard({
   }
 
   function remove() {
+    if (!deleting || deleting.revision !== task.revision) return;
     void run(async () => {
       try {
         await request("DELETE /tasks/:id", {
           params: { id: task.id },
-          query: { revision: task.revision },
+          query: { revision: deleting.revision },
         });
       } finally {
+        setDeleting(null);
         await onDone();
       }
     });
   }
 
-  const canReply = task.status === "ready_for_review" || task.status === "needs_input";
+  const needsReply = task.status === "needs_input" && !deliveryPending;
+  const done = task.status === "done";
+  const complete = (
+    <Button
+      className={task.status === "ready_for_review" && !deliveryPending ? "primary" : undefined}
+      disabled={busy}
+      onClick={() => update({ status: "done" })}
+    >
+      <Icon name="check" size={15} /> Mark done
+    </Button>
+  );
 
   return (
     <article
@@ -339,7 +392,9 @@ function TaskCard({
             : TASK_STATUS_LABELS[task.status]}
         </span>
         <small>
-          {task.botName || task.botId} · <When value={task.updatedAt} inline />
+          {assistant?.name || task.botName || task.botId} · <When value={task.updatedAt} inline />
+          <br />
+          {taskAudience(assistant)}
         </small>
       </div>
       {error && <FormMessage tone="error">{error}</FormMessage>}
@@ -357,6 +412,9 @@ function TaskCard({
             update({ title: editTitle.trim(), notes: editNotes });
           }}
         >
+          <p className={TODAY_SUMMARY_TEXT_CLASS}>
+            Edits update the task only. Send new instructions in chat.
+          </p>
           <Input
             aria-label="Task title"
             value={editTitle}
@@ -400,7 +458,7 @@ function TaskCard({
             <p
               className={`m-0 flex flex-wrap items-center gap-1.5 text-sm font-medium ${due ? "text-attention" : "text-muted-text"}`}
             >
-              <Icon name="bell" size={15} />
+              <Icon name="today" size={15} />
               {due ? "Follow-up due" : "Follow up"}{" "}
               <When value={task.followUpAt} relative={false} inline />
             </p>
@@ -427,6 +485,13 @@ function TaskCard({
                   onChange={(event) => setFollowUp(event.target.value)}
                 />
               </label>
+              {validTime && (
+                <p className={TODAY_SUMMARY_TEXT_CLASS}>
+                  Appears as due in Today <When value={localDate} relative={false} inline />.{" "}
+                  {followUpHint(localDate, bootstrap.preferences)} For an alert at a specific time,
+                  set a separate alarm.
+                </p>
+              )}
               {followUp && !validTime && (
                 <FormMessage tone="error">Choose a valid time in your time zone.</FormMessage>
               )}
@@ -455,6 +520,7 @@ function TaskCard({
           {form === "reply" && (
             <div className="today-triage-controls grid gap-2">
               <Input
+                aria-label="Your reply"
                 placeholder={
                   task.status === "needs_input" ? "Reply to continue…" : "What needs changes?"
                 }
@@ -490,72 +556,144 @@ function TaskCard({
             </div>
           )}
           {!form && (
-            <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-              {deliveryPending &&
-                (task.deliverySender === userId ? (
-                  <Button disabled={busy} onClick={() => update({ retryDelivery: true })}>
-                    Retry delivery
+            <>
+              {done && (
+                <p className={TODAY_SUMMARY_TEXT_CLASS}>
+                  Reopen only updates the task. Ask to resume also sends the current task and notes
+                  to {assistant?.name || task.botName || task.botId}.
+                </p>
+              )}
+              <div className="today-triage-buttons flex flex-wrap items-center gap-2">
+                {deliveryPending &&
+                  (task.deliverySender === bootstrap.user.id ? (
+                    <Button
+                      className="primary"
+                      disabled={busy}
+                      onClick={() => update({ retryDelivery: true })}
+                    >
+                      Retry delivery
+                    </Button>
+                  ) : (
+                    <span>Only the sender can retry delivery.</span>
+                  ))}
+                {done ? (
+                  <>
+                    <Button disabled={busy} onClick={() => update({ reopen: true })}>
+                      Reopen
+                    </Button>
+                    <Button disabled={busy} onClick={() => update({ resume: true })}>
+                      Ask to resume
+                    </Button>
+                  </>
+                ) : needsReply ? (
+                  <Button className="primary" disabled={busy} onClick={() => openForm("reply")}>
+                    Reply
                   </Button>
                 ) : (
-                  <span>Only the sender can retry delivery.</span>
-                ))}
-              {task.status === "done" ? (
-                <Button disabled={busy} onClick={() => update({ reopen: true })}>
-                  Reopen
-                </Button>
-              ) : (
+                  !deliveryPending && complete
+                )}
+                {!done && !deliveryPending && (
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      const date = task.followUpAt ? new Date(task.followUpAt) : new Date();
+                      if (!task.followUpAt) date.setDate(date.getDate() + 1);
+                      setFollowUp(localTime(date));
+                      openForm("followUp");
+                    }}
+                  >
+                    <Icon name="today" size={15} />{" "}
+                    {needsReply || task.status === "ready_for_review"
+                      ? "Later"
+                      : task.followUpAt
+                        ? "Reschedule"
+                        : "Follow up"}
+                  </Button>
+                )}
                 <Button
-                  className={task.status === "ready_for_review" ? "primary" : undefined}
                   disabled={busy}
-                  onClick={() => update({ status: "done" })}
+                  aria-expanded={more}
+                  onClick={() => setMore((value) => !value)}
                 >
-                  <Icon name="check" size={15} /> Mark done
+                  More
                 </Button>
+              </div>
+              {more && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
+                  {task.status === "ready_for_review" && !deliveryPending && (
+                    <Button disabled={busy} onClick={() => openForm("reply")}>
+                      Request changes
+                    </Button>
+                  )}
+                  <Button
+                    disabled={busy}
+                    onClick={() => onOpen(task.botId, task.sourceMessageId ?? undefined)}
+                  >
+                    Open chat
+                  </Button>
+                  {!done && !deliveryPending && (
+                    <Button
+                      disabled={busy}
+                      onClick={() => {
+                        setEditTitle(task.title);
+                        setEditNotes(task.notes);
+                        openForm("edit");
+                      }}
+                    >
+                      Edit task
+                    </Button>
+                  )}
+                  {(needsReply || deliveryPending) && !done && complete}
+                  <Button disabled={busy} className="text-danger" onClick={() => setDeleting(task)}>
+                    Delete task
+                  </Button>
+                </div>
               )}
-              {canReply && !deliveryPending && (
-                <Button disabled={busy} onClick={() => openForm("reply")}>
-                  {task.status === "needs_input" ? "Reply" : "Request changes"}
-                </Button>
-              )}
-              {task.status !== "done" && !deliveryPending && (
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    const date = task.followUpAt ? new Date(task.followUpAt) : new Date();
-                    if (!task.followUpAt) date.setDate(date.getDate() + 1);
-                    setFollowUp(localTime(date));
-                    openForm("followUp");
+              {deleting && (
+                <Dialog
+                  initialFocus="button"
+                  aria-label={`Delete ${deleting.title}?`}
+                  className="m-auto max-h-[90dvh] w-[min(420px,90vw)] overflow-auto rounded-2xl border border-line bg-raised p-5 text-ink backdrop:bg-black/50"
+                  onClose={() => setDeleting(null)}
+                  onCancel={(event) => {
+                    if (busy) event.preventDefault();
                   }}
                 >
-                  <Icon name="bell" size={15} /> {task.followUpAt ? "Reschedule" : "Follow up"}
-                </Button>
+                  <strong>Delete "{deleting.title}"?</strong>
+                  <p>This permanently removes the task for everyone who can see it.</p>
+                  {deleting.revision !== task.revision && (
+                    <p role="alert">
+                      This task changed. Keep it and review the latest version of "{task.title}"
+                      before deleting.
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <Button disabled={busy} onClick={() => setDeleting(null)}>
+                      Keep task
+                    </Button>
+                    <Button
+                      className="text-danger"
+                      disabled={busy || deleting.revision !== task.revision}
+                      onClick={remove}
+                    >
+                      Delete task
+                    </Button>
+                  </div>
+                </Dialog>
               )}
-              <Button
-                disabled={busy}
-                onClick={() => onOpen(task.botId, task.sourceMessageId ?? undefined)}
-              >
-                Open chat
-              </Button>
-              {task.status !== "done" && !deliveryPending && (
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    setEditTitle(task.title);
-                    setEditNotes(task.notes);
-                    openForm("edit");
-                  }}
-                >
-                  Edit
-                </Button>
-              )}
-              <Button disabled={busy} onClick={remove}>
-                Delete
-              </Button>
-            </div>
+            </>
           )}
         </>
       )}
     </article>
+  );
+}
+
+function needsTaskDecision(task: NativeTask) {
+  return (
+    task.status === "ready_for_review" ||
+    task.status === "needs_input" ||
+    (task.delivery && task.delivery !== "accepted")
   );
 }
 
@@ -566,19 +704,13 @@ function useTaskAgenda(tasks: NativeTask[], checkedAt: string) {
   const needsDecision: NativeTask[] = [];
   const remaining: NativeTask[] = [];
   let nextDeadline = Infinity;
-  let taskDecisions = 0;
-  const isDecision = (task: NativeTask) =>
-    task.status === "ready_for_review" ||
-    task.status === "needs_input" ||
-    (task.delivery && task.delivery !== "accepted");
+
   for (const task of tasks) {
-    const decision = isDecision(task);
-    if (decision) taskDecisions++;
     const deadline = task.followUpAt ? Date.parse(task.followUpAt) : Infinity;
     if (deadline <= now) due.push(task);
     else {
       if (deadline < nextDeadline) nextDeadline = deadline;
-      (decision ? needsDecision : remaining).push(task);
+      (needsTaskDecision(task) ? needsDecision : remaining).push(task);
     }
   }
   due.sort((a, b) => Date.parse(a.followUpAt!) - Date.parse(b.followUpAt!));
@@ -590,8 +722,7 @@ function useTaskAgenda(tasks: NativeTask[], checkedAt: string) {
     const timeout = setTimeout(() => setLastDeadline(nextDeadline), delay);
     return () => clearTimeout(timeout);
   }, [nextDeadline, now]);
-  const firstTask = due.find(isDecision) ?? needsDecision[0];
-  return { due, needsDecision, remaining, taskDecisions, firstTask };
+  return { due, needsDecision, remaining };
 }
 
 function SummaryCount({
@@ -603,7 +734,7 @@ function SummaryCount({
   count: number;
   label: string;
   target: string;
-  icon: "hand" | "bell" | "check";
+  icon: "hand" | "today" | "check";
 }) {
   return (
     <Button
@@ -616,7 +747,7 @@ function SummaryCount({
       }}
     >
       <strong
-        className={`flex items-center gap-2 text-xl font-semibold tabular-nums ${count ? (icon === "bell" ? "text-attention" : "text-brand") : "text-muted-text"}`}
+        className={`flex items-center gap-2 text-xl font-semibold tabular-nums ${count ? (icon === "today" ? "text-attention" : "text-brand") : "text-muted-text"}`}
       >
         <Icon name={icon} size={17} />
         {count}
@@ -624,6 +755,23 @@ function SummaryCount({
       <span>{label}</span>
     </Button>
   );
+}
+
+// Read the same number of pages on refresh so edits on later pages stay current.
+async function taskPages(
+  status: "open" | "done",
+  first: TaskListResponse,
+  extraPages: number,
+  signal: AbortSignal,
+) {
+  const tasks = new Map(first.tasks.map((task) => [task.id, task]));
+  let nextOffset = first.nextOffset;
+  for (let i = 0; i < extraPages && nextOffset !== undefined; i++) {
+    const page = await request("GET /tasks", { query: { status, offset: nextOffset }, signal });
+    for (const task of page.tasks) tasks.set(task.id, task);
+    nextOffset = page.nextOffset;
+  }
+  return { tasks: [...tasks.values()], nextOffset };
 }
 
 export function TodayPanel({
@@ -647,11 +795,19 @@ export function TodayPanel({
   const [expandedQuestion, setExpandedQuestion] = useState<string | null>(null);
   const [addingTask, setAddingTask] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [openPages, setOpenPages] = useState(0);
+  const [donePages, setDonePages] = useState(0);
   const completedTasksResource = useResource(
     showCompleted ? routeUrl("GET /tasks", {}, { status: "done" }) : null,
     {
-      load: (_, signal) => request("GET /tasks", { query: { status: "done" }, signal }),
-      deps: [checkedAt],
+      load: async (_, signal) =>
+        taskPages(
+          "done",
+          await request("GET /tasks", { query: { status: "done" }, signal }),
+          donePages,
+          signal,
+        ),
+      deps: [checkedAt, donePages],
     },
   );
   const completedTasks = completedTasksResource.data?.tasks ?? [];
@@ -666,8 +822,18 @@ export function TodayPanel({
     else onOpen(botId);
   };
   const today = useResource(routeUrl("GET /today", {}), {
-    load: (_, signal) => request("GET /today", { query: { pending: "1" }, signal }),
-    deps: [bootstrap.user.id],
+    load: async (_, signal) => {
+      const snapshot = await request("GET /today", { query: { pending: "1" }, signal });
+      if (!openPages || snapshot.nextTaskOffset === undefined) return snapshot;
+      const page = await taskPages(
+        "open",
+        { tasks: snapshot.tasks ?? [], nextOffset: snapshot.nextTaskOffset },
+        openPages,
+        signal,
+      );
+      return { ...snapshot, tasks: page.tasks, nextTaskOffset: page.nextOffset };
+    },
+    deps: [bootstrap.user.id, openPages],
     pollMs: 30_000,
     onData: () => setCheckedAt(new Date().toISOString()),
   });
@@ -688,28 +854,54 @@ export function TodayPanel({
       ["blocked", "interrupted", "failed"].includes(item.activity.state),
   );
   const attentionCount = attention.length + confirmations.length + learningProposals.length;
-  const { due, needsDecision, remaining, taskDecisions, firstTask } = useTaskAgenda(
-    tasks,
-    checkedAt,
-  );
-  const decisions = attentionCount + readyDrafts.length + taskDecisions;
-  const firstDecision = firstTask
-    ? `today-task-${firstTask.id}`
+  const { due, needsDecision, remaining } = useTaskAgenda(tasks, checkedAt);
+  const counts = overview?.taskCounts;
+  const partial = overview?.nextTaskOffset !== undefined;
+  const dueCount = partial && counts ? Math.max(counts.due, due.length) : due.length;
+  // Move local deadlines out of the server's decision total while later pages are still unloaded.
+  const becameDue =
+    partial && overview
+      ? due.filter(
+          (task) =>
+            needsTaskDecision(task) &&
+            Date.parse(task.followUpAt!) > Date.parse(overview.generatedAt),
+        ).length
+      : 0;
+  const decisions =
+    attentionCount +
+    readyDrafts.length +
+    (partial && counts
+      ? Math.max(counts.decisions - becameDue, needsDecision.length)
+      : needsDecision.length);
+  const nextActions = [...due, ...needsDecision];
+  const openCount = counts?.open ?? tasks.length;
+  const firstDecision = needsDecision[0]
+    ? `today-task-${needsDecision[0].id}`
     : attentionCount
       ? "today-attention-title"
-      : "today-drafts-title";
+      : readyDrafts.length
+        ? "today-drafts-title"
+        : "today-more-tasks";
   const active = items.filter(
     (item) => !item.error && ["thinking", "working", "waiting"].includes(item.activity.state),
   );
   const working = active.filter((item) => !attention.some((other) => other.botId === item.botId));
-  const completed = overview?.events.filter((event) => event.kind === "completed") || [];
+  const caughtUp =
+    !today.error &&
+    !decisions &&
+    !dueCount &&
+    !overview?.events.length &&
+    !overview?.hasMore &&
+    !working.length &&
+    !openCount;
+  const assigned = bootstrap.bots.find((bot) => bot.id === taskBotId);
   const bot = (id: string) => bootstrap.bots.find((value) => value.id === id);
   const avatar = (id: string, name: string) => (
     <span className="today-avatar flex h-9 w-9 flex-[0_0_36px]" aria-hidden="true">
       <Avatar avatar={bot(id)?.avatar} name={name} state="idle" size={36} reducedMotion />
     </span>
   );
-  const caughtUp = () =>
+  const markCaughtUp = () =>
     overview &&
     seen.run(async () => {
       await request("PUT /today/seen", {
@@ -755,15 +947,13 @@ export function TodayPanel({
       <Fragment key={`task-${task.id}`}>
         {title && index === 0 && (
           <div className={TODAY_SECTION_CLASS}>
-            <h3>
-              {title} <span>{group.length}</span>
-            </h3>
+            <h2>{title}</h2>
           </div>
         )}
         <TaskCard
-          userId={bootstrap.user.id}
+          bootstrap={bootstrap}
           task={task}
-          due={group === due}
+          due={group === nextActions && index < due.length}
           onDone={refreshTasks}
           onOpen={openAt}
         />
@@ -785,7 +975,7 @@ export function TodayPanel({
 
   async function submitNewTask(event: React.FormEvent) {
     event.preventDefault();
-    const target = taskBotId || bootstrap.bots[0]?.id;
+    const target = assigned?.id;
     if (!target || !taskTitle.trim() || creatingTask) return;
     setCreatingTask(true);
     setTriageError("");
@@ -811,7 +1001,7 @@ export function TodayPanel({
 
   return (
     <div className="today-panel min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-12 phone:px-4 phone:pt-5 phone:pb-9">
-      <div className="today-content mx-auto w-full max-w-[720px]">
+      <div className="today-content mx-auto w-full max-w-[720px] [overflow-wrap:anywhere] [&_button]:max-w-full [&_button]:whitespace-normal">
         <div className="today-status mb-5 flex flex-wrap items-center justify-between gap-3 phone:mb-4 phone:gap-1 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem] phone:[&>button]:min-h-[44px]">
           <p
             className="muted today-timestamp m-0 text-[0.8125rem] leading-[1.5]"
@@ -852,8 +1042,12 @@ export function TodayPanel({
         )}
         {overview && (
           <>
-            <div className="today-summary mb-5" role="group" aria-label="Household activity">
-              <div className="grid grid-cols-3 divide-x divide-line rounded-2xl border border-line bg-raised p-1">
+            <div
+              className="today-summary @container mb-5"
+              role="group"
+              aria-label="Household activity"
+            >
+              <div className="grid grid-cols-3 divide-x divide-line rounded-2xl border border-line bg-raised p-1 @max-[20rem]:grid-cols-1 @max-[20rem]:divide-x-0 @max-[20rem]:divide-y">
                 <SummaryCount
                   icon="hand"
                   count={decisions}
@@ -861,20 +1055,20 @@ export function TodayPanel({
                   target={firstDecision}
                 />
                 <SummaryCount
-                  icon="bell"
-                  count={due.length}
-                  label={due.length === 1 ? "follow-up due" : "follow-ups due"}
-                  target={`today-task-${due[0]?.id}`}
+                  icon="today"
+                  count={dueCount}
+                  label={dueCount === 1 ? "follow-up due" : "follow-ups due"}
+                  target={due[0] ? `today-task-${due[0].id}` : "today-more-tasks"}
                 />
                 <SummaryCount
                   icon="check"
-                  count={completed.length}
-                  label="completed"
+                  count={overview.events.length}
+                  label={overview.events.length === 1 ? "recap result" : "recap results"}
                   target="today-recap-title"
                 />
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[0.8125rem] text-muted-text tabular-nums">
-                {!today.error && !decisions && !due.length && (
+                {caughtUp && (
                   <span className="today-clear inline-flex items-center gap-1.5 font-semibold text-brand">
                     <Icon name="check" size={16} />
                     {overview.unavailableBots.length
@@ -883,26 +1077,25 @@ export function TodayPanel({
                   </span>
                 )}
                 <span>{working.length} at work</span>
-                {!!tasks.length && (
+                {!!openCount && (
                   <span>
-                    {tasks.length} open {tasks.length === 1 ? "task" : "tasks"}
+                    {openCount} open {openCount === 1 ? "task" : "tasks"}
                   </span>
                 )}
               </div>
             </div>
 
             {[
-              ...taskRows(due, "Follow-ups due"),
-              ...taskRows(needsDecision, "Tasks needing you"),
+              ...taskRows(nextActions, "Next actions"),
               <Fragment key="other-decisions">
                 {!!attentionCount && (
                   <section
                     className={`${TODAY_SECTION_CLASS} today-attention`}
                     aria-labelledby="today-attention-title"
                   >
-                    <h3 id="today-attention-title" tabIndex={-1} className="scroll-mt-4">
+                    <h2 id="today-attention-title" tabIndex={-1} className="scroll-mt-4">
                       Needs your attention <span>{attentionCount}</span>
-                    </h3>
+                    </h2>
                     {confirmations.length > 0 && (
                       <div className="today-triage-stack mb-3 grid gap-2.5">
                         {confirmations.map((item) => (
@@ -912,7 +1105,6 @@ export function TodayPanel({
                             showBotName
                             onDone={() => void today.reload()}
                             onOpen={(id) => onOpen(id)}
-                            onError={setTriageError}
                           />
                         ))}
                       </div>
@@ -1006,9 +1198,9 @@ export function TodayPanel({
 
                 {readyDrafts.length > 0 && (
                   <section className={TODAY_SECTION_CLASS} aria-labelledby="today-drafts-title">
-                    <h3 id="today-drafts-title" tabIndex={-1} className="scroll-mt-4">
+                    <h2 id="today-drafts-title" tabIndex={-1} className="scroll-mt-4">
                       Ready to review <span>{readyDrafts.length}</span>
-                    </h3>
+                    </h2>
                     <div className="today-triage-stack mb-3 grid gap-2.5">
                       {readyDrafts.map((entry) => (
                         <ReviewCard
@@ -1025,12 +1217,15 @@ export function TodayPanel({
               (tasks.length > 0 || addingTask || bootstrap.bots.length > 0) && (
                 <div key="tasks" className={TODAY_SECTION_CLASS}>
                   <div className={TODAY_HEADING_CLASS}>
-                    <h3 id="today-tasks-title">
-                      Tasks {remaining.length > 0 && <span>{remaining.length}</span>}
-                    </h3>
+                    {(remaining.length > 0 || !openCount || addingTask) && (
+                      <h2 id="today-tasks-title">
+                        {nextActions.length ? "Other open tasks" : "Tasks"}
+                      </h2>
+                    )}
                     <div className="today-status-actions inline-flex flex-wrap items-center gap-2 [&>button]:inline-flex [&>button]:min-h-9 [&>button]:items-center [&>button]:gap-1.5 [&>button]:px-2.5 [&>button]:py-[7px] [&>button]:text-[0.8125rem]">
                       <button type="button" onClick={() => setShowCompleted((visible) => !visible)}>
-                        {showCompleted ? "Hide completed" : "Completed"}
+                        {showCompleted ? "Hide completed tasks" : "Completed tasks"}
+                        {counts && ` (${counts.completed})`}
                       </button>
                       {bootstrap.bots.length > 0 && (
                         <button type="button" onClick={() => setAddingTask((open) => !open)}>
@@ -1045,12 +1240,13 @@ export function TodayPanel({
                       onSubmit={(event) => void submitNewTask(event)}
                     >
                       <Input
+                        aria-label="Task title"
                         placeholder="Task title"
                         value={taskTitle}
                         maxLength={200}
                         onChange={(event) => setTaskTitle(event.target.value)}
                       />
-                      <div className="today-task-form-row grid items-center gap-2 [grid-template-columns:minmax(120px,180px)_1fr_auto] max-[720px]:grid-cols-1">
+                      <div className="today-task-form-row grid items-center gap-2 [grid-template-columns:minmax(120px,180px)_1fr] max-[720px]:grid-cols-1">
                         <NativeSelect
                           aria-label="Assign assistant"
                           value={taskBotId}
@@ -1063,17 +1259,23 @@ export function TodayPanel({
                           ))}
                         </NativeSelect>
                         <Input
+                          aria-label="Task notes"
                           placeholder="Notes (optional)"
                           maxLength={10000}
                           value={taskNotes}
                           onChange={(event) => setTaskNotes(event.target.value)}
                         />
+                      </div>
+                      <p className={TODAY_SUMMARY_TEXT_CLASS}>
+                        Sends the task and notes in chat. {taskAudience(assigned)}.
+                      </p>
+                      <div>
                         <Button
                           type="submit"
                           className="primary"
-                          disabled={creatingTask || !taskTitle.trim()}
+                          disabled={creatingTask || !taskTitle.trim() || !assigned}
                         >
-                          Add
+                          Assign to {assigned?.name ?? "assistant"}
                         </Button>
                       </div>
                     </form>
@@ -1087,6 +1289,15 @@ export function TodayPanel({
               ),
               ...taskRows(remaining),
             ]}
+            {partial && (
+              <Button
+                id="today-more-tasks"
+                disabled={loading}
+                onClick={() => setOpenPages((n) => n + 1)}
+              >
+                Show more open tasks
+              </Button>
+            )}
             {showCompleted && (
               <div className="today-triage-stack mb-3">
                 {completedTasksResource.error ? (
@@ -1097,7 +1308,7 @@ export function TodayPanel({
                   completedTasks.map((task) => (
                     <TaskCard
                       key={task.id}
-                      userId={bootstrap.user.id}
+                      bootstrap={bootstrap}
                       task={task}
                       onDone={reload}
                       onOpen={openAt}
@@ -1105,6 +1316,14 @@ export function TodayPanel({
                   ))
                 ) : (
                   <p className={TODAY_EMPTY_CLASS}>No completed tasks yet.</p>
+                )}
+                {completedTasksResource.data?.nextOffset !== undefined && (
+                  <Button
+                    disabled={completedTasksResource.loading}
+                    onClick={() => setDonePages((n) => n + 1)}
+                  >
+                    Show more completed tasks
+                  </Button>
                 )}
               </div>
             )}
@@ -1115,7 +1334,7 @@ export function TodayPanel({
                 aria-labelledby="today-brief-title"
               >
                 <div className={TODAY_HEADING_CLASS}>
-                  <h3 id="today-brief-title">Morning brief</h3>
+                  <h2 id="today-brief-title">Morning brief</h2>
                   <button
                     type="button"
                     onClick={() => openAt(morningBrief.botId, morningBrief.messageId)}
@@ -1139,18 +1358,24 @@ export function TodayPanel({
 
             <section className={TODAY_SECTION_CLASS} aria-labelledby="today-recap-title">
               <div className={TODAY_HEADING_CLASS}>
-                <h3 id="today-recap-title" tabIndex={-1} className="scroll-mt-4">
+                <h2 id="today-recap-title" tabIndex={-1} className="scroll-mt-4">
                   Since you were away
-                </h3>
-                <button type="button" disabled={seen.busy} onClick={() => void caughtUp()}>
-                  {overview.hasMore ? "Mark this page caught up" : "Mark caught up"}
-                </button>
+                </h2>
+                {(overview.events.length > 0 || overview.hasMore) && (
+                  <button type="button" disabled={seen.busy} onClick={() => void markCaughtUp()}>
+                    {overview.hasMore ? "Mark this page caught up" : "Mark caught up"}
+                  </button>
+                )}
               </div>
               <p className="today-section-note mt-1 mb-3 text-xs leading-[1.5] text-muted-text">
                 Since <When value={overview.since} inline />
               </p>
-              {!overview.events.length && (
-                <p className={TODAY_EMPTY_CLASS}>You're caught up. New results will appear here.</p>
+              {!overview.events.length && !overview.hasMore && (
+                <p className={TODAY_EMPTY_CLASS}>
+                  {caughtUp && !overview.unavailableBots.length
+                    ? "You're caught up. New results will appear here."
+                    : "No new recap results."}
+                </p>
               )}
               {overview.events.map((event) => {
                 const name = bot(event.botId)?.name || "Assistant";
@@ -1182,7 +1407,7 @@ export function TodayPanel({
             </section>
             {(!!working.length || !!overview.upcoming?.length) && (
               <section className={TODAY_SECTION_CLASS} aria-labelledby="today-next-title">
-                <h3 id="today-next-title">Up next</h3>
+                <h2 id="today-next-title">Up next</h2>
                 {working.map((item) => (
                   <button
                     className={TODAY_ROW_CLASS}
@@ -1232,7 +1457,7 @@ export function TodayPanel({
             {!!files.length && (
               <section className={TODAY_SECTION_CLASS} aria-labelledby="today-files-title">
                 <div className={TODAY_HEADING_CLASS}>
-                  <h3 id="today-files-title">Recent files</h3>
+                  <h2 id="today-files-title">Recent files</h2>
                   {onOutputs && (
                     <button type="button" onClick={onOutputs}>
                       Browse all outputs

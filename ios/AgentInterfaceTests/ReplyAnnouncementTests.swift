@@ -19,6 +19,17 @@ final class ReplyAnnouncementTests: XCTestCase {
     }
   }
 
+  func testCardCodeAndFileOnlyRepliesAreDescribedOnce() {
+    let file = FileRef(id: "f", name: "route.pdf", mime: "application/pdf")
+    let files = conversation(settled + [Message(id: "file", role: "assistant", text: "", files: [file])])
+    XCTAssertEqual(read([conversation(settled), files, files]), [nil, "1 file ready", nil])
+    let json = #"{"version":1,"cards":[{"id":"list","type":"checklist","title":"Groceries","items":[{"id":"milk","text":"Milk"}]}]}"#
+    let text = "```agent-ui\n\(json)\n```"
+    XCTAssertEqual(read([conversation(settled), conversation(settled + [reply("run-inflight", text)]),
+      conversation(settled + [reply("done", text)])]), [nil, "Groceries checklist, 1 item", nil])
+    XCTAssertEqual(ReplyWatch.snippet("```swift\nlet x = 1\n```"), "Code block ready")
+  }
+
   func testAProgressLineIsNeverReadAloudButTheAnswerAfterItIs() {
     let prompt = user("u2", "Status?")
     let note = Message(id: "n", role: "assistant", text: "I'll check first.", interim: true)

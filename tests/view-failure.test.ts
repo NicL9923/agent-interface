@@ -125,6 +125,16 @@ describe("screens that fail to load", () => {
     await act(async () => groups.click());
     await loaded();
     expect(container.querySelector(".group-panel")).not.toBeNull();
-    expect(container.querySelector("[role=alert]")).toBeNull();
+    // Search keeps its state while hidden. Its error must leave the visible screen too.
+    const visibleAlerts = () =>
+      [...container.querySelectorAll("[role=alert]")].filter(
+        (element) => getComputedStyle(element).display !== "none",
+      );
+    expect(visibleAlerts()).toHaveLength(0);
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Search & saved"]')!.click(),
+    );
+    await loaded();
+    expect(visibleAlerts()[0]?.textContent).toContain("could not load");
   });
 });

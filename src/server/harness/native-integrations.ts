@@ -418,6 +418,28 @@ export function createNativeIntegrationsHandler({
     checked?: string | { checkedAt: string; status: IntegrationStatus; detail: string },
   ): IntegrationConnection {
     const { stored, envValue, value } = resolveKeyMaterial(bot, spec);
+    // Match the runtime's scope precedence. Never read another assistant's key material.
+    const configured = stored ? store.secrets.scopesForName(KEY_PREFIX + spec.keyName) : [];
+    const hasKey = (scope: SecretScope) =>
+      configured.some((key) => key.kind === scope.kind && key.id === scope.id);
+    const next =
+      stored &&
+      scopesForBot(bot).find((scope) => scope.kind !== stored.scope.kind && hasKey(scope))?.kind;
+    const fallback =
+      next === "owner" || next === "household" ? next : stored && envValue ? "host_env" : undefined;
+    // The route filters the resulting IDs for the signed-in member's visibility.
+    const botIds =
+      stored && stored.scope.kind !== "bot"
+        ? store.managedBots
+            .listManagedBots()
+            .filter(
+              (candidate) =>
+                candidate.archivedAt == null &&
+                botCanSeeScope(candidate, stored.scope) &&
+                scopesForBot(candidate).find(hasKey)?.kind === stored.scope.kind,
+            )
+            .map((candidate) => candidate.id)
+        : [bot.id];
     const hasStored = Boolean(stored);
     const hasEnv = Boolean(envValue);
     const connected = Boolean(value);
@@ -463,7 +485,8 @@ export function createNativeIntegrationsHandler({
         },
       ],
       capabilities: spec.capabilities,
-      botIds: [bot.id],
+      botIds,
+      ...(fallback ? { fallback } : {}),
     };
   }
 

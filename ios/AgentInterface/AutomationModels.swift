@@ -45,6 +45,11 @@ struct LearningRevisionState: Decodable, Equatable {
   var text: String
   var title: String?
   var description: String?
+
+  var reviewText: String {
+    let content = [title, description, text].compactMap { $0 }.filter { !$0.isEmpty }
+    return (status == "retired" ? ["Retired"] + content : content).joined(separator: "\n")
+  }
 }
 
 struct LearningRevision: Decodable, Identifiable, Equatable {
@@ -67,19 +72,6 @@ struct LearningRevision: Decodable, Identifiable, Equatable {
   var undoneBy: String?
 
   var targetLabel: String { target == "skill" ? "Skill" : "Memory" }
-
-  var previewDiff: String {
-    var lines: [String] = []
-    if let prev = previous?.text, !prev.isEmpty {
-      lines.append("- \(prev)")
-    }
-    if !next.text.isEmpty {
-      lines.append("+ \(next.text)")
-    } else {
-      lines.append("(retire)")
-    }
-    return lines.joined(separator: "\n")
-  }
 }
 
 struct LearningOverview: Decodable, Equatable {

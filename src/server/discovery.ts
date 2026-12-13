@@ -368,6 +368,6 @@ export async function installDiscoveryRoutes(
         }
       })
     ).flat();
-    return { routines, usage, unavailableBots } satisfies AutomationOverview;
+    return { days, routines, usage, unavailableBots } satisfies AutomationOverview;
   });
 }

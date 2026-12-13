@@ -1,6 +1,6 @@
 import { memo, useRef } from "react";
 import type { ActivityState, Bootstrap, Bot } from "../shared/types";
-import type { GroupRoom } from "../shared/collaboration";
+import { groupAudience, type GroupRoom } from "../shared/collaboration";
 import { memberNames } from "./home-rooms";
 import { Avatar } from "../components/Avatar";
 import { Icon } from "../components/Icon";
@@ -53,6 +53,7 @@ export const ChatHeader = memo(function ChatHeader({
   modelLocked = false,
   railOpen,
   onOpenRail,
+  backLabel,
   onDetails,
   onModelSaved,
 }: {
@@ -67,6 +68,7 @@ export const ChatHeader = memo(function ChatHeader({
   modelLocked?: boolean;
   railOpen: boolean;
   onOpenRail: () => void;
+  backLabel?: string;
   onDetails: (bot: Bot) => void;
   onModelSaved: () => void;
 }) {
@@ -74,85 +76,90 @@ export const ChatHeader = memo(function ChatHeader({
   const model = boot.preferences.presentation === "advanced";
   const identityButton = useRef<HTMLButtonElement>(null);
   const identity = view === "conversation" && selected;
+  const audience =
+    room &&
+    groupAudience(
+      room.members.map((member) => member.profile),
+      (id) => boot.bots.find((bot) => bot.id === id),
+    );
   return (
     <header
-      className={`chat-header flex min-h-[90px] shrink-0 items-center gap-3.5 border-b border-line px-9 py-[18px] tablet:px-6 phone:min-h-[68px] phone:gap-2.5 phone:px-3 phone:pt-[max(12px,env(safe-area-inset-top))] phone:pb-3 phone:[&>.icon-button]:-mx-1 phone:[&>.icon-button]:h-[44px] phone:[&>.icon-button]:w-[44px] phone:[&_.avatar-wrap]:!h-[34px] phone:[&_.avatar-wrap]:!w-[34px] [&_.chat-title]:min-w-0 [&_.chat-title]:flex-1 [&_.chat-title_h1]:mb-1 [&_.chat-title_h1]:truncate [&_.chat-title_h1]:text-[1.1875rem] phone:[&_.chat-title_h1]:text-base [&_.chat-title_p]:m-0 [&_.chat-title_p]:truncate [&_.chat-title_p]:text-xs [&_.chat-title_p]:text-muted-text phone:[&_.chat-title_p]:text-[0.625rem]${identity ? " chat-header-identity phone:grid phone:grid-cols-[44px_minmax(0,1fr)_44px] phone:pt-[max(8px,env(safe-area-inset-top))] phone:pb-2 phone:[&_.avatar-wrap]:!h-10 phone:[&_.avatar-wrap]:!w-10" : view === "today" ? " chat-header-today px-[max(32px,calc((100%-720px)/2))] phone:px-3 [&_.chat-title_h1]:text-2xl [&_.chat-title_h1]:font-semibold [&_.chat-title_p]:text-[0.8125rem]" : ""}`}
+      className={`chat-header flex min-h-[90px] shrink-0 items-center gap-3.5 border-b border-line px-9 py-[18px] tablet:px-6 phone:min-h-[68px] phone:gap-2.5 phone:px-3 phone:pt-[max(12px,env(safe-area-inset-top))] phone:pb-3 phone:[&>.icon-button]:-mx-1 phone:[&>.icon-button]:h-[44px] phone:[&>.icon-button]:w-[44px] phone:[&_.avatar-wrap]:!h-[34px] phone:[&_.avatar-wrap]:!w-[34px] [&_.chat-title]:min-w-0 [&_.chat-title]:flex-1 [&_.chat-title_h1]:mb-1 [&_.chat-title_h1]:truncate [&_.chat-title_h1]:text-[1.1875rem] phone:[&_.chat-title_h1]:text-base [&_.chat-title_p]:m-0 [&_.chat-title_p]:truncate [&_.chat-title_p]:text-xs [&_.chat-title_p]:text-muted-text phone:[&_.chat-title_p]:text-[0.625rem]${identity ? " chat-header-identity phone:grid phone:grid-cols-[44px_minmax(0,1fr)] phone:gap-[8px] phone:px-[12px] phone:pt-[max(8px,env(safe-area-inset-top))] phone:pb-2 phone:[&_.avatar-wrap]:!h-[40px] phone:[&_.avatar-wrap]:!w-[40px]" : view === "today" ? " chat-header-today px-[max(32px,calc((100%-720px)/2))] phone:px-3 [&_.chat-title_h1]:text-2xl [&_.chat-title_h1]:font-semibold [&_.chat-title_p]:text-[0.8125rem]" : ""}`}
     >
       <button
-        className="mobile-only icon-button chat-back"
-        aria-label="Back to assistants"
-        aria-expanded={railOpen}
-        aria-controls="assistant-navigation"
+        className={
+          backLabel
+            ? "chat-back flex min-h-11 items-center gap-1 text-sm phone:w-[44px] phone:justify-center phone:border-0 phone:p-0"
+            : "mobile-only icon-button chat-back"
+        }
+        aria-label={backLabel ?? "Back to assistants"}
+        aria-expanded={backLabel ? undefined : railOpen}
+        aria-controls={backLabel ? undefined : "assistant-navigation"}
         onClick={onOpenRail}
       >
         <Icon name="back" />
+        {backLabel && <span className="phone:sr-only">{backLabel}</span>}
       </button>
       {view === "group" ? (
         <div className="chat-title">
           <h1>{room?.name ?? "Group chat"}</h1>
-          <p>{room ? memberNames(room) : "Two to six assistants in one conversation"}</p>
+          <p>
+            {room
+              ? `${audience === "private" ? "Only you" : audience === "household" ? "Household" : "Check group access"} · ${memberNames(room)}`
+              : "Two to six assistants in one conversation"}
+          </p>
         </div>
       ) : view !== "conversation" ? (
         <div className="chat-title">
-          <h1>{titles[view][0]}</h1>
+          <h1
+            className={view === "find" ? "whitespace-normal! [overflow-wrap:anywhere]" : undefined}
+          >
+            {titles[view][0]}
+          </h1>
           <p>{titles[view][1]}</p>
         </div>
       ) : selected ? (
-        /* Avatar, name and model chip each own a grid cell, so no control's box covers another's. */
-        <div
-          className={`chat-identity-wrap grid min-w-0 flex-1 grid-cols-[42px_minmax(0,1fr)] items-center gap-x-3.5 gap-y-1 phone:col-start-2 phone:grid-cols-[minmax(0,1fr)] phone:justify-items-center phone:gap-y-[3px] ${model ? "with-model grid-rows-[auto_auto] phone:grid-rows-[auto_auto_auto]" : "grid-rows-[auto] phone:grid-rows-[auto_auto]"}`}
-        >
-          {/* A larger place to click for pointers; the name button is the one control for keyboards and screen readers. */}
-          {/* It focuses the name button first, so closing details returns there, as from the name. */}
-          <span
-            className="chat-identity-avatar col-start-1 row-span-full flex cursor-pointer phone:col-start-1 phone:row-start-1 phone:row-end-2"
-            aria-hidden="true"
-            onClick={() => {
-              identityButton.current?.focus({ preventScroll: true });
-              onDetails(selected);
-            }}
-          >
-            <Avatar
-              avatar={selected.avatar}
-              state={avatarState === "blocked" ? "idle" : avatarState}
-              size={42}
-              offline={offline}
-              name={selected.name}
-              botId={selected.id}
-            />
-          </span>
-          <h1
-            className={`chat-identity-heading col-start-2 m-0 min-w-0 [font-size:inherit] [font-weight:inherit] tracking-normal phone:col-start-1 phone:row-start-2 phone:row-end-3 phone:flex phone:max-w-full phone:justify-center ${model ? "row-start-1" : "row-span-full"}`}
-          >
+        <div className="chat-identity-wrap flex min-w-0 flex-1 items-center gap-3 phone:col-start-2 phone:gap-[4px]">
+          <h1 className="chat-identity-heading m-0 min-w-0 [font-size:inherit] [font-weight:inherit] tracking-normal phone:flex-1">
             <button
               ref={identityButton}
-              className="chat-identity group/identity -my-0.5 -ml-2 flex max-w-full items-center rounded-2xl border-0 py-0.5 pr-3 pl-2 text-left text-ink phone:m-0 phone:rounded-[14px] phone:px-2.5 phone:pt-0.5 phone:pb-1 phone:text-center"
+              className="chat-identity group/identity flex min-h-11 max-w-full items-center gap-3 rounded-2xl border-0 px-1 text-left text-ink phone:w-full phone:gap-[8px] phone:px-[4px]"
               aria-haspopup="dialog"
-              title="Details, pin, artifacts and settings"
-              onClick={() => onDetails(selected)}
+              title={botSummary(selected) + ". Details, pin, artifacts and settings"}
+              onClick={() => {
+                identityButton.current?.focus({ preventScroll: true });
+                onDetails(selected);
+              }}
             >
-              <span className="chat-title grid gap-1">
-                {/* The chevron follows the name, so it never floats between the name and a wider model chip. */}
+              <span className="chat-identity-avatar flex shrink-0" aria-hidden="true">
+                <Avatar
+                  avatar={selected.avatar}
+                  state={avatarState === "blocked" ? "idle" : avatarState}
+                  size={42}
+                  offline={offline}
+                  name={selected.name}
+                  botId={selected.id}
+                />
+              </span>
+              <span className="chat-title grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5">
                 <span className="chat-name-line flex min-w-0 items-center gap-1">
-                  <span className="chat-name truncate text-[1.1875rem] font-semibold tracking-[-0.4px] phone:max-w-full phone:text-xs phone:tracking-normal">
+                  <span className="chat-name truncate text-[1.1875rem] font-semibold tracking-[-0.4px] phone:text-base phone:tracking-normal">
                     {selected.name}
                   </span>
                   <Icon
                     name="chevron"
                     size={16}
-                    className="chat-identity-chevron flex-none text-muted-text transition-transform duration-140 group-hover/identity:translate-x-0.5 phone:hidden"
+                    className="chat-identity-chevron flex-none text-muted-text transition-transform duration-140 group-hover/identity:translate-x-0.5"
                   />
                 </span>
-                {!model && (
-                  <span className="chat-summary truncate text-xs text-muted-text phone:hidden">
-                    {botSummary(selected)}
-                  </span>
-                )}
+                <span className="chat-audience text-xs text-muted-text">
+                  {selected.shared || !selected.ownerId ? "Household" : "Only you"}
+                </span>
               </span>
             </button>
           </h1>
           {model && (
-            <div className="chat-model-slot col-start-2 row-start-2 -ml-2 max-w-full justify-self-start phone:col-start-1 phone:row-start-3 phone:ml-0 phone:justify-self-center">
+            <div className="chat-model-slot ml-auto min-w-0 max-w-[42%] phone:shrink-0 phone:[&_.model-chip]:size-[44px] phone:[&_.model-chip]:justify-center phone:[&_.model-chip]:p-0 phone:[&_.model-chip]:after:hidden phone:[&_.model-chip-caret]:hidden phone:[&_.model-chip-name]:sr-only">
               <Loading
                 loadingFallback={<ModelChipPlaceholder bot={selected} />}
                 errorFallback={<ModelChipPlaceholder bot={selected} failed />}

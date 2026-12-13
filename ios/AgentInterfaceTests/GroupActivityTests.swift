@@ -97,6 +97,39 @@ import XCTest
     XCTAssertEqual(GroupSettingsView.initialLead(GroupContext(purpose: "", notes: "", routing: "lead", lead_member_id: "ranch"), members: members), "ranch")
   }
 
+  func testRosterReviewBindsConsentToBothMembershipsAndTheActualAudience() throws {
+    var diary = Bot(id: "diary", name: "Diary", model: "m", shared: false, activity: .idle)
+    diary.ownerId = "one"
+    let ranch = Bot(id: "ranch", name: "Ranch", model: "m", shared: true, activity: .idle)
+    let older = Bot(id: "older", name: "Older", model: "m", shared: false, activity: .idle)
+    let bots = [diary, ranch, older]
+    let review = try XCTUnwrap(GroupRosterReview(current: ["diary", "ranch"], proposed: ["ranch", "older"], bots: bots))
+    XCTAssertTrue(review.widensAccess)
+    XCTAssertNil(review.update(confirmed: nil))
+    let changed = try XCTUnwrap(GroupRosterReview(current: ["diary", "ranch", "older"], proposed: ["ranch", "older"], bots: bots))
+    XCTAssertNil(changed.update(confirmed: review))
+    let update = try XCTUnwrap(review.update(confirmed: review))
+    let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(update)) as? [String: Any])
+    XCTAssertEqual(json["botIds"] as? [String], ["ranch", "older"])
+    let consent = try XCTUnwrap(json["rosterReview"] as? [String: Any])
+    XCTAssertEqual(consent["currentBotIds"] as? [String], ["diary", "ranch"])
+    XCTAssertEqual(consent["proposedBotIds"] as? [String], ["ranch", "older"])
+    XCTAssertEqual(consent["currentAudience"] as? String, "private")
+    XCTAssertEqual(consent["proposedAudience"] as? String, "household")
+    XCTAssertEqual(consent["shareConversation"] as? Bool, true)
+    let context = GroupContextSave(requestId: "save", purpose: "", notes: "draft", leadMemberId: nil,
+      expectedRoster: .init(botIds: update.botIds, audience: review.proposedAudience))
+    let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(context)) as? [String: Any])
+    let expected = try XCTUnwrap(encoded["expectedRoster"] as? [String: Any])
+    XCTAssertEqual(expected["audience"] as? String, "household")
+    XCTAssertEqual(expected["botIds"] as? [String], ["ranch", "older"])
+    let narrower = try XCTUnwrap(GroupRosterReview(current: ["ranch", "older"], proposed: ["diary", "older"], bots: bots))
+    XCTAssertEqual(narrower.update(confirmed: nil)?.rosterReview.shareConversation, false)
+    XCTAssertNil(narrower.update(confirmed: review))
+    XCTAssertNil(GroupRosterReview(current: ["diary", "ranch"], proposed: ["ranch", "missing"], bots: bots))
+    XCTAssertNil(GroupRosterReview(current: ["diary", "ranch"], proposed: ["ranch"], bots: bots))
+  }
+
   func testRoutinesPostOnlyInRoomsTheEditorCanShowAndNeverGuess() {
     let room = { (id: String, profiles: [String]) in GroupRoom(room_id: id, name: id.capitalized, members: profiles.map { GroupMember(member_id: $0, profile: $0, handle: $0, display_name: nil) }) }
     let catalog = GroupCatalog(supported: true, canSend: true, reason: nil, rooms: [room("open", ["ranch", "planner"]), room("mine", ["ranch", "diary"])], routineDelivery: true)

@@ -89,17 +89,18 @@ extension ConversationView {
   /// middle. Tapping it opens the assistant's card, which holds find, pin, artifacts and settings.
   var header: some View {
     Button { profileOpen = true } label: {
-      // The avatar's shape sits inside its frame with room to move, so no extra gap is needed.
-      // Avatar and name together fit the 44pt inline bar instead of crowding past its edges.
-      VStack(spacing: -1) {
+      HStack(spacing: 8) {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: headerState == .blocked ? .idle : headerState, size: 32, name: bot.name, botId: bot.id)
-        Text(bot.name).font(.caption2.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-      }.frame(maxWidth: 220).contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 1) {
+          Text(bot.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+          Text(bot.chatAudience).font(.caption2).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+        }
+      }.frame(maxWidth: 220, minHeight: 44).contentShape(Rectangle())
       // The bar does not grow with text, so the name stops at a size the bar can hold.
       .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }.buttonStyle(.plain)
       .zoomSource(id: "profile-\(bot.id)", in: profileZoom)
-      .accessibilityElement(children: .ignore).accessibilityLabel(bot.name).accessibilityAddTraits(.isButton)
+      .accessibilityElement(children: .ignore).accessibilityLabel(bot.name).accessibilityValue(bot.chatAudience).accessibilityAddTraits(.isButton)
       .accessibilityHint("Shows find, pin, artifacts and settings").accessibilityIdentifier("botProfile")
   }
 
@@ -588,4 +589,9 @@ enum FindMatches {
     guard let position else { return count == 1 ? "1 match" : "\(count) matches" }
     return "\(position + 1) of \(count)"
   }
+}
+
+
+extension Bot {
+  var chatAudience: String { !shared && ownerId?.isEmpty == false ? "Only you" : "Household" }
 }

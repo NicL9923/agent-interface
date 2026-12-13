@@ -444,12 +444,12 @@ export class NativeRoutineRepository {
           started_at: number | null;
           finished_at: number | null;
           status: RoutineRunReceipt["status"];
-          message: string;
+          message: string | null;
         }
       | undefined;
     if (!row) return;
     if (row.sender_id !== senderId || row.routine_id !== routineId || row.bot_id !== botId)
-      throw new Conflict("This trial request ID belongs to a different routine or person.");
+      throw new Conflict("This run request ID belongs to a different routine or person.");
     const next = row.status === "skipped" ? this.get(routineId)?.nextRunAt : undefined;
     return {
       requestId,
@@ -458,7 +458,7 @@ export class NativeRoutineRepository {
       status: row.status,
       startedAt: row.started_at === null ? "" : new Date(row.started_at).toISOString(),
       ...(row.run_id && { executionId: row.run_id }),
-      message: row.message,
+      ...(row.message && { message: row.message }),
       ...(row.finished_at !== null && { finishedAt: new Date(row.finished_at).toISOString() }),
       ...(row.status === "uncertain" && { ownerStatus: "unknown" }),
       ...(next != null && { nextRunAt: new Date(next).toISOString() }),
@@ -488,9 +488,9 @@ export class NativeRoutineRepository {
         const inserted = this.db
           .prepare(`INSERT INTO native_trial_receipts
           (request_id,bot_id,routine_id,sender_id,run_id,started_at,status,message)
-          VALUES(?,?,?,?,?,?,'accepted','Routine trial started.') ON CONFLICT(request_id) DO NOTHING`)
+          VALUES(?,?,?,?,?,?,'accepted',NULL) ON CONFLICT(request_id) DO NOTHING`)
           .run(trial.requestId, routine.botId, id, trial.senderId, claim.run.id, now);
-        if (!inserted.changes) throw new Conflict("This trial request ID is already in use.");
+        if (!inserted.changes) throw new Conflict("This run request ID is already in use.");
       }
       return claim;
     });
@@ -578,10 +578,7 @@ export class NativeRoutineRepository {
       if (row.trigger === "manual") {
         const result =
           status === "completed" ? "completed" : status === "suppressed" ? "skipped" : "failed";
-        const message =
-          skipReason ??
-          error ??
-          (outputText ? excerpt(outputText, 240) : "Routine trial finished.");
+        const message = skipReason ?? error ?? (outputText ? excerpt(outputText, 240) : null);
         this.db
           .prepare(
             "UPDATE native_trial_receipts SET status=?,finished_at=?,message=? WHERE run_id=?",

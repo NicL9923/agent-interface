@@ -20,6 +20,28 @@ import { Icon } from "./Icon";
 import { When } from "./When";
 import { cn } from "../lib/utils";
 
+function connectionAudience(scope: IntegrationScope | undefined, name: string) {
+  if (scope === "household") return "Household vault. Available to all assistants.";
+  if (scope === "owner") return "Your personal vault. Available to your personal assistants.";
+  return `Assistant vault. Only ${name} can use this connection.`;
+}
+
+function keyRemoval(item: IntegrationConnection, assistants: string) {
+  const fallback =
+    item.fallback === "host_env"
+      ? "the host environment"
+      : item.fallback === "household"
+        ? "a household key"
+        : item.fallback === "owner"
+          ? "a personal key"
+          : "";
+  return `${item.name} · ${assistants}. ${
+    fallback
+      ? `The selected assistant may still connect through ${fallback}.`
+      : "Assistants using this key may lose access. Other credentials may still work."
+  }`;
+}
+
 const statusLabels: Record<IntegrationConnection["status"], string> = {
   connected: "Connected",
   configured: "Configured",
@@ -121,6 +143,7 @@ function IntegrationListInner({
     oauthScopes: string;
   }>({ name: "", url: "", auth: "none", token: "", scope: "bot", oauthScopes: "" });
   const selectedBot = bots.find((bot) => bot.id === profile);
+  const assistantName = selectedBot?.name ?? "this assistant";
   const allowOwnerScope = selectedBot?.shared === false;
   // A chat card has no Refresh button: it rereads on return to the tab and every 15 seconds, so a
   // connection someone finishes on another device still continues the assistant.
@@ -150,6 +173,11 @@ function IntegrationListInner({
   const { reset: resetCopyCode } = copyCode;
   const { busy } = action;
   const canManageHousehold = catalog?.canManageHousehold ?? catalog?.canManage ?? false;
+  const canWrite = (scope?: IntegrationScope) =>
+    !!catalog?.canManage &&
+    (scope !== "household" || canManageHousehold) &&
+    (scope !== "owner" || allowOwnerScope);
+  const connectScope = editing?.id.startsWith("key:") ? editingScope : editing?.scope;
   useEffect(() => {
     if (!editing) return;
     setupFormRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
@@ -396,12 +424,11 @@ function IntegrationListInner({
           className="integration-setup my-4 rounded-[14px] bg-rail p-[18px] text-[0.8125rem] [overflow-wrap:anywhere]"
           onSubmit={(e) => {
             e.preventDefault();
+            if (!canWrite(connectScope)) return;
             void act(editing.id, "connect", {
               profile,
               fields,
-              ...(editing.id.startsWith("key:") && editingScope !== "bot"
-                ? { scope: editingScope }
-                : {}),
+              ...(connectScope ? { scope: connectScope } : {}),
             });
           }}
         >
@@ -454,8 +481,9 @@ function IntegrationListInner({
               )}
             </label>
           ))}
+          <p role="status">{connectionAudience(connectScope, assistantName)}</p>
           <div className="actions">
-            <Button type="submit" className="primary" disabled={busy}>
+            <Button type="submit" className="primary" disabled={busy || !canWrite(connectScope)}>
               {busy ? "Connecting…" : "Connect"}
             </Button>
             <Button
@@ -481,6 +509,28 @@ function IntegrationListInner({
               .filter((item) => item.category === category)
               .map((item) => {
                 const localApple = item.id === "apple";
+                const key = item.id.startsWith("key:");
+                const removal =
+                  key && item.scope === "household"
+                    ? "Remove household key"
+                    : key && item.scope === "owner"
+                      ? "Remove personal key"
+                      : key
+                        ? "Remove assistant key"
+                        : "Disconnect";
+                const names = item.botIds
+                  .map((id) => bots.find((bot) => bot.id === id)?.name ?? id)
+                  .join(", ");
+                const audience =
+                  item.scope === "household"
+                    ? "Household"
+                    : item.scope === "owner"
+                      ? "Personal assistants"
+                      : "";
+                const assistants = audience
+                  ? audience + (names ? ` · Known assistants: ${names}` : "")
+                  : names || "This assistant";
+                const target = `${item.id}/${item.scope ?? ""}`;
                 const recommendsConnect = [
                   "not_connected",
                   "unsupported",
@@ -539,13 +589,7 @@ function IntegrationListInner({
                       </div>
                       <div>
                         <dt>Assistants</dt>
-                        <dd>
-                          {item.botIds.length
-                            ? item.botIds
-                                .map((id) => bots.find((bot) => bot.id === id)?.name || id)
-                                .join(", ")
-                            : "This assistant"}
-                        </dd>
+                        <dd>{assistants}</dd>
                       </div>
                       {!localApple && (
                         <div>
@@ -576,10 +620,12 @@ function IntegrationListInner({
                       </details>
                     )}
                     {(item.actions.connect || item.actions.disconnect) &&
-                      (disconnect === item.id ? (
+                      (disconnect === target && item.actions.disconnect && canWrite(item.scope) ? (
                         <div className="integration-confirmation rounded-[10px] bg-rail p-3 text-sm">
                           <p id={disconnectPromptId} className="mt-0">
-                            Disconnect {item.name}? Assistants using it will lose access.
+                            {key
+                              ? `${removal}? ${keyRemoval(item, assistants)}`
+                              : `Disconnect ${item.name}? ${assistants}. Assistants using it will lose access.`}
                           </p>
                           <div className="actions">
                             <Button
@@ -593,7 +639,7 @@ function IntegrationListInner({
                                 })
                               }
                             >
-                              Disconnect
+                              {removal}
                             </Button>
                             <Button
                               ref={keepConnected}
@@ -610,7 +656,12 @@ function IntegrationListInner({
                           {item.actions.connect && (
                             <Button
                               className={recommendsConnect ? "primary" : ""}
-                              disabled={busy || !catalog!.canManage || flow?.status === "pending"}
+                              disabled={
+                                busy ||
+                                !catalog!.canManage ||
+                                (!key && !canWrite(item.scope)) ||
+                                flow?.status === "pending"
+                              }
                               onClick={() => {
                                 if (item.setup.length) {
                                   setEditing(item);
@@ -642,17 +693,13 @@ function IntegrationListInner({
                                 if (node) disconnectButtons.current.set(item.id, node);
                                 else disconnectButtons.current.delete(item.id);
                               }}
-                              disabled={
-                                busy ||
-                                !catalog!.canManage ||
-                                (item.scope === "household" && !canManageHousehold)
-                              }
+                              disabled={busy || !canWrite(item.scope)}
                               onClick={() => {
                                 returnToDisconnect.current = item.id;
-                                setDisconnect(item.id);
+                                setDisconnect(target);
                               }}
                             >
-                              Disconnect
+                              {removal}
                             </Button>
                           )}
                         </div>
@@ -676,6 +723,7 @@ function IntegrationListInner({
               className="max-w-[440px] pt-4"
               onSubmit={(e) => {
                 e.preventDefault();
+                if (!canWrite(mcp.scope)) return;
                 void action.run(
                   async ({ current }) => {
                     const oauthScopes = mcp.oauthScopes.trim();
@@ -728,6 +776,24 @@ function IntegrationListInner({
                 />
               </label>
               <label>
+                Sign-in method
+                <NativeSelect
+                  value={mcp.auth}
+                  onChange={(e) =>
+                    setMcp({
+                      ...mcp,
+                      auth: e.target.value as "none" | "bearer" | "oauth",
+                      token: "",
+                      scope: "bot",
+                    })
+                  }
+                >
+                  <option value="none">No sign-in</option>
+                  <option value="oauth">Sign in with browser</option>
+                  <option value="bearer">Access token</option>
+                </NativeSelect>
+              </label>
+              <label>
                 Scope
                 <NativeSelect
                   value={mcp.scope}
@@ -738,23 +804,6 @@ function IntegrationListInner({
                   {canManageHousehold && (
                     <option value="household">Household (all assistants)</option>
                   )}
-                </NativeSelect>
-              </label>
-              <label>
-                Sign-in method
-                <NativeSelect
-                  value={mcp.auth}
-                  onChange={(e) =>
-                    setMcp({
-                      ...mcp,
-                      auth: e.target.value as "none" | "bearer" | "oauth",
-                      token: "",
-                    })
-                  }
-                >
-                  <option value="none">No sign-in</option>
-                  <option value="oauth">Sign in with browser</option>
-                  <option value="bearer">Access token</option>
                 </NativeSelect>
               </label>
               {mcp.auth === "bearer" && (
@@ -781,7 +830,8 @@ function IntegrationListInner({
                   />
                 </label>
               )}
-              <Button type="submit" className="primary" disabled={busy}>
+              <p role="status">{connectionAudience(mcp.scope, assistantName)}</p>
+              <Button type="submit" className="primary" disabled={busy || !canWrite(mcp.scope)}>
                 Add connection
               </Button>
             </form>

@@ -44,6 +44,7 @@ export interface UpdateTaskInput {
   revision: number;
   retryDelivery?: true;
   reopen?: true;
+  resume?: true;
   title?: string;
   notes?: string;
   status?: TaskStatus;
@@ -55,10 +56,19 @@ export interface UpdateTaskInput {
 
 export interface TaskListResponse {
   tasks: NativeTask[];
+  nextOffset?: number;
 }
 
+export type TaskCounts = {
+  open: number;
+  completed: number;
+  due: number;
+  /** Open decisions excluding due follow-ups, which have their own jump. */
+  decisions: number;
+};
+
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
-  working: "Working",
+  working: "Open",
   needs_input: "Needs input",
   ready_for_review: "Ready for review",
   done: "Done",

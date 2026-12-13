@@ -82,7 +82,12 @@ final class ChatBubblesTests: XCTestCase {
     XCTAssertTrue(noInline.allSatisfy { $0.pending == nil })
 
     let closedCard = "Here is your list:\n\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"feed\",\"type\":\"checklist\",\"title\":\"Feed\",\"items\":[{\"id\":\"hay\",\"text\":\"Hay\"}]}]}\n```"
-    XCTAssertEqual(shape(closedCard, streaming: true), ["bubble 1", "cards 1"])
+    XCTAssertEqual(shape(closedCard, streaming: true), ["bubble 1", "pending-card"])
+    XCTAssertEqual(shape(closedCard), ["bubble 1", "cards 1"])
+    let form = #"{"version":1,"cards":[{"id":"q","type":"form","title":"Trip","fields":[{"id":"city","kind":"text","label":"Destination"}]}]}"#
+    let message = "```agent-ui\n\(form)\n```\n\nMore details"
+    XCTAssertEqual(shape(message, streaming: true), ["pending-card", "bubble 1"])
+    XCTAssertEqual(shape(message), ["cards 1", "bubble 1"])
   }
   func testStandaloneManagedImageParagraphStandsOutsideProseBubble() {
     XCTAssertEqual(shape("Look:\n\n![Barn](/api/files/barn-1)\n\nDone."), ["bubble 1", "other block", "bubble 1"])

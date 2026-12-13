@@ -1,0 +1,29 @@
+{
+  "request": "GET /api/deliverables?kind=card&botId=garden&q=Itinerary",
+  "response": {
+    "items": [
+      {
+        "id": "card:garden:garden-reply:trip",
+        "kind": "card",
+        "botId": "garden",
+        "botName": "Garden",
+        "messageId": "garden-reply",
+        "createdAt": "2026-10-01T11:55:00.000Z",
+        "title": "Saturday in Austin",
+        "subtitle": "Itinerary · 1 items",
+        "card": {
+          "id": "trip",
+          "type": "itinerary",
+          "title": "Saturday in Austin",
+          "items": [
+            {
+              "id": "stop",
+              "title": "Botanical garden",
+              "time": "10 AM"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

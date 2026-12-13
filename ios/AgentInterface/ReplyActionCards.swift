@@ -477,6 +477,7 @@ struct EmailDraftCardView: View {
   var card: ReplyCard
   /// The earlier draft in this conversation that this one revises, and what changed since.
   var revision: DraftRevision? = nil
+  var outputSource: OutputSource? = nil
   @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.colorScheme) private var scheme
   @State private var copied = false
@@ -611,7 +612,7 @@ struct EmailDraftCardView: View {
     if store != nil {
       Button {
         let label = current.subject ?? card.title
-        store?.addDraftText("Revising email draft \"\(label)\": ", announcement: "Ready to ask for a revision in your draft.")
+        store?.addOutputDraft("Revising email draft \"\(label)\": ", source: outputSource, announcement: "Ready to ask for a revision in your draft.")
       } label: {
         Label("Ask to revise", systemImage: "text.quote")
       }.buttonStyle(.bordered).accessibilityIdentifier("emailRevise.\(card.id)")

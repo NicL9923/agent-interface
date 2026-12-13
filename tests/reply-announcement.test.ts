@@ -308,3 +308,18 @@ describe("a reply that grows across reads", () => {
     });
   });
 });
+
+it("announces results without prose once, including a file-only message and a streamed card", () => {
+  const file = { id: "file", name: "route.pdf", mime: "application/pdf" };
+  const first = announced({ lastId: "q" }, [
+    question(),
+    { ...say("one", ""), files: [file, { ...file, id: "second" }] },
+  ]);
+  expect(first.said).toBe("2 files ready");
+  const card =
+    '```agent-ui\n{"version":1,"cards":[{"id":"g","type":"checklist","title":"Groceries","items":[{"id":"a","text":"Apples"},{"id":"b","text":"Bread"}]}]}\n```';
+  const live = announced({ lastId: "q" }, [question(), say("run-inflight", card)]);
+  expect(live.said).toBe("Groceries checklist, 2 items");
+  expect(announced(live.watch, [question(), say("done", card)]).said).toBeUndefined();
+  expect(replySnippet("```ts\nconst value = 1;\n```")).toBe("Code block ready");
+});

@@ -211,7 +211,8 @@ private final class AutomationFixtureServer: @unchecked Sendable {
     XCTAssertEqual(value.settings.sharePersonalMemory, true)
     XCTAssertEqual(value.skills.first?.slug, "ranch/fences")
     XCTAssertEqual(value.skills.first?.displayTitle, "Fence inspection")
-    XCTAssertEqual(value.pending.first?.previewDiff, "- # Fence inspection\n+ # Fence inspection\nCheck the north gate.")
+    XCTAssertEqual(value.pending.first?.previous?.reviewText, "# Fence inspection")
+    XCTAssertEqual(value.pending.first?.next.reviewText, "# Fence inspection\nCheck the north gate.")
 
     let control = LearningControls(botId: "ranch")
     control.value = value
@@ -220,7 +221,8 @@ private final class AutomationFixtureServer: @unchecked Sendable {
 
     let retireData = try JSONSerialization.data(withJSONObject: revisionPayload(action: "retire", nextText: ""))
     let retireRev: LearningRevision = try APIClient.decode(retireData, from: path)
-    XCTAssertEqual(retireRev.previewDiff, "- # Fence inspection\n(retire)")
+    XCTAssertEqual(retireRev.previous?.reviewText, "# Fence inspection")
+    XCTAssertEqual(retireRev.next.reviewText, "Retired")
 
     let encodedWithoutShare = try object(LearningSettingsUpdate(autoApply: true, sharePersonalMemory: nil))
     XCTAssertEqual(encodedWithoutShare["autoApply"] as? Bool, true)

@@ -51,6 +51,12 @@ struct HiddenRoutineRun: Codable, Equatable, Hashable { var botId: String; var r
 
 /// The web's src/shared/routine-runs.ts rules: window, delivered runs, placement among turns, words.
 enum RoutineRunRules {
+  static func preview(_ run: RoutineRun) -> String? {
+    let raw = run.status == .skipped ? run.skipReason : run.status == .failed ? run.error ?? run.preview : run.preview
+    guard let raw else { return nil }
+    let words = PlainTextTitle.preview(raw)
+    return words.isEmpty ? nil : words
+  }
   static func time(_ run: RoutineRun) -> Date? { (run.startedAt ?? run.finishedAt).flatMap(ServerDate.parse) }
   static func label(_ run: RoutineRun) -> String {
     if run.status == .succeeded && run.deliveryFailed { return "Finished, not delivered" }
@@ -233,11 +239,7 @@ struct RoutineRunCard: View, Equatable {
   @State private var notice: String?
   nonisolated static func == (a: Self, b: Self) -> Bool { a.run == b.run && a.botId == b.botId }
   private var status: String { RoutineRunRules.label(run) }
-  private var preview: String? {
-    if run.status == .skipped { return run.skipReason }
-    let text = (run.status == .failed ? run.error ?? run.preview : run.preview)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return text?.isEmpty == false ? text : nil
-  }
+  private var preview: String? { RoutineRunRules.preview(run) }
   private var path: String {
     "/bots/\(APIClient.component(botId))/routines/\(APIClient.component(run.routineId))/results/\(APIClient.component(run.id))"
   }
@@ -248,7 +250,7 @@ struct RoutineRunCard: View, Equatable {
       } label: { summary }
         .buttonStyle(.plain)
         .accessibilityLabel("\(run.routineName), \(status), \((run.startedAt ?? run.finishedAt).map { When.format($0) } ?? "")")
-        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityValue(open ? "Expanded" : [preview, "Collapsed"].compactMap { $0 }.joined(separator: ". "))
         .accessibilityHint(open ? "Hides the run's output" : "Shows the run's output")
         .accessibilityIdentifier("routineRun-\(run.id)")
       if open { details.padding(.horizontal, 14).padding(.bottom, 14).transition(.opacity) }
@@ -270,7 +272,7 @@ struct RoutineRunCard: View, Equatable {
           if RoutineRunRules.flagged(run) && !open { Text(status).fontWeight(.semibold).foregroundStyle(RoutineRunRules.color(run)) }
           if let at = run.startedAt ?? run.finishedAt { WhenText(value: at) }
         }.font(.caption).foregroundStyle(Palette.messageMetadata)
-        if !open, let preview { Text(preview).font(.footnote).foregroundStyle(Palette.muted).lineLimit(1) }
+        if !open, let preview { Text(preview).font(.footnote).foregroundStyle(Palette.muted).lineLimit(2) }
       }.frame(maxWidth: .infinity, alignment: .leading)
       Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
         .rotationEffect(.degrees(open ? 90 : 0)).accessibilityHidden(true)
@@ -340,7 +342,9 @@ private struct RunDot: View {
   var body: some View {
     let color = RoutineRunRules.color(run)
     Group {
-      if run.status == .unknown || run.status == .running { Circle().strokeBorder(color, lineWidth: 2) }
+      if run.status == .succeeded && !run.deliveryFailed {
+        Image(systemName: "checkmark").font(.system(size: size + 2, weight: .bold)).foregroundStyle(color)
+      } else if run.status == .unknown || run.status == .running { Circle().strokeBorder(color, lineWidth: 2) }
       else { Circle().fill(color) }
     }.frame(width: size, height: size).accessibilityHidden(true)
   }

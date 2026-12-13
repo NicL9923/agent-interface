@@ -170,6 +170,30 @@ describe("durable native scheduler", () => {
     database.close();
   });
 
+  it("a manual run consumes a one-time schedule and preserves active and paused weekly schedules", () => {
+    const weekly = {
+      kind: "cron",
+      scheduleExpr: "0 16 * * 0",
+      timezone: "America/Chicago",
+    } as const;
+    const active = create("active", weekly);
+    const paused = create("paused", { ...weekly, enabled: false });
+    const once = create("once", { kind: "once", scheduleExpr: "2026-12-01T12:00:00Z" });
+    for (const routine of [active, paused, once]) {
+      repository.claimManual(routine.id, now, {
+        requestId: routine.id,
+        senderId: "owner",
+        botId: "bot",
+      });
+    }
+    expect(repository.get(active.id)).toMatchObject({
+      enabled: true,
+      nextRunAt: epoch("2026-11-29T22:00:00Z"),
+    });
+    expect(repository.get(paused.id)).toMatchObject({ enabled: false, nextRunAt: null });
+    expect(repository.get(once.id)).toMatchObject({ enabled: false, nextRunAt: null });
+  });
+
   it("settles a trial interrupted by restart without accepting a second execution", () => {
     const routine = create("restart");
     const trial = { requestId: "trial", senderId: "owner", botId: "bot" };

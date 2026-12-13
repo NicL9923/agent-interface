@@ -175,15 +175,37 @@ struct SkillReaderView: View {
   }
 }
 
+/// Today's sheet shares the same comparison, stale checks and retry flow as assistant settings.
+struct TodayLearningReview: View {
+  let item: TodayLearningProposal
+  let onSaved: () -> Void
+  @Environment(AppStore.self) private var store
+  @State private var control: LearningControls
+
+  init(item: TodayLearningProposal, onSaved: @escaping () -> Void) {
+    self.item = item
+    self.onSaved = onSaved
+    _control = State(initialValue: LearningControls(botId: item.botId))
+  }
+
+  var body: some View {
+    LearningProposalReview(control: control, proposal: item.revision, botName: item.botName, onSaved: onSaved)
+      .task { control.appear(); await control.refresh(store) }
+      .onDisappear { control.disappear() }
+  }
+}
+
 private struct LearningProposalReview: View {
   var control: LearningControls
   var proposal: LearningRevision
+  var botName: String? = nil
+  var onSaved: (() -> Void)? = nil
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
   @State private var lifetime = LearningLifetime()
 
   private var available: Bool {
-    control.value?.pending.contains { $0.id == proposal.id } == true
+    control.value?.pending.contains(proposal) == true
   }
   private var disabled: Bool {
     control.disabled || !store.connected || !available
@@ -194,17 +216,23 @@ private struct LearningProposalReview: View {
       Form {
         LearningStatusSection(control: control)
         Section {
+          if let botName { Text(botName).font(.subheadline).foregroundStyle(.secondary) }
           Text("\(proposal.targetLabel): \(proposal.name) (\(proposal.action))").font(.headline)
           if !proposal.reason.isEmpty {
             Text(proposal.reason).font(.caption).foregroundStyle(Palette.muted)
           }
-          if !available {
+          if control.value != nil && !available {
             Text("This change is no longer pending. Refresh status to check the current list.")
               .foregroundStyle(.secondary)
           }
         }
+        if let previous = proposal.previous {
+          Section("Previous version") {
+            LearningDocumentView(text: previous.reviewText)
+          }
+        }
         Section("Proposed change") {
-          LearningDocumentView(text: proposal.previewDiff)
+          LearningDocumentView(text: proposal.next.reviewText)
           Button("Approve") { decide(approve: true) }
             .disabled(disabled)
             .accessibilityIdentifier("automation.approveSkill")
@@ -231,7 +259,7 @@ private struct LearningProposalReview: View {
     Task {
       let changed = await control.decideProposal(store, revisionId: proposal.id, approve: approve, current: current)
       guard current(), control.isCurrent(store) else { return }
-      if changed { dismiss() }
+      if changed { onSaved?(); dismiss() }
     }
   }
 }
@@ -239,9 +267,9 @@ private struct LearningProposalReview: View {
 private struct LearningDocumentView: View {
   var text: String
   var body: some View {
-    ScrollView(.horizontal) {
-      Text(text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
-    }.accessibilityIdentifier("automation.document")
+    Text(verbatim: text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
+      .accessibilityIdentifier("automation.document")
   }
 }

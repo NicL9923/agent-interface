@@ -51,6 +51,101 @@ async function signedInTab(context: BrowserContext, path = "/") {
 test.describe("on a phone", () => {
   test.use({ viewport: phone, isMobile: true, hasTouch: true });
 
+  test.describe("current search results", () => {
+    test.use({ serviceWorkers: "block" });
+    test("phone Back returns to the live search result before going home", async ({ page }) => {
+      await page.route("**/api/bootstrap**", async (route) => {
+        const response = await route.fetch();
+        if (response.status() !== 200) return route.fulfill({ response });
+        const boot = await response.json();
+        boot.bots.find((bot: { id: string }) => bot.id === "ranch").sessionId = "live";
+        await route.fulfill({ response, json: boot });
+      });
+      await page.route("**/api/search?**", (route) =>
+        route.fulfill({
+          json: {
+            unavailableBots: [],
+            hits: Array.from({ length: 15 }, (_, i) => ({
+              botId: "ranch",
+              botName: "Ranch Hand",
+              sessionId: "live",
+              title: "Fence work",
+              messageId: i === 14 ? "seed-1" : "prior-" + i,
+              snippet: i === 14 ? "The north fence is fixed." : "Fence post " + i,
+            })),
+          },
+        }),
+      );
+      await signIn(page);
+      await page.getByRole("button", { name: "Search & saved" }).click();
+      const query = page.getByRole("searchbox", { name: "Search conversations" });
+      await query.fill("fence");
+      const result = page.getByRole("button", { name: /Current chat.*north fence/i });
+      await result.scrollIntoViewIfNeeded();
+      const scrollTop = () => page.locator(".discovery-panel").evaluate((panel) => panel.scrollTop);
+      const before = await scrollTop();
+      expect(before).toBeGreaterThan(0);
+      await result.click();
+      await expect(page.getByRole("button", { name: "Back to results" })).toBeVisible();
+      await page.goBack();
+      await expect(result).toBeFocused();
+      await expect.poll(scrollTop).toBe(before);
+      await expect(query).toHaveValue("fence");
+      await page.goBack();
+      await expect(assistants(page)).toBeVisible();
+    });
+  });
+
+  test("household setup fits at 320px and Search tabs reflow when only text grows", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.emulateMedia({ contrast: "more", reducedMotion: "reduce" });
+    await signIn(page);
+    await page.getByRole("button", { name: "Choose", exact: true }).click();
+    const picker = page.getByRole("dialog");
+    await expect(picker.getByRole("button", { name: "Create a personal assistant" })).toBeVisible();
+    await expect(picker.getByRole("button", { name: "Make it personal" })).toHaveCount(0);
+    await picker.getByText("Make a shared assistant personal").click();
+    const row = picker.getByRole("listitem").filter({ hasText: "Ranch Hand" });
+    const action = await row.getByRole("button", { name: "Make it personal" }).boundingBox();
+    const explanation = await row.getByText(/Shared with the household/).boundingBox();
+    expect(action!.y).toBeGreaterThanOrEqual(explanation!.y + explanation!.height);
+    expect(action!.x + action!.width).toBeLessThanOrEqual(320);
+    await picker.getByRole("button", { name: "Close" }).click();
+
+    await page.setViewportSize(phone);
+    await page.getByRole("button", { name: "Search & saved" }).click();
+    const nav = page.getByRole("navigation", { name: "Search, saved items and automations" });
+    const rows = () =>
+      nav.getByRole("button").evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const rect = button.getBoundingClientRect();
+          return {
+            top: rect.top,
+            bottom: rect.bottom,
+            right: rect.right,
+            fits: button.scrollWidth <= button.clientWidth,
+          };
+        }),
+      );
+    await expect(nav).toBeVisible();
+    const normal = await rows();
+    expect(normal[0].top).toBe(normal[2].top);
+    await page.evaluate(async () => {
+      document.documentElement.style.fontSize = "200%";
+      await document.fonts.ready;
+    });
+    const large = await rows();
+    expect(large.every((row) => row.fits && row.right <= 390)).toBe(true);
+    expect(large[0].bottom).toBeLessThanOrEqual(large[1].top);
+    expect(large[1].bottom).toBeLessThanOrEqual(large[2].top);
+    const automations = nav.getByRole("button", { name: "Automations" });
+    await automations.click();
+    await expect(automations).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("heading", { name: /Usage over/, level: 2 })).toBeVisible();
+  });
+
   test("Back from a chat shows home with that chat's row focused, and a second Back leaves the app", async ({
     page,
   }) => {

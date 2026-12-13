@@ -84,6 +84,7 @@ export function OutputsPanel({
       signal: controller.signal,
     })
       .then((res) => {
+        if (controller.signal.aborted) return;
         setItems(res.items);
         setSelectedId((current) =>
           res.items.some((item) => item.id === current) ? current : (res.items[0]?.id ?? ""),

@@ -50,6 +50,7 @@ export function QueuePanel({
   active,
   disabled = false,
   onMoveToDraft,
+  moveProblem,
   canMoveToDraft = true,
 }: {
   boot: Bootstrap;
@@ -57,6 +58,7 @@ export function QueuePanel({
   active: boolean;
   disabled?: boolean;
   /** Called after cancelling a queued item to restore its text and attachments into the target bot's draft. */
+  moveProblem?: (item: QueuedMessage) => string;
   onMoveToDraft?: (item: QueuedMessage, botId: string) => void;
   /** False while the composer cannot accept restored draft content (e.g. a send is in flight). */
   canMoveToDraft?: boolean;
@@ -70,6 +72,7 @@ export function QueuePanel({
       active={active}
       disabled={disabled}
       onMoveToDraft={onMoveToDraft}
+      moveProblem={moveProblem}
       canMoveToDraft={canMoveToDraft}
     />
   ) : null;
@@ -80,11 +83,13 @@ function LiveQueue({
   active,
   disabled,
   onMoveToDraft,
+  moveProblem,
   canMoveToDraft,
 }: {
   bot: Bot;
   active: boolean;
   disabled: boolean;
+  moveProblem?: (item: QueuedMessage) => string;
   onMoveToDraft?: (item: QueuedMessage, botId: string) => void;
   canMoveToDraft: boolean;
 }) {
@@ -307,7 +312,9 @@ function LiveQueue({
         {items.map((item, index) => {
           const original = item.text;
           const draft = activeEditing?.id === item.id ? activeEditing.text : null;
-          const attachments = item.attachments ?? [];
+          const attachments = [
+            ...new Map(item.attachments?.map((file) => [file.id, file])).values(),
+          ];
           const attachmentCount = attachments.length;
           const preview = original.trim() || (attachmentCount ? "Attachments only" : "");
           const alreadyNext = index === 0 && item.priority === "send_now";
@@ -480,10 +487,15 @@ function LiveQueue({
                         title="Move to draft"
                         disabled={itemControlsDisabled || !canMoveToDraft}
                         onClick={() => {
+                          const problem = moveProblem?.(item);
+                          if (problem) {
+                            action.setError(problem);
+                            return;
+                          }
                           const targetBotId = bot.id;
                           change(
                             () => queueApi.cancel(targetBotId, item.id),
-                            "Moved the queued message to your draft.",
+                            "Saved the queued message for your draft.",
                             { onDurableSuccess: () => onMoveToDraft(item, targetBotId) },
                           );
                         }}

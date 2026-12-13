@@ -176,6 +176,26 @@ import Foundation
     XCTAssertFalse(controller.busy)
   }
 
+  func testMoveWaitsForAllDistinctFilesWhenCapacityChangesDuringCancel() async throws {
+    let server = NativeMockServer()
+    let value = try store(server)
+    defer { clean(server, value) }
+    let files = (0..<UploadRules.maxAttachments).map { FileRef(id: "f\($0)", name: "photo.png", mime: "image/png") }
+    value.draft.attachments = files
+    let extra = FileRef(id: "extra", name: "notes.txt", mime: "text/plain")
+    let item = QueuedMessage(id: "move", text: "Notes", attachments: [files[0], extra, extra])
+    XCTAssertEqual(value.moveProblem(files: item.attachments!, botId: "bot"), "Free 1 attachment slot to move this message.")
+    XCTAssertNotNil(value.moveQueuedMessageToDraft(item))
+    await value.deliverAdditions()
+    XCTAssertEqual(value.draft.text, "Send this")
+    XCTAssertEqual(value.savedAdditions().first?.attachments, item.attachments)
+    value.draft.attachments.removeLast()
+    await value.deliverAdditions()
+    XCTAssertEqual(value.draft.text, "Send this\n\nNotes")
+    XCTAssertEqual(value.draft.attachments, Array(files.dropLast()) + [extra])
+    XCTAssertTrue(value.savedAdditions().isEmpty)
+  }
+
   func testMoveQueuedMessageToDraftStagesDurablyWhenSelectionChangedOrSending() async throws {
     let server = NativeMockServer()
     server.addFamilyBot()

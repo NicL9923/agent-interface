@@ -32,7 +32,15 @@ struct HistoryPage: Decodable { var botId: String; var sessionId: String; var me
 struct SavedItem: Codable, Identifiable { var id: String; var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String; var createdAt: String }
 struct SavedPointer: Encodable { var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String }
 struct UsageSummary: Decodable { var botId: String; var sessions: Int; var inputTokens: Int; var outputTokens: Int; var actualCost: Double?; var estimatedCost: Double?; var partial: Bool }
-struct AutomationOverview: Decodable { var routines: [Routine]; var usage: [UsageSummary]; var unavailableBots: [String] }
+struct AutomationOverview: Decodable {
+  var routines: [Routine]
+  var usage: [UsageSummary]
+  var unavailableBots: [String]
+  var days: Int? = nil
+  static func path(days: Int) -> String {
+    days == 7 || days == 90 ? "/automations?days=\(days)" : "/automations"
+  }
+}
 struct Starter: Decodable, Identifiable { var id: String; var title: String; var prompt: String }
 /// Searches on their way. Any change to the query makes every one still pending stale, and an
 /// answer applies only while the query is still the one it was asked for, success or failure. So a
@@ -45,20 +53,52 @@ struct SearchRequests: Equatable {
     request == token && asked == DiscoveryView.trimmed(query)
   }
 }
+/// One root window owns this session until its account changes. Returning from a
+/// chat or reopening Search keeps every page, without writing search terms to disk.
+@MainActor @Observable final class DiscoverySession {
+  var tab = "search"
+  var query = ""
+  var botID = ""
+  var results: SearchResponse?
+  var snippets: [String: String] = [:]
+  var searchedQuery = ""
+  var saved: [SavedItem] = []
+  init() {
+    #if DEBUG
+    if let capture = DebugFixtures.captureDiscoveryTab {
+      tab = capture == "history" ? "search" : capture
+      if tab == "search" { query = "dinner" }
+    }
+    #endif
+  }
+}
+
 struct DiscoveryView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   private struct Bookmark: Hashable { var botId: String; var sessionId: String; var messageId: String? }
   @State private var pinned: Set<Bookmark> = []
   @State private var pageTitle = "Conversation history"
-  @State private var tab = "search"
-  @State private var query = ""
-  @State private var results: SearchResponse?
+  @Bindable var session: DiscoverySession
+  private var tab: String { get { session.tab } nonmutating set { session.tab = newValue } }
+  private var query: String { get { session.query } nonmutating set { session.query = newValue } }
+  private var results: SearchResponse? { session.results }
+  @AccessibilityFocusState private var resultFocus: String?
+  @State private var returningTo: String?
+  @Environment(\.dynamicTypeSize) private var typeSize
   private var hits: [SearchHit] { results?.hits ?? [] }
-  /// Each hit's snippet with its matches marked, parsed once when the hits arrive.
-  @State private var snippets: [String: String] = [:]
-  @State private var saved: [SavedItem] = []
+  private var saved: [SavedItem] { get { session.saved } nonmutating set { session.saved = newValue } }
   @State private var overview: AutomationOverview?
+  private var usageDays: Int { overview?.days ?? 30 }
+  private func loadOverview(_ api: APIClient, days: Int? = nil) async throws {
+    let window = days ?? usageDays
+    let scope = store.publishableScope, token = api.token, request = loadId
+    var fetched: AutomationOverview = try await api.get(AutomationOverview.path(days: window))
+    guard request == loadId, store.publishableScope == scope, store.api === api, api.token == token else { return }
+    if fetched.days == nil { fetched.days = window }
+    overview = fetched
+    store.publishRoutinesSnapshot(fetched.routines)
+  }
   /// The history page last opened. It stays while the pushed page animates away.
   @State private var page: HistoryPage?
   /// Whether the history page is pushed.
@@ -76,27 +116,21 @@ struct DiscoveryView: View {
   /// Numbers each search, so only the latest one's results are shown.
   @State private var requests = SearchRequests()
   /// The query the shown results answer, so a debounce after Enter does not search again.
-  @State private var searchedQuery = ""
+  private var searchedQuery: String { get { session.searchedQuery } nonmutating set { session.searchedQuery = newValue } }
   @State private var searching = false
-  init() {
-    #if DEBUG
-    if let captureTab = DebugFixtures.captureDiscoveryTab {
-      _tab = State(initialValue: captureTab == "history" ? "search" : captureTab)
-      if captureTab == "search" || captureTab == "history" { _query = State(initialValue: "dinner") }
-    }
-    #endif
-  }
   var body: some View {
-    // On iPad the split view's detail column has no navigation stack of its own, so this view brings
-    // one; on iPhone it is already pushed onto the home stack, and a second stack would nest.
-    if UIDevice.current.userInterfaceIdiom == .phone { root } else { NavigationStack { root } }
-  }
-  private var root: some View {
     list
       // A conversation opens as a pushed page: the edge swipe goes back, and the results keep
       // their scroll position underneath.
       .navigationDestination(isPresented: $historyShown) { historyPage }
       .onChange(of: historyShown) { _, shown in if !shown { closeHistory() } }
+      .onAppear {
+        if let returningTo { resultFocus = returningTo; self.returningTo = nil }
+      }
+      .onDisappear {
+        requests.queryChanged(); searching = false
+        if !historyShown { historyRequest = nil; loadId = UUID(); busy = false }
+      }
       .onAppear(perform: focusSearchIfAsked).onChange(of: store.searchFocusPending) { _, _ in focusSearchIfAsked() }
       .onAppear(perform: openSavedIfAsked).onChange(of: store.savedRequest) { _, _ in openSavedIfAsked() }
   }
@@ -114,9 +148,13 @@ struct DiscoveryView: View {
     historyShown = false
     Task { @MainActor in searchFocused = true }
   }
+  private func cancelHistory() {
+    guard historyRequest != nil else { return }
+    historyRequest = nil; loadId = UUID(); busy = false
+  }
   /// Leaving a history page forgets it, so a late page cannot open it again.
   private func closeHistory() {
-    historyRequest = nil; error = nil; notice = nil
+    cancelHistory(); error = nil; notice = nil
   }
   /// A small labelled pill with the full 44-point touch target around it.
   private func pill(_ title: String) -> some View {
@@ -132,14 +170,32 @@ struct DiscoveryView: View {
     }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
       .accessibilityElement(children: .combine)
   }
+  private var tabButtons: some View {
+    ForEach(["search", "saved", "automations"], id: \.self) { value in
+      let title = value == "search" ? "Search" : value == "saved" ? "Saved items" : "Automations"
+      Button { tab = value } label: {
+        Text(title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44)
+          .background(tab == value ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+          .contentShape(Rectangle())
+      }.buttonStyle(.borderless).accessibilityAddTraits(tab == value ? .isSelected : [])
+        .accessibilityIdentifier("discoveryTab.\(value)")
+    }
+  }
   private var list: some View {
     List {
-      Section { Picker("View", selection:$tab) { Text("Search").tag("search"); Text("Saved items").tag("saved"); Text("Automations").tag("automations") }.pickerStyle(.segmented) }
+      Section {
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 4) { tabButtons }.fixedSize(horizontal: true, vertical: false)
+          VStack(spacing: 4) { tabButtons }
+        }
+      }
       if !historyShown, let error { Section { ErrorBanner(message:error) } }
       if !historyShown, let notice { Section { Text(notice) } }
       if tab == "search" {
         Section {
-          HStack(spacing: 4) {
+          let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 4))
+          layout {
             TextField("Answers, files, or a topic",text:Binding(get:{ query },set:{ query=Self.clip($0) })).submitLabel(.search).onSubmit { Task { await search() } }.accessibilityLabel("Search conversations").focused($searchFocused)
             if searching { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
             if !query.isEmpty {
@@ -151,20 +207,27 @@ struct DiscoveryView: View {
             Button { Task { await search() } } label: { pill("Search") }.buttonStyle(.borderless)
               .disabled(Self.trimmed(query).isEmpty || busy).accessibilityLabel("Search").accessibilityIdentifier("nativeSearchSubmit")
           }
+          if let bots = store.bootstrap?.bots, bots.count > 1 {
+            Picker("Filter search by assistant", selection: $session.botID) {
+              Text("All assistants").tag("")
+              ForEach(bots) { bot in Text(bot.name).tag(bot.id) }
+            }.pickerStyle(.menu).accessibilityIdentifier("searchAssistant")
+          }
           if busy && historyRequest != nil && !historyShown { loadingRow("Opening conversation…") }
           let duplicateSessions = Self.duplicateSessionIds(in: hits)
           ForEach(hits) { hit in
-            Button { open(hit) } label: {
+            Button { returningTo = hit.id; open(hit) } label: {
               HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                   Text(hit.title).font(.headline).foregroundStyle(Color.primary)
                   Text(searchMeta(hit)).font(.caption).foregroundStyle(Palette.muted)
-                  Text(snippets[hit.id] ?? hit.snippet)
+                  Text(session.snippets[hit.id] ?? hit.snippet)
                     .lineLimit(4).font(.footnote).foregroundStyle(Palette.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(Palette.muted)
               }
-            }.accessibilityIdentifier(Self.resultAccessibilityIdentifier(for: hit, duplicateSessions: duplicateSessions))
+            }.accessibilityFocused($resultFocus, equals: hit.id)
+              .accessibilityIdentifier(Self.resultAccessibilityIdentifier(for: hit, duplicateSessions: duplicateSessions))
           }
           if let nextCursor = results?.nextCursor, searchedQuery == Self.trimmed(query) {
             Button("Load more results") { Task { await search(cursor: nextCursor) } }
@@ -181,7 +244,11 @@ struct DiscoveryView: View {
           ForEach(saved) { item in
             HStack(spacing: 12) {
               Button {
-                if let session = item.sessionId { Task { await history(item.botId, session, item.offset ?? 0, item.messageId, title: item.title) } }
+                returningTo = item.id
+                if let message = Self.liveMessage(item, bots: store.bootstrap?.bots ?? []) {
+                  cancelHistory()
+                  Task { await store.openConversation(botId: item.botId, atMessage: message) }
+                } else if let session = item.sessionId { Task { await history(item.botId, session, item.offset ?? 0, item.messageId, title: item.title) } }
                 else if let routineId = item.routineId { store.routineResult = RoutineResultDestination(botId: item.botId, routineId: routineId, resultId: item.resultId) }
               } label: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -189,7 +256,7 @@ struct DiscoveryView: View {
                   Text("\(name(item.botId)) · \(item.kind == "routine" ? "Routine output" : item.messageId != nil ? "Reply" : "Conversation") · Saved \(When.format(item.createdAt))")
                     .font(.caption).foregroundStyle(Palette.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-              }.buttonStyle(.borderless).accessibilityIdentifier("savedItem-" + item.id)
+              }.buttonStyle(.borderless).accessibilityFocused($resultFocus, equals: item.id).accessibilityIdentifier("savedItem-" + item.id)
               Button(role: .destructive) { removeSaved(item) } label: { Text("Remove").frame(minWidth: 44, minHeight: 44) }
                 .buttonStyle(.borderless).disabled(busy).accessibilityLabel("Remove \(item.title)")
             }.swipeActions {
@@ -201,8 +268,8 @@ struct DiscoveryView: View {
       } else {
         Section {
           HStack(alignment:.center,spacing:12) {
-            Text("Upcoming work, recent failures, recipients and 30-day usage.").font(.footnote).foregroundStyle(Palette.muted).frame(maxWidth:.infinity,alignment:.leading)
-            Button { Task { await perform { api in overview = try await api.get("/automations") } } } label: { pill("Refresh") }
+            Text("Upcoming work, recent failures, recipients and \(usageDays)-day usage.").font(.footnote).foregroundStyle(Palette.muted).frame(maxWidth:.infinity,alignment:.leading)
+            Button { Task { await perform { api in try await loadOverview(api) } } } label: { pill("Refresh") }
               .buttonStyle(.borderless).disabled(busy).accessibilityLabel("Refresh").accessibilityIdentifier("refreshAutomations")
           }
           if overview == nil && busy { loadingRow("Loading automations…") }
@@ -211,11 +278,16 @@ struct DiscoveryView: View {
           ForEach(overview?.routines ?? []) { row in automationRow(row) }
         }
         Section {
+          Picker("Usage timeframe", selection: Binding(get: { usageDays }, set: { days in
+            Task { await perform { api in try await loadOverview(api, days: days) } }
+          })) {
+            ForEach([7, 30, 90], id: \.self) { days in Text("Last \(days) days").tag(days) }
+          }.disabled(busy).accessibilityIdentifier("usageTimeframe")
           ForEach(overview?.usage ?? [],id:\.botId) { usage in
             VStack(alignment:.leading,spacing:4) { Text(name(usage.botId)).font(.headline);Text("\(usage.sessions) sessions · \(usage.inputTokens.formatted()) input / \(usage.outputTokens.formatted()) output tokens");Text("Reported cost: \(cost(usage.actualCost))\(usage.partial && usage.actualCost != nil ? " (partial)" : "") · Estimate: \(cost(usage.estimatedCost))") }.font(.footnote)
           }
           if let overview, !overview.unavailableBots.isEmpty { Text("Usage unavailable for \(overview.unavailableBots.count) assistant(s).") }
-        } header: { Text("Usage over 30 days") } footer: { Text("Recorded main-session usage. Estimates and provider invoices may differ. Auxiliary calls are not included.") }
+        } header: { Text("Usage over \(usageDays) days") } footer: { Text("Recorded main-session usage. Estimates and provider invoices may differ. Auxiliary calls are not included.") }
       }
     }.householdListBackground().viewHeader("Search & saved", "Past answers, saved items and automations")
       .onAppear { Task {
@@ -226,22 +298,27 @@ struct DiscoveryView: View {
           if let hit = hits.first { await history(hit.botId, hit.sessionId, hit.offset ?? 0, hit.messageId, searchHit: true, title: hit.title) }
         }
         #endif
-      } }.onChange(of:tab) { _,_ in historyShown=false;historyRequest=nil;Task { await load() } }
+      } }
+      .onChange(of: tab) { _, _ in
+        historyShown = false; cancelHistory(); returningTo = nil
+        requests.queryChanged(); searching = false
+        Task { await load() }
+      }
+      .onChange(of: store.bootstrap?.bots.map(\.id), initial: true) { _, ids in
+        if !session.botID.isEmpty && ids?.contains(session.botID) != true { session.botID = "" }
+      }
       // Results follow typing after a short pause, as on the web; Enter still searches at once.
       // Any change to the query makes a search still on its way stale, typed or submitted.
-      .onChange(of: query) { _, _ in
-        requests.queryChanged(); searching = false
-        // Too short to search: the old results go now, not after the pause.
-        if Self.trimmed(query).count < Self.minimumQuery { clearResults() }
+      .onChange(of: [query, session.botID]) { _, _ in
+        requests.queryChanged(); searching = false; cancelHistory(); clearResults(); error = nil
       }
-      .task(id: query) {
+      .task(id: [query, session.botID, tab]) {
         guard tab == "search", !historyShown else { return }
         do { try await Task.sleep(for: Self.searchDelay) } catch { return }
         let text = Self.trimmed(query)
         if text.count < Self.minimumQuery { requests.queryChanged(); searching = false; clearResults(); return }
-        if text != searchedQuery { await search() }
+        if !searching && text != searchedQuery { await search() }
       }
-      .onChange(of:store.scope) { _,_ in loadId=UUID();requests.queryChanged();searching=false;clearResults();saved=[];pinned=[];overview=nil;historyShown=false;page=nil;error=nil;Task { await load() } }
       .refreshable { await load() }
   }
   /// The read-only history pushed from a search hit or saved item.
@@ -279,10 +356,10 @@ struct DiscoveryView: View {
     }
   }
   private func setResults(_ response: SearchResponse?) {
-    results = response
+    session.results = response
     let next = response?.hits ?? []
     // Parsed once as results arrive, not on every redraw while the person types.
-    snippets = Dictionary(next.map { ($0.id, EventCopy.excerpt($0.snippet, limit: 300)) }, uniquingKeysWith: { first, _ in first })
+    session.snippets = Dictionary(next.map { ($0.id, EventCopy.excerpt($0.snippet, limit: 300)) }, uniquingKeysWith: { first, _ in first })
   }
   private func clearResults() {
     searchedQuery = ""
@@ -323,7 +400,9 @@ struct DiscoveryView: View {
     Task { guard !busy else { return }; await perform { api in
       let startedScope = store.publishableScope
       let startedToken = api.token
+      let request = loadId
       let _: EmptyResponse = try await api.write("/saved/\(APIClient.component(item.id))", [String:String](), method: "DELETE")
+      guard request == loadId, store.publishableScope == startedScope, store.api === api, api.token == startedToken else { return }
       saved.removeAll { $0.id == item.id }
       store.publishSavedSpotlight(saved, expectedScope: startedScope, expectedToken: startedToken)
       if item.kind == "session", let session = item.sessionId { pinned.remove(Bookmark(botId: item.botId, sessionId: session, messageId: item.messageId)) }
@@ -371,14 +450,14 @@ struct DiscoveryView: View {
         if row.running == true {
           Button("Stop run") { Task { await perform { api in
             let _: StopRunResponse = try await api.write("/routines/\(APIClient.component(row.id))/stop", [String: String]())
-            overview = try await api.get("/automations")
+            try await loadOverview(api)
           } } }.disabled(busy)
         }
         // Managed main-assistant routines (check-ins and morning brief) are changed from the assistant's details, never paused here.
         if !row.isManaged {
           Button(row.enabled ? "Pause" : "Resume") { Task { await perform { api in
             let _: EmptyResponse = try await api.write("/routines/\(APIClient.component(row.id))/state", ["enabled": !row.enabled], method: "PATCH")
-            overview = try await api.get("/automations")
+            try await loadOverview(api)
           } } }.disabled(busy)
         }
       }.buttonStyle(.bordered).controlSize(.large)
@@ -425,16 +504,16 @@ struct DiscoveryView: View {
       let startedScope = store.publishableScope
       let startedToken = api.token
       if tab == "saved" {
-        saved = try await api.get("/saved")
+        let request = loadId
+        let items: [SavedItem] = try await api.get("/saved")
+        guard tab == "saved", request == loadId, store.publishableScope == startedScope,
+          store.api === api, api.token == startedToken else { return }
+        saved = items
         store.publishSavedSpotlight(saved, expectedScope: startedScope, expectedToken: startedToken)
         pinned = Set(saved.compactMap { item in item.kind == "session" ? item.sessionId.map { Bookmark(botId: item.botId, sessionId: $0, messageId: item.messageId) } : nil })
       }
       if tab == "automations" {
-        let fetched: AutomationOverview = try await api.get("/automations")
-        overview = fetched
-        if store.publishableScope == startedScope, store.api === api, api.token == startedToken {
-          store.publishRoutinesSnapshot(fetched.routines)
-        }
+        try await loadOverview(api)
       }
     }
   }
@@ -444,13 +523,16 @@ struct DiscoveryView: View {
   /// Searches for the current query. A slower answer to an earlier query is dropped.
   private func search(cursor: String? = nil) async {
     let text = Self.trimmed(query)
-    guard !text.isEmpty, let api = store.api else { return }
+    guard tab == "search", !historyShown, !text.isEmpty, let api = store.api else { return }
+    cancelHistory()
+    let filter = session.botID
     let request = requests.start(), scope = store.scope, startedToken = api.token
     searching = true; error = nil
     defer { if request == requests.token { searching = false } }
     do {
-      let result: SearchResponse = try await api.get(SearchResponse.path(query: text, cursor: cursor))
-      guard !Task.isCancelled, requests.applies(request, asked: text, query: query), scope == store.scope else { return }
+      let result: SearchResponse = try await api.get(SearchResponse.path(query: text, botId: filter.isEmpty ? nil : filter, cursor: cursor))
+      guard !Task.isCancelled, requests.applies(request, asked: text, query: query), tab == "search", session.botID == filter,
+        scope == store.scope, store.api === api, api.token == startedToken else { return }
       searchedQuery = text
       let combined = cursor == nil ? result : (results?.appending(result) ?? result)
       setResults(combined)
@@ -458,7 +540,8 @@ struct DiscoveryView: View {
       AccessibilityNotification.Announcement(Self.resultsAnnouncement(hits.count)).post()
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
-      guard !Task.isCancelled, requests.applies(request, asked: text, query: query), scope == store.scope else { return }
+      guard !Task.isCancelled, requests.applies(request, asked: text, query: query), tab == "search", session.botID == filter,
+        scope == store.scope, store.api === api, api.token == startedToken else { return }
       self.error = error.localizedDescription
     }
   }
@@ -466,6 +549,7 @@ struct DiscoveryView: View {
   /// A hit in an assistant's current conversation opens that conversation at the message, so the
   /// person can reply there. Older sessions and routine results open their read-only history.
   private func open(_ hit: SearchHit) {
+    cancelHistory()
     if let routine = hit.routineId {
       store.routineResult = RoutineResultDestination(botId: hit.botId, routineId: routine, resultId: hit.resultId)
     } else if let messageId = Self.liveMessage(hit, bots: store.bootstrap?.bots ?? []) {
@@ -497,21 +581,27 @@ struct DiscoveryView: View {
       let session = bots.first(where: { $0.id == hit.botId })?.sessionId, session == hit.sessionId else { return nil }
     return messageId
   }
+  static func liveMessage(_ item: SavedItem, bots: [Bot]) -> String? {
+    guard item.kind == "session", let session = item.sessionId,
+      bots.first(where: { $0.id == item.botId })?.sessionId == session else { return nil }
+    return item.messageId
+  }
   private func history(_ bot:String,_ session:String,_ offset:Int=0,_ messageId:String?=nil,searchHit:Bool=false,title:String?=nil) async {
     let title = title ?? (page?.botId == bot && page?.sessionId == session ? pageTitle : knownConversationTitle(bot, session))
     let request = UUID(); historyRequest = request; let scope = store.scope
     await perform { api in
+      let token = api.token
       let target = messageId.map { "&messageId=" + APIClient.component($0) } ?? ""
       let path = "/bots/\(APIClient.component(bot))/history/\(APIClient.component(session))"
       let result: HistoryPage
       var requestedMessage = messageId
       do { result = try await api.get("\(path)?offset=\(offset)\(target)") }
       catch let error as APIError where searchHit && messageId != nil && error.status == 404 {
-        guard historyRequest == request, scope == store.scope else { return }
+        guard historyRequest == request, scope == store.scope, store.api === api, api.token == token else { return }
         result = try await api.get("\(path)?offset=0")
         requestedMessage = nil
       }
-      guard historyRequest == request, scope == store.scope else { return }
+      guard historyRequest == request, scope == store.scope, store.api === api, api.token == token else { return }
       let messageId = result.targetMessageId ?? requestedMessage
       if let messageId,!result.messages.contains(where:{$0.id==messageId}) { throw APIError(message:"The saved reply is unavailable. Its original history changed on the server.",status:404) }
       savedMessage=messageId;pageTitle=title;page=result;historyShown=true;if messageId != nil { scrollRequest=UUID() }
@@ -660,7 +750,7 @@ struct ActionReceiptView: View {
 /// Port of `replyTitle` in `src/shared/plain-text.ts`: skips fenced/indented code blocks,
 /// formats table header rows with `" · "`, and strips inline Markdown (links, images, code spans,
 /// emphasis, HTML tags, escapes) while keeping identifiers like `a_b` and `__init__` intact.
-private enum PlainTextTitle {
+enum PlainTextTitle {
   private static let readChars = 1000
   private static let htmlTag = try! NSRegularExpression(pattern: #"^</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?/?>"#)
   private static let thematicBreak = try! NSRegularExpression(pattern: #"^[ \t]{0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$"#)
@@ -1114,6 +1204,20 @@ private enum PlainTextTitle {
     row.map { stripInline($0).trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
       .joined(separator: " · ")
+  }
+
+  /// The same block order and code fallback as markdownPlain on web.
+  static func preview(_ markdown: String) -> String {
+    var prose: [String] = [], code: [String] = []
+    for block in parseBlocks(sliceMarkdown(markdown)) {
+      switch block {
+      case .prose(let lines): prose.append(stripInline(lines.joined(separator: " ")))
+      case .table(let rows): prose.append(rows.map(tableRowText).filter { !$0.isEmpty }.joined(separator: " · "))
+      case .code(let lines): code += lines
+      }
+    }
+    let words = oneLine(prose.joined(separator: " "))
+    return words.isEmpty ? oneLine(code.joined(separator: " ")) : words
   }
 
   static func replyTitle(_ markdown: String) -> String {

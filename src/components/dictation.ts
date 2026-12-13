@@ -180,7 +180,7 @@ export function createDictation(): Dictation {
       Object.assign(hooks, change);
     },
     async start(botId, who = {}) {
-      if (run || hooks.connectionLost() || talkLive()) return;
+      if (run || slot(botId).recording || hooks.connectionLost() || talkLive()) return;
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
         patch(botId, {
           error:

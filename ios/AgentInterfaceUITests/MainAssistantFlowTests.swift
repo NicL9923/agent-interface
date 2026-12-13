@@ -24,6 +24,20 @@ import XCTest
     }
   }
 
+  func testCreatingFromSetupReturnsToTheNewPersonalAssistant() {
+    let app = launch("suggest")
+    app.buttons["chooseMain"].tapWhenReady()
+    app.buttons["createPersonal"].tapWhenReady()
+    app.textFields["Name"].typeWhenFocused("Sage\n")
+    app.buttons["creationNext"].tapWhenReady()
+    app.buttons["creationCreate"].tapWhenReady()
+    let created = app.buttons["makeMain.created-1"]
+    XCTAssertTrue(created.waitForExistence(timeout: 10) && created.isSelected, app.debugDescription)
+    created.tapWhenReady()
+    XCTAssertTrue(app.buttons["mainBot.created-1"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["bot.ranch"].exists)
+  }
+
   func testChoosingAMainAssistantFromTheHomeSuggestion() throws {
     for theme in ["light", "dark"] {
       let app = launch("suggest", theme: theme)
@@ -33,7 +47,9 @@ import XCTest
       // Only the member's own personal assistant can be chosen; shared ones say why and offer Make it personal.
       XCTAssertTrue(app.buttons["makeMain.personal"].waitForExistence(timeout: 10), app.debugDescription)
       XCTAssertFalse(app.buttons["makeMain.ranch"].exists)
-      XCTAssertTrue(app.buttons["makePersonal.ranch"].exists)
+      XCTAssertFalse(app.buttons["makePersonal.ranch"].exists)
+      app.buttons["Make a shared assistant personal"].tapWhenReady()
+      XCTAssertTrue(app.buttons["makePersonal.ranch"].waitForExistence(timeout: 5))
       try capture("ios-main-picker-\(theme)")
       app.buttons["makeMain.personal"].tap()
       XCTAssertTrue(app.buttons["mainBot.personal"].waitForExistence(timeout: 10), app.debugDescription)

@@ -441,3 +441,57 @@ test.describe("group chat bubbles", () => {
     });
   }
 });
+
+test("Today keeps summary jumps and task deletion usable at 200% text", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ contrast: "more", reducedMotion: "reduce" });
+  await signIn(page);
+  const title = "Choose a latch for the north gate";
+  const created = await page.evaluate(async (title) => {
+    const boot = await (await fetch("/api/bootstrap")).json();
+    return (
+      await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": boot.csrfToken },
+        body: JSON.stringify({
+          botId: boot.bots[0].id,
+          title,
+          status: "needs_input",
+          followUpAt: "2025-01-01T00:00:00Z",
+        }),
+      })
+    ).status;
+  }, title);
+  expect(created).toBe(200);
+  await page.goto("/?view=today");
+  await page.addStyleTag({ content: "html { font-size: 200% !important; }" });
+  const summary = page.getByRole("group", { name: "Household activity" });
+  await expect(summary.getByRole("button", { name: "1 follow-up due" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Next actions" })).toBeVisible();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const fits = await summary
+      .getByRole("button")
+      .evaluateAll((buttons) =>
+        buttons.every(
+          (button, index) =>
+            button.scrollWidth <= button.clientWidth &&
+            (!index ||
+              button.getBoundingClientRect().top >=
+                buttons[index - 1].getBoundingClientRect().bottom),
+        ),
+      );
+    expect(fits).toBe(true);
+  }
+  await summary.getByRole("button", { name: "1 follow-up due" }).click();
+  const task = page.getByRole("article", { name: title });
+  await expect(task).toBeFocused();
+  await task.getByRole("button", { name: "More" }).click();
+  const remove = task.getByRole("button", { name: "Delete task" });
+  await remove.click();
+  const question = page.getByRole("dialog", { name: new RegExp(title) });
+  await expect(question.getByRole("button", { name: "Keep task" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(remove).toBeFocused();
+});
