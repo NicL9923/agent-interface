@@ -506,11 +506,15 @@ struct ConversationView: View {
     VStack(spacing: 0) {
       if chatTextSize > .xLarge {
         // The navigation bar has a fixed height. Give the audience its own scalable row.
-        Label(bot.chatAudience, systemImage: bot.hasPrivateAudience ? "lock" : "person.2")
-          .font(.caption.weight(.semibold)).foregroundStyle(Color.primary)
-          .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-          .padding(.horizontal).padding(.vertical, 4)
-          .accessibilityIdentifier("chatAudience")
+        HStack(spacing: 8) {
+          Image(systemName: bot.hasPrivateAudience ? "lock" : "person.2")
+            .accessibilityHidden(true)
+          Text(bot.chatAudience)
+            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("chatAudience")
+        }
+        .font(.caption.weight(.semibold)).foregroundStyle(Color.primary)
+        .padding(.horizontal).padding(.vertical, 4)
       }
       modelBar
       banners

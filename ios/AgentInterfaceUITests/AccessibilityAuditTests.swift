@@ -147,7 +147,7 @@ import XCTest
     app.navigationBars.buttons.firstMatch.tap()
     app.buttons["bot.ranch"].tap()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
-    let audience = app.descendants(matching: .any)["chatAudience"].firstMatch
+    let audience = app.staticTexts["chatAudience"]
     XCTAssertTrue(audience.waitForFrame())
     XCTAssertEqual(audience.label, "Household")
     XCTAssertGreaterThanOrEqual(audience.frame.minY, app.navigationBars.firstMatch.frame.maxY)
