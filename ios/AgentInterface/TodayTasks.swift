@@ -221,14 +221,18 @@ struct TodayTasks: View {
       }
     } else {
       Section("Tasks") {
-        HStack {
-          if store.bootstrap?.bots.isEmpty == false {
-            Button("New task", systemImage: "plus") { form = TaskForm() }.accessibilityIdentifier("newTrackedTask")
-            Spacer()
+        ViewThatFits(in: .horizontal) {
+          HStack {
+            if canCreate { newTaskButton; Spacer() }
+            completedButton
           }
-          Button(showCompleted ? "Hide completed" : "Completed") { showCompleted.toggle() }
-            .accessibilityIdentifier("showCompletedTasks")
-        }.buttonStyle(.borderless)
+          VStack(alignment: .leading, spacing: 12) {
+            if canCreate { newTaskButton }
+            completedButton
+          }
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.borderless)
         .task(id: showCompleted ? checkedAt ?? .distantPast : nil) {
           completedError = nil
           guard showCompleted else { completed = nil; return }
@@ -246,6 +250,18 @@ struct TodayTasks: View {
       }
       .listRowBackground(Palette.raised(scheme))
     }
+  }
+
+  private var canCreate: Bool { store.bootstrap?.bots.isEmpty == false }
+
+  private var newTaskButton: some View {
+    Button("New task", systemImage: "plus") { form = TaskForm() }
+      .accessibilityIdentifier("newTrackedTask")
+  }
+
+  private var completedButton: some View {
+    Button(showCompleted ? "Hide completed" : "Completed") { showCompleted.toggle() }
+      .accessibilityIdentifier("showCompletedTasks")
   }
 
   private func row(_ task: TodayNativeTask, due: Bool = false) -> some View {
