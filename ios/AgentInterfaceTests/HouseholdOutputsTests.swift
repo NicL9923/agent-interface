@@ -27,7 +27,7 @@ import XCTest
     selfLink.botId = "sage"
     boot.channels = [wrongParent, otherOwner, selfLink, topic, topic]
     XCTAssertEqual(boot.topics(in: boot.bots), [topic])
-    XCTAssertTrue(boot.preferences.pinnedAssistants(boot.homeRows(in: boot.bots).roster).isEmpty)
+    XCTAssertEqual(boot.preferences.pinnedAssistants(boot.homeRows(in: boot.bots).roster).map(\.id), ["sage"])
     XCTAssertEqual(boot.homeRows(in: boot.bots.filter { $0.id != "sage" }).roster.map(\.id), ["trip", "shared"])
     XCTAssertTrue(boot.topics(in: boot.bots.filter { $0.id != "sage" }).isEmpty)
     XCTAssertTrue(boot.topics(in: boot.bots.filter { $0.id != "trip" }).isEmpty)

@@ -86,7 +86,7 @@ struct HomeSectionRows: View {
   }
   private func sectionSummary(_ section: BotSection) -> String {
     let members = bots.filter { section.botIds.contains($0.id) }
-    let pinned = members.filter { preferences.favorites.contains($0.id) }.count
+    let pinned = members.filter { $0.id == preferences.mainBotId || preferences.favorites.contains($0.id) }.count
     return HomeSummary.assistants(members.count) + (pinned > 0 ? (pinned == members.count ? " · All pinned" : " · \(pinned) pinned") : "")
   }
   /// Reads as an action, not a dimmed field: an accent plus and prompt, and Add appears once
@@ -160,7 +160,10 @@ struct HomeSectionView: View {
         Section {
           ForEach(bots) { bot in
             let other = preferences.section(of: bot.id).flatMap { $0.id == sectionId ? nil : $0 }
-            let note = [other.map { "In \($0.displayName)" }, preferences.favorites.contains(bot.id) ? "Pinned on home" : nil].compactMap { $0 }.joined(separator: " · ")
+            let pinNote = bot.id == preferences.mainBotId
+              ? "Main assistant · Pinned on home"
+              : preferences.favorites.contains(bot.id) ? "Pinned on home" : nil
+            let note = [other.map { "In \($0.displayName)" }, pinNote].compactMap { $0 }.joined(separator: " · ")
             AssistantCheckRow(bot: bot, selected: section.botIds.contains(bot.id), note: note.isEmpty ? nil : note) {
               preferences = preferences.moving(bot: bot.id, toSection: section.botIds.contains(bot.id) ? nil : sectionId)
             }

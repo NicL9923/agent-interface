@@ -485,10 +485,10 @@ struct PreferencesView: View {
         ("Rocky", with(.rocky) { $0.accessory = .glasses }),
         ("Pumpkin", with(.pumpkin)),
         ("Duet Loop", AvatarConfig.wisp(
-          variant: .loop, color: "#D97757", strokeStyle: .tapered, coreStyle: .solid,
+          variant: .loop, color: "#D97757", strokeStyle: .smooth, coreStyle: .solid,
           seed: 12, eyes: .plain, vibe: .lively)),
         ("Starlight Orbit", AvatarConfig.wisp(
-          variant: .orbit, color: "#5B6CFF", inkColor: "#FAF8F2", strokeStyle: .smooth,
+          variant: .orbit, color: "#5B6CFF", inkColor: "#FAF9F5", strokeStyle: .smooth,
           coreStyle: .soft, seed: 42, eyes: .spark, vibe: .calm)),
         ("Portrait", AvatarConfig(mode: .portrait, shape: nil, origin: "uploaded")),
       ]
@@ -504,7 +504,7 @@ struct PreferencesView: View {
               set: { next in
                 if next == .wisp && avatar.mode != .wisp {
                   avatar = AvatarConfig.wisp(
-                    variant: .loop, color: "#D97757", strokeStyle: .tapered, coreStyle: .solid,
+                    variant: .loop, color: "#D97757", strokeStyle: .smooth, coreStyle: .solid,
                     seed: 12, eyes: .plain, vibe: .lively)
                 } else if next == .geometric && avatar.mode != .geometric {
                   avatar = AvatarConfig()

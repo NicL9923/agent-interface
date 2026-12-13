@@ -61,14 +61,32 @@ describe("UX improvement helpers", () => {
     expect(usesComputer(undefined)).toBe(false);
   });
 
-  it("orders pinnedShortcutBots consistently with main assistant first", () => {
+  it("orders pinnedShortcutBots with main assistant first even when absent from favorites and excludes nested channels", () => {
     const bots = [
       { id: "a", name: "Alpha", shared: false, ownerId: "u1", model: "m", activity: "idle" },
       { id: "b", name: "Beta", shared: true, model: "m", activity: "idle" },
       { id: "c", name: "Gamma", shared: true, model: "m", activity: "idle" },
+      { id: "t", name: "#Taxes", shared: false, ownerId: "u1", model: "m", activity: "idle" },
     ] as Bot[];
     const prefs = { ...defaultPreferences, mainBotId: "a", favorites: ["c", "a", "b"] };
     expect(pinnedShortcutBots(prefs, bots).map((b) => b.id)).toEqual(["a", "c", "b"]);
+    // Main still takes slot 1 (Cmd+1) even when not in favorites.
+    const notInFavorites = { ...defaultPreferences, mainBotId: "a", favorites: ["c", "b"] };
+    expect(pinnedShortcutBots(notInFavorites, bots).map((b) => b.id)).toEqual(["a", "c", "b"]);
+    // Nested topic channels of the main assistant are excluded when channels are passed.
+    const withChannel = { ...defaultPreferences, mainBotId: "a", favorites: ["t", "c"] };
+    const channels = [
+      {
+        botId: "t",
+        parentBotId: "a",
+        ownerId: "u1",
+        topic: "Taxes",
+        name: "#Taxes",
+        description: "",
+        createdAt: "2026-12-01T12:00:00Z",
+      },
+    ];
+    expect(pinnedShortcutBots(withChannel, bots, channels).map((b) => b.id)).toEqual(["a", "c"]);
   });
 
   it("parses service worker open destinations for today, outputs, find, group, and bot", () => {

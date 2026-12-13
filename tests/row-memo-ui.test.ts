@@ -7,7 +7,7 @@ import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/type
 import { mountRoot, typeInto, type Mount } from "./ui-harness";
 
 // Each row draws one avatar, so an avatar's render is its row's render. Sizes tell the lists apart:
-// 44 for home's list rows, 60 for pinned, 52 for the main assistant, 30 for the palette.
+// 44 for home's list rows, 60 for pinned (including the main assistant), 30 for the palette.
 const drawn = vi.hoisted(() => new Map<string, number>());
 vi.mock("../src/components/Avatar", async (original) => ({
   ...(await original<typeof import("../src/components/Avatar")>()),
@@ -89,7 +89,7 @@ describe("home rows", () => {
       "Garden planner:60",
       "Notes:44",
       "Ranch hand:60",
-      "Sage:52",
+      "Sage:60",
     ]);
   });
 

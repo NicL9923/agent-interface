@@ -36,7 +36,7 @@ import {
   type WispStrokeStyle,
   type WispVariant,
 } from "../shared/types";
-import { Avatar, avatarColors, defaultAvatar, stateLabels } from "./Avatar";
+import { Avatar, avatarColors, defaultAvatar, stateLabels, useDarkSurface } from "./Avatar";
 import { faceInk, type AvatarProp } from "./avatar-motion";
 import { isSeasonal, seasonalColors, shapeGroups, shapeLabel } from "./avatar-shapes";
 import { avatarPresets, randomAvatar } from "./avatar-presets";
@@ -81,7 +81,7 @@ const defaultWisp: WispAvatar = {
   mode: "wisp",
   variant: "loop",
   color: "#D97757",
-  strokeStyle: "tapered",
+  strokeStyle: "smooth",
   coreStyle: "solid",
   seed: 12,
   eyes: "none",
@@ -91,8 +91,8 @@ const defaultWisp: WispAvatar = {
 const wispColors = ["#D97757", ...avatarColors] as const;
 
 const wispInkSwatches = [
-  { hex: "#282C27", label: "Charcoal" },
-  { hex: "#FAF8F2", label: "Cream" },
+  { hex: "#141413", label: "Charcoal" },
+  { hex: "#FAF9F5", label: "Cream" },
   { hex: "#1084FE", label: "Cobalt" },
   { hex: "#E5A024", label: "Gold" },
   { hex: "#E05A47", label: "Coral" },
@@ -398,6 +398,7 @@ export function AvatarEditor({
   compactPreview?: boolean;
 }) {
   const id = useId();
+  const darkSurface = useDarkSurface();
   const [preview, setPreview] = useState<ActivityState>("idle");
   const [previewProp, setPreviewProp] = useState<AvatarProp | undefined>(undefined);
   const geometric = avatar.mode === "geometric" ? avatar : null;
@@ -1055,7 +1056,7 @@ export function AvatarEditor({
               >
                 <span
                   className="h-3.5 w-3.5 rounded-full border border-black/15"
-                  style={{ background: defaultWispInk(wisp.color) }}
+                  style={{ background: defaultWispInk(wisp.color, darkSurface) }}
                   aria-hidden="true"
                 />
                 Auto
@@ -1095,7 +1096,9 @@ export function AvatarEditor({
                 <input
                   type="color"
                   className="absolute inset-0 h-full w-full cursor-pointer border-0 p-0 opacity-0"
-                  value={normalizeColorInput(wisp.inkColor ?? defaultWispInk(wisp.color))}
+                  value={normalizeColorInput(
+                    wisp.inkColor ?? defaultWispInk(wisp.color, darkSurface),
+                  )}
                   onChange={(event) => updateWisp({ inkColor: event.target.value })}
                 />
               </label>

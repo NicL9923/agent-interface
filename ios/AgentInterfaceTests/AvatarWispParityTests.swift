@@ -22,6 +22,7 @@ final class AvatarWispParityTests: XCTestCase {
       var highlight: String
       var shadow: String
       var wispInk: String
+      var wispInkDark: String
     }
     struct VibeConfigSample: Decodable {
       var tempoScale: Double
@@ -49,6 +50,25 @@ final class AvatarWispParityTests: XCTestCase {
       var polygon: [[Double]]
       var svgPath: String
     }
+    struct TaperedTightSample: Decodable {
+      var spine: [[Double]]
+      var maxWidth: Double
+      var polygon: [[Double]]
+    }
+    struct CubicSvgSample: Decodable {
+      var coreContour: String
+      var frontStroke: String
+    }
+    struct CubicSegmentSample: Decodable {
+      var c1: [Double]
+      var c2: [Double]
+      var to: [Double]
+    }
+    struct CubicPathSample: Decodable {
+      var start: [Double]
+      var segments: [CubicSegmentSample]
+      var closed: Bool
+    }
     struct SketchEchoSample: Decodable {
       var spine: [[Double]]
       var seed: Int
@@ -56,6 +76,7 @@ final class AvatarWispParityTests: XCTestCase {
     }
     struct StrokeSample: Decodable {
       var points: [[Double]]
+      var cubic: CubicPathSample?
       var width: Double
       var opacity: Double
       var dashed: Bool?
@@ -91,6 +112,7 @@ final class AvatarWispParityTests: XCTestCase {
       var strokeStyle: String?
       var vibe: String?
       var boopAge: Double?
+      var hasEyes: Bool?
     }
     struct CoreSample: Decodable {
       var cx: Double
@@ -99,6 +121,7 @@ final class AvatarWispParityTests: XCTestCase {
       var ry: Double
       var rotation: Double
       var opacity: Double
+      var contour: CubicPathSample
     }
     struct EyeOffsetSample: Decodable {
       var x: Double
@@ -125,6 +148,8 @@ final class AvatarWispParityTests: XCTestCase {
     var vibes: [VibeSample]
     var boops: [BoopSample]
     var tapered: TaperedSample
+    var taperedTight: TaperedTightSample
+    var cubicSvg: CubicSvgSample
     var sketchEcho: SketchEchoSample
     var flairs: [FlairSample]
     var frames: [FrameSample]
@@ -161,6 +186,23 @@ final class AvatarWispParityTests: XCTestCase {
     }
   }
 
+  private func assertCubicMatch(
+    _ actual: WispCubicPath, _ expected: Samples.CubicPathSample, _ label: String
+  ) {
+    XCTAssertEqual(actual.closed, expected.closed, "\(label).closed")
+    XCTAssertEqual(actual.start.x, expected.start[0], accuracy: Self.accuracy, "\(label).start.x")
+    XCTAssertEqual(actual.start.y, expected.start[1], accuracy: Self.accuracy, "\(label).start.y")
+    XCTAssertEqual(actual.segments.count, expected.segments.count, "\(label).segments count")
+    for (i, (a, e)) in zip(actual.segments, expected.segments).enumerated() {
+      XCTAssertEqual(a.c1.x, e.c1[0], accuracy: Self.accuracy, "\(label)[\(i)].c1.x")
+      XCTAssertEqual(a.c1.y, e.c1[1], accuracy: Self.accuracy, "\(label)[\(i)].c1.y")
+      XCTAssertEqual(a.c2.x, e.c2[0], accuracy: Self.accuracy, "\(label)[\(i)].c2.x")
+      XCTAssertEqual(a.c2.y, e.c2[1], accuracy: Self.accuracy, "\(label)[\(i)].c2.y")
+      XCTAssertEqual(a.to.x, e.to[0], accuracy: Self.accuracy, "\(label)[\(i)].to.x")
+      XCTAssertEqual(a.to.y, e.to[1], accuracy: Self.accuracy, "\(label)[\(i)].to.y")
+    }
+  }
+
   private func assertStrokesMatch(
     _ actual: [WispStroke], _ expected: [Samples.StrokeSample], _ label: String
   ) {
@@ -178,6 +220,15 @@ final class AvatarWispParityTests: XCTestCase {
         for (j, (av, ev)) in zip(aDash, eDash).enumerated() {
           XCTAssertEqual(av, ev, accuracy: Self.accuracy, "\(item).dash[\(j)]")
         }
+      }
+      if let eCubic = e.cubic {
+        if let aCubic = a.cubic {
+          assertCubicMatch(aCubic, eCubic, "\(item).cubic")
+        } else {
+          XCTFail("\(item).cubic expected non-nil")
+        }
+      } else {
+        XCTAssertNil(a.cubic, "\(item).cubic expected nil")
       }
       assertPointsMatch(a.points, e.points, "\(item).points")
     }
@@ -219,14 +270,22 @@ final class AvatarWispParityTests: XCTestCase {
         AvatarStyle.deriveHighlightColor(sample.hex), sample.highlight, "highlight \(sample.hex)"
       )
       XCTAssertEqual(AvatarStyle.deriveShadowColor(sample.hex), sample.shadow, "shadow \(sample.hex)")
-      XCTAssertEqual(AvatarStyle.defaultWispInk(sample.hex), sample.wispInk, "wispInk \(sample.hex)")
+      XCTAssertEqual(
+        AvatarStyle.defaultWispInk(sample.hex, darkSurface: false), sample.wispInk,
+        "wispInk \(sample.hex)"
+      )
+      XCTAssertEqual(
+        AvatarStyle.defaultWispInk(sample.hex, darkSurface: true), sample.wispInkDark,
+        "wispInkDark \(sample.hex)"
+      )
     }
-    // Invalid hex inputs return unchanged for derivations and fallback to dark ink.
+    // Invalid hex inputs return unchanged for derivations and fallback to dark/light ink by surface.
     XCTAssertNil(AvatarStyle.oklchFromHex("not-a-color"))
     XCTAssertNil(AvatarStyle.relativeLuminance("1084FE"))
     XCTAssertNil(AvatarStyle.contrastRatio("#1084FE", "bad"))
     XCTAssertEqual(AvatarStyle.deriveAccentColor("bad"), "bad")
     XCTAssertEqual(AvatarStyle.defaultWispInk("bad"), AvatarStyle.wispDarkInk)
+    XCTAssertEqual(AvatarStyle.defaultWispInk("bad", darkSurface: true), AvatarStyle.wispLightInk)
   }
 
   func testVibesAndBoopScaleMatchTheWeb() throws {
@@ -268,6 +327,19 @@ final class AvatarWispParityTests: XCTestCase {
     assertPointsMatch(polygon, all.tapered.polygon, "tapered.polygon")
     XCTAssertEqual(AvatarWisp.pointsToSvgPath(polygon, closed: true), all.tapered.svgPath)
 
+    let tightSpine = points(all.taperedTight.spine)
+    let tightPoly = AvatarWisp.taperedRibbonPolygon(tightSpine, maxWidth: all.taperedTight.maxWidth)
+    assertPointsMatch(tightPoly, all.taperedTight.polygon, "taperedTight.polygon")
+
+    let sampleLoop = AvatarWisp.wispFrame(
+      variant: .loop, seed: 12, state: .idle, t: 0, still: true
+    )
+    XCTAssertEqual(
+      AvatarWisp.cubicPathToSvgPath(sampleLoop.core.contour), all.cubicSvg.coreContour
+    )
+    let frontCubic = try XCTUnwrap(sampleLoop.frontStrokes.first?.cubic)
+    XCTAssertEqual(AvatarWisp.cubicPathToSvgPath(frontCubic), all.cubicSvg.frontStroke)
+
     let echoSpine = points(all.sketchEcho.spine)
     let echo = AvatarWisp.sketchEchoPoints(echoSpine, seed: all.sketchEcho.seed)
     assertPointsMatch(echo, all.sketchEcho.points, "sketchEcho.points")
@@ -294,7 +366,7 @@ final class AvatarWispParityTests: XCTestCase {
       let input = sample.input
       let state = try XCTUnwrap(ActivityState(rawValue: input.state), input.state)
       let label =
-        "\(input.variant) seed=\(input.seed) state=\(input.state) t=\(input.t) still=\(input.still) stroke=\(input.strokeStyle ?? "smooth") vibe=\(input.vibe ?? "-")"
+        "\(input.variant) seed=\(input.seed) state=\(input.state) t=\(input.t) still=\(input.still) stroke=\(input.strokeStyle ?? "smooth") vibe=\(input.vibe ?? "-") eyes=\(input.hasEyes ?? false)"
       let actual = AvatarWisp.wispFrame(
         variant: WispVariant(rawValue: input.variant),
         seed: input.seed,
@@ -303,7 +375,8 @@ final class AvatarWispParityTests: XCTestCase {
         still: input.still,
         strokeStyle: input.strokeStyle.map(WispStrokeStyle.init(rawValue:)) ?? .smooth,
         vibe: input.vibe.map(AvatarVibe.init(rawValue:)),
-        boopAge: input.boopAge
+        boopAge: input.boopAge,
+        hasEyes: input.hasEyes ?? false
       )
       let expected = sample.frame
       XCTAssertEqual(actual.core.cx, expected.core.cx, accuracy: Self.accuracy, "\(label) core.cx")
@@ -316,6 +389,7 @@ final class AvatarWispParityTests: XCTestCase {
       XCTAssertEqual(
         actual.core.opacity, expected.core.opacity, accuracy: Self.accuracy, "\(label) core.opacity"
       )
+      assertCubicMatch(actual.core.contour, expected.core.contour, "\(label) core.contour")
       assertStrokesMatch(actual.backStrokes, expected.backStrokes, "\(label) backStrokes")
       assertStrokesMatch(actual.frontStrokes, expected.frontStrokes, "\(label) frontStrokes")
       assertSparksMatch(actual.sparks, expected.sparks, "\(label) sparks")

@@ -1269,7 +1269,10 @@ describe("household navigation", () => {
     expect(selected.textContent).toContain("Sage");
     await click("Make main", selected);
     expect(write).toHaveBeenCalledWith("/preferences/main", { botId: "sage" }, "PUT");
-    expect(mount.container.querySelector(".main-bot")?.textContent).toContain("Sage");
+    expect(mount.container.querySelector(".home-main")).toBeNull();
+    const firstPinned = mount.container.querySelector(".home-pinned .pinned-bot");
+    expect(firstPinned?.textContent).toContain("Sage");
+    expect(firstPinned?.querySelector(".main-chip")?.textContent).toBe("MAIN");
     expect(write).not.toHaveBeenCalledWith("/preferences/check-ins", expect.anything(), "PUT");
   });
 

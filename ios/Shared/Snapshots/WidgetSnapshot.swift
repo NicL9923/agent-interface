@@ -12,6 +12,9 @@ struct WidgetSnapshot: Codable, Equatable {
     var lastMessageAt: Date?
     var color: String?
     var pinned: Bool
+    /// Home pinned order (0 for the main assistant, then favorite order), so widgets and Watch
+    /// keep main first within the pinned tier. Nil in snapshots written by older builds.
+    var pinnedRank: Int? = nil
     /// Pending approval ID when the assistant is waiting on an approval that widgets/Watch can decline.
     var approvalId: String? = nil
     /// Active run ID when the assistant is working so widgets/Watch only stop the exact run displayed.
@@ -50,12 +53,16 @@ struct WidgetSnapshot: Codable, Equatable {
     let stale = generatedAt.addingTimeInterval(Self.freshness)
     return stale > now ? [now, stale] : [now]
   }
-  /// Needing the person first, then working, then pinned, then the most recent conversation.
+  /// Needing the person first, then working, then pinned (main first, then pin order), then the most recent conversation.
   var ordered: [Assistant] {
     func rank(_ value: Assistant) -> Int { value.needsAttention ? 0 : value.isWorking ? 1 : value.pinned ? 2 : 3 }
     return assistants.enumerated().sorted { a, b in
       let (left, right) = (a.element, b.element)
-      if rank(left) != rank(right) { return rank(left) < rank(right) }
+      let leftRank = rank(left), rightRank = rank(right)
+      if leftRank != rightRank { return leftRank < rightRank }
+      if leftRank == 2, left.pinnedRank != right.pinnedRank {
+        return (left.pinnedRank ?? Int.max) < (right.pinnedRank ?? Int.max)
+      }
       let (leftAt, rightAt) = (left.lastMessageAt ?? .distantPast, right.lastMessageAt ?? .distantPast)
       return leftAt != rightAt ? leftAt > rightAt : a.offset < b.offset
     }.map(\.element)

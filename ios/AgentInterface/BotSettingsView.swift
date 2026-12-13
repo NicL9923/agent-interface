@@ -129,7 +129,7 @@ struct BotSettingsView: View {
   @State var avatar = AvatarConfig()
   @State var lastGeometric = AvatarConfig()
   @State var lastWisp = AvatarConfig.wisp(
-    variant: .loop, color: "#D97757", strokeStyle: .tapered, coreStyle: .solid,
+    variant: .loop, color: "#D97757", strokeStyle: .smooth, coreStyle: .solid,
     seed: 12, eyes: .plain, vibe: .lively)
   @State var lastPortrait: AvatarConfig?
   @State var previewState: ActivityState = .idle

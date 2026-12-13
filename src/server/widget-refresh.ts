@@ -1,4 +1,5 @@
 import type { Bot, Runtime } from "../shared/types.js";
+import { pinnedBots } from "../shared/main-assistant.js";
 import { allowedIdentity, type Config } from "./config.js";
 import type { Store } from "./store.js";
 import { visible } from "./bot-access.js";
@@ -83,23 +84,28 @@ export class WidgetRefresh {
 
   /** What this person's widgets show, as the app's snapshot builds it. */
   private signature(userId: string, roster: Bot[]) {
-    const pinned = new Set(this.store.personalState.preferences(userId).favorites);
+    const preferences = this.store.personalState.preferences(userId);
+    const visibleRoster = roster
+      .map((bot) => ({ ...bot, ...this.store.presentations.presentation(bot.id) }) as Bot)
+      .filter((bot) => visible(bot, userId));
+    const pinnedOrder = new Map(
+      pinnedBots(preferences, visibleRoster).map((bot, index) => [bot.id, index]),
+    );
     return JSON.stringify(
-      roster
-        .map((bot) => ({ ...bot, ...this.store.presentations.presentation(bot.id) }) as Bot)
-        .filter((bot) => visible(bot, userId))
-        .map((bot) => {
-          const avatar = bot.avatar?.mode === "portrait" ? undefined : bot.avatar?.color;
-          return [
-            bot.id,
-            bot.name,
-            bot.activity,
-            bot.lastMessage?.at,
-            bot.lastMessage?.text.slice(0, 200),
-            avatar,
-            pinned.has(bot.id),
-          ];
-        }),
+      visibleRoster.map((bot) => {
+        const avatar = bot.avatar?.mode === "portrait" ? undefined : bot.avatar?.color;
+        const pinnedRank = pinnedOrder.get(bot.id);
+        return [
+          bot.id,
+          bot.name,
+          bot.activity,
+          bot.lastMessage?.at,
+          bot.lastMessage?.text.slice(0, 200),
+          avatar,
+          pinnedRank !== undefined,
+          pinnedRank ?? null,
+        ];
+      }),
     );
   }
 }

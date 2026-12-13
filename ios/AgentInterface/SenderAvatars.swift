@@ -63,8 +63,11 @@ import SwiftUI
     guard let settings = try? encoder.encode(avatar) else { return nil }
     let drawn = art ?? avatar.drawnShape.art
     let face = drawn.face
-    let parts = [String(decoding: settings, as: UTF8.self), drawn.path]
+    var parts = [String(decoding: settings, as: UTF8.self), drawn.path]
       + [face.cx, face.cy, face.scale, face.spacing, face.radius, face.top, face.hat].map { "\($0)" }
+    if avatar.mode == .wisp {
+      parts.append("wisp-v2")
+    }
     return SHA256.hash(data: Data(parts.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
   }
   /// A still avatar on a light tint of its own color, the way a contact photo fills its circle.

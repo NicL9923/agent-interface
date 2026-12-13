@@ -113,6 +113,34 @@ describe("widget refresh pushes", () => {
     expect(woken.slice(3)).toEqual(["two-phone"]);
   });
 
+  it("wakes when mainBotId changes even if not in favorites, or when main-first pinned order changes", async () => {
+    await tick();
+    // Making garden main counts it as pinned even with empty favorites.
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      mainBotId: "garden",
+      favorites: [],
+    });
+    await tick();
+    expect(woken).toEqual(["one-phone"]);
+    // Promoting kitchen to main while both are pinned changes main-first pinned rank.
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      mainBotId: "kitchen",
+      favorites: ["garden", "kitchen"],
+    });
+    await tick(WIDGET_REFRESH_MS);
+    expect(woken).toEqual(["one-phone", "one-phone"]);
+    // Clearing mainBotId restores favorite order and wakes the device again.
+    store.personalState.savePreferences("one", {
+      ...defaultPreferences,
+      mainBotId: undefined,
+      favorites: ["garden", "kitchen"],
+    });
+    await tick(WIDGET_REFRESH_MS);
+    expect(woken).toEqual(["one-phone", "one-phone", "one-phone"]);
+  });
+
   it("forgets a device Apple says is gone and backs off any other failure", async () => {
     await tick();
     failure = new ApnsError("Unregistered", 410);

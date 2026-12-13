@@ -85,7 +85,7 @@ import UIKit
     XCTAssertTrue(app.staticTexts["An assistant already uses this name."].waitForExistence(timeout: 10))
     XCTAssertEqual(topic.value as? String, "Ranch")
     app.buttons["cancelMainAction"].tapWhenReady()
-    XCTAssertTrue(app.buttons["mainBot.personal"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["bot.personal"].waitForExistence(timeout: 10))
   }
 
   func testCreateTopicAndReopenItOnlyUnderItsParent() {
@@ -97,7 +97,7 @@ import UIKit
     if UIDevice.current.userInterfaceIdiom == .phone { app.navigationBars.buttons.firstMatch.tapWhenReady() }
     let topic = app.buttons["channel.trips"]
     XCTAssertTrue(topic.waitForExistence(timeout: 10))
-    XCTAssertTrue(app.buttons["mainBot.personal"].exists)
+    XCTAssertTrue(app.buttons["bot.personal"].exists)
     XCTAssertFalse(app.buttons["bot.trips"].exists)
     topic.tapWhenReady()
     XCTAssertTrue(app.chatHeader("#Trips").waitForExistence(timeout: 10))

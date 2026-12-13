@@ -34,7 +34,9 @@ import XCTest
     let created = app.buttons["makeMain.created-1"]
     XCTAssertTrue(created.waitForExistence(timeout: 10) && created.isSelected, app.debugDescription)
     created.tapWhenReady()
-    XCTAssertTrue(app.buttons["mainBot.created-1"].waitForExistence(timeout: 10))
+    let createdMain = app.buttons["bot.created-1"]
+    XCTAssertTrue(createdMain.waitForExistence(timeout: 10))
+    XCTAssertTrue(createdMain.label.contains("main assistant"), createdMain.label)
     XCTAssertTrue(app.buttons["bot.ranch"].exists)
   }
 
@@ -52,10 +54,13 @@ import XCTest
       XCTAssertTrue(app.buttons["makePersonal.ranch"].waitForExistence(timeout: 5))
       try capture("ios-main-picker-\(theme)")
       app.buttons["makeMain.personal"].tap()
-      XCTAssertTrue(app.buttons["mainBot.personal"].waitForExistence(timeout: 10), app.debugDescription)
+      let personalMain = app.buttons["bot.personal"]
+      XCTAssertTrue(personalMain.waitForExistence(timeout: 10), app.debugDescription)
+      XCTAssertTrue(personalMain.label.contains("main assistant"), personalMain.label)
       XCTAssertFalse(app.descendants(matching: .any)["mainSuggestion"].exists)
-      // It leads home and is not also a regular row.
-      XCTAssertFalse(app.buttons["bot.personal"].exists)
+      // It appears once in the pinned grid, never duplicated as a separate featured row or regular row.
+      XCTAssertEqual(app.buttons.matching(identifier: "bot.personal").count, 1)
+      XCTAssertFalse(app.buttons["mainBot.personal"].exists)
       app.terminate()
     }
   }
@@ -63,9 +68,11 @@ import XCTest
   func testTheMainAssistantLeadsHomeChecksInAndHandsOff() throws {
     for theme in ["light", "dark"] {
       let app = launch("1", theme: theme)
-      let main = app.buttons["mainBot.personal"]
+      let main = app.buttons["bot.personal"]
       XCTAssertTrue(main.waitForExistence(timeout: 15), app.debugDescription)
       XCTAssertTrue(main.label.contains("main assistant"), main.label)
+      XCTAssertEqual(app.buttons.matching(identifier: "bot.personal").count, 1)
+      XCTAssertFalse(app.buttons["mainBot.personal"].exists)
       try capture("ios-home-main-\(theme)")
       main.tap()
       // A check-in that found something is a message in the chat.
@@ -79,6 +86,9 @@ import XCTest
       XCTAssertEqual(open.label, "Open Ranch hand's chat")
       try capture("ios-chat-checkin-handoff-\(theme)")
       app.openBotProfile("My assistant")
+      // Main assistant hides Pin/Unpin and Move to section; clearing main uses MainAssistantSection.
+      XCTAssertFalse(app.buttons["profilePin"].exists)
+      XCTAssertFalse(app.descendants(matching: .any)["homeSection"].exists)
       let checkIns = app.switches["checkIns"]
       XCTAssertTrue(checkIns.waitForExistence(timeout: 10), app.debugDescription)
       XCTAssertEqual(checkIns.value as? String, "1")

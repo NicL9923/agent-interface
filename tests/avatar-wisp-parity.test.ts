@@ -11,6 +11,7 @@ import {
   vibeConfig,
 } from "../src/components/avatar-style";
 import {
+  cubicPathToSvgPath,
   flairStrokes,
   pointsToSvgPath,
   sketchEchoPoints,
@@ -75,7 +76,8 @@ function samples() {
     accent: deriveAccentColor(hex),
     highlight: deriveHighlightColor(hex),
     shadow: deriveShadowColor(hex),
-    wispInk: defaultWispInk(hex),
+    wispInk: defaultWispInk(hex, false),
+    wispInkDark: defaultWispInk(hex, true),
   }));
 
   const vibes = avatarVibes.map((vibe: AvatarVibe) => ({
@@ -100,6 +102,7 @@ function samples() {
     strokeStyle?: WispStrokeStyle;
     vibe?: AvatarVibe;
     boopAge?: number;
+    hasEyes?: boolean;
   }) => {
     frames.push({
       input,
@@ -133,6 +136,23 @@ function samples() {
     strokeStyle: "tapered",
     boopAge: 0.15,
   });
+  addFrame({
+    variant: "spirit",
+    seed: 88,
+    state: "idle",
+    t: 0,
+    still: true,
+    hasEyes: true,
+  });
+  addFrame({
+    variant: "loop",
+    seed: 12,
+    state: "working",
+    t: 0.65,
+    still: false,
+    strokeStyle: "smooth",
+    hasEyes: true,
+  });
 
   const sampleSpine: WispPoint[] = [
     [12, 54],
@@ -146,6 +166,23 @@ function samples() {
     maxWidth: 5.5,
     polygon: rounded(taperedRibbonPolygon(sampleSpine, 5.5)),
     svgPath: pointsToSvgPath(taperedRibbonPolygon(sampleSpine, 5.5), true),
+  };
+  const tightBendSpine: WispPoint[] = [
+    [40, 60],
+    [40, 52],
+    [42, 50],
+    [44, 52],
+    [44, 60],
+  ];
+  const taperedTight = {
+    spine: tightBendSpine,
+    maxWidth: 8.0,
+    polygon: rounded(taperedRibbonPolygon(tightBendSpine, 8.0)),
+  };
+  const sampleLoop = wispFrame({ variant: "loop", seed: 12, state: "idle", t: 0, still: true });
+  const cubicSvg = {
+    coreContour: cubicPathToSvgPath(sampleLoop.core.contour),
+    frontStroke: cubicPathToSvgPath(sampleLoop.frontStrokes[0].cubic!),
   };
   const sketchEcho = {
     spine: sampleSpine,
@@ -164,6 +201,8 @@ function samples() {
     vibes,
     boops,
     tapered,
+    taperedTight,
+    cubicSvg,
     sketchEcho,
     flairs,
     frames,

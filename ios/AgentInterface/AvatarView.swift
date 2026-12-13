@@ -1300,7 +1300,7 @@ private enum AvatarPropArt {
   }
 }
 
-/// Draws one frame of a drawn avatar (geometric character or whimsical wisp) in the web's 116-unit viewBox.
+/// Draws one frame of a drawn avatar (geometric character in 116-unit viewBox or wisp in 100-unit box).
 struct AvatarArtwork {
   var avatar: AvatarConfig
   var state: ActivityState
@@ -1309,6 +1309,8 @@ struct AvatarArtwork {
   var bodyColor: Color
   /// The avatar's point size. Emphasis marks are lost at list sizes, so only larger ones draw them.
   var size: Double = 48
+  /// Whether the avatar sits on a dark UI surface (used to pick high-contrast auto wisp ink).
+  var darkSurface: Bool = false
 
   func draw(_ root: GraphicsContext) {
     if avatar.mode == .wisp {
@@ -1322,24 +1324,58 @@ struct AvatarArtwork {
     StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
   }
 
-  private func drawWispStrokes(_ context: GraphicsContext, strokes: [WispStroke], color: Color) {
+  private func wispOpticalScale(_ size: Double) -> Double {
+    if size <= 28 { return 1.16 }
+    if size <= 44 { return 1.06 }
+    return 1.0
+  }
+
+  private func cubicPath(_ cubic: WispCubicPath) -> Path {
+    var path = Path()
+    path.move(to: cubic.start.cgPoint)
+    for seg in cubic.segments {
+      path.addCurve(to: seg.to.cgPoint, control1: seg.c1.cgPoint, control2: seg.c2.cgPoint)
+    }
+    if cubic.closed { path.closeSubpath() }
+    return path
+  }
+
+  private func drawWispStrokes(
+    _ context: GraphicsContext, strokes: [WispStroke], color: Color, widthScale: Double = 1
+  ) {
     for stroke in strokes {
-      guard stroke.points.count >= 2 else { continue }
+      let scaledWidth = stroke.width * widthScale
       if stroke.taper {
-        let poly = AvatarWisp.taperedRibbonPolygon(stroke.points, maxWidth: stroke.width)
+        guard stroke.points.count >= 2 else { continue }
+        let poly = AvatarWisp.taperedRibbonPolygon(stroke.points, maxWidth: scaledWidth)
         guard poly.count >= 3 else { continue }
         var path = Path()
         path.addLines(poly.map(\.cgPoint))
         path.closeSubpath()
         context.fill(path, with: .color(color.opacity(stroke.opacity)))
       } else {
-        var path = Path()
-        path.addLines(stroke.points.map(\.cgPoint))
-        if stroke.closed { path.closeSubpath() }
-        let dash: [CGFloat] =
-          stroke.dashed ? (stroke.dash?.map { CGFloat($0) } ?? [1.5, 5.2]) : []
+        let path: Path
+        if let cubic = stroke.cubic {
+          path = cubicPath(cubic)
+        } else {
+          guard stroke.points.count >= 2 else { continue }
+          var poly = Path()
+          poly.addLines(stroke.points.map(\.cgPoint))
+          if stroke.closed { poly.closeSubpath() }
+          path = poly
+        }
+        let dash: [CGFloat]
+        if stroke.dashed {
+          let raw = stroke.dash ?? [0.1, 8.8]
+          dash =
+            raw.count >= 2
+            ? [CGFloat(raw[0]), CGFloat(raw[1] * widthScale)]
+            : raw.map { CGFloat($0) }
+        } else {
+          dash = []
+        }
         let style = StrokeStyle(
-          lineWidth: stroke.width, lineCap: .round, lineJoin: .round, dash: dash)
+          lineWidth: scaledWidth, lineCap: .round, lineJoin: .round, dash: dash)
         context.stroke(path, with: .color(color.opacity(stroke.opacity)), style: style)
       }
     }
@@ -1377,41 +1413,43 @@ struct AvatarArtwork {
   }
 
   private func drawWisp(_ root: GraphicsContext) {
-    let colorHex = avatar.color ?? "#D96B43"
+    let colorHex = avatar.color ?? "#D97757"
     let variant = avatar.variant ?? .loop
     let strokeStyle = avatar.strokeStyle ?? .smooth
     let coreStyle = avatar.coreStyle ?? .solid
     let wispEyeStyle = avatar.effectiveWispEyes
-    let wispInkHex = avatar.inkColor ?? AvatarStyle.defaultWispInk(colorHex)
+    let hasEyes = wispEyeStyle != .plain
+    let wispInkHex = avatar.inkColor ?? AvatarStyle.defaultWispInk(colorHex, darkSurface: darkSurface)
     let wispInk = Color(hex: wispInkHex)
     let wispEdge = AvatarMotion.bodyEdge(colorHex)
+    let opticalScale = wispOpticalScale(size)
     let isStill = frame.still || AvatarStyle.vibeConfig(avatar.vibe).still
     let wisp = AvatarWisp.wispFrame(
       variant: variant, seed: avatar.seed ?? 0, state: state, t: frame.t, still: isStill,
-      strokeStyle: strokeStyle, vibe: avatar.vibe, boopAge: frame.boopAge)
+      strokeStyle: strokeStyle, vibe: avatar.vibe, boopAge: frame.boopAge, hasEyes: hasEyes)
 
     var scene = root
     if wisp.shakeX != 0 { scene.translateBy(x: wisp.shakeX, y: 0) }
 
-    drawWispStrokes(scene, strokes: wisp.backStrokes, color: wispInk)
+    drawWispStrokes(scene, strokes: wisp.backStrokes, color: wispInk, widthScale: opticalScale)
 
     if coreStyle != .plain {
+      let pebble = cubicPath(wisp.core.contour)
       var coreCtx = scene
       coreCtx.opacity = wisp.core.opacity
-      coreCtx.translateBy(x: wisp.core.cx, y: wisp.core.cy)
-      coreCtx.rotate(by: .degrees(wisp.core.rotation))
       coreCtx.drawLayerIfTranslucent { layer in
         switch coreStyle {
         case .solid:
-          let ellipse = AvatarArt.ellipse(0, 0, wisp.core.rx, wisp.core.ry)
-          layer.fill(ellipse, with: .color(bodyColor))
+          layer.fill(pebble, with: .color(bodyColor))
           if let wispEdge {
             layer.stroke(
-              ellipse, with: .color(Color(hex: wispEdge)), style: StrokeStyle(lineWidth: 2.2))
+              pebble, with: .color(Color(hex: wispEdge)), style: StrokeStyle(lineWidth: 2.2))
           }
         case .soft:
           var soft = layer
-          soft.scaleBy(x: wisp.core.rx * 1.18, y: wisp.core.ry * 1.18)
+          soft.translateBy(x: wisp.core.cx, y: wisp.core.cy)
+          soft.scaleBy(x: 1.08, y: 1.08)
+          soft.translateBy(x: -wisp.core.cx, y: -wisp.core.cy)
           let gradient = Gradient(stops: [
             .init(
               color: Color(hex: AvatarStyle.deriveHighlightColor(colorHex)).opacity(0.98),
@@ -1419,25 +1457,27 @@ struct AvatarArtwork {
             .init(color: bodyColor.opacity(0.88), location: 0.58),
             .init(color: bodyColor.opacity(0), location: 1),
           ])
+          let center = CGPoint(
+            x: wisp.core.cx - wisp.core.rx * 0.16,
+            y: wisp.core.cy - wisp.core.ry * 0.24)
+          let radius = max(wisp.core.rx, wisp.core.ry) * 1.16
           soft.fill(
-            AvatarArt.unitCircle,
-            with: .radialGradient(
-              gradient, center: CGPoint(x: -0.16, y: -0.24), startRadius: 0, endRadius: 1.16))
+            pebble,
+            with: .radialGradient(gradient, center: center, startRadius: 0, endRadius: radius))
         case .ring:
-          let ellipse = AvatarArt.ellipse(0, 0, wisp.core.rx, wisp.core.ry)
-          layer.stroke(ellipse, with: .color(bodyColor), style: StrokeStyle(lineWidth: 4.5))
+          layer.stroke(pebble, with: .color(bodyColor), style: roundStroke(3.8))
         default:
           break
         }
       }
     }
 
-    if wispEyeStyle != .plain {
+    if hasEyes {
       let wispEyeInk =
         (coreStyle == .solid || coreStyle == .soft)
         ? Color(hex: AvatarMotion.faceInk(colorHex)) : wispInk
-      let eyeSpacing = min(wisp.core.rx * 0.44, 10.5)
-      let wispEyeScale = min(wisp.core.rx / 24, 1) * wisp.eyeOffset.scale
+      let eyeSpacing = 7.5 * (wisp.core.rx / 33.5)
+      let wispEyeScale = (wisp.core.rx / 33.5) * 0.88 * wisp.eyeOffset.scale
       let eyeBlink = max(wisp.eyeOffset.blink, 0.08)
       for direction in [-1.0, 1.0] {
         var eyeCtx = scene
@@ -1466,7 +1506,7 @@ struct AvatarArtwork {
       }
     }
 
-    drawWispStrokes(scene, strokes: wisp.frontStrokes, color: wispInk)
+    drawWispStrokes(scene, strokes: wisp.frontStrokes, color: wispInk, widthScale: opticalScale)
 
     if !wisp.sparks.isEmpty {
       let dotSparkColor = wispEdge != nil ? wispInk : bodyColor
@@ -2082,7 +2122,7 @@ struct AvatarView: View {
         now: date.timeIntervalSinceReferenceDate)
   }
   private var geometry: AvatarShape { avatar.drawnShape }
-  private var colorHex: String { avatar.color ?? (avatar.mode == .wisp ? "#D96B43" : "#1084FE") }
+  private var colorHex: String { avatar.color ?? (avatar.mode == .wisp ? "#D97757" : "#1084FE") }
   private var frozen: Bool { AvatarMotion.frozenStates.contains(state) }
   private func still(_ state: ActivityState) -> Bool {
     reduceMotion || !visible || portrait || vibeStill || AvatarMotion.frozenStates.contains(state)
@@ -2210,14 +2250,18 @@ struct AvatarView: View {
       let artwork = AvatarArtwork(
         avatar: avatar, state: state, frame: frame,
         body: bodyPath(at: date), bodyColor: bodyColor(at: date),
-        size: Double(size))
-      // Motion can reach past the 116-unit box (trails, hops), as the web SVG overflows.
+        size: Double(size), darkSurface: scheme == .dark)
+      // Motion can reach past the box (trails, hops), as the web SVG overflows.
       let pad = size * 0.2
       Canvas { context, _ in
         var ctx = context
         ctx.translateBy(x: pad, y: pad)
-        ctx.scaleBy(x: size / 116, y: size / 116)
-        ctx.translateBy(x: 8, y: 8)
+        if avatar.mode == .wisp {
+          ctx.scaleBy(x: size / 100, y: size / 100)
+        } else {
+          ctx.scaleBy(x: size / 116, y: size / 116)
+          ctx.translateBy(x: 8, y: 8)
+        }
         artwork.draw(ctx)
       }
       .frame(width: size + pad * 2, height: size + pad * 2).padding(-pad)

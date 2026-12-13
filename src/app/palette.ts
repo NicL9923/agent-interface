@@ -1,5 +1,5 @@
-import type { Bot, Preferences } from "../shared/types";
-import { mainBot } from "../shared/main-assistant";
+import type { Bootstrap, Bot, Preferences } from "../shared/types";
+import { mainBot, pinnedBots } from "../shared/main-assistant";
 
 /** Command palette ranking, kept free of React so its order is easy to test. */
 export type PaletteItem = {
@@ -77,16 +77,25 @@ export function step(index: number, delta: number, count: number) {
   return (index + delta + count) % count;
 }
 
-/** Exact order of assistants bound to Cmd/Ctrl+1..9, shared by App shortcuts and Command Palette hints. */
+/**
+ * Exact order of assistants bound to Cmd/Ctrl+1..9, shared by App shortcuts and Command Palette
+ * hints. Mirrors the home pinned grid: main assistant first, then favorites, excluding nested
+ * topic channels when `channels` are provided.
+ */
 export function pinnedShortcutBots(
   preferences: Pick<Preferences, "mainBotId" | "favorites">,
   bots: readonly Bot[],
+  channels?: Bootstrap["channels"],
 ): Bot[] {
-  const main = mainBot(preferences, [...bots]);
-  return [
-    ...(main && preferences.favorites.includes(main.id) ? [main] : []),
-    ...preferences.favorites
-      .map((id) => bots.find((item) => item.id === id))
-      .filter((item): item is Bot => !!item && item !== main),
-  ];
+  const main = mainBot(preferences, bots);
+  const channelIds =
+    main && Array.isArray(channels)
+      ? new Set(
+          channels
+            .filter((ch) => ch.parentBotId === main.id && ch.botId !== main.id)
+            .map((ch) => ch.botId),
+        )
+      : undefined;
+  const roster = channelIds?.size ? bots.filter((bot) => !channelIds.has(bot.id)) : bots;
+  return pinnedBots(preferences, roster);
 }

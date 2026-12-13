@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { ActivityState, Bootstrap, Bot, Preferences } from "../shared/types";
+import type { ActivityState, Bootstrap, Preferences } from "../shared/types";
 import type { GroupRoom } from "../shared/collaboration";
 import { memberNames } from "./home-rooms";
 import { Avatar, stateLabels } from "../components/Avatar";
@@ -10,7 +10,7 @@ import { pinnedShortcutBots, rankItems, step, type PaletteItem } from "./palette
 import { formatCombo, shortcuts } from "./shortcuts";
 import { isUnread, type ReadThrough } from "./unread";
 import type { View } from "./view";
-import { mainBot } from "../shared/main-assistant";
+import { mainBot, pinnedBots } from "../shared/main-assistant";
 import { imeKey } from "./ime";
 import { cn } from "../lib/utils";
 import { useStableCallback } from "./use-stable-callback";
@@ -28,15 +28,9 @@ type Command = PaletteItem & {
 
 /** The main assistant first, then pinned assistants in pin order, then everyone else as the server lists them. */
 export function paletteBots(boot: Bootstrap) {
-  const main = mainBot(boot.preferences, boot.bots);
-  const pinned = boot.preferences.favorites
-    .map((id) => boot.bots.find((bot) => bot.id === id))
-    .filter((bot): bot is Bot => !!bot && bot !== main);
-  return [
-    ...(main ? [main] : []),
-    ...pinned,
-    ...boot.bots.filter((bot) => bot !== main && !pinned.includes(bot)),
-  ];
+  const pinned = pinnedBots(boot.preferences, boot.bots);
+  const pinnedIds = new Set(pinned.map((bot) => bot.id));
+  return [...pinned, ...boot.bots.filter((bot) => !pinnedIds.has(bot.id))];
 }
 
 const themes: [Preferences["theme"], string][] = [
@@ -116,8 +110,8 @@ export function CommandPalette({
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const shortcutOrder = useMemo(
-    () => pinnedShortcutBots(boot.preferences, boot.bots).map((bot) => bot.id),
-    [boot.preferences, boot.bots],
+    () => pinnedShortcutBots(boot.preferences, boot.bots, boot.channels).map((bot) => bot.id),
+    [boot.preferences, boot.bots, boot.channels],
   );
   const channelMap = useMemo(
     () => new Map((boot.channels ?? []).map((ch) => [ch.botId, ch])),

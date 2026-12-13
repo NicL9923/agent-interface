@@ -327,6 +327,11 @@ import os
     value.preferences.favorites = ["bot11", "bot3", "missing", "bot3"] + (1...10).map { "bot\($0)" }
     store.bootstrap = value
     XCTAssertEqual(store.pinnedForShortcuts.map(\.id), ["bot11", "bot3", "bot1", "bot2", "bot4", "bot5", "bot6", "bot7", "bot8"])
+    // Main assistant takes Cmd+1 even when absent from favorites.
+    value.preferences.mainBotId = "bot9"
+    value.preferences.favorites = ["bot11", "bot3"]
+    store.bootstrap = value
+    XCTAssertEqual(store.pinnedForShortcuts.map(\.id), ["bot9", "bot11", "bot3"])
   }
   func testCommandsAndHapticsAreDistinctEvenWhenRepeated() throws {
     let store = try askStore()

@@ -257,7 +257,12 @@ describe("avatar editor", () => {
 
   it("customizes all Wisp controls including variant, ink auto/custom, stroke, core, seed shuffle, eyes, and vibe", async () => {
     await choose("Wisp");
-    expect(current).toMatchObject({ mode: "wisp", variant: "loop", seed: 12 });
+    expect(current).toMatchObject({
+      mode: "wisp",
+      variant: "loop",
+      strokeStyle: "smooth",
+      seed: 12,
+    });
 
     await chooseIn("Variant", "Spirit");
     await chooseIn("Stroke style", "Dotted");
@@ -273,8 +278,14 @@ describe("avatar editor", () => {
       vibe: "energetic",
     });
 
-    // Ink color swatch, custom ink, and Auto reset
+    // Ink color swatches (Charcoal #141413, Cobalt #1084FE), custom ink, and Auto reset
     const inkField = fieldsetByLegend("Ink color");
+    const charcoalInput = inkField.querySelector<HTMLInputElement>(
+      'input[aria-label="Ink color Charcoal #141413"]',
+    )!;
+    await act(async () => charcoalInput.click());
+    expect(current).toMatchObject({ mode: "wisp", inkColor: "#141413" });
+
     const cobaltInput = inkField.querySelector<HTMLInputElement>(
       'input[aria-label="Ink color Cobalt #1084FE"]',
     )!;

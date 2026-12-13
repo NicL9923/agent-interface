@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { stateLabels } from "../shared/activity-sentence";
 import {
   wispVariants,
@@ -48,6 +48,7 @@ import {
   vibeConfig,
 } from "./avatar-style";
 import {
+  cubicPathToSvgPath,
   flairStrokes,
   pointsToSvgPath,
   taperedRibbonPolygon,
@@ -121,6 +122,65 @@ const trailOrbits = [
   [54, 18, -0.48],
 ] as const;
 
+function isDarkThemeActive(): boolean {
+  if (typeof document === "undefined") return false;
+  const theme = document.documentElement.dataset.theme;
+  if (theme === "dark") return true;
+  if (theme === "light") return false;
+  if (theme === "system") {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches
+    );
+  }
+  return false;
+}
+
+const darkThemeListeners = new Set<() => void>();
+let darkThemeCleanup: (() => void) | null = null;
+
+function subscribeDarkTheme(listener: () => void): () => void {
+  darkThemeListeners.add(listener);
+  if (darkThemeListeners.size === 1 && typeof document !== "undefined") {
+    const notify = () => {
+      for (const fn of darkThemeListeners) fn();
+    };
+    const observer = typeof MutationObserver !== "undefined" ? new MutationObserver(notify) : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    const media =
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-color-scheme: dark)")
+        : null;
+    media?.addEventListener("change", notify);
+    darkThemeCleanup = () => {
+      observer?.disconnect();
+      media?.removeEventListener("change", notify);
+    };
+  }
+  return () => {
+    darkThemeListeners.delete(listener);
+    if (darkThemeListeners.size === 0 && darkThemeCleanup) {
+      darkThemeCleanup();
+      darkThemeCleanup = null;
+    }
+  };
+}
+
+/** Tracks whether the active app surface is dark (`data-theme="dark"` or system dark). */
+export function useDarkSurface(): boolean {
+  return useSyncExternalStore(subscribeDarkTheme, isDarkThemeActive, () => false);
+}
+
+function wispOpticalScale(size: number): number {
+  if (size <= 28) return 1.16;
+  if (size <= 44) return 1.06;
+  return 1;
+}
+
 function useReducedMotionPref(force = false) {
   const [prefers, setPrefers] = useState(
     () =>
@@ -170,12 +230,18 @@ function ownerPlan(owner: string): MotionPlan {
   return { phase: hash(seed + 17), tempo: 0.92 + 0.16 * hash(seed + 29) };
 }
 
-function renderWispStrokes(strokes: readonly WispStroke[], strokeColor: string, prefix: string) {
+function renderWispStrokes(
+  strokes: readonly WispStroke[],
+  strokeColor: string,
+  prefix: string,
+  widthScale = 1,
+) {
   const nodes: React.ReactElement[] = [];
   for (let slot = 0; slot < strokes.length; slot++) {
     const stroke = strokes[slot];
+    const scaledWidth = stroke.width * widthScale;
     if (stroke.taper) {
-      const poly = taperedRibbonPolygon(stroke.points, stroke.width);
+      const poly = taperedRibbonPolygon(stroke.points, scaledWidth);
       if (poly.length === 0) continue;
       const d = pointsToSvgPath(poly, true);
       nodes.push(
@@ -183,19 +249,25 @@ function renderWispStrokes(strokes: readonly WispStroke[], strokeColor: string, 
       );
       continue;
     }
-    const d = pointsToSvgPath(stroke.points, stroke.closed);
+    const d = stroke.cubic
+      ? cubicPathToSvgPath(stroke.cubic)
+      : pointsToSvgPath(stroke.points, stroke.closed);
+    const dash = stroke.dashed ? (stroke.dash ?? [0.1, 8.8]) : undefined;
+    const dashArray = dash
+      ? widthScale === 1
+        ? dash.join(" ")
+        : `${dash[0]} ${(dash[1] * widthScale).toFixed(2)}`
+      : undefined;
     nodes.push(
       <path
         key={`${prefix}:stroke:${slot}`}
         d={d}
         fill="none"
         stroke={strokeColor}
-        strokeWidth={stroke.width}
+        strokeWidth={scaledWidth}
         strokeLinecap="round"
         strokeLinejoin="round"
-        strokeDasharray={
-          stroke.dashed ? (stroke.dash ? stroke.dash.join(" ") : "1.5 5.2") : undefined
-        }
+        strokeDasharray={dashArray}
         opacity={stroke.opacity}
       />,
     );
@@ -272,6 +344,7 @@ export function Avatar({
     return () => observer.disconnect();
   }, []);
   const reduce = useReducedMotionPref(reducedMotion);
+  const darkSurface = useDarkSurface();
   const id = useId().replace(/:/g, "");
   const label = name ?? "Assistant";
   const statusLabel = state === "disconnected" && offline ? "Offline" : stateLabels[state];
@@ -464,8 +537,10 @@ export function Avatar({
     const strokeStyle = avatar.strokeStyle ?? "smooth";
     const coreStyle = avatar.coreStyle ?? "solid";
     const wispEyeStyle = avatar.eyes ?? "none";
-    const wispInk = avatar.inkColor ?? defaultWispInk(avatar.color);
+    const hasEyes = wispEyeStyle !== "none";
+    const wispInk = avatar.inkColor ?? defaultWispInk(avatar.color, darkSurface);
     const wispEdge = bodyEdge(avatar.color);
+    const opticalScale = wispOpticalScale(size);
     const frame = wispFrame({
       variant,
       seed: avatar.seed ?? 0,
@@ -475,17 +550,19 @@ export function Avatar({
       strokeStyle,
       vibe: avatar.vibe,
       boopAge: activeBoopAge,
+      hasEyes,
     });
-    const coreTransform = `rotate(${frame.core.rotation.toFixed(2)} ${frame.core.cx.toFixed(2)} ${frame.core.cy.toFixed(2)})`;
+    const corePathD = cubicPathToSvgPath(frame.core.contour);
+    const softTransform = `translate(${frame.core.cx.toFixed(2)} ${frame.core.cy.toFixed(2)}) scale(1.08) translate(${(-frame.core.cx).toFixed(2)} ${(-frame.core.cy).toFixed(2)})`;
     const wispEyeInk =
       coreStyle === "solid" || coreStyle === "soft" ? faceInk(avatar.color) : wispInk;
-    const eyeSpacing = Math.min(frame.core.rx * 0.44, 10.5);
-    const wispEyeScale = Math.min(frame.core.rx / 24, 1) * frame.eyeOffset.scale;
+    const eyeSpacing = 7.5 * (frame.core.rx / 33.5);
+    const wispEyeScale = (frame.core.rx / 33.5) * 0.88 * frame.eyeOffset.scale;
     const eyeBlink = Math.max(frame.eyeOffset.blink, 0.08);
     const dotSparkFill = wispEdge ? wispInk : avatar.color;
 
     return (
-      <svg viewBox="-8 -8 116 116" aria-hidden="true" className="avatar-svg">
+      <svg viewBox="0 0 100 100" aria-hidden="true" className="avatar-svg">
         {coreStyle === "soft" && (
           <defs>
             <radialGradient id={`wisp-core-${id}`} cx="42%" cy="38%" r="58%">
@@ -500,16 +577,12 @@ export function Avatar({
           transform={frame.shakeX ? `translate(${frame.shakeX.toFixed(2)} 0)` : undefined}
         >
           <g className="avatar-wisp-back">
-            {renderWispStrokes(frame.backStrokes, wispInk, "wisp-back")}
+            {renderWispStrokes(frame.backStrokes, wispInk, "wisp-back", opticalScale)}
           </g>
           {coreStyle === "solid" && (
-            <ellipse
+            <path
               className="avatar-wisp-core"
-              cx={frame.core.cx.toFixed(2)}
-              cy={frame.core.cy.toFixed(2)}
-              rx={frame.core.rx.toFixed(2)}
-              ry={frame.core.ry.toFixed(2)}
-              transform={coreTransform}
+              d={corePathD}
               fill={avatar.color}
               stroke={wispEdge ?? undefined}
               strokeWidth={wispEdge ? 2.2 : undefined}
@@ -517,32 +590,27 @@ export function Avatar({
             />
           )}
           {coreStyle === "soft" && (
-            <ellipse
+            <path
               className="avatar-wisp-core"
-              cx={frame.core.cx.toFixed(2)}
-              cy={frame.core.cy.toFixed(2)}
-              rx={(frame.core.rx * 1.18).toFixed(2)}
-              ry={(frame.core.ry * 1.18).toFixed(2)}
-              transform={coreTransform}
+              d={corePathD}
+              transform={softTransform}
               fill={`url(#wisp-core-${id})`}
               opacity={frame.core.opacity}
             />
           )}
           {coreStyle === "ring" && (
-            <ellipse
+            <path
               className="avatar-wisp-core"
-              cx={frame.core.cx.toFixed(2)}
-              cy={frame.core.cy.toFixed(2)}
-              rx={frame.core.rx.toFixed(2)}
-              ry={frame.core.ry.toFixed(2)}
-              transform={coreTransform}
+              d={corePathD}
               fill="none"
               stroke={avatar.color}
-              strokeWidth="4.5"
+              strokeWidth="3.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
               opacity={frame.core.opacity}
             />
           )}
-          {wispEyeStyle !== "none" && (
+          {hasEyes && (
             <g className="avatar-wisp-eyes" opacity={frame.core.opacity}>
               {[-1, 1].map((direction) => {
                 const ex = frame.core.cx + frame.eyeOffset.x + direction * eyeSpacing;
@@ -585,7 +653,7 @@ export function Avatar({
             </g>
           )}
           <g className="avatar-wisp-front">
-            {renderWispStrokes(frame.frontStrokes, wispInk, "wisp-front")}
+            {renderWispStrokes(frame.frontStrokes, wispInk, "wisp-front", opticalScale)}
           </g>
           {frame.sparks.length > 0 && (
             <g className="avatar-wisp-sparks">
