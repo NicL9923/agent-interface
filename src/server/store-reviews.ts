@@ -92,12 +92,7 @@ export class ReviewRepository {
     return this.database.db;
   }
 
-  /** Called inside the transcript write transaction, only when a row changed. */
-  index(botId: string, seq: number, message: Message, replace: boolean) {
-    if (replace) {
-      this.db.prepare("DELETE FROM today_cards WHERE bot_id=? AND seq=?").run(botId, seq);
-      this.db.prepare("DELETE FROM today_briefs WHERE bot_id=? AND seq=?").run(botId, seq);
-    }
+  private index(botId: string, seq: number, message: Message) {
     if (message.role !== "assistant" || message.interim || !message.text) return;
     const routineId = message.origin?.routineId;
     const brief = message.createdAt && (routineId || legacyBrief(message));
@@ -153,8 +148,24 @@ export class ReviewRepository {
     const cursor = this.db
       .prepare("SELECT through_seq FROM today_backfill WHERE bot_id=?")
       .get(botId) as { through_seq: number } | undefined;
-    if (!cursor) return;
+    const pending = this.db
+      .prepare("SELECT seq FROM today_pending WHERE bot_id=? ORDER BY seq DESC LIMIT 128")
+      .all(botId) as { seq: number }[];
+    if (!cursor && !pending.length) return;
     this.database.transaction(() => {
+      if (pending.length) {
+        const source = this.db.prepare(
+          `SELECT ${sourceColumns} FROM transcript_messages WHERE bot_id=? AND seq=?`,
+        );
+        const clear = this.db.prepare("DELETE FROM today_pending WHERE bot_id=? AND seq=?");
+        for (const { seq } of pending) {
+          const row = source.get(botId, seq) as Source | undefined;
+          const message = row && reply(row);
+          if (message) this.index(botId, seq, message);
+          clear.run(botId, seq);
+        }
+      }
+      if (!cursor) return;
       // Bound by row count even across large sequence gaps. Skip tool rows and ordinary
       // untagged replies before fetching their text into JS.
       const first = this.db
@@ -168,7 +179,7 @@ export class ReviewRepository {
         .iterate(botId, first?.seq ?? 0, cursor.through_seq) as IterableIterator<Source>;
       for (const row of rows) {
         const message = reply(row);
-        if (message) this.index(botId, row.seq, message, false);
+        if (message) this.index(botId, row.seq, message);
       }
       if (first && first.seq > 1)
         this.db

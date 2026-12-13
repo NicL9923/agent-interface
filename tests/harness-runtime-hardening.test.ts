@@ -52,6 +52,10 @@ class MockSession implements HarnessSession {
     await this.onStartTurn?.(input, this);
   }
 
+  async steer(input: HarnessTurnInput) {
+    this.turns.push(input);
+  }
+
   async answerQuestion() {}
 
   async interrupt(turnId?: string) {
@@ -1240,6 +1244,29 @@ describe("launch policy, collected turns, and canonical sessionId", () => {
     provider: "anthropic",
     credentialId: "claude-fallback-cred",
   } as const;
+
+  it("does not replay the original request after the provider accepted a steering correction", async () => {
+    const { runtime, codex, claude, store } = createEnv({ fallback });
+    const bot = await createBot(runtime);
+    const receipt = await runtime.submit(submitReq(bot.id, "order", "Order the supplies."));
+    await vi.waitFor(() => expect(codex.opened[0]?.turns.length).toBe(1));
+    const primary = codex.opened[0]!;
+    const change = await runtime.steer(
+      submitReq(bot.id, "hold-order", "Wait for my approval first."),
+    );
+    expect(change.steered).toBe(true);
+    primary.emit({ type: "turn.failed", turnId: receipt.runId!, message: "Unavailable" });
+    await vi.waitFor(() =>
+      expect(
+        store.events.runOutcome(bot.id, receipt.runId!) ?? claude.opened[0]?.turns[0]?.text,
+      ).toBeDefined(),
+    );
+    expect(claude.opened).toHaveLength(0);
+    expect(store.events.runOutcome(bot.id, receipt.runId!)).toBe("failed");
+    expect((await runtime.conversation(bot.id)).messages).toContainEqual(
+      expect.objectContaining({ steered: true, text: "Wait for my approval first." }),
+    );
+  });
 
   it("keeps a rejected startTurn from replaying a tool that already started", async () => {
     const { runtime, codex, claude, store } = createEnv({ fallback });

@@ -554,7 +554,6 @@ export class TranscriptRepository {
         sourceRuntime,
         message.sourceRowId ?? null,
       ) as { seq: number } | undefined;
-    if (row) this.reviews.index(botId, row.seq, message, row.seq < nextSeq);
     return row?.seq;
   }
 

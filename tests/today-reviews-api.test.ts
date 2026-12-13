@@ -222,7 +222,8 @@ it("resumes bounded legacy indexing after a restart and skips corrupt provenance
     cardMessage("new", revision),
   );
   // Simulate a pre-index database, including an unreadable attribution on a recent message.
-  s.store.db.exec(`DROP TABLE today_cards; DROP TABLE today_briefs; DROP TABLE today_backfill;
+  s.store.db.exec(`DROP TRIGGER today_insert; DROP TRIGGER today_update; DROP TABLE today_pending;
+    DROP TABLE today_cards; DROP TABLE today_briefs; DROP TABLE today_backfill;
     UPDATE transcript_messages SET origin_json='{' WHERE message_id='bad';`);
   await s.app.close();
   const first = await setup(path);
@@ -276,4 +277,29 @@ it("fills the next slot from older work when the newest 50 proposals have filled
   const next = await s.today();
   expect(next.readyDrafts?.[0].messageId).toBe("visit-49");
   expect(next.readyDrafts?.at(-1)?.messageId).toBe("visit-0");
+});
+
+it("discovers replies written by the old server during rollback without reviving reviewed drafts", async () => {
+  const path = databasePath();
+  const first = await setup(path);
+  first.append(cardMessage("acknowledged", original), cardMessage("edited", event));
+  await first.today();
+  const receipt = await first.review({ ...source, messageId: "acknowledged", cardId: original.id });
+  expect(receipt.statusCode).toBe(200);
+  // The deployed writer knows only transcript columns. It can append and replace replies.
+  first.store.db
+    .prepare(`INSERT INTO transcript_messages(bot_id,seq,message_id,role,text,updated_at,source_runtime)
+    VALUES('shared',3,'third','assistant',?,1,'native')`)
+    .run(cardMessage("third", event).text);
+  first.store.db
+    .prepare("UPDATE transcript_messages SET text=? WHERE bot_id='shared' AND message_id='edited'")
+    .run(cardMessage("edited", original).text);
+  await first.app.close();
+  const second = await setup(path);
+  expect(
+    (await second.today()).readyDrafts?.map((entry) => [entry.messageId, entry.card.type]),
+  ).toEqual([
+    ["third", "event"],
+    ["edited", "email"],
+  ]);
 });

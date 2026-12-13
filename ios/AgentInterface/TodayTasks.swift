@@ -211,7 +211,7 @@ struct TodayTasks: View {
     if priority {
       if !agenda.due.isEmpty {
         Section("Follow-ups due") {
-          ForEach(agenda.due) { task in row(task, due: true) }
+          ForEach(agenda.due) { task in row(task, due: true).id(TodayAgenda.Destination.dueTask(task.id)) }
         }.listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.due)
       }
       if !agenda.decisions.isEmpty {

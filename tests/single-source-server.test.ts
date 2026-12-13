@@ -124,7 +124,7 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       "turn_usage",
     ];
     const softDeleted = ["check_in_jobs", "morning_brief_jobs"];
-    const cascadeDeleted = ["run_settlements", "today_briefs", "today_cards"];
+    const cascadeDeleted = ["run_settlements", "today_briefs", "today_cards", "today_pending"];
     const versionRetained = ["bot_conversation_versions"];
 
     expect(botIdTables).toEqual(

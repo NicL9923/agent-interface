@@ -275,7 +275,26 @@ const additions = `
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     PRIMARY KEY(bot_id,message_id,card_id,user_id)
   );
-  -- A one-time high-water mark per existing chat. New replies are indexed as they are written.
+  -- Both the current and previous server write transcript_messages. Keep changes in the
+  -- same transaction, even if the old server writes during a rollback.
+  CREATE TABLE IF NOT EXISTS today_pending(
+    bot_id TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY(bot_id,seq),
+    FOREIGN KEY(bot_id,seq) REFERENCES transcript_messages(bot_id,seq) ON DELETE CASCADE
+  );
+  CREATE TRIGGER IF NOT EXISTS today_insert AFTER INSERT ON transcript_messages
+    WHEN new.role='assistant' AND new.interim IS NOT 1 AND
+      (new.origin_json IS NOT NULL OR instr(new.text,'agent-ui') OR instr(new.text,'[Cron delivery:'))
+    BEGIN
+      INSERT INTO today_pending VALUES(new.bot_id,new.seq) ON CONFLICT DO NOTHING;
+    END;
+  CREATE TRIGGER IF NOT EXISTS today_update AFTER UPDATE OF role,text,interim,created_at,origin_json,tool_name,tool_call_json ON transcript_messages
+    WHEN old.role='assistant' OR new.role='assistant'
+    BEGIN
+      DELETE FROM today_cards WHERE bot_id=old.bot_id AND seq=old.seq;
+      DELETE FROM today_briefs WHERE bot_id=old.bot_id AND seq=old.seq;
+      INSERT INTO today_pending VALUES(new.bot_id,new.seq) ON CONFLICT DO NOTHING;
+    END;
+  -- A one-time high-water mark per existing chat.
   CREATE TABLE IF NOT EXISTS today_backfill AS
     SELECT bot_id,last_allocated_seq AS through_seq FROM transcript_sync WHERE last_allocated_seq>0;
   CREATE INDEX IF NOT EXISTS today_backfill_bot ON today_backfill(bot_id);

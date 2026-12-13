@@ -47,7 +47,7 @@ extension TodayMorningBrief {
 /// Use one partition for the summary, its destinations and the list. A decision can also be due,
 /// but its task appears only once.
 struct TodayAgenda {
-  enum Destination: Hashable { case due, tasks, confirmations, attention, learning, drafts, results }
+  enum Destination: Hashable { case due, dueTask(String), tasks, confirmations, attention, learning, drafts, results }
   let attention: [TodayItem]
   let working: [TodayItem]
   let drafts: [TodayReadyDraft]
@@ -87,7 +87,7 @@ struct TodayAgenda {
     let learning = value.learningProposals?.count ?? 0
     decisionCount = attention.count + drafts.count + confirmations + learning + taskDecisions
     completedCount = value.events.filter { $0.kind == "completed" }.count
-    if due.contains(where: \.needsDecision) { firstDecision = .due }
+    if let task = due.first(where: \.needsDecision) { firstDecision = .dueTask(task.id) }
     else if !decisions.isEmpty { firstDecision = .tasks }
     else if confirmations > 0 { firstDecision = .confirmations }
     else if !attention.isEmpty { firstDecision = .attention }

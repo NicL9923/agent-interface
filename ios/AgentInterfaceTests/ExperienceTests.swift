@@ -255,6 +255,11 @@ extension ExperienceTests {
     XCTAssertEqual(at.due.map(\.id), ["review", "work"])
     XCTAssertEqual(at.remaining.map(\.id), ["working"])
     XCTAssertNil(at.nextFollowUp)
+    var earlierWork = value
+    earlierWork.tasks?[1].followUpAt = "2026-10-01T12:00:00Z"
+    let due = TodayAgenda(earlierWork, now: deadline)
+    XCTAssertEqual(due.due.first?.id, "work")
+    XCTAssertEqual(due.firstDecision, .dueTask("review"))
   }
 
   func testBriefLeavesCardsInTheReviewQueueEvenWhenAFenceIsIncomplete() {

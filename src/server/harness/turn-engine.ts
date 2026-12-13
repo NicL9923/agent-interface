@@ -481,7 +481,9 @@ export function createTurnEngine({
       !turn.toolDispatched &&
       !turn.artifacts.size &&
       !turn.questions.size &&
-      !turn.steering
+      !turn.steering &&
+      // A replacement session would receive only the original, uncorrected request.
+      !turn.messages.some((message) => message.steered)
     );
   }
 
