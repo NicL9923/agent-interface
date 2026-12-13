@@ -78,7 +78,7 @@ extension BotSettingsView {
               if routine.isCheckIn {
                 Text(MainAssistant.scheduleMinutes(routine.schedule).map { MainAssistant.frequencyLabel(max(1, $0 / 60)) } ?? routine.schedule).foregroundStyle(Palette.muted)
               } else {
-                Text(routine.schedule).font(.subheadline).monospaced().foregroundStyle(Palette.muted)
+                Text(routine.scheduleLabel).font(.subheadline).foregroundStyle(Palette.muted)
               }
             }
             Text(
@@ -90,8 +90,8 @@ extension BotSettingsView {
         } else {
           Section(routine.name) {
             LabeledContent("Schedule") {
-              let label = routine.timezone.flatMap { $0.isEmpty ? nil : "\(routine.schedule) (\($0))" } ?? routine.schedule
-              Text(label).font(.subheadline).monospaced().foregroundStyle(Palette.muted)
+              let label = routine.timezone.flatMap { $0.isEmpty ? nil : "\(routine.scheduleLabel) (\($0))" } ?? routine.scheduleLabel
+              Text(label).font(.subheadline).foregroundStyle(Palette.muted)
             }
             LabeledContent("Status") {
               if routine.enabled { Text("Active").foregroundStyle(Palette.muted) }
@@ -101,9 +101,15 @@ extension BotSettingsView {
                   .overlay(Capsule().strokeBorder(Palette.line))
               }
             }
+            if routine.enabled, let next = routine.nextRunAt {
+              LabeledContent("Next run") {
+                Text(routine.timezone.map { SchedulePreview.runLabel(next, timezone: $0) } ?? When.format(next, inline: true, relative: false))
+                  .foregroundStyle(Palette.muted)
+              }
+            }
             if let rooms = RoutineRooms.names(routine.roomIds, catalog: store.groupCatalog) { LabeledContent("Posts in") { Text(rooms).foregroundStyle(Palette.muted) } }
             Text(routine.prompt).font(.body).lineLimit(6)
-            RoutineEnhancements(routine: routine, disabled: !store.supports(.routines))
+            RoutineEnhancements(routine: routine, disabled: !store.supports(.routines), onRun: loadRoutines)
             Button(routine.enabled ? "Pause" : "Resume") {
               action {
                 guard let api = store.api else { return }
@@ -160,14 +166,17 @@ struct RoutineEditor: View {
   @State private var busy = false
   @State private var error: String?
   @State private var deleteConfirm = false
-  @State private var previewedSchedule: RoutineScheduleRequest
+  @State private var preview = RoutinePreviewLoader()
+  @State private var schedule: RoutineSchedule
+  private let wasEnabled: Bool
   init(routine: Routine, onSaved: @escaping () -> Void) {
     _routine = State(initialValue: routine)
     self.onSaved = onSaved
-    _previewedSchedule = State(initialValue: RoutineScheduleRequest(routine))
+    _schedule = State(initialValue: RoutineSchedule(routine.schedule))
+    wasEnabled = !routine.id.isEmpty && routine.enabled
   }
   private var schedulePreviewValid: Bool {
-    !routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && previewedSchedule == RoutineScheduleRequest(routine)
+    preview.result(for: RoutineScheduleRequest(routine)) != nil
   }
   var body: some View {
     NavigationStack {
@@ -176,15 +185,11 @@ struct RoutineEditor: View {
         Section("Routine") {
           TextField("Name", text: $routine.name)
           TextField("Instructions", text: $routine.prompt, axis: .vertical).lineLimit(4...12)
-          TextField("Cron, interval (every 30m), or ISO time", text: $routine.schedule)
-            .textInputAutocapitalization(.never).autocorrectionDisabled()
-          Toggle("Enabled", isOn: $routine.enabled)
-          if !routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !schedulePreviewValid {
-            Text("Preview the schedule before saving this routine.").font(.caption).foregroundStyle(.secondary)
-          }
         }
-        Section {
-          RoutineSchedulePreview(request: RoutineScheduleRequest(routine), onReady: { previewedSchedule = $0 })
+        Section("Schedule") {
+          scheduleFields
+          Toggle("Run on schedule", isOn: $routine.enabled)
+          RoutineSchedulePreview(request: RoutineScheduleRequest(routine), enabled: routine.enabled, loader: preview)
         }
         // Simple presentation keeps saved overrides on the routine and sends them back unchanged.
         if store.bootstrap?.preferences.presentation == "advanced" { Section { RoutineAdvancedFields(routine: $routine) } }
@@ -229,12 +234,18 @@ struct RoutineEditor: View {
         }
       }.accessibilityIdentifier("routineEditorForm").disabled(busy).navigationTitle(routine.id.isEmpty ? "New routine" : "Edit routine")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: schedule.expression) { _, expression in
+          if let expression { routine.schedule = expression }
+        }
+        .task(id: RoutineScheduleRequest(routine)) {
+          await preview.load(RoutineScheduleRequest(routine), store: store, debounce: true)
+        }
         // Home keeps the room catalog; read it here when the editor opens before home has.
         .task { if store.groupCatalog == nil { await store.refreshGroups() } }
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
           ToolbarItem(placement: .confirmationAction) {
-            Button(busy ? "Saving…" : routine.id.isEmpty ? "Add routine" : "Save routine") { save() }.disabled(
+            Button(busy ? "Saving…" : routine.saveLabel(wasEnabled: wasEnabled)) { save() }.disabled(
               busy || !store.householdReachable
                 || routine.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !hasPayload
@@ -249,6 +260,34 @@ struct RoutineEditor: View {
           Button("Delete routine", role: .destructive) { deleteRoutine() }
         }
     }
+  }
+  @ViewBuilder private var scheduleFields: some View {
+    Picker("Repeat", selection: $schedule.frequency) {
+      ForEach(RoutineSchedule.Frequency.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+    }
+    if schedule.frequency == .custom {
+      TextField("Cron, interval (every 30m), or ISO time", text: $routine.schedule)
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+    } else if schedule.frequency == .weekly || schedule.frequency == .daily || schedule.frequency == .weekdays {
+      if schedule.frequency == .weekly {
+        Picker("Day", selection: $schedule.day) {
+          ForEach(RoutineSchedule.days.indices, id: \.self) { Text(RoutineSchedule.days[$0]).tag($0) }
+        }
+      }
+      DatePicker("Time", selection: $schedule.clock, displayedComponents: .hourAndMinute)
+        .environment(\.timeZone, .gmt)
+      Text(routine.scheduleLabel).font(.headline)
+    }
+    TextField("Timezone (optional), e.g. America/Chicago", text: Binding(
+      get: { routine.timezone ?? "" },
+      set: {
+        let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        routine.timezone = trimmed.isEmpty ? nil : trimmed
+      }
+    ))
+    .textInputAutocapitalization(.never)
+    .autocorrectionDisabled()
+    .accessibilityIdentifier("routine.timezone")
   }
   private var recipients: [Member] {
     let household = store.bootstrap?.household ?? []
@@ -405,16 +444,6 @@ private struct RoutineAdvancedFields: View {
   }
   @ViewBuilder private var scheduleAndQuietHoursFields: some View {
     Text("Schedule & quiet hours").font(.headline)
-    TextField("Timezone (optional), e.g. America/Chicago", text: Binding(
-      get: { routine.timezone ?? "" },
-      set: {
-        let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        routine.timezone = trimmed.isEmpty ? nil : trimmed
-      }
-    ))
-    .textInputAutocapitalization(.never)
-    .autocorrectionDisabled()
-    .accessibilityIdentifier("routine.timezone")
     Toggle("Quiet hours", isOn: Binding(
       get: { routine.quietHours != nil },
       set: { enabled in

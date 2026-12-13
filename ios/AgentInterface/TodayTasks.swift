@@ -21,7 +21,7 @@ struct TodayNativeTask: Decodable, Identifiable, Equatable {
   var label: String {
     if awaitingDelivery { return delivery == "failed" ? "Delivery failed" : "Delivery unconfirmed" }
     switch status {
-    case "working": return "Working"
+    case "working": return "Open"
     case "needs_input": return "Needs input"
     case "ready_for_review": return "Ready for review"
     case "done": return "Done"
@@ -37,7 +37,32 @@ struct TodayNativeTask: Decodable, Identifiable, Equatable {
   var path: String { "/tasks/" + APIClient.component(id) }
 }
 
-struct TrackedTaskList: Decodable { var tasks: [TodayNativeTask] }
+struct TaskCounts: Decodable {
+  let open: Int
+  let completed: Int
+  let due: Int
+  let decisions: Int
+}
+
+struct TrackedTaskList: Decodable {
+  var tasks: [TodayNativeTask]
+  var nextOffset: Int?
+
+  /// A poll reloads all visible pages. A task that moved between reads gets just one row.
+  @MainActor func expanded(in context: RequestContext, completed: Bool, pages: Int) async throws -> Self {
+    var result = self
+    var ids = Set(tasks.map(\.id))
+    for _ in 0..<pages {
+      guard let offset = result.nextOffset else { break }
+      try context.checkCurrent()
+      let status = completed ? "done" : "open"
+      let page: Self = try await context.api.get("/tasks?status=\(status)&offset=\(offset)")
+      result.tasks += page.tasks.filter { ids.insert($0.id).inserted }
+      result.nextOffset = page.nextOffset
+    }
+    return result
+  }
+}
 struct TrackedTaskResponse: Decodable { var task: TodayNativeTask }
 
 struct TaskChange: Encodable {
@@ -49,6 +74,7 @@ struct TaskChange: Encodable {
   var feedback: String?
   var retryDelivery: Bool?
   var reopen: Bool?
+  var resume: Bool?
 
   static func reply(_ text: String, revision: Int) -> Self {
     Self(revision: revision, status: "working", notify: true, feedback: text)
@@ -65,6 +91,29 @@ struct TaskFollowUp: Encodable {
     var values = encoder.container(keyedBy: CodingKeys.self)
     try values.encode(revision, forKey: .revision)
     try values.encode(date.map(ServerDate.string), forKey: .followUpAt)
+  }
+}
+
+enum TaskReminder {
+  static func hint(at date: Date, preferences: Preferences?) -> String {
+    func isQuiet(_ start: String, _ end: String, _ zone: String) -> Bool {
+      guard let timezone = TimeZone(identifier: zone) else { return false }
+      var calendar = Calendar(identifier: .gregorian)
+      calendar.timeZone = timezone
+      let clock = String(format: "%02d:%02d", calendar.component(.hour, from: date), calendar.component(.minute, from: date))
+      return start > end ? clock >= start || clock < end : clock >= start && clock < end
+    }
+    var text = "Check-ins are off."
+    if let settings = preferences?.checkIns, settings.enabled {
+      if isQuiet("22:00", "07:00", settings.timezone) {
+        text = "Check-ins pause during quiet hours, 10 PM to 7 AM in \(settings.timezone)."
+      } else {
+        text = settings.everyHours == 1 ? "Check-ins run about every hour." : "Check-ins run about every \(settings.everyHours) hours."
+      }
+    }
+    if let alerts = preferences?.notifications, let start = alerts.quietStart, let end = alerts.quietEnd,
+       isQuiet(start, end, alerts.timezone) { text += " Notifications are quiet at this time." }
+    return text
   }
 }
 
@@ -110,11 +159,12 @@ struct TaskEditor: View {
   private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var trimmedNotes: String { notes.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var stale: Bool {
-    guard form.mode == .followUp, let task = form.task else { return false }
+    guard let task = form.task else { return false }
     return overview?.tasks?.first { $0.id == task.id }?.revision != task.revision
   }
   private var valid: Bool {
-    if form.mode == .followUp { return !stale && form.task?.revision != nil }
+    if stale { return false }
+    if form.mode == .followUp { return form.task?.revision != nil }
     if form.replying { return !trimmedNotes.isEmpty && trimmedNotes.utf16.count <= 4000 }
     return !trimmedTitle.isEmpty && trimmedTitle.utf16.count <= 200 && trimmedNotes.utf16.count <= 10000
       && (form.task != nil || store.bootstrap?.bots.contains { $0.id == assistant } == true)
@@ -123,13 +173,13 @@ struct TaskEditor: View {
     NavigationStack {
       Form {
         if let error { ErrorBanner(message: error) }
+        if stale { ErrorBanner(message: "This task changed. Close this form and review the latest version.") }
         if form.mode == .followUp, let task = form.task {
-          if stale {
-            ErrorBanner(message: "This task changed. Close the picker and reopen the task to use its latest version.")
-          }
           Section(task.title) {
             DatePicker("Follow up", selection: $followUp, displayedComponents: [.date, .hourAndMinute])
               .accessibilityIdentifier("taskFollowUpDate")
+            Text("Appears as due in Today \(When.format(followUp, relative: false)). \(TaskReminder.hint(at: followUp, preferences: store.bootstrap?.preferences)) For an alert at a specific time, set a separate alarm.")
+              .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("taskFollowUpHint")
             if task.followUpAt != nil {
               Button("Clear follow-up") { Task { await save(clear: true) } }
                 .disabled(stale).accessibilityIdentifier("clearTaskFollowUp")
@@ -137,6 +187,9 @@ struct TaskEditor: View {
           }
         } else if form.replying {
           Section(form.task?.title ?? "Task") {
+            if let bot = store.bootstrap?.bots.first(where: { $0.id == form.task?.botId }) {
+              Text("Reply to \(bot.name) · \(BotProfileView.audience(bot))").font(.footnote)
+            }
             TextField("Feedback", text: $notes, axis: .vertical).lineLimit(3...10)
               .accessibilityIdentifier("taskFeedback")
           }
@@ -149,6 +202,13 @@ struct TaskEditor: View {
           Section {
             TextField("Task title", text: $title).accessibilityIdentifier("taskTitle")
             TextField("Notes (optional)", text: $notes, axis: .vertical).lineLimit(2...10)
+            if form.task != nil {
+              Text("Edits update the task only. Send new instructions in chat.").font(.footnote).foregroundStyle(.secondary)
+            } else if let bot = store.bootstrap?.bots.first(where: { $0.id == assistant }) {
+              Text("Sends the task and notes in chat. \(BotProfileView.audience(bot)).").font(.footnote).foregroundStyle(.secondary)
+              Button("Assign to \(bot.name)") { Task { await save() } }
+                .disabled(!valid || busy).accessibilityIdentifier("saveTrackedTask")
+            }
           }
         }
         if trimmedTitle.utf16.count > 200 || trimmedNotes.utf16.count > (form.replying ? 4000 : 10000) {
@@ -158,9 +218,11 @@ struct TaskEditor: View {
       .disabled(busy).navigationTitle(form.title).navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
-        ToolbarItem(placement: .confirmationAction) {
-          Button(form.replying ? "Send" : "Save") { Task { await save() } }
-            .disabled(!valid || busy).accessibilityIdentifier("saveTrackedTask")
+        if form.task != nil {
+          ToolbarItem(placement: .confirmationAction) {
+            Button(form.replying ? "Send" : "Save") { Task { await save() } }
+              .disabled(!valid || busy).accessibilityIdentifier("saveTrackedTask")
+          }
         }
       }
     }
@@ -197,12 +259,15 @@ struct TodayTasks: View {
   var checkedAt: Date?
   var open: (TodayNativeTask) -> Void
   var refresh: () async -> Void
+  var more: () async -> Void
+  var loading: Bool
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var typeSize
   @Binding var form: TaskForm?
   @State private var deleting: TodayNativeTask?
-  @State private var completed: [TodayNativeTask]?
+  @State private var completed: TrackedTaskList?
+  @State private var donePages = 0
   @State private var showCompleted = false
   @State private var busy: Set<String> = []
   @State private var errors: [String: String] = [:]
@@ -210,31 +275,49 @@ struct TodayTasks: View {
 
   var body: some View {
     if priority {
-      if !agenda.due.isEmpty {
-        Section("Follow-ups due") {
-          ForEach(agenda.due) { task in row(task, due: true).id(TodayAgenda.Destination.dueTask(task.id)) }
-        }.listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.due)
-      }
-      if !agenda.decisions.isEmpty {
-        Section("Tasks needing you") {
-          ForEach(agenda.decisions) { task in row(task) }
-        }.listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.tasks)
+      if !agenda.due.isEmpty || !agenda.decisions.isEmpty {
+        Section("Next actions") {
+          ForEach(agenda.due) { task in row(task, due: true).id(TodayAgenda.Destination.task(task.id)) }
+          ForEach(agenda.decisions) { task in row(task).id(TodayAgenda.Destination.task(task.id)) }
+        }.listRowBackground(Palette.raised(scheme))
       }
     } else {
-      Section("Tasks") {
-        taskControls
-        .task(id: showCompleted ? checkedAt ?? .distantPast : nil) {
-          completedError = nil
-          guard showCompleted else { completed = nil; return }
-          let result: TrackedTaskList? = await store.run(error: $completedError) { try await $0.api.get("/tasks?status=done") }
-          if let result { completed = result.tasks }
+      Section {
+        if store.bootstrap?.bots.isEmpty == false {
+          Button { form = TaskForm() } label: {
+            if typeSize >= .xxLarge { Text("New task") } else { Label("New task", systemImage: "plus") }
+          }
+          .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("newTrackedTask")
         }
         ForEach(agenda.remaining) { task in row(task) }
+        if agenda.moreTasks {
+          Button("Show more open tasks") { Task { await more() } }
+            .disabled(loading).id(TodayAgenda.Destination.more)
+        }
+      } header: {
+        if !agenda.remaining.isEmpty { Text("Open tasks") }
+      }.listRowBackground(Palette.raised(scheme))
+      Section {
+        let count = agenda.completedCount.map { " (\($0))" } ?? ""
+        Button((showCompleted ? "Hide completed tasks" : "Completed tasks") + count) { showCompleted.toggle() }
+          .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("showCompletedTasks")
+          .task(id: CompletedRead(visible: showCompleted, checkedAt: checkedAt, pages: donePages)) {
+            completedError = nil
+            guard showCompleted else { completed = nil; return }
+            let result: TrackedTaskList? = await store.run(error: $completedError) { context in
+              let first: TrackedTaskList = try await context.api.get("/tasks?status=done")
+              return try await first.expanded(in: context, completed: true, pages: donePages)
+            }
+            if let result { completed = result }
+          }
         if showCompleted {
           if let completedError { ErrorBanner(message: completedError) }
           else if let completed {
-            if completed.isEmpty { Text("No completed tasks yet.").foregroundStyle(.secondary) }
-            ForEach(completed) { task in row(task) }
+            if completed.tasks.isEmpty { Text("No completed tasks yet.").foregroundStyle(.secondary) }
+            ForEach(completed.tasks) { task in row(task) }
+            if completed.nextOffset != nil { Button("Show more completed tasks") { donePages += 1 } }
           } else { ProgressView("Loading completed tasks…") }
         }
       }
@@ -242,25 +325,7 @@ struct TodayTasks: View {
     }
   }
 
-  private var taskControls: some View {
-    // A wrapped label can still fit the proposed row width while clipping its first word.
-    let stacked = typeSize >= .xxLarge
-    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout())
-    return layout {
-      if store.bootstrap?.bots.isEmpty == false {
-        Button { form = TaskForm() } label: {
-          if stacked { Text("New task") } else { Label("New task", systemImage: "plus") }
-        }
-        .accessibilityIdentifier("newTrackedTask")
-        if !stacked { Spacer() }
-      }
-      Button(showCompleted ? "Hide completed" : "Completed") { showCompleted.toggle() }
-        .accessibilityIdentifier("showCompletedTasks")
-    }
-    .buttonStyle(.borderless)
-    .lineLimit(nil)
-    .fixedSize(horizontal: false, vertical: true)
-  }
+  private struct CompletedRead: Equatable { let visible: Bool; let checkedAt: Date?; let pages: Int }
 
   private func row(_ task: TodayNativeTask, due: Bool = false) -> some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -268,16 +333,17 @@ struct TodayTasks: View {
       if let error = errors[task.id] { ErrorBanner(message: error) }
       Text("\(task.botName ?? task.botId) · \(task.label)").font(.subheadline)
         .foregroundStyle(task.awaitingDelivery ? Palette.attention : Palette.muted)
-      if task.status != "done", task.revision != nil, !task.awaitingDelivery {
-        Button {
-          form = TaskForm(task: task, mode: .followUp)
-        } label: {
-          Label(task.followUp.map { (due ? "Due " : "Follow up ") + When.format($0, relative: false) } ?? "Set follow-up",
-            systemImage: due ? "clock.badge.exclamationmark" : "clock")
-        }.font(.subheadline.weight(.medium)).buttonStyle(.borderless).tint(due ? Palette.attention : Palette.accent)
-          .disabled(busy.contains(task.id)).accessibilityIdentifier("followUp." + task.id)
-      } else if task.status != "done", let date = task.followUp {
-        Text("Follow up \(When.format(date, relative: false))").font(.subheadline)
+      if let bot = store.bootstrap?.bots.first(where: { $0.id == task.botId }) {
+        Text(BotProfileView.audience(bot)).font(.footnote).foregroundStyle(.secondary)
+      }
+      if task.status != "done", let date = task.followUp {
+        Label((due ? "Follow-up due " : "Follow up ") + When.format(date, relative: false),
+          systemImage: due ? "clock.badge.exclamationmark" : "clock")
+          .font(.subheadline.weight(.medium)).foregroundStyle(due ? Palette.attention : Palette.muted)
+      }
+      if task.status == "done" {
+        Text("Reopen only updates the task. Ask to resume also sends the current task and notes to \(task.botName ?? task.botId).")
+          .font(.footnote).foregroundStyle(.secondary)
       }
       if let summary = task.summary, !summary.isEmpty { Text(summary).font(.footnote) }
       if let notes = task.notes, !notes.isEmpty { Text(notes).font(.footnote).foregroundStyle(.secondary) }
@@ -285,41 +351,66 @@ struct TodayTasks: View {
       if task.awaitingDelivery && task.deliverySender != store.bootstrap?.user.id {
         Text("Only the sender can retry delivery.").font(.caption)
       }
-      HStack {
-        if task.revision != nil {
-          if task.awaitingDelivery, task.deliverySender == store.bootstrap?.user.id {
-            Button("Retry delivery") { mutate(task, .retry) }
-          } else if let reply = task.replyLabel {
-            Button(reply) { form = TaskForm(task: task, mode: .reply) }
-          }
-          if task.status == "done" {
-            Button("Reopen") { mutate(task, .reopen) }
-          } else {
-            Button("Mark done") { mutate(task, .complete) }.accessibilityIdentifier("completeTask." + task.id)
-          }
-        }
-        Spacer()
-        if busy.contains(task.id) { ProgressView().controlSize(.small) }
-        Menu {
-          Button("Open chat", systemImage: "bubble.left") { open(task) }
-          if task.revision != nil {
-            if task.status != "done" && !task.awaitingDelivery {
-              Button("Edit", systemImage: "pencil") { form = TaskForm(task: task) }
-            }
-            Button(role: .destructive) { deleting = task } label: { Label("Delete", systemImage: "trash") }
-          }
-        } label: { Label("Task actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly) }
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 16) { actions(task) }
+        VStack(alignment: .leading, spacing: 8) { actions(task) }
       }.buttonStyle(.borderless).disabled(busy.contains(task.id))
     }.padding(.vertical, 4)
-    .confirmationDialog("Delete \(task.title)?",
+    .alert("Delete \"\(deleting?.title ?? task.title)\"?",
       isPresented: Binding(get: { deleting?.id == task.id }, set: { if !$0 { deleting = nil } }),
-      titleVisibility: .visible, presenting: deleting
+      presenting: deleting
     ) { selected in
+      Button("Keep task", role: .cancel) {}.keyboardShortcut(.defaultAction)
       Button("Delete task", role: .destructive) { mutate(selected, .delete) }
+        .disabled(selected.revision != task.revision)
+    } message: { selected in
+      Text(selected.revision == task.revision
+        ? "This permanently removes the task for everyone who can see it."
+        : "This task changed. Keep it and review the latest version of \(task.title) before deleting.")
     }
   }
 
-  private enum Action { case delete, reopen, retry, complete }
+  private func complete(_ task: TodayNativeTask) -> some View {
+    Button("Mark done") { mutate(task, .complete) }.accessibilityIdentifier("completeTask." + task.id)
+  }
+
+  @ViewBuilder private func actions(_ task: TodayNativeTask) -> some View {
+    if task.revision != nil {
+      if task.awaitingDelivery {
+        if task.deliverySender == store.bootstrap?.user.id {
+          Button("Retry delivery") { mutate(task, .retry) }.buttonStyle(.accentProminent)
+        }
+      } else if task.status == "done" {
+        Button("Reopen") { mutate(task, .reopen) }
+        Button("Ask to resume") { mutate(task, .resume) }
+      } else {
+        if task.status == "needs_input" {
+          Button("Reply") { form = TaskForm(task: task, mode: .reply) }.buttonStyle(.accentProminent)
+        } else if task.status == "ready_for_review" {
+          complete(task).buttonStyle(.accentProminent)
+        } else { complete(task) }
+        Button(task.replyLabel != nil ? "Later" : task.followUp == nil ? "Set follow-up" : "Reschedule") {
+          form = TaskForm(task: task, mode: .followUp)
+        }.accessibilityIdentifier("followUp." + task.id)
+      }
+    }
+    if busy.contains(task.id) { ProgressView().controlSize(.small) }
+    Menu("More") {
+      if task.replyLabel != nil && task.status == "ready_for_review" {
+        Button("Request changes") { form = TaskForm(task: task, mode: .reply) }
+      }
+      Button("Open chat", systemImage: "bubble.left") { open(task) }
+      if task.revision != nil {
+        if task.status != "done" && !task.awaitingDelivery {
+          Button("Edit task", systemImage: "pencil") { form = TaskForm(task: task) }
+        }
+        if task.status == "needs_input" || task.awaitingDelivery { complete(task) }
+        Button(role: .destructive) { deleting = task } label: { Label("Delete task", systemImage: "trash") }
+      }
+    }.accessibilityIdentifier("taskMore." + task.id)
+  }
+
+  private enum Action { case delete, reopen, resume, retry, complete }
   private func mutate(_ task: TodayNativeTask, _ action: Action) {
     guard let revision = task.revision, busy.insert(task.id).inserted else { return }
     errors[task.id] = nil
@@ -332,6 +423,7 @@ struct TodayTasks: View {
         case .complete: change = TaskChange(revision: revision, status: "done")
         case .retry: change = TaskChange(revision: revision, retryDelivery: true)
         case .reopen: change = TaskChange(revision: revision, reopen: true)
+        case .resume: change = TaskChange(revision: revision, resume: true)
         }
         let _: TrackedTaskResponse = try await context.api.write(task.path, change, method: "PATCH")
       }

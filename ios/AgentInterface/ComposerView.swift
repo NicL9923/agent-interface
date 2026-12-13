@@ -29,7 +29,8 @@ struct ComposerView: View {
   @State private var scanDocument = false
   @State private var photos: [PhotosPickerItem] = []
   @State private var discardConfirm = false
-  @State private var stopping = false
+  @State private var stopsInFlight = Set<String>()
+  private var stopping: Bool { stopsInFlight.contains(bot.id) }
   @State private var dropTargeted = false
   @State private var recall = PromptRecall()
   /// A short line after a long paste became an attachment.
@@ -73,6 +74,7 @@ struct ComposerView: View {
       }
       #endif
       .onChange(of: store.listenRequest, initial: true) { startRequestedRecording() }
+      .onChange(of: store.attachmentSlots(bot.id)) { _, _ in store.scheduleAdditions() }
       .onChange(of: voiceDisabled) { startRequestedRecording() }
       .stopShortcut(bot: bot, canStop: canStop && !stopDisabled, stop: stop)
       // A recording belongs to one account's assistant; a new identity or server starts afresh.
@@ -138,7 +140,7 @@ struct ComposerView: View {
         get: { store.composerDraft.text },
         set: { text in DeviceActivity.shared.input(); store.editComposer { $0.text = text } }),
       label: "Message \(bot.name)", editable: store.draftReady, readOnly: store.sendingDraft, focused: $focused,
-      onReturn: { if store.canSend { send() } },
+      onReturn: { if canSendDraft { send() } },
       onPasteImages: { images in Task { await store.uploads.attach(images: images, named: "Pasted image") } },
       onArrow: recallArrow, onPasteLongText: attachLongPaste, maximumLines: verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize ? 3 : 6
     )
@@ -206,8 +208,9 @@ struct ComposerView: View {
       .accessibilityHint(store.connectionReason ?? "")
       .accessibilityIdentifier("stopResponse")
   }
+  private var canSendDraft: Bool { store.canSend && voice.state == .idle && voice.recording == nil }
   private var sendButton: some View {
-    let enabled = stopOnly ? !stopDisabled : store.canSend
+    let enabled = stopOnly ? !stopDisabled : canSendDraft
     return Button {
       if stopOnly { stop() } else { send() }
     } label: {
@@ -231,6 +234,13 @@ struct ComposerView: View {
       .accessibilityIdentifier("sendMessage")
   }
   @ViewBuilder private var footnotes: some View {
+    if let addition = store.additions.first(where: { $0.botId == bot.id && $0.source == .queue }),
+      let problem = store.moveProblem(files: addition.attachments ?? [], botId: bot.id) {
+      Text("Message kept for this draft. " + problem).font(.caption).foregroundStyle(Palette.attention)
+    }
+    if voice.state != .idle || voice.recording != nil {
+      Text("Finish or discard dictation before sending.").font(.caption).foregroundStyle(Palette.muted)
+    }
     if let pasteNotice {
       Label(pasteNotice, systemImage: "doc.text").font(.caption).foregroundStyle(Palette.muted).accessibilityIdentifier("pasteNotice")
     }
@@ -322,6 +332,7 @@ struct ComposerView: View {
     }
   }
   private func send() {
+    guard canSendDraft else { return }
     recall.reset()
     pasteNotice = nil
     // The message shows in the transcript at once, so the transcript follows it now. The box keeps
@@ -330,15 +341,18 @@ struct ComposerView: View {
     Task { await store.send() }
   }
   private func stop() {
-    guard !stopping else { return }
-    stopping = true
+    let target = bot.id, scope = store.scope
+    guard stopsInFlight.insert(target).inserted else { return }
     Task {
-      defer { stopping = false }
+      defer { stopsInFlight.remove(target) }
       do {
-        guard try await store.stopWork(bot.id) else { return }
+        guard try await store.stopWork(target), store.scope == scope, store.selectedBotId == target else { return }
         store.buzz(.stopped)
         await store.refreshConversation()
-      } catch { store.buzz(.failed); store.report(error) }
+      } catch {
+        guard store.scope == scope, store.selectedBotId == target else { return }
+        store.buzz(.failed); store.report(error)
+      }
     }
   }
   private func configureVoice() {

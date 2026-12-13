@@ -85,7 +85,7 @@ afterEach(() => {
 });
 
 describe("ActionConfirmationCard, StatusDock jump-to-card, and lingering settled receipt", () => {
-  it("exposes data-attention-id for reviewFirstDecision, submits Approve on Enter, and leaves a settled receipt after refresh", async () => {
+  it("exposes data-attention-id for reviewFirstDecision, requires explicit approval, and leaves a settled receipt after refresh", async () => {
     vi.useFakeTimers();
     vi.mocked(write).mockResolvedValueOnce({ ok: true });
     const mount = mountRoot();
@@ -125,14 +125,29 @@ describe("ActionConfirmationCard, StatusDock jump-to-card, and lingering settled
     expect(scrollIntoView).toHaveBeenCalled();
     expect(document.activeElement).toBe(card);
 
-    // Type note and press Enter -> approves with note.
-    const noteInput = card.querySelector<HTMLInputElement>("input")!;
+    const noteInput = card.querySelector<HTMLTextAreaElement>("textarea, input")!;
     await typeInto(noteInput, "Looks good");
-    await act(async () => {
-      noteInput.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
-      );
-    });
+    for (const isComposing of [true, false]) {
+      await act(async () => {
+        noteInput.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            bubbles: true,
+            cancelable: true,
+            isComposing,
+          }),
+        );
+        noteInput.blur();
+      });
+      expect(write).not.toHaveBeenCalled();
+    }
+    expect(noteInput).toBeInstanceOf(HTMLTextAreaElement);
+    expect(noteInput.labels?.[0].textContent).toContain("Note");
+    const approve = [...card.querySelectorAll("button")].find(
+      (button) => button.textContent === "Approve email",
+    )!;
+    await act(async () => approve.click());
+    expect(write).toHaveBeenCalledOnce();
     expect(write).toHaveBeenCalledWith("/bots/ranch/confirmations/conf-1", {
       decision: "approved",
       note: "Looks good",

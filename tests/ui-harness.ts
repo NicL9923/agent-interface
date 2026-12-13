@@ -160,3 +160,26 @@ export const renderedProps = (element: Element) => {
     );
   return (element as unknown as Record<string, unknown>)[key];
 };
+
+/** Gate an in-flight API reply until the interaction under test has finished. */
+export function deferredReply<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+export function stubNativeDialogs() {
+  for (const [name, open] of [
+    ["showModal", true],
+    ["close", false],
+  ] as const) {
+    Object.defineProperty(HTMLDialogElement.prototype, name, {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = open;
+      },
+    });
+  }
+}

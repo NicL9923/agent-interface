@@ -1,18 +1,16 @@
 # Household experience
 
-The web and native iOS clients share a Today overview, voice messages and Live Talk, editable
-SQLite memory, interactive replies, inline HTML views, routine recipes, and tracked tasks
-backed by household sign-in and persistent SQLite conversations.
+Web and iOS share household sign-in, conversations, tasks and SQLite memory.
 
 ## Personal assistants
 
-A personal assistant is private to its owner in WildBots: nobody else sees it in the assistant
-list, Today, search, saved items, routines, notifications, or group chats, or can
-open it. A group containing a personal assistant exists only for its owner. Shared assistants and
-legacy unowned personal assistants remain visible to everyone.
+Only the owner can see or open a personal assistant and its groups, including in search,
+notifications and Today. Shared and unowned assistants remain household-visible. Chat headers
+show **Only you** or **Household**. Removing the last personal assistant requires confirming
+that the household can read earlier messages and notes. Roster changes invalidate confirmation.
 
-Anyone can make a shared assistant personal after confirming it will disappear for the household;
-only its owner can share it again. Anyone viewing it returns home with a short notice.
+Anyone can confirm making a shared assistant personal. Other viewers return home with a notice.
+Only the owner can share it again.
 
 ### Privacy limits
 
@@ -27,15 +25,11 @@ Privacy keeps a personal assistant out of other members' everyday UI; it is not 
 
 ## Main assistant
 
-Each member can set one of their own personal assistants as their main assistant on web and iOS.
-Shared and unowned assistants cannot be chosen (the picker explains why and offers **Make it
-personal**).
-
-The main assistant leads home above pinned assistants with a **Main** mark, sits first in the
-command palette and iPad "Go to…" switcher (whose **Ask** entry puts typed text into its draft),
-and is prompted by a dismissible suggestion card until chosen. **Make main** in assistant details
-toggles it; deleting, sharing, or losing the assistant clears it. Sharing your main assistant
-confirms first and turns off its check-ins before others can read its chat.
+Choose or create your own personal assistant as **Main**. The picker offers conversion
+for shared or unowned assistants. Dismiss the suggestion or use **Make main** in details.
+Main appears first on home, in the command palette and in iPad's switcher, where **Ask**
+adds a draft. Deletion, sharing or losing access clears Main. Sharing requires confirmation
+and stops check-ins before others gain access.
 
 ### Check-ins
 
@@ -74,8 +68,8 @@ since you last caught up, and recent attachments. **Mark caught up** advances th
 marker across web and iOS using the page's durable event frontier so late-arriving completions
 stay unread; marking a page loads the next when more wait.
 
-Use the summary to jump to decisions, due follow-ups and completed results. A task can count
-as both due and needing a decision. **Ready to review** keeps email drafts and calendar proposals
+Jump to decisions, due follow-ups or recap results. A due task counts only under follow-ups.
+**Show more open tasks** continues past the first 50. **Ready to review** keeps email drafts and calendar proposals
 linked to their original replies. An explicit email revision replaces its predecessor and shows
 changes. **Mark reviewed** clears only your copy across devices. It sends nothing and creates
 no event. **Mark caught up** leaves outstanding reviews alone. Older proposals appear gradually
@@ -87,16 +81,16 @@ refresh on iOS), skipping unchanged bodies via ETag.
 
 ## Drafts and search
 
-If two devices edit a draft, compare both versions and choose which to keep. Sending and
-sync pause for that draft until you choose. Search includes attachment names and routine
-previews. **Load more results** continues from the oldest match shown. A warning appears
-when routine results are incomplete.
+Concurrent edits pause sending and sync until you compare drafts and choose one. Search
+includes filenames and routine previews, warns of incomplete results and pages from the
+oldest match.
 
 ## Voice
 
-Web recording requires HTTPS or localhost, microphone permission, and `MediaRecorder`. Record up
-to 2 minutes or 8 MiB; the server transcribes into your draft without auto-sending, keeping failed
-recordings for retry or discard.
+Web requires HTTPS or localhost, microphone permission and `MediaRecorder`. Record up to
+2 minutes or 8 MiB. **Stop and review** returns to the original draft across web navigation.
+Leaving iOS chat stops recording and keeps the audio. Sending waits for transcription or
+discard. Retry failed recordings.
 
 The speaker button on a completed reply plays server-generated speech through a short-lived,
 single-use URL bound to the signed-in account, one reply at a time, with **Stop speaking**.
@@ -140,13 +134,14 @@ assistants with the same owner.
 
 ## Confirmations, questions and steering
 
-External action confirmation cards show the assistant's summary, target, and structured fields
-so a household member can approve or decline the action directly in chat or Today.
+Chat and Today show the target, summary and fields. Only decision buttons submit. With
+iOS biometric protection, approvals require fresh verification. Canceling leaves the request
+pending. Declining needs no verification.
 
-Clarification questions tag a recommended option **Recommended** and pre-select it only for
-single-choice questions (never multi-select). Messages sent mid-turn steer the active task (shown
-as "Added to the current task" on every device) or queue above the composer on harnesses without
-native steering.
+Only single-choice questions preselect **Recommended**. Mid-turn messages steer the task
+("Added to the current task") or queue above the composer when steering is unavailable.
+**Move to draft** checks attachment capacity before cancellation. If capacity changes during
+the move, the whole message waits for space in its original draft.
 
 ## Progress lines
 
@@ -169,7 +164,9 @@ the assistant's prompt. Fenced `agent-ui` JSON blocks (`version: 1`, `cards` arr
 
 Invalid blocks stay readable code, and only margin-aligned fences render as cards (indented fences
 stay code unless duplicated at the margin on web). Cards never run arbitrary HTML/script.
-Checklist/itinerary state saves per account after server ID validation. Calendar events always
+Checklists, itineraries and forms wait for a saved message before accepting edits. Rapid
+checklist changes save together. If a write fails, **Retry saving** keeps the latest choices.
+Calendar events always
 open for review (Google Calendar draft or ICS on web; system event editor on iOS).
 
 ### Email drafts and forms
@@ -229,25 +226,28 @@ credentials are passed. This isolates the app account, not all browser network c
 credentials in generated views. Format instructions are injected automatically on app turns
 (add them to standalone routine prompts if needed).
 
-## Routine recipes and trials
+## Routine recipes and manual runs
 
-Morning brief, weekly meal plan, and VPS health digest presets create paused routines with
-recipient selection (personal assistants deliver only to their owner) and a schedule preview
-showing the next runs in the selected timezone. **Try once** keeps paused routines paused
-and saves its receipt across restarts. A skipped run explains why and shows the next run
-when scheduled. Check the history before starting another trial if the outcome is unknown.
+New routines and recipes start paused. Choose a day, time and timezone, or use **Custom**
+for other schedules. The server previews the schedule before saving. Turn on **Run on
+schedule** to see the next runs. Personal assistants deliver only to their owner.
+
+**Run now** delivers results as usual. It replaces a one-time run and leaves recurring
+schedules unchanged. The receipt survives restarts. If the outcome is unknown, check the
+run status before starting another run.
 
 ## Tracked tasks and routine options
 
 - **Tracked tasks:** Assistants and household members track ongoing work in SQLite via
   `/api/tasks` (surfaced in Today with `working`, `needs_input`, `ready_for_review`, and `done`
-  states). Only household members can complete or reopen tasks. The sender can retry
+  states). Only members complete or reopen tasks. **Assign** and **Ask to resume** send
+  the task and notes in chat. Edits and **Reopen** only update tracking. The sender can retry
   unconfirmed or failed assignments from Today without adding feedback twice.
   Schedule, change or clear a follow-up in Today. Follow-ups appear when due and inform the
   assistant's enabled check-ins and morning brief. For an exact-time alert, use an alarm.
 - **Memory & skills:** Assistant settings > **Memory & learning** manages editable SQLite memory
   and skills injected into the assistant's system prompt.
 - **Routine Advanced options:** select skills, provider/model pin, toolsets, scripts, script-only
-  mode (skips the script's model call, though chat delivery still runs a model turn), timezone,
+  mode (skips the script's model call, though chat delivery still runs a model turn),
   quiet hours, missed-run policy, and context from the same assistant's other routines (cycles and
   cross-assistant sources are refused).

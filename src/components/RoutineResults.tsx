@@ -85,7 +85,7 @@ export function RoutineResults({
           Close
         </Button>
       </div>
-      <p className="muted">Recent runs saved by WildBots, including scheduled runs and trials.</p>
+      <p className="muted">Recent scheduled and manual runs saved by WildBots.</p>
       {error && <FormMessage tone="error">{error}</FormMessage>}
       {save.notice && <FormMessage tone="notice">{save.notice}</FormMessage>}
       {loading && <p role="status">Loading routine history…</p>}

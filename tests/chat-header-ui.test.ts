@@ -42,7 +42,7 @@ const render = async (presentation: "simple" | "advanced", selected: Bot = bot) 
 };
 const chip = () => mount.container.querySelector<HTMLButtonElement>(".chat-model > button");
 
-it("shows the model's display name with its provider mark under the name in Advanced, as a control apart from the identity button", async () => {
+it("shows the model's display name with its provider mark beside the name in Advanced, as a control apart from the identity button", async () => {
   await render("advanced");
   expect(chip()?.textContent).toBe("Claude Opus 5.5");
   expect(chip()?.querySelector("[data-provider-icon]")?.getAttribute("data-provider-icon")).toBe(
@@ -52,7 +52,7 @@ it("shows the model's display name with its provider mark under the name in Adva
   expect(chip()?.title).toBe("anthropic / claude-opus-5-5");
   // A button inside a button is invalid, so the chip must sit beside the identity button.
   expect(chip()?.closest(".chat-identity")).toBeNull();
-  expect(mount.container.querySelector(".chat-identity")?.textContent).toBe("Ranch hand");
+  expect(mount.container.querySelector(".chat-name")?.textContent).toBe("Ranch hand");
 });
 it("opens details from the avatar too, while the name button stays the one control to tab to", async () => {
   const onDetails = vi.fn();
@@ -87,7 +87,7 @@ it("opens details from the avatar too, while the name button stays the one contr
 it("never shows the model in Simple", async () => {
   await render("simple");
   expect(chip()).toBeNull();
-  expect(mount.container.textContent).toContain("Shared with your household");
+  expect(mount.container.querySelector(".chat-audience")?.textContent).toBe("Household");
   expect(mount.container.textContent).not.toMatch(/Claude|opus|anthropic/i);
 });
 it("falls back to the model identifier when the server sent no display name", async () => {
@@ -116,3 +116,23 @@ it("keeps the chip but disables it while the connection is lost", async () => {
   });
   expect(chip()?.disabled).toBe(true);
 });
+
+it.each(["simple", "advanced"] as const)(
+  "keeps the audience in the details target in %s mode",
+  async (presentation) => {
+    for (const [selected, audience] of [
+      [bot, "Household"],
+      [{ ...bot, shared: false }, "Household"],
+      [
+        { ...bot, name: "An assistant with a really long name", shared: false, ownerId: "me" },
+        "Only you",
+      ],
+    ] as const) {
+      await render(presentation, selected);
+      const target = mount.container.querySelector(".chat-identity")!;
+      expect(target.querySelector(".chat-audience")?.textContent).toBe(audience);
+      expect(target.querySelector(".chat-identity-avatar")).not.toBeNull();
+      expect(target.querySelector("button")).toBeNull();
+    }
+  },
+);

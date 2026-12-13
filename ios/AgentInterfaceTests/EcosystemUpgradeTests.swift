@@ -162,6 +162,70 @@ import os
     XCTAssertEqual(freshOutcome, .cancelled)
   }
 
+  func testConfirmationChecksAgainAfterVaultUnlockAndOnlyApprovalRequiresAuthentication() async throws {
+    let auth = FakeBiometrics()
+    let gate = BiometricGate(authenticator: auth, defaults: isolatedDefaults())
+    let item = ActionConfirmation(id: "c", botId: "ranch", kind: "payment", title: "Pay", summary: "$25", status: "pending")
+    let server = FakeServer { request in
+      if request.url?.path == "/api/confirmations" {
+        return .init(body: #"{"confirmations":[{"id":"c","botId":"ranch","botName":"Ranch","kind":"payment","title":"Pay","summary":"$25","status":"pending"}]}"#)
+      }
+      return .init()
+    }
+    let context = RequestContext(api: server.api(), scope: "one", isCurrent: { true })
+    _ = await gate.setEnabled(true, for: "one")
+    _ = await gate.verify(reason: "Vault", scope: "one")
+    let prompts = auth.prompts.count
+    auth.nextOutcome = .cancelled
+    do {
+      try await context.decideConfirmation(item, decision: .approved, gate: gate)
+      XCTFail("Cancelled authentication must leave the payment pending")
+    } catch is StaleRequest {}
+    XCTAssertTrue(server.requests.isEmpty)
+    XCTAssertEqual(auth.prompts.count, prompts + 1)
+    try await context.decideConfirmation(item, decision: .declined, note: " Wait ", gate: gate)
+    XCTAssertEqual(auth.prompts.count, prompts + 1)
+    XCTAssertEqual(try server.lastJSON() as? [String: String], ["decision": "declined", "note": "Wait"])
+    auth.nextOutcome = .authenticated
+    try await context.decideConfirmation(item, decision: .approved, gate: gate)
+    XCTAssertEqual(auth.prompts.count, prompts + 2)
+    XCTAssertEqual(server.requests.map { $0.httpMethod }, ["POST", "GET", "POST"])
+    XCTAssertEqual(server.requests.first { $0.httpMethod == "GET" }?.url?.query, "confirmationId=c")
+    XCTAssertEqual(try server.lastJSON()["decision"] as? String, "approved")
+  }
+
+  func testApprovalCannotSurviveClientReplacementOrAChangedPendingRequest() async throws {
+    let auth = FakeBiometrics()
+    let gate = BiometricGate(authenticator: auth, defaults: isolatedDefaults())
+    let server = FakeServer()
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = server.api()
+    store.bootstrap = try sampleBootstrap()
+    defer { store.suspend() }
+    let item = ActionConfirmation(id: "c", botId: "ranch", kind: "send_email", title: "Email", summary: "A", status: "pending")
+    _ = await gate.setEnabled(true, for: store.scope)
+    auth.holdNext = true
+    let task = Task {
+      await store.attempt { try await $0.decideConfirmation(item, decision: .approved, gate: gate) }
+    }
+    try await until { auth.isHolding }
+    store.api = server.api(token: "replacement")
+    auth.resumeHeld(with: .authenticated)
+    let result = await task.value
+    XCTAssertNil(result)
+    XCTAssertTrue(server.requests.isEmpty)
+    let context = RequestContext(api: server.api(), scope: try XCTUnwrap(store.scope), isCurrent: { true })
+    for body in [#"{"confirmations":[]}"#, #"{"confirmations":[{"id":"c","botId":"ranch","kind":"send_email","title":"Email","summary":"B","status":"pending"}]}"#] {
+      server.reply = .init(body: body)
+      do {
+        try await context.decideConfirmation(item, decision: .approved, gate: gate)
+        XCTFail("An expired or changed request must not be approved")
+      } catch let error as APIError { XCTAssertEqual(error.status, 409) }
+    }
+    XCTAssertEqual(server.requests.map { $0.httpMethod }, ["GET", "GET"])
+  }
+
   // MARK: 2. Apple Watch Companion Bridge
 
   @MainActor private final class FakeWatchTransport: WatchTransport {
@@ -695,6 +759,9 @@ import os
     routine.nextRunAt = ServerDate.string(future)
     manager.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
     await manager.reconcile(routines: [routine], scope: "scope-1")
+    XCTAssertTrue(backend.liveIds.isEmpty, "A paused recipe must not ring even with a cached next run and an alarm opt-in")
+    routine.enabled = true
+    await manager.reconcile(routines: [routine], scope: "scope-1")
     XCTAssertEqual(backend.liveIds.count, 1)
 
     // Simulate app relaunch with a brand-new manager sharing the same defaults and backend.
@@ -712,6 +779,34 @@ import os
   }
 
   // MARK: 9. Secondary iPad Window (bounded turns=20 & idempotent retry)
+
+  func testSecondaryChatFollowsQuestionsSecurePromptsAndDecisionsUntilResolved() async throws {
+    let responses = OSAllocatedUnfairLock(initialState: [
+      #""attention":[{"id":"q","kind":"clarify","title":"When?","detail":"Pick a time"}]"#,
+      #""attention":[{"id":"s","kind":"secure","title":"Sign in","detail":"Use the vault"}]"#,
+      #""confirmations":[{"id":"c","botId":"kitchen","status":"pending","title":"Send?","summary":"Email"}]"#,
+      #""attention":[],"confirmations":[]"#
+    ])
+    let server = FakeServer { _ in
+      let payload = responses.withLock { $0.removeFirst() }
+      return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"files":[],"approvals":[],\#(payload)}"#)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = server.api(token: "tok")
+    store.bootstrap = try sampleBootstrap()
+    let model = SecondaryChatModel(botId: "kitchen")
+    for expected in ["clarify", "secure"] {
+      await model.load(using: store)
+      XCTAssertTrue(model.needsReview, model.error ?? "Missing attention")
+      XCTAssertEqual(model.conversation?.attention?.first?.kind, expected)
+    }
+    await model.load(using: store)
+    XCTAssertTrue(model.needsReview)
+    XCTAssertEqual(model.conversation?.confirmations?.first?.id, "c")
+    await model.load(using: store)
+    XCTAssertFalse(model.needsReview)
+  }
 
   func testSecondaryChatUsesBoundedTurnsAndReusesRequestIdOnRetry() async throws {
     let failNextPost = OSAllocatedUnfairLock(initialState: true)
@@ -1097,8 +1192,10 @@ import os
 
     let future = Date().addingTimeInterval(600)
     var r1 = Routine.empty(botId: "kitchen").with(id: "rt-1", name: "First")
+    r1.enabled = true
     r1.nextRunAt = ServerDate.string(future)
     var r2 = Routine.empty(botId: "kitchen").with(id: "rt-2", name: "Second")
+    r2.enabled = true
     r2.nextRunAt = ServerDate.string(future)
     manager.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
     manager.setRoutineEnabled(true, routineId: "rt-2", for: "scope-1")

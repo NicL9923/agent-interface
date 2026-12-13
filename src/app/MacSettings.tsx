@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { request } from "../client-api";
+import { ApiError, request } from "../client-api";
 import { SettingsConfirmation } from "../components/SettingsConfirmation";
 import { Button } from "../components/ui/button";
 import type { LinkedMac } from "../shared/mac";
@@ -39,57 +39,42 @@ function macPermissionsSummary(mac: LinkedMac): string {
   return parts.join(" · ");
 }
 
-/**
- * The person's Macs linked with WildBots for Mac, each with Revoke. Hidden while the server has
- * Mac links turned off, and while the list cannot be read: Settings stays usable either way.
- */
+/** Mount per account so a prior member's device names never survive a switch. */
 export function MacSettings() {
   const [macs, setMacs] = useState<LinkedMac[] | null>(null);
+  const [checked, setChecked] = useState<Date>();
+  const [failed, setFailed] = useState(false);
   const [revoking, setRevoking] = useState<LinkedMac | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const fetchMacs = useCallback(async () => {
-    const listed = await request("GET /mac/devices");
-    setMacs(listed.available ? listed.devices : null);
-  }, []);
   const load = useCallback(
-    async (explicit = false) => {
-      if (explicit) {
-        setRefreshing(true);
-        setError("");
-      }
-      try {
-        await fetchMacs();
-      } catch (failure) {
-        setMacs((current) => current);
-        if (explicit) {
-          setError(
-            failure instanceof Error
-              ? failure.message
-              : "Could not refresh linked Macs. Try again.",
-          );
-        }
-      } finally {
-        if (explicit) setRefreshing(false);
-      }
-    },
-    [fetchMacs],
+    (signal?: AbortSignal) =>
+      request("GET /mac/devices", { signal })
+        .then((listed) => {
+          if (signal?.aborted) return;
+          setMacs(listed.available ? listed.devices : null);
+          setChecked(new Date());
+          setFailed(false);
+        })
+        .catch((failure: unknown) => {
+          if (signal?.aborted) return;
+          if (failure instanceof ApiError && failure.status === 404) {
+            setMacs(null);
+            setFailed(false);
+          } else setFailed(true);
+        })
+        .finally(() => {
+          if (!signal?.aborted) setRefreshing(false);
+        }),
+    [],
   );
   useEffect(() => {
     const controller = new AbortController();
-    void request("GET /mac/devices", { signal: controller.signal })
-      .then((listed) => {
-        if (!controller.signal.aborted) setMacs(listed.available ? listed.devices : null);
-      })
-      .catch(() => {
-        /* Initial probe fails quietly when Mac linking is unavailable. */
-      });
-    return () => {
-      controller.abort();
-    };
-  }, []);
-  if (!macs) return null;
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+  if (!macs && !failed) return null;
   const revoke = async (mac: LinkedMac) => {
     setBusy(true);
     setError("");
@@ -102,7 +87,8 @@ export function MacSettings() {
         failure instanceof Error ? failure.message : "The Mac could not be unlinked. Try again.",
       );
       setRevoking(null);
-      void load(false);
+      setRefreshing(true);
+      await load();
     } finally {
       setBusy(false);
     }
@@ -115,46 +101,64 @@ export function MacSettings() {
           type="button"
           className="ghost compact"
           disabled={refreshing || busy}
-          onClick={() => void load(true)}
+          onClick={() => {
+            setError("");
+            setRefreshing(true);
+            void load();
+          }}
         >
-          {refreshing ? "Refreshing…" : "Refresh"}
+          {refreshing ? "Refreshing…" : failed ? "Retry" : "Refresh"}
         </Button>
       </div>
-      <div className="settings-group" role="group" aria-label="Linked Macs">
-        {macs.length === 0 ? (
-          <div className="settings-row">
-            <span className="row-text">
-              <span className="row-label">No Macs linked</span>
-              <small>
-                Link one with WildBots for Mac so your personal assistants can work on it.
-              </small>
-            </span>
-          </div>
-        ) : (
-          macs.map((mac) => {
-            const details = macDetails(mac);
-            const permissions = macPermissionsSummary(mac);
-            return (
-              <div className="settings-row" key={mac.id}>
-                <span className="row-text">
-                  <span className="row-label">{mac.name}</span>
-                  <small>{macStatus(mac)}</small>
-                  {details && <small>{details}</small>}
-                  {permissions && <small>{permissions}</small>}
-                </span>
-                <Button
-                  type="button"
-                  className="danger"
-                  id={`revoke-${mac.id}`}
-                  onClick={() => setRevoking(mac)}
-                >
-                  Revoke
-                </Button>
-              </div>
-            );
-          })
-        )}
-      </div>
+      {failed && (
+        <p className="settings-footnote" role="status">
+          Couldn’t load Macs.
+          {macs && checked && (
+            <>
+              {" "}
+              Last updated <time dateTime={checked.toISOString()}>{checked.toLocaleString()}</time>.
+            </>
+          )}
+        </p>
+      )}
+      {macs && (
+        <div className="settings-group" role="group" aria-label="Linked Macs">
+          {macs.length === 0 ? (
+            <div className="settings-row">
+              <span className="row-text">
+                <span className="row-label">No Macs linked</span>
+                <small>
+                  Link one with WildBots for Mac so your personal assistants can work on it.
+                </small>
+              </span>
+            </div>
+          ) : (
+            macs.map((mac) => {
+              const details = macDetails(mac);
+              const permissions = macPermissionsSummary(mac);
+              return (
+                <div className="settings-row" key={mac.id}>
+                  <span className="row-text">
+                    <span className="row-label">{mac.name}</span>
+                    {!failed && <small>{macStatus(mac)}</small>}
+                    {details && <small>{details}</small>}
+                    {permissions && <small>{permissions}</small>}
+                  </span>
+                  <Button
+                    type="button"
+                    className="danger"
+                    disabled={refreshing || busy}
+                    id={`revoke-${mac.id}`}
+                    onClick={() => setRevoking(mac)}
+                  >
+                    Revoke
+                  </Button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
       {error && (
         <p className="settings-footnote" role="alert">
           {error}

@@ -1,6 +1,7 @@
 import { memo, useId, useState } from "react";
 import { request } from "../client-api";
 import { cn } from "../lib/utils";
+import { markdownPlain } from "../shared/plain-text";
 import { routeUrl } from "../shared/api";
 import { runStatusLabel, runTone, type RoutineRun } from "../shared/routine-runs";
 import { useAction } from "../app/use-action";
@@ -55,13 +56,14 @@ export const RoutineRunCard = memo(function RoutineRunCard({
     },
   );
   const save = useAction();
-  const preview = (
+  const rawPreview = (
     run.status === "skipped"
       ? run.skipReason
       : run.status === "failed"
         ? run.error || run.preview
         : run.preview
   )?.trim();
+  const preview = rawPreview && markdownPlain(rawPreview);
   const dotClass = cn(
     "run-dot inline-block flex-none rounded-full bg-[var(--run-color)]",
     (tone === "unknown" || tone === "running") &&
@@ -90,7 +92,11 @@ export const RoutineRunCard = memo(function RoutineRunCard({
         aria-controls={body}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className={cn(dotClass, "mt-[5px] h-2.5 w-2.5")} aria-hidden="true" />
+        {tone === "succeeded" ? (
+          <Icon name="check" size={16} className="run-success mt-0.5 text-[var(--run-color)]" />
+        ) : (
+          <span className={cn(dotClass, "mt-[5px] h-2.5 w-2.5")} aria-hidden="true" />
+        )}
         <span className="routine-run-heading grid min-w-0 gap-0.5">
           <span className="routine-run-name text-sm font-[650] [overflow-wrap:anywhere]">
             {run.routineName}
@@ -108,7 +114,7 @@ export const RoutineRunCard = memo(function RoutineRunCard({
             <When value={at} inline />
           </span>
           {!open && preview && (
-            <span className="routine-run-preview truncate text-[0.8125rem] text-muted-text">
+            <span className="routine-run-preview line-clamp-2 [overflow-wrap:anywhere] text-[0.8125rem] text-muted-text">
               {preview}
             </span>
           )}

@@ -5,6 +5,8 @@ import { Button } from "./ui/button";
 export function SettingsConfirmation({
   title,
   detail,
+  error,
+  blockDismiss = false,
   confirmLabel,
   cancelLabel = "Keep editing",
   danger = false,
@@ -16,6 +18,8 @@ export function SettingsConfirmation({
 }: {
   title: string;
   detail: string;
+  error?: string;
+  blockDismiss?: boolean;
   confirmLabel: string;
   cancelLabel?: string;
   danger?: boolean;
@@ -38,17 +42,22 @@ export function SettingsConfirmation({
       onCancel={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onCancel();
+        if (!blockDismiss) onCancel();
       }}
       onClose={(event) => {
         event.stopPropagation();
-        onCancel();
+        if (!blockDismiss) onCancel();
       }}
     >
       <h2 id={titleId}>{title}</h2>
       <p id={detailId}>{detail}</p>
+      {error && (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      )}
       <div className="actions">
-        <Button data-confirm-default onClick={onCancel}>
+        <Button data-confirm-default disabled={blockDismiss} onClick={onCancel}>
           {cancelLabel}
         </Button>
         <Button className={danger ? "danger" : "primary"} disabled={busy} onClick={onConfirm}>

@@ -226,6 +226,13 @@ export class SecretRepository {
     );
   }
 
+  /** Inspect key precedence across assistants without decrypting another member's secrets. */
+  scopesForName(name: string): SecretScope[] {
+    return this.db
+      .prepare("SELECT scope_kind AS kind, scope_id AS id FROM bot_secrets WHERE name=?")
+      .all(name) as SecretScope[];
+  }
+
   /** Returns metadata (never plaintext value) for a single secret by canonical row ID. */
   getSecretById(id: string): SecretMetadata | undefined {
     const trimmed = id.trim();

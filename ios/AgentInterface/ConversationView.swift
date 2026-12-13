@@ -395,6 +395,7 @@ struct ConversationView: View {
   @Environment(AppStore.self) var store
   @Environment(\.colorScheme) var scheme
   @Environment(\.horizontalSizeClass) var sizeClass
+  @Environment(\.dynamicTypeSize) var chatTextSize
   @Environment(\.accessibilityReduceMotion) var reduceMotion
   let reachability = NetworkReachability.shared
   /// Scroll positions and other values the screen never draws. A plain reference, not observed, so
@@ -503,6 +504,18 @@ struct ConversationView: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      if chatTextSize > .xLarge {
+        // The navigation bar has a fixed height. Give the audience its own scalable row.
+        HStack(spacing: 8) {
+          Image(systemName: bot.hasPrivateAudience ? "lock" : "person.2")
+            .accessibilityHidden(true)
+          Text(bot.chatAudience)
+            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("chatAudience")
+        }
+        .font(.caption.weight(.semibold)).foregroundStyle(Color.primary)
+        .padding(.horizontal).padding(.vertical, 4)
+      }
       modelBar
       banners
       if findOpen { findBar }

@@ -1,9 +1,9 @@
 import Network
 import SwiftUI
 
-enum HomeDestination { case conversation, today, room, find }
-/// A screen pushed over home on iPhone. Home is the stack's root; everything else is one push away.
-enum HomeRoute: Hashable { case chat, today, room, search }
+enum HomeDestination { case conversation, today, outputs, room, find }
+/// The iPhone stack starts at home. On iPad its first list is the detail column's root.
+enum HomeRoute: Hashable { case chat, today, outputs, room, search }
 
 /// Keeps the system prominent control while pairing its label with the app's accent color.
 struct AccentProminentButtonStyle: PrimitiveButtonStyle {
@@ -48,6 +48,7 @@ struct RootView: View {
   @State private var sharedCapture: SharedCapture?
   @Environment(\.scenePhase) private var scenePhase
   @State private var path: [HomeRoute] = []
+  @State private var discovery = DiscoverySession()
   @State private var initialScope: String?
   @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
   @State private var compactColumn: NavigationSplitViewColumn = .sidebar
@@ -57,6 +58,8 @@ struct RootView: View {
   #endif
   @State private var quickSettingsRequested = false
   @State private var quickUsageRequested = false
+  @State private var quickAction: MainAction?
+  @State private var mainAction: MainAction?
   var body: some View {
     Group {
       if store.bootstrap == nil {
@@ -67,9 +70,17 @@ struct RootView: View {
     }
     .background(Palette.surface(scheme))
     .background { AppBadgeSync() }
+    .background {
+      if let main = store.mainAssistant, let scope = store.scope, let user = store.bootstrap?.user,
+        MainAssistant.eligible(main, userId: user.id) {
+        let target = MainAssistantTarget(scope: scope, botId: main.id)
+        MainActionPresenter(main: main, target: target, action: $mainAction).id(target)
+      }
+    }
     .sheet(isPresented: $quickSwitcherOpen, onDismiss: {
       if quickSettingsRequested { quickSettingsRequested = false; preferencesOpen = true }
       if quickUsageRequested { quickUsageRequested = false; usageOpen = true }
+      if let quickAction { self.quickAction = nil; mainAction = quickAction }
     }) {
       QuickSwitcher(choose: go).appStore(store).coveringChat(store)
     }
@@ -91,7 +102,10 @@ struct RootView: View {
     #endif
     .onChange(of:store.sessionExpired) { _,_ in checkShares() }
     .onChange(of:scenePhase) { _, phase in if phase == .active { checkShares() } }
-    .onChange(of:store.scope) { _, scope in scopeChanged(scope) }
+    .onChange(of:store.scope) { _, scope in
+      mainAction = nil; quickAction = nil; discovery = DiscoverySession(); scopeChanged(scope)
+    }
+    .onChange(of: store.mainAssistant?.id) { _, _ in mainAction = nil; quickAction = nil }
     // Initial too: a notification or Siri can ask before this view first appears.
     .onChange(of: store.todayRequest, initial: true) { _, request in if request != nil { store.todayRequest = nil; destination = .today; path = [.today]; compactColumn = .detail } }
     .onChange(of: store.searchRequest, initial: true) { _, request in
@@ -150,19 +164,31 @@ struct RootView: View {
     NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $compactColumn) {
       BotListView(
         destination: destination, openedRoomId: openedRoom?.id, openPreferences: { preferencesOpen = true }, openUsage: { usageOpen = true }, edit: { settingsBot = $0 }, create: { creatingBot = true },
-        openBot: { destination = .conversation; compactColumn = .detail },
-        openToday: { destination = .today; compactColumn = .detail },
+        openBot: { destination = .conversation; path = [.chat]; compactColumn = .detail },
+        openToday: { destination = .today; path = [.today]; compactColumn = .detail },
+        openOutputs: { destination = .outputs; path = [.outputs]; compactColumn = .detail },
+        mainAction: $mainAction,
         openRoom: { open($0) }, newGroup: { creatingGroup = true }, creatingGroup: creatingGroup,
-        openDiscovery: { destination = .find; compactColumn = .detail })
+        openDiscovery: openDiscovery)
     } detail: { detail }
   }
   @ViewBuilder private var detail: some View {
-    if destination == .find {
-      DiscoveryView()
+    if let root = path.first, root == .search || root == .today || root == .outputs {
+      // Keep the list alive while the source conversation is pushed above it.
+      NavigationStack(path: Binding(get: { Array(path.dropFirst()) }, set: { steps in
+        guard path.first == root else { return }
+        path = [root] + steps
+        switch path.last {
+        case .search: destination = .find
+        case .today: destination = .today
+        case .outputs: destination = .outputs
+        default: destination = .conversation
+        }
+      })) {
+        pushed(root).navigationDestination(for: HomeRoute.self) { pushed($0) }
+      }.id(root)
     } else if destination == .room, let room = openedRoom {
       GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false).id(room.id)
-    } else if destination == .today {
-      TodayView(openBot: { destination = .conversation; compactColumn = .detail })
     } else if let bot = store.bot {
       ConversationView(bot: bot, edit: { settingsBot = bot }).id(bot.id)
     } else if store.bootstrap?.bots.isEmpty == true {
@@ -172,6 +198,23 @@ struct RootView: View {
         "Choose an assistant", systemImage: "bubble.left.and.bubble.right",
         description: Text("Your assistants keep their conversations here."))
     }
+  }
+  private var today: some View {
+    TodayView(openBot: { destination = .conversation; compactColumn = .detail; openChat() })
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Menu {
+            if let main = store.mainAssistant, let user = store.bootstrap?.user, MainAssistant.eligible(main, userId: user.id) {
+              Button("Brain dump", systemImage: "sparkles") { mainAction = .capture }
+            }
+            Button("Outputs", systemImage: "doc.text") {
+              destination = .outputs
+              path = [.today, .outputs]
+              compactColumn = .detail
+            }
+          } label: { Label("Today actions", systemImage: "ellipsis.circle") }
+        }
+      }
   }
   private var sheets: RootSheets {
     RootSheets(store: store, sharedCapture: $sharedCapture, settingsBot: $settingsBot, creatingBot: $creatingBot, creatingGroup: $creatingGroup, preferencesOpen: $preferencesOpen, usageOpen: $usageOpen,
@@ -215,7 +258,7 @@ struct RootView: View {
     if settingsBot?.id == id { settingsBot = nil }
     if store.routineResult?.botId == id { store.routineResult = nil }
     // Only a person looking at its conversation is taken home; Today and the other views stay.
-    if UIDevice.current.userInterfaceIdiom == .phone { path.removeAll { $0 == .chat } }
+    path.removeAll { $0 == .chat }
     if destination == .conversation { compactColumn = .sidebar }
     // Handled: losing the same assistant again later is a new change.
     store.leftBotId = nil
@@ -224,9 +267,10 @@ struct RootView: View {
   private func open(_ room: GroupRoom) {
     openedRoom = room
     destination = .room
-    if UIDevice.current.userInterfaceIdiom == .phone { path = [.room] } else { compactColumn = .detail }
+    path = [.room]; compactColumn = .detail
   }
   private func accountChanged() {
+    discovery = DiscoverySession()
     openedRoom = nil
     destination = .conversation
     path = []
@@ -245,21 +289,28 @@ struct RootView: View {
         edit: { settingsBot = $0 }, create: { creatingBot = true },
         openBot: { destination = .conversation; path = [.chat] },
         openToday: { path = [.today] },
+        openOutputs: { path = [.outputs] },
+        mainAction: $mainAction,
         openRoom: { open($0) }, newGroup: { creatingGroup = true }, creatingGroup: creatingGroup,
-        openDiscovery: { path = [.search] })
+        openDiscovery: openDiscovery)
         .navigationDestination(for: HomeRoute.self) { route in pushed(route) }
     }
   }
   @ViewBuilder private func pushed(_ route: HomeRoute) -> some View {
     switch route {
-    case .today: TodayView(openBot: { destination = .conversation; openChat() })
+    case .today: today
+    case .outputs: OutputsView().id(store.publishableScope)
     case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false).id(room.id) }
-    case .search: DiscoveryView()
+    case .search: DiscoveryView(session: discovery).id(ObjectIdentifier(discovery))
     case .chat:
       if let bot = store.bot {
         ConversationView(bot: bot, edit: { settingsBot = bot }).id(bot.id)
       }
     }
+  }
+  private func openDiscovery(_ tab: String) {
+    discovery.tab = tab
+    destination = .find; path = [.search]; compactColumn = .detail
   }
   /// A chat opens over the screen that asked for it, so Back returns to Today or the search
   /// results. Only one chat is ever in the stack; opening another replaces it.
@@ -288,16 +339,17 @@ struct RootView: View {
   /// Where the quick switcher sends the person, the same way home's links and rows do.
   private func go(_ target: QuickSwitchTarget) {
     quickSwitcherOpen = false
-    let phone = UIDevice.current.userInterfaceIdiom == .phone
     switch target {
     case .bot(let id):
       let selection = store.prepareSelection(id, navigate: false)
       destination = .conversation
-      if phone { path = [.chat] } else { compactColumn = .detail }
+      path = [.chat]; compactColumn = .detail
       Task { await store.completeSelection(selection) }
     case .settings: quickSettingsRequested = true
     case .usage: quickUsageRequested = true
     case .today: destination = .today; path = [.today]; compactColumn = .detail
+    case .outputs: destination = .outputs; path = [.outputs]; compactColumn = .detail
+    case .mainAction(let action): quickAction = action
     case .room(let id):
       if let room = store.groupCatalog?.rooms.first(where: { $0.id == id }) { open(room) }
     case .search: store.searchFocusPending = true; destination = .find; path = [.search]; compactColumn = .detail
@@ -499,11 +551,13 @@ struct BotListView: View {
   var create: () -> Void
   var openBot: () -> Void
   var openToday: () -> Void
+  var openOutputs: () -> Void
+  @Binding var mainAction: MainAction?
   var openRoom: (GroupRoom) -> Void
   var newGroup: () -> Void
   /// True while the new-group sheet is up, so a request it leaves saved shows here once it closes.
   var creatingGroup = false
-  var openDiscovery: () -> Void
+  var openDiscovery: (String) -> Void
   @State private var checkingConnection = false
   /// The assistant a new home section is being named for.
   @State private var sectionFor: Bot?
@@ -541,11 +595,23 @@ struct BotListView: View {
           let bots = filtering && !ignoringFocus ? focused : bootstrap.bots
           if filtering { focusBanner(showing: focused.count, of: bootstrap.bots.count) }
           // The main assistant leads home, above the pinned ones; without one, home suggests choosing.
-          if let main = bootstrap.preferences.mainAssistant(bots) { mainRow(main) }
-          else if bootstrap.preferences.mainSuggestionDismissed != true && !bootstrap.bots.isEmpty {
+          let rows = bootstrap.homeRows(in: bots)
+          if let main = bootstrap.preferences.mainAssistant(bots) {
+            VStack(alignment: .leading, spacing: 6) {
+              mainRow(main)
+              if MainAssistant.eligible(main, userId: bootstrap.user.id), store.scope != nil {
+                MainAssistantActions(action: $mainAction)
+                ForEach(rows.topics) { topic in
+                  if let bot = bots.first(where: { $0.id == topic.botId }) {
+                    topicRow(topic, bot: bot).padding(.leading, 18)
+                  }
+                }
+              }
+            }
+          } else if bootstrap.preferences.mainSuggestionDismissed != true && !bootstrap.bots.isEmpty {
             MainSuggestionCard { choosingMain = true }
           }
-          let pinned = bootstrap.preferences.pinnedAssistants(bots)
+          let pinned = bootstrap.preferences.pinnedAssistants(rows.roster)
           if !pinned.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: pinnedMinimum), spacing: 8, alignment: .top)], alignment: .center, spacing: 12) {
               ForEach(pinned) { bot in pinnedTile(bot) }
@@ -557,7 +623,7 @@ struct BotListView: View {
             HStack(spacing: 10) { householdLinks }
             VStack(alignment: .leading, spacing: 8) { householdLinks }
           }
-          let assistantGroups = bootstrap.preferences.assistantGroups(bots)
+          let assistantGroups = bootstrap.preferences.assistantGroups(rows.roster)
           let rooms = GroupRows.ordered(store.groupCatalog?.rooms ?? [])
           let hasChats = !rooms.isEmpty || pendingGroup != nil
           ForEach(assistantGroups) { group in
@@ -585,7 +651,7 @@ struct BotListView: View {
     // Saving the offline library waits while home is dragged or decelerating.
     .modifier(OfflineWritesWaitForScroll())
     .background(homeBackground).accessibilityIdentifier("assistantHome")
-      .sheet(isPresented: $choosingMain) { MainAssistantPicker(makePersonal: edit).appStore(store) }
+      .sheet(isPresented: $choosingMain) { MainAssistantPicker().id(store.scope).appStore(store) }
       .navigationTitle("Your assistants").navigationBarTitleDisplayMode(.inline).homeTitleHidden()
       .legacyToolbarBackground(homeBackground)
       .bareToolbarItem(.topBarLeading) { accountButton }
@@ -594,14 +660,19 @@ struct BotListView: View {
           ToolbarItem(placement: .topBarLeading) { syncPill }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-          Button(action: openDiscovery) { Image(systemName: "magnifyingglass") }
+          Button { openDiscovery("search") } label: { Image(systemName: "magnifyingglass") }
             .accessibilityLabel("Search & saved").accessibilityIdentifier("openDiscovery")
-          if canMakeGroup {
+          if canMakeGroup || showsMainActions {
             Menu {
               Button { createOrExplain() } label: { Label("New assistant", systemImage: "plus") }.accessibilityIdentifier("newAssistant")
-              Button { newGroup() } label: { Label("New group chat", systemImage: "bubble.left.and.bubble.right") }
-                .disabled(groupHint != nil).accessibilityIdentifier("newGroup")
-              if let groupHint { Text(groupHint) }
+              if showsMainActions {
+                Button { mainAction = .channel } label: { Label("New topic channel", systemImage: "number") }
+              }
+              if canMakeGroup {
+                Button { newGroup() } label: { Label("New group chat", systemImage: "bubble.left.and.bubble.right") }
+                  .disabled(groupHint != nil).accessibilityIdentifier("newGroup")
+                if let groupHint { Text(groupHint) }
+              }
             } label: { Image(systemName: "plus") }.accessibilityLabel("New").accessibilityIdentifier("newMenu")
           } else {
             Button(action: createOrExplain) { Image(systemName: "plus") }.accessibilityLabel("New assistant")
@@ -711,6 +782,34 @@ struct BotListView: View {
   }
   @ViewBuilder private var householdLinks: some View {
     Button(action: openToday) { Label("Today", systemImage: "calendar") }.buttonStyle(HomeLinkStyle(selected: destination == .today)).accessibilityIdentifier("openToday")
+    Button(action: openOutputs) { Label("Outputs", systemImage: "doc.text") }.buttonStyle(HomeLinkStyle(selected: destination == .outputs)).accessibilityIdentifier("openOutputs")
+    Button { openDiscovery("automations") } label: { Label("Automations", systemImage: "calendar.badge.clock") }
+      .buttonStyle(HomeLinkStyle(selected: false)).accessibilityIdentifier("openAutomations")
+  }
+  private var showsMainActions: Bool {
+    guard let boot = store.bootstrap, let main = store.mainAssistant, store.scope != nil,
+      MainAssistant.eligible(main, userId: boot.user.id) else { return false }
+    return ignoringFocus || store.focus.shown(boot.bots).contains { $0.id == main.id }
+  }
+  private func topicRow(_ topic: TopicChannel, bot: Bot) -> some View {
+    let unread = store.unread(bot)
+    let activity = state(bot)
+    let selected = selectionVisible && destination == .conversation && bot.id == store.selectedBotId
+    return Button { open(bot) } label: {
+      HStack(spacing: 8) {
+        Image(systemName: "number").foregroundStyle(Palette.accent).accessibilityHidden(true)
+        if unread { UnreadDot() }
+        VStack(alignment: .leading, spacing: 3) {
+          Text(topic.topic.isEmpty ? bot.name : topic.topic).font(.subheadline.weight(unread ? .bold : .medium))
+          if activity.captioned { ActivityLabel(state: activity) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        if !typeSize.isAccessibilitySize, let at = bot.lastMessage?.at, let date = ServerDate.parse(at) {
+          AssistantListDate(date: date)
+        }
+      }.padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.homeRow).accessibilityLabel("Topic channel, \(topic.topic)").accessibilityValue(unread ? "Unread" : "")
+      .background(selected ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+      .accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier("channel.\(bot.id)")
   }
   private func sectionTitle(_ title: String) -> some View {
     Text(title).font(.caption.weight(.semibold)).tracking(1.1).textCase(.uppercase)
@@ -782,7 +881,9 @@ struct BotListView: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(12).contentShape(RoundedRectangle(cornerRadius: 18))
-    }.buttonStyle(.homeRow).accessibilityLabel("\(bot.name), main assistant").accessibilityValue(unread ? "Unread" : "")
+    }.buttonStyle(.homeRow).accessibilityLabel("\(bot.name), main assistant")
+      .accessibilityValue([unread ? "Unread" : nil, activity.captioned ? activity.label : bot.lastMessage?.text]
+        .compactMap { $0 }.joined(separator: ". "))
       .background(Palette.accentSoft.opacity(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 18))
       .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.accent.opacity(0.25)))
       .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])

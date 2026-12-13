@@ -389,6 +389,18 @@ extension AppStore {
     UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
       .first { $0.isKeyWindow } ?? ASPresentationAnchor()
   }
+
+  /// Read account-scoped records once when the sign-out sheet opens, including chats off screen.
+  func hasLocalSignOutWork() -> Bool {
+    guard let draftPrefix = key(.draft, ""), let formPrefix = key(.formReply, "") else { return false }
+    for name in UserDefaults.standard.dictionaryRepresentation().keys {
+      if name.hasPrefix(draftPrefix), let saved: Draft = read(name), saved.dirty == true || saved.otherDraft != nil { return true }
+      if name.hasPrefix(formPrefix), let form: SavedFormReply = read(name), form.elsewhere != true,
+        form.state == "editing" || form.state == "checking" { return true }
+    }
+    return false
+  }
+
   /// Revokes this device's server session, then clears it locally. If the server cannot be
   /// reached the token is kept and this returns false, unless `localOnly` accepts that the
   /// server-side session stays valid until it expires.
@@ -407,9 +419,24 @@ extension AppStore {
         // A session the server already rejected has nothing left to revoke.
         if !((error as? APIError)?.isSessionExpired ?? false) { revoked = false }
         if !revoked && !localOnly {
-          self.error =
-            "Sign-out could not be completed. Reconnect and retry so this device's server session and notifications can be revoked. \(error.localizedDescription)"
-          return false
+          let failure = error as? APIError
+          if failure == nil || failure?.code == "CONNECTION_UNAVAILABLE" || failure?.status == 502 || failure?.status == 504 {
+            do {
+              let _: Bootstrap = try await api.get("/bootstrap?roster=lean")
+            } catch {
+              guard self.api === api, !(error is CancellationError) else { return false }
+              if (error as? APIError)?.isSessionExpired == true { revoked = true }
+              else {
+                self.error = "Couldn’t confirm sign-out. Reconnect and try again."
+                return false
+              }
+            }
+          }
+          guard self.api === api else { return false }
+          if !revoked {
+            self.error = "You’re still signed in. Try again."
+            return false
+          }
         }
       }
       guard self.api === api else { return false }
@@ -419,7 +446,7 @@ extension AppStore {
       UserDefaults.standard.removeObject(forKey: DeviceDefaults.signedInScope)
       replaceClient(token: nil)
       replaced = true
-      if !revoked {
+      if revoked { self.error = nil } else {
         self.error =
           "Signed out on this device only. The server could not be reached, so this device's session stays valid there until it expires, and notifications may still be delivered. Sign in on that server again to revoke it."
       }

@@ -81,7 +81,7 @@ import XCTest
   func testWidgetSnapshotGoesStaleAfterThirtyMinutesOnItsOwnTimeline() {
     let generated = Date(timeIntervalSince1970: 1_800_000_000)
     let snapshot = WidgetSnapshot(scope: "a", generatedAt: generated, assistants: [])
-    XCTAssertFalse(snapshot.isStale(at: generated.addingTimeInterval(29 * 60)))
+    XCTAssertFalse(snapshot.isStale(at: generated.addingTimeInterval(30 * 60 - 1)))
     XCTAssertTrue(snapshot.isStale(at: generated.addingTimeInterval(30 * 60)))
     let now = generated.addingTimeInterval(60)
     XCTAssertEqual(snapshot.timelineDates(now: now), [now, generated.addingTimeInterval(30 * 60)])

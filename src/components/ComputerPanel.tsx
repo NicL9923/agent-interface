@@ -1,6 +1,7 @@
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
+import { createPortal } from "react-dom";
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
 import type RFB from "@novnc/novnc";
@@ -221,7 +222,7 @@ function storeTrackpad(on: boolean) {
   }
 }
 function ownerLabel(status: ComputerStatus | null, controlling: boolean) {
-  if (controlling) return "You have control";
+  if (controlling) return "You control the desktop";
   if (status?.control.kind === "human")
     return status.control.mine
       ? "Watching your desktop session"
@@ -252,6 +253,7 @@ export function ComputerPanel({
   const [terminalStep, setTerminalStep] = useState<"confirm" | "shell" | null>(null);
   const [status, setStatus] = useState<ComputerStatus | null>(null);
   const [statusError, setStatusError] = useState("");
+  const [leaseBar, setLeaseBar] = useState<HTMLDivElement | null>(null);
   // This is an attachment identity, never an authorization token. It lasts only for this signed-in user.
   const viewerId = useRef<string | undefined>(undefined);
 
@@ -362,6 +364,7 @@ export function ComputerPanel({
           <Icon name="close" />
         </Button>
       </header>
+      <div ref={setLeaseBar} className="shrink-0" />
       <div
         className="computer-tabs flex shrink-0 items-center gap-1 border-b border-line px-5 phone:px-2.5"
         role="tablist"
@@ -416,7 +419,13 @@ export function ComputerPanel({
         hidden={tab !== "desktop"}
       >
         {open && desktopOpened && status?.available ? (
-          <DesktopView status={status} onStatus={setStatus} viewerIdRef={viewerId} take={take} />
+          <DesktopView
+            leaseBar={leaseBar}
+            status={status}
+            onStatus={setStatus}
+            viewerIdRef={viewerId}
+            take={take}
+          />
         ) : (
           <Unavailable
             icon="computer"
@@ -566,11 +575,13 @@ function ConfirmIdentity({ onConfirmed }: { onConfirmed: () => void }) {
 }
 
 function DesktopView({
+  leaseBar,
   status,
   onStatus,
   viewerIdRef,
   take,
 }: {
+  leaseBar: HTMLDivElement | null;
   status: ComputerStatus;
   onStatus: (status: ComputerStatus) => void;
   viewerIdRef: React.RefObject<string | undefined>;
@@ -789,60 +800,65 @@ function DesktopView({
       : heldElsewhere
         ? "Take over to use it here."
         : "Take over to use the mouse and keyboard.";
-  return (
-    <div className="computer-view flex min-h-0 flex-1 flex-col">
-      <div className="computer-toolbar flex shrink-0 items-center justify-between gap-4 px-6 py-[15px] phone:gap-2 phone:px-3.5 phone:py-3 [&>button]:min-h-[44px] [&>button]:shrink-0 [&>button]:text-[0.8125rem] phone:[&>button]:px-2.5 phone:[&>button]:text-xs">
-        <div
-          className="computer-ownership grid min-w-0 grid-cols-[8px_minmax(0,1fr)] items-center gap-x-[9px] gap-y-[5px] text-[0.8125rem] phone:text-xs [&>span:not(.computer-state-dot)]:col-start-2 [&>span:not(.computer-state-dot)]:text-xs [&>span:not(.computer-state-dot)]:text-muted-text [&>span:not(.computer-state-dot)]:[overflow-wrap:anywhere] [&_strong]:font-semibold [&_strong]:[overflow-wrap:anywhere]"
-          role="status"
-        >
-          <span
-            className={cn(
-              "computer-state-dot h-[7px] w-[7px] rounded-full bg-muted-text",
-              connection === "connected" && "ready bg-brand",
-            )}
-          />
-          <strong>{ownerLabel(status, controlling)}</strong>
-          <span>{hint}</span>
-        </div>
-        <div className="computer-control-actions flex shrink-0 gap-1.5 [&>button]:min-h-[44px] [&>button]:shrink-0 [&>button]:text-[0.8125rem] phone:[&>button]:px-2.5 phone:[&>button]:text-xs">
-          {touchScreen && (
-            <Button
-              className="icon-button"
-              aria-label="How to use the desktop"
-              aria-haspopup="dialog"
-              onClick={() => setHelpOpen(true)}
-            >
-              <Icon name="help" />
-            </Button>
+  const toolbar = (
+    <div className="computer-toolbar flex shrink-0 items-center justify-between gap-4 px-6 py-[15px] phone:gap-2 phone:px-3.5 phone:py-3 [&>button]:min-h-[44px] [&>button]:shrink-0 [&>button]:text-[0.8125rem] phone:[&>button]:px-2.5 phone:[&>button]:text-xs">
+      <div
+        className="computer-ownership grid min-w-0 grid-cols-[8px_minmax(0,1fr)] items-center gap-x-[9px] gap-y-[5px] text-[0.8125rem] phone:text-xs [&>span:not(.computer-state-dot)]:col-start-2 [&>span:not(.computer-state-dot)]:text-xs [&>span:not(.computer-state-dot)]:text-muted-text [&>span:not(.computer-state-dot)]:[overflow-wrap:anywhere] [&_strong]:font-semibold [&_strong]:[overflow-wrap:anywhere]"
+        role="status"
+      >
+        <span
+          className={cn(
+            "computer-state-dot h-[7px] w-[7px] rounded-full bg-muted-text",
+            connection === "connected" && "ready bg-brand",
           )}
-          {!controlling && status.control.kind === "human" && status.control.mine && (
-            <Button
-              disabled={connection !== "connected" || submitting}
-              onClick={() => void control("release")}
-            >
-              Hand back
-            </Button>
-          )}
+        />
+        <strong>{ownerLabel(status, controlling)}</strong>
+        <span>{ownsControl && error ? error : hint}</span>
+      </div>
+      <div className="computer-control-actions flex shrink-0 gap-1.5 [&>button]:min-h-[44px] [&>button]:shrink-0 [&>button]:text-[0.8125rem] phone:[&>button]:px-2.5 phone:[&>button]:text-xs">
+        {touchScreen && (
           <Button
-            className={controlling ? "" : "primary"}
+            className="icon-button"
+            aria-label="How to use the desktop"
+            aria-haspopup="dialog"
+            onClick={() => setHelpOpen(true)}
+          >
+            <Icon name="help" />
+          </Button>
+        )}
+        {ownsControl && (
+          <Button
+            disabled={connection !== "connected" || submitting}
+            onClick={() => void control("release")}
+          >
+            {submitting ? "Updating…" : "Hand back"}
+          </Button>
+        )}
+        {!controlling && (
+          <Button
+            className="primary"
             disabled={
               connection !== "connected" ||
               submitting ||
               (status.control.kind === "human" && !status.control.mine)
             }
-            onClick={() => void control()}
+            onClick={() => void control("take")}
           >
-            {submitting ? "Updating control…" : controlling ? "Hand back" : "Take over"}
+            {submitting ? "Updating control…" : "Take over"}
           </Button>
-        </div>
+        )}
       </div>
-      {(error || status.reason) && (
+    </div>
+  );
+  return (
+    <div className="computer-view flex min-h-0 flex-1 flex-col">
+      {ownsControl && leaseBar ? createPortal(toolbar, leaseBar) : toolbar}
+      {((!ownsControl && error) || status.reason) && (
         <p
           className="computer-notice m-0 shrink-0 bg-rail px-6 py-2.5 text-xs leading-normal text-attention [overflow-wrap:anywhere] phone:px-3.5"
           role="status"
         >
-          {error || status.reason}
+          {(!ownsControl && error) || status.reason}
         </p>
       )}
       {note && !error && (

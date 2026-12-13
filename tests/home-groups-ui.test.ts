@@ -156,7 +156,7 @@ describe("group chats on home", () => {
       [...container.querySelectorAll(".home-links button")].map((button) =>
         button.textContent?.trim(),
       ),
-    ).toEqual(["Today", "Outputs"]);
+    ).toEqual(["Today", "Outputs", "Automations"]);
     const [fence, supperRow, quietRow] = roomRows();
     expect(fence.querySelector("small")?.textContent).toContain("You: Posts are ordered.");
     expect(supperRow.querySelector("small")?.textContent).toContain(
@@ -206,7 +206,7 @@ describe("group chats on home", () => {
     expect(roomRows()[1].getAttribute("aria-current")).toBe("page");
     expect(container.querySelector(".chat-header h1")?.textContent).toBe("Supper planning");
     expect(container.querySelector(".chat-header p")?.textContent).toBe(
-      "Ranch hand and Kitchen companion",
+      "Household · Ranch hand and Kitchen companion",
     );
     expect(container.querySelector(".group-panel")).not.toBeNull();
     expect(container.querySelector(".composer:not(.group-composer)")).toBeNull();

@@ -19,11 +19,13 @@ import XCTest
     app.buttons["Reset view"].tap()
     XCTAssertTrue(app.webViews.staticTexts["24 days"].waitForExistence(timeout: 5))
   }
-  private func launch(review: Bool = false) -> XCUIApplication {
+  private func launch(review: Bool = false, decisions: Bool = false, retryChecklist: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_EXPERIENCE"] = "1"
+    if retryChecklist { app.launchEnvironment["AGENT_INTERFACE_UI_CHECKLIST_RETRY"] = "1" }
+    if decisions { app.launchEnvironment["AGENT_INTERFACE_UI_DECISIONS"] = "1" }
     if review { app.launchEnvironment["AGENT_INTERFACE_UI_TODAY_REVIEW"] = "1" }
     app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
     app.launch(); return app
@@ -34,6 +36,21 @@ import XCTest
   private func capture(_ app: XCUIApplication, name: String) {
     let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
   }
+  func testChecklistRetainsBothChangesWhenTheFirstWriteFails() {
+    let app = launch(retryChecklist: true)
+    let milk = app.buttons["checklist.groceries.milk"], eggs = app.buttons["checklist.groceries.eggs"]
+    milk.tapWhenReady()
+    eggs.tapWhenReady()
+    let retry = app.buttons["Retry saving"]
+    XCTAssertTrue(retry.waitForExistence(timeout: 8))
+    XCTAssertEqual(milk.value as? String, "Checked")
+    XCTAssertEqual(eggs.value as? String, "Checked")
+    retry.tap()
+    XCTAssertTrue(retry.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(milk.isEnabled && eggs.isEnabled)
+    XCTAssertEqual(eggs.value as? String, "Checked")
+  }
+
   func testInteractiveChecklistMemoryAndRoutineSchedulePreview() {
     let app = launch()
     XCTAssertTrue(app.staticTexts["Grocery checklist"].waitForExistence(timeout: 10))
@@ -62,12 +79,35 @@ import XCTest
     XCTAssertFalse(app.staticTexts["Nothing saved here yet. Add a fact you want this profile to remember."].exists)
     capture(app, name: "Native profile memory")
     tab("Routines", app: app)
-    XCTAssertTrue(app.buttons["routineTemplate.morning"].waitForExistence(timeout: 5)); app.buttons["routineTemplate.morning"].tap()
-    app.collectionViews["routineEditorForm"].buttons["Preview schedule"].tapWhenReady()
-    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "America/Chicago")).firstMatch.waitForExistence(timeout: 5))
-    app.collectionViews["routineEditorForm"].swipeUp()
+    app.buttons["routineTemplate.meals"].tapWhenReady()
+    let form = app.collectionViews["routineEditorForm"]
+    XCTAssertTrue(form.staticTexts["Every Sunday at 4:00 PM"].waitForExistence(timeout: 5))
+    let toggle = form.switches["Run on schedule"]
+    if !toggle.canTap { form.swipeUp() }
+    XCTAssertTrue(app.buttons["Save paused routine"].wait(until: "enabled == true"))
+    XCTAssertTrue(form.staticTexts["Paused · No runs scheduled"].waitForExistence(timeout: 5))
+    XCTAssertTrue(form.staticTexts["Server timezone: America/Chicago"].exists)
+    (toggle.switches.firstMatch.exists ? toggle.switches.firstMatch : toggle).tapWhenReady()
+    XCTAssertTrue(app.buttons["Enable weekly routine"].wait(until: "enabled == true"))
+    XCTAssertTrue(form.staticTexts["Next runs"].waitForExistence(timeout: 5))
+    form.swipeUp()
     capture(app, name: "Native routine timezone preview")
   }
+  func testClearingFilterRestoresMemoryAndKeepsNewDraftVisible() {
+    let app = launch()
+    XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
+    app.openAssistantSettings("Ranch hand"); tab("Memory", app: app)
+    let first = app.descendants(matching: .any)["memoryEntry.memory.1"]
+    app.textFields["memoryFilter"].typeWhenFocused("Dallas")
+    XCTAssertTrue(first.waitForDisappearance())
+    app.buttons["memoryAdd.memory"].tapWhenReady()
+    let second = app.descendants(matching: .any)["memoryEntry.memory.2"]
+    second.typeWhenFocused("Austin")
+    app.buttons["Clear filter"].tapWhenReady()
+    XCTAssertTrue(first.waitForExistence(timeout: 5))
+    XCTAssertEqual(second.value as? String, "Austin")
+  }
+
   func testLeavingUnsavedMemoryAsksBeforeGoingBack() {
     let app = launch()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
@@ -93,6 +133,40 @@ import XCTest
       if back.exists { back.tap() } else { app.navigationBars.buttons.firstMatch.tap() }
     }
     app.buttons["openToday"].tapWhenReady()
+  }
+
+  func testReturnOnlyDismissesConfirmationNoteInChatAndToday() {
+    let app = launch(decisions: true)
+    let note = app.textFields["confirmationNote.invoice"]
+    note.typeWhenFocused("Wait\n")
+    XCTAssertTrue(note.waitForKeyboardFocus(false))
+    XCTAssertTrue(app.buttons["Approve email"].exists)
+    XCTAssertFalse(app.staticTexts["Unexpected decision"].exists)
+    openToday(app)
+    note.typeWhenFocused("Wait\n")
+    XCTAssertTrue(note.waitForKeyboardFocus(false))
+    XCTAssertTrue(app.buttons["Approve email"].exists)
+    XCTAssertFalse(app.staticTexts["Unexpected decision"].exists)
+    app.buttons["Decline"].tapWhenReady()
+    XCTAssertTrue(note.waitForDisappearance())
+  }
+
+  func testTodayLearningOpensTheCompleteComparisonBeforeOfferingApproval() {
+    let app = launch(decisions: true)
+    openToday(app)
+    let review = app.buttons["today.learning.gate"]
+    if !review.waitUntilHittable(timeout: 3) { app.collectionViews["todayOverview"].swipeUp() }
+    XCTAssertFalse(app.buttons["Approve"].exists)
+    review.tapWhenReady()
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Keep gate closed.")).firstMatch.waitForExistence(timeout: 5))
+    let lastLine = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Lock the shed.")).firstMatch
+    if !lastLine.canTap { app.swipeUp() }
+    XCTAssertTrue(lastLine.waitForExistence(timeout: 5))
+    let approve = app.buttons["automation.approveSkill"]
+    if !approve.canTap { app.swipeUp() }
+    XCTAssertTrue(approve.wait(until: "enabled == true"))
+    app.buttons["Done"].tapWhenReady()
+    XCTAssertTrue(review.waitForExistence(timeout: 5))
   }
 
   func testTodayReviewsOneDraftAtATimeAndKeepsFailedReviewsRetryable() {
@@ -121,12 +195,14 @@ import XCTest
     openToday(app)
     app.buttons["newTrackedTask"].tapWhenReady()
     app.textFields["taskTitle"].typeWhenFocused("Inspect the fence")
+    XCTAssertTrue(app.buttons["saveTrackedTask"].wait(until: "label BEGINSWITH %@", "Assign to "))
     app.buttons["saveTrackedTask"].tapWhenReady()
     XCTAssertTrue(app.staticTexts["Inspect the fence"].waitForExistence(timeout: 10))
     let followUp = app.buttons["followUp.tracked-1"]
     followUp.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["taskFollowUpHint"].waitForExistence(timeout: 5))
     app.buttons["saveTrackedTask"].tapWhenReady()
-    XCTAssertTrue(followUp.wait(until: "label BEGINSWITH %@", "Follow up "))
+    XCTAssertTrue(followUp.wait(until: "label == %@", "Reschedule"))
     followUp.tapWhenReady()
     app.buttons["clearTaskFollowUp"].tapWhenReady()
     XCTAssertTrue(followUp.wait(until: "label == %@", "Set follow-up"))
@@ -136,6 +212,21 @@ import XCTest
     app.buttons["showCompletedTasks"].tapWhenReady()
     app.buttons["Reopen"].tapWhenReady()
     XCTAssertTrue(done.waitForExistence(timeout: 10))
+    XCTAssertFalse(app.staticTexts["Fixture resume sent"].exists)
+    done.tapWhenReady()
+    app.buttons["Ask to resume"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Fixture resume sent"].waitForExistence(timeout: 10))
+    let more = app.buttons["taskMore.tracked-1"]
+    more.tapWhenReady()
+    app.buttons["Delete task"].tapWhenReady()
+    let alert = app.alerts.firstMatch
+    XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Inspect the fence")).firstMatch.waitForExistence(timeout: 5))
+    alert.buttons["Keep task"].tapWhenReady()
+    XCTAssertTrue(done.waitForExistence(timeout: 5))
+    more.tapWhenReady()
+    app.buttons["Delete task"].tapWhenReady()
+    alert.buttons["Delete task"].tapWhenReady()
+    XCTAssertTrue(done.waitForDisappearance())
   }
 
   func testTodayOpensCanonicalAssistantAndVoiceTranscribesIntoTheDraft() {
@@ -169,13 +260,13 @@ import XCTest
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
     app.openAssistantSettings("Ranch hand"); tab("Routines", app: app)
     let message = { (text: String) in app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
-    for _ in 0..<5 { if app.buttons["Try once"].canTap { break }; app.collectionViews.firstMatch.swipeUp() }
-    app.buttons["Try once"].tap()
+    for _ in 0..<5 { if app.buttons["Run now"].canTap { break }; app.collectionViews.firstMatch.swipeUp() }
+    app.buttons["Run now"].tap()
     XCTAssertTrue(app.buttons["Check run status"].waitForExistence(timeout: 5))
-    XCTAssertFalse(app.buttons["Try once"].exists)
+    XCTAssertFalse(app.buttons["Run now"].exists)
     app.buttons["Check run status"].tap()
-    XCTAssertTrue(message("Trial run completed. Fixture first run completed").waitForExistence(timeout: 5))
-    app.buttons["Try once"].tap()
+    XCTAssertTrue(message("Run completed. Fixture first run completed").waitForExistence(timeout: 5))
+    app.buttons["Run now"].tap()
     XCTAssertTrue(message("Fixture second run uses a fresh request ID").waitForExistence(timeout: 5))
     capture(app, name: "Native routine trial recovery")
   }
@@ -242,6 +333,8 @@ import XCTest
     let cleared = NSPredicate(format: "exists == false")
     expectation(for: cleared, evaluatedWith: app.staticTexts["Fixture late imported completion"])
     waitForExpectations(timeout: 5)
+    XCTAssertTrue(marker.waitForDisappearance())
+    XCTAssertTrue(app.staticTexts["All clear"].waitForExistence(timeout: 5))
   }
 
 }

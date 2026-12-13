@@ -1,3 +1,4 @@
+import { replyCardsFromText } from "../shared/reply-cards";
 import type { Message } from "../shared/types";
 import { isConversationReply } from "../shared/message-origin";
 import type { SavedConversation } from "./storage";
@@ -19,10 +20,31 @@ export interface ReplyWatch {
 }
 // The server shows the unsaved tail of a reply as a message that is replaced by saved rows with new IDs.
 const saved = (message: Message) => !message.id.endsWith("-inflight");
-const speakable = (message: Message) => isConversationReply(message) && !!message.text.trim();
+const speakable = isConversationReply;
+function words(message: Message) {
+  const count = message.files?.length ?? 0;
+  return count && !message.text.trim()
+    ? `${count} file${count === 1 ? "" : "s"} ready`
+    : message.text;
+}
+function describeResult(text: string) {
+  const cards = replyCardsFromText(text);
+  if (cards.length)
+    return cards
+      .map((card) => {
+        if (card.type === "checklist" || card.type === "itinerary") {
+          return `${card.title} ${card.type}, ${card.items.length} item${card.items.length === 1 ? "" : "s"}`;
+        }
+        if (card.type === "form")
+          return `${card.title}, ${card.fields.length} question${card.fields.length === 1 ? "" : "s"} to answer`;
+        return `${card.title}, ${card.type === "email" ? "email draft" : "calendar proposal"}`;
+      })
+      .join(". ");
+  return /^(?:```|~~~)wildbots-html/m.test(text) ? "Interactive view ready" : "Code block ready";
+}
 /** Markdown read aloud as written would spell out its symbols, so keep only the words. */
 export function replySnippet(text: string) {
-  const plain = text
+  let plain = text
     .replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1\s*$/gm, " ")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
@@ -30,6 +52,7 @@ export function replySnippet(text: string) {
     .replace(/[`*_~|]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  if (!plain && /^(?:```|~~~)/m.test(text)) plain = describeResult(text);
   return plain.length > SNIPPET_LENGTH ? `${plain.slice(0, SNIPPET_LENGTH).trimEnd()}…` : plain;
 }
 /** Streamed and saved copies of the same words separate them differently, so compare without whitespace. */
@@ -67,7 +90,7 @@ export function watchReplies(
       .findLast((message) => message.role === "user" && message.steered !== true)?.id;
   const tail = messages.at(-1);
   const unsaved = tail && !saved(tail) && speakable(tail) ? tail : undefined;
-  const unsavedHeard = unsaved && { text: unsaved.text, turn: turnAt(messages.length - 1) };
+  const unsavedHeard = unsaved && { text: words(unsaved), turn: turnAt(messages.length - 1) };
   const lastId = messages.findLast(saved)?.id;
   const known =
     watch.lastId === undefined ? -1 : messages.findIndex((message) => message.id === watch.lastId);
@@ -92,7 +115,7 @@ export function watchReplies(
     (messages.find((message) => message.id === watch.waiting?.id) ?? watch.waiting);
   const held =
     watch.waiting && watch.waitingTurn === turnAt(newest)
-      ? [...(watch.waitingBefore ?? []), ...(heldRow && saved(heldRow) ? [heldRow.text] : [])]
+      ? [...(watch.waitingBefore ?? []), ...(heldRow && saved(heldRow) ? [words(heldRow)] : [])]
       : [];
   let parts =
     arrived || unsaved
@@ -101,7 +124,7 @@ export function watchReplies(
           ...messages
             .slice(Math.max(known, turnStart) + 1, newest + 1)
             .filter((message) => saved(message) && speakable(message))
-            .map((message) => message.text),
+            .map(words),
         ]
       : [];
   // The saved rows of a reply that was already read replace it silently, and only rows after what was read are new.
@@ -110,7 +133,7 @@ export function watchReplies(
     if (!parts.length) return { watch: { lastId } };
   }
   const unread =
-    unsaved && unsavedHeard && (unsaved.text !== heard?.text || unsavedHeard.turn !== heard.turn)
+    unsaved && unsavedHeard && (words(unsaved) !== heard?.text || unsavedHeard.turn !== heard.turn)
       ? unsaved
       : undefined;
   // The row that ends the reply, the words of the rows before it, and the turn they belong to.
@@ -132,9 +155,12 @@ export function watchReplies(
   if (last && !replying.has(conversation.activity.state)) {
     return {
       watch: { lastId, heard: last === unsaved ? unsavedHeard : heard },
-      reply: before.length
-        ? { ...last, text: [...before, last.text].map((part) => part.trim()).join("\n\n") }
-        : last,
+      reply: {
+        ...last,
+        text: before.length
+          ? [...before, words(last)].map((part) => part.trim()).join("\n\n")
+          : words(last),
+      },
     };
   }
   return {

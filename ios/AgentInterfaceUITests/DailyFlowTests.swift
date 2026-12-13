@@ -134,6 +134,23 @@ import XCTest
     app.collectionViews.buttons["Save reply"].tapWhenReady()
     XCTAssertTrue(composer.waitForExistence(timeout: 5))
   }
+  func testChatShowsHouseholdAndWaitsForTheTranscriptBeforeSending() {
+    let app = launch()
+    let header = app.chatHeader("Ranch hand")
+    XCTAssertTrue(header.waitForExistence(timeout: 15))
+    XCTAssertEqual(header.value as? String, "Household")
+    let composer = app.textViews["messageComposer"]
+    composer.typeWhenFocused("Please")
+    app.buttons["Record voice"].tapWhenReady()
+    let stop = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop recording")).firstMatch
+    XCTAssertTrue(stop.waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["sendMessage"].isEnabled)
+    stop.tap()
+    XCTAssertTrue(app.staticTexts["Added to your draft. Review it before sending."].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["sendMessage"].isEnabled)
+    XCTAssertTrue((composer.value as? String)?.contains("Please") == true)
+  }
+
   func testInterruptedVoiceCanBeTranscribedAfterReturning() throws {
     let app = launch()
     XCTAssertTrue(app.buttons["Record voice"].waitForExistence(timeout: 15)); app.buttons["Record voice"].tap()

@@ -287,6 +287,11 @@ extension AppStore {
     next.attachments = missing + current.attachments
     return next
   }
+  func moveProblem(files: [FileRef], botId: String) -> String? {
+    let needed = Set(files.map(\.id)).subtracting(draft.attachments.map(\.id)).count - max(0, attachmentSlots(botId))
+    guard needed > 0 else { return nil }
+    return "Free \(needed) attachment slot\(needed == 1 ? "" : "s") to move this message."
+  }
   /// Restores a cancelled queued message into its assistant's draft, appending cleanly after
   /// existing text and attachments up to `UploadRules.maxAttachments`. When that assistant is no
   /// longer open, not ready, or currently sending, stages the message durably via `DraftAddition`
@@ -304,10 +309,10 @@ extension AppStore {
     guard hasText || !files.isEmpty else { return 0 }
     if targetBotId == selectedBotId,
       targetScope == self.scope,
-      draftReady, !sendingDraft, !sending, !holdsAdditions(targetBotId)
+      draftReady, !sendingDraft, !sending, !holdsAdditions(targetBotId), moveProblem(files: files, botId: targetBotId) == nil
     {
-      let missing = files.filter { file in !draft.attachments.contains { $0.id == file.id } }
-      let added = Array(missing.prefix(max(0, attachmentSlots(targetBotId))))
+      var seen = Set(draft.attachments.map(\.id))
+      let added = files.filter { seen.insert($0.id).inserted }
       editComposer { draft in
         let incoming = item.text
         if hasText {
@@ -316,7 +321,7 @@ extension AppStore {
         }
         draft.attachments += added.filter { file in !draft.attachments.contains { $0.id == file.id } }
       }
-      return missing.count - added.count
+      return 0
     }
     guard let targetScope else { return nil }
     let staged = hold(

@@ -85,6 +85,39 @@ import XCTest
     XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
   }
 
+  func testHostEnvironmentRequiresItsOwnSharingDecision() {
+    let app = launch()
+    openSettings(app)
+    app.buttons["modelAccounts"].tapWhenReady()
+    app.buttons["connectProvider.codex"].tapWhenReady()
+    app.buttons["providerMethod.stored_key"].tapWhenReady()
+    app.buttons["Household"].tapWhenReady()
+    let audience = app.staticTexts["providerAudience"]
+    XCTAssertTrue(audience.wait(until: "label CONTAINS %@", "Owned by the household"))
+    app.buttons["providerMethod.host_env"].tapWhenReady()
+    XCTAssertTrue(audience.wait(until: "label CONTAINS %@", "Owned by you"))
+    XCTAssertTrue(app.buttons["Personal"].isSelected)
+  }
+
+  func testRetryFirstMacReadRestoresDeviceManagement() {
+    let app = launch(["MAC_RETRY"])
+    openSettings(app)
+    app.buttons["retryMacs"].tapWhenReady()
+    app.descendants(matching: .any)["macs"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Studio"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["revokeMac-mac-one"].isEnabled)
+  }
+
+  func testFailedSignOutStaysInSheetAndAllowsCancel() {
+    let app = launch(["FAILED_LOGOUT"])
+    app.profileMenu.tapWhenReady()
+    app.profileMenuItem("Sign out").tapWhenReady()
+    app.buttons["confirmSignOut"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["You’re still signed in. Try again."].waitForExistence(timeout: 5))
+    app.buttons["cancelSignOut"].tapWhenReady()
+    XCTAssertTrue(app.profileMenu.waitUntilHittable())
+  }
+
   func testFollowAndHomeSectionsUseOneListEach() throws {
     let app = launch()
     openSettings(app)

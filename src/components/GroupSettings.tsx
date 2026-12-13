@@ -4,12 +4,16 @@ import { useAction } from "../app/use-action";
 import { Dialog } from "./ui/dialog";
 import { FormMessage } from "./ui/form-message";
 import { Button } from "./ui/button";
+import { SettingsConfirmation } from "./SettingsConfirmation";
 import { Icon } from "./Icon";
 import {
   GROUP_LIMITS,
   GROUP_NOTES_MAX_BYTES,
   GROUP_PURPOSE_MAX,
   isReservedGroupHandle,
+  groupAudience,
+  sameGroupMembers,
+  type GroupRosterReview,
   type GroupContext,
   type GroupMember,
 } from "../shared/collaboration";
@@ -38,7 +42,7 @@ export function GroupSettings({
   roomId: string;
   name: string;
   members: GroupMember[];
-  availableBots?: Bot[];
+  availableBots: Bot[];
   maxRounds?: number;
   context: GroupContext;
   writable: boolean;
@@ -50,7 +54,12 @@ export function GroupSettings({
   const action = useAction();
   const { busy, error } = action;
   const [roomName, setRoomName] = useState(name);
-  const initialMemberIds = members.map((member) => member.profile);
+  // Keep the roster shown when editing began. A live refresh must not silently retarget a draft.
+  const [editingBots] = useState(availableBots);
+  const [initialMemberIds, setInitialMemberIds] = useState(() =>
+    members.map((member) => member.profile),
+  );
+  const [sharing, setSharing] = useState<GroupRosterReview | null>(null);
   const [memberIds, setMemberIds] = useState<string[]>(initialMemberIds);
   const [maxRounds, setMaxRounds] = useState(initialMaxRounds);
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -63,56 +72,80 @@ export function GroupSettings({
       ? context.lead_member_id
       : "",
   );
-  const choosableBots = (availableBots ?? []).filter((bot) => !isReservedGroupHandle(bot.id));
-  const effectiveMembers = availableBots
-    ? memberIds.map((id) => {
-        const existing = members.find((member) => member.profile === id);
-        if (existing) return existing;
-        const bot = choosableBots.find((item) => item.id === id);
-        return {
-          member_id: id,
-          profile: id,
-          handle: id,
-          display_name: bot?.name || id,
-        };
-      })
-    : members;
+  const choosableBots = editingBots.filter((bot) => !isReservedGroupHandle(bot.id));
+  const effectiveMembers = memberIds.map((id) => {
+    const existing = members.find((member) => member.profile === id);
+    if (existing) return existing;
+    const bot = choosableBots.find((item) => item.id === id);
+    return {
+      member_id: id,
+      profile: id,
+      handle: id,
+      display_name: bot?.name || id,
+    };
+  });
   const over = notesBytes(notes) - GROUP_NOTES_MAX_BYTES;
+  const rosterChanged = !sameGroupMembers(memberIds, initialMemberIds);
   const roomMetaChanged =
-    roomName.trim() !== name.trim() ||
-    maxRounds !== initialMaxRounds ||
-    (availableBots &&
-      JSON.stringify([...memberIds].sort()) !== JSON.stringify([...initialMemberIds].sort()));
-  const hasPersonalMember = (availableBots ?? []).some(
-    (bot) => memberIds.includes(bot.id) && !bot.shared && bot.ownerId,
-  );
-  const save = () =>
-    action.run(async () => {
+    roomName.trim() !== name.trim() || maxRounds !== initialMaxRounds || rosterChanged;
+  const lookup = (id: string) => editingBots.find((bot) => bot.id === id);
+  const currentAudience = groupAudience(initialMemberIds, lookup);
+  const proposedAudience = groupAudience(memberIds, lookup);
+  const widening = currentAudience === "private" && proposedAudience === "household";
+  const review =
+    currentAudience && proposedAudience
+      ? {
+          currentBotIds: initialMemberIds,
+          proposedBotIds: memberIds,
+          currentAudience,
+          proposedAudience,
+          shareConversation: false,
+        }
+      : null;
+  const save = (confirmed?: GroupRosterReview) =>
+    action.run(async ({ current }) => {
+      if (!review) throw new Error("Reopen group settings to check who can see this group.");
+      if (confirmed && (!widening || !sameGroupMembers(memberIds, confirmed.proposedBotIds))) {
+        throw new Error("This group changed. Review the assistants and try again.");
+      }
+      if (widening && !confirmed) {
+        setSharing(review);
+        return;
+      }
       if (roomMetaChanged) {
         await request("PATCH /groups/:roomId", {
           params: { roomId },
           body: {
             requestId: crypto.randomUUID(),
             ...(roomName.trim() !== name.trim() ? { name: roomName.trim() } : {}),
-            ...(availableBots &&
-            JSON.stringify([...memberIds].sort()) !== JSON.stringify([...initialMemberIds].sort())
-              ? { botIds: memberIds }
-              : {}),
+            ...(rosterChanged ? { botIds: memberIds, rosterReview: confirmed ?? review } : {}),
             ...(maxRounds !== initialMaxRounds ? { maxRounds } : {}),
           },
         });
+        if (!current()) return;
+        setInitialMemberIds(memberIds);
       }
-      const nextLead = lead && memberIds.includes(lead) ? lead : null;
-      await request("POST /groups/:roomId/context", {
-        params: { roomId },
-        body: {
-          requestId: crypto.randomUUID(),
-          purpose,
-          notes,
-          leadMemberId: nextLead,
-        },
-      });
-      onSaved();
+      const nextLead = effectiveMembers.some((member) => member.member_id === lead) ? lead : null;
+      try {
+        await request("POST /groups/:roomId/context", {
+          params: { roomId },
+          body: {
+            requestId: crypto.randomUUID(),
+            purpose,
+            notes,
+            leadMemberId: nextLead,
+            expectedRoster: { botIds: memberIds, audience: review.proposedAudience },
+          },
+        });
+      } catch (cause) {
+        if (!rosterChanged) throw cause;
+        const explanation =
+          cause instanceof Error ? cause.message : "Check your connection and try again.";
+        throw new Error(
+          `${widening ? "Conversation shared with your household." : "Assistants updated."} Could not confirm the notes and lead. ${explanation}`,
+        );
+      }
+      if (current()) onSaved();
     });
   const archive = () =>
     action.run(async () => {
@@ -120,6 +153,9 @@ export function GroupSettings({
       onArchived?.();
     });
   const toggleMember = (id: string) => {
+    setSharing(null);
+    if (effectiveMembers.some((member) => member.profile === id && member.member_id === lead))
+      setLead("");
     setMemberIds((current) => {
       if (current.includes(id)) return current.filter((item) => item !== id);
       if (current.length >= GROUP_LIMITS.maxMembers) return current;
@@ -147,7 +183,6 @@ export function GroupSettings({
           void save();
         }}
       >
-        {error && <FormMessage tone="error">{error}</FormMessage>}
         <p className="muted">
           Every assistant in {roomName || name} reads these from the next message on.
         </p>
@@ -244,16 +279,22 @@ export function GroupSettings({
                 <span>{bot.name}</span>
               </label>
             ))}
-            {hasPersonalMember && (
-              <p className="muted">
-                Only you will see this group because it includes your personal assistant.
-              </p>
-            )}
+            <p className="muted" role="status">
+              {review ? (
+                <>
+                  Now: {currentAudience === "private" ? "Only you" : "Household"}. After saving:{" "}
+                  {proposedAudience === "private" ? "Only you" : "Household"}.
+                </>
+              ) : (
+                "Reopen group settings to check who can see this group."
+              )}
+            </p>
           </fieldset>
         )}
         {!writable && (
           <p className="capability-note">Reconnect to WildBots to change these settings.</p>
         )}
+        {error && <FormMessage tone="error">{error}</FormMessage>}
         <div className="actions">
           {onArchived &&
             (confirmArchive ? (
@@ -290,6 +331,7 @@ export function GroupSettings({
               busy ||
               !writable ||
               over > 0 ||
+              !review ||
               !roomName.trim() ||
               (choosableBots.length >= GROUP_LIMITS.minMembers &&
                 memberIds.length < GROUP_LIMITS.minMembers)
@@ -299,6 +341,21 @@ export function GroupSettings({
           </button>
         </div>
       </form>
+      {sharing && (
+        <SettingsConfirmation
+          title={`Share ${roomName.trim()}?`}
+          detail="Only you can see this group now. Everyone in your household will be able to read earlier messages, shared notes and new messages, including attachment details."
+          confirmLabel="Share conversation"
+          cancelLabel="Keep private"
+          fallbackFocus=".group-settings button[type=submit]"
+          busy={busy || !writable}
+          onCancel={() => setSharing(null)}
+          onConfirm={() => {
+            setSharing(null);
+            void save({ ...sharing, shareConversation: true });
+          }}
+        />
+      )}
     </Dialog>
   );
 }

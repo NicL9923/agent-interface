@@ -1,11 +1,17 @@
 import XCTest
 
 @MainActor final class AccessibilityAuditTests: XCTestCase {
-  private func audit(_ app: XCUIApplication, screen: String) throws {
+  private func audit(_ app: XCUIApplication, screen: String, deferredContrast: String? = nil) throws {
+    // Report every issue on this screen together. Keep navigation assertions fail-fast.
+    let previous = continueAfterFailure
+    continueAfterFailure = true
+    defer { continueAfterFailure = previous }
     var missingElementCounts: [String: Int] = [:]
     try app.performAccessibilityAudit { issue in
       let label = issue.element?.label ?? ""
       let identifier = issue.element?.identifier ?? ""
+      // Only the partially visible paragraph gets its contrast checked in a second viewport.
+      if issue.auditType == .contrast, label == deferredContrast { return true }
       // #412: XCTest supplies nil even for debugDescription, so these remain unidentified.
       // Limit matches to the observed count until the views can be isolated.
       if issue.element == nil {
@@ -23,7 +29,7 @@ import XCTest
       // Scaling them would only overflow the circle, but the audit inspects hidden text too.
       case ("home", .dynamicType, "LT", _): return true
       // The system subheadline grows from normal to the largest accessibility size;
-      // testSharedAssistantSummaryScalesWithDynamicType exercises the rendered label.
+      // testHomeSummaryAndTodayHeadingScaleWithDynamicType measures the rendered labels.
       case ("home", .dynamicType, "Shared assistant", _): return true
       // #412: the system toolbar Close. Its accent label on dark glass measures 5.2:1 from the pixels of
       // ios/evidence/issue-412-before-settings-default.png; the audit misreads the translucent material.
@@ -39,23 +45,30 @@ import XCTest
            ("settings", .textClipped, "Chat style", _),
            ("settings", .dynamicType, "Bubbles", _),
            ("settings", .textClipped, "Bubbles", _): return true
-      // #412: Today heading and notice scaling and section clipping remain under investigation.
+      // iOS 27 flags the system headline and timestamp even when both grow and wrap.
+      // testHomeSummaryAndTodayHeadingScaleWithDynamicType checks their rendered growth
+      // and visibility after scrolling. Keep clipping and all other audits active.
+      case ("today", .dynamicType, "Since you were away", _),
+           ("today", .dynamicType, _, "todayRecapSince"):
+        return ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
+      // #412: Today heading and notice scaling remain under investigation.
       case ("today", .dynamicType, "Today", _),
            ("today", .dynamicType, "Your assistants, at a glance", _),
-           ("today", .dynamicType, "More results are waiting. Mark this page caught up to see them.", _),
-           ("today", .textClipped, "SINCE YOU WERE AWAY", _): return true
+           ("today", .dynamicType, "More results are waiting. Mark this page caught up to see them.", _): return true
       // #412: chat heading and timestamp still report partial scaling.
       case ("chat", .dynamicType, "Ranch hand", _), ("chat", .dynamicType, "Sep 30, 07:30", _): return true
       // #412: system toolbar Done still reports contrast and partial scaling.
       case ("details", .contrast, _, "closeBotProfile"), ("details", .dynamicType, _, "closeBotProfile"): return true
-      default: return false
+      default:
+        print("Accessibility audit", screen, issue.compactDescription, label, identifier)
+        return false
       }
     }
   }
 
-  func testSharedAssistantSummaryScalesWithDynamicType() throws {
+  func testHomeSummaryAndTodayHeadingScaleWithDynamicType() throws {
     continueAfterFailure = false
-    func summaryHeight(_ size: String) throws -> CGFloat {
+    func heights(_ size: String) -> (summary: CGFloat, heading: CGFloat, timestamp: CGFloat) {
       let app = XCUIApplication()
       app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
       app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
@@ -67,12 +80,34 @@ import XCTest
       XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 15))
       let summary = app.staticTexts["Shared assistant"].firstMatch
       XCTAssertTrue(summary.waitForExistence(timeout: 5))
-      return summary.frame.height
+      let summaryHeight = summary.frame.height
+      app.buttons["openToday"].tapWhenReady()
+      app.buttons["1 recap result"].tapWhenReady()
+      let heading = app.staticTexts["Since you were away"].firstMatch
+      XCTAssertTrue(heading.waitForFrame())
+      heading.waitForStableFrame()
+      let frame = heading.frame
+      XCTAssertTrue(app.frame.contains(frame), "The full recap heading should be on screen at \(size): \(frame)")
+      XCTAssertGreaterThanOrEqual(frame.minY, app.navigationBars.firstMatch.frame.maxY)
+      let timestamp = app.staticTexts["todayRecapSince"]
+      XCTAssertTrue(timestamp.waitForFrame())
+      let timeFrame = timestamp.frame
+      XCTAssertTrue(app.frame.contains(timeFrame))
+      XCTAssertGreaterThanOrEqual(timeFrame.minY, frame.maxY)
+      let evidence = XCTAttachment(screenshot: app.screenshot())
+      evidence.name = "Today recap at \(size)"
+      evidence.lifetime = .keepAlways
+      add(evidence)
+      return (summaryHeight, frame.height, timeFrame.height)
     }
-    let normal = try summaryHeight("UICTContentSizeCategoryL")
-    let largest = try summaryHeight("UICTContentSizeCategoryAccessibilityXXXL")
-    XCTAssertGreaterThan(normal, 0)
-    XCTAssertGreaterThan(largest, normal, "The shared assistant summary must grow with Dynamic Type")
+    let normal = heights("UICTContentSizeCategoryL")
+    let largest = heights("UICTContentSizeCategoryAccessibilityXXXL")
+    XCTAssertGreaterThan(normal.summary, 0)
+    XCTAssertGreaterThan(largest.summary, normal.summary, "The shared assistant summary must grow with Dynamic Type")
+    XCTAssertGreaterThan(normal.heading, 0)
+    XCTAssertGreaterThan(largest.heading, normal.heading * 2.5, "The recap heading must grow beyond a two-line wrap")
+    XCTAssertGreaterThan(normal.timestamp, 0)
+    XCTAssertGreaterThan(largest.timestamp, normal.timestamp * 2.5, "The recap timestamp must grow beyond a two-line wrap")
   }
 
   func testLargeTextAccessibility() throws {
@@ -97,10 +132,11 @@ import XCTest
     app.buttons["openToday"].tap()
     XCTAssertTrue(app.buttons["refreshToday"].waitForExistence(timeout: 10))
     // The toolbar appears before the overview loads. Audit the populated summary.
-    XCTAssertTrue(app.staticTexts["All clear"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["1 recap result"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.staticTexts["All clear"].exists)
     XCTAssertTrue(app.staticTexts["0 decisions"].exists)
     XCTAssertTrue(app.staticTexts["0 follow-ups due"].exists)
-    XCTAssertTrue(app.buttons["1 completed"].isEnabled)
+    XCTAssertTrue(app.buttons["1 recap result"].isEnabled)
     let summary = XCTAttachment(screenshot: app.screenshot())
     summary.name = "Today at accessibility XL"
     summary.lifetime = .keepAlways
@@ -113,7 +149,51 @@ import XCTest
     app.navigationBars.buttons.firstMatch.tap()
     app.buttons["bot.ranch"].tap()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
-    try audit(app, screen: "chat")
+    let audience = app.staticTexts["chatAudience"]
+    XCTAssertTrue(audience.waitForFrame())
+    XCTAssertEqual(audience.label, "Household")
+    XCTAssertGreaterThanOrEqual(audience.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+    XCTAssertTrue(app.frame.contains(audience.frame))
+    let chat = XCTAttachment(screenshot: app.screenshot())
+    chat.name = "Chat audience at accessibility XL"
+    chat.lifetime = .keepAlways
+    add(chat)
+    // Chat opens at the bottom. At XL the intro's frame extends above the
+    // screen, so the contrast audit samples the toolbar instead of the text.
+    let transcript = app.scrollViews["conversationTranscript"]
+    let intro = transcript.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "I can help with everyday questions")).firstMatch
+    XCTAssertTrue(intro.waitForFrame())
+    let composer = app.descendants(matching: .any)["composerArea"]
+    let jump = app.buttons["jumpToLatest"]
+    let top = max(transcript.frame.minY, audience.frame.maxY)
+    func bottom() -> CGFloat { jump.hasFrame ? jump.frame.minY : composer.frame.minY }
+    // Audit the code controls and composer in their original, fully visible position.
+    let introLabel = intro.label
+    let clipped = intro.frame.minY < top || intro.frame.maxY > bottom()
+    try audit(app, screen: "chat", deferredContrast: clipped ? introLabel : nil)
+    for _ in 0..<4 {
+      let available = bottom() - top
+      if intro.frame.minY >= top && intro.frame.maxY <= bottom() { break }
+      // Drag the margin and hold before lifting to avoid momentum. Leave room
+      // for Jump to latest, which appears as soon as we move away from the end.
+      let distance = top + available / 2 - intro.frame.midY
+      let step = min(abs(distance), available * 0.8)
+      let start = transcript.coordinate(withNormalizedOffset: .zero)
+        .withOffset(CGVector(dx: 8, dy: top - transcript.frame.minY + available * (distance > 0 ? 0.1 : 0.9)))
+      start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance > 0 ? step : -step)),
+        withVelocity: .slow, thenHoldForDuration: 0.25)
+      intro.waitForStableFrame()
+    }
+    XCTAssertGreaterThanOrEqual(intro.frame.minY, top)
+    XCTAssertLessThanOrEqual(intro.frame.maxY, bottom())
+    if clipped {
+      XCTAssertEqual(intro.label, introLabel)
+      // Other elements have already been audited above. Fail on an unidentified issue.
+      try app.performAccessibilityAudit(for: .contrast) { issue in
+        guard let label = issue.element?.label, !label.isEmpty else { return false }
+        return label != introLabel
+      }
+    }
     app.openBotProfile("Ranch hand")
     XCTAssertTrue(app.staticTexts["profileRole"].waitForExistence(timeout: 10))
     try audit(app, screen: "details")

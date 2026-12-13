@@ -383,23 +383,23 @@ struct MessageQueuePanel: View {
     }
   }
   private func moveToDraft(_ item: QueuedMessage) {
-    guard let api = store.api, canMoveToDraft else { return }
+    guard let api = store.api, canMoveToDraft, store.selectedBotId == bot.id else { return }
+    if let problem = store.moveProblem(files: item.attachments ?? [], botId: bot.id) {
+      control.error = problem
+      return
+    }
     let targetBotId = bot.id
     let targetScope = store.scope
     Task {
       var serverCancelled = false
-      let ok = await control.change(api, botId: targetBotId, scope: targetScope, done: "Moved the queued message to your draft.") {
+      let ok = await control.change(api, botId: targetBotId, scope: targetScope, done: "Message kept for your draft.") {
         let updated = try await api.cancelQueued(targetBotId, item.id)
         serverCancelled = true
         return updated
       }
       // Once DELETE succeeded on the server, hand off durably even if selection changed or sending started mid-flight.
       guard ok || serverCancelled else { return }
-      if let skipped = store.moveQueuedMessageToDraft(item, botId: targetBotId, scope: targetScope), skipped > 0 {
-        AccessibilityNotification.Announcement(
-          "Moved to draft without \(skipped) \(skipped == 1 ? "file" : "files"): a message can carry only \(UploadRules.maxAttachments)."
-        ).post()
-      }
+      guard store.moveQueuedMessageToDraft(item, botId: targetBotId, scope: targetScope) != nil else { return }
       if store.selectedBotId == targetBotId && store.scope == targetScope {
         onMoveToDraft?()
       }

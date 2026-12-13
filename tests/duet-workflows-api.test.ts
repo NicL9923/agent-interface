@@ -195,6 +195,84 @@ async function mcpCall(
 }
 
 describe("Tasks with human-only Done gate", () => {
+  it("counts visible open tasks once across pages and keeps due decisions first", async () => {
+    const { app, store, one } = await setupApp();
+    const get = async (url: string) =>
+      (await app.inject({ method: "GET", url, headers: one })).json();
+    const create = (title: string, botId = "sage") =>
+      store.tasks.create({ botId, title, createdBy: "user:local-one" });
+    create("Private", "kim-private");
+    expect((await get("/api/today")).taskCounts).toEqual({
+      open: 0,
+      completed: 0,
+      due: 0,
+      decisions: 0,
+    });
+    const done = create("Finished");
+    store.tasks.update(
+      done.id,
+      { revision: 1, status: "done" },
+      { id: "user:local-one", allowComplete: true },
+    );
+    for (let i = 0; i < 50; i++) create("Task " + i);
+    const due = store.tasks.create({
+      botId: "ranch",
+      title: "Check gate",
+      status: "needs_input",
+      createdBy: "user:local-one",
+      followUpAt: "2025-01-01T00:00:00Z",
+    });
+    const page = await get("/api/today");
+    expect(page.taskCounts).toEqual({ open: 51, completed: 1, due: 1, decisions: 0 });
+    expect(page.tasks).toHaveLength(50);
+    expect(page.tasks[0].id).toBe(due.id);
+    expect(page.nextTaskOffset).toBe(50);
+    const last = await get("/api/tasks?status=open&offset=" + page.nextTaskOffset);
+    expect(last.tasks).toHaveLength(1);
+    expect(last.tasks[0].botId).toBe("sage");
+    expect(page.tasks).not.toContainEqual(expect.objectContaining({ id: last.tasks[0].id }));
+    expect(last.nextOffset).toBeUndefined();
+    expect(
+      (await app.inject({ method: "GET", url: "/api/tasks?status=open&offset=-1", headers: one }))
+        .statusCode,
+    ).toBe(400);
+  });
+
+  it("sends only an explicit resume request with current notes and protects the completed revision", async () => {
+    const attempts: Parameters<Runtime["submit"]>[0][] = [];
+    const { app, store, one } = await setupApp(async (input) => {
+      attempts.push(input);
+      return { requestId: input.requestId, status: "accepted" };
+    });
+    const task = store.tasks.create({ botId: "sage", title: "Fence", createdBy: "user:local-one" });
+    const patch = async (payload: Record<string, unknown>) =>
+      (
+        await app.inject({ method: "PATCH", url: "/api/tasks/" + task.id, headers: one, payload })
+      ).json();
+    await patch({ revision: 1, notes: "Use cedar" });
+    expect((await patch({ revision: 2, resume: true })).code).toBe("task_conflict");
+    await patch({ revision: 2, status: "done" });
+    expect((await patch({ revision: 3, reopen: true })).task.status).toBe("working");
+    await patch({ revision: 4, status: "done" });
+    expect((await patch({ revision: 3, resume: true })).code).toBe("task_conflict");
+    expect((await patch({ revision: 5, resume: true, reopen: true })).error).toContain(
+      "separately",
+    );
+    expect(attempts).toHaveLength(0);
+    expect((await patch({ revision: 5, resume: true })).task).toMatchObject({
+      revision: 6,
+      status: "working",
+      delivery: "accepted",
+    });
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]).toMatchObject({
+      botId: "sage",
+      requestId: "task-" + task.id + "-6",
+      text: expect.stringContaining("Use cedar"),
+    });
+    expect(attempts[0].text).toMatch(/resume/i);
+  });
+
   it("keeps failed assignments and replies retryable by the sender without resending feedback twice", async () => {
     const attempts: Parameters<Runtime["submit"]>[0][] = [];
     const { app, one, two } = await setupApp(async (input) => {
@@ -507,6 +585,22 @@ describe("MCP action confirmations for external side effects", () => {
     }
     expect(pendingId).toBeTruthy();
 
+    const exact = (headers: typeof one) =>
+      app.inject({ method: "GET", url: `/api/confirmations?confirmationId=${pendingId}`, headers });
+    expect((await exact(one)).json().confirmations).toMatchObject([
+      { id: pendingId, botId: "sage" },
+    ]);
+    expect((await exact(two)).json().confirmations).toEqual([]);
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/confirmations?confirmationId=other",
+          headers: one,
+        })
+      ).json().confirmations,
+    ).toEqual([]);
+
     // Another member sees nothing and gets 404 when trying to decide
     const twoList = await app.inject({ method: "GET", url: "/api/confirmations", headers: two });
     expect(twoList.json().confirmations).toHaveLength(0);
@@ -527,6 +621,7 @@ describe("MCP action confirmations for external side effects", () => {
     });
     expect(approve.statusCode).toBe(200);
     expect(approve.json().confirmation.status).toBe("approved");
+    expect((await exact(one)).json().confirmations).toEqual([]);
 
     const toolResult = await pendingCall;
     expect(toolResult.result?.structuredContent).toMatchObject({

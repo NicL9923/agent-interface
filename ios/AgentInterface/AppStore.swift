@@ -52,6 +52,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     let next = bootstrap.flatMap { boot in api.map { Self.scope(server: $0.baseURL, userId: boot.user.id) } }
     guard next != scope else { return }
     scope = next
+    brainDumpDrafts.removeAll()
     voiceRecordingURLs = [:]
     // Another account's rooms never show.
     groupCatalog = nil
@@ -202,6 +203,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   var listenRequest: ListenRequest?
   /// The assistants the current Focus lets through; see `FocusFilter.swift`.
   var focus = FocusChoice.saved()
+  // Capture notes belong to the current session and the assistant selected for triage.
+  var brainDumpDrafts: [String: BrainDumpDraft] = [:]
   var draft = Draft()
   var draftReady = false { didSet { if draftReady && !oldValue { scheduleAdditions() } } }
   /// Submission lifecycle per assistant: sending, awaiting confirmation, or settled by a receipt.

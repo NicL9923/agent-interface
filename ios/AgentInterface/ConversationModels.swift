@@ -530,6 +530,15 @@ struct ActionConfirmation: Codable, Identifiable, Equatable {
   var target: String? = nil
   var fields: [ActionConfirmationField]? = nil
   var status: String
+  var approvalLabel: String {
+    switch kind {
+    case "send_email": "Approve email"
+    case "delete_data": "Approve deletion"
+    case "publish": "Approve publishing"
+    case "payment": "Approve payment"
+    default: "Approve external action"
+    }
+  }
   var kindLabel: String {
     switch kind {
     case "send_email": "Send email"

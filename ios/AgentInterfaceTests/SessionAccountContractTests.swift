@@ -4,6 +4,45 @@ import Foundation
 @testable import AgentInterface
 
 @MainActor final class SessionAccountContractTests: NativeContractTestCase {
+    func testSignOutChecksOtherChatsForLocalOnlyChanges() throws {
+        let server = NativeMockServer(), value = try store(server)
+        defer { clean(server, value) }
+        let draftKey = try XCTUnwrap(value.key(.draft, "other"))
+        let formKey = try XCTUnwrap(value.key(.formReply, "other.message.form"))
+        defer {
+            UserDefaults.standard.removeObject(forKey: draftKey)
+            UserDefaults.standard.removeObject(forKey: formKey)
+        }
+        value.save(Draft(text: "Saved", dirty: false), draftKey)
+        value.save(SavedFormReply(attempt: 0, answers: [:], state: "sent"), formKey)
+        XCTAssertFalse(value.hasLocalSignOutWork())
+        value.save(SavedFormReply(attempt: 1, answers: [:], state: "checking"), formKey)
+        XCTAssertTrue(value.hasLocalSignOutWork())
+        UserDefaults.standard.removeObject(forKey: formKey)
+        value.save(Draft(text: "Only here", dirty: true), draftKey)
+        XCTAssertTrue(value.hasLocalSignOutWork())
+    }
+
+    func testUncertainLogoutOnlyClearsTheSessionAfterConfirmedExpiry() async throws {
+        let server = NativeMockServer(), value = try store(server)
+        defer { clean(server, value) }
+        server.failLogout(status: 503, code: "CONNECTION_UNAVAILABLE")
+        server.failBootstrap(status: 503)
+        let unknown = await value.signOut()
+        XCTAssertFalse(unknown)
+        XCTAssertEqual(value.api?.token, "synthetic-native-session")
+        XCTAssertEqual(value.error, "Couldn’t confirm sign-out. Reconnect and try again.")
+        server.failBootstrap(status: 200)
+        let active = await value.signOut()
+        XCTAssertFalse(active)
+        XCTAssertEqual(value.error, "You’re still signed in. Try again.")
+        server.failBootstrap(status: 401, code: "session_expired")
+        let ended = await value.signOut()
+        XCTAssertTrue(ended)
+        XCTAssertNil(value.bootstrap)
+        XCTAssertNil(value.api?.token)
+    }
+
     /// Issue #460: until another member's account loads, nothing of the last member's can be saved
     /// to the server under the new member's token.
     func testAnotherMemberSigningInWritesNothingOfTheLastMembersUnderTheirToken() async throws {
@@ -195,6 +234,7 @@ import Foundation
         let other = NativeMockServer(signIn: true), fresh = AppStore()
         defer { clean(server, value); forgetSignIn(server); clean(other, fresh); forgetSignIn(other) }
         // More of member one's state, in properties the switch must clear.
+        value.brainDumpDrafts["bot", default: BrainDumpDraft()].notes = "Member one's private notes"
         value.leftBotId = "family"; value.deletedBotId = "family"
         value.notice = "Member one's notice"; value.earlierFilesFailure = "Member one's failure"
         value.openedFile = PreviewFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("one.txt"))
@@ -276,7 +316,7 @@ import Foundation
         additionsAgain additionsDrain announce announcedRecoveries announcements api appOutage appUnavailable
         appliedBootstrapRead appliedBootstrapTag appliedConversationRead appliedConversationTags attentionScrollRequest
         authConfig authSession awaitingDesktopCleanup bootSnapshotHydrated bootstrap bootstrapAnswered bootstrapReads
-        bootstrapRefreshStartedAt bootstrapRefreshedAt bootstrapRefreshing bot
+        bootstrapRefreshStartedAt bootstrapRefreshedAt bootstrapRefreshing bot brainDumpDrafts
         cachedArtifacts cachedChats canSend chatCovers chatOutage chatReadAt chatReadFailed commandCount computerEpoch
         computerStatus computerWrites confirmingIdentity connected connectionError connectionNews conversation
         conversationBoot conversationCache conversationCapturedAt conversationReadAsks conversationReads

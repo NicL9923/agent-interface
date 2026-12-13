@@ -1,5 +1,12 @@
 import { SESSION_MAX_AGE_MS } from "../shared/session";
-import { authEpochKey, localRead, localRemove, localSave, signInHintKey } from "./storage";
+import {
+  clearBrainDumps,
+  authEpochKey,
+  localRead,
+  localRemove,
+  localSave,
+  signInHintKey,
+} from "./storage";
 
 /**
  * Which account this browser acts for, shared across tabs via one record in localStorage.
@@ -179,7 +186,10 @@ export function accountStart(): AccountStart {
   guarding = true;
   const next = accountOf(record);
   const leftAccount = addressLeaves(addressFor, next);
+  // A background tab can miss the signed-out record and wake up under another member.
+  if (leftAccount && addressFor?.user) clearBrainDumps(addressFor.user);
   addressFor = next;
+  if (record?.signedOut && record.user) clearBrainDumps(record.user);
   const out = !!record?.signedOut && generation > 0;
   return { start: out ? "signed-out" : "bootstrap", leftAccount };
 }
@@ -214,6 +224,10 @@ export function accountNamed(user: string, drawnByBootstrap: string | undefined)
   const record = parseEpoch(now);
   if (now !== held) return false;
   const addressUser = addressFor?.user;
+  // A changed cookie can identify a different member before another tab writes its epoch.
+  for (const previous of new Set([addressUser, drawnByBootstrap, record?.user])) {
+    if (previous && previous !== user) clearBrainDumps(previous);
+  }
   if (
     (drawnByBootstrap !== undefined && drawnByBootstrap !== user) ||
     (addressUser !== undefined && addressUser !== user)

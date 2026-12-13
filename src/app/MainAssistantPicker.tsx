@@ -14,11 +14,15 @@ import { FormMessage } from "../components/ui/form-message";
 export function MainAssistantPicker({
   boot,
   onChoose,
+  onCreate,
+  selectedId,
   onMakePersonal,
   onClose,
 }: {
   boot: Bootstrap;
   onChoose: (botId: string) => Promise<Preferences>;
+  onCreate: () => void;
+  selectedId?: string;
   onMakePersonal: (bot: Bot) => void;
   onClose: () => void;
 }) {
@@ -26,6 +30,8 @@ export function MainAssistantPicker({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const eligible = boot.bots.filter((bot) => mainEligible(bot, boot.user.id));
+  if (selectedId)
+    eligible.sort((a, b) => Number(b.id === selectedId) - Number(a.id === selectedId));
   const others = boot.bots.filter((bot) => !mainEligible(bot, boot.user.id));
   const choose = (bot: Bot) => {
     setBusy(bot.id);
@@ -39,21 +45,31 @@ export function MainAssistantPicker({
   const row = (bot: Bot, action: React.ReactNode, note?: string) => (
     <li
       key={bot.id}
-      className="main-picker-row flex items-center gap-3 rounded-[14px] bg-raised p-2.5 [&_small]:block [&_small]:leading-[1.4] [&_small]:text-muted-text"
+      aria-current={bot.id === selectedId && mainEligible(bot, boot.user.id) ? "true" : undefined}
+      className="main-picker-row flex flex-wrap items-center gap-3 aria-current:ring-2 aria-current:ring-brand [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:[overflow-wrap:anywhere] phone:[&_button]:w-full rounded-[14px] bg-raised p-2.5 [&_small]:block [&_small]:leading-[1.4] [&_small]:text-muted-text"
     >
       <Avatar avatar={bot.avatar} size={40} name={bot.name} reducedMotion />
-      <span className="row-text">
+      <span className="row-text min-w-0 flex-[1_1_10rem] [overflow-wrap:anywhere]">
         <strong>{bot.name}</strong>
-        <small>{note ?? bot.description ?? "Your personal assistant"}</small>
+        <small>
+          {note ??
+            (bot.id === selectedId
+              ? "Selected for setup"
+              : (bot.description ?? "Your personal assistant"))}
+        </small>
       </span>
       {action}
     </li>
   );
   return (
     <Dialog
-      className="settings-sheet main-picker [&_.settings-heading]:mt-[18px] [&_.settings-heading]:mb-2 [&_.settings-heading]:text-[0.8125rem] [&_.settings-heading]:font-semibold [&_.settings-heading]:tracking-[0.04em] [&_.settings-heading]:text-muted-text"
+      className="settings-sheet main-picker"
       aria-labelledby={titleId}
-      initialFocus={`#${CSS.escape(titleId)}`}
+      initialFocus={
+        eligible.some((bot) => bot.id === selectedId)
+          ? '[aria-current="true"] button'
+          : `#${CSS.escape(titleId)}`
+      }
       onCancel={onClose}
       onClose={onClose}
     >
@@ -67,13 +83,19 @@ export function MainAssistantPicker({
       </header>
       <div className="sheet-body">
         <p className="muted">
-          Your main assistant leads your home, checks in on what's coming up if you turn that on,
-          and hands work to your other assistants. It must be one of your own personal assistants,
-          so its check-ins stay private to you.
+          Your main assistant helps coordinate work across chats. Only you can open its chat.
+          Check-ins are optional and off by default.
         </p>
-        {eligible.length > 0 ? (
+        <Button
+          className="primary w-full whitespace-normal [overflow-wrap:anywhere]"
+          disabled={!!busy}
+          onClick={onCreate}
+        >
+          Create a personal assistant
+        </Button>
+        {eligible.length > 0 && (
           <ul
-            className="main-picker-list m-0 grid list-none gap-2 p-0"
+            className="main-picker-list mt-3 grid list-none gap-2 p-0"
             aria-label="Your personal assistants"
           >
             {eligible.map((bot) =>
@@ -85,23 +107,25 @@ export function MainAssistantPicker({
               ),
             )}
           </ul>
-        ) : (
-          <p>
-            You don't have a personal assistant yet. Make one of these personal, or create a new
-            personal assistant.
-          </p>
         )}
         {others.length > 0 && (
-          <>
-            <h3 className="settings-heading">Other assistants</h3>
+          <details className="mt-4">
+            <summary className="cursor-pointer py-3 font-semibold">
+              Make a shared assistant personal
+            </summary>
+            <p>
+              Others in your household will lose access to that assistant and its conversation.
+              Review sharing in settings before confirming.
+            </p>
             <ul
-              className="main-picker-list m-0 grid list-none gap-2 p-0"
+              className="main-picker-list mt-3 grid list-none gap-2 p-0"
               aria-label="Other assistants"
             >
               {others.map((bot) =>
                 row(
                   bot,
                   <Button
+                    disabled={!!busy}
                     onClick={() => {
                       onClose();
                       onMakePersonal(bot);
@@ -113,7 +137,7 @@ export function MainAssistantPicker({
                 ),
               )}
             </ul>
-          </>
+          </details>
         )}
         {error && (
           <FormMessage tone="error" className="settings-footnote">

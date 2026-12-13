@@ -11,6 +11,8 @@ import type {
   GroupEvent,
   GroupPage,
   GroupRoom,
+  GroupRosterReview,
+  GroupRosterSnapshot,
   GroupState,
   RoutineOutput,
   RoutineResult,
@@ -539,11 +541,23 @@ export interface ApiRoutes {
     response: Record<string, unknown>;
   };
   "POST /groups/:roomId/context": {
-    body: { requestId: string; purpose: string; notes: string; leadMemberId: string | null };
+    body: {
+      requestId: string;
+      purpose: string;
+      notes: string;
+      leadMemberId: string | null;
+      expectedRoster?: GroupRosterSnapshot;
+    };
     response: Record<string, unknown>;
   };
   "PATCH /groups/:roomId": {
-    body: { requestId: string; name?: string; botIds?: string[]; maxRounds?: number };
+    body: {
+      requestId: string;
+      name?: string;
+      botIds?: string[];
+      maxRounds?: number;
+      rosterReview?: GroupRosterReview;
+    };
     response: { room: GroupRoom };
   };
   "DELETE /groups/:roomId": {
@@ -569,13 +583,13 @@ export interface ApiRoutes {
 
   "PUT /preferences/morning-brief": { body: MorningBriefSettings; response: Preferences };
   "GET /tasks": {
-    query: { botId?: string; status?: TaskStatus | "open" };
+    query: { botId?: string; status?: TaskStatus | "open"; offset?: number };
     response: TaskListResponse;
   };
   "POST /tasks": { body: CreateTaskInput; response: { task: NativeTask } };
   "PATCH /tasks/:id": { body: UpdateTaskInput; response: { task: NativeTask } };
   "DELETE /tasks/:id": { query: { revision: number }; response: Ok };
-  "GET /confirmations": { response: ConfirmationListResponse };
+  "GET /confirmations": { query: { confirmationId?: string }; response: ConfirmationListResponse };
   "POST /bots/:id/confirmations/:confirmationId": {
     body: ConfirmationDecisionInput;
     response: { confirmation: ActionConfirmation };

@@ -8,6 +8,74 @@ private func experienceServer() -> FakeServer {
   }
 }
 final class ExperienceTests: XCTestCase {
+  func testAccountChangeBeforeCardWriteDropsTheQueuedNote() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let writer = try XCTUnwrap(edits.enqueue(ReplyCardState(notes: ["stop": "Private"])))
+    XCTAssertNil(edits.take(writer, sameAccount: false))
+    XCTAssertNil(edits.pendingSave)
+    XCTAssertTrue(edits.draft.notes.isEmpty)
+    XCTAssertEqual(edits.status, .loading)
+  }
+
+  func testChecklistKeepsSavingNewerEditsAfterTheFirstWriteSucceeds() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let first = ReplyCardState(checkedIds: ["milk"])
+    let latest = ReplyCardState(checkedIds: ["milk", "eggs"])
+    let writer = try XCTUnwrap(edits.enqueue(first))
+    XCTAssertEqual(edits.take(writer, sameAccount: true), first)
+    XCTAssertNil(edits.enqueue(latest))
+    edits.finish(writer, .success(first), sameAccount: true)
+    XCTAssertEqual(edits.status, .saving)
+    XCTAssertEqual(edits.draft, latest)
+    XCTAssertEqual(edits.take(writer, sameAccount: true), latest)
+    edits.finish(writer, .success(latest), sameAccount: true)
+    XCTAssertEqual(edits.saved, latest)
+    XCTAssertEqual(edits.status, .ready)
+    XCTAssertNil(edits.take(writer, sameAccount: true))
+  }
+
+  func testInterruptedSaveRetriesTheLatestEditsForTheSameMember() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let first = ReplyCardState(checkedIds: ["milk"])
+    let latest = ReplyCardState(checkedIds: ["milk", "hay"])
+    let writer = try XCTUnwrap(edits.enqueue(first))
+    XCTAssertEqual(edits.take(writer, sameAccount: true), first)
+    XCTAssertNil(edits.enqueue(latest))
+    edits.finish(writer, nil, sameAccount: true)
+    XCTAssertEqual(edits.status, .failed)
+    XCTAssertNotNil(edits.error)
+    XCTAssertEqual(edits.pendingSave, latest)
+    XCTAssertNil(edits.take(writer, sameAccount: true))
+    let retry = try XCTUnwrap(edits.enqueue(edits.draft))
+    XCTAssertEqual(edits.take(retry, sameAccount: true), latest)
+    edits.finish(retry, .success(latest), sameAccount: true)
+    XCTAssertEqual(edits.saved, latest)
+    XCTAssertEqual(edits.status, .ready)
+    XCTAssertNil(edits.error)
+    XCTAssertNil(edits.pendingSave)
+  }
+
+  func testInterruptedNoteCannotReachAnotherAccountOrReplaceANewerSave() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let note = ReplyCardState(notes: ["stop": "Private"])
+    let old = try XCTUnwrap(edits.enqueue(note))
+    XCTAssertEqual(edits.take(old, sameAccount: true), note)
+    edits.finish(old, nil, sameAccount: false)
+    XCTAssertNil(edits.pendingSave)
+    XCTAssertTrue(edits.draft.notes.isEmpty)
+    edits.status = .ready
+    let other = ReplyCardState(notes: ["stop": "New member"])
+    let writer = try XCTUnwrap(edits.enqueue(other))
+    edits.finish(old, .success(note), sameAccount: false)
+    XCTAssertEqual(edits.take(writer, sameAccount: true), other)
+    edits.finish(writer, .success(other), sameAccount: true)
+    XCTAssertEqual(edits.saved, other)
+  }
+
   func testTodayHeadlinesKeepTheServersPlainWordsAndApprovalSecretsInChat() {
     let approval = TodayEvent(id: "a", botId: "b", kind: "approval", title: "Approval requested", body: "Run secret-token=123", occurredAt: "2026-10-01")
     XCTAssertEqual(EventCopy.headline(approval), "Needs your approval to continue.")
@@ -186,7 +254,7 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(confirmation.summary, "Email the invoice to the feed store")
     XCTAssertEqual(confirmation.botId, "ranch")
     XCTAssertEqual(confirmation.target, "store@example.com")
-    XCTAssertEqual(confirmation.fields, [ConfirmationField(label: "Subject", value: "Invoice 12")])
+    XCTAssertEqual(confirmation.fields, [ActionConfirmationField(label: "Subject", value: "Invoice 12")])
     let task = try XCTUnwrap(overview.tasks?.first)
     XCTAssertEqual(task.botId, "ranch")
     XCTAssertEqual(task.notes, "North pasture")
@@ -195,7 +263,9 @@ final class ExperienceTests: XCTestCase {
   @MainActor func testConfirmationDecisionPostsTheServersVerbToTheBotScopedRoute() async throws {
     let server = FakeServer { _ in .init(body: #"{"confirmation":{"id":"c/1"}}"#) }
     let api = server.api(token: "fixture-token")
-    try await api.decideConfirmation(botId: "ranch", id: "c/1", decision: "approved")
+    let item = ActionConfirmation(id: "c/1", botId: "ranch", kind: "send_email", title: "Send", summary: "Invoice", status: "pending")
+    let context = RequestContext(api: api, scope: UUID().uuidString, isCurrent: { true })
+    try await context.decideConfirmation(item, decision: .approved)
     let request = try XCTUnwrap(server.lastRequest)
     XCTAssertEqual(request.httpMethod, "POST")
     XCTAssertEqual(request.url?.absoluteString.hasSuffix("/api/bots/ranch/confirmations/c%2F1"), true)
@@ -231,7 +301,9 @@ extension ExperienceTests {
      "unavailableBots":[],"frontier":"42","hasMore":false,
      "confirmations":[{"id":"c","botId":"b","title":"Send","summary":"Send email","status":"pending"}],
      "learningProposals":[{"botId":"b","botName":"Ranch","revision":{"id":"r","name":"Pasture","target":"memory",
-        "action":"add","reason":"More context","next":{"text":"Gates"}}}],
+        "itemId":"pasture","version":2,"actor":"learning","createdAt":"2026-10-01T12:00:00Z","status":"pending",
+        "action":"update","reason":"More context","previous":{"status":"active","text":"Gates"},
+        "next":{"status":"active","text":"Gates\n2\n3\n4\n5\nLock the shed"}}}],
      "readyDrafts":[{"botId":"b","botName":"Ranch","messageId":"m","card":{"type":"email","id":"d","title":"Draft","body":"Check"}},
                     {"botId":"b","botName":"Ranch","messageId":"m","card":{"type":"event","id":"v","title":"Visit","start":"2026-10-05T14:00:00Z"}}],
      "tasks":[{"id":"working","botId":"b","title":"First","status":"working","followUpAt":"bad date"},
@@ -242,16 +314,20 @@ extension ExperienceTests {
               {"id":"done","botId":"b","title":"Sixth","status":"done","followUpAt":"2026-09-30T13:00:00Z"}]}
     """#
     let value = try JSONDecoder().decode(TodayOverview.self, from: Data(json.utf8))
+    let proposal = try XCTUnwrap(value.learningProposals?.first)
+    XCTAssertEqual(proposal.revision.previous?.text, "Gates")
+    XCTAssertTrue(proposal.revision.next.text.hasSuffix("Lock the shed"))
     let deadline = try XCTUnwrap(ServerDate.parse("2026-10-01T14:00:00Z"))
     let before = TodayAgenda(value, now: deadline.addingTimeInterval(-1))
     XCTAssertEqual(before.nextFollowUp, deadline)
-    XCTAssertEqual(before.decisionCount, 8)
-    XCTAssertEqual(before.completedCount, 1)
+    XCTAssertEqual(before.decisionCount, 7)
+    XCTAssertEqual(before.resultCount, 2)
+    XCTAssertNil(before.completedCount)
     XCTAssertEqual(before.due.map(\.id), ["review"])
     XCTAssertEqual(before.decisions.map(\.id), ["ask", "retry"])
     XCTAssertEqual(before.remaining.map(\.id), ["working", "work"])
     let at = TodayAgenda(value, now: deadline)
-    XCTAssertEqual(at.decisionCount, 8)
+    XCTAssertEqual(at.decisionCount, 7)
     XCTAssertEqual(at.due.map(\.id), ["review", "work"])
     XCTAssertEqual(at.remaining.map(\.id), ["working"])
     XCTAssertNil(at.nextFollowUp)
@@ -259,7 +335,48 @@ extension ExperienceTests {
     earlierWork.tasks?[1].followUpAt = "2026-10-01T12:00:00Z"
     let due = TodayAgenda(earlierWork, now: deadline)
     XCTAssertEqual(due.due.first?.id, "work")
-    XCTAssertEqual(due.firstDecision, .dueTask("review"))
+    XCTAssertEqual(due.firstDecision, .task("ask"))
+    XCTAssertEqual(due.dueCount, 2)
+  }
+
+  @MainActor func testTodayContinuesOpenTasksAndCountsDueQuestionsOnce() async throws {
+    let source = #"""
+    {"generatedAt":"2026-10-01T13:00:00Z","since":"2026-10-01T12:00:00Z","frontier":"42","hasMore":false,
+     "items":[],"events":[],"unavailableBots":[],"nextTaskOffset":50,
+     "taskCounts":{"open":51,"completed":3,"due":1,"decisions":0},
+     "tasks":[{"id":"ask","botId":"b","title":"Check gate","status":"needs_input","followUpAt":"2026-10-01T13:00:00Z"}]}
+    """#
+    let value = try JSONDecoder().decode(TodayOverview.self, from: Data(source.utf8))
+    let agenda = TodayAgenda(value, now: try XCTUnwrap(ServerDate.parse(value.generatedAt)))
+    XCTAssertEqual(agenda.due.map(\.id), ["ask"])
+    XCTAssertEqual(agenda.decisionCount, 0)
+    XCTAssertNil(agenda.firstDecision)
+    XCTAssertEqual(agenda.openCount, 51)
+    XCTAssertEqual(agenda.completedCount, 3)
+    XCTAssertFalse(agenda.caughtUp)
+    let server = FakeServer()
+    server.reply = .init(body: #"{"tasks":[{"id":"last","botId":"b","title":"Fence","status":"working"}]}"#)
+    let context = RequestContext(api: server.api(), scope: "one", isCurrent: { true })
+    let first = TrackedTaskList(tasks: value.tasks ?? [], nextOffset: value.nextTaskOffset)
+    let expanded = try await first.expanded(in: context, completed: false, pages: 1)
+    XCTAssertEqual(server.lastRequest?.url?.query, "status=open&offset=50")
+    XCTAssertEqual(expanded.tasks.map(\.id), ["ask", "last"])
+    XCTAssertNil(expanded.nextOffset)
+  }
+
+  func testFollowUpHintUsesTheCheckInZoneAndIndependentNotificationQuietHours() throws {
+    var preferences = Preferences()
+    let night = try XCTUnwrap(ServerDate.parse("2026-11-27T04:00:00Z"))
+    let morning = try XCTUnwrap(ServerDate.parse("2026-11-27T13:00:00Z"))
+    XCTAssertTrue(TaskReminder.hint(at: night, preferences: preferences).contains("off"))
+    preferences.checkIns = CheckInSettings(enabled: true, everyHours: 2, timezone: "America/Chicago")
+    preferences.notifications = NotificationPreferences(timezone: "UTC", quietStart: "12:00", quietEnd: "14:00", batchMinutes: 5)
+    let quiet = TaskReminder.hint(at: night, preferences: preferences)
+    XCTAssertTrue(quiet.contains("quiet hours"))
+    XCTAssertFalse(quiet.contains("Notifications"))
+    let active = TaskReminder.hint(at: morning, preferences: preferences)
+    XCTAssertTrue(active.contains("every 2 hours"))
+    XCTAssertTrue(active.contains("Notifications are quiet"))
   }
 
   func testBriefLeavesCardsInTheReviewQueueEvenWhenAFenceIsIncomplete() {

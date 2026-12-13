@@ -2,16 +2,31 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../src/client-api";
 import { PreferencesDialog } from "../src/app/PreferencesDialog";
 import { defaultPreferences, type Bootstrap, type Preferences } from "../src/shared/types";
 import type { ComponentProps } from "react";
 import { button, mountRoot, reducedMotionOnly, stubMatchMedia, typeInto } from "./ui-harness";
+
+vi.mock("../src/client-api", async (original) =>
+  (await import("./helpers/request-mock")).withRequest({
+    ...(await original<typeof import("../src/client-api")>()),
+    api: vi.fn(),
+    write: vi.fn(),
+  }),
+);
 
 let root: Root;
 let container: HTMLDivElement;
 let props: ComponentProps<typeof PreferencesDialog>;
 let saved: Preferences[];
 beforeEach(() => {
+  vi.mocked(api)
+    .mockReset()
+    .mockImplementation(async (path) => {
+      if (path === "/mac/devices") return { available: false, devices: [] } as never;
+      throw new Error("Unexpected request " + path);
+    });
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
     configurable: true,
     value: function (this: HTMLDialogElement) {
@@ -73,6 +88,20 @@ const choice = (name: string) =>
     .find((item) => item.querySelector(".row-label")?.textContent === name)!
     .querySelector("input")!;
 const title = () => container.querySelector("#settings-title")?.textContent;
+
+it("drops last-known Mac names when another member opens settings and their read fails", async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    available: true,
+    devices: [{ id: "studio", name: "One’s Mac", online: true }],
+  });
+  await render();
+  expect(container.textContent).toContain("One’s Mac");
+  vi.mocked(api).mockRejectedValueOnce(new Error("Offline"));
+  props.boot = { ...props.boot, user: { ...props.boot.user, id: "two", name: "Two" } };
+  await render();
+  expect(container.textContent).toContain("Couldn’t load Macs");
+  expect(container.textContent).not.toContain("One’s Mac");
+});
 
 describe("home sections", () => {
   it("keeps Add usable: an empty name explains itself, and a typed one adds the section", async () => {
@@ -362,6 +391,58 @@ describe("opened at the sign-out question", () => {
     expect(confirmation.querySelector("h2")?.textContent).toBe("Sign out?");
     expect(document.activeElement).toBe(confirmation.querySelector("[data-confirm-default]"));
     expect(props.onSignOut).not.toHaveBeenCalled();
+  });
+
+  it("holds the sign-out question busy and reports a refusal inside it", async () => {
+    const stack = trackTopLayer();
+    props.destination = { kind: "signout" };
+    let fail!: () => void;
+    props.onSignOut = () =>
+      new Promise((_resolve, reject) => {
+        fail = () => reject(new Error("refused"));
+      });
+    await render();
+    const confirmation = stack.at(-1)!;
+    await act(async () => button("Sign out", confirmation).click());
+    expect(button("Signing out…", confirmation).disabled).toBe(true);
+    expect(button("Stay signed in", confirmation).disabled).toBe(true);
+    await act(async () => confirmation.dispatchEvent(new Event("cancel", { cancelable: true })));
+    expect(confirmation.open).toBe(true);
+    await act(async () => fail());
+    expect(confirmation.querySelector("[role=alert]")?.textContent).toContain(
+      "You’re still signed in. Try again.",
+    );
+    expect(button("Sign out", confirmation).disabled).toBe(false);
+  });
+
+  it("offers a way back for this member's unsynced work only", async () => {
+    const stack = trackTopLayer();
+    props.destination = { kind: "signout" };
+    localStorage.setItem(
+      "agent-interface:draft:two:ranch",
+      JSON.stringify({ text: "Private", dirty: true }),
+    );
+    localStorage.setItem(
+      "agent-interface:draft:one:ranch",
+      JSON.stringify({ text: "Saved", dirty: false }),
+    );
+    localStorage.setItem(
+      "agent-interface:form-reply:one:ranch:msg:form",
+      JSON.stringify({ state: "sent", answers: { x: "Done" } }),
+    );
+    await render();
+    const confirmation = stack.at(-1)!;
+    expect(confirmation.textContent).not.toContain("Unsynced");
+    localStorage.setItem(
+      "agent-interface:form-reply:one:ranch:msg:form",
+      JSON.stringify({ state: "editing", answers: { x: "Draft" } }),
+    );
+    await render();
+    expect(confirmation.textContent).toContain("Unsynced");
+    await act(async () => button("Back to work", confirmation).click());
+    expect(props.onClose).toHaveBeenCalled();
+    expect(props.onSignOut).not.toHaveBeenCalled();
+    localStorage.clear();
   });
 
   it("returns to the sheet's Sign out row when the question is declined", async () => {

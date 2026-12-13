@@ -236,15 +236,7 @@ export function AdvancedRoutineFields({
               ))}
             </fieldset>
             <fieldset>
-              <legend>Schedule &amp; quiet hours</legend>
-              <label>
-                Timezone (optional)
-                <Input
-                  value={value.timezone ?? ""}
-                  onChange={(event) => set({ timezone: event.target.value || null })}
-                  placeholder="America/Chicago"
-                />
-              </label>
+              <legend>Quiet hours and missed runs</legend>
               <label>
                 Quiet hours start (optional)
                 <Input

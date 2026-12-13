@@ -30,6 +30,8 @@ export type ErrorCode =
   | "private_recipients"
   | "reauthentication_required"
   | "routine_ambiguous"
+  | "group_roster_changed"
+  | "group_sharing_required"
   | "routine_rooms"
   | "routine_rooms_unknown"
   | "session_expired"

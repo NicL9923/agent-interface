@@ -8,6 +8,7 @@ import {
   type BotTaskStatus,
   type NativeTask,
   type TaskStatus,
+  type TaskCounts,
   type TaskDelivery,
 } from "../shared/tasks.js";
 import type { StoreDatabase } from "./store-database.js";
@@ -82,11 +83,26 @@ export class TaskRepository {
     return row ? toTask(row) : undefined;
   }
 
+  countsForBots(botIds: readonly string[], now: number): TaskCounts {
+    if (!botIds.length) return { open: 0, completed: 0, due: 0, decisions: 0 };
+    return this.db
+      .prepare(`
+      SELECT count(*) FILTER (WHERE status<>'done') AS open,
+             count(*) FILTER (WHERE status='done') AS completed,
+             count(*) FILTER (WHERE status<>'done' AND follow_up_at<=?) AS due,
+             count(*) FILTER (WHERE status<>'done' AND (follow_up_at IS NULL OR follow_up_at>?)
+               AND (status IN ('needs_input','ready_for_review') OR delivery_state<>'accepted')) AS decisions
+      FROM native_tasks WHERE bot_id IN (${botIds.map(() => "?").join(",")})
+    `)
+      .get(now, now, ...botIds) as TaskCounts;
+  }
+
   listForBots(
     botIds: readonly string[],
     options: {
       status?: TaskStatus | "open";
       limit?: number;
+      offset?: number;
       forAssistant?: boolean;
       now?: number;
     } = {},
@@ -104,22 +120,24 @@ export class TaskRepository {
     }
     if (options.forAssistant)
       filter += " AND (delivery_state IS NULL OR delivery_state='accepted')";
-    params.push(options.now ?? Date.now(), limit);
+    params.push(options.now ?? Date.now(), limit, options.offset ?? 0);
     const rows = this.db
       .prepare(
         `SELECT * FROM native_tasks
          WHERE bot_id IN (${placeholders})${filter}
          ORDER BY
            CASE WHEN status<>'done' AND follow_up_at<=? THEN follow_up_at END ASC NULLS LAST,
+           CASE WHEN delivery_state<>'accepted' THEN 0 ELSE 1 END,
            CASE status
              WHEN 'ready_for_review' THEN 0
              WHEN 'needs_input' THEN 1
              WHEN 'working' THEN 2
              ELSE 3
            END,
+           ${options.forAssistant ? "" : "CASE WHEN status='working' THEN follow_up_at END ASC NULLS LAST,"}
            updated_at DESC,
            id ASC
-         LIMIT ?`,
+         LIMIT ? OFFSET ?`,
       )
       .all(...params) as TaskRow[];
     return rows.map(toTask);

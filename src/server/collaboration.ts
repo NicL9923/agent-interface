@@ -9,6 +9,10 @@ import {
   GROUP_NOTES_MAX_BYTES,
   GROUP_PURPOSE_MAX,
   isReservedGroupHandle,
+  groupAudience,
+  sameGroupMembers,
+  type GroupRosterReview,
+  type GroupRosterSnapshot,
   type GroupCatalog,
   type GroupEvent,
   type GroupMember,
@@ -168,17 +172,26 @@ export async function assertRoutinesStayPrivate(
   );
 }
 
+function rosterChanged() {
+  return httpError(
+    409,
+    "This group's assistants or audience changed. Reopen settings and review the group again.",
+    { code: "group_roster_changed" },
+  );
+}
+
 /**
  * Refuses a group room membership change that would expose any private assistant's routines
  * delivering into that room to another household member.
  */
-async function assertRoomUpdateKeepsRoutinesPrivate(
+async function assertRosterUpdateAllowed(
   runtime: Runtime,
   store: Store,
   userId: string,
   roomId: string,
   currentRoom: GroupRoom,
   nextRoom: GroupRoom,
+  review?: GroupRosterReview,
 ) {
   const unreadable = () =>
     httpError(
@@ -192,25 +205,48 @@ async function assertRoomUpdateKeepsRoutinesPrivate(
   } catch {
     throw unreadable();
   }
-  const nextProfiles = new Set(nextRoom.members.map((member) => member.profile));
-  const visibilityWidened = currentRoom.members.some((member) => {
-    if (member.target && member.target.kind !== "local") return true;
-    if (nextProfiles.has(member.profile)) return false;
-    const bot = current(member.profile);
-    return !bot || bot.shared === false;
-  });
-  if (!visibilityWidened) return;
+  const currentIds = currentRoom.members.map((member) => member.profile);
+  const proposedIds = nextRoom.members.map((member) => member.profile);
+  const before = groupAudience(currentIds, current);
+  const after = groupAudience(proposedIds, current);
+  const sharing = before === "private" && after === "household";
+  if (
+    !before ||
+    !after ||
+    (review &&
+      (!sameGroupMembers(currentIds, review.currentBotIds) ||
+        !sameGroupMembers(proposedIds, review.proposedBotIds) ||
+        review.currentAudience !== before ||
+        review.proposedAudience !== after ||
+        (review.shareConversation && !sharing)))
+  ) {
+    throw rosterChanged();
+  }
+  // Preserve the routine check whenever any personal assistant leaves, even if others remain.
+  if (
+    !sharing &&
+    !currentIds.some((id) => !proposedIds.includes(id) && current(id)?.shared === false)
+  )
+    return;
   let routines: Routine[];
   try {
     routines = (await runtime.routines()).filter((routine) => routine.roomIds?.includes(roomId));
   } catch {
     throw unreadable();
   }
-  if (!routines.length) return;
   const conflicts = routines.filter((routine) =>
     roomLeaks(current(routine.botId), nextRoom, current),
   );
-  if (!conflicts.length) return;
+  if (!conflicts.length) {
+    if (sharing && !review?.shareConversation) {
+      throw httpError(
+        409,
+        "Confirm sharing earlier messages and notes with your household before saving.",
+        { code: "group_sharing_required" },
+      );
+    }
+    return;
+  }
   const sees = (id: string) => {
     const bot = current(id);
     return !!bot && visible(bot, userId);
@@ -585,10 +621,22 @@ export async function installCollaborationRoutes(
       throw httpError(409, "Hosted group chats are unavailable on this WildBots runtime.");
     return runtime.groupRequest(input);
   }
-  async function room(userId: string, roomId: string) {
-    const allowed = await sees(userId);
+  async function room(userId: string, roomId: string, expected?: GroupRosterSnapshot) {
+    const current = await presentations(runtime, store);
+    const allowed = (id: string) => {
+      const bot = current(id);
+      return !!bot && visible(bot, userId);
+    };
     const state = (await request({ operation: "state", roomId })) as GroupState;
     if (!roomAccessible(state.room, allowed)) throw httpError(404, "Group chat not found");
+    if (expected) {
+      const ids = state.room.members.map((member) => member.profile);
+      if (
+        !sameGroupMembers(ids, expected.botIds) ||
+        groupAudience(ids, current) !== expected.audience
+      )
+        throw rosterChanged();
+    }
     return state;
   }
   // Labels each human message with the household member who sent it here, when one is on record.
@@ -800,6 +848,12 @@ export async function installCollaborationRoutes(
       return request({ operation: "stop", roomId, requestId }) as Promise<Record<string, unknown>>;
     },
   );
+  const rosterIds = z
+    .array(id)
+    .min(GROUP_LIMITS.minMembers)
+    .max(GROUP_LIMITS.maxMembers)
+    .refine((ids) => new Set(ids).size === ids.length);
+  const audience = z.enum(["private", "household"]);
   // Anyone who can open the room may set its purpose, shared notes and lead, as anyone may message it.
   apiRoute(
     app,
@@ -818,31 +872,35 @@ export async function installCollaborationRoutes(
               "Shared notes are too long. Shorten them and try again.",
             ),
           leadMemberId: id.nullable(),
+          expectedRoster: z.object({ botIds: rosterIds, audience }).strict().optional(),
         })
         .strict(),
     },
     async (req, body) => {
       const { roomId } = z.object({ roomId: id }).parse(req.params);
       const userId = signedIn(req).id;
-      const state = await room(userId, roomId);
-      if (
-        body.leadMemberId !== null &&
-        !state.room.members.some((member) => member.member_id === body.leadMemberId)
-      )
-        throw httpError(400, "Choose a lead from this group's assistants.");
-      // Like a message, one person's retry is the same save, and two people's saves never share a key.
-      const requestId = `context:${createHash("sha256")
-        .update(JSON.stringify([userId, body.requestId]))
-        .digest("hex")}`;
-      return request({
-        operation: "context",
-        roomId,
-        requestId,
-        purpose: body.purpose,
-        notes: body.notes,
-        routing: body.leadMemberId === null ? "everyone" : "lead",
-        leadMemberId: body.leadMemberId ?? "",
-      }) as Promise<Record<string, unknown>>;
+      // A second editor can share the group between opening settings and saving private notes.
+      return serialDelivery(store, async () => {
+        const state = await room(userId, roomId, body.expectedRoster);
+        if (
+          body.leadMemberId !== null &&
+          !state.room.members.some((member) => member.member_id === body.leadMemberId)
+        )
+          throw httpError(400, "Choose a lead from this group's assistants.");
+        // Like a message, one person's retry is the same save, and two people's saves never share a key.
+        const requestId = `context:${createHash("sha256")
+          .update(JSON.stringify([userId, body.requestId]))
+          .digest("hex")}`;
+        return request({
+          operation: "context",
+          roomId,
+          requestId,
+          purpose: body.purpose,
+          notes: body.notes,
+          routing: body.leadMemberId === null ? "everyone" : "lead",
+          leadMemberId: body.leadMemberId ?? "",
+        }) as Promise<Record<string, unknown>>;
+      });
     },
   );
   apiRoute(
@@ -853,11 +911,16 @@ export async function installCollaborationRoutes(
         .object({
           requestId: uuid,
           name: z.string().trim().min(1).max(GROUP_LIMITS.maxName).optional(),
-          botIds: z
-            .array(id)
-            .min(GROUP_LIMITS.minMembers)
-            .max(GROUP_LIMITS.maxMembers)
-            .refine((ids) => new Set(ids).size === ids.length)
+          botIds: rosterIds.optional(),
+          rosterReview: z
+            .object({
+              currentBotIds: rosterIds,
+              proposedBotIds: rosterIds,
+              currentAudience: audience,
+              proposedAudience: audience,
+              shareConversation: z.boolean(),
+            })
+            .strict()
             .optional(),
           maxRounds: z.number().int().min(1).max(GROUP_LIMITS.maxRounds).optional(),
         })
@@ -866,12 +929,14 @@ export async function installCollaborationRoutes(
     async (req, body) => {
       const { roomId } = z.object({ roomId: id }).parse(req.params);
       const userId = signedIn(req).id;
+      if (body.rosterReview && !body.botIds)
+        throw httpError(400, "Include the reviewed assistants.");
       const runUpdate = async () => {
         const currentState = await room(userId, roomId);
         let members: GroupMember[] | undefined;
         if (body.botIds) {
           members = await resolveGroupMembers(userId, body.botIds, assistantNotFoundError);
-          await assertRoomUpdateKeepsRoutinesPrivate(
+          await assertRosterUpdateAllowed(
             runtime,
             store,
             userId,
@@ -881,6 +946,7 @@ export async function installCollaborationRoutes(
               ...currentState.room,
               members,
             },
+            body.rosterReview,
           );
         }
         const requestId = `update:${createHash("sha256")

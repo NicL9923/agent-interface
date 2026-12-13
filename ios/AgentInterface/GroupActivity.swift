@@ -11,14 +11,57 @@ struct GroupContext: Codable, Equatable {
 struct GroupMemberActivity: Decodable, Equatable {
   var member_id: String; var status: String; var thread_id: String?; var round_index: Int?; var started_at: Double?; var tool: String?
 }
+struct GroupRosterUpdate: Encodable {
+  let requestId = UUID().uuidString.lowercased()
+  let botIds: [String]
+  let rosterReview: GroupRosterReview
+}
+
+struct GroupRosterReview: Encodable, Equatable {
+  enum Audience: String, Encodable {
+    case personal = "private", household
+    var label: String { self == .personal ? "Only you" : "Household" }
+  }
+  let currentBotIds: [String]
+  let proposedBotIds: [String]
+  let currentAudience: Audience
+  let proposedAudience: Audience
+  private(set) var shareConversation = false
+  var widensAccess: Bool { currentAudience == .personal && proposedAudience == .household }
+
+  static func audience(_ ids: [String], bots: [Bot]) -> Audience? {
+    let members = bots.filter { ids.contains($0.id) }
+    guard !ids.isEmpty, members.count == ids.count else { return nil }
+    return members.contains { !$0.shared && $0.ownerId?.isEmpty == false } ? .personal : .household
+  }
+
+  init?(current: [String], proposed: [String], bots: [Bot]) {
+    guard (2...6).contains(proposed.count), let before = Self.audience(current, bots: bots), let after = Self.audience(proposed, bots: bots) else { return nil }
+    currentBotIds = current
+    proposedBotIds = proposed
+    currentAudience = before
+    proposedAudience = after
+  }
+
+  func update(confirmed: Self?) -> GroupRosterUpdate? {
+    guard widensAccess ? confirmed == self : confirmed == nil else { return nil }
+    var reviewed = self
+    reviewed.shareConversation = widensAccess
+    return GroupRosterUpdate(botIds: proposedBotIds, rosterReview: reviewed)
+  }
+}
+
 /// A room settings save. `leadMemberId` is always sent, as null for no lead, because the server requires it.
 struct GroupContextSave: Encodable {
   var requestId: String; var purpose: String; var notes: String; var leadMemberId: String?
-  private enum CodingKeys: String, CodingKey { case requestId, purpose, notes, leadMemberId }
+  struct Roster: Encodable { var botIds: [String]; var audience: GroupRosterReview.Audience }
+  var expectedRoster: Roster? = nil
+  private enum CodingKeys: String, CodingKey { case requestId, purpose, notes, leadMemberId, expectedRoster }
   func encode(to encoder: Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(requestId, forKey: .requestId); try c.encode(purpose, forKey: .purpose)
     try c.encode(notes, forKey: .notes); try c.encode(leadMemberId, forKey: .leadMemberId)
+    try c.encodeIfPresent(expectedRoster, forKey: .expectedRoster)
   }
 }
 struct GroupContextSaved: Decodable { var context: GroupContext }

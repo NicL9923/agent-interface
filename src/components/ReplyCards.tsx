@@ -192,28 +192,24 @@ function SavedCard({
   function save(next: ReplyCardState) {
     if (!path) return;
     setDraft(next);
-    if (saving.busy) {
-      queued.current = next;
-      return;
-    }
-    const flush = (state: ReplyCardState) => {
-      void saving.run(async ({ current }) => {
+    // Each edit is a full snapshot. One writer owns the action lock until it catches up.
+    queued.current = next;
+    void saving.run(async ({ current }) => {
+      while (queued.current) {
+        const state = queued.current;
+        queued.current = null;
         const result = await request("PUT /bots/:id/messages/:messageId/cards/:cardId/state", {
           params,
           body: state,
         });
         if (!current()) return;
-        const pendingNext = queued.current;
-        if (pendingNext) {
-          queued.current = null;
-          flush(pendingNext);
-        } else {
-          accept(result);
+        setSaved(result);
+        if (!queued.current) {
+          setDraft(result);
           setEditing(null);
         }
-      });
-    };
-    flush(next);
+      }
+    });
   }
   const reload = () => {
     saving.setError("");
@@ -222,7 +218,7 @@ function SavedCard({
   const error = saving.error || stored.error;
   const busy = stored.loading || saving.busy || unavailable || !path;
   const checklistDisabled = stored.loading || unavailable || !path || !!stored.error;
-  const failedSave = !!saving.error && JSON.stringify(saved) !== JSON.stringify(draft);
+  const failedSave = !!saving.error;
   return (
     <section className={`${REPLY_CARD_CLASS} reply-card-${card.type}`} aria-label={card.title}>
       <div className="reply-card-heading flex items-center justify-between gap-3.5">
@@ -341,7 +337,10 @@ function SavedCard({
       </small>
       {error && (
         <div role="alert" className="form-error">
-          <p>{error}</p>
+          <p>
+            {failedSave && "Changes not saved. "}
+            {error}
+          </p>
           {failedSave ? (
             <Button type="button" disabled={unavailable} onClick={() => save(draft)}>
               Retry saving

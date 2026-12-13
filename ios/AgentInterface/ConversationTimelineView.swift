@@ -272,6 +272,7 @@ extension ConversationView {
         let target = "confirmation-" + item.id
         ActionConfirmationCardView(
           confirmation: item,
+          pending: { store.conversation?.confirmations?.contains(item) == true },
           disabled: !store.connected,
           onDone: { Task { await store.refreshConversation() } }
         )
@@ -1197,7 +1198,25 @@ struct ReplyWatch: Equatable {
   var heard: Heard?
   private static func saved(_ message: Message) -> Bool { !message.id.hasSuffix("-inflight") }
   private static func speakable(_ message: Message) -> Bool {
-    message.role == "assistant" && !message.isProgressLine && !message.isInternalActivity && !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    message.role == "assistant" && !message.isProgressLine && !message.isInternalActivity && message.interim != true && (!message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || message.files?.isEmpty == false)
+  }
+  private static func words(_ message: Message) -> String {
+    guard let files = message.files, !files.isEmpty,
+      message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return message.text }
+    return "\(files.count) file\(files.count == 1 ? "" : "s") ready"
+  }
+  private static func describeResult(_ text: String) -> String {
+    let cards = ReplyCards.parse(text).flatMap { $0.cards ?? [] }
+    if cards.isEmpty { return text.contains("wildbots-html") ? "Interactive view ready" : "Code block ready" }
+    return cards.map { card in
+      if let items = card.items {
+        return "\(card.title) \(card.type), \(items.count) item\(items.count == 1 ? "" : "s")"
+      }
+      if let fields = card.fields {
+        return "\(card.title), \(fields.count) question\(fields.count == 1 ? "" : "s") to answer"
+      }
+      return "\(card.title), \(card.type == "email" ? "email draft" : "calendar proposal")"
+    }.joined(separator: ". ")
   }
   /// Streamed and saved copies of the same words separate them differently, so compare without whitespace.
   private static func bare(_ text: String) -> String { text.filter { !$0.isWhitespace } }
@@ -1213,7 +1232,7 @@ struct ReplyWatch: Equatable {
     let messages = conversation.messages
     func turn(at index: Int) -> String? { index < 0 ? nil : messages[...index].last { $0.role == "user" && $0.steered != true }?.id }
     let unsaved = messages.last.flatMap { !saved($0) && speakable($0) ? $0 : nil }
-    let unsavedHeard = unsaved.map { Heard(text: $0.text, turn: turn(at: messages.count - 1)) }
+    let unsavedHeard = unsaved.map { Heard(text: words($0), turn: turn(at: messages.count - 1)) }
     let lastId = messages.last(where: saved)?.id
     let knownIndex = watch.lastId.flatMap { id in messages.firstIndex { $0.id == id } }
     if baseline || watch.lastId != nil && knownIndex == nil { return (ReplyWatch(lastId: lastId, heard: unsavedHeard), nil) }
@@ -1226,24 +1245,25 @@ struct ReplyWatch: Equatable {
     let heldRow = watch.waiting.map { waiting in messages.first { $0.id == waiting.id } ?? waiting }
     var held: [String] = []
     if watch.waiting != nil, watch.waitingTurn == turn(at: newest) {
-      held = watch.waitingBefore + (heldRow.map { saved($0) ? [$0.text] : [] } ?? [])
+      held = watch.waitingBefore + (heldRow.map { saved($0) ? [words($0)] : [] } ?? [])
     }
     var parts: [String] = []
     if arrived != nil || unsaved != nil {
       let from = max(known, turnStart) + 1
-      parts = held + (from <= newest ? messages[from...newest].filter { saved($0) && speakable($0) }.map(\.text) : [])
+      parts = held + (from <= newest ? messages[from...newest].filter { saved($0) && speakable($0) }.map(words) : [])
     }
     if unsaved == nil, let arrivedAt, let heard, turn(at: arrivedAt) == heard.turn {
       parts = after(heard: heard.text, in: parts)
       if parts.isEmpty { return (ReplyWatch(lastId: lastId), nil) }
     }
-    let unread = unsaved.flatMap { $0.text != heard?.text || unsavedHeard?.turn != heard?.turn ? $0 : nil }
+    let unread = unsaved.flatMap { words($0) != heard?.text || unsavedHeard?.turn != heard?.turn ? $0 : nil }
     var last: Message?, before: [String] = [], lastTurn = watch.waitingTurn
     if unsaved != nil { last = unread; before = parts; lastTurn = unsavedHeard?.turn }
     else if let arrived, let arrivedAt { last = arrived; before = Array(parts.dropLast()); lastTurn = turn(at: arrivedAt) }
     else { last = heldRow; before = watch.waitingBefore }
     if var last, ![.thinking, .working].contains(conversation.activity.state) {
       let next = ReplyWatch(lastId: lastId, heard: last.id == unsaved?.id ? unsavedHeard : heard)
+      last.text = words(last)
       if !before.isEmpty { last.text = (before + [last.text]).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n\n") }
       return (next, last)
     }
@@ -1256,6 +1276,7 @@ struct ReplyWatch: Equatable {
       plain = pattern.stringByReplacingMatches(in: plain, range: NSRange(plain.startIndex..., in: plain), withTemplate: template)
     }
     plain = plain.trimmingCharacters(in: .whitespacesAndNewlines)
+    if plain.isEmpty && (text.contains("```") || text.contains("~~~")) { plain = describeResult(text) }
     guard plain.count > 200 else { return plain }
     return String(plain.prefix(200)).trimmingCharacters(in: .whitespaces) + "…"
   }

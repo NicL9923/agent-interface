@@ -5,7 +5,7 @@ import { App } from "../src/App";
 import { clearResponseCache } from "../src/client-api";
 import { defaultPreferences, type Bootstrap, type Conversation } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
-import { advance, mountRoot, stubMatchMedia, type Mount } from "./ui-harness";
+import { typeInto, advance, mountRoot, stubMatchMedia, type Mount } from "./ui-harness";
 
 // Dictation is bound to the chat it began in: opening another chat neither stops the recording nor
 // sends its transcript anywhere else.
@@ -88,6 +88,7 @@ describe("dictation across a chat switch in the app", () => {
   };
   let saves: { bot: string; text: string }[];
   let transcribed: string[];
+  let failTranscript: () => void;
   let finishTranscript: (text: string) => void;
   const respond = (body: unknown) =>
     new Response(JSON.stringify(body), {
@@ -134,6 +135,8 @@ describe("dictation across a chat switch in the app", () => {
         if (voice) {
           transcribed.push(voice[1]!);
           return new Promise<Response>((resolve) => {
+            failTranscript = () =>
+              resolve(new Response(JSON.stringify({ error: "Try again" }), { status: 422 }));
             finishTranscript = (text) => resolve(respond({ text }));
           });
         }
@@ -165,6 +168,55 @@ describe("dictation across a chat switch in the app", () => {
     await act(async () => row.click());
     await advance(0);
   };
+
+  it("keeps the microphone reachable on the phone home screen and holds Send through transcription", async () => {
+    stubMatchMedia(true);
+    history.replaceState(null, "", "/?bot=ranch");
+    await act(async () => mount.root.render(createElement(App)));
+    await advance(0);
+    await typeInto(composer(), "Please get");
+    await press("Record voice");
+    expect(buttonNamed("Send message")!.disabled).toBe(true);
+    await act(async () => {
+      composer().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
+      );
+      composer().form!.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    });
+    expect(FakeRecorder.made[0]!.state).toBe("recording");
+    await press("Back to assistants");
+    await advance(0);
+    const home = mount.container.querySelector("#assistant-navigation")!;
+    expect(home.textContent).toContain("Dictating for Ranch hand");
+    await press("Stop and review");
+    expect(transcribed).toEqual(["ranch"]);
+    expect(buttonNamed("Send message")!.disabled).toBe(true);
+    await act(async () => finishTranscript("the feed"));
+    expect(composer().value).toContain("Please get");
+    expect(composer().value).toContain("the feed");
+    expect(buttonNamed("Send message")!.disabled).toBe(false);
+  });
+
+  it("waits for a kept recording to be retried or discarded and allows sending in other chats", async () => {
+    history.replaceState(null, "", "/?bot=ranch");
+    await act(async () => mount.root.render(createElement(App)));
+    await advance(0);
+    await typeInto(composer(), "First half");
+    await press("Record voice");
+    await press("Stop recording");
+    await act(async () => failTranscript());
+    expect(buttonNamed("Retry transcription")).toBeTruthy();
+    expect(buttonNamed("Send message")!.disabled).toBe(true);
+    expect(buttonNamed("Record voice")!.disabled).toBe(true);
+    await openChat("Kitchen");
+    await typeInto(composer(), "Other draft");
+    expect(buttonNamed("Send message")!.disabled).toBe(false);
+    await openChat("Ranch hand");
+    expect(buttonNamed("Send message")!.disabled).toBe(true);
+    await press("Discard recording");
+    expect(buttonNamed("Send message")!.disabled).toBe(false);
+    expect(composer().value).toBe("First half");
+  });
 
   it("keeps recording in Ranch hand while Kitchen is open, and adds the transcript to Ranch hand's draft", async () => {
     history.replaceState(null, "", "/?bot=ranch");

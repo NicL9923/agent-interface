@@ -133,7 +133,20 @@ struct ComputerView: View {
       .sheet(isPresented: $helpShown) { ComputerHelpSheet(device: device) }
       .sheet(isPresented: $terminalShown) {
         NavigationStack {
-          TerminalView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { terminalShown = false }.accessibilityIdentifier("terminalClose") } }
+          VStack(spacing: 0) {
+            if desktop.held {
+              HStack {
+                VStack(alignment: .leading) {
+                  Text("You control the desktop").font(.subheadline.bold())
+                  Text(desktop.error ?? "Assistants are paused.").font(.caption)
+                }
+                Spacer()
+                Button("Hand back") { Task { await desktop.release(store) } }
+                  .disabled(desktop.submitting).accessibilityIdentifier("terminalHandBack")
+              }.padding(12)
+            }
+            TerminalView()
+          }.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { terminalShown = false }.accessibilityIdentifier("terminalClose") } }
         }.appStore(store)
       }
       .task { await watchStatus() }
@@ -239,7 +252,7 @@ struct ComputerView: View {
     return "Take over to use the mouse and keyboard."
   }
   private var ownerLabel: String {
-    if desktop.held { return "You have control" }
+    if desktop.held { return "You control the desktop" }
     if status?.control.kind == "human", status?.control.mine == true { return "Watching your desktop session" }
     return status.map(\.detail) ?? "Connecting to the computer"
   }

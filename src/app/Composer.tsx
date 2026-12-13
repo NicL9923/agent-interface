@@ -18,7 +18,7 @@ import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { resolveDraft } from "./draft-merge";
 import { VoiceControls } from "../components/VoiceControls";
-import { useDictationSession, type Dictation } from "../components/dictation";
+import { useDictationSession, useVoiceSlot, type Dictation } from "../components/dictation";
 import { QueuePanel } from "../components/QueuePanel";
 import { TalkPanel } from "../components/TalkPanel";
 import { useTalk } from "./use-talk";
@@ -64,8 +64,9 @@ import {
  * person was shown, so the server stops that run and refuses when it is no longer the one running.
  */
 export function useStopResponse(botId: string, report: (message: string) => void) {
-  const [stoppingBot, setStoppingBot] = useState<string | null>(null);
-  const stopping = stoppingBot === botId;
+  const pending = useRef(new Set<string>());
+  const [stoppingBots, setStoppingBots] = useState<ReadonlySet<string>>(() => new Set());
+  const stopping = stoppingBots.has(botId);
   // A late answer belongs to the assistant it stopped, so it is dropped once another one is open.
   const shown = useRef<string | null>(botId);
   useEffect(() => {
@@ -77,14 +78,16 @@ export function useStopResponse(botId: string, report: (message: string) => void
   const stop = useCallback(
     (runId?: string) => {
       const target = botId;
-      setStoppingBot(target);
+      if (pending.current.has(target)) return;
+      pending.current.add(target);
+      setStoppingBots(new Set(pending.current));
       void request("POST /bots/:id/stop", { params: { id: target }, body: runId ? { runId } : {} })
         .catch((error) => {
           if (shown.current === target) report(error.message);
         })
         .finally(() => {
-          if (shown.current === target)
-            setStoppingBot((current) => (current === target ? null : current));
+          pending.current.delete(target);
+          setStoppingBots(new Set(pending.current));
         });
     },
     [botId, report],
@@ -317,6 +320,7 @@ export const Composer = memo(function Composer({
   onStop,
   waiting,
   dictation,
+  talkHost,
 }: {
   boot: Bootstrap;
   selected: Bot;
@@ -362,6 +366,7 @@ export const Composer = memo(function Composer({
   onStop: () => void;
   /** The app's dictation, which keeps recording for this chat after the person opens another. */
   dictation?: Dictation;
+  talkHost?: HTMLElement | null;
 }) {
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const talk = useTalk(botId, selected.name);
@@ -610,97 +615,99 @@ export const Composer = memo(function Composer({
     },
     [ownerId],
   );
-  const takePendingRestores = useCallback(
-    (targetBotId: string): QueuedMessage[] => {
-      const inMem = pendingRestoresRef.current.get(targetBotId) ?? [];
-      pendingRestoresRef.current.delete(targetBotId);
-      const persisted = ownerId
-        ? (localRead<QueuedMessage[]>(pendingDraftAdditionKey(ownerId, targetBotId)) ?? [])
-        : [];
-      if (ownerId && persisted.length) localRemove(pendingDraftAdditionKey(ownerId, targetBotId));
-      if (!inMem.length && !persisted.length) return [];
-      const merged: QueuedMessage[] = [];
-      for (const entry of [...persisted, ...inMem]) {
-        if (!merged.some((kept) => kept.id === entry.id)) merged.push(entry);
-      }
-      return merged;
-    },
-    [ownerId],
-  );
-  const applyRestoredItems = useStableCallback((items: QueuedMessage[], focusField: boolean) => {
-    if (!items.length) return;
-    const draft = readDraft();
-    let skipped = 0;
-    const seenIds = new Set(draft.attachments.map((kept) => kept.id));
-    let availableSlots = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length - uploads.length);
-    const added: NonNullable<QueuedMessage["attachments"]> = [];
-    for (const item of items) {
+  const composerMounted = useRef(false);
+  useLayoutEffect(() => {
+    composerMounted.current = true;
+    return () => {
+      composerMounted.current = false;
+    };
+  }, []);
+  const [heldMove, setHeldMove] = useState<{ botId: string; reason: string } | null>(null);
+  const moveProblem = (item: QueuedMessage, existing = readDraft().attachments) => {
+    const ids = new Set([...existing, ...(item.attachments ?? [])].map((file) => file.id));
+    const needed = ids.size + uploads.length - MAX_ATTACHMENTS;
+    return needed > 0
+      ? `Free ${needed} attachment slot${needed === 1 ? "" : "s"} to move this message.`
+      : "";
+  };
+  const applyRestoredItems = useStableCallback((focusField: boolean) => {
+    if (!draftReady || readDraft().botId !== botId || sending || handedOff) return;
+    const key = ownerId && pendingDraftAdditionKey(ownerId, botId);
+    const waiting = key ? (localRead<QueuedMessage[]>(key) ?? []) : [];
+    for (const item of pendingRestoresRef.current.get(botId) ?? []) {
+      if (!waiting.some((entry) => entry.id === item.id)) waiting.push(item);
+    }
+    // A new upload can reserve a slot while DELETE is in flight. Keep the entire
+    // message durable until it fits, preserving the order of subsequent moves.
+    const attachments = [...readDraft().attachments];
+    const seen = new Set(attachments.map((file) => file.id));
+    let count = 0;
+    for (const item of waiting) {
+      if (moveProblem(item, attachments)) break;
       for (const file of item.attachments ?? []) {
-        if (seenIds.has(file.id)) continue;
-        if (availableSlots > 0) {
-          seenIds.add(file.id);
-          added.push(file);
-          availableSlots--;
-        } else {
-          skipped++;
+        if (!seen.has(file.id)) {
+          seen.add(file.id);
+          attachments.push(file);
         }
       }
+      count++;
     }
+    const remaining = waiting.slice(count);
+    setHeldMove(
+      remaining.length ? { botId, reason: moveProblem(remaining[0], attachments) } : null,
+    );
+    if (!count) return;
+    const ready = waiting.slice(0, count);
     setDraft((previous) => {
-      let nextText = previous.text;
-      for (const item of items) {
-        const incoming = item.text;
-        if (!incoming.trim()) continue;
-        nextText = nextText.trim() ? `${nextText.trimEnd()}\n\n${incoming}` : incoming;
+      let text = previous.text;
+      for (const item of ready) {
+        if (item.text.trim()) text = text.trim() ? `${text.trimEnd()}\n\n${item.text}` : item.text;
       }
-      return {
-        ...previous,
-        dirty: true,
-        text: nextText,
-        attachments: [
-          ...previous.attachments,
-          ...added.filter((file) => !previous.attachments.some((kept) => kept.id === file.id)),
-        ],
-      };
+      return { ...previous, dirty: true, text, attachments };
     });
-    if (skipped > 0) {
-      setStatus(
-        `Moved to draft without ${skipped} ${skipped === 1 ? "file" : "files"}: a message can carry up to ${MAX_ATTACHMENTS}.`,
-      );
+    if (remaining.length) {
+      pendingRestoresRef.current.set(botId, remaining);
+      if (key) localSave(key, remaining);
+    } else {
+      pendingRestoresRef.current.delete(botId);
+      if (key) localRemove(key);
     }
     if (focusField) requestAnimationFrame(() => document.getElementById("message")?.focus());
   });
   const restoreToDraft = useStableCallback((item: QueuedMessage, targetBotId: string = botId) => {
     stagePendingRestore(targetBotId, item);
-    if (
-      targetBotId !== botId ||
-      !draftReady ||
-      readDraft().botId !== botId ||
-      sending ||
-      handedOff
-    ) {
-      return;
-    }
-    const drained = takePendingRestores(botId);
-    applyRestoredItems(drained, true);
+    if (composerMounted.current && targetBotId === botId) applyRestoredItems(true);
   });
   useEffect(() => {
-    if (!draftReady || !draftShown || sending || handedOff) return;
-    const drained = takePendingRestores(botId);
-    if (!drained.length) return;
-    applyRestoredItems(drained, false);
-  }, [botId, draftReady, draftShown, sending, handedOff, takePendingRestores, applyRestoredItems]);
+    applyRestoredItems(false);
+  }, [
+    botId,
+    ownerId,
+    draftReady,
+    draftShown,
+    sending,
+    handedOff,
+    facts.attachments,
+    uploads.length,
+    applyRestoredItems,
+  ]);
   // A send ends the notice that dictation added to the draft, as an edit does.
   useEffect(() => {
     if (sending) dictation?.clearNotice(botId);
   }, [sending, dictation, botId]);
   const dictating = useDictationSession(dictation);
+  const voice = useVoiceSlot(dictation, botId);
+  const voicePending = dictation
+    ? voice.state !== "idle" || !!voice.recording
+    : voiceState !== "idle";
+  const livePanel = <TalkPanel talk={talk} name={selected.name} />;
   // What the message box asks of the footer. Stable, so typing never renders the footer through them.
   const fieldSend = useStableCallback(() => {
     const draft = readDraft();
     const filled = Boolean(draft.text.trim() || draft.attachments.length);
     if (
       !(
+        voicePending ||
         pending ||
         draft.otherDraft ||
         sending ||
@@ -751,20 +758,34 @@ export const Composer = memo(function Composer({
           drop.panel,
         )}
       <StatusDock items={notices} />
-      <TalkPanel talk={talk} name={selected.name} />
+      {talkHost && talking
+        ? createPortal(
+            <div>
+              <strong>Live Talk with {selected.name}</strong>
+              {livePanel}
+            </div>,
+            talkHost,
+          )
+        : livePanel}
+      {heldMove?.botId === botId && (
+        <p role="status" className="mx-3 text-sm text-attention">
+          Message kept for this draft. {heldMove.reason}
+        </p>
+      )}
       <QueuePanel
         boot={boot}
         bot={selected}
         active={active}
         disabled={connectionLost}
         onMoveToDraft={restoreToDraft}
+        moveProblem={moveProblem}
         canMoveToDraft={!handedOff && !sending && draftReady && draftShown}
       />
       <form
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!textTooLong && !readDraft().otherDraft) void send();
+          if (!voicePending && !textTooLong && !readDraft().otherDraft) void send();
         }}
       >
         <div className="composer-extras min-h-0 min-w-0 self-stretch overflow-y-auto overscroll-contain [grid-area:extras] has-[>:not(:empty)]:px-2 has-[>:not(:empty)]:py-1">
@@ -954,12 +975,15 @@ export const Composer = memo(function Composer({
               onMouseDown={keepFocus}
               aria-busy={submitting}
               title={
-                textTooLong
-                  ? `Message exceeds ${MAX_MESSAGE_TEXT.toLocaleString("en-US")} characters.`
-                  : sendReason
+                voicePending
+                  ? "Finish or discard dictation before sending."
+                  : textTooLong
+                    ? `Message exceeds ${MAX_MESSAGE_TEXT.toLocaleString("en-US")} characters.`
+                    : sendReason
               }
               disabled={
                 !draftReady ||
+                voicePending ||
                 !!facts.conflict ||
                 pending !== null ||
                 sending ||

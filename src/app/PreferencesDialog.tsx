@@ -29,6 +29,8 @@ import type { Section } from "./preferences-editing";
 import { PREFERENCE_FIELDS, type PreferenceField } from "./preference-queue";
 import type { EditPreferences } from "./use-preference-edits";
 import { SettingsConfirmation } from "../components/SettingsConfirmation";
+import { hasUnsyncedContent } from "./storage";
+import { SignOutUnconfirmed } from "./account-change";
 import { MacSettings } from "./MacSettings";
 import { Loading, ProviderAccountsPanel } from "./panels";
 import { initials } from "./AccountMenu";
@@ -56,6 +58,7 @@ export function PreferencesDialog({
   destination,
   onClose,
   onSignOut,
+  unsynced,
   onComputer,
   onIntegrations,
   onChooseMain,
@@ -78,6 +81,7 @@ export function PreferencesDialog({
   notice: string;
   onClose: () => void;
   onSignOut: () => Promise<void>;
+  unsynced?: boolean;
   onComputer: () => void;
   onIntegrations?: () => void;
   onChooseMain?: () => void;
@@ -109,6 +113,25 @@ export function PreferencesDialog({
   // Sign out from the profile menu or the palette opens straight to its confirmation.
   const signOutLabel = "Sign out";
   const [confirmSignOut, setConfirmSignOut] = useState(destination?.kind === "signout");
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
+  const warn = confirmSignOut && (unsynced || hasUnsyncedContent(boot.user.id));
+  const confirmLogout = async () => {
+    if (signingOut) return;
+    setSignOutError("");
+    setSigningOut(true);
+    try {
+      await onSignOut();
+    } catch (error) {
+      setSignOutError(
+        error instanceof SignOutUnconfirmed
+          ? "Couldn’t confirm sign-out. Reconnect and try again."
+          : "You’re still signed in. Try again.",
+      );
+    } finally {
+      setSigningOut(false);
+    }
+  };
   const changeQuietTime = (field: "quietStart" | "quietEnd", value: string) => {
     const other =
       field === "quietStart" ? prefs.notifications?.quietEnd : prefs.notifications?.quietStart;
@@ -135,7 +158,7 @@ export function PreferencesDialog({
   // The app closes the sheet the same way, as when a notification is tapped: a section name being
   // typed is kept, and one that cannot be kept stays on screen with its reason.
   useCloseRequest(closer, (onStay) => {
-    if (beforeLeave.current?.() === false) onStay();
+    if (signingOut || beforeLeave.current?.() === false) onStay();
     else onClose();
   });
   const go = (next: Page) => {
@@ -273,7 +296,7 @@ export function PreferencesDialog({
               )}
             </div>
 
-            <MacSettings />
+            <MacSettings key={boot.user.id} />
 
             <h3 className="settings-heading">Display</h3>
             <div className="settings-group">
@@ -500,16 +523,24 @@ export function PreferencesDialog({
       {confirmSignOut && (
         <SettingsConfirmation
           title={`${signOutLabel}?`}
-          detail="You will need to sign in again to use this workspace."
-          confirmLabel={signOutLabel}
-          cancelLabel="Stay signed in"
+          detail={
+            warn
+              ? "Unsynced work on this browser will be cleared. Drafts, Brain dump notes, pending messages and form answers without another copy may be lost."
+              : "You will need to sign in again to use this workspace."
+          }
+          error={signOutError}
+          confirmLabel={signingOut ? "Signing out…" : signOutLabel}
+          cancelLabel={warn ? "Back to work" : "Stay signed in"}
           danger
-          busy={notifications.busy}
+          blockDismiss={signingOut}
+          busy={notifications.busy || signingOut}
           fallbackFocus="#settings-signout"
-          onCancel={() => setConfirmSignOut(false)}
-          onConfirm={() => {
-            void onSignOut();
+          onCancel={() => {
+            setSignOutError("");
+            setConfirmSignOut(false);
+            if (warn) close();
           }}
+          onConfirm={() => void confirmLogout()}
         />
       )}
     </Dialog>

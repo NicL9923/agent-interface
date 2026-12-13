@@ -128,12 +128,33 @@ async function setup() {
   return {
     store,
     integrations,
+    app,
     post,
     householdRow,
     admin: signIn(store, origin, "admin"),
     member: signIn(store, origin, "member"),
   };
 }
+
+it("only names visible users of a household key, even for its administrator", async () => {
+  const { app, admin, member } = await setup();
+  for (const [headers, ids] of [
+    [admin, ["shared-bot"]],
+    [member, ["member-bot", "shared-bot"]],
+  ] as const) {
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/integrations?profile=shared-bot",
+      headers,
+    });
+    expect(response.statusCode).toBe(200);
+    const key = response
+      .json()
+      .connections.find((item: { id: string }) => item.id === "key:openai");
+    expect(key.botIds.sort()).toEqual(ids);
+    expect(response.body).not.toContain("sk-household");
+  }
+});
 
 it.each([
   ["disconnect an inherited household API key", "key:openai/disconnect", {}],

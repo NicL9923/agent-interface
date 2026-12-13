@@ -30,6 +30,7 @@ import { createHarnessRuntime, type HarnessVoiceDelegate } from "../src/server/h
 import type { ProviderAccountsService } from "../src/server/provider-accounts.js";
 import { Store } from "../src/server/store.js";
 import { routeParts, type ApiRoute } from "../src/shared/api.js";
+import { buildBrainDumpPrompt } from "../src/shared/brain-dump.js";
 import type { ComputerStatus } from "../src/shared/computer.js";
 import type {
   IntegrationCatalog,
@@ -238,7 +239,7 @@ const apiRouteManifest = {
   "POST /bots/:id/confirmations/:confirmationId": { fixture: "confirmation-decide" },
   "GET /deliverables": { fixture: "deliverables" },
   "GET /channels": { fixture: "channels" },
-  "POST /channels": { exempt: "web-only" },
+  "POST /channels": { fixture: "channel-create" },
 } satisfies Record<ApiRoute, ApiRouteContractEntry>;
 
 const generated = {
@@ -424,7 +425,26 @@ const integrationConnection = {
 const integrationsCatalog = {
   profile: "household",
   canManage: false,
-  connections: [integrationConnection],
+  connections: [
+    integrationConnection,
+    {
+      id: "key:openai",
+      name: "OpenAI",
+      category: "providers",
+      owner: "Household",
+      profile: "household",
+      scope: "household",
+      fallback: "host_env",
+      status: "connected",
+      detail: "Encrypted key saved in household vault.",
+      uses: "OPENAI_API_KEY",
+      permissions: [],
+      actions: { connect: true, check: true, disconnect: true },
+      setup: [{ key: "api_key", label: "OpenAI API key", kind: "secret", required: true }],
+      capabilities: ["Models"],
+      botIds: ["household", "garden"],
+    },
+  ],
 } satisfies IntegrationCatalog;
 const integrationFlow = {
   kind: "redirect",
@@ -1465,6 +1485,13 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     });
     await record("group-update", "PATCH", "/api/groups/room-dinner", {
       requestId: ids.groupUpdate,
+      rosterReview: {
+        currentBotIds: ["household", "garden"],
+        proposedBotIds: ["household", "garden"],
+        currentAudience: "private",
+        proposedAudience: "private",
+        shareConversation: false,
+      },
       name: "Dinner team",
       botIds: ["household", "garden"],
       maxRounds: 3,
@@ -1490,6 +1517,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     });
     await record("group-context", "POST", "/api/groups/room-dinner/context", {
       requestId: ids.groupContext,
+      expectedRoster: { botIds: ["household", "garden"], audience: "private" },
       purpose: "Plan the week's dinners.",
       notes: "No mushrooms.",
       leadMemberId: "garden",
@@ -1559,6 +1587,11 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       schedule: "0 7 * * *",
       timezone: "Pacific/Honolulu",
     });
+    await record("routine-preview-weekly", "POST", "/api/routines/preview", {
+      botId: "household",
+      schedule: "0 16 * * 0",
+      timezone: "America/Chicago",
+    });
     await record("routine-run", "POST", `/api/routines/${morningId}/run`, {
       requestId: ids.run,
     });
@@ -1600,9 +1633,9 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       files: [generated],
     } satisfies RuntimeEvent;
     store.events.recordEvents([event], "cursor-1");
-    await record("deliverables", "GET", "/api/deliverables");
     simulateArchiveOffline = true;
     await record("automations", "GET", "/api/automations");
+    await record("automations-week", "GET", "/api/automations?days=7");
     const email = {
       id: "pickup",
       type: "email",
@@ -1697,7 +1730,19 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     );
     if (pendingSkill.status !== "pending") throw new Error("Expected pending skill update");
     const proposalId = pendingSkill.revision.id;
-    await record("learning", "GET", "/api/bots/household/learning");
+    const learning = await record("learning", "GET", "/api/bots/household/learning");
+    // Today and Settings use one full comparison and require the same pending revision.
+    const reviewing = await app.inject({
+      method: "GET",
+      url: "/api/today",
+      headers: { authorization },
+    });
+    expect(reviewing.statusCode).toBe(200);
+    expect(reviewing.json().learningProposals).toContainEqual({
+      botId: "household",
+      botName: "Household",
+      revision: learning.pending[0],
+    });
     await record("learning-settings", "PUT", "/api/bots/household/learning/settings", {
       autoApply: false,
     });
@@ -1912,9 +1957,13 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       followUpAt: "2026-10-02T14:30:00.000Z",
     });
     await record("tasks", "GET", "/api/tasks");
-    await record("task-update", "PATCH", `/api/tasks/${seededTask.id}`, {
+    const completedTask = await record("task-update", "PATCH", `/api/tasks/${seededTask.id}`, {
       revision: scheduled.task.revision,
       status: "done",
+    });
+    await record("task-resume", "PATCH", `/api/tasks/${seededTask.id}`, {
+      revision: completedTask.task.revision,
+      resume: true,
     });
     await record("task-create", "POST", "/api/tasks", {
       botId: "household",
@@ -1932,7 +1981,11 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
         { label: "Subject", value: "Weekly pickup order" },
       ],
     });
-    await record("confirmations", "GET", "/api/confirmations");
+    await record(
+      "confirmations",
+      "GET",
+      `/api/confirmations?confirmationId=${seededConfirmation.id}`,
+    );
     await record(
       "confirmation-decide",
       "POST",
@@ -1952,13 +2005,61 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       timezone: "America/Chicago",
     });
 
-    store.channels.register({
-      botId: "household",
-      parentBotId: "garden",
-      ownerId: "local-one",
-      topic: "meals",
+    const channel = await record("channel-create", "POST", "/api/channels", {
+      topic: "Trips",
+      description: "Plan visits to public gardens.",
     });
     await record("channels", "GET", "/api/channels");
+    const home = await app.inject({
+      url: "/api/bootstrap?roster=lean",
+      headers: { authorization },
+    });
+    expect(home.json().channels).toEqual([channel.channel]);
+    const itinerary = {
+      id: "trip",
+      type: "itinerary",
+      title: "Saturday in Austin",
+      items: [{ id: "stop", title: "Botanical garden", time: "10 AM" }],
+    };
+    const view = { version: 1, title: "Trip budget", html: "<p>$45</p>" };
+    store.transcripts.appendMessages(
+      "garden",
+      [
+        {
+          id: "garden-reply",
+          role: "assistant",
+          createdAt: at("11:55"),
+          text: [
+            "```wildbots-html",
+            JSON.stringify(view),
+            "```",
+            "```agent-ui",
+            JSON.stringify({ version: 1, cards: [itinerary] }),
+            "```",
+          ].join("\n"),
+        },
+      ],
+      "harness",
+    );
+    await record("deliverables", "GET", "/api/deliverables?kind=all");
+    await record(
+      "deliverables-filtered",
+      "GET",
+      "/api/deliverables?kind=card&botId=garden&q=Itinerary",
+    );
+    const captureId = "8fe3242b-544a-4194-b92c-48faec3e1804";
+    const capture = await app.inject({
+      method: "POST",
+      url: "/api/bots/garden/messages",
+      headers: { authorization },
+      payload: {
+        requestId: captureId,
+        text: buildBrainDumpPrompt("  Plan a trip.\nCall the vet. "),
+        attachments: [],
+      },
+    });
+    expect(capture.statusCode, capture.body).toBe(200);
+    await record("brain-dump", "GET", `/api/submissions/${captureId}`);
 
     await record("bot-create", "POST", "/api/bots", {
       name: "Pantry",

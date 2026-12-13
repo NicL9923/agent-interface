@@ -51,6 +51,14 @@ final class SettingsParityTests: XCTestCase {
     input.harness = "claude-code"
     XCTAssertEqual(try encoded(input)["harness"] as? String, "claude-code")
   }
+  func testOnlyPersonalSetupStartsANewAssistantPrivate() throws {
+    let encoded = { (value: BotInput) in try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:] }
+    let personal = BotInput(newPersonal: true)
+    XCTAssertEqual(try encoded(personal)["shared"] as? Bool, false)
+    XCTAssertEqual(try encoded(BotInput())["shared"] as? Bool, true)
+    let sharedBot = Bot(id: "ranch", name: "Ranch", model: "m", shared: true, activity: .idle)
+    XCTAssertTrue(BotInput(bot: sharedBot, newPersonal: true).shared)
+  }
   func testBotInputOmitsEnabledMcpServersWhenNilAndEncodesWhenProvided() throws {
     let encoded = { (value: BotInput) in try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] ?? [:] }
     let created = BotInput(bot: nil)
@@ -93,18 +101,52 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertNil(entries[1]["id"])
     XCTAssertEqual(entries[1]["text"] as? String, "New")
   }
-  func testTrialSummaryMatchesWebStatusCopyAndAppendsTheServersMessage() {
+  func testRunSummaryMatchesWebStatusCopyAndAppendsTheServersMessage() {
     func receipt(_ status: String, _ message: String?) -> RoutineRunReceipt {
       RoutineRunReceipt(requestId: "r", routineId: "x", botId: "b", status: status, message: message, startedAt: "2026-10-01T12:00:00Z")
     }
-    XCTAssertEqual(receipt("completed", "Done.").summary, "Trial run completed. Done.")
-    XCTAssertEqual(receipt("accepted", nil).summary, "Trial run started. WildBots will finish it even if you close this screen.")
+    XCTAssertEqual(receipt("completed", "Done.").summary, "Run completed. Done.")
+    XCTAssertEqual(receipt("accepted", nil).summary, "Run started. WildBots will finish it even if you close this screen.")
     XCTAssertEqual(receipt("uncertain", "").summary, "The run's outcome is unknown. Review its result before starting another.")
     let skipped = receipt("skipped", "Quiet hours prevented this run.")
     XCTAssertTrue(skipped.finished)
     XCTAssertTrue(skipped.summary.contains("Quiet hours"))
     XCTAssertTrue(receipt("failed", nil).finished)
     XCTAssertFalse(receipt("accepted", nil).finished)
+  }
+  func testWeeklySchedulesKeepTheirClockAndLeaveOtherExpressionsCustom() {
+    var routine = Routine.empty(botId: "ranch")
+    routine.schedule = "0 16 * * SUN"
+    XCTAssertEqual(routine.scheduleLabel, "Every Sunday at 4:00 PM")
+    XCTAssertEqual(routine.saveLabel(wasEnabled: false), "Save paused routine")
+    routine.enabled = true
+    XCTAssertEqual(routine.saveLabel(wasEnabled: false), "Enable weekly routine")
+    XCTAssertEqual(routine.saveLabel(wasEnabled: true), "Save routine")
+    var weekly = RoutineSchedule(routine.schedule)
+    XCTAssertEqual(weekly.expression, "0 16 * * 0")
+    weekly.day = 2
+    weekly.clock = Date(timeIntervalSinceReferenceDate: 8 * 3600 + 15 * 60)
+    XCTAssertEqual(weekly.expression, "15 8 * * 2")
+    XCTAssertEqual(weekly.label, "Every Tuesday at 8:15 AM")
+    XCTAssertEqual(RoutineSchedule("0 0 * * 7").label, "Every Sunday at 12:00 AM")
+    XCTAssertEqual(RoutineSchedule("0 12 * * *").label, "Daily at 12:00 PM")
+    XCTAssertEqual(RoutineSchedule("59 23 * * 1-5").label, "Weekdays at 11:59 PM")
+    for raw in ["0 24 * * 1", "60 7 * * 1", "0 7 * * 8", "0 7 * * XXX", "0 7 * * MON,WED", "0 7 1 * 0", "every 15m", "2027-05-01T12:30:00Z"] {
+      routine.schedule = raw
+      XCTAssertNil(RoutineSchedule(raw).expression, raw)
+      XCTAssertEqual(routine.scheduleLabel, raw)
+    }
+  }
+  func testRunNowExplainsTheEffectOnTheSavedSchedule() {
+    var routine = Routine.empty(botId: "ranch")
+    routine.schedule = "0 16 * * 0"
+    XCTAssertEqual(routine.runImpact, "This routine stays paused.")
+    routine.enabled = true
+    XCTAssertEqual(routine.runImpact, "The next scheduled run stays in place.")
+    for once in ["2027-01-01T12:00:00Z", "once 2027-01-01T12:00:00Z"] {
+      routine.schedule = once
+      XCTAssertEqual(routine.runImpact, "This replaces the scheduled one-time run.")
+    }
   }
   func testSchedulePreviewMustMatchTheSelectedTimezone() throws {
     var routine = Routine.empty(botId: "ranch")
@@ -174,6 +216,29 @@ final class SettingsParityTests: XCTestCase {
     let off = try list(#"{"available":false,"reason":"Mac links are not configured."}"#)
     XCTAssertFalse(off.available)
     XCTAssertNil(off.devices)
+  }
+
+  @MainActor func testMacLoadDistinguishesUnavailableFromFailedAndDatesLastKnownDevices() async {
+    let server = FakeServer(), store = AppStore(), state = MacSettingsState()
+    store.api = server.api()
+    server.reply = .init(status: 503)
+    await state.load(store)
+    XCTAssertTrue(state.failed)
+    XCTAssertNil(state.list)
+    server.reply = .init(body: #"{"available":true,"devices":[{"id":"m","name":"Studio","online":true}]}"#)
+    await state.load(store)
+    let checked = state.checked
+    XCTAssertNotNil(checked)
+    XCTAssertFalse(state.failed)
+    server.reply = .init(status: 503)
+    await state.load(store)
+    XCTAssertTrue(state.failed)
+    XCTAssertEqual(state.checked, checked)
+    XCTAssertEqual(state.list?.devices?.first?.name, "Studio")
+    server.reply = .init(body: #"{"available":false,"devices":[]}"#)
+    await state.load(store)
+    XCTAssertFalse(state.failed)
+    XCTAssertNil(state.list)
   }
 
   @MainActor func testRevokingAMacDeletesThatMacByItsEscapedId() async throws {
@@ -392,6 +457,19 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(ProviderUpdateRules.statusBadge(for: installedNoCheck), .init(label: "Ready", tone: .connected))
     XCTAssertEqual(ProviderUpdateRules.subtitle(for: missing), "Not installed")
     XCTAssertEqual(ProviderUpdateRules.statusBadge(for: missing), .init(label: "Unavailable", tone: .unavailable))
+  }
+
+  func testMemoryFilterKeepsFocusAndDirtyOrEmptyReplacements() {
+    let document = MemoryDocument(target: "user", label: "Profile", revision: "initial", enabled: true,
+      entries: [MemoryEntry(id: "1", text: "Austin")], charLimit: 50, charCount: 6)
+    var item = document.drafts()[0]
+    XCTAssertTrue(document.visible(item, filter: "aUSTin", focus: nil))
+    XCTAssertFalse(document.visible(item, filter: "Dallas", focus: nil))
+    XCTAssertTrue(document.visible(item, filter: "Dallas", focus: item.id))
+    for replacement in ["", "D", "Dallas"] {
+      item.text = replacement
+      XCTAssertTrue(document.visible(item, filter: "Boston", focus: nil))
+    }
   }
 
   // MARK: Integrations

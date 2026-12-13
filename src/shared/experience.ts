@@ -4,7 +4,7 @@ import type { RoutineOutput, RoutineResult } from "./collaboration.js";
 import type { ActionConfirmation } from "./confirmations.js";
 import type { WireRevision } from "./memory.js";
 import type { EmailCard, EventCard, ReplyCard } from "./reply-cards.js";
-import type { NativeTask } from "./tasks.js";
+import type { NativeTask, TaskCounts } from "./tasks.js";
 
 export interface TodayLearningProposal {
   botId: string;
@@ -55,6 +55,9 @@ export interface TodayOverview {
   upcoming?: import("./types.js").Routine[];
   confirmations?: ActionConfirmation[];
   tasks?: NativeTask[];
+  taskCounts?: TaskCounts;
+  /** Continue with GET /tasks?status=open&offset=… */
+  nextTaskOffset?: number;
   learningProposals?: TodayLearningProposal[];
   morningBrief?: TodayMorningBrief;
   readyDrafts?: TodayReadyDraft[];

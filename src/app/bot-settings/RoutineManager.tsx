@@ -6,13 +6,14 @@ import type { useAction } from "../use-action";
 import { useResource } from "../use-resource";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { NativeSelect } from "../../components/ui/native-select";
+import { RoutineScheduleFields, clockSchedule, scheduleLabel } from "./RoutineScheduleFields";
 import { Textarea } from "../../components/ui/textarea";
 import { When } from "../../components/When";
 import {
   RoutineEnhancements,
   RoutineSchedulePreview,
   schedulePreviewKey,
+  runTime,
 } from "../../components/RoutineEnhancements";
 import { AdvancedRoutineFields } from "../../components/AdvancedRoutineFields";
 import { routinePresets } from "../../shared/routine-presets";
@@ -23,16 +24,6 @@ import {
   scheduleMinutes,
 } from "../../shared/main-assistant";
 import type { EditPreferences } from "../use-preference-edits";
-
-const QUICK_SCHEDULES = [
-  { label: "Custom…", value: "" },
-  { label: "Every morning at 8:00 AM", value: "0 8 * * *" },
-  { label: "Weekdays at 9:00 AM", value: "0 9 * * 1-5" },
-  { label: "Every evening at 6:00 PM", value: "0 18 * * *" },
-  { label: "Weekly on Monday at 8:00 AM", value: "0 8 * * 1" },
-  { label: "Every hour", value: "every 1h" },
-  { label: "Every 6 hours", value: "every 6h" },
-] as const;
 
 export function RoutineManager({
   onOpenRoutine,
@@ -71,26 +62,46 @@ export function RoutineManager({
     button?.focus({ preventScroll: true });
   }
   const editorId = useId();
-  const [focusEditor, setFocusEditor] = useState(0);
+  const [editorSession, setEditorSession] = useState({ id: 0, focus: false });
   useEffect(() => {
-    if (!focusEditor) return;
+    if (!editorSession.focus) return;
     editor.current?.scrollIntoView({ block: "start" });
     nameInput.current?.focus({ preventScroll: true });
-  }, [focusEditor]);
-  const [form, setForm] = useState<Omit<Routine, "id">>({
+  }, [editorSession]);
+  const blank: Omit<Routine, "id"> = {
     botId,
     name: "",
     prompt: "",
     schedule: "",
-    enabled: true,
+    enabled: false,
     recipientIds: [],
     roomIds: [],
     contextFrom: ["self"],
-  });
+  };
+  const [form, setForm] = useState(blank);
+  function resetEditor() {
+    setEditorSession(({ id }) => ({ id: id + 1, focus: false }));
+    setEditing(null);
+    setPreviewedSchedule("");
+    setForm(blank);
+  }
   const { busy } = actions;
   const [deleteId, setDeleteId] = useState("");
   const [previewedSchedule, setPreviewedSchedule] = useState("");
+  const enabling = form.enabled && !routines.find((routine) => routine.id === editing)?.enabled;
+  const saveLabel = !form.enabled
+    ? "Save paused routine"
+    : enabling
+      ? clockSchedule(form.schedule)?.mode === "Weekly"
+        ? "Enable weekly routine"
+        : "Enable routine"
+      : "Save routine";
   const scheduleReady = previewedSchedule === schedulePreviewKey(form);
+  function changeSchedule(changes: Partial<Pick<Routine, "schedule" | "timezone">>) {
+    const next = { ...form, ...changes };
+    if (schedulePreviewKey(next) !== schedulePreviewKey(form)) setPreviewedSchedule("");
+    setForm(next);
+  }
   const supported = bootstrap.capabilities.routines.supported;
   // Only its owner can receive a private assistant's results.
   const bot = bootstrap.bots.find((b) => b.id === botId);
@@ -131,8 +142,8 @@ export function RoutineManager({
             disabled={busy || !supported}
             onClick={() => {
               setEditing(null);
-              setPreviewedSchedule(schedulePreviewKey(preset));
-              setFocusEditor((count) => count + 1);
+              setPreviewedSchedule("");
+              setEditorSession(({ id }) => ({ id: id + 1, focus: true }));
               setForm({
                 botId,
                 name: preset.name,
@@ -163,18 +174,14 @@ export function RoutineManager({
               <div>
                 <dt>Schedule</dt>
                 <dd>
-                  {routine.managed === "check-in" ? (
-                    (() => {
-                      const hours = Math.round(scheduleMinutes(routine.schedule) / 60);
-                      return Number.isFinite(hours) && hours > 0 ? (
-                        checkInFrequencyLabel(hours)
-                      ) : (
-                        <code>{routine.schedule}</code>
-                      );
-                    })()
-                  ) : (
-                    <code>{routine.schedule}</code>
-                  )}
+                  {routine.managed === "check-in"
+                    ? (() => {
+                        const hours = Math.round(scheduleMinutes(routine.schedule) / 60);
+                        return Number.isFinite(hours) && hours > 0
+                          ? checkInFrequencyLabel(hours)
+                          : scheduleLabel(routine.schedule);
+                      })()
+                    : scheduleLabel(routine.schedule)}
                 </dd>
               </div>
               <div>
@@ -187,7 +194,13 @@ export function RoutineManager({
                 <div>
                   <dt>Next run</dt>
                   <dd>
-                    <When value={routine.nextRunAt} />
+                    {routine.timezone ? (
+                      <time dateTime={routine.nextRunAt}>
+                        {runTime(routine.nextRunAt, routine.timezone)}
+                      </time>
+                    ) : (
+                      <When value={routine.nextRunAt} />
+                    )}
                   </dd>
                 </div>
               )}
@@ -215,7 +228,7 @@ export function RoutineManager({
               <div>
                 <dt>Schedule</dt>
                 <dd>
-                  <code>{routine.schedule}</code>
+                  {scheduleLabel(routine.schedule)}
                   {routine.timezone ? ` (${routine.timezone})` : ""}
                 </dd>
               </div>
@@ -237,7 +250,13 @@ export function RoutineManager({
                 <div>
                   <dt>Next run</dt>
                   <dd>
-                    <When value={routine.nextRunAt} />
+                    {routine.timezone ? (
+                      <time dateTime={routine.nextRunAt}>
+                        {runTime(routine.nextRunAt, routine.timezone)}
+                      </time>
+                    ) : (
+                      <When value={routine.nextRunAt} />
+                    )}
                   </dd>
                 </div>
               )}
@@ -265,6 +284,7 @@ export function RoutineManager({
               routine={routine}
               userId={bootstrap.user.id}
               disabled={busy || !supported}
+              onRun={() => void reload()}
               onOpenResults={onOpenRoutine ? () => onOpenRoutine(botId, routine.id) : undefined}
             />
             {editPreferences && (
@@ -317,8 +337,8 @@ export function RoutineManager({
                 }}
                 onClick={() => {
                   setEditing(routine.id);
-                  setFocusEditor((count) => count + 1);
-                  setPreviewedSchedule(schedulePreviewKey(routine));
+                  setEditorSession(({ id }) => ({ id: id + 1, focus: true }));
+                  setPreviewedSchedule("");
                   setForm(routine);
                 }}
               >
@@ -391,18 +411,7 @@ export function RoutineManager({
               ? request("PUT /routines/:id", { params: { id: editing }, body })
               : request("POST /routines", { body }));
             if (editing) focusRoutine(editing);
-            setEditing(null);
-            setPreviewedSchedule("");
-            setForm({
-              botId,
-              name: "",
-              prompt: "",
-              schedule: "",
-              enabled: true,
-              recipientIds: [],
-              roomIds: [],
-              contextFrom: ["self"],
-            });
+            resetEditor();
           });
         }}
       >
@@ -425,41 +434,34 @@ export function RoutineManager({
             onChange={(e) => setForm({ ...form, prompt: e.target.value })}
           />
         </label>
+        <RoutineScheduleFields
+          key={editorSession.id}
+          schedule={form.schedule}
+          onChange={(schedule) => changeSchedule({ schedule })}
+        />
         <label>
-          Quick schedule
-          <NativeSelect
-            value={
-              QUICK_SCHEDULES.some((option) => option.value && option.value === form.schedule)
-                ? form.schedule
-                : ""
-            }
-            onChange={(event) => {
-              if (event.target.value) setForm({ ...form, schedule: event.target.value });
-            }}
-          >
-            {QUICK_SCHEDULES.map((option) => (
-              <option key={option.label} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </NativeSelect>
-        </label>
-        <label>
-          Schedule
+          Timezone (optional)
           <Input
-            required
-            value={form.schedule}
-            onChange={(e) => setForm({ ...form, schedule: e.target.value })}
-            className="routine-schedule font-mono"
-            placeholder="Cron, interval (every 30m), or ISO time"
+            value={form.timezone ?? ""}
+            onChange={(event) => changeSchedule({ timezone: event.target.value.trim() || null })}
+            placeholder="Server default"
           />
         </label>
+        <label className="checkbox-label">
+          <Input
+            type="checkbox"
+            checked={form.enabled}
+            onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+          />{" "}
+          Run on schedule
+        </label>
         <RoutineSchedulePreview
-          key={`schedule-${editing || "new"}`}
+          key={`${editorSession.id}-${schedulePreviewKey(form)}`}
           botId={botId}
           schedule={form.schedule}
           timezone={form.timezone}
-          autoPreview={!scheduleReady && !!form.schedule.trim()}
+          enabled={form.enabled}
+          autoPreview
           onReady={setPreviewedSchedule}
         />
         {advanced && (
@@ -471,14 +473,6 @@ export function RoutineManager({
             editing={editing}
           />
         )}
-        <label className="checkbox-label">
-          <Input
-            type="checkbox"
-            checked={form.enabled}
-            onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-          />{" "}
-          Enabled
-        </label>
         <fieldset>
           <legend>Notify these household members</legend>
           {recipients.map((user) => (
@@ -537,25 +531,14 @@ export function RoutineManager({
             className="primary"
             disabled={busy || !supported || !scheduleReady || !form.schedule.trim()}
           >
-            {busy ? "Saving…" : editing ? "Save routine" : "Add routine"}
+            {busy ? "Saving…" : saveLabel}
           </Button>
           {editing && (
             <Button
               type="button"
               onClick={() => {
                 focusRoutine(editing);
-                setEditing(null);
-                setPreviewedSchedule("");
-                setForm({
-                  botId,
-                  name: "",
-                  prompt: "",
-                  schedule: "",
-                  enabled: true,
-                  recipientIds: [],
-                  roomIds: [],
-                  contextFrom: ["self"],
-                });
+                resetEditor();
               }}
             >
               Cancel edit

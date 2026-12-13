@@ -134,7 +134,10 @@ struct MainSuggestionCard: View {
 
 /// Choosing a main assistant: the member's own personal ones, and why each other one can't be.
 struct MainAssistantPicker: View {
-  var makePersonal: (Bot) -> Void
+  @State private var creating = false
+  @State private var converting: Bot?
+  @State private var selectedID: String?
+  @AccessibilityFocusState private var focusedID: String?
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
   @State private var busy: String?
@@ -143,25 +146,38 @@ struct MainAssistantPicker: View {
     let bots = store.bootstrap?.bots ?? []
     let userId = store.bootstrap?.user.id ?? ""
     let own = bots.filter { MainAssistant.eligible($0, userId: userId) }
+      .sorted { $0.id == selectedID && $1.id != selectedID }
     let others = bots.filter { !MainAssistant.eligible($0, userId: userId) }
     NavigationStack {
       List {
         Section {
-          if own.isEmpty { Text("You don't have a personal assistant yet. Make one of these personal, or create a new personal assistant.") }
+          Button {
+            failure = store.assistantSetupBlock
+            if failure == nil { creating = true }
+          } label: {
+            Label("Create a personal assistant", systemImage: "plus").fixedSize(horizontal: false, vertical: true)
+          }.buttonStyle(.accentProminent).disabled(busy != nil).accessibilityIdentifier("createPersonal")
+          Text("Your main assistant helps coordinate work across chats. Only you can open its chat. Check-ins are optional and off by default.")
+            .font(.footnote).foregroundStyle(Palette.muted)
           ForEach(own) { bot in
-            row(bot, note: bot.description ?? "Your personal assistant") {
+            row(bot, note: selectedID == bot.id ? "Selected for setup" : bot.description ?? "Your personal assistant") {
               Button(busy == bot.id ? "Saving…" : "Make main") { choose(bot) }.buttonStyle(.borderedProminent).tint(Palette.accent).foregroundStyle(Palette.onAccent)
+                .accessibilityAddTraits(selectedID == bot.id ? .isSelected : [])
+                .accessibilityFocused($focusedID, equals: bot.id)
                 .disabled(busy != nil).accessibilityIdentifier("makeMain.\(bot.id)")
             }
           }
-        } header: { Text("Your personal assistants") } footer: {
-          Text("Your main assistant leads your home, checks in on what's coming up if you turn that on, and hands work to your other assistants. It must be one of your own personal assistants, so its check-ins stay private to you.")
-        }
+        } header: { Text("Your personal assistants") }
         if !others.isEmpty {
-          Section("Other assistants") {
-            ForEach(others) { bot in
-              row(bot, note: MainAssistant.ineligibleReason(bot, userId: userId) ?? "") {
-                Button("Make it personal") { dismiss(); makePersonal(bot) }.buttonStyle(.bordered).accessibilityIdentifier("makePersonal.\(bot.id)")
+          Section {
+            DisclosureGroup("Make a shared assistant personal") {
+              Text("Others in your household will lose access to that assistant and its conversation. Review sharing in settings before confirming.")
+                .font(.footnote).foregroundStyle(Palette.muted)
+              ForEach(others) { bot in
+                row(bot, note: MainAssistant.ineligibleReason(bot, userId: userId) ?? "") {
+                  Button("Make it personal") { converting = bot }.buttonStyle(.bordered)
+                    .disabled(busy != nil).accessibilityIdentifier("makePersonal.\(bot.id)")
+                }
               }
             }
           }
@@ -170,6 +186,12 @@ struct MainAssistantPicker: View {
       }.householdListBackground().navigationTitle("Choose a main assistant").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
     }.accessibilityIdentifier("mainPicker")
+      .sheet(isPresented: $creating, onDismiss: { focusedID = selectedID }) {
+        BotSettingsView(bot: nil, close: { creating = false }, onPersonalCreated: { selectedID = $0 }).appStore(store)
+      }
+      .sheet(item: $converting) { bot in
+        BotSettingsView(bot: bot, close: { converting = nil }).appStore(store)
+      }
   }
   private func row(_ bot: Bot, note: String, @ViewBuilder action: () -> some View) -> some View {
     HStack(spacing: 12) {
@@ -177,8 +199,8 @@ struct MainAssistantPicker: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(bot.name).font(.body.weight(.semibold))
         Text(note).font(.footnote).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+        action()
       }.frame(maxWidth: .infinity, alignment: .leading)
-      action()
     }
   }
   private func choose(_ bot: Bot) {

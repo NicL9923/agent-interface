@@ -213,6 +213,24 @@ describe("audit invariants and single-source regressions", () => {
     });
     expect(patch.statusCode).toBe(409);
     expect(patch.json()).toMatchObject({ code: "routine_rooms" });
+    const confirmed = await built.app.inject({
+      method: "PATCH",
+      url: "/api/groups/room-1",
+      headers: ada,
+      payload: {
+        requestId: randomUUID(),
+        botIds: ["shared-1", "shared-2"],
+        rosterReview: {
+          currentBotIds: ["private-a", "shared-1"],
+          proposedBotIds: ["shared-1", "shared-2"],
+          currentAudience: "private",
+          proposedAudience: "household",
+          shareConversation: true,
+        },
+      },
+    });
+    expect(confirmed.statusCode).toBe(409);
+    expect(confirmed.json().code).toBe("routine_rooms");
     expect(updateCalls).toHaveLength(0);
 
     // Member B still cannot read the room log.

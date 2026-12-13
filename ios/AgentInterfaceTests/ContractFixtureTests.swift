@@ -2,20 +2,10 @@ import XCTest
 @testable import AgentInterface
 
 private struct Envelope<T: Decodable>: Decodable { var request: String; var response: T }
-private struct ConfirmationsResponse: Decodable { var confirmations: [ActionConfirmation] }
 private struct ConfirmationEnvelope: Decodable { var confirmation: ActionConfirmation }
 private struct VoiceChoiceResponse: Decodable { var voice: String }
 private struct PushTestResponse: Decodable { var ok: Bool; var detail: String }
-private struct DeliverableContractItem: Decodable {
-  var id: String; var kind: String; var botId: String; var botName: String; var messageId: String
-  var createdAt: String?; var title: String; var subtitle: String?; var file: FileRef?
-}
-private struct DeliverablesResponse: Decodable { var items: [DeliverableContractItem] }
-private struct TopicChannelContract: Decodable {
-  var botId: String; var parentBotId: String; var ownerId: String; var topic: String
-  var name: String; var description: String; var createdAt: String
-}
-private struct ChannelsResponse: Decodable { var channels: [TopicChannelContract] }
+private struct ChannelsResponse: Decodable { var channels: [TopicChannel] }
 private typealias Check = @MainActor (Data) throws -> Void
 /// Decodes a fixture's response through the app's own decoding path, then runs `verify`.
 @MainActor private func check<T: Decodable>(
@@ -49,7 +39,14 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.user.id, "local-one"); XCTAssertNil($0.user.picture)
       XCTAssertNotNil($0.expiresAt.flatMap(ServerDate.parse))
     },
+    "automations-week": check(AutomationOverview.self) {
+      XCTAssertEqual($0.days, 7)
+      XCTAssertEqual(AutomationOverview.path(days: 7), "/automations?days=7")
+      XCTAssertEqual(AutomationOverview.path(days: 90), "/automations?days=90")
+      XCTAssertEqual(AutomationOverview.path(days: 30), "/automations")
+    },
     "automations": check(AutomationOverview.self) {
+      XCTAssertEqual($0.days, 30)
       XCTAssertEqual($0.routines.map(\.name), ["Watering reminder", "Morning brief"])
       let householdUsage = try XCTUnwrap($0.usage.first(where: { $0.botId == "household" }))
       XCTAssertEqual(householdUsage.inputTokens, 48000); XCTAssertNil(householdUsage.actualCost); XCTAssertNil(householdUsage.estimatedCost)
@@ -123,11 +120,22 @@ private typealias Check = @MainActor (Data) throws -> Void
     "bot-voice": check(VoiceChoiceResponse.self) { XCTAssertEqual($0.voice, "sage") },
     "card-state": check(ReplyCardState.self) { XCTAssertEqual($0.checkedIds, ["milk"]) },
     "card-state-save": check(ReplyCardState.self) { XCTAssertEqual($0.checkedIds, ["milk"]); XCTAssertTrue($0.notes.isEmpty) },
+    "brain-dump": check(Receipt.self) {
+      let request = try XCTUnwrap(BrainDumpRequest(notes: "  Plan a trip.\nCall the vet. ", requestId: $0.requestId))
+      XCTAssertTrue($0.admitted)
+      XCTAssertEqual(request.text, $0.text)
+    },
+    "channel-create": check(ChannelCreated.self, request: "POST /api/channels") {
+      XCTAssertEqual($0.bot.id, $0.channel.botId)
+      XCTAssertEqual($0.bot.ownerId, $0.channel.ownerId)
+      XCTAssertFalse($0.bot.shared)
+      XCTAssertEqual($0.channel.description, "Plan visits to public gardens.")
+    },
     "channels": check(ChannelsResponse.self) {
       let channel = try XCTUnwrap($0.channels.first)
-      XCTAssertEqual(channel.botId, "household"); XCTAssertEqual(channel.parentBotId, "garden")
-      XCTAssertEqual(channel.ownerId, "local-one"); XCTAssertEqual(channel.topic, "meals")
-      XCTAssertEqual(channel.name, "Household"); XCTAssertNotNil(ServerDate.parse(channel.createdAt))
+      XCTAssertEqual(channel.botId, "trips"); XCTAssertEqual(channel.parentBotId, "garden")
+      XCTAssertEqual(channel.ownerId, "local-one"); XCTAssertEqual(channel.topic, "Trips")
+      XCTAssertEqual(channel.name, "#Trips"); XCTAssertNotNil(ServerDate.parse(channel.createdAt))
     },
     "computer": check(ComputerStatus.self) {
       XCTAssertTrue($0.available); XCTAssertEqual($0.running, true); XCTAssertEqual($0.control.kind, "bot")
@@ -181,11 +189,18 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertTrue(preview.result?.hasSuffix("…\"}") == true)
       XCTAssertNil($0.messages.first { $0.id.hasSuffix("-call-calendar") }?.toolCall?.compacted)
     },
-    "deliverables": check(DeliverablesResponse.self) {
-      XCTAssertEqual($0.items.map(\.kind), ["card", "file"])
-      XCTAssertEqual($0.items.first?.title, "Groceries")
+    "deliverables": check(DeliverablesResponse.self, request: "GET /api" + OutputFilter().path) {
+      XCTAssertEqual(Set($0.items.compactMap(\.card?.type)), ["email", "event", "checklist", "itinerary"])
+      XCTAssertEqual($0.items.first { $0.kind == "view" }?.inlineDoc?.html, "<p>$45</p>")
+      XCTAssertTrue(ReplyCards.valid(ReplyCardDocument(version: 1, cards: $0.items.compactMap(\.card))))
       XCTAssertEqual($0.items.last?.file?.id, "plan.signature")
       XCTAssertEqual($0.items.last?.file?.mime, "application/pdf")
+    },
+    "deliverables-filtered": check(DeliverablesResponse.self,
+      request: "GET /api" + OutputFilter(kind: .card, botId: "garden", query: " Itinerary ").path) {
+      XCTAssertEqual($0.items.map(\.typeLabel), ["Itinerary"])
+      XCTAssertEqual($0.items.first?.messageId, "garden-reply")
+      XCTAssertEqual($0.items.first?.card?.items?.first?.title, "Botanical garden")
     },
     "device-activity": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
     "group-context": check(GroupContextSaved.self) {
@@ -241,6 +256,11 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.connections.first?.owner, "WildBots")
       XCTAssertEqual($0.connections.first?.setup.first?.options?.first?.value, "primary")
       XCTAssertEqual($0.connections.first?.setup.first?.defaultValue, "primary")
+      let key = $0.connections.first { $0.id == "key:openai" }
+      XCTAssertEqual(key?.removal, "Remove household key")
+      let warning = key?.removalPrompt { $0 == "garden" ? "Gardener" : "Home" }
+      XCTAssertTrue(warning?.contains("Home, Gardener") == true)
+      XCTAssertTrue(warning?.contains("host environment") == true)
     },
     "learning": check(LearningOverview.self, request: "GET /api" + LearningControls(botId: "household").path) {
       XCTAssertFalse($0.settings.autoApply)
@@ -384,6 +404,13 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.recipientIds, ["local-one", "local-two"]); XCTAssertEqual($0.roomIds, ["room-dinner"])
     },
     "routine-output": check(RoutineOutput.self) { XCTAssertEqual($0.messages.first?.role, "assistant"); XCTAssertFalse($0.previewOnly) },
+    "routine-preview-weekly": check(SchedulePreview.self) { preview in
+      XCTAssertEqual(RoutineSchedule(preview.schedule).label, "Every Sunday at 4:00 PM")
+      XCTAssertEqual(preview.timezone, "America/Chicago")
+      XCTAssertEqual(preview.nextRuns.suffix(2), ["2026-10-25T21:00:00.000Z", "2026-11-01T22:00:00.000Z"])
+      let labels = preview.nextRuns.map { preview.runLabel($0, locale: Locale(identifier: "en_US")) }
+      XCTAssertEqual(labels.filter { $0.contains("4:00:00\u{202F}PM") }.count, 5)
+    },
     "routine-preview": check(SchedulePreview.self) { XCTAssertEqual($0.timezone, "Pacific/Honolulu"); XCTAssertTrue($0.nextRuns.first?.contains("T17:00:00") == true); XCTAssertEqual($0.nextRuns.count, 5) },
     "routine-results": check([RoutineResultRow].self) { XCTAssertEqual($0.first?.preview, "Five dinners and a grocery list.") },
     "routine-run": check(RoutineRunReceipt.self) { XCTAssertEqual($0.status, "accepted"); XCTAssertEqual($0.botId, "household"); XCTAssertFalse($0.requestId.isEmpty) },
@@ -442,6 +469,11 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.task.followUpAt, "2026-10-02T14:30:00.000Z")
       XCTAssertEqual($0.task.status, "ready_for_review")
     },
+    "task-resume": check(TrackedTaskResponse.self) {
+      XCTAssertEqual($0.task.revision, 5)
+      XCTAssertEqual($0.task.status, "working"); XCTAssertEqual($0.task.label, "Open")
+      XCTAssertEqual($0.task.delivery, "accepted")
+    },
     "task-update": check(TrackedTaskResponse.self) {
       XCTAssertEqual($0.task.revision, 4)
       XCTAssertEqual($0.task.status, "done"); XCTAssertEqual($0.task.botId, "household")
@@ -460,6 +492,9 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertGreaterThan($0.result?.count ?? 0, 512)
     },
     "today": check(TodayOverview.self) { overview in
+      XCTAssertEqual(overview.taskCounts?.open, 0); XCTAssertEqual(overview.taskCounts?.completed, 0)
+      XCTAssertEqual(overview.taskCounts?.due, 0); XCTAssertEqual(overview.taskCounts?.decisions, 0)
+      XCTAssertNil(overview.nextTaskOffset)
       XCTAssertEqual(overview.items.map(\.botId), ["archive", "garden", "household"])
       XCTAssertNotNil(overview.items[0].error); XCTAssertEqual(overview.unavailableBots, ["archive"])
       XCTAssertTrue(overview.recentMessage(overview.items[2])?.id.hasPrefix("routine-run-") == true)

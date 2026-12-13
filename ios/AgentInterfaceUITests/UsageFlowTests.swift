@@ -22,12 +22,6 @@ import XCTest
       try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
     }
   }
-  /// A confirmation dialog is a popover on this device and has no Cancel button; a tap outside it cancels.
-  private func dismissDialog(_ app: XCUIApplication) {
-    app.otherElements["PopoverDismissRegion"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
-    XCTAssertTrue(app.popovers.firstMatch.waitForDisappearance(timeout: 5), app.debugDescription)
-  }
-
   func testProfileMenuListsUsageSettingsAndSignOutAndUsageShowsTheAccounts() throws {
     let app = launch()
     app.profileMenu.tapWhenReady(timeout: 15)
@@ -68,7 +62,7 @@ import XCTest
     app.profileMenu.tapWhenReady(timeout: 15)
     app.profileMenuItem("Sign out").tapWhenReady()
     XCTAssertTrue(app.staticTexts["Sign out on this device? Your personal drafts stay saved for your next sign-in."].waitForExistence(timeout: 5), app.debugDescription)
-    dismissDialog(app)
+    app.buttons["cancelSignOut"].tapWhenReady()
     XCTAssertTrue(app.profileMenu.waitUntilHittable(), "Cancelling stays signed in on home")
   }
 }

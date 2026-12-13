@@ -801,7 +801,7 @@ struct ProviderAccountsView: View {
         Spacer()
         Image(systemName: "plus.circle").foregroundStyle(Palette.accent)
       }.frame(minHeight: 44)
-    }.buttonStyle(.plain)
+    }.buttonStyle(.plain).accessibilityIdentifier("connectProvider.\(harness)")
   }
   @ViewBuilder private func providerCliRow(_ method: ProviderMethodInfo) -> some View {
     let updating = busyId == "cli:\(method.harness)" || method.update?.state == "running"
@@ -1043,8 +1043,11 @@ struct ProviderConnectSheet: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.openURL) private var openURL
   @State private var overview: ProviderAccountsOverview?
-  @State private var source = "cli_login"
-  @State private var useHostHome = false
+  @State private var choice: String?
+  private var source: String { choice == "host_cli" ? "cli_login" : choice ?? "" }
+  private var effectiveScope: String {
+    source == "cli_login" || overview?.canManageHousehold != true ? "personal" : scope
+  }
   @State private var scope = "personal"
   @State private var label = ""
   @State private var apiKey = ""
@@ -1117,55 +1120,10 @@ struct ProviderConnectSheet: View {
             Button("Check again") { Task { await check(accountId: flow.accountId) } }.disabled(busy)
           }
         } else {
-          Section("Connection method") {
-            if overview?.canManageHousehold == true && method?.hostLoginDetected == true {
-              Button("Use existing host sign-in") {
-                source = "cli_login"; useHostHome = true
-                Task { await connect() }
-              }.disabled(busy)
-            }
-            if Harness.supportsIsolatedCliLogin(harness) && (method?.sources.contains("cli_login") ?? Harness.supportsCliLogin(harness)) {
-              Button(harness == "codex"
-                ? "Sign in with ChatGPT (device code)"
-                : harness == "claude-code"
-                  ? "Sign in with Claude CLI"
-                  : "Sign in with \(Harness.label(harness)) CLI") {
-                source = "cli_login"; useHostHome = false
-                Task { await connect() }
-              }.disabled(busy)
-            }
-          }
-          Section("API key") {
-            TextField("Optional label", text: $label)
-            SecureField(
-              harness == "claude-code"
-                ? "Anthropic API key"
-                : harness == "codex"
-                  ? "OpenAI API key"
-                  : "\(Harness.label(harness)) API key",
-              text: $apiKey
-            )
-            if overview?.canManageHousehold == true {
-              Picker("Scope", selection: $scope) {
-                Text("Personal").tag("personal")
-                Text("Household").tag("household")
-              }
-            }
-            Button("Connect with API key") {
-              source = "stored_key"
-              Task { await connect() }
-            }.disabled(busy || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-          }
-          if overview?.canManageHousehold == true && (method?.sources.contains("host_env") ?? true) {
-            Section("Host environment variable") {
-              TextField(method?.defaultEnvVar ?? "API_KEY", text: $envVar)
-                .textInputAutocapitalization(.characters).autocorrectionDisabled()
-              Button("Connect host env") {
-                source = "host_env"
-                Task { await connect() }
-              }.disabled(busy || (envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (method?.defaultEnvVar ?? "").isEmpty))
-            }
-          }
+          if let method {
+            connectionForm(method).disabled(busy)
+          } else if error == nil { ProgressView("Loading connection methods…") }
+          else { Button("Retry") { Task { await loadOverview() } } }
         }
       }.navigationTitle(existingAccount.map { "Sign in to \($0.label)" } ?? "Connect \(Harness.label(harness))").navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1180,6 +1138,60 @@ struct ProviderConnectSheet: View {
     }
     // A swipe would skip Close, which cancels a sign-in still waiting on the server.
     .interactiveDismissDisabled(busy || flow != nil)
+  }
+  private func option(_ id: String, _ title: String) -> some View {
+    Button {
+      guard choice != id else { return }
+      choice = id
+      scope = "personal"; label = ""; apiKey = ""; envVar = ""; error = nil
+    } label: {
+      HStack {
+        Text(title)
+        Spacer()
+        if choice == id { Image(systemName: "checkmark") }
+      }
+    }.accessibilityAddTraits(choice == id ? .isSelected : []).accessibilityIdentifier("providerMethod.\(id)")
+  }
+
+  @ViewBuilder private func connectionForm(_ method: ProviderMethodInfo) -> some View {
+    Section("Connection method") {
+      if method.sources.contains("cli_login") {
+        if overview?.canManageHousehold == true && method.hostLoginDetected == true {
+          option("host_cli", "Use existing host sign-in")
+        }
+        if Harness.supportsIsolatedCliLogin(harness) {
+          option("cli_login", harness == "codex" ? "Sign in with ChatGPT (device code)" : "Sign in with \(Harness.label(harness)) CLI")
+        }
+      }
+      if method.sources.contains("stored_key") { option("stored_key", "API key") }
+      if overview?.canManageHousehold == true && method.sources.contains("host_env") {
+        option("host_env", "Host environment variable")
+      }
+    }
+    if choice != nil {
+      Section {
+        TextField("Optional label", text: $label)
+        if source == "stored_key" {
+          SecureField(harness == "claude-code" ? "Anthropic API key" : harness == "codex" ? "OpenAI API key" : "\(Harness.label(harness)) API key", text: $apiKey)
+        } else if source == "host_env" {
+          TextField(method.defaultEnvVar ?? "API_KEY", text: $envVar)
+            .textInputAutocapitalization(.characters).autocorrectionDisabled()
+        }
+        if source != "cli_login" && overview?.canManageHousehold == true {
+          Picker("Scope", selection: $scope) {
+            Text("Personal").tag("personal")
+            Text("Household").tag("household")
+          }.pickerStyle(.segmented)
+        }
+        Text(source == "cli_login"
+          ? "Owned by you. Your personal assistants and household assistants can use this sign-in."
+          : effectiveScope == "household" ? "Owned by the household. Available to all assistants." : "Owned by you. Available to your personal assistants.")
+          .font(.footnote).accessibilityIdentifier("providerAudience")
+        Button(choice == "cli_login" ? "Start sign-in" : "Connect") { Task { await connect() } }
+          .disabled(source == "stored_key" && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            source == "host_env" && envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (method.defaultEnvVar ?? "").isEmpty)
+      }
+    }
   }
   private func loadOverview() async {
     overview = await store.run(error: $error) { try await $0.api.get("/provider-accounts") }
@@ -1215,9 +1227,6 @@ struct ProviderConnectSheet: View {
       var harness: String; var source: String; var scope: String
       var label: String?; var apiKey: String?; var envVar: String?; var useHostHome: Bool?
     }
-    let effectiveScope = source == "cli_login"
-      ? "personal"
-      : (overview?.canManageHousehold == true ? scope : "personal")
     let trimmedLabel = String(label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Harness.maxAccountLabel))
     let resolvedEnv = envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? method?.defaultEnvVar
@@ -1229,7 +1238,7 @@ struct ProviderConnectSheet: View {
       label: trimmedLabel.isEmpty ? defaultLabel(for: source) : trimmedLabel,
       apiKey: source == "stored_key" ? apiKey.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
       envVar: source == "host_env" ? resolvedEnv : nil,
-      useHostHome: source == "cli_login" ? useHostHome : nil
+      useHostHome: source == "cli_login" ? (choice == "host_cli") : nil
     )
     let result: CreateProviderAccountResponse? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts", body, method: "POST")

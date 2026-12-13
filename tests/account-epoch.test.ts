@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { authEpochKey } from "../src/app/storage";
+import { authEpochKey, brainDumpKey } from "../src/app/storage";
 
 const NOW = Date.UTC(2026, 10, 10, 15);
 type Epoch = typeof import("../src/app/account-epoch");
@@ -59,6 +59,19 @@ describe("a page that shows member one", () => {
 });
 
 describe("a bootstrap that names an account, for a page that opened under a record", () => {
+  it("clears notes when only the previous bootstrap identifies the departed member", async () => {
+    const epoch = await openWith(settled({}));
+    epoch.accountStart();
+    const key = brainDumpKey("one", "sage");
+    sessionStorage.setItem(key, "Unsent note");
+    try {
+      expect(epoch.accountNamed("two", "one")).toBe(false);
+      expect(sessionStorage.getItem(key)).toBeNull();
+    } finally {
+      sessionStorage.removeItem(key);
+    }
+  });
+
   it.each([
     { name: "the account the record named", record: settled({ user: "one" }), named: "one" },
     { name: "an account when the record named none", record: settled({}), named: "two" },

@@ -1,0 +1,16 @@
+{
+  "request": "POST /api/routines/preview",
+  "response": {
+    "botId": "household",
+    "schedule": "0 16 * * 0",
+    "timezone": "America/Chicago",
+    "kind": "cron",
+    "nextRuns": [
+      "2026-10-04T21:00:00.000Z",
+      "2026-10-11T21:00:00.000Z",
+      "2026-10-18T21:00:00.000Z",
+      "2026-10-25T21:00:00.000Z",
+      "2026-11-01T22:00:00.000Z"
+    ]
+  }
+}

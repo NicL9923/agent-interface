@@ -3,12 +3,12 @@
   "response": {
     "channels": [
       {
-        "botId": "household",
+        "botId": "trips",
         "parentBotId": "garden",
         "ownerId": "local-one",
-        "topic": "meals",
-        "name": "Household",
-        "description": "Plans meals and errands",
+        "topic": "Trips",
+        "name": "#Trips",
+        "description": "Plan visits to public gardens.",
         "createdAt": "2026-10-01T12:00:00.000Z"
       }
     ]

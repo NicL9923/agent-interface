@@ -12,7 +12,7 @@ import { RoutineEnhancements, RoutineSchedulePreview } from "../src/components/R
 import type { ProfileMemory, TodayOverview } from "../src/shared/experience";
 import { defaultPreferences } from "../src/shared/types";
 import type { Bootstrap } from "../src/shared/types";
-import { click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
+import { deferredReply, click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest(
@@ -98,7 +98,7 @@ it("shows every loaded recap event, opens the right assistant and marks only the
   await click("Mark this page caught up");
   expect(write).toHaveBeenCalledWith("/today/seen", { seenAt: generatedAt, frontier: "40" }, "PUT");
 });
-it("can acknowledge an empty overview without hiding later event arrivals", async () => {
+it("hides the catch-up action when the recap has no events or further pages", async () => {
   const generatedAt = "2026-10-02T02:00:00Z";
   vi.mocked(api).mockResolvedValue({
     generatedAt,
@@ -111,8 +111,25 @@ it("can acknowledge an empty overview without hiding later event arrivals", asyn
   });
   vi.mocked(write).mockResolvedValue({ ok: true });
   await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
-  await click("Mark caught up");
-  expect(write).toHaveBeenCalledWith("/today/seen", { seenAt: generatedAt, frontier: "0" }, "PUT");
+  expect(container.textContent).toContain("caught up");
+  expect(container.textContent).not.toContain("Mark caught up");
+});
+it("lets an empty filtered recap advance when another page still exists", async () => {
+  const generatedAt = "2026-10-02T02:00:00Z";
+  vi.mocked(api).mockResolvedValue({
+    generatedAt,
+    frontier: "40",
+    hasMore: true,
+    since: generatedAt,
+    unavailableBots: [],
+    items: [],
+    events: [],
+  });
+  vi.mocked(write).mockResolvedValue({ ok: true });
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  expect(container.textContent).not.toContain("You're caught up");
+  await click("Mark this page caught up");
+  expect(write).toHaveBeenCalledWith("/today/seen", { seenAt: generatedAt, frontier: "40" }, "PUT");
 });
 it("shows when this client last checked, since an unchanged recap keeps its original generatedAt", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -450,7 +467,7 @@ it("discards a schedule preview if the caller edited the schedule while it was l
     }),
   );
   expect(ready).not.toHaveBeenCalled();
-  expect(container.textContent).not.toContain("Next runs");
+  expect(container.querySelector("time")).toBeNull();
 });
 it("validates the chosen timezone and drops a pending preview on timezone-only edits", async () => {
   const schedule = "0 7 * * *";
@@ -495,6 +512,26 @@ it("validates the chosen timezone and drops a pending preview on timezone-only e
   expect(container.textContent).not.toContain("Pacific/Honolulu");
 });
 
+it.each([
+  { botId: "another" },
+  { schedule: "0 12 * * *" },
+  { timezone: "America/Chicago" },
+  { nextRuns: [] },
+  { nextRuns: ["invalid"] },
+])("refuses a mismatched or unusable schedule preview %o", async (changes) => {
+  const input = { botId: "ranch", schedule: "0 7 * * *", timezone: "UTC" };
+  const onReady = vi.fn();
+  vi.mocked(write).mockResolvedValueOnce({
+    ...input,
+    kind: "cron",
+    nextRuns: ["2026-10-02T07:00:00Z"],
+    ...changes,
+  });
+  await render(createElement(RoutineSchedulePreview, { ...input, onReady }));
+  await click("Preview schedule");
+  expect(container.textContent).toContain("Could not confirm the schedule.");
+  expect(onReady).not.toHaveBeenCalled();
+});
 it("renders schedules from a native system timezone abbreviation without crashing", async () => {
   vi.mocked(write).mockResolvedValue({
     botId: "ranch",
@@ -508,6 +545,30 @@ it("renders schedules from a native system timezone abbreviation without crashin
   expect(container.textContent).toContain("Server timezone: CDT");
   expect(container.querySelector("ol")!.textContent).toContain("UTC");
 });
+it.each([
+  [true, "2027-01-01T12:00:00Z", "This replaces the scheduled one-time run."],
+  [false, "0 16 * * 0", "This routine stays paused."],
+] as const)(
+  "explains Run now for enabled=%s and %s before dispatch",
+  async (enabled, schedule, impact) => {
+    const routine = {
+      id: "r2",
+      botId: "ranch",
+      name: "Dinner",
+      schedule,
+      prompt: "Plan meals",
+      enabled,
+    };
+    const onRun = vi.fn();
+    vi.mocked(write).mockResolvedValueOnce({ status: "completed", message: "Dinner is ready." });
+    await render(createElement(RoutineEnhancements, { routine, userId: "one", onRun }));
+    expect(container.textContent).toContain(impact);
+    await click("Run now");
+    expect(write).toHaveBeenCalledWith("/routines/r2/run", { requestId: expect.any(String) });
+    expect(container.textContent).toContain("Run completed. Dinner is ready.");
+    expect(onRun).toHaveBeenCalledTimes(enabled ? 1 : 0);
+  },
+);
 it("persists a trial admission before dispatch and checks an uncertain run without starting another", async () => {
   const routine = {
     id: "r1",
@@ -526,18 +587,18 @@ it("persists a trial admission before dispatch and checks an uncertain run witho
   vi.mocked(api).mockRejectedValue(new ApiError("No receipt yet", 404));
   await render(createElement(RoutineEnhancements, { routine, userId: "one" }));
   const trial = Array.from(container.querySelectorAll("button")).find(
-    (button) => button.textContent === "Try once",
+    (button) => button.textContent === "Run now",
   )!;
   expect(document.getElementById(trial.getAttribute("aria-describedby")!)?.textContent).toContain(
-    "Try once runs this routine now.",
+    "The next scheduled run stays in place.",
   );
-  await click("Try once");
+  await click("Run now");
   const requestId = localStorage.getItem("agent-interface:routine-trial:one:r1");
   expect(requestId).toBeTruthy();
   expect(write).toHaveBeenCalledTimes(1);
   expect(
     Array.from(container.querySelectorAll("button")).some(
-      (button) => button.textContent === "Try once",
+      (button) => button.textContent === "Run now",
     ),
   ).toBe(false);
   const statusButton = Array.from(container.querySelectorAll("button")).find(
@@ -546,7 +607,7 @@ it("persists a trial admission before dispatch and checks an uncertain run witho
   expect(
     document.getElementById(statusButton.getAttribute("aria-describedby")!)?.textContent,
   ).toContain("Checking does not run it again.");
-  expect(container.textContent).not.toContain("Try once runs this routine now.");
+  expect(container.textContent).not.toContain("The next scheduled run stays in place.");
   await click("Check run status");
   expect(api).toHaveBeenCalledWith(`/routines/r1/runs/${requestId}`);
   expect(write).toHaveBeenCalledTimes(1);
@@ -623,6 +684,37 @@ it("does not announce a save on the first profile read", async () => {
   expect(container.textContent).not.toContain("Saved in WildBots.");
   expect(container.textContent).toContain("About this profile");
 });
+it("keeps a filtered editor through replacement, blank input, focus changes and conflict", async () => {
+  vi.mocked(api).mockResolvedValue(memoryForEditing());
+  vi.mocked(write).mockRejectedValueOnce(new ApiError("A newer revision exists.", 409));
+  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  const filter = container.querySelector<HTMLInputElement>("input[type=search]")!;
+  await typeInto(filter, "FIRST");
+  const section = container.querySelector(".memory-document")!;
+  const field = section.querySelector("textarea")!;
+  await act(async () => field.focus());
+  await typeInto(field, "D");
+  expect(document.activeElement).toBe(field);
+  await typeInto(field, "");
+  expect(section.querySelector<HTMLButtonElement>("button.primary")!.disabled).toBe(true);
+  await typeInto(field, "Dallas");
+  await act(async () => filter.focus());
+  await typeInto(filter, "missing");
+  expect(section.querySelector("textarea")).toBe(field);
+  await click("Save memories", section);
+  expect(field.readOnly).toBe(true);
+  expect(field.value).toBe("Dallas");
+  await click("Discard edits", section);
+  expect(container.querySelector("textarea")).toBeNull();
+  expect(container.textContent).toContain("No saved memories match");
+  await click("Clear filter");
+  expect(document.activeElement).toBe(filter);
+  expect(container.querySelectorAll("textarea")).toHaveLength(2);
+  await click("Reload profile memory");
+  await typeInto(filter, "Second");
+  await click("Add memory", container.querySelector(".memory-document")!);
+  expect(document.activeElement).toBe(container.querySelector(".memory-document textarea"));
+});
 it("keeps conflicted drafts selectable, confirms reload and preserves them if the reload fails", async () => {
   const memory = memoryForEditing();
   vi.mocked(api).mockResolvedValue(memory);
@@ -635,7 +727,7 @@ it("keeps conflicted drafts selectable, confirms reload and preserves them if th
   const field = container.querySelector<HTMLTextAreaElement>("textarea")!;
   expect(field.readOnly).toBe(true);
   expect(field.disabled).toBe(false);
-  field.focus();
+  await act(async () => field.focus());
   expect(document.activeElement).toBe(field);
   await click("Reload profile memory");
   await click("Keep editing");
@@ -722,7 +814,7 @@ it.each(["saved", "failed"] as const)(
     await typeInto(container.querySelector<HTMLTextAreaElement>("textarea")!, "Edited first");
     await click("Save memories", container.querySelector(".memory-document")!);
     const other = container.querySelectorAll<HTMLTextAreaElement>("textarea")[1];
-    other.focus();
+    await act(async () => other.focus());
     await typeInto(other, "Continue typing in the second document");
     await act(async () => {
       if (outcome === "failed") fail(new Error("Memory write failed."));
@@ -759,4 +851,55 @@ it("moves keyboard focus to a newly added memory above its Add button", async ()
   const section = container.querySelector('.memory-document[data-memory-target="memory"]')!;
   await click("Add memory", section);
   expect(document.activeElement).toBe(section.querySelectorAll("textarea")[1]);
+});
+
+it("keeps saving through rapid checklist changes and retries the whole latest snapshot", async () => {
+  const first = deferredReply<{ checkedIds: string[]; notes: Record<string, string> }>();
+  const both = { checkedIds: ["milk", "eggs"], notes: {} };
+  vi.mocked(api).mockResolvedValue({ checkedIds: [], notes: {} });
+  vi.mocked(write)
+    .mockReturnValueOnce(first.promise)
+    .mockRejectedValueOnce(new Error("Lost connection"))
+    .mockResolvedValueOnce(both);
+  await render(
+    createElement(ReplyCards, {
+      document: {
+        version: 1,
+        cards: [
+          {
+            id: "shopping",
+            type: "checklist",
+            title: "Groceries",
+            items: [
+              { id: "milk", text: "Milk" },
+              { id: "eggs", text: "Eggs" },
+            ],
+          },
+        ],
+      },
+      botId: "ranch",
+      messageId: "reply",
+      userId: "one",
+    }),
+  );
+  const boxes = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  for (const box of boxes) await act(async () => box.click());
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("Saving...");
+  await act(async () => first.resolve({ checkedIds: ["milk"], notes: {} }));
+  expect(write).toHaveBeenLastCalledWith(
+    "/bots/ranch/messages/reply/cards/shopping/state",
+    both,
+    "PUT",
+  );
+  expect([...boxes].every((box) => box.checked)).toBe(true);
+  expect(container.textContent).toContain("Lost connection");
+  await click("Retry saving");
+  expect(write).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenLastCalledWith(
+    "/bots/ranch/messages/reply/cards/shopping/state",
+    both,
+    "PUT",
+  );
+  expect(container.textContent).not.toContain("Retry saving");
 });

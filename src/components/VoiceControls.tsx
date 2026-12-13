@@ -110,7 +110,7 @@ export function VoiceControls({
           <button
             type="button"
             aria-label="Record voice"
-            disabled={disabled || connectionLost || busy || !!elsewhere}
+            disabled={disabled || connectionLost || busy || !!recording || !!elsewhere}
             title={
               !supported
                 ? "Microphone recording is unavailable in this browser. You can still type."
@@ -188,6 +188,7 @@ export function VoiceControls({
             role="status"
           >
             {busy ? labels[state] : notice}
+            {busy && " · Finish or cancel dictation before sending."}
           </p>
         )}
         {error && (
@@ -200,5 +201,54 @@ export function VoiceControls({
         )}
       </div>
     </div>
+  );
+}
+
+/** Outside the chat, keep controls reachable in the visible navigation pane. */
+export function DictationBanner({
+  dictation,
+  openChat,
+}: {
+  dictation: Dictation;
+  openChat: (id: string) => void;
+}) {
+  const session = useDictationSession(dictation);
+  const { state, elapsed } = useVoiceSlot(dictation, session?.botId ?? "");
+  if (!session || state === "idle") return null;
+  const destination = session.name || "another chat";
+  return (
+    <section
+      aria-label="Voice dictation"
+      className="m-2 flex shrink-0 flex-wrap items-center gap-x-3 rounded-2xl border border-line bg-raised px-3 py-2 text-sm [&_button]:min-h-11"
+    >
+      <Icon name="mic" size={18} className="text-danger" />
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        {state === "recording"
+          ? `Dictating for ${destination} · ${elapsed}s`
+          : state === "requesting"
+            ? `Starting dictation for ${destination}…`
+            : `Transcribing for ${destination}…`}
+      </span>
+      {state === "recording" ? (
+        <button
+          type="button"
+          className="font-semibold text-brand"
+          aria-label="Stop and review"
+          onClick={() => {
+            dictation.stop();
+            openChat(session.botId);
+          }}
+        >
+          Stop and review
+        </button>
+      ) : (
+        <button type="button" onClick={() => openChat(session.botId)}>
+          Open draft
+        </button>
+      )}
+      <button type="button" onClick={() => dictation.cancel(session.botId)}>
+        Cancel voice
+      </button>
+    </section>
   );
 }

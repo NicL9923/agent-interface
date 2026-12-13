@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import type { Bot, Preferences } from "../shared/types";
 import { useStableCallback } from "./use-stable-callback";
 export type View = "conversation" | "today" | "group" | "find" | "outputs";
@@ -19,7 +19,7 @@ export type Panel =
   | { kind: "integrations"; botId?: string }
   /** take asks the desktop to take control once it connects; each request is a new number. */
   | { kind: "computer"; tab?: "desktop" | "terminal"; take?: number; terminal?: TerminalOpening }
-  | { kind: "settings"; bot: Bot | "new"; initialTab?: SettingsTab }
+  | { kind: "settings"; bot: Bot | "new"; initialTab?: SettingsTab; fromMain?: boolean }
   | { kind: "details"; botId: string; newSection?: boolean }
   | { kind: "routine"; botId: string; routineId: string; resultId?: string }
   | { kind: "braindump" }
@@ -86,7 +86,7 @@ export function useUrlSync(
     // Replaces, never pushes: switching chats stays one history entry. The entry's state is kept (see history-nav.ts).
     history.replaceState(history.state, "", url);
   });
-  useEffect(sync, [sync, view, routineId, botId, userId, roomId]);
+  useLayoutEffect(sync, [sync, view, routineId, botId, userId, roomId]);
   return sync;
 }
 /** A message a link opens the live conversation at: `?bot=<id>&message=<messageId>`. */

@@ -52,6 +52,8 @@ export interface UsageSummary {
   notice: string;
 }
 export interface AutomationOverview {
+  /** The window used to calculate usage. Absent on older servers. */
+  days?: number;
   routines: Routine[];
   usage: UsageSummary[];
   unavailableBots: string[];

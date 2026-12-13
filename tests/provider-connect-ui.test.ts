@@ -89,6 +89,43 @@ beforeEach(() => {
 });
 
 describe("ProviderConnectDialog", () => {
+  it("resets a household key choice before connecting a host variable", async () => {
+    vi.mocked(write).mockResolvedValueOnce({ account: overview.accounts[0] });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          harness: "codex",
+          onClose: vi.fn(),
+          onConnected: vi.fn(),
+        }),
+      ),
+    );
+    const choose = (title: string) =>
+      act(async () => {
+        [...container.querySelectorAll<HTMLButtonElement>("[aria-pressed]")]
+          .find((item) => item.textContent?.includes(title))!
+          .click();
+      });
+    await choose("OpenAI API key");
+    const scope = container.querySelector("select")!;
+    await act(async () => {
+      scope.value = "household";
+      scope.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.textContent).toContain("Owned by the household");
+    await choose("Host environment variable");
+    expect(scope.value).toBe("personal");
+    expect(container.textContent).toContain("Owned by you");
+    await click("Connect", container);
+    expect(write).toHaveBeenCalledWith("/provider-accounts", {
+      harness: "codex",
+      source: "host_env",
+      envVar: "OPENAI_API_KEY",
+      scope: "personal",
+      label: "Codex (host env)",
+    });
+  });
+
   it("connects Codex via existing host sign-in in one click", async () => {
     const onConnected = vi.fn();
     const onClose = vi.fn();
@@ -106,6 +143,7 @@ describe("ProviderConnectDialog", () => {
     );
     expect(container.textContent).toContain("Use existing Codex sign-in");
     expect(container.textContent).toContain("nic@example.com");
+    expect(container.textContent).toContain("household assistants can use this sign-in");
     await click("Connect host sign-in", container);
     expect(write).toHaveBeenCalledWith(
       "/provider-accounts",

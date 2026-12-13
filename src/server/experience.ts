@@ -74,7 +74,7 @@ export async function assertRoutineEditable(
       if ("status" in response && response.status === "accepted")
         throw httpError(
           409,
-          "This routine has a trial running. Wait for its result before changing or deleting it.",
+          "This routine is running. Wait for its result before changing or deleting it.",
         );
       if (
         "status" in response &&
@@ -84,7 +84,7 @@ export async function assertRoutineEditable(
       )
         throw httpError(
           409,
-          "The native trial owner is still unconfirmed. Check the trial result before changing this routine.",
+          "The run is still unconfirmed. Check its status before changing this routine.",
         );
     } catch (error) {
       if ((error as { statusCode?: number }).statusCode === 404) {
@@ -371,8 +371,9 @@ export async function installExperienceRoutes(
     const confirmations = store.confirmations
       .listPendingForBots(botIds, 50)
       .map((item) => ({ ...item, botName: namesById.get(item.botId) ?? item.botId }));
+    const taskCounts = store.tasks.countsForBots(botIds, now.getTime());
     const tasks = store.tasks
-      .listForBots(botIds, { status: "open", limit: 50 })
+      .listForBots(botIds, { status: "open", limit: 50, now: now.getTime() })
       .map((task) => ({ ...task, botName: namesById.get(task.botId) ?? task.botId }));
     const learningProposals: TodayLearningProposal[] = bots.flatMap((bot) =>
       store.memory.listPending(bot.id).map((rev) => ({
@@ -417,6 +418,8 @@ export async function installExperienceRoutes(
         .sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt)),
       unavailableBots: items.filter((item) => item.error || item.pending).map((item) => item.botId),
       ...(confirmations.length ? { confirmations } : {}),
+      taskCounts,
+      ...(taskCounts.open > tasks.length ? { nextTaskOffset: tasks.length } : {}),
       ...(tasks.length ? { tasks } : {}),
       ...(learningProposals.length ? { learningProposals } : {}),
       ...(morningBrief ? { morningBrief } : {}),
@@ -550,7 +553,7 @@ export async function installExperienceRoutes(
       const userId = signedIn(req).id;
       const previous = store.routines.routineTrial(requestId);
       if (previous && (previous.userId !== userId || previous.routineId !== params.id))
-        throw httpError(409, "This trial request ID belongs to a different routine or person");
+        throw httpError(409, "This run request ID belongs to a different routine or person");
       const row = previous
         ? { botId: previous.botId, id: previous.routineId }
         : await routine(params.id, userId);
@@ -574,7 +577,7 @@ export async function installExperienceRoutes(
         // A competing request may have reserved this ID while we were checking rooms.
         const owner = store.routines.routineTrial(requestId)!;
         if (owner.userId !== userId || owner.botId !== row.botId || owner.routineId !== row.id)
-          throw httpError(409, "This trial request ID belongs to a different routine or person");
+          throw httpError(409, "This run request ID belongs to a different routine or person");
         return request({
           operation: "run",
           profile: row.botId,
@@ -592,7 +595,7 @@ export async function installExperienceRoutes(
     const userId = signedIn(req).id;
     const row = store.routines.routineTrial(params.requestId);
     if (!row || row.userId !== userId || row.routineId !== params.id)
-      throw httpError(404, "Trial receipt not found");
+      throw httpError(404, "Run receipt not found");
     const receipt = await request({
       operation: "run_receipt",
       profile: row.botId,

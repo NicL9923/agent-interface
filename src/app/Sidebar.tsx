@@ -71,6 +71,7 @@ export const Sidebar = memo(function Sidebar({
   update,
   onSelectBot,
   onView,
+  onAutomations,
   onNewBot,
   onSettings,
   onUsage,
@@ -82,6 +83,7 @@ export const Sidebar = memo(function Sidebar({
   onChooseMain,
   onDismissMainSuggestion,
   onBrainDump,
+  voiceHost,
   onNewChannel,
 }: {
   boot: Bootstrap;
@@ -100,6 +102,7 @@ export const Sidebar = memo(function Sidebar({
   update: AppUpdate | null;
   onSelectBot: (id: string) => void;
   onView: (view: View) => void;
+  onAutomations?: (tab: "automations") => void;
   onNewBot: () => void;
   onSettings: () => void;
   onUsage: () => void;
@@ -111,6 +114,7 @@ export const Sidebar = memo(function Sidebar({
   /** Opens the main assistant picker. Without it, home never suggests choosing one. */
   onChooseMain?: () => void;
   onDismissMainSuggestion?: () => void;
+  voiceHost?: (node: HTMLDivElement | null) => void;
   onBrainDump?: () => void;
   onNewChannel?: () => void;
 }) {
@@ -231,6 +235,7 @@ export const Sidebar = memo(function Sidebar({
       aria-label="Assistants"
       inert={mobile && !open}
     >
+      <div ref={voiceHost} className="shrink-0 empty:hidden" />
       <header className="home-bar flex shrink-0 items-center gap-2.5 px-0.5 pt-0 pb-4 phone:pb-5">
         <AccountMenu
           user={boot.user}
@@ -351,6 +356,11 @@ export const Sidebar = memo(function Sidebar({
           >
             <Icon name="file-text" size={16} /> Outputs
           </Button>
+          {onAutomations && (
+            <Button onClick={() => onAutomations("automations")}>
+              <Icon name="sliders" size={16} /> Automations
+            </Button>
+          )}
         </nav>
         {sections.map((section) => (
           <section className={BOT_SECTION_CLASS} key={section.id} aria-label={section.name}>

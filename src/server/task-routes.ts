@@ -56,6 +56,7 @@ export function installTaskRoutes(
       .object({
         botId: id.optional(),
         status: z.enum(["open", ...TASK_STATUSES]).optional(),
+        offset: z.coerce.number().int().nonnegative().optional(),
       })
       .strict()
       .parse(req.query);
@@ -67,10 +68,12 @@ export function installTaskRoutes(
         : []
       : bots.map((bot) => bot.id);
     if (query.botId && !allowedIds.length) throw assistantNotFoundError();
-    const tasks = store.tasks
-      .listForBots(allowedIds, { status: query.status })
+    const offset = query.offset ?? 0;
+    const page = store.tasks.listForBots(allowedIds, { status: query.status, offset, limit: 101 });
+    const tasks = page
+      .slice(0, 100)
       .map((task) => ({ ...task, botName: names.get(task.botId) ?? task.botId }));
-    return { tasks };
+    return { tasks, ...(page.length > tasks.length ? { nextOffset: offset + tasks.length } : {}) };
   });
 
   apiRoute(
@@ -133,6 +136,7 @@ export function installTaskRoutes(
           revision: z.number().int().positive(),
           retryDelivery: z.literal(true).optional(),
           reopen: z.literal(true).optional(),
+          resume: z.literal(true).optional(),
           title: z.string().trim().min(1).max(TASK_LIMITS.titleMax).optional(),
           notes: z.string().trim().max(TASK_LIMITS.notesMax).optional(),
           status: z.enum(TASK_STATUSES).optional(),
@@ -149,9 +153,9 @@ export function installTaskRoutes(
       const existing = store.tasks.get(taskId);
       if (!existing || !visibleTo(store, existing.botId, userId))
         throw httpError(404, "Task not found.");
-      const { notify, retryDelivery, ...patch } = body;
-      if ((retryDelivery || patch.reopen) && Object.keys(body).length !== 2)
-        throw httpError(400, "Retry or reopen a task separately from editing it.");
+      const { notify, retryDelivery, resume, ...patch } = body;
+      if ((retryDelivery || patch.reopen || resume) && Object.keys(body).length !== 2)
+        throw httpError(400, "Retry, reopen or resume a task separately from editing it.");
       if (notify && (!body.feedback?.trim() || body.status !== "working"))
         throw httpError(
           400,
@@ -160,11 +164,26 @@ export function installTaskRoutes(
       const changed = retryDelivery
         ? existing
         : store.transaction(() => {
-            const updated = store.tasks.update(taskId, patch, {
-              id: `user:${userId}`,
-              allowComplete: true,
-            });
-            if (notify && body.feedback?.trim()) {
+            const updated = store.tasks.update(
+              taskId,
+              resume ? { revision: body.revision, reopen: true } : patch,
+              {
+                id: `user:${userId}`,
+                allowComplete: true,
+              },
+            );
+            if (resume) {
+              store.tasks.queueDelivery(
+                updated,
+                userId,
+                [
+                  `[Tracked task reopened: ${updated.title} (id: ${updated.id})]`,
+                  ...(updated.notes ? [`Notes: ${updated.notes}`] : []),
+                  ...(updated.followUpAt ? [`Follow up at ${updated.followUpAt}.`] : []),
+                  "Please resume this task and update it via `task_update` when you need input or are ready for review.",
+                ].join("\n"),
+              );
+            } else if (notify && body.feedback?.trim()) {
               const lines = [
                 `[Tracked task update: ${updated.title} (id: ${updated.id})]`,
                 `Requested changes: ${body.feedback.trim()}`,
@@ -176,7 +195,7 @@ export function installTaskRoutes(
             return updated;
           });
       const updated =
-        retryDelivery || notify
+        retryDelivery || notify || resume
           ? await deliver(taskId, retryDelivery ? body.revision : changed.revision, userId)
           : changed;
       const bots = await visibleBots(runtime, store, userId);

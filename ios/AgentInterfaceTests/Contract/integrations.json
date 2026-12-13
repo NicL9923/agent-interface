@@ -59,6 +59,34 @@
             "required": false
           }
         ]
+      },
+      {
+        "id": "key:openai",
+        "name": "OpenAI",
+        "category": "providers",
+        "owner": "Household",
+        "profile": "household",
+        "scope": "household",
+        "fallback": "host_env",
+        "status": "connected",
+        "detail": "Encrypted key saved in household vault.",
+        "uses": "OPENAI_API_KEY",
+        "permissions": [],
+        "actions": {
+          "connect": true,
+          "check": true,
+          "disconnect": true
+        },
+        "setup": [
+          {
+            "key": "api_key",
+            "label": "OpenAI API key",
+            "kind": "secret",
+            "required": true
+          }
+        ],
+        "capabilities": ["Models"],
+        "botIds": ["household", "garden"]
       }
     ]
   }

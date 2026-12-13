@@ -8,7 +8,7 @@ import { GROUPS_EVENT } from "../src/app/use-session";
 import { openManagedStream, request } from "../src/client-api";
 import type { ActionConfirmation } from "../src/shared/confirmations";
 import type { AttentionRequest, Bootstrap } from "../src/shared/types";
-import { mountRoot } from "./ui-harness";
+import { mountRoot, typeInto } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) => ({
   ...(await original<typeof import("../src/client-api")>()),
@@ -44,7 +44,7 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     decidedAt: null,
   };
 
-  it("issues only one POST when Enter and Approve button fire in the same tick, and skips post-unmount callbacks", async () => {
+  it("issues only one POST when both decision buttons fire in the same tick, and skips post-unmount callbacks", async () => {
     let resolvePost!: () => void;
     vi.mocked(request).mockImplementation((route) => {
       if (route === "POST /bots/:id/confirmations/:confirmationId") {
@@ -59,20 +59,23 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     const ui = mountRoot();
     await ui.render(createElement(ActionConfirmationCard, { item: confirmation, onDone }));
 
-    const input = ui.container.querySelector("input")!;
+    const decline = [...ui.container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Decline",
+    )!;
     const approve = [...ui.container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Approve",
+      (btn) => btn.textContent?.trim() === "Approve email",
     )!;
 
     await act(async () => {
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
       approve.click();
+      decline.click();
     });
 
     const posts = vi
       .mocked(request)
       .mock.calls.filter(([route]) => route === "POST /bots/:id/confirmations/:confirmationId");
     expect(posts).toHaveLength(1);
+    expect(posts[0][1]?.body).toEqual({ decision: "approved" });
 
     // Unmount before resolution: no post-unmount state updates or onDone
     await act(async () => {
@@ -84,13 +87,38 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it("retains a refusal and reports failure on the card until a successful retry", async () => {
+    vi.mocked(request)
+      .mockRejectedValueOnce(new Error("Connection lost"))
+      .mockResolvedValueOnce({} as never);
+    const ui = mountRoot();
+    await ui.render(createElement(ActionConfirmationCard, { item: confirmation }));
+    const note = ui.container.querySelector("textarea")!;
+    await typeInto(note, "Don't send this yet.\nWait for the quote.");
+    const decline = [...ui.container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Decline",
+    )!;
+    await act(async () => decline.click());
+    expect(ui.container.querySelector("article [role=alert]")?.textContent).toContain(
+      "Connection lost",
+    );
+    expect(note.value).toBe("Don't send this yet.\nWait for the quote.");
+    await act(async () => decline.click());
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const [, options] of vi.mocked(request).mock.calls) {
+      expect(options?.body).toEqual({ decision: "declined", note: note.value });
+    }
+    expect(ui.container.querySelector("[role=alert]")).toBeNull();
+    expect(ui.container.querySelector("[role=status]")?.textContent).toContain("Declined");
+  });
+
   it("resets inFlightRef when item.id changes so a new confirmation can be submitted", async () => {
     vi.mocked(request).mockResolvedValue({} as never);
     const ui = mountRoot();
     await ui.render(createElement(ActionConfirmationCard, { item: confirmation }));
 
     const approve1 = [...ui.container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Approve",
+      (btn) => btn.textContent?.trim() === "Approve email",
     )!;
     await act(async () => approve1.click());
     expect(vi.mocked(request)).toHaveBeenCalledTimes(1);
@@ -106,7 +134,7 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     const ui2 = mountRoot();
     await ui2.render(createElement(ActionConfirmationCard, { item: confirmation }));
     const approve2 = [...ui2.container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Approve",
+      (btn) => btn.textContent?.trim() === "Approve email",
     )!;
     await act(async () => approve2.click());
     // Switch item.id while request 1 is still in flight
@@ -115,7 +143,7 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     );
     await act(async () => resolveFail(new Error("late failure")));
     const approve3 = [...ui2.container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Approve",
+      (btn) => btn.textContent?.trim() === "Approve email",
     )!;
     await act(async () => approve3.click());
     expect(

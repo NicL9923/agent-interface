@@ -193,7 +193,16 @@ function FencedBlock({ block, context }: { block: CodeNode; context: BlockContex
     document &&
     cardsAllowed &&
     document.cards.every((card) => context.actionableIds.has(card.id))
-  )
+  ) {
+    // Stateful cards use the persisted message ID for storage and submission receipts.
+    if (
+      context.live &&
+      document.cards.some(
+        ({ type }) => type === "form" || type === "checklist" || type === "itinerary",
+      )
+    ) {
+      return <PendingCardPlaceholder kind="agent-ui" />;
+    }
     return (
       <ReplyCards
         document={document}
@@ -203,6 +212,7 @@ function FencedBlock({ block, context }: { block: CodeNode; context: BlockContex
         unavailable={context.unavailable}
       />
     );
+  }
   const lowered = language?.toLowerCase();
   if (closed && lowered === "mermaid" && code.trim())
     return <MermaidBlock key={code} code={code} />;
@@ -1045,7 +1055,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
 /**
  * Whether a block can keep its parsed output: true unless something it shows changed. The message
  * ID reaches only reply cards, so a live row saved under the server's own ID keeps its parsed blocks
- * unless one holds a card. `live` only affects unclosed card/UI fences, so settled prose blocks
+ * unless one holds a card. `live` only affects card/UI fences, so settled prose blocks
  * keep their parsed output when streaming ends.
  */
 export const sameBlock = (a: MessageMarkdownProps, b: MessageMarkdownProps) =>

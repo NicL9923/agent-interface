@@ -845,7 +845,6 @@ export const Conversation = memo(function Conversation({
                     item={item}
                     disabled={connectionLost}
                     onDone={history.refresh}
-                    onError={setError}
                   />
                 ))}
               </div>

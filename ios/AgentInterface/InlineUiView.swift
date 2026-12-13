@@ -39,6 +39,7 @@ struct InlineDocument: Decodable, Hashable {
 
 struct InlineUiView: View {
   var document: InlineDocument
+  var outputSource: OutputSource? = nil
   @Environment(AppStore.self) private var store: AppStore?
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -137,7 +138,7 @@ struct InlineUiView: View {
   }
   private func handleDraft(_ text: String) {
     expanded = false
-    store?.addDraftText(text, announcement: "Added to your draft.")
+    store?.addOutputDraft(text, source: outputSource)
   }
 }
 

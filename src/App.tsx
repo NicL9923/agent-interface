@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ActivityState, Bot, FileRef, Preferences, SubmissionReceipt } from "./shared/types";
 import { MAX_ATTACHMENTS } from "./shared/uploads";
 import { request } from "./client-api";
@@ -26,6 +26,8 @@ import { chatStream, STREAM_NOTICE_MS, useStreamsDown } from "./app/stream-healt
 import { useOutage } from "./app/outage";
 import { GROUP_FALLBACK_POLL_MS, GROUPS_EVENT, useSession } from "./app/use-session";
 import { useDraft, useDraftPersistence, useDraftSelector } from "./app/use-draft";
+import { createPortal } from "react-dom";
+import { DictationBanner } from "./components/VoiceControls";
 import { createDictation } from "./components/dictation";
 import {
   CHECKING_CONNECTION,
@@ -61,6 +63,7 @@ import { Sidebar, type HomeGroups } from "./app/Sidebar";
 import { ChatHeader } from "./app/ChatHeader";
 import { Conversation } from "./app/Conversation";
 import { Composer, useOwnPrompts, useStopResponse, withTranscript } from "./app/Composer";
+import { mainEligible } from "./shared/main-assistant";
 import { chooseMain, saveCheckIns, saveMorningBrief } from "./app/main-assistant";
 import {
   findExchangeMatch,
@@ -163,6 +166,29 @@ function Connecting({ unavailable = false, retry }: { unavailable?: boolean; ret
 
 function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const [view, setView] = useState<View>(initialView);
+  // AccountApp is keyed by account generation. Keep the list DOM and its focus targets in that generation only.
+  type ListView = "find" | "today" | "outputs";
+  const [origins, setOrigins] = useState<ListView[]>([]);
+  const origin = origins.at(-1);
+  const findLoaded = useOnceActive(view === "find");
+  const positions = useRef(
+    new Map<View, { button: HTMLElement; panel: HTMLElement; top: number }>(),
+  );
+  const returning = useRef(false);
+  useEffect(() => {
+    for (const [list, position] of positions.current) {
+      if (!position.panel.isConnected) positions.current.delete(list);
+    }
+    if (!returning.current) {
+      if (origin) document.querySelector<HTMLElement>(".chat-back")?.focus({ preventScroll: true });
+      return;
+    }
+    returning.current = false;
+    const position = positions.current.get(view);
+    if (!position?.panel.isConnected) return;
+    position.panel.scrollTop = position.top;
+    if (position.button.isConnected) position.button.focus({ preventScroll: true });
+  }, [view, origin]);
   // The group chat open in the main pane when the view is "group".
   const [roomId, setRoomId] = useState(initialRoom);
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -273,6 +299,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // One microphone for the app: a dictation outlives its chat's composer, so the person can open
   // another chat while it records, and its transcript still lands in the draft it began in.
   const [dictation] = useState(createDictation);
+  const [voiceHost, setVoiceHost] = useState<HTMLDivElement | null>(null);
   useEffect(
     () =>
       dictation.configure({
@@ -434,7 +461,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     },
     [],
   );
-  const { update, installEvent, notice, setNotice } = useAppInstall();
+  const { update, installEvent, notice } = useAppInstall();
   // These keep their state while closed (a running update, a terminal), so once opened they stay mounted.
   const computerLoaded = useOnceActive(panel?.kind === "computer");
   // Phone navigation hides one screen behind inert, so move focus to the one shown.
@@ -450,14 +477,21 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   }, [railOpen, mobile]);
   const selectBot = useStableCallback((id: string) => {
     persistPosition(true);
+    setOrigins([]);
     setView("conversation");
     setBotId(id);
     setRailOpen(false);
     setError("");
   });
-  const backToHome = useStableCallback(() => setRailOpen(true));
+  const back = useStableCallback(() => {
+    if (!origin) return setRailOpen(true);
+    returning.current = true;
+    setOrigins(origins.slice(0, -1));
+    setView(origin);
+  });
   const selectRoom = useStableCallback((id: string) => {
     persistPosition(true);
+    setOrigins([]);
     setView("group");
     setRoomId(id);
     setRailOpen(false);
@@ -466,16 +500,14 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // A sign-out that the server takes starts the app again at sign-in, in every tab.
   const signOut = async () => {
     if (!userId) return;
-    try {
-      await notifications.disable();
-      await signOutOf(userId);
-    } catch (e) {
-      setNotice((e as Error).message);
-    }
+    const mark = accountMark();
+    await notifications.disable();
+    if (accountStill(mark)) await signOutOf(userId);
   };
   // Home is memoized, so its handlers keep one identity across renders.
   const scrolled = useCallback(() => persistPosition(), [persistPosition]);
   const showView = useStableCallback((next: View) => {
+    setOrigins([]);
     setView(next);
     setRailOpen(false);
   });
@@ -524,6 +556,12 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const botSettings = useStableCallback((bot: Bot) => setPanel({ kind: "settings", bot }));
   // --- Main assistant ---
   const [choosingMain, setChoosingMain] = useState(false);
+  const [setupBot, setSetupBot] = useState<string>();
+  const createPersonal = () => {
+    setChoosingMain(false);
+    setSetupBot(undefined);
+    setPanel({ kind: "settings", bot: "new", fromMain: true });
+  };
   // A refusal that comes after the server saved the change still shows what it saved.
   const setMain = useStableCallback((id: string | null) =>
     chooseMain(id, session.applyPreferences),
@@ -658,6 +696,11 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     history.openAt(id, messageId);
     selectBot(id);
   });
+  const openFromList = (source: ListView, id: string, messageId?: string) => {
+    if (messageId) openMessage(id, messageId);
+    else selectBot(id);
+    setOrigins([...origins, source]);
+  };
   const goTo = (destination: Destination) => {
     if ("view" in destination) {
       if (destination.view === "group") return selectRoom(destination.roomId);
@@ -678,6 +721,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     const next = leaving.take(panelClose.current?.sheet, userId);
     closePanels(kind);
     if (next) goTo(next);
+    else if (kind === "settings" && panel?.kind === "settings" && panel.fromMain)
+      setChoosingMain(true);
   };
   /** The new group form closed; a notification waiting on it opens now, as after a sheet. */
   const groupClosed = () => {
@@ -936,6 +981,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     }
     if (choosingMain) {
       setChoosingMain(false);
+      setSetupBot(undefined);
       return true;
     }
     // The new group form asks before discarding a name or choices, the way an edited sheet does.
@@ -945,8 +991,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       else setCreatingGroup(false);
       return true;
     }
-    backToHome();
-    return false;
+    back();
+    // A list beneath this chat still occupies the phone's one step over home.
+    return !!origin;
   });
   const stepForward = useStableCallback(() => {
     if (mobile) setRailOpen(false);
@@ -986,6 +1033,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         hasDraft={hasDraft}
       />
       <Sidebar
+        voiceHost={setVoiceHost}
         boot={boot}
         botId={botId}
         shownBotId={shownBotId}
@@ -1000,6 +1048,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         update={update}
         onSelectBot={selectBot}
         onView={showView}
+        onAutomations={openDiscoveryTab}
         onNewBot={newBot}
         onSettings={openPreferences}
         onUsage={openUsage}
@@ -1016,6 +1065,12 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       <main
         className="conversation-panel relative flex min-h-0 min-w-0 flex-1 flex-col justify-end [padding-right:env(safe-area-inset-right)] [padding-left:env(safe-area-inset-left)] [&>.app-update]:mx-3 [&>.app-update]:my-2.5"
         inert={mobile && railOpen}
+        onClickCapture={(event) => {
+          if (view === "conversation" || view === "group") return;
+          const button = (event.target as Element).closest("button");
+          const panel = button?.closest<HTMLElement>(".discovery-panel, .today-panel");
+          if (button && panel) positions.current.set(view, { button, panel, top: panel.scrollTop });
+        }}
         {...(view === "conversation" ? tintProps(selected) : {})}
         data-own-bubble={boot.preferences.ownBubble === "solid" ? "solid" : undefined}
       >
@@ -1029,9 +1084,24 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
           onModelSaved={refreshSession}
           avatarState={avatarState}
           railOpen={railOpen}
-          onOpenRail={backToHome}
+          onOpenRail={back}
+          backLabel={
+            origin === "find"
+              ? "Back to results"
+              : origin === "today"
+                ? "Back to Today"
+                : origin === "outputs"
+                  ? "Back to Outputs"
+                  : undefined
+          }
           onDetails={showDetails}
         />
+        {!chatOnScreen &&
+          (mobile && railOpen && voiceHost ? (
+            createPortal(<DictationBanner dictation={dictation} openChat={selectBot} />, voiceHost)
+          ) : (
+            <DictationBanner dictation={dictation} openChat={selectBot} />
+          ))}
         {viewDock.length > 0 && (
           <div className="view-dock mx-auto mt-4 box-border w-full max-w-[calc(720px+64px)] shrink-0 px-8 phone:mt-3 phone:px-4">
             <StatusDock items={viewDock} />
@@ -1039,24 +1109,27 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         )}
         {/* On a computer the rail is always beside this, so its notice is enough. In a chat it joins the composer's dock. */}
         {mobile && !(view === "conversation" && selected) && <UpdateNotice update={update} />}
-        {view === "find" ? (
-          <Loading key="find" fill>
-            <DiscoveryPanel
-              key={boot.user.id}
-              bootstrap={boot}
-              search={findQuery}
-              tabRequest={findTabRequest}
-              onOpenMessage={openMessage}
-              onOpenBotDetails={(id) => openPanel({ kind: "details", botId: id })}
-              onEditBotRoutines={(bot) =>
-                openPanel({ kind: "settings", bot, initialTab: "automation" })
-              }
-              onRoutine={(id, routineId, resultId) =>
-                setPanel({ kind: "routine", botId: id, routineId, resultId })
-              }
-            />
-          </Loading>
-        ) : view === "group" ? (
+        {findLoaded && (
+          <Activity mode={view === "find" ? "visible" : "hidden"}>
+            <Loading fill>
+              <DiscoveryPanel
+                key={boot.user.id}
+                bootstrap={boot}
+                search={findQuery}
+                tabRequest={findTabRequest}
+                onOpenMessage={(id, messageId) => openFromList("find", id, messageId)}
+                onOpenBotDetails={(id) => openPanel({ kind: "details", botId: id })}
+                onEditBotRoutines={(bot) =>
+                  openPanel({ kind: "settings", bot, initialTab: "automation" })
+                }
+                onRoutine={(id, routineId, resultId) =>
+                  setPanel({ kind: "routine", botId: id, routineId, resultId })
+                }
+              />
+            </Loading>
+          </Activity>
+        )}
+        {view === "group" && (
           <Loading key="group" fill>
             <GroupRoomView
               key={`${boot.user.id}:${roomId}`}
@@ -1072,33 +1145,42 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               }}
             />
           </Loading>
-        ) : view === "outputs" ? (
-          <Loading key="outputs" fill>
-            <OutputsPanel
-              key={boot.user.id}
-              bootstrap={boot}
-              onOpenMessage={(id, messageId) => {
-                if (messageId) openMessage(id, messageId);
-                else selectBot(id);
-              }}
-            />
-          </Loading>
-        ) : view === "today" ? (
-          <Loading key="today" fill>
-            <TodayPanel
-              key={boot.user.id}
-              bootstrap={boot}
-              onOpen={(id, routineId) => {
-                selectBot(id);
-                if (routineId) setPanel({ kind: "routine", botId: id, routineId });
-              }}
-              onOpenMessage={openMessage}
-              onOpenBotMemory={(bot) => openPanel({ kind: "settings", bot, initialTab: "memory" })}
-              onOutputs={() => showView("outputs")}
-              onBrainDump={openBrainDump}
-            />
-          </Loading>
-        ) : (
+        )}
+        {(view === "outputs" || origins.includes("outputs")) && (
+          <Activity mode={view === "outputs" ? "visible" : "hidden"}>
+            <Loading fill>
+              <OutputsPanel
+                key={boot.user.id}
+                bootstrap={boot}
+                onOpenMessage={(id, messageId) => openFromList("outputs", id, messageId)}
+              />
+            </Loading>
+          </Activity>
+        )}
+        {(view === "today" || origins.includes("today")) && (
+          <Activity mode={view === "today" ? "visible" : "hidden"}>
+            <Loading fill>
+              <TodayPanel
+                key={boot.user.id}
+                bootstrap={boot}
+                onOpen={(id, routineId) => {
+                  openFromList("today", id);
+                  if (routineId) setPanel({ kind: "routine", botId: id, routineId });
+                }}
+                onOpenMessage={(id, messageId) => openFromList("today", id, messageId)}
+                onOpenBotMemory={(bot) =>
+                  openPanel({ kind: "settings", bot, initialTab: "memory" })
+                }
+                onOutputs={() => {
+                  setOrigins(["today"]);
+                  setView("outputs");
+                }}
+                onBrainDump={openBrainDump}
+              />
+            </Loading>
+          </Activity>
+        )}
+        {view === "conversation" && (
           <>
             <Conversation
               boot={boot}
@@ -1170,6 +1252,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 stopping={stopping}
                 onStop={stopShownRun}
                 dock={dock}
+                talkHost={mobile && railOpen ? voiceHost : null}
                 dictation={dictation}
               />
             )}
@@ -1191,6 +1274,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         <Loading>
           <BotSettings
             bot={panel.bot}
+            personal={panel.fromMain}
             initialTab={panel.initialTab}
             bootstrap={boot}
             onClose={() => sheetClosed("settings")}
@@ -1210,10 +1294,13 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             editPreferences={editPreferences}
             saveRefusal={saveRefusal}
             onSaved={() => void session.refresh()}
-            onCreated={(id) =>
-              void session.refresh().then((next) => {
-                if (next?.bots.some((bot) => bot.id === id)) selectBot(id);
-              })
+            onCreated={
+              panel.fromMain
+                ? setSetupBot
+                : (id) =>
+                    void session.refresh().then((next) => {
+                      if (next?.bots.some((bot) => bot.id === id)) selectBot(id);
+                    })
             }
           />
         </Loading>
@@ -1295,6 +1382,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             onClose={() => sheetClosed("preferences")}
             closer={panelClose}
             onSignOut={signOut}
+            unsynced={!!draftSource.get().dirty || !!pending || uploads.length > 0}
             onComputer={() => open({ kind: "computer" })}
             onIntegrations={() => open({ kind: "integrations", botId: botId || boot.bots[0]?.id })}
             onChooseMain={() => {
@@ -1318,12 +1406,16 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       {panel?.kind === "braindump" &&
         (() => {
           const main = boot.bots.find((bot) => bot.id === boot.preferences.mainBotId);
-          return main ? (
+          return main && mainEligible(main, boot.user.id) ? (
             <Loading>
               <BrainDumpDialog
+                key={main.id}
+                userId={boot.user.id}
+                closer={panelClose}
+                chatDictation={dictation}
                 main={main}
                 voiceSupported={typeof MediaRecorder !== "undefined"}
-                onClose={() => closePanels("braindump")}
+                onClose={() => sheetClosed("braindump")}
                 onSubmitted={(id) => {
                   closePanels("braindump");
                   selectBot(id);
@@ -1335,6 +1427,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               <MainAssistantPicker
                 boot={boot}
                 onChoose={setMain}
+                onCreate={createPersonal}
                 onMakePersonal={(bot) => setPanel({ kind: "settings", bot })}
                 onClose={() => closePanels("braindump")}
               />
@@ -1420,8 +1513,13 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
           <MainAssistantPicker
             boot={boot}
             onChoose={setMain}
+            onCreate={createPersonal}
+            selectedId={setupBot}
             onMakePersonal={(bot) => setPanel({ kind: "settings", bot })}
-            onClose={() => setChoosingMain(false)}
+            onClose={() => {
+              setChoosingMain(false);
+              setSetupBot(undefined);
+            }}
           />
         </Loading>
       )}

@@ -555,6 +555,50 @@ async function elsewhere(record: object) {
   await deliver();
 }
 
+describe("session notes after an account change", () => {
+  const mine = "wildbots:braindump:one:sage";
+  const other = "wildbots:braindump:two:sage";
+  afterEach(() => {
+    sessionStorage.removeItem(mine);
+    sessionStorage.removeItem(other);
+  });
+
+  it.each(["logout", "switch", "renewal", "cookie"] as const)(
+    "clears only the departed member's notes on %s",
+    async (transition) => {
+      signedInAs("one");
+      sessionStorage.setItem(mine, "My draft");
+      sessionStorage.setItem(other, "Another draft");
+      if (transition === "cookie") cookie = "two";
+      const tab = await openTab("/?bot=ranch");
+      if (transition === "logout" || transition === "switch") {
+        cookie = null;
+        sharedStorage.setItem(
+          authEpochKey,
+          JSON.stringify({ id: "gone", at: NOW, signedOut: true, user: "one" }),
+        );
+        if (transition === "switch") {
+          // Both writes land before this tab can process either storage event.
+          cookie = "two";
+          sharedStorage.setItem(authEpochKey, JSON.stringify({ id: "back", at: NOW, user: "two" }));
+        }
+        await deliver("reversed");
+      } else if (transition === "renewal") {
+        await elsewhere({ id: "again", at: NOW, user: "one" });
+      }
+      expect(tab.text()).toContain(
+        cookie === "one"
+          ? "Gate code is 4471"
+          : cookie === "two"
+            ? "Barn door sticks"
+            : "Enter local workspace",
+      );
+      expect(sessionStorage.getItem(mine)).toBe(transition === "renewal" ? "My draft" : null);
+      expect(sessionStorage.getItem(other)).toBe("Another draft");
+    },
+  );
+});
+
 describe("the address after a change", () => {
   it("opens member two's own chat, not the one member one was at, when another tab signs member two in", async () => {
     signedInAs("one");
@@ -705,6 +749,57 @@ describe("the record's other guards", () => {
     await signOutFrom(tab);
     showsNothingOf(tab);
     expect(tab.text()).toContain("Enter local workspace");
+  });
+
+  it.each([true, false])(
+    "rechecks uncertain logout and only clears content for a confirmed end (%s)",
+    async (ended) => {
+      signedInAs("one");
+      const tab = await openTab("/?bot=ranch");
+      const key = "agent-interface:submission:one:home";
+      data.set(key, JSON.stringify({ text: "Keep this" }));
+      const capture = "wildbots:braindump:one:sage";
+      sessionStorage.setItem(capture, "Unsent notes");
+      holding = ["POST /auth/logout"];
+      await signOutFrom(tab);
+      if (ended) cookie = null;
+      const before = calls.length;
+      await answerHeld("POST /auth/logout", {
+        status: 504,
+        body: { code: "CONNECTION_UNAVAILABLE" },
+      });
+      await advance(0);
+      expect(calls.slice(before).map((item) => item.call)).toContain("GET /bootstrap?roster=lean");
+      expect(data.has(key)).toBe(!ended);
+      expect(sessionStorage.getItem(capture)).toBe(ended ? null : "Unsent notes");
+      sessionStorage.removeItem(capture);
+      if (ended) showsNothingOf(tab);
+      else
+        expect(
+          document.querySelector('[role="alertdialog"] [role="alert"]')?.textContent,
+        ).toContain("You’re still signed in");
+    },
+  );
+
+  it("keeps the warning and the local draft when the session recheck is inconclusive", async () => {
+    signedInAs("one");
+    const tab = await openTab("/?bot=ranch");
+    const key = "agent-interface:draft:one:home";
+    data.set(key, JSON.stringify({ text: "Only here", dirty: true, attachments: [] }));
+    holding = ["POST /auth/logout", "GET /bootstrap"];
+    await signOutFrom(tab);
+    await answerHeld("POST /auth/logout", { status: 502, body: { error: "Gateway failed" } });
+    expect(
+      document.querySelector<HTMLButtonElement>('[role="alertdialog"] button.danger')?.disabled,
+    ).toBe(true);
+    await answerHeld("GET /bootstrap", {
+      status: 401,
+      body: { error: "Upstream authorization failed" },
+    });
+    expect(document.querySelector('[role="alertdialog"] [role="alert"]')?.textContent).toContain(
+      "Couldn’t confirm sign-out",
+    );
+    expect(data.get(key)).toContain("Only here");
   });
 
   it("drops member one at its own sign-out when storage refuses every write, though it cannot tell other tabs", async () => {

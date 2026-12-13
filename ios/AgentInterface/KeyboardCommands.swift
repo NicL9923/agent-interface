@@ -13,7 +13,11 @@ extension AppStore {
     keyboardCommand = KeyboardCommand(number: commandCount, kind: kind)
   }
   /// Cmd+1 through Cmd+9, in the order pins appear on home.
-  var pinnedForShortcuts: [Bot] { bootstrap.map { Array($0.preferences.pinnedAssistants($0.bots).prefix(9)) } ?? [] }
+  var pinnedForShortcuts: [Bot] {
+    guard let bootstrap else { return [] }
+    let roster = bootstrap.homeRows(in: bootstrap.bots).roster
+    return Array(bootstrap.preferences.pinnedAssistants(roster).prefix(9))
+  }
 }
 
 /// The menu iPadOS shows when Command is held, and the Mac menu bar. Cmd+K opens the quick
