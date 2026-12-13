@@ -92,6 +92,13 @@ export class ReviewRepository {
     return this.database.db;
   }
 
+  /** Consume the trigger's recovery entry in the same transaction as the transcript write.
+   * Only a server that predates this index leaves work for a later Today request. */
+  record(botId: string, seq: number, message: Message) {
+    this.index(botId, seq, message);
+    this.db.prepare("DELETE FROM today_pending WHERE bot_id=? AND seq=?").run(botId, seq);
+  }
+
   private index(botId: string, seq: number, message: Message) {
     if (message.role !== "assistant" || message.interim || !message.text) return;
     const routineId = message.origin?.routineId;
@@ -230,13 +237,16 @@ export class ReviewRepository {
     for (const [botId, botName] of bots) {
       // A reviewed revision still retires its predecessor. Exclude reviewed cards from
       // the queue, but include them in both directions of the lineage lookup.
+      // An unprocessed rollback write could supersede an older email. Events can still surface.
       const rows = this.db
         .prepare(`SELECT c.seq,c.position,c.card_id,c.draft,c.revises
-        FROM today_cards c WHERE c.bot_id=? AND NOT EXISTS (
+        FROM today_cards c WHERE c.bot_id=?
+        AND (c.draft IS NULL OR c.seq > COALESCE((SELECT MAX(seq) FROM today_pending WHERE bot_id=?),-1))
+        AND NOT EXISTS (
           SELECT 1 FROM today_reviewed r WHERE r.bot_id=c.bot_id AND r.message_id=c.message_id
             AND r.card_id=c.card_id AND r.user_id=?)
         ORDER BY c.seq DESC,c.position`)
-        .iterate(botId, userId) as IterableIterator<Pointer>;
+        .iterate(botId, botId, userId) as IterableIterator<Pointer>;
       const sources = new Map<
         number,
         { message: Message; proposals: (EmailCard | EventCard)[] } | undefined

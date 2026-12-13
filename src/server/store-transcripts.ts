@@ -554,6 +554,8 @@ export class TranscriptRepository {
         sourceRuntime,
         message.sourceRowId ?? null,
       ) as { seq: number } | undefined;
+    if (row && (message.role === "assistant" || row.seq < nextSeq))
+      this.reviews.record(botId, row.seq, message);
     return row?.seq;
   }
 
