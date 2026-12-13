@@ -1,7 +1,7 @@
 import XCTest
 
 @MainActor final class AccessibilityAuditTests: XCTestCase {
-  private func audit(_ app: XCUIApplication, screen: String) throws {
+  private func audit(_ app: XCUIApplication, screen: String, deferredContrast: String? = nil) throws {
     // Report every issue on this screen together. Keep navigation assertions fail-fast.
     let previous = continueAfterFailure
     continueAfterFailure = true
@@ -10,6 +10,8 @@ import XCTest
     try app.performAccessibilityAudit { issue in
       let label = issue.element?.label ?? ""
       let identifier = issue.element?.identifier ?? ""
+      // Only the partially visible paragraph gets its contrast checked in a second viewport.
+      if issue.auditType == .contrast, label == deferredContrast { return true }
       // #412: XCTest supplies nil even for debugDescription, so these remain unidentified.
       // Limit matches to the observed count until the views can be isolated.
       if issue.element == nil {
@@ -165,6 +167,10 @@ import XCTest
     let jump = app.buttons["jumpToLatest"]
     let top = max(transcript.frame.minY, audience.frame.maxY)
     func bottom() -> CGFloat { jump.hasFrame ? jump.frame.minY : composer.frame.minY }
+    // Audit the code controls and composer in their original, fully visible position.
+    let introLabel = intro.label
+    let clipped = intro.frame.minY < top || intro.frame.maxY > bottom()
+    try audit(app, screen: "chat", deferredContrast: clipped ? introLabel : nil)
     for _ in 0..<4 {
       let available = bottom() - top
       if intro.frame.minY >= top && intro.frame.maxY <= bottom() { break }
@@ -180,7 +186,14 @@ import XCTest
     }
     XCTAssertGreaterThanOrEqual(intro.frame.minY, top)
     XCTAssertLessThanOrEqual(intro.frame.maxY, bottom())
-    try audit(app, screen: "chat")
+    if clipped {
+      XCTAssertEqual(intro.label, introLabel)
+      // Other elements have already been audited above. Fail on an unidentified issue.
+      try app.performAccessibilityAudit(for: .contrast) { issue in
+        guard let label = issue.element?.label, !label.isEmpty else { return false }
+        return label != introLabel
+      }
+    }
     app.openBotProfile("Ranch hand")
     XCTAssertTrue(app.staticTexts["profileRole"].waitForExistence(timeout: 10))
     try audit(app, screen: "details")
