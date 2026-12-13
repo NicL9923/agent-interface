@@ -199,6 +199,7 @@ struct TodayTasks: View {
   var refresh: () async -> Void
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
   @Binding var form: TaskForm?
   @State private var deleting: TodayNativeTask?
   @State private var completed: [TodayNativeTask]?
@@ -221,18 +222,7 @@ struct TodayTasks: View {
       }
     } else {
       Section("Tasks") {
-        ViewThatFits(in: .horizontal) {
-          HStack {
-            if canCreate { newTaskButton; Spacer() }
-            completedButton
-          }
-          VStack(alignment: .leading, spacing: 12) {
-            if canCreate { newTaskButton }
-            completedButton
-          }
-          .fixedSize(horizontal: false, vertical: true)
-        }
-        .buttonStyle(.borderless)
+        taskControls
         .task(id: showCompleted ? checkedAt ?? .distantPast : nil) {
           completedError = nil
           guard showCompleted else { completed = nil; return }
@@ -252,16 +242,24 @@ struct TodayTasks: View {
     }
   }
 
-  private var canCreate: Bool { store.bootstrap?.bots.isEmpty == false }
-
-  private var newTaskButton: some View {
-    Button("New task", systemImage: "plus") { form = TaskForm() }
-      .accessibilityIdentifier("newTrackedTask")
-  }
-
-  private var completedButton: some View {
-    Button(showCompleted ? "Hide completed" : "Completed") { showCompleted.toggle() }
-      .accessibilityIdentifier("showCompletedTasks")
+  private var taskControls: some View {
+    // A wrapped label can still fit the proposed row width while clipping its first word.
+    let stacked = typeSize >= .xxLarge
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout())
+    return layout {
+      if store.bootstrap?.bots.isEmpty == false {
+        Button { form = TaskForm() } label: {
+          if stacked { Text("New task") } else { Label("New task", systemImage: "plus") }
+        }
+        .accessibilityIdentifier("newTrackedTask")
+        if !stacked { Spacer() }
+      }
+      Button(showCompleted ? "Hide completed" : "Completed") { showCompleted.toggle() }
+        .accessibilityIdentifier("showCompletedTasks")
+    }
+    .buttonStyle(.borderless)
+    .lineLimit(nil)
+    .fixedSize(horizontal: false, vertical: true)
   }
 
   private func row(_ task: TodayNativeTask, due: Bool = false) -> some View {

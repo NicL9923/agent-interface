@@ -105,6 +105,10 @@ import XCTest
     summary.name = "Today at accessibility XL"
     summary.lifetime = .keepAlways
     add(summary)
+    let create = app.buttons["newTrackedTask"]
+    let completed = app.buttons["showCompletedTasks"]
+    XCTAssertTrue(create.exists && completed.exists)
+    XCTAssertLessThanOrEqual(create.frame.maxY, completed.frame.minY, "Large task actions need separate rows")
     try audit(app, screen: "today")
     app.navigationBars.buttons.firstMatch.tap()
     app.buttons["bot.ranch"].tap()
