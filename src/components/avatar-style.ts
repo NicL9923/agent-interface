@@ -7,8 +7,8 @@ export type GeometricAvatar = Extract<Avatar, { mode: "geometric" }>;
 export type WispAvatar = Extract<Avatar, { mode: "wisp" }>;
 
 const HEX_PATTERN = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
-const WISP_DARK_INK = "#282C27";
-const WISP_LIGHT_INK = "#FAF8F2";
+const WISP_DARK_INK = "#141413";
+const WISP_LIGHT_INK = "#FAF9F5";
 
 function parseHex(color: string): [number, number, number] | null {
   if (!HEX_PATTERN.test(color)) return null;
@@ -150,12 +150,17 @@ export function deriveShadowColor(hex: string): string {
 }
 
 /**
- * High-contrast crisp ink for wisp strokes: warm charcoal `#282C27` on light/mid colors,
- * warm cream `#FAF8F2` on dark colors.
+ * High-contrast crisp ink for wisp strokes: Anthropic charcoal `#141413` vs warm ivory `#FAF9F5`.
+ * On light surfaces, chooses the higher WCAG contrast against the pebble color.
+ * On dark surfaces, prefers warm ivory `#FAF9F5` so overhanging tails stay crisp unless the pebble
+ * itself is very pale (`luminance > 0.58`), in which case charcoal `#141413` is kept.
  */
-export function defaultWispInk(hex: string): string {
+export function defaultWispInk(hex: string, darkSurface = false): string {
   const lum = relativeLuminance(hex);
-  if (lum === null) return WISP_DARK_INK;
+  if (lum === null) return darkSurface ? WISP_LIGHT_INK : WISP_DARK_INK;
+  if (darkSurface) {
+    return lum > 0.58 ? WISP_DARK_INK : WISP_LIGHT_INK;
+  }
   const darkLum = relativeLuminance(WISP_DARK_INK)!;
   const lightLum = relativeLuminance(WISP_LIGHT_INK)!;
   const darkScore = (Math.max(lum, darkLum) + 0.05) / (Math.min(lum, darkLum) + 0.05);

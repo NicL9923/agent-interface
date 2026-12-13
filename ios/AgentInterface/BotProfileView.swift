@@ -25,6 +25,7 @@ struct BotProfileView: View {
     if #available(iOS 18, *) { return FittedSheet.estimatedContentHeight(accessibilitySize: typeSize.isAccessibilitySize) }
     return nil
   }
+  private var isMain: Bool { store.bootstrap?.preferences.mainBotId == bot.id }
   var body: some View {
     NavigationStack {
       List {
@@ -41,7 +42,9 @@ struct BotProfileView: View {
               set: { CriticalAlarmManager.shared.setBotWaitingEnabled($0, botId: bot.id, for: store.scope) }
             )).accessibilityIdentifier("botWaitingAlarm")
           }
-          HomeSectionPicker(botId: bot.id) { sectionFor = bot }
+          if !isMain {
+            HomeSectionPicker(botId: bot.id) { sectionFor = bot }
+          }
         } footer: {
           Text("Shared tasks you're part of always notify you. Turn this on to hear about everything \(bot.name) does.").foregroundStyle(Palette.muted)
         }
@@ -115,17 +118,19 @@ struct BotProfileView: View {
       }.accessibilityIdentifier("profileConversationContext")
     }
   }
-  /// Four equal tiles in a row; at the largest text sizes, two rows of two.
+  /// Four equal tiles in a row (three on the main assistant, which hides Pin/Unpin); at the largest text sizes, two rows of two.
   private var actions: some View {
-    let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : 4)
+    let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : (isMain ? 3 : 4))
     let pinned = store.homePreferences?.favorites.contains(bot.id) == true
     let files = store.conversationFileCount
     return LazyVGrid(columns: columns, spacing: 10) {
       ProfileActionTile(title: "Find", symbol: "magnifyingglass") { choose(.find) }
         .accessibilityIdentifier("profileFind")
-      ProfileActionTile(title: pinned ? "Unpin" : "Pin", symbol: pinned ? "pin.slash" : "pin") {
-        Task { await store.togglePin(bot.id) }
-      }.disabled(!store.homeCanOrganize).accessibilityIdentifier("profilePin")
+      if !isMain {
+        ProfileActionTile(title: pinned ? "Unpin" : "Pin", symbol: pinned ? "pin.slash" : "pin") {
+          Task { await store.togglePin(bot.id) }
+        }.disabled(!store.homeCanOrganize).accessibilityIdentifier("profilePin")
+      }
       ProfileActionTile(title: "Artifacts", symbol: "doc", badge: files) { choose(.artifacts) }
         .accessibilityValue(files == 0 ? "" : files == 1 ? "1 file" : "\(files) files").accessibilityIdentifier("conversationFiles")
       ProfileActionTile(title: "Settings", symbol: "gearshape") { choose(.settings) }

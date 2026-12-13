@@ -96,21 +96,31 @@ describe("avatar-style color derivations", () => {
     expect(deriveShadowColor("")).toBe("");
   });
 
-  it("picks high-contrast wisp ink across dark, mid, and light colors", () => {
-    // Warm cream on dark bodies, warm charcoal on light/mid bodies.
-    expect(defaultWispInk("#292929")).toBe("#FAF8F2");
-    expect(defaultWispInk("#000000")).toBe("#FAF8F2");
-    expect(defaultWispInk("#9159FE")).toBe("#FAF8F2");
-    expect(defaultWispInk("#D97757")).toBe("#282C27");
-    expect(defaultWispInk("#FFE45C")).toBe("#282C27");
-    expect(defaultWispInk("#FFFFFF")).toBe("#282C27");
-    expect(defaultWispInk("not-a-color")).toBe("#282C27");
+  it("picks high-contrast wisp ink across dark, mid, and light colors on light and dark surfaces", () => {
+    // Light surface: warm ivory on dark bodies, Anthropic charcoal on light/mid bodies.
+    expect(defaultWispInk("#292929")).toBe("#FAF9F5");
+    expect(defaultWispInk("#000000")).toBe("#FAF9F5");
+    expect(defaultWispInk("#4C1D95")).toBe("#FAF9F5");
+    expect(defaultWispInk("#9159FE")).toBe("#141413");
+    expect(defaultWispInk("#D97757")).toBe("#141413");
+    expect(defaultWispInk("#FFE45C")).toBe("#141413");
+    expect(defaultWispInk("#FFFFFF")).toBe("#141413");
+    expect(defaultWispInk("not-a-color")).toBe("#141413");
 
     for (const hex of [...palette, "#000000", "#FFFFFF", "#4C1D95", "#7F7F7F"]) {
       const ink = defaultWispInk(hex);
-      expect(ink === "#282C27" || ink === "#FAF8F2").toBe(true);
-      expect(contrastRatio(hex, ink)!).toBeGreaterThanOrEqual(3.6);
+      expect(ink === "#141413" || ink === "#FAF9F5").toBe(true);
+      expect(contrastRatio(hex, ink)!).toBeGreaterThanOrEqual(4.2);
     }
+
+    // Dark surface: prefers warm ivory for overhanging tails unless the pebble is very pale (lum > 0.58).
+    expect(defaultWispInk("#D97757", true)).toBe("#FAF9F5");
+    expect(defaultWispInk("#1084FE", true)).toBe("#FAF9F5");
+    expect(defaultWispInk("#292929", true)).toBe("#FAF9F5");
+    expect(defaultWispInk("#FFE45C", true)).toBe("#141413");
+    expect(defaultWispInk("#FAF8F2", true)).toBe("#141413");
+    expect(defaultWispInk("#FFFFFF", true)).toBe("#141413");
+    expect(defaultWispInk("not-a-color", true)).toBe("#FAF9F5");
   });
 });
 

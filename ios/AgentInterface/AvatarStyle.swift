@@ -24,8 +24,8 @@ struct AvatarPreset: Identifiable, Equatable, Sendable {
 /// Pure, view-free style and color derivation engine for both geometric and wisp avatars.
 /// Mirrors src/components/avatar-style.ts 1-to-1 in Double precision.
 enum AvatarStyle {
-  static let wispDarkInk = "#282C27"
-  static let wispLightInk = "#FAF8F2"
+  static let wispDarkInk = "#141413"
+  static let wispLightInk = "#FAF9F5"
   private static let degToRad = Double.pi / 180
 
   private static func parseHex(_ color: String) -> (r: Int, g: Int, b: Int)? {
@@ -180,10 +180,15 @@ enum AvatarStyle {
     return hexFromOklch(nextL, nextC, nextH)
   }
 
-  /// High-contrast crisp ink for wisp strokes: warm charcoal `#282C27` on light/mid colors,
-  /// warm cream `#FAF8F2` on dark colors.
-  static func defaultWispInk(_ hex: String) -> String {
-    guard let lum = relativeLuminance(hex) else { return wispDarkInk }
+  /// High-contrast crisp ink for wisp strokes: Anthropic charcoal `#141413` vs warm ivory `#FAF9F5`.
+  /// On light surfaces, chooses the higher WCAG contrast against the pebble color.
+  /// On dark surfaces, prefers warm ivory `#FAF9F5` so overhanging tails stay crisp unless the pebble
+  /// itself is very pale (`luminance > 0.58`), in which case charcoal `#141413` is kept.
+  static func defaultWispInk(_ hex: String, darkSurface: Bool = false) -> String {
+    guard let lum = relativeLuminance(hex) else { return darkSurface ? wispLightInk : wispDarkInk }
+    if darkSurface {
+      return lum > 0.58 ? wispDarkInk : wispLightInk
+    }
     let darkLum = relativeLuminance(wispDarkInk)!
     let lightLum = relativeLuminance(wispLightInk)!
     let darkScore = (max(lum, darkLum) + 0.05) / (min(lum, darkLum) + 0.05)
@@ -228,7 +233,7 @@ enum AvatarStyle {
       avatar: AvatarConfig.wisp(
         variant: .loop,
         color: "#D97757",
-        strokeStyle: .tapered,
+        strokeStyle: .smooth,
         coreStyle: .solid,
         seed: 12,
         eyes: .plain,
@@ -241,7 +246,7 @@ enum AvatarStyle {
       avatar: AvatarConfig.wisp(
         variant: .orbit,
         color: "#5B6CFF",
-        inkColor: "#FAF8F2",
+        inkColor: "#FAF9F5",
         strokeStyle: .smooth,
         coreStyle: .soft,
         seed: 42,

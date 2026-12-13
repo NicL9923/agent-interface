@@ -52,11 +52,25 @@ extension AvatarMotion {
   }
 }
 
-/// A 2D point in the avatar's -8...108 (center 50, 50) coordinate space.
+/// A 2D point in the wisp's 0...100 (or flair's -8...108) coordinate space.
 struct WispPoint: Equatable, Sendable {
   var x: Double
   var y: Double
   var cgPoint: CGPoint { CGPoint(x: x, y: y) }
+}
+
+/// One cubic Bezier segment with two control points and an endpoint.
+struct WispCubic: Equatable, Sendable {
+  var c1: WispPoint
+  var c2: WispPoint
+  var to: WispPoint
+}
+
+/// A piecewise cubic Bezier path, open or closed.
+struct WispCubicPath: Equatable, Sendable {
+  var start: WispPoint
+  var segments: [WispCubic]
+  var closed: Bool
 }
 
 /// Visual shape for a wisp spark particle.
@@ -68,6 +82,7 @@ enum WispSparkKind: String, Equatable, Sendable, Codable {
 /// One calligraphic or dashed stroke in a wisp or character flair frame.
 struct WispStroke: Equatable, Sendable {
   var points: [WispPoint]
+  var cubic: WispCubicPath? = nil
   var width: Double
   var opacity: Double
   var dashed: Bool = false
@@ -86,7 +101,7 @@ struct WispSpark: Equatable, Sendable {
   var kind: WispSparkKind = .dot
 }
 
-/// The central luminous core ellipse of a wisp avatar.
+/// The central organic pebble core of a wisp avatar.
 struct WispCore: Equatable, Sendable {
   var cx: Double
   var cy: Double
@@ -94,6 +109,7 @@ struct WispCore: Equatable, Sendable {
   var ry: Double
   var rotation: Double
   var opacity: Double
+  var contour: WispCubicPath
 }
 
 /// Eye placement and expression offsets for a wisp avatar with eyes enabled.
@@ -119,6 +135,12 @@ struct WispFrame: Equatable, Sendable {
 /// Mirrors src/components/avatar-wisp.ts 1-to-1 in Double precision.
 enum AvatarWisp {
   private static let tau = AvatarMotion.tau
+  private static let pebbleCx = 50.5
+  private static let pebbleCy = 50.5
+  private static let pebbleBaseRx = 33.5
+  private static let pebbleBaseRy = 34.0
+  private static let baseStrokeWidth = 5.0
+  private static let taperTipFraction = 0.12
 
   private static func clamp(_ value: Double, _ minValue: Double, _ maxValue: Double) -> Double {
     min(max(value, minValue), maxValue)
@@ -141,19 +163,85 @@ enum AvatarWisp {
     return WispPoint(x: cx + dx * c - dy * s, y: cy + dx * s + dy * c)
   }
 
+  /// Unit left-normal from a tangent vector with optional chord fallback.
+  private static func tangentNormal(
+    _ tx: Double, _ ty: Double, fallbackTx: Double = 0, fallbackTy: Double = 0
+  ) -> (Double, Double) {
+    let len = hypot(tx, ty)
+    if len >= 1e-6 { return (-ty / len, tx / len) }
+    let fLen = hypot(fallbackTx, fallbackTy)
+    if fLen >= 1e-6 { return (-fallbackTy / fLen, fallbackTx / fLen) }
+    return (0, -1)
+  }
+
   /// Unit left-normal at vertex `index` of a polyline.
   private static func polylineNormal(_ points: [WispPoint], index: Int) -> (Double, Double) {
     let prev = points[max(0, index - 1)]
     let next = points[min(points.count - 1, index + 1)]
-    let tx = next.x - prev.x
-    let ty = next.y - prev.y
-    let len = hypot(tx, ty)
-    if len < 1e-6 { return (0, -1) }
-    return (-ty / len, tx / len)
+    return tangentNormal(next.x - prev.x, next.y - prev.y)
   }
 
-  /// Generates an exact closed calligraphic polygon tapering smoothly from tip to tip with
-  /// `sin(pi * u)^0.7`. Both SVG `<path>` and SwiftUI `Path` fill these vertices identically.
+  /// Applies a point transform uniformly to a cubic Bezier path.
+  private static func transformCubicPath(
+    _ path: WispCubicPath, _ fn: (WispPoint) -> WispPoint
+  ) -> WispCubicPath {
+    WispCubicPath(
+      start: fn(path.start),
+      segments: path.segments.map { seg in
+        WispCubic(c1: fn(seg.c1), c2: fn(seg.c2), to: fn(seg.to))
+      },
+      closed: path.closed
+    )
+  }
+
+  /// Samples points evenly in parameter `u` along each segment of a cubic Bezier path.
+  static func sampleCubicPath(_ path: WispCubicPath, samplesPerSegment: Int = 12) -> [WispPoint] {
+    let steps = max(1, samplesPerSegment)
+    var out: [WispPoint] = [path.start]
+    out.reserveCapacity(1 + path.segments.count * steps)
+    var prev = path.start
+    for seg in path.segments {
+      let x0 = prev.x
+      let y0 = prev.y
+      let c1x = seg.c1.x
+      let c1y = seg.c1.y
+      let c2x = seg.c2.x
+      let c2y = seg.c2.y
+      let x3 = seg.to.x
+      let y3 = seg.to.y
+      for s in 1...steps {
+        let u = Double(s) / Double(steps)
+        let v = 1 - u
+        let a = v * v * v
+        let b = 3 * v * v * u
+        let c = 3 * v * u * u
+        let d = u * u * u
+        out.append(
+          WispPoint(
+            x: a * x0 + b * c1x + c * c2x + d * x3,
+            y: a * y0 + b * c1y + c * c2y + d * y3
+          )
+        )
+      }
+      prev = seg.to
+    }
+    return out
+  }
+
+  /// Converts a cubic Bezier path to a compact SVG path string with 2-decimal coordinates.
+  static func cubicPathToSvgPath(_ path: WispCubicPath) -> String {
+    func fmt(_ v: Double) -> String { String(format: "%.2f", v) }
+    var out = "M\(fmt(path.start.x)) \(fmt(path.start.y))"
+    for seg in path.segments {
+      out +=
+        " C\(fmt(seg.c1.x)) \(fmt(seg.c1.y)) \(fmt(seg.c2.x)) \(fmt(seg.c2.y)) \(fmt(seg.to.x)) \(fmt(seg.to.y))"
+    }
+    return path.closed ? "\(out) Z" : out
+  }
+
+  /// Generates an exact closed calligraphic polygon that keeps full confident width through the
+  /// middle 76% of total arc length and tapers smoothly only on the outermost 12% at each tip,
+  /// clamping inside offsets by local curvature radius so tight cursive loops never bowtie.
   static func taperedRibbonPolygon(_ points: [WispPoint], maxWidth: Double) -> [WispPoint] {
     let n = points.count
     guard n >= 2, maxWidth.isFinite, maxWidth > 0 else { return [] }
@@ -171,11 +259,45 @@ enum AvatarWisp {
     for i in 0..<n {
       let u = total > 1e-6 ? dists[i] / total : Double(i) / Double(n - 1)
       let (nx, ny) = polylineNormal(points, index: i)
-      let profile = (i == 0 || i == n - 1) ? 0.0 : pow(max(0, sin(Double.pi * u)), 0.7)
+      let profile: Double
+      if i == 0 || i == n - 1 {
+        profile = 0
+      } else {
+        let edge = min(u, 1 - u)
+        profile =
+          edge >= taperTipFraction
+          ? 1
+          : sin((Double.pi * 0.5 * edge) / taperTipFraction)
+      }
       let hw = maxWidth * 0.5 * profile
+      var hwLeft = hw
+      var hwRight = hw
+      if i > 0, i < n - 1, hw > 0 {
+        let v1x = points[i].x - points[i - 1].x
+        let v1y = points[i].y - points[i - 1].y
+        let v2x = points[i + 1].x - points[i].x
+        let v2y = points[i + 1].y - points[i].y
+        let l1 = hypot(v1x, v1y)
+        let l2 = hypot(v2x, v2y)
+        let ds = 0.5 * (l1 + l2)
+        if l1 >= 1e-6, l2 >= 1e-6 {
+          let cross = v1x * v2y - v1y * v2x
+          let dot = v1x * v2x + v1y * v2y
+          let turn = atan2(cross, dot)
+          let absTurn = abs(turn)
+          if absTurn > 1e-4 {
+            let maxInside = (ds / absTurn) * 0.85
+            if cross > 0 {
+              hwLeft = min(hw, maxInside)
+            } else if cross < 0 {
+              hwRight = min(hw, maxInside)
+            }
+          }
+        }
+      }
       let p = points[i]
-      left.append(WispPoint(x: p.x + nx * hw, y: p.y + ny * hw))
-      right.append(WispPoint(x: p.x - nx * hw, y: p.y - ny * hw))
+      left.append(WispPoint(x: p.x + nx * hwLeft, y: p.y + ny * hwLeft))
+      right.append(WispPoint(x: p.x - nx * hwRight, y: p.y - ny * hwRight))
     }
     return left + right.reversed()
   }
@@ -191,6 +313,13 @@ enum AvatarWisp {
     return closed ? "\(out) Z" : out
   }
 
+  /// Gentle ±0.9u organic drift envelope tapering to zero at endpoints.
+  private static func sketchDrift(_ u: Double, phase: Double) -> Double {
+    let env = sin(Double.pi * u)
+    return (0.65 * sin(u * Double.pi * 3.5 + phase) + 0.25 * cos(u * Double.pi * 7 + phase * 1.7))
+      * env
+  }
+
   /// Builds a subtle hand-drawn secondary pass offset perpendicular to a spine polyline,
   /// tapering back to zero at the endpoints for `strokeStyle == .sketch`.
   static func sketchEchoPoints(_ points: [WispPoint], seed: Int) -> [WispPoint] {
@@ -203,52 +332,57 @@ enum AvatarWisp {
     for i in 0..<n {
       let u = Double(i) / Double(n - 1)
       let (nx, ny) = polylineNormal(points, index: i)
-      let env = sin(Double.pi * u)
-      let offset =
-        (1.15 * sin(u * Double.pi * 3.5 + phase) + 0.55 * cos(u * Double.pi * 7 + phase * 1.7))
-        * env
+      let offset = sketchDrift(u, phase: phase)
       out.append(WispPoint(x: points[i].x + nx * offset, y: points[i].y + ny * offset))
     }
     return out
   }
 
-  /// Extracts a continuous sub-polyline over `[startFrac, endFrac]` (in `[0, 1]`).
-  private static func slicePolyline(
-    _ points: [WispPoint], startFrac: Double, endFrac: Double
-  ) -> [WispPoint] {
-    let n = points.count
-    if n < 2 { return points }
-    let a = clamp(startFrac, 0, 1)
-    let b = clamp(endFrac, a, 1)
-    let maxIndex = n - 1
-    let fStart = a * Double(maxIndex)
-    let fEnd = b * Double(maxIndex)
-    func sampleAt(_ pos: Double) -> WispPoint {
-      let i0 = min(maxIndex, Int(floor(pos)))
-      let i1 = min(maxIndex, i0 + 1)
-      let frac = pos - Double(i0)
-      return WispPoint(
-        x: points[i0].x + (points[i1].x - points[i0].x) * frac,
-        y: points[i0].y + (points[i1].y - points[i0].y) * frac
-      )
-    }
-    var result: [WispPoint] = [sampleAt(fStart)]
-    let lo = Int(floor(fStart)) + 1
-    let hi = Int(ceil(fEnd)) - 1
-    if lo <= hi {
-      for i in lo...hi {
-        result.append(points[i])
+  /// Builds a subtle hand-drawn secondary cubic Bezier pass for `strokeStyle == .sketch`,
+  /// keeping endpoints anchored and drifting gently (±0.9u) through the interior.
+  private static func sketchEchoCubic(_ path: WispCubicPath, seed: Int) -> WispCubicPath {
+    let m = path.segments.count
+    if m == 0 { return path }
+    let phase = wispHash(seed, 19) * tau
+    var anchors: [WispPoint] = [path.start]
+    anchors.reserveCapacity(m + 1)
+    for seg in path.segments { anchors.append(seg.to) }
+    var anchorShifts: [(Double, Double)] = []
+    anchorShifts.reserveCapacity(m + 1)
+    for k in 0...m {
+      if k == 0 || k == m {
+        anchorShifts.append((0, 0))
+      } else {
+        let (nx, ny) = polylineNormal(anchors, index: k)
+        let d = sketchDrift(Double(k) / Double(m), phase: phase)
+        anchorShifts.append((nx * d, ny * d))
       }
     }
-    result.append(sampleAt(fEnd))
-    return result
-  }
-
-  /// Clamped slice matching JS `Array.prototype.slice(start, end)` semantics.
-  private static func sliceSamples<T>(_ items: [T], start: Int, end: Int) -> [T] {
-    let lo = max(0, min(start, items.count))
-    let hi = max(lo, min(end, items.count))
-    return Array(items[lo..<hi])
+    var segments: [WispCubic] = []
+    segments.reserveCapacity(m)
+    for (k, seg) in path.segments.enumerated() {
+      let p0 = anchors[k]
+      let p1 = anchors[k + 1]
+      let chordX = p1.x - p0.x
+      let chordY = p1.y - p0.y
+      let (n1x, n1y) = tangentNormal(
+        seg.c1.x - p0.x, seg.c1.y - p0.y, fallbackTx: chordX, fallbackTy: chordY
+      )
+      let (n2x, n2y) = tangentNormal(
+        p1.x - seg.c2.x, p1.y - seg.c2.y, fallbackTx: chordX, fallbackTy: chordY
+      )
+      let d1 = sketchDrift((Double(k) + 1.0 / 3.0) / Double(m), phase: phase)
+      let d2 = sketchDrift((Double(k) + 2.0 / 3.0) / Double(m), phase: phase)
+      let nextShift = anchorShifts[k + 1]
+      segments.append(
+        WispCubic(
+          c1: WispPoint(x: seg.c1.x + n1x * d1, y: seg.c1.y + n1y * d1),
+          c2: WispPoint(x: seg.c2.x + n2x * d2, y: seg.c2.y + n2y * d2),
+          to: WispPoint(x: seg.to.x + nextShift.0, y: seg.to.y + nextShift.1)
+        )
+      )
+    }
+    return WispCubicPath(start: path.start, segments: segments, closed: path.closed)
   }
 
   /// Splits a depth-tagged polyline into back (`front == false`) and front (`front == true`) runs.
@@ -288,18 +422,286 @@ enum AvatarWisp {
     return (back, front)
   }
 
+  private static func pt(_ x: Double, _ y: Double) -> WispPoint {
+    WispPoint(x: x, y: y)
+  }
+
+  private static func seg(
+    _ c1x: Double, _ c1y: Double, _ c2x: Double, _ c2y: Double, _ x: Double, _ y: Double
+  ) -> WispCubic {
+    WispCubic(c1: pt(c1x, c1y), c2: pt(c2x, c2y), to: pt(x, y))
+  }
+
+  /// Base organic hand-cut gouache pebble contour (5 smooth closed cubic segments).
+  private static let pebbleBase = WispCubicPath(
+    start: pt(45, 17.5),
+    segments: [
+      seg(63, 17, 75, 25, 82, 40),
+      seg(89, 55, 83, 68, 69, 77),
+      seg(57, 85, 45, 86, 32, 78),
+      seg(20, 71, 15, 59, 17, 43),
+      seg(18, 27, 28, 18, 45, 17.5),
+    ],
+    closed: true
+  )
+
+  /// Applies subtle seeded per-anchor variation (±1.2u) while keeping C1 tangents smooth.
+  private static func seededPebble(_ seed: Int) -> WispCubicPath {
+    var shifts: [(Double, Double)] = []
+    shifts.reserveCapacity(5)
+    for k in 0..<5 {
+      shifts.append((
+        (wispHash(seed, 40 + k * 2) - 0.5) * 2.4,
+        (wispHash(seed, 41 + k * 2) - 0.5) * 2.4
+      ))
+    }
+    func add(_ p: WispPoint, _ s: (Double, Double)) -> WispPoint {
+      WispPoint(x: p.x + s.0, y: p.y + s.1)
+    }
+    let segments = pebbleBase.segments.enumerated().map { k, s -> WispCubic in
+      let next = (k + 1) % 5
+      return WispCubic(
+        c1: add(s.c1, shifts[k]),
+        c2: add(s.c2, shifts[next]),
+        to: add(s.to, shifts[next])
+      )
+    }
+    return WispCubicPath(
+      start: add(pebbleBase.start, shifts[0]),
+      segments: segments,
+      closed: true
+    )
+  }
+
+  /// Authored resting cursive spines for all 6 wisp variants in 0...100 space.
+  private static let restingLoop = WispCubicPath(
+    start: pt(11.7, 60.4),
+    segments: [
+      seg(18, 65, 26.8, 62, 33, 56.4),
+      seg(41, 49.2, 43.5, 39, 37, 39),
+      seg(31.3, 39, 28.5, 51.9, 33, 56.4),
+      seg(38.2, 61.6, 48.8, 66.6, 55.5, 60.4),
+      seg(62.4, 54.0, 74.2, 38.5, 60.0, 37.8),
+      seg(51.0, 37.4, 46.2, 54.0, 55.5, 60.4),
+      seg(64.1, 66.2, 78.5, 68.9, 89.9, 52.8),
+    ],
+    closed: false
+  )
+
+  private static let restingOrbit = WispCubicPath(
+    start: pt(9.5, 64.5),
+    segments: [
+      seg(19, 67, 34, 62, 46, 53.5),
+      seg(58, 45, 64, 36, 53, 35.5),
+      seg(42, 35, 37, 49, 46, 57.5),
+      seg(55, 66, 74, 63, 90.5, 41.5),
+    ],
+    closed: false
+  )
+
+  private static let restingRibbon = WispCubicPath(
+    start: pt(10.5, 65.5),
+    segments: [
+      seg(19, 64, 29, 56, 36, 45.5),
+      seg(43, 35, 45, 27, 38, 28.5),
+      seg(31, 30, 30, 46, 39, 55),
+      seg(48, 64, 60, 66, 67, 57),
+      seg(73, 49, 67, 43, 60, 47.5),
+      seg(53, 52, 60, 67, 73, 66),
+      seg(81, 65.5, 87, 60, 91, 53.5),
+    ],
+    closed: false
+  )
+
+  private static let restingScribble = WispCubicPath(
+    start: pt(9.5, 61.5),
+    segments: [
+      seg(16, 65, 23, 61, 27.5, 55),
+      seg(32, 49, 33, 41.5, 28, 42),
+      seg(23, 42.5, 22, 52, 27.5, 57),
+      seg(33, 62, 42, 63, 48, 55),
+      seg(54, 47, 56, 35, 49, 35.5),
+      seg(42.5, 36, 40.5, 49, 47, 57),
+      seg(53.5, 65, 65, 64, 71, 56),
+      seg(76, 49, 77, 41.5, 71.5, 42),
+      seg(66, 42.5, 64.5, 53, 71, 58.5),
+      seg(77, 63.5, 85, 62.5, 91.5, 54),
+    ],
+    closed: false
+  )
+
+  private static let restingSpirit = WispCubicPath(
+    start: pt(11, 63.5),
+    segments: [
+      seg(21, 67, 35, 64, 45, 55),
+      seg(56, 45, 60, 28, 50, 26.5),
+      seg(40, 25, 36, 43, 44, 54.5),
+      seg(52, 66, 67, 66, 77, 58),
+      seg(84, 52.5, 87, 43, 82, 37.5),
+    ],
+    closed: false
+  )
+
+  private static let restingThread = WispCubicPath(
+    start: pt(9, 59.5),
+    segments: [
+      seg(22, 65.5, 38, 64, 51, 58.5),
+      seg(62, 53.8, 68, 44.5, 61, 43.5),
+      seg(54, 42.5, 51, 52, 57.5, 57.5),
+      seg(64, 63, 78, 63, 91.5, 55.5),
+    ],
+    closed: false
+  )
+
+  private static func restingSpine(for variant: WispVariant) -> WispCubicPath {
+    switch variant {
+    case .orbit: restingOrbit
+    case .ribbon: restingRibbon
+    case .scribble: restingScribble
+    case .spirit: restingSpirit
+    case .thread: restingThread
+    default: restingLoop
+    }
+  }
+
+  private struct TrochoidConfig {
+    var P: Double
+    var A: Double
+    var H: Double
+    var T: Double
+    var baseline: Double
+    var lean: Double
+    var tiltDeg: Double
+  }
+
+  private static func trochoidConfig(for variant: WispVariant, thinking: Bool) -> TrochoidConfig {
+    if thinking {
+      switch variant {
+      case .orbit:
+        return TrochoidConfig(P: 45, A: 14.5, H: 20, T: 1.35, baseline: 62, lean: 4.6, tiltDeg: -8)
+      case .ribbon:
+        return TrochoidConfig(P: 35, A: 12.8, H: 26.8, T: 1.35, baseline: 65, lean: 1.7, tiltDeg: 0)
+      case .scribble:
+        return TrochoidConfig(P: 25, A: 9.8, H: 19.5, T: 1.35, baseline: 62, lean: 1.8, tiltDeg: 0)
+      case .spirit:
+        return TrochoidConfig(P: 48, A: 14.8, H: 28.5, T: 1.35, baseline: 66, lean: 2.9, tiltDeg: 0)
+      case .thread:
+        return TrochoidConfig(P: 44, A: 8.8, H: 14.0, T: 1.35, baseline: 62, lean: 1.6, tiltDeg: 0)
+      default:
+        return TrochoidConfig(P: 36, A: 13.2, H: 23.5, T: 1.35, baseline: 63, lean: 2.4, tiltDeg: 0)
+      }
+    }
+    switch variant {
+    case .orbit:
+      return TrochoidConfig(P: 54, A: 17, H: 24, T: 0.95, baseline: 62, lean: 5.5, tiltDeg: -8)
+    case .ribbon:
+      return TrochoidConfig(P: 42, A: 15, H: 32, T: 0.95, baseline: 65, lean: 2.0, tiltDeg: 0)
+    case .scribble:
+      return TrochoidConfig(P: 30, A: 11.5, H: 23, T: 0.95, baseline: 62, lean: 2.2, tiltDeg: 0)
+    case .spirit:
+      return TrochoidConfig(P: 58, A: 17.5, H: 34, T: 0.95, baseline: 66, lean: 3.5, tiltDeg: 0)
+    case .thread:
+      return TrochoidConfig(P: 52, A: 10.5, H: 16.5, T: 0.95, baseline: 62, lean: 2.0, tiltDeg: 0)
+    default:
+      return TrochoidConfig(P: 44, A: 15.5, H: 28, T: 0.95, baseline: 63, lean: 2.8, tiltDeg: 0)
+    }
+  }
+
+  /// Generates a smooth 28-segment rolling cursive trochoid cubic Bezier curve over `u ∈ [9, 91]`
+  /// using exact analytic derivatives `dx/du, dy/du` converted via Hermite-to-cubic control handles.
+  private static func buildTrochoidCubic(
+    cfg: TrochoidConfig,
+    phase: Double,
+    seedTiltRad: Double,
+    hasEyes: Bool
+  ) -> WispCubicPath {
+    let uStart = 9.0
+    let uEnd = 91.0
+    let segCount = 28
+    let du = (uEnd - uStart) / Double(segCount)
+    let baseline = hasEyes ? cfg.baseline + 4 : cfg.baseline
+    let H = hasEyes ? cfg.H * 0.72 : cfg.H
+    let dTheta = tau / cfg.P
+
+    func evalAt(_ u: Double) -> (x: Double, y: Double, dx: Double, dy: Double) {
+      let leftDist = u - uStart
+      let rightDist = uEnd - u
+      let q: Double
+      let dq: Double
+      if leftDist <= rightDist {
+        if leftDist < 26 {
+          q = clamp(leftDist / 26, 0, 1)
+          dq = leftDist > 0 ? 1 / 26 : 0
+        } else {
+          q = 1
+          dq = 0
+        }
+      } else if rightDist < 26 {
+        q = clamp(rightDist / 26, 0, 1)
+        dq = rightDist > 0 ? -1 / 26 : 0
+      } else {
+        q = 1
+        dq = 0
+      }
+      let E = q * q * (3 - 2 * q)
+      let dE = 6 * q * (1 - q) * dq
+      let theta = tau * ((u - 50) / cfg.P - phase)
+      let cosT = cos(theta)
+      let sinT = sin(theta)
+      let W = E * (1 + cosT) * 0.5
+      let dW = 0.5 * dE * (1 + cosT) - 0.5 * E * sinT * dTheta
+      let x = u - cfg.A * (E * E) * sinT + cfg.lean * W
+      let dx = 1 - cfg.A * (2 * E * dE * sinT + E * E * cosT * dTheta) + cfg.lean * dW
+      let y = baseline - H * W
+      let dy = -H * dW
+      return (x, y, dx, dy)
+    }
+
+    var samples: [(x: Double, y: Double, dx: Double, dy: Double)] = []
+    samples.reserveCapacity(segCount + 1)
+    for i in 0...segCount {
+      samples.append(evalAt(uStart + Double(i) * du))
+    }
+    var segments: [WispCubic] = []
+    segments.reserveCapacity(segCount)
+    for i in 0..<segCount {
+      let a = samples[i]
+      let b = samples[i + 1]
+      segments.append(
+        WispCubic(
+          c1: WispPoint(x: a.x + (du / 3) * a.dx, y: a.y + (du / 3) * a.dy),
+          c2: WispPoint(x: b.x - (du / 3) * b.dx, y: b.y - (du / 3) * b.dy),
+          to: WispPoint(x: b.x, y: b.y)
+        )
+      )
+    }
+    let raw = WispCubicPath(
+      start: WispPoint(x: samples[0].x, y: samples[0].y),
+      segments: segments,
+      closed: false
+    )
+    let totalTilt = (cfg.tiltDeg * Double.pi) / 180 + seedTiltRad
+    if abs(totalTilt) < 1e-6 { return raw }
+    let pivotY = baseline - H * 0.35
+    return transformCubicPath(raw) { p in
+      rotatePoint(p.x, p.y, angle: totalTilt, cx: 50, cy: pivotY)
+    }
+  }
+
+  private enum RollingKind {
+    case working
+    case thinking
+  }
+
   private struct StateParams {
-    var speed: Double
-    var breath: Double
+    var breathTempo: Double
+    var breathY: Double
     var bloom: Double
-    var tighten: Double
-    var sparkBoost: Double
-    var jitter: Double
-    var retrace: Bool
     var coreOpacity: Double
     var strokeOpacity: Double
     var eyeScale: Double
     var eyeHappy: Double
+    var rolling: RollingKind?
   }
 
   private static func stateParams(_ state: ActivityState, safeT: Double, frozen: Bool)
@@ -308,53 +710,61 @@ enum AvatarWisp {
     switch state {
     case .thinking:
       return StateParams(
-        speed: 1.4, breath: 0.025, bloom: 0.94, tighten: 0.89, sparkBoost: 0.72, jitter: 0,
-        retrace: !frozen, coreOpacity: 1, strokeOpacity: 0.96, eyeScale: 0.86, eyeHappy: 0
+        breathTempo: 1.15, breathY: 0.018, bloom: frozen ? 1 : 0.97,
+        coreOpacity: 1, strokeOpacity: 0.96, eyeScale: 0.88, eyeHappy: 0,
+        rolling: frozen ? nil : .thinking
       )
     case .working:
       return StateParams(
-        speed: 2.05, breath: 0.04, bloom: 1.05, tighten: 1, sparkBoost: 1, jitter: 0,
-        retrace: false, coreOpacity: 1, strokeOpacity: 1, eyeScale: 0.94, eyeHappy: 0
+        breathTempo: 1.45, breathY: 0.022, bloom: frozen ? 1 : 1.03,
+        coreOpacity: 1, strokeOpacity: 1, eyeScale: 0.96, eyeHappy: 0,
+        rolling: frozen ? nil : .working
       )
     case .waiting:
       return StateParams(
-        speed: 0.55, breath: 0.055, bloom: 1.03, tighten: 1.04, sparkBoost: 0.4, jitter: 0,
-        retrace: false, coreOpacity: 0.96, strokeOpacity: 0.9, eyeScale: 0.88, eyeHappy: 0
+        breathTempo: 4.8 / 3.6, breathY: 0.024, bloom: 1,
+        coreOpacity: 0.96, strokeOpacity: 0.92, eyeScale: 0.88, eyeHappy: 0,
+        rolling: nil
       )
     case .blocked:
       return StateParams(
-        speed: 2.4, breath: 0.02, bloom: 0.9, tighten: 0.84, sparkBoost: 0.9,
-        jitter: frozen ? 0 : 1.35, retrace: false, coreOpacity: 1, strokeOpacity: 1,
-        eyeScale: 1.12, eyeHappy: 0
+        breathTempo: 1.2, breathY: 0.012, bloom: 0.95,
+        coreOpacity: 1, strokeOpacity: 1, eyeScale: 1.12, eyeHappy: 0,
+        rolling: nil
       )
     case .done:
       let celebratePop =
-        frozen
+        (frozen || safeT >= 0.65)
         ? 0
-        : 0.07 * sin(Double.pi * min(1, safeT / 0.85)) * exp(-safeT * 1.3)
+        : 0.07 * sin(Double.pi * pow(safeT / 0.65, 0.75))
       return StateParams(
-        speed: 1.15, breath: 0.036, bloom: 1.08 + celebratePop, tighten: 1.06, sparkBoost: 1.15,
-        jitter: 0, retrace: false, coreOpacity: 1, strokeOpacity: 1, eyeScale: 1.05, eyeHappy: 1
+        breathTempo: 1, breathY: 0.014, bloom: 1 + celebratePop,
+        coreOpacity: 1, strokeOpacity: 1, eyeScale: 1.05, eyeHappy: 1,
+        rolling: nil
       )
     case .failed:
       return StateParams(
-        speed: 0.35, breath: 0.012, bloom: 0.92, tighten: 0.96, sparkBoost: 0.15, jitter: 0,
-        retrace: false, coreOpacity: 0.86, strokeOpacity: 0.82, eyeScale: 0.85, eyeHappy: 0
+        breathTempo: 0.5, breathY: 0.008, bloom: 0.96,
+        coreOpacity: 0.86, strokeOpacity: 0.86, eyeScale: 0.85, eyeHappy: 0,
+        rolling: nil
       )
     case .disconnected:
       return StateParams(
-        speed: 0, breath: 0, bloom: 0.96, tighten: 1, sparkBoost: 0.2, jitter: 0,
-        retrace: false, coreOpacity: 0.62, strokeOpacity: 0.68, eyeScale: 0.86, eyeHappy: 0
+        breathTempo: 0, breathY: 0, bloom: 0.98,
+        coreOpacity: 0.62, strokeOpacity: 0.68, eyeScale: 0.86, eyeHappy: 0,
+        rolling: nil
       )
     case .interrupted:
       return StateParams(
-        speed: 0, breath: 0, bloom: 0.98, tighten: 1, sparkBoost: 0.25, jitter: 0,
-        retrace: false, coreOpacity: 0.8, strokeOpacity: 0.82, eyeScale: 0.82, eyeHappy: 0
+        breathTempo: 0, breathY: 0, bloom: 0.98,
+        coreOpacity: 0.8, strokeOpacity: 0.82, eyeScale: 0.82, eyeHappy: 0,
+        rolling: nil
       )
     case .idle, .unknown:
       return StateParams(
-        speed: 1, breath: 0.03, bloom: 1, tighten: 1, sparkBoost: 0.55, jitter: 0,
-        retrace: false, coreOpacity: 1, strokeOpacity: 0.96, eyeScale: 1, eyeHappy: 0
+        breathTempo: 1, breathY: 0.014, bloom: 1,
+        coreOpacity: 1, strokeOpacity: 1, eyeScale: 1, eyeHappy: 0,
+        rolling: nil
       )
     }
   }
@@ -383,7 +793,7 @@ enum AvatarWisp {
         next.opacity = baseOpacity
         next.taper = false
         next.dashed = true
-        next.dash = [1.5, 5.2]
+        next.dash = [0.1, 8.8]
         out.append(next)
       case .sketch:
         var primary = stroke
@@ -391,9 +801,17 @@ enum AvatarWisp {
         primary.taper = false
         out.append(primary)
         var echo = stroke
-        echo.points = sketchEchoPoints(stroke.points, seed: seed + i * 17)
-        echo.width = stroke.width * 0.56
-        echo.opacity = clamp(baseOpacity * 0.46, 0, 1)
+        if let cubic = stroke.cubic {
+          let echoCubic = sketchEchoCubic(cubic, seed: seed + i * 17)
+          echo.cubic = echoCubic
+          echo.points = sampleCubicPath(
+            echoCubic, samplesPerSegment: echoCubic.segments.count > 14 ? 4 : 12
+          )
+        } else {
+          echo.points = sketchEchoPoints(stroke.points, seed: seed + i * 17)
+        }
+        echo.width = stroke.width * 0.48
+        echo.opacity = clamp(baseOpacity * 0.42, 0, 1)
         echo.taper = false
         out.append(echo)
       default:
@@ -406,7 +824,7 @@ enum AvatarWisp {
     return out
   }
 
-  /// Computes one deterministic animation frame for any of the 6 whimsical wisp variants.
+  /// Computes one deterministic animation frame for any of the 6 Claude Duet wisp variants.
   static func wispFrame(
     variant: WispVariant,
     seed: Int,
@@ -415,7 +833,8 @@ enum AvatarWisp {
     still: Bool,
     strokeStyle: WispStrokeStyle = .smooth,
     vibe: AvatarVibe? = nil,
-    boopAge: Double? = nil
+    boopAge: Double? = nil,
+    hasEyes: Bool = false
   ) -> WispFrame {
     let safeT = (t.isFinite && t > 0) ? t : 0
     let vc = AvatarStyle.vibeConfig(vibe)
@@ -423,16 +842,17 @@ enum AvatarWisp {
       still || vc.still || state == .disconnected || state == .interrupted || state == .unknown
     let params = stateParams(state, safeT: safeT, frozen: frozen)
 
-    // Failure damps smoothly into subdued stillness after 0.5 s.
     let failDamp = state == .failed ? max(0, 1 - safeT / 0.65) : 1
-    let motionT = frozen ? 0 : safeT * vc.tempoScale * params.speed * failDamp
     let amp = frozen ? 0 : vc.amplitude * failDamp
+    let breathT = frozen ? 0 : safeT * vc.tempoScale * params.breathTempo * failDamp
+    let breathAngle = (tau / 4.8) * breathT
+    let breathWave = sin(breathAngle)
 
-    let seedPhase = wispHash(seed, 1) * tau
-    let tiltSign = wispHash(seed, 2) < 0.5 ? -1.0 : 1.0
-    let tiltJitter = (wispHash(seed, 3) - 0.5) * 0.24
-    let scaleJitter = 0.94 + wispHash(seed, 4) * 0.12
-    let aspectJitter = (wispHash(seed, 5) - 0.5) * 0.06
+    let seedPhase = wispHash(seed, 1)
+    let seedRotDeg = (wispHash(seed, 3) - 0.5) * 10
+    let spineTiltRad = ((wispHash(seed, 10) - 0.5) * 8 * Double.pi) / 180
+    let spineScaleX = 1 + (wispHash(seed, 11) - 0.5) * 0.06
+    let spineScaleY = 1 + (wispHash(seed, 12) - 0.5) * 0.06
 
     let boop =
       frozen
@@ -449,446 +869,88 @@ enum AvatarWisp {
       (!frozen && state == .failed && safeT < 0.5)
       ? 4.2 * sin(safeT * 44) * (1 - safeT / 0.5)
       : 0
+    let quiverX =
+      (!frozen && state == .blocked && safeT < 0.75)
+      ? 0.8 * sin(safeT * 38) * (1 - safeT / 0.75) * amp
+      : 0
 
-    let breathWave = sin(motionT * 1.9)
-    let floatY = -1.6 * sin(motionT * 1.35) * amp + boop.lift
-    let floatX = 0.9 * cos(motionT * 0.95) * amp
-    func knotJitter(_ index: Int) -> Double {
-      params.jitter > 0 ? params.jitter * sin(motionT * 14 + Double(index) * 2.1) : 0
+    let floatX = 0.45 * cos(breathAngle * 0.7) * amp
+    let floatY =
+      (state == .waiting ? -1.6 * breathWave * amp : -0.55 * breathWave * amp) + boop.lift
+
+    // Organic hand-cut pebble core with seeded anchor variation, ±5° rotation, breathing & boop.
+    let coreScaleX = params.bloom * (1 - params.breathY * 0.5 * breathWave * amp) * boop.scaleX
+    let coreScaleY = params.bloom * (1 + params.breathY * breathWave * amp) * boop.scaleY
+    let coreRotation = seedRotDeg + 1.2 * sin(breathAngle * 0.7) * amp
+    let coreRotRad = (coreRotation * Double.pi) / 180
+    let coreCx = pebbleCx + floatX
+    let coreCy = pebbleCy + floatY
+    let coreRx = max(1, pebbleBaseRx * coreScaleX)
+    let coreRy = max(1, pebbleBaseRy * coreScaleY)
+
+    let coreContour = transformCubicPath(seededPebble(seed)) { p in
+      let sx = pebbleCx + (p.x - pebbleCx) * coreScaleX
+      let sy = pebbleCy + (p.y - pebbleCy) * coreScaleY
+      let r = rotatePoint(sx, sy, angle: coreRotRad, cx: pebbleCx, cy: pebbleCy)
+      return WispPoint(x: r.x + floatX, y: r.y + floatY)
     }
 
-    // Retrace window used during `thinking` to smoothly trace along primary curves.
-    let retraceStart = params.retrace ? 0.38 * (0.5 - 0.5 * cos(motionT * 2.1)) : 0
-    let retraceEnd = params.retrace ? retraceStart + 0.62 : 1
-    func maybeRetrace(_ pts: [WispPoint]) -> [WispPoint] {
-      params.retrace ? slicePolyline(pts, startFrac: retraceStart, endFrac: retraceEnd) : pts
-    }
-
-    var coreCx = 50 + floatX
-    var coreCy = 50 + floatY
-    var coreRx = 24 * scaleJitter * params.bloom
-    var coreRy = 24 * scaleJitter * params.bloom
-    var coreRotation = tiltJitter * (180 / Double.pi) * 0.5 + 3.5 * sin(motionT * 0.8) * amp
-
-    var rawBack: [WispStroke] = []
-    var rawFront: [WispStroke] = []
-    var sparks: [WispSpark] = []
-
-    switch variant {
-    case .orbit:
-      // Soft core orbited by 2-3 tilted calligraphic elliptical ribbons cleanly split by depth.
-      coreRx =
-        20.5 * scaleJitter * params.bloom * (1 + params.breath * breathWave * amp) * boop.scaleX
-      coreRy =
-        20.5 * scaleJitter * params.bloom * (1 - params.breath * 0.7 * breathWave * amp)
-        * boop.scaleY
-
-      let ringCount = wispHash(seed, 6) > 0.45 ? 3 : 2
-      let steps = 36
-      for k in 0..<ringCount {
-        let dir = k % 2 == 0 ? 1.0 : -1.0
-        let rx = (37 + Double(k) * 2.5) * params.tighten * params.bloom
-        let ry = (13.5 + Double(k) * 2.2) * params.tighten * params.bloom
-        let tilt =
-          (Double(k) * Double.pi / Double(ringCount) - 0.35) * tiltSign
-          + tiltJitter
-          + 0.08 * amp * sin(motionT + Double(k))
-        let head = seedPhase + Double(k) * 2.1 + motionT * dir * (1.25 + Double(k) * 0.25)
-        let arcSpan = params.retrace ? tau * 0.58 : tau * 0.82
-        var samples: [(point: WispPoint, front: Bool)] = []
-        samples.reserveCapacity(steps + 1)
-        for i in 0...steps {
-          let psi = head - arcSpan + (arcSpan * Double(i)) / Double(steps)
-          let lx = rx * cos(psi)
-          let ly = ry * sin(psi)
-          let pt = rotatePoint(50 + lx, 50 + floatY + ly, angle: tilt, cx: 50, cy: 50 + floatY)
-          samples.append((WispPoint(x: pt.x + knotJitter(i + k), y: pt.y), sin(psi) >= 0))
+    // Single continuous bold cursive pen stroke cleanly on top of the pebble.
+    let strokeCubic: WispCubicPath
+    if let rolling = params.rolling {
+      let cfg = trochoidConfig(for: variant, thinking: rolling == .thinking)
+      let phase = seedPhase + (safeT * vc.tempoScale) / cfg.T
+      let rawTrochoid = buildTrochoidCubic(
+        cfg: cfg, phase: phase, seedTiltRad: spineTiltRad * 0.5, hasEyes: hasEyes
+      )
+      strokeCubic = transformCubicPath(rawTrochoid) { p in
+        WispPoint(
+          x: pebbleCx + (p.x - pebbleCx) * boop.scaleX + floatX,
+          y: pebbleCy + (p.y - pebbleCy) * boop.scaleY + floatY
+        )
+      }
+    } else {
+      let baseSpine = restingSpine(for: variant)
+      let swayX = (state == .idle ? 0.8 * sin(breathAngle * 0.85) * amp : 0) + quiverX
+      let swayY = state == .idle ? -0.65 * breathWave * amp : 0
+      let blockedCompress = state == .blocked ? 0.88 : 1.0
+      let strokeScaleX = params.bloom * boop.scaleX
+      let strokeScaleY = params.bloom * boop.scaleY
+      strokeCubic = transformCubicPath(baseSpine) { p in
+        let px = pebbleCx + (p.x - pebbleCx) * spineScaleX
+        let py = 52 + (p.y - 52) * spineScaleY
+        let rt = rotatePoint(px, py, angle: spineTiltRad, cx: pebbleCx, cy: 52)
+        var y = 60 + (rt.y - 60) * blockedCompress
+        if hasEyes {
+          y = 64 + (y - 60) * 0.72
         }
-        let split = splitByDepth(
-          samples,
-          width: k == 0 ? 4.4 : 3.4,
-          opacity: k == 0 ? 0.96 : 0.78
-        )
-        rawBack.append(contentsOf: split.back)
-        rawFront.append(contentsOf: split.front)
-
-        let tip = samples[steps].point
-        sparks.append(
-          WispSpark(
-            x: tip.x,
-            y: tip.y,
-            r: k == 0 ? 2.4 : 1.7,
-            opacity: clamp(0.85 * params.sparkBoost, 0, 1),
-            kind: k == 0 ? .star : .dot
-          )
-        )
-      }
-
-    case .ribbon:
-      // Flowing S-curve kite-tail ribbon weaving around the core with a travelling harmonic wave.
-      coreCx = 48 + floatX
-      coreCy = 48 + floatY
-      coreRx =
-        21.5 * scaleJitter * params.bloom * (1 + params.breath * breathWave * amp) * boop.scaleX
-      coreRy =
-        21.5 * scaleJitter * params.bloom * (1 - params.breath * 0.7 * breathWave * amp)
-        * boop.scaleY
-
-      let steps = 44
-      var samples: [(point: WispPoint, front: Bool)] = []
-      var echoPts: [WispPoint] = []
-      samples.reserveCapacity(steps + 1)
-      echoPts.reserveCapacity(steps + 1)
-      for i in 0...steps {
-        let u = Double(i) / Double(steps)
-        let wave = 4.6 * sin(u * Double.pi * 3 - motionT * 2.6) * amp
-        let sCurve = sin((u - 0.5) * Double.pi * 2.2) * 20 * params.tighten
-        let lx = 10 + u * 80 + sin(u * Double.pi * 2) * 5 * tiltSign + knotJitter(i)
-        let ly = 72 - u * 44 + floatY + sCurve * tiltSign + wave
-        let pt = rotatePoint(lx, ly, angle: tiltJitter * 0.5, cx: 50, cy: 50 + floatY)
-        samples.append((pt, u >= 0.36))
-        echoPts.append(WispPoint(x: pt.x - 4.5 * tiltSign, y: pt.y + 5.5))
-      }
-      let trimmedSamples: [(point: WispPoint, front: Bool)]
-      if params.retrace {
-        let lo = Int(floor(retraceStart * Double(steps)))
-        let hi = max(lo + 2, Int(ceil(retraceEnd * Double(steps))) + 1)
-        trimmedSamples = sliceSamples(samples, start: lo, end: hi)
-      } else {
-        trimmedSamples = samples
-      }
-      let split = splitByDepth(trimmedSamples, width: 5.2, opacity: 0.96)
-      rawBack.append(contentsOf: split.back)
-      rawFront.append(contentsOf: split.front)
-      rawBack.append(
-        WispStroke(
-          points: maybeRetrace(Array(echoPts.prefix(Int(floor(Double(steps) * 0.72))))),
-          width: 2.6,
-          opacity: 0.5,
-          back: true
-        )
-      )
-
-      for k in 0..<3 {
-        let u = clamp(0.14 + Double(k) * 0.36 + 0.04 * sin(motionT * 2 + Double(k)), 0.05, 0.95)
-        let idx = min(steps, Int((u * Double(steps)).rounded(.toNearestOrAwayFromZero)))
-        let p = samples[idx].point
-        sparks.append(
-          WispSpark(
-            x: p.x + Double(k - 1) * 5,
-            y: p.y - 7 - Double(k) * 1.5,
-            r: k == 1 ? 2.3 : 1.6,
-            opacity: clamp(0.75 * params.sparkBoost, 0, 1),
-            kind: k == 1 ? .star : .dot
-          )
-        )
-      }
-
-    case .scribble:
-      // Loose hand-drawn continuous yarn loop that tightens on thinking and blooms on done.
-      coreRx =
-        21 * scaleJitter * params.bloom * (1 + params.breath * breathWave * amp) * boop.scaleX
-      coreRy =
-        21 * scaleJitter * params.bloom * (1 - params.breath * 0.7 * breathWave * amp)
-        * boop.scaleY
-
-      let steps = 64
-      let p1 = wispHash(seed, 7) * tau
-      let p2 = wispHash(seed, 8) * tau
-      var samples: [(point: WispPoint, front: Bool)] = []
-      samples.reserveCapacity(steps + 1)
-      for i in 0...steps {
-        let u = Double(i) / Double(steps)
-        let theta = u * tau * 2.2 + seedPhase * 0.4 + motionT * 0.65 * tiltSign
-        let radial =
-          (31
-            + 7.5 * cos(2 * theta + p1 + motionT * 1.2 * amp)
-            + 4.5 * sin(3 * theta + p2 - motionT * 1.5 * amp))
-          * params.tighten
-          * params.bloom
-        let x = 50 + cos(theta) * radial + knotJitter(i)
-        let y = 50 + floatY + sin(theta) * radial * 0.88
-        let front = sin(theta * 1.5 + p1) >= 0
-        samples.append((WispPoint(x: x, y: y), front))
-      }
-      let trimmed: [(point: WispPoint, front: Bool)]
-      if params.retrace {
-        let lo = Int(floor(retraceStart * Double(steps)))
-        let hi = max(lo + 2, Int(ceil(retraceEnd * Double(steps))) + 1)
-        trimmed = sliceSamples(samples, start: lo, end: hi)
-      } else {
-        trimmed = samples
-      }
-      let split = splitByDepth(trimmed, width: 3.8, opacity: 0.94)
-      rawBack.append(contentsOf: split.back)
-      rawFront.append(contentsOf: split.front)
-
-      for k in 0..<2 {
-        let a = p2 + Double(k) * 2.8 + motionT * 1.1
-        sparks.append(
-          WispSpark(
-            x: 50 + cos(a) * 39 * params.bloom,
-            y: 50 + floatY + sin(a) * 34 * params.bloom,
-            r: 1.9,
-            opacity: clamp(0.65 * params.sparkBoost, 0, 1),
-            kind: k == 0 ? .dot : .star
-          )
-        )
-      }
-
-    case .spirit:
-      // Ghibli-inspired tapered will-o'-the-wisp rising teardrop flame with drifting ember sparks.
-      coreCy = 55 + floatY
-      coreRx =
-        18 * scaleJitter * params.bloom * (1 + params.breath * breathWave * amp) * boop.scaleX
-      coreRy =
-        21.5 * scaleJitter * params.bloom * (1 - params.breath * 0.6 * breathWave * amp)
-        * boop.scaleY
-      coreRotation = 4 * sin(motionT * 1.6) * amp
-
-      let steps = 32
-      let tipSway = (6 * tiltSign + 5.5 * sin(motionT * 2.3) * amp) * params.tighten
-      var leftFlame: [WispPoint] = []
-      var rightFlame: [WispPoint] = []
-      var innerCurl: [WispPoint] = []
-      leftFlame.reserveCapacity(steps + 1)
-      rightFlame.reserveCapacity(steps + 1)
-      innerCurl.reserveCapacity(steps + 1)
-      for i in 0...steps {
-        let u = Double(i) / Double(steps)
-        let belly = sin(pow(u, 0.72) * Double.pi)
-        let sway =
-          tipSway * u * u + 2.4 * sin(u * Double.pi * 2.5 - motionT * 3.1) * amp * u
-        let y = 84 - u * 72 + floatY * 0.6
-        let width = 26 * belly * params.tighten * params.bloom
-        leftFlame.append(WispPoint(x: 50 - width + sway + knotJitter(i), y: y))
-        rightFlame.append(WispPoint(x: 50 + width + sway - knotJitter(i), y: y))
-        let curlX =
-          50
-          + sway * 0.85
-          + sin(u * Double.pi * 2.2 - motionT * 2.4) * (10 * (1 - u * 0.5)) * tiltSign
-        innerCurl.append(WispPoint(x: curlX, y: 78 - u * 56 + floatY * 0.7))
-      }
-      rawBack.append(
-        WispStroke(points: maybeRetrace(leftFlame), width: 4.5, opacity: 0.92, back: true)
-      )
-      rawFront.append(
-        WispStroke(points: maybeRetrace(rightFlame), width: 4.5, opacity: 0.96, back: false)
-      )
-      rawFront.append(
-        WispStroke(points: maybeRetrace(innerCurl), width: 3.1, opacity: 0.76, back: false)
-      )
-
-      // 4 drifting rising ember sparks that wrap smoothly without popping.
-      for k in 0..<4 {
-        let base = wispHash(seed, 20 + k)
-        let progress = (base + motionT * (0.28 + Double(k) * 0.06)).truncatingRemainder(
-          dividingBy: 1
-        )
-        let fade = sin(Double.pi * progress)
-        let angle = (wispHash(seed, 30 + k) - 0.5) * 1.4
-        sparks.append(
-          WispSpark(
-            x: 50 + sin(angle + motionT * 1.2 + Double(k)) * (14 + progress * 16),
-            y: 74 - progress * 64 + floatY * 0.4,
-            r: (1.5 + Double(k % 2) * 0.8) * (0.6 + 0.5 * fade),
-            opacity: clamp(fade * 0.95 * params.sparkBoost, 0, 1),
-            kind: k % 2 == 0 ? .dot : .star
-          )
-        )
-      }
-
-    case .thread:
-      // Minimalist warm dot orbited by a whimsical dotted arc thread with travelling beads.
-      coreRx =
-        16.5 * scaleJitter * params.bloom * (1 + params.breath * breathWave * amp) * boop.scaleX
-      coreRy =
-        16.5 * scaleJitter * params.bloom * (1 - params.breath * 0.7 * breathWave * amp)
-        * boop.scaleY
-
-      let steps = 40
-      var arcPts: [WispPoint] = []
-      var backPts: [WispPoint] = []
-      arcPts.reserveCapacity(steps + 1)
-      for i in 0...steps {
-        let u = Double(i) / Double(steps)
-        let angle =
-          -Double.pi * 0.82 + u * Double.pi * 1.65 + tiltJitter + 0.14 * sin(motionT) * amp
-        let radius =
-          (33 + 6 * sin(u * Double.pi * 2 + seedPhase * 0.5)) * params.tighten * params.bloom
-        let x = 50 + cos(angle) * radius + knotJitter(i)
-        let y = 50 + floatY + sin(angle) * radius * 0.84
-        arcPts.append(WispPoint(x: x, y: y))
-        if i <= steps / 2 {
-          backPts.append(
-            WispPoint(
-              x: 50 - cos(angle) * (radius * 0.72),
-              y: 50 + floatY - sin(angle) * (radius * 0.62)
-            )
-          )
-        }
-      }
-      let trimmedArc = maybeRetrace(arcPts)
-      rawFront.append(
-        WispStroke(
-          points: trimmedArc,
-          width: 3.1,
-          opacity: 0.92,
-          dashed: true,
-          dash: [3.2, 5.4],
-          back: false
-        )
-      )
-      rawBack.append(
-        WispStroke(
-          points: maybeRetrace(backPts),
-          width: 2.2,
-          opacity: 0.48,
-          dashed: true,
-          dash: [2.2, 5.8],
-          back: true
-        )
-      )
-
-      // 3 travelling beads gliding along the arc thread.
-      for k in 0..<3 {
-        let pos = (0.16 + Double(k) * 0.33 + motionT * 0.22).truncatingRemainder(dividingBy: 1)
-        let idx = min(steps, Int(floor(pos * Double(steps))))
-        let nextIdx = min(steps, idx + 1)
-        let frac = pos * Double(steps) - Double(idx)
-        let bx = arcPts[idx].x + (arcPts[nextIdx].x - arcPts[idx].x) * frac
-        let by = arcPts[idx].y + (arcPts[nextIdx].y - arcPts[idx].y) * frac
-        sparks.append(
-          WispSpark(
-            x: bx,
-            y: by,
-            r: k == 1 ? 3.5 : 2.5,
-            opacity: clamp(0.95 * max(params.sparkBoost, 0.55), 0, 1),
-            kind: .dot
-          )
-        )
-      }
-
-    default:
-      // `.loop` (and fallback for unrecognized future wisp variants):
-      // Claude Duet flagship: warm circle crossed by a sweeping cursive double-loop ribbon.
-      coreRx =
-        25 * scaleJitter * params.bloom * (1 + params.breath * breathWave * amp) * boop.scaleX
-      coreRy =
-        25 * scaleJitter * params.bloom * (1 - params.breath * 0.8 * breathWave * amp + aspectJitter)
-        * boop.scaleY
-
-      let steps = 48
-      var samples: [(point: WispPoint, front: Bool)] = []
-      samples.reserveCapacity(steps + 1)
-      for i in 0...steps {
-        let u = Double(i) / Double(steps)
-        let phi = (u - 0.5) * tau * 2 + Double.pi
-        let env = sin(u * Double.pi)
-        let ripple = 2.6 * amp * sin(u * Double.pi * 2 - motionT * 2.2)
-        let lx =
-          50
-          + (u - 0.5) * 84 * params.tighten
-          - 11.2 * sin(phi) * env * params.tighten
-          + knotJitter(i)
-        let ly =
-          50
-          + floatY
-          - 13.8 * cos(phi) * env * params.tighten
-          + 5 * (u - 0.5) * -tiltSign
-          + ripple
-        let pt = rotatePoint(lx, ly, angle: tiltJitter * 0.6, cx: 50, cy: 50 + floatY)
-        let front = -cos(phi) >= -0.05
-        samples.append((pt, front))
-      }
-      let trimmed: [(point: WispPoint, front: Bool)]
-      if params.retrace {
-        let lo = Int(floor(retraceStart * Double(steps)))
-        let hi = max(lo + 2, Int(ceil(retraceEnd * Double(steps))) + 1)
-        trimmed = sliceSamples(samples, start: lo, end: hi)
-      } else {
-        trimmed = samples
-      }
-      let split = splitByDepth(trimmed, width: 4.8, opacity: 0.96)
-      rawBack.append(contentsOf: split.back)
-      rawFront.append(contentsOf: split.front)
-
-      for k in 0..<2 {
-        let a = seedPhase + Double(k) * Double.pi + motionT * 0.75 * (k == 0 ? 1 : -1)
-        let rOrbit = (35 + Double(k) * 5) * params.bloom
-        sparks.append(
-          WispSpark(
-            x: 50 + cos(a) * rOrbit,
-            y: 50 + floatY + sin(a) * (rOrbit * 0.62) - 4,
-            r: 1.7 + 0.5 * sin(motionT * 3 + Double(k) * 2),
-            opacity: clamp(0.55 * params.sparkBoost, 0, 1),
-            kind: k == 0 ? .star : .dot
-          )
-        )
+        let fx = pebbleCx + (rt.x - pebbleCx) * strokeScaleX + floatX + swayX
+        let fy = pebbleCy + (y - pebbleCy) * strokeScaleY + floatY + swayY
+        return WispPoint(x: fx, y: fy)
       }
     }
 
-    // Celebratory extra sparks on `done` state.
-    if state == .done {
-      for k in 0..<4 {
-        let a = -Double.pi * 0.85 + Double(k) * (Double.pi * 0.56) + 0.12 * sin(motionT * 2 + Double(k))
-        let dist = 36 + Double(k % 2) * 5 + 2 * sin(motionT * 3 + Double(k)) * amp
-        sparks.append(
-          WispSpark(
-            x: 50 + cos(a) * dist,
-            y: 48 + floatY + sin(a) * dist * 0.85,
-            r: k % 2 == 0 ? 2.6 : 1.9,
-            opacity: 0.92,
-            kind: .star
-          )
-        )
-      }
-    }
-
-    // Exclamation-style pulse spark on `blocked` state.
-    if state == .blocked {
-      let pulse = frozen ? 1.0 : 0.72 + 0.28 * sin(motionT * 6)
-      sparks.append(
-        WispSpark(
-          x: 50,
-          y: 12 + floatY * 0.5,
-          r: 3.1 * pulse,
-          opacity: 0.98,
-          kind: .star
-        )
+    let samplesPerSegment = strokeCubic.segments.count > 14 ? 4 : 12
+    let strokePoints = sampleCubicPath(strokeCubic, samplesPerSegment: samplesPerSegment)
+    let rawFront = [
+      WispStroke(
+        points: strokePoints,
+        cubic: strokeCubic,
+        width: baseStrokeWidth,
+        opacity: 1,
+        back: false
       )
-    }
+    ]
 
-    // Radial spark burst on tap-to-boop!
-    if boopBurst > 0.02, let age = boopAge {
-      let progress = age / 0.55
-      for k in 0..<4 {
-        let a = Double(k) * (Double.pi / 2) + Double.pi / 4
-        let dist = 24 + progress * 20
-        sparks.append(
-          WispSpark(
-            x: coreCx + cos(a) * dist,
-            y: coreCy + sin(a) * dist,
-            r: 2.4 * boopBurst,
-            opacity: clamp(boopBurst, 0, 1),
-            kind: k % 2 == 0 ? .star : .dot
-          )
-        )
-      }
-    }
-
-    let backStrokes = styleStrokes(
-      rawBack, style: strokeStyle, seed: seed, opacityScale: params.strokeOpacity
-    )
     let frontStrokes = styleStrokes(
       rawFront, style: strokeStyle, seed: seed + 101, opacityScale: params.strokeOpacity
     )
 
-    let eyeClock = frozen ? 0 : safeT * vc.tempoScale + seedPhase
-    let stateEyeY: Double = state == .thinking ? -2.2 : (state == .waiting ? 1.8 : 0)
+    let eyeClock = frozen ? 0 : safeT * vc.tempoScale + seedPhase * tau
+    let stateEyeY: Double = state == .thinking ? -1.0 : (state == .waiting ? 1.2 : 0)
     let eyeOffset = WispEyeOffset(
-      x: 2.2 * sin(motionT * 0.85) * amp,
-      y: stateEyeY + 1.1 * cos(motionT * 1.1) * amp,
+      x: 1.2 * sin(breathAngle * 0.85) * amp,
+      y: -19.5 + stateEyeY + 0.6 * cos(breathAngle * 1.1) * amp,
       scale: params.eyeScale * (1 + 0.12 * boopBurst),
       blink: frozen ? 1 : AvatarMotion.blinkAt(eyeClock),
       happy: params.eyeHappy
@@ -898,14 +960,15 @@ enum AvatarWisp {
       core: WispCore(
         cx: coreCx,
         cy: coreCy,
-        rx: max(1, coreRx),
-        ry: max(1, coreRy),
+        rx: coreRx,
+        ry: coreRy,
         rotation: coreRotation,
-        opacity: params.coreOpacity
+        opacity: params.coreOpacity,
+        contour: coreContour
       ),
-      backStrokes: backStrokes,
+      backStrokes: [],
       frontStrokes: frontStrokes,
-      sparks: sparks,
+      sparks: [],
       eyeOffset: eyeOffset,
       shakeX: shakeX
     )

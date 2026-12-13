@@ -64,7 +64,7 @@ struct AvatarConfig: Codable, Equatable, Sendable {
   /// Creates a wisp-mode avatar configuration without geometric or portrait fields.
   static func wisp(
     variant: WispVariant = .loop,
-    color: String = "#D96B43",
+    color: String = "#D97757",
     inkColor: String? = nil,
     strokeStyle: WispStrokeStyle? = nil,
     coreStyle: WispCoreStyle? = nil,
@@ -189,7 +189,7 @@ extension AvatarConfig {
     switch mode {
     case .wisp:
       try values.encode(variant ?? .loop, forKey: .variant)
-      try values.encode(color ?? "#D96B43", forKey: .color)
+      try values.encode(color ?? "#D97757", forKey: .color)
       try values.encodeIfPresent(inkColor, forKey: .inkColor)
       try values.encodeIfPresent(strokeStyle, forKey: .strokeStyle)
       try values.encodeIfPresent(coreStyle, forKey: .coreStyle)
@@ -299,14 +299,21 @@ struct Preferences: Codable, Equatable {
 }
 
 extension Preferences {
-  /// Pinned assistants appear once, in the person's saved pin order. The main assistant leads
-  /// home on its own, so it is never among them.
+  /// Pinned assistants appear once: the main assistant first (when present in `bots`), followed by
+  /// saved favorites in pin order, deduplicated and excluding the main assistant.
   func pinnedAssistants(_ bots: [Bot]) -> [Bot] {
     var seen: Set<String> = []
-    return favorites.compactMap { id in
-      guard id != mainBotId, seen.insert(id).inserted else { return nil }
-      return bots.first { $0.id == id }
+    var result: [Bot] = []
+    if let main = mainAssistant(bots) {
+      seen.insert(main.id)
+      result.append(main)
     }
+    for id in favorites where seen.insert(id).inserted {
+      if let bot = bots.first(where: { $0.id == id }) {
+        result.append(bot)
+      }
+    }
+    return result
   }
   /// The list below the pins follows the web's sections and original roster order.
   func assistantGroups(_ bots: [Bot]) -> [AssistantGroup] {

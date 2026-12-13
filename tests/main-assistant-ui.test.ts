@@ -2,14 +2,15 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { write } from "../src/client-api";
-import { ApiError } from "../src/client-api";
+import { api, ApiError, write } from "../src/client-api";
 import { BotDetails } from "../src/app/BotDetails";
 import { Sidebar } from "../src/app/Sidebar";
 import { MainAssistantPicker } from "../src/app/MainAssistantPicker";
 import { CommandPalette } from "../src/app/CommandPalette";
+import { PreferencesDialog } from "../src/app/PreferencesDialog";
 import { AgentExchange, ExchangeBots, OPEN_CHAT_EVENT } from "../src/components/AgentExchange";
 import { chooseMain, saveCheckIns } from "../src/app/main-assistant";
+import { pinnedBots } from "../src/shared/main-assistant";
 import {
   defaultPreferences,
   type Bootstrap,
@@ -112,22 +113,176 @@ const sidebar = async (preferences: Partial<Preferences>, more: object = {}) => 
   return props;
 };
 
-it("leads home with the main assistant, marked Main, and shows it nowhere else", async () => {
+it("renders the main assistant first in the pinned grid with only the MAIN badge difference and nowhere else", async () => {
   const props = await sidebar({ mainBotId: "sage" });
-  const main = container.querySelector(".home-main")!;
-  expect(main.textContent).toContain("SageMain");
-  expect(main.textContent).toContain("Dentist moved to 4 PM");
-  // It leads the pinned assistants and is not repeated among them or in the list.
+  expect(container.querySelector(".home-main")).toBeNull();
+  expect(container.querySelector(".main-bot")).toBeNull();
+  const pinnedButtons = [
+    ...container.querySelectorAll<HTMLButtonElement>(".home-pinned .pinned-bot"),
+  ];
+  expect(pinnedButtons).toHaveLength(2);
+  expect(pinnedButtons[0]!.querySelector(".pinned-name")?.textContent).toBe("Sage");
+  const chip = pinnedButtons[0]!.querySelector(".main-chip")!;
+  expect(chip.textContent).toBe("MAIN");
+  expect(chip.getAttribute("aria-hidden")).toBe("true");
+  expect(chip.className).toContain("bg-accent-soft");
+  expect(pinnedButtons[0]!.textContent).toContain(", main assistant");
+  expect(pinnedButtons[1]!.querySelector(".pinned-name")?.textContent).toBe("Ranch Hand");
+  expect(pinnedButtons[1]!.querySelector(".main-chip")).toBeNull();
+  // Not repeated in the unpinned list.
   expect(
-    main.compareDocumentPosition(container.querySelector(".home-pinned")!) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(
-    [...container.querySelectorAll(".pinned-bot, .bot-row")].map((row) => row.textContent),
+    [...container.querySelectorAll(".bot-row")].map((row) => row.textContent),
   ).not.toContainEqual(expect.stringContaining("Sage"));
-  await act(async () => container.querySelector<HTMLButtonElement>(".main-bot")!.click());
+  await act(async () => pinnedButtons[0]!.click());
   expect(props.onSelectBot).toHaveBeenCalledWith("sage");
   expect(container.querySelector(".home-main-suggestion")).toBeNull();
+  // Selected main tile switches the MAIN badge fill to high-contrast bg-brand text-surface.
+  await sidebar({ mainBotId: "sage" }, { botId: "sage", view: "conversation" });
+  const selectedChip = container.querySelector(".home-pinned .pinned-bot.selected .main-chip")!;
+  expect(selectedChip.className).toContain("bg-brand");
+  expect(selectedChip.className).toContain("text-surface");
+});
+
+it("renders the main assistant alone in the pinned grid and restores prior favorite or section on clear", async () => {
+  // Main alone with 0 favorites still renders in .home-pinned.
+  await sidebar({
+    mainBotId: "sage",
+    favorites: [],
+    sections: [{ id: "home", name: "Daily", botIds: ["sage", "notes"] }],
+  });
+  expect(
+    [...container.querySelectorAll(".home-pinned .pinned-name")].map((node) => node.textContent),
+  ).toEqual(["Sage"]);
+  expect(
+    [...container.querySelectorAll('[aria-label="Daily"] .bot-row strong')].map(
+      (node) => node.textContent,
+    ),
+  ).toEqual(["Notes"]);
+
+  // Clearing main restores Sage to its saved section automatically.
+  await sidebar({
+    mainBotId: undefined,
+    favorites: [],
+    sections: [{ id: "home", name: "Daily", botIds: ["sage", "notes"] }],
+  });
+  expect(container.querySelector(".home-pinned")).toBeNull();
+  expect(
+    [...container.querySelectorAll('[aria-label="Daily"] .bot-row strong')].map(
+      (node) => node.textContent,
+    ),
+  ).toEqual(["Sage", "Notes"]);
+
+  // When Sage was also in favorites, clearing main restores its prior favorite order.
+  expect(
+    pinnedBots({ mainBotId: "sage", favorites: ["ranch", "sage", "notes"] }, boot.bots).map(
+      (b) => b.id,
+    ),
+  ).toEqual(["sage", "ranch", "notes"]);
+  expect(
+    pinnedBots({ mainBotId: undefined, favorites: ["ranch", "sage", "notes"] }, boot.bots).map(
+      (b) => b.id,
+    ),
+  ).toEqual(["ranch", "sage", "notes"]);
+});
+
+it("places main quick actions and flush Channels section between the pinned grid and household links", async () => {
+  const trip: Bot = {
+    id: "trip",
+    name: "#Trip",
+    model: "m",
+    shared: false,
+    ownerId: "mom",
+    activity: "idle",
+  };
+  await sidebar(
+    { mainBotId: "sage", favorites: ["trip", "ranch"] },
+    {
+      boot: {
+        ...boot,
+        preferences: { ...boot.preferences, mainBotId: "sage", favorites: ["trip", "ranch"] },
+        bots: [...boot.bots, trip],
+        channels: [
+          {
+            botId: "trip",
+            parentBotId: "sage",
+            ownerId: "mom",
+            topic: "Trip",
+            name: "#Trip",
+            description: "",
+            createdAt: "2026-12-01T12:00:00Z",
+          },
+        ],
+      },
+      onBrainDump: vi.fn(),
+      onNewChannel: vi.fn(),
+    },
+  );
+  const pinned = container.querySelector(".home-pinned")!;
+  const actions = container.querySelector(".home-main-actions")!;
+  const channelsSection = container.querySelector('[aria-label="Sage channels"]')!;
+  const channelsList = container.querySelector(".home-channels")!;
+  const links = container.querySelector(".home-links")!;
+  expect(pinned.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(
+    actions.compareDocumentPosition(channelsSection) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    channelsSection.compareDocumentPosition(links) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(channelsSection.querySelector("h2")?.textContent).toBe("Channels");
+  expect(channelsList.className).not.toContain("border-l");
+  expect(channelsList.className).not.toContain("ml-3");
+  // Nested channel does not appear in the pinned grid even if present in favorites.
+  expect(
+    [...container.querySelectorAll(".home-pinned .pinned-name")].map((node) => node.textContent),
+  ).toEqual(["Sage", "Ranch Hand"]);
+});
+
+it("notes the main assistant as pinned in Home sections settings", async () => {
+  vi.mocked(api).mockResolvedValue({ devices: [] } as never);
+  const withSection: Bootstrap = {
+    ...boot,
+    preferences: {
+      ...boot.preferences,
+      mainBotId: "sage",
+      favorites: [],
+      sections: [{ id: "daily", name: "Daily", botIds: ["sage", "notes"] }],
+    },
+  };
+  await act(async () =>
+    root.render(
+      createElement(PreferencesDialog, {
+        boot: withSection,
+        editPreferences: vi.fn(),
+        notifications: {
+          supported: false,
+          permission: "default",
+          subscribed: false,
+          busy: false,
+          error: "",
+          enable: vi.fn(),
+          disable: vi.fn(),
+          test: vi.fn(),
+        } as never,
+        installEvent: null,
+        notice: "",
+        onClose: vi.fn(),
+        onSignOut: vi.fn(),
+        onComputer: vi.fn(),
+        onShortcuts: vi.fn(),
+      }),
+    ),
+  );
+  expect(container.querySelector('[data-opens="section:daily"]')?.textContent).toContain(
+    "1 pinned",
+  );
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>('[data-opens="section:daily"]')!.click(),
+  );
+  const sageRow = [...container.querySelectorAll(".bot-choice")].find((node) =>
+    node.textContent?.includes("Sage"),
+  )!;
+  expect(sageRow.textContent).toContain("Main assistant · Pinned on home");
 });
 
 it("suggests choosing a main assistant until it is dismissed", async () => {
@@ -143,7 +298,7 @@ it("suggests choosing a main assistant until it is dismissed", async () => {
   expect(container.querySelector(".home-main-suggestion")).toBeNull();
   // A main assistant this person can no longer see is not shown, and the suggestion returns.
   await sidebar({ mainBotId: "gone" });
-  expect(container.querySelector(".home-main")).toBeNull();
+  expect(container.querySelector(".main-chip")).toBeNull();
   expect(container.querySelector(".home-main-suggestion")).not.toBeNull();
 });
 
@@ -327,8 +482,27 @@ it("asks the main assistant from the palette with the typed words", async () => 
     onAsk,
   };
   await act(async () => root.render(createElement(CommandPalette, props)));
-  // The main assistant leads the assistants, ahead of pinned ones.
-  expect(container.querySelector('[role="option"]')!.textContent).toContain("Sage");
+  // The main assistant leads the assistants, ahead of pinned ones, and gets shortcut slot 1.
+  const firstOption = container.querySelector('[role="option"]')!;
+  expect(firstOption.textContent).toContain("Sage");
+  expect(firstOption.querySelector("kbd")?.textContent).toMatch(/1$/);
+  // Even when main is not in favorites, it still takes shortcut slot 1 ahead of favorites.
+  await act(async () =>
+    root.render(
+      createElement(CommandPalette, {
+        ...props,
+        boot: {
+          ...boot,
+          preferences: { ...boot.preferences, mainBotId: "sage", favorites: ["ranch"] },
+        },
+      }),
+    ),
+  );
+  const options = [...container.querySelectorAll('[role="option"]')];
+  expect(options[0]!.textContent).toContain("Sage");
+  expect(options[0]!.querySelector("kbd")?.textContent).toMatch(/1$/);
+  expect(options[1]!.textContent).toContain("Ranch Hand");
+  expect(options[1]!.querySelector("kbd")?.textContent).toMatch(/2$/);
   await typeInto(container.querySelector<HTMLInputElement>('[role="combobox"]')!, "move dentist");
   const ask = [...container.querySelectorAll('[role="option"]')].find((option) =>
     option.textContent!.startsWith("Ask Sage"),

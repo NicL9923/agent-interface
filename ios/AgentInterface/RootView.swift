@@ -594,30 +594,35 @@ struct BotListView: View {
           let filtering = focused.count < bootstrap.bots.count
           let bots = filtering && !ignoringFocus ? focused : bootstrap.bots
           if filtering { focusBanner(showing: focused.count, of: bootstrap.bots.count) }
-          // The main assistant leads home, above the pinned ones; without one, home suggests choosing.
+          // The main assistant leads the pinned grid; without one across the full roster, home suggests choosing.
           let rows = bootstrap.homeRows(in: bots)
-          if let main = bootstrap.preferences.mainAssistant(bots) {
-            VStack(alignment: .leading, spacing: 6) {
-              mainRow(main)
-              if MainAssistant.eligible(main, userId: bootstrap.user.id), store.scope != nil {
-                MainAssistantActions(action: $mainAction)
-                ForEach(rows.topics) { topic in
-                  if let bot = bots.first(where: { $0.id == topic.botId }) {
-                    topicRow(topic, bot: bot).padding(.leading, 18)
-                  }
-                }
-              }
-            }
-          } else if bootstrap.preferences.mainSuggestionDismissed != true && !bootstrap.bots.isEmpty {
+          let visibleMain = bootstrap.preferences.mainAssistant(bots)
+          let hasMain = bootstrap.preferences.mainAssistant(bootstrap.bots) != nil
+          if !hasMain && bootstrap.preferences.mainSuggestionDismissed != true && !bootstrap.bots.isEmpty {
             MainSuggestionCard { choosingMain = true }
           }
           let pinned = bootstrap.preferences.pinnedAssistants(rows.roster)
           if !pinned.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: pinnedMinimum), spacing: 8, alignment: .top)], alignment: .center, spacing: 12) {
-              ForEach(pinned) { bot in pinnedTile(bot) }
+              ForEach(pinned) { bot in pinnedTile(bot, isMain: bot.id == visibleMain?.id) }
             }.frame(maxWidth: CGFloat(min(pinned.count, sizeClass == .compact ? 3 : 2)) * (pinnedMinimum + 12))
               .frame(maxWidth: .infinity)
               .accessibilityElement(children: .contain).accessibilityLabel("Pinned assistants")
+          }
+          if let main = visibleMain, MainAssistant.eligible(main, userId: bootstrap.user.id), store.scope != nil {
+            MainAssistantActions(action: $mainAction)
+            if !rows.topics.isEmpty {
+              VStack(alignment: .leading, spacing: 4) {
+                sectionTitle("Channels")
+                LazyVStack(spacing: 2) {
+                  ForEach(rows.topics) { topic in
+                    if let bot = bots.first(where: { $0.id == topic.botId }) {
+                      topicRow(topic, bot: bot)
+                    }
+                  }
+                }
+              }
+            }
           }
           ViewThatFits(in: .horizontal) {
             HStack(spacing: 10) { householdLinks }
@@ -835,59 +840,40 @@ struct BotListView: View {
     openBot()
     Task { await store.completeSelection(selection) }
   }
-  private func pinnedTile(_ bot: Bot) -> some View {
+  private func pinnedTile(_ bot: Bot, isMain: Bool = false) -> some View {
     let activity = state(bot)
     let unread = store.unread(bot)
+    let selected = selectionVisible && destination == .conversation && bot.id == store.selectedBotId
     return Button { open(bot) } label: {
       VStack(spacing: 8) {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: activity == .done || activity == .blocked ? .idle : activity,
           size: sizeClass == .compact ? 92 : 60, name: bot.name, botId: bot.id)
           .accessibilityHidden(true)
-        HStack(alignment: .firstTextBaseline, spacing: 5) {
-          if unread { UnreadDot() }
-          let label = Text(bot.name).font(.subheadline.weight(unread ? .bold : .semibold)).foregroundStyle(.primary)
-            .multilineTextAlignment(.center)
-          if typeSize.isAccessibilitySize { label } else { label.lineLimit(2, reservesSpace: true) }
-        }
-        if activity.captioned { ActivityLabel(state: activity) }
-      }.frame(maxWidth: .infinity).padding(.vertical, 10).padding(.horizontal, 4)
-        .contentShape(RoundedRectangle(cornerRadius: 16))
-    }.buttonStyle(.homeRow).accessibilityValue(unread ? "Unread" : "")
-      .background(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
-      .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
-      .accessibilityIdentifier("bot.\(bot.id)")
-      .contextMenu { botMenu(bot) }
-  }
-  /// The main assistant, as a featured row with its Main mark.
-  private func mainRow(_ bot: Bot) -> some View {
-    let activity = state(bot)
-    let unread = store.unread(bot)
-    return Button { open(bot) } label: {
-      HStack(spacing: 14) {
-        AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: activity == .done || activity == .blocked ? .idle : activity,
-          size: 64, name: bot.name, botId: bot.id).accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 5) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
+        VStack(spacing: 4) {
+          HStack(alignment: .firstTextBaseline, spacing: 5) {
             if unread { UnreadDot() }
-            Text(bot.name).font(.body.weight(.bold)).foregroundStyle(.primary).lineLimit(2)
-            Text("Main").font(.caption2.weight(.semibold)).foregroundStyle(Palette.onAccent)
-              .padding(.horizontal, 7).padding(.vertical, 2).background(Palette.accent, in: Capsule())
-            Spacer(minLength: 0)
+            let label = Text(bot.name).font(.subheadline.weight(unread ? .bold : .semibold)).foregroundStyle(.primary)
+              .multilineTextAlignment(.center)
+            if typeSize.isAccessibilitySize { label } else { label.lineLimit(2, reservesSpace: !isMain) }
+          }
+          if isMain {
+            Text("MAIN").font(.caption2.weight(.bold)).tracking(0.4)
+              .foregroundStyle(selected ? Palette.onAccent : Palette.accent)
+              .padding(.horizontal, 6).padding(.vertical, 2)
+              .background(selected ? Palette.accent : Palette.accentSoft, in: Capsule())
+              .fixedSize(horizontal: true, vertical: false)
+              .accessibilityHidden(true)
           }
           if activity.captioned { ActivityLabel(state: activity) }
-          else {
-            Text(bot.lastMessage?.text.isEmpty == false ? bot.lastMessage!.text : "Your main assistant")
-              .font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-          }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-      }.padding(12).contentShape(RoundedRectangle(cornerRadius: 18))
-    }.buttonStyle(.homeRow).accessibilityLabel("\(bot.name), main assistant")
-      .accessibilityValue([unread ? "Unread" : nil, activity.captioned ? activity.label : bot.lastMessage?.text]
-        .compactMap { $0 }.joined(separator: ". "))
-      .background(Palette.accentSoft.opacity(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? 1 : 0.45), in: RoundedRectangle(cornerRadius: 18))
-      .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.accent.opacity(0.25)))
-      .accessibilityAddTraits(selectionVisible && destination == .conversation && bot.id == store.selectedBotId ? .isSelected : [])
-      .accessibilityIdentifier("mainBot.\(bot.id)")
+        }
+      }.frame(maxWidth: .infinity).padding(.vertical, 10).padding(.horizontal, 4)
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+    }.buttonStyle(.homeRow)
+      .accessibilityLabel(isMain ? "\(bot.name), main assistant" : bot.name)
+      .accessibilityValue([unread ? "Unread" : nil, activity.captioned ? activity.label : nil].compactMap { $0 }.joined(separator: ". "))
+      .background(selected ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+      .accessibilityAddTraits(selected ? .isSelected : [])
+      .accessibilityIdentifier("bot.\(bot.id)")
       .contextMenu { botMenu(bot) }
   }
   private func row(_ bot: Bot) -> some View {
@@ -929,6 +915,7 @@ struct BotListView: View {
       .contextMenu { botMenu(bot) }
       .swipeAction(isPinned(bot) ? "Unpin" : "Pin", symbol: isPinned(bot) ? "pin.slash" : "pin", enabled: canPin) { togglePin(bot) }
   }
+  private func isMain(_ bot: Bot) -> Bool { store.bootstrap?.preferences.mainBotId == bot.id }
   private func isPinned(_ bot: Bot) -> Bool { store.homePreferences?.favorites.contains(bot.id) == true }
   private func togglePin(_ bot: Bot) {
     let pinned = !isPinned(bot)
@@ -937,17 +924,21 @@ struct BotListView: View {
   }
   private var canPin: Bool { store.householdConnected }
   @ViewBuilder private func botMenu(_ bot: Bot) -> some View {
-    Button(isPinned(bot) ? "Unpin" : "Pin to top", systemImage: "pin") { togglePin(bot) }.disabled(!canPin)
+    if !isMain(bot) {
+      Button(isPinned(bot) ? "Unpin" : "Pin to top", systemImage: "pin") { togglePin(bot) }.disabled(!canPin)
+    }
     if UIDevice.current.userInterfaceIdiom == .pad {
       Button("Open in new window", systemImage: "macwindow.badge.plus") {
         openWindow(id: WindowID.conversation, value: bot.id)
       }
     }
-    Menu("Move to section", systemImage: "rectangle.stack") {
-      HomeSectionPicker(botId: bot.id, newSection: { sectionFor = bot }) { from, to in
-        undo.show(.move(bot, from: from, to: store.homeSectionName(to)))
-      }
-    }.disabled(!canPin)
+    if !isMain(bot) {
+      Menu("Move to section", systemImage: "rectangle.stack") {
+        HomeSectionPicker(botId: bot.id, newSection: { sectionFor = bot }) { from, to in
+          undo.show(.move(bot, from: from, to: store.homeSectionName(to)))
+        }
+      }.disabled(!canPin)
+    }
     Button("Assistant settings", systemImage: "gearshape") { edit(bot) }
   }
 }

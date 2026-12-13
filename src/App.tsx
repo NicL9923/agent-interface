@@ -911,7 +911,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     },
     pinned: ({ digit }) => {
       if (!boot) return false;
-      const pinned = pinnedShortcutBots(boot.preferences, boot.bots);
+      const pinned = pinnedShortcutBots(boot.preferences, boot.bots, boot.channels);
       const bot = pinned[digit! - 1];
       if (!bot) return false;
       setOverlay(null);

@@ -480,7 +480,7 @@ describe("wisp avatar mode", () => {
   });
 
   it.each(wispVariants)(
-    "renders the %s wisp variant with back/front strokes and core",
+    "renders the %s wisp variant in a 0..100 viewBox with organic pebble path, cubic stroke, and zero sparks",
     async (variant) => {
       reduceMotion = true;
       await render("idle", wisp({ variant }));
@@ -488,66 +488,109 @@ describe("wisp avatar mode", () => {
       expect(wrap.classList.contains("avatar-wisp")).toBe(true);
       expect(wrap.getAttribute("data-variant")).toBe(variant);
       expect(wrap.getAttribute("data-shape")).toBeNull();
-      expect(container.querySelector(".avatar-wisp-core")).not.toBeNull();
-      const strokes = container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path");
-      expect(strokes.length).toBeGreaterThan(0);
+      expect(container.querySelector("svg")!.getAttribute("viewBox")).toBe("0 0 100 100");
+      const core = container.querySelector(".avatar-wisp-core")!;
+      expect(core.tagName.toLowerCase()).toBe("path");
+      expect(core.getAttribute("d")).toMatch(/^M.* C.* Z$/);
+      expect(container.querySelectorAll(".avatar-wisp-back path")).toHaveLength(0);
+      expect(container.querySelector(".avatar-wisp-sparks")).toBeNull();
+      const strokes = container.querySelectorAll(".avatar-wisp-front path");
+      expect(strokes).toHaveLength(1);
+      expect(strokes[0].getAttribute("d")).toMatch(/^M.* C/);
     },
   );
 
   it("renders smooth, tapered, sketch, and dotted stroke styles distinctly", async () => {
     reduceMotion = true;
     await render("idle", wisp({ strokeStyle: "smooth" }));
-    const smoothPaths = [
-      ...container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path"),
-    ];
-    expect(smoothPaths.every((path) => path.getAttribute("fill") === "none")).toBe(true);
+    const smoothPaths = [...container.querySelectorAll(".avatar-wisp-front path")];
+    expect(smoothPaths).toHaveLength(1);
+    expect(smoothPaths[0].getAttribute("fill")).toBe("none");
+    expect(smoothPaths[0].getAttribute("d")).toMatch(/ C/);
 
     await render("idle", wisp({ strokeStyle: "tapered" }));
-    const taperedPaths = [
-      ...container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path"),
-    ];
-    expect(taperedPaths.length).toBeGreaterThan(0);
-    expect(taperedPaths.every((path) => path.getAttribute("fill") !== "none")).toBe(true);
-    expect(taperedPaths.every((path) => path.getAttribute("d")?.endsWith("Z"))).toBe(true);
+    const taperedPaths = [...container.querySelectorAll(".avatar-wisp-front path")];
+    expect(taperedPaths).toHaveLength(1);
+    expect(taperedPaths[0].getAttribute("fill")).not.toBe("none");
+    expect(taperedPaths[0].getAttribute("d")?.endsWith("Z")).toBe(true);
 
     await render("idle", wisp({ strokeStyle: "sketch" }));
-    const sketchPaths = [
-      ...container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path"),
-    ];
-    expect(sketchPaths.length).toBe(smoothPaths.length * 2);
+    const sketchPaths = [...container.querySelectorAll(".avatar-wisp-front path")];
+    expect(sketchPaths).toHaveLength(2);
+    expect(sketchPaths.every((path) => path.getAttribute("d")?.includes(" C"))).toBe(true);
 
     await render("idle", wisp({ strokeStyle: "dotted" }));
-    const dottedPaths = [
-      ...container.querySelectorAll(".avatar-wisp-back path, .avatar-wisp-front path"),
-    ];
-    expect(dottedPaths.every((path) => path.getAttribute("stroke-dasharray") !== null)).toBe(true);
+    const dottedPaths = [...container.querySelectorAll(".avatar-wisp-front path")];
+    expect(dottedPaths).toHaveLength(1);
+    expect(dottedPaths[0].getAttribute("stroke-dasharray")).toBe("0.1 8.8");
   });
 
-  it("supports solid, soft, ring, and none core styles plus custom inkColor", async () => {
+  it("supports solid, soft, ring, and none pebble core styles plus custom inkColor", async () => {
     reduceMotion = true;
     expect(wispCoreStyles).toEqual(["solid", "soft", "ring", "none"]);
 
     await render("idle", wisp({ coreStyle: "solid", color: "#F4F4F4" }));
     const solid = container.querySelector(".avatar-wisp-core")!;
+    expect(solid.tagName.toLowerCase()).toBe("path");
     expect(solid.getAttribute("fill")).toBe("#F4F4F4");
     expect(solid.getAttribute("stroke")).toBe("#cdcdcd");
 
     await render("idle", wisp({ coreStyle: "soft" }));
     expect(container.querySelector("defs radialGradient")).not.toBeNull();
-    expect(container.querySelector(".avatar-wisp-core")!.getAttribute("fill")).toMatch(
-      /^url\(#wisp-core-/,
-    );
+    const soft = container.querySelector(".avatar-wisp-core")!;
+    expect(soft.tagName.toLowerCase()).toBe("path");
+    expect(soft.getAttribute("fill")).toMatch(/^url\(#wisp-core-/);
+    expect(soft.getAttribute("transform")).toContain("scale(1.08)");
 
     await render("idle", wisp({ coreStyle: "ring" }));
     const ring = container.querySelector(".avatar-wisp-core")!;
+    expect(ring.tagName.toLowerCase()).toBe("path");
     expect(ring.getAttribute("fill")).toBe("none");
     expect(ring.getAttribute("stroke")).toBe("#D97757");
-    expect(ring.getAttribute("stroke-width")).toBe("4.5");
+    expect(ring.getAttribute("stroke-width")).toBe("3.8");
 
     await render("idle", wisp({ coreStyle: "none", inkColor: "#112233" }));
     expect(container.querySelector(".avatar-wisp-core")).toBeNull();
-    const firstStroke = container.querySelector(".avatar-wisp-back path, .avatar-wisp-front path")!;
+    const firstStroke = container.querySelector(".avatar-wisp-front path")!;
     expect(firstStroke.getAttribute("stroke")).toBe("#112233");
+  });
+
+  it("applies optical stroke thickening at small sizes and switches auto ink on dark surfaces", async () => {
+    reduceMotion = true;
+    try {
+      document.documentElement.dataset.theme = "light";
+      await render("idle", wisp({ color: "#D97757" }), { size: 24 });
+      let stroke = container.querySelector(".avatar-wisp-front path")!;
+      expect(Number(stroke.getAttribute("stroke-width"))).toBeCloseTo(5.8, 3);
+      expect(stroke.getAttribute("stroke")).toBe("#141413");
+
+      await render("idle", wisp({ color: "#D97757" }), { size: 40 });
+      stroke = container.querySelector(".avatar-wisp-front path")!;
+      expect(Number(stroke.getAttribute("stroke-width"))).toBeCloseTo(5.3, 3);
+
+      await render("idle", wisp({ color: "#D97757" }), { size: 64 });
+      stroke = container.querySelector(".avatar-wisp-front path")!;
+      expect(Number(stroke.getAttribute("stroke-width"))).toBeCloseTo(5.0, 3);
+
+      // Dark theme reactively switches terracotta auto ink to warm ivory via useDarkSurface(),
+      // while pale pebbles stay charcoal.
+      await act(async () => {
+        document.documentElement.dataset.theme = "dark";
+        await Promise.resolve();
+      });
+      expect(container.querySelector(".avatar-wisp-front path")!.getAttribute("stroke")).toBe(
+        "#FAF9F5",
+      );
+
+      await render("idle", wisp({ color: "#FFE45C" }), { size: 64 });
+      expect(container.querySelector(".avatar-wisp-front path")!.getAttribute("stroke")).toBe(
+        "#141413",
+      );
+    } finally {
+      await act(async () => {
+        delete document.documentElement.dataset.theme;
+      });
+    }
   });
 
   it("draws optional wisp eyes across styles and happy arcs when done", async () => {
@@ -778,7 +821,7 @@ describe("interactive tap-to-boop", () => {
     await advance(0.75);
     expect(frames.size).toBe(0);
 
-    // Keyboard Space/Enter also triggers boop on a wisp avatar, emitting radial burst sparks.
+    // Keyboard Space/Enter also triggers boop on a wisp avatar, hopping the pebble and stroke.
     await render(
       "failed",
       { mode: "wisp", variant: "loop", color: "#D97757", seed: 12 },
@@ -786,14 +829,14 @@ describe("interactive tap-to-boop", () => {
     );
     await advance(1.0);
     expect(frames.size).toBe(0);
-    const sparksBefore = container.querySelectorAll(".avatar-wisp-sparks > *").length;
+    const wispCoreBefore = container.querySelector(".avatar-wisp-core")!.getAttribute("d");
     await act(async () => {
       wrap.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(frames.size).toBeGreaterThan(0);
     await advance(0.08);
-    expect(container.querySelectorAll(".avatar-wisp-sparks > *").length).toBeGreaterThan(
-      sparksBefore,
+    expect(container.querySelector(".avatar-wisp-core")!.getAttribute("d")).not.toBe(
+      wispCoreBefore,
     );
     await advance(0.75);
     expect(frames.size).toBe(0);

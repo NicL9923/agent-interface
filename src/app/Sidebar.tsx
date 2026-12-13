@@ -15,7 +15,7 @@ import { NewMenu } from "./NewMenu";
 import { memberNames, roomFaces, roomPreview, type PendingGroup } from "./home-rooms";
 import { isUnread, type ReadThrough } from "./unread";
 import { AccountMenu, initials } from "./AccountMenu";
-import { mainBot } from "../shared/main-assistant";
+import { mainBot, pinnedBots } from "../shared/main-assistant";
 
 const BOT_ITEM_BASE =
   "bot-item flex w-full items-center rounded-[14px] border-0 text-left hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] [&.selected]:bg-accent-soft [&.selected:hover:enabled]:bg-accent-soft [&>span:nth-child(2)]:min-w-0 [&>span:nth-child(2)]:flex-1 [&_small]:mt-[5px] [&_small]:block [&_small]:truncate [&_small]:text-[0.6875rem] [&_small]:text-muted-text [&_small.bot-activity]:flex [&_small.bot-activity]:items-center [&_small.bot-activity]:gap-1.5 [&_small.bot-activity]:font-medium [&_small.bot-activity]:text-brand [&_small.bot-activity.state-blocked]:text-attention [&_small.bot-activity.state-failed]:text-danger [&_small.bot-activity.state-interrupted]:text-muted-text [&_small.bot-activity.state-waiting]:text-muted-text [&_strong]:block [&_strong]:truncate [&_strong]:text-sm [&_strong]:font-semibold";
@@ -119,21 +119,27 @@ export const Sidebar = memo(function Sidebar({
   onNewChannel?: () => void;
 }) {
   const prefs = boot.preferences;
-  // The main assistant leads home, above the pinned ones, with its topic channels nested underneath.
+  // The main assistant leads the pinned grid; its topic channels render flush in a Channels section.
   const main = mainBot(prefs, boot.bots);
   const channelRecords =
     main && Array.isArray(boot.channels)
-      ? boot.channels.filter((ch) => ch.parentBotId === main.id)
+      ? boot.channels.filter((ch) => ch.parentBotId === main.id && ch.botId !== main.id)
       : [];
   const channelById = new Map(channelRecords.map((ch) => [ch.botId, ch]));
-  const channelBots = channelRecords
-    .map((ch) => boot.bots.find((bot) => bot.id === ch.botId))
-    .filter((bot): bot is Bot => !!bot && bot !== main);
-  const others = boot.bots.filter((bot) => bot !== main && !channelById.has(bot.id));
-  const pinned = prefs.favorites
-    .map((id) => others.find((bot) => bot.id === id))
-    .filter((bot): bot is Bot => !!bot);
-  const unpinned = others.filter((bot) => !prefs.favorites.includes(bot.id));
+  const seenChannels = new Set<string>();
+  const channelBots: Bot[] = [];
+  for (const ch of channelRecords) {
+    if (seenChannels.has(ch.botId)) continue;
+    const bot = boot.bots.find((item) => item.id === ch.botId);
+    if (bot && bot !== main) {
+      seenChannels.add(ch.botId);
+      channelBots.push(bot);
+    }
+  }
+  const roster = boot.bots.filter((bot) => !seenChannels.has(bot.id));
+  const pinned = pinnedBots(prefs, roster);
+  const pinnedIds = new Set(pinned.map((bot) => bot.id));
+  const unpinned = roster.filter((bot) => !pinnedIds.has(bot.id));
   const suggestMain =
     !main && !prefs.mainSuggestionDismissed && !!onChooseMain && boot.bots.length > 0;
   const sections = prefs.sections
@@ -274,45 +280,6 @@ export const Sidebar = memo(function Sidebar({
       </header>
       <UpdateNotice update={update} />
       <div className="home-scroll relative -mx-4 min-h-0 flex-1 overflow-auto overscroll-contain px-4 pt-0 pb-4 phone:-mx-[18px] phone:px-[18px] phone:pb-6">
-        {main && (
-          <div className="home-main pt-1.5 pb-2.5" role="group" aria-label="Main assistant">
-            <MainRow {...rowProps(main)} />
-            {(onBrainDump || onNewChannel) && (
-              <div className="home-main-actions flex gap-1.5 px-1 pt-1.5">
-                {onBrainDump && (
-                  <Button
-                    className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs"
-                    onClick={onBrainDump}
-                  >
-                    <Icon name="sparkle" size={14} /> Brain dump
-                  </Button>
-                )}
-                {onNewChannel && (
-                  <Button
-                    className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs"
-                    onClick={onNewChannel}
-                  >
-                    <Icon name="plus" size={14} /> Channel
-                  </Button>
-                )}
-              </div>
-            )}
-            {channelBots.length > 0 && (
-              <ul
-                className="home-channels mt-1.5 ml-3 grid list-none gap-0.5 border-l border-line p-0 pl-2.5"
-                aria-label={`${main.name} channels`}
-              >
-                {channelBots.map((channelBot) => (
-                  <ChannelRow
-                    key={channelBot.id}
-                    {...rowProps(channelBot)}
-                    topic={channelById.get(channelBot.id)?.topic}
-                  />
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
         {suggestMain && (
           <section
             className="home-main-suggestion mt-1.5 mb-3.5 grid gap-2.5 rounded-2xl border border-dashed border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_35%,transparent)] p-3.5 [&_p]:m-0 [&_p]:text-sm [&_p]:leading-[1.5] [&_p]:text-ink"
@@ -336,9 +303,47 @@ export const Sidebar = memo(function Sidebar({
             aria-label="Pinned assistants"
           >
             {pinned.map((bot) => (
-              <PinnedRow key={bot.id} {...rowProps(bot)} />
+              <PinnedRow key={bot.id} {...rowProps(bot)} isMain={bot.id === main?.id} />
             ))}
           </ul>
+        )}
+        {main && (onBrainDump || onNewChannel) && (
+          <div
+            className="home-main-actions flex flex-wrap gap-2 px-1 pt-0 pb-3.5 phone:pb-3"
+            role="group"
+            aria-label="Main assistant actions"
+          >
+            {onBrainDump && (
+              <Button
+                className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs coarse:min-h-[44px] phone:min-h-[44px] phone:px-3.5 phone:text-sm"
+                onClick={onBrainDump}
+              >
+                <Icon name="sparkle" size={14} /> Brain dump
+              </Button>
+            )}
+            {onNewChannel && (
+              <Button
+                className="home-main-chip inline-flex min-h-[30px] items-center gap-[5px] rounded-full px-2.5 py-[5px] text-xs coarse:min-h-[44px] phone:min-h-[44px] phone:px-3.5 phone:text-sm"
+                onClick={onNewChannel}
+              >
+                <Icon name="plus" size={14} /> Channel
+              </Button>
+            )}
+          </div>
+        )}
+        {main && channelBots.length > 0 && (
+          <section className={BOT_SECTION_CLASS} aria-label={`${main.name} channels`}>
+            <h2>Channels</h2>
+            <ul className="home-channels m-0 grid list-none gap-0.5 p-0">
+              {channelBots.map((channelBot) => (
+                <ChannelRow
+                  key={channelBot.id}
+                  {...rowProps(channelBot)}
+                  topic={channelById.get(channelBot.id)?.topic}
+                />
+              ))}
+            </ul>
+          </section>
         )}
         <nav
           className="home-links flex flex-wrap gap-2 px-1 pt-0 pb-3.5 phone:pb-3 [&_button]:inline-flex [&_button]:items-center [&_button]:gap-[7px] [&_button]:rounded-full [&_button]:px-[13px] [&_button]:py-[7px] [&_button]:text-[0.8125rem] [&_button]:text-muted-text phone:[&_button]:min-h-10 phone:[&_button]:text-sm [&_button[aria-current='page']]:border-transparent [&_button[aria-current='page']]:bg-accent-soft [&_button[aria-current='page']]:text-ink [&_button[aria-current='page']_.icon]:text-brand"
@@ -512,54 +517,6 @@ const BotRow = memo(function BotRow(props: RowProps) {
   );
 }, sameRow);
 
-const MainRow = memo(function MainRow(props: RowProps) {
-  const { bot, selected, unread, activity, working, mobile, offline, handlers } = props;
-  return (
-    <RowMenu {...props}>
-      <Button
-        className={`${BOT_ITEM_BASE} main-bot flex w-full items-center gap-3.5 rounded-[18px] border p-3 text-left hover:enabled:bg-accent-soft [&_small]:line-clamp-2 [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] [&_small]:whitespace-normal [&_strong]:inline [&_strong]:text-base [&_strong]:leading-[1.4] ${selected ? "selected border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-accent-soft" : "border-[color-mix(in_srgb,var(--accent)_22%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_45%,transparent)]"}${unread ? " unread" : ""}`}
-        aria-current={selected ? "page" : undefined}
-        {...intent(bot.id, selected)}
-        onClick={() => handlers.onSelectBot(bot.id)}
-      >
-        <span className="pinned-avatar relative inline-flex" aria-hidden="true">
-          <Avatar
-            avatar={bot.avatar}
-            state={avatarState(activity)}
-            size={mobile ? 64 : 52}
-            name={bot.name}
-            botId={bot.id}
-            offline={offline}
-          />
-        </span>
-        <span className="bot-row-text min-w-0 flex-1">
-          <span className={BOT_ROW_TOP_CLASS}>
-            <span className="bot-row-name flex min-w-0 flex-[1_1_10ch] items-center gap-2">
-              <strong>{bot.name}</strong>
-              <span className="main-chip shrink-0 rounded-full bg-brand px-2 py-px text-[0.6875rem] leading-[1.6] font-[650] tracking-[0.02em] text-surface">
-                Main
-              </span>
-            </span>
-            {(unread || bot.lastMessage?.at) && (
-              <span className={BOT_ROW_META_CLASS}>
-                {unread && <UnreadMark />}
-                {bot.lastMessage?.at && <ListDate value={bot.lastMessage.at} />}
-              </span>
-            )}
-          </span>
-          <small className={working ? `bot-activity state-${activity}` : undefined}>
-            {working
-              ? offline
-                ? "Offline"
-                : stateLabels[activity]
-              : bot.lastMessage?.text || "Your main assistant"}
-          </small>
-        </span>
-      </Button>
-    </RowMenu>
-  );
-}, sameRow);
-
 const ChannelRow = memo(
   function ChannelRow(props: RowProps & { topic?: string }) {
     const { bot, topic, selected, unread, activity, working, offline, handlers } = props;
@@ -600,8 +557,11 @@ const ChannelRow = memo(
   sameExcept<RowProps & { topic?: string }>("bot", "preferences"),
 );
 
-const PinnedRow = memo(function PinnedRow(props: RowProps) {
-  const { bot, selected, unread, activity, mobile, offline, handlers } = props;
+type PinnedRowProps = RowProps & { isMain: boolean };
+const samePinnedRow = sameExcept<PinnedRowProps>("bot", "preferences");
+
+const PinnedRow = memo(function PinnedRow(props: PinnedRowProps) {
+  const { bot, isMain, selected, unread, activity, mobile, offline, handlers } = props;
   const showActivity = activity !== "idle" && activity !== "done" && activity !== "disconnected";
   return (
     <li>
@@ -622,11 +582,22 @@ const PinnedRow = memo(function PinnedRow(props: RowProps) {
               offline={offline}
             />
           </span>
-          <span className="pinned-copy grid w-full flex-1 [grid-template-rows:1fr_auto] gap-1 text-center">
+          <span className="pinned-copy flex w-full flex-1 flex-col items-center gap-1 text-center">
             <span className="pinned-name block max-w-full overflow-hidden text-[0.8125rem] leading-[1.3] font-semibold whitespace-normal text-ink [overflow-wrap:anywhere] phone:text-[0.9375rem] [&_.unread-mark]:mr-[5px] [&_.unread-mark]:inline-block [&_.unread-mark]:align-[1px]">
               {unread && <UnreadMark />}
               {bot.name}
             </span>
+            {isMain && (
+              <>
+                <span
+                  className={`main-chip inline-flex shrink-0 items-center justify-center rounded-full px-1.5 py-0.5 text-[0.6875rem] leading-none font-[650] tracking-[0.04em] whitespace-nowrap uppercase ${selected ? "bg-brand text-surface" : "bg-accent-soft text-brand"}`}
+                  aria-hidden="true"
+                >
+                  MAIN
+                </span>
+                <span className="sr-only">, main assistant</span>
+              </>
+            )}
             <small
               className={`pinned-activity mt-0 min-h-[1.3em] justify-center leading-[1.3] whitespace-normal [overflow-wrap:anywhere] phone:text-[0.8125rem] ${showActivity ? `bot-activity state-${activity}` : ""}${activity === "disconnected" ? " text-muted-text" : ""}`}
             >
@@ -637,7 +608,7 @@ const PinnedRow = memo(function PinnedRow(props: RowProps) {
       </RowMenu>
     </li>
   );
-}, sameRow);
+}, samePinnedRow);
 
 type RoomRowProps = {
   room: GroupRoom;

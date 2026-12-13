@@ -47,14 +47,18 @@ extension WidgetSnapshot {
     at now: Date,
     activeRuns: [String: String] = [:]
   ) {
-    let favorites = Set(bootstrap.preferences.favorites)
+    let pinnedOrder = Dictionary(
+      uniqueKeysWithValues: bootstrap.preferences.pinnedAssistants(bootstrap.bots).enumerated().map { ($1.id, $0) }
+    )
     self.init(scope: scope, generatedAt: now, assistants: bootstrap.bots.map { bot in
       let working = bot.activity == .thinking || bot.activity == .working
+      let pinnedRank = pinnedOrder[bot.id]
       return Assistant(
         id: bot.id, name: bot.name, activity: bot.activity.rawValue,
         lastMessage: bot.lastMessage.map { String($0.text.prefix(200)) },
         lastMessageAt: bot.lastMessage?.at.flatMap(ServerDate.parse),
-        color: bot.avatar?.mode == .portrait ? nil : bot.avatar?.color, pinned: favorites.contains(bot.id),
+        color: bot.avatar?.mode == .portrait ? nil : bot.avatar?.color, pinned: pinnedRank != nil,
+        pinnedRank: pinnedRank,
         runId: working ? activeRuns[bot.id] : nil)
     })
   }

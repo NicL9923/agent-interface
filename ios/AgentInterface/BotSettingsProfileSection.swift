@@ -482,7 +482,8 @@ extension BotSettingsView {
   }
 
   var wispInkColorSection: some View {
-    let fallback = AvatarStyle.defaultWispInk(avatar.color ?? "#D97757")
+    let fallback = AvatarStyle.defaultWispInk(
+      avatar.color ?? "#D97757", darkSurface: scheme == .dark)
     let isAuto = avatar.inkColor == nil
     let isCustom =
       avatar.inkColor != nil
@@ -861,8 +862,8 @@ private struct WispInkSwatch: Identifiable, Sendable {
 }
 
 private let wispInkSwatches: [WispInkSwatch] = [
-  WispInkSwatch(hex: "#282C27", label: "Charcoal"),
-  WispInkSwatch(hex: "#FAF8F2", label: "Cream"),
+  WispInkSwatch(hex: "#141413", label: "Charcoal"),
+  WispInkSwatch(hex: "#FAF9F5", label: "Cream"),
   WispInkSwatch(hex: "#1084FE", label: "Cobalt"),
   WispInkSwatch(hex: "#E5A024", label: "Gold"),
   WispInkSwatch(hex: "#E05A47", label: "Coral"),

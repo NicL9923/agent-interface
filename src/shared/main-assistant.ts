@@ -112,8 +112,30 @@ export function isSilentAnswer(text: string | undefined | null) {
 }
 
 /** The assistant this person made their main one, when it is still on their home. */
-export function mainBot(preferences: Pick<Preferences, "mainBotId">, bots: Bot[]) {
+export function mainBot(preferences: Pick<Preferences, "mainBotId">, bots: readonly Bot[]) {
   return preferences.mainBotId ? bots.find((bot) => bot.id === preferences.mainBotId) : undefined;
+}
+
+/**
+ * Pinned assistants in home order: the main assistant first (when present in `bots`), followed by
+ * saved favorites in pin order, deduplicated and excluding the main assistant.
+ */
+export function pinnedBots(
+  preferences: Pick<Preferences, "mainBotId" | "favorites">,
+  bots: readonly Bot[],
+): Bot[] {
+  const main = mainBot(preferences, bots);
+  const seen = new Set<string>(main ? [main.id] : []);
+  const result: Bot[] = main ? [main] : [];
+  for (const id of preferences.favorites) {
+    if (seen.has(id)) continue;
+    const bot = bots.find((item) => item.id === id);
+    if (bot) {
+      seen.add(id);
+      result.push(bot);
+    }
+  }
+  return result;
 }
 
 /**

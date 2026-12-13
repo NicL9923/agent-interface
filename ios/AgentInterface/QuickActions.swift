@@ -40,8 +40,7 @@ import UIKit
 
   /// Main assistant first, then the first pinned assistant in home order. Nil when none are pinned.
   static func preferredAssistant(in bootstrap: Bootstrap) -> Bot? {
-    if let main = bootstrap.preferences.mainAssistant(bootstrap.bots) { return main }
-    return bootstrap.preferences.pinnedAssistants(bootstrap.bots).first
+    bootstrap.preferences.pinnedAssistants(bootstrap.bots).first
   }
 
   /// Publishes dynamic Home Screen shortcuts to `UIApplication`. No-op during unit tests. Setting

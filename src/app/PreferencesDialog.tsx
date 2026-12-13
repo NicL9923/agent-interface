@@ -685,7 +685,9 @@ function SectionList({
   const { sections } = preferences;
   const members = (section: Section) => {
     const known = section.botIds.filter((id) => bots.some((bot) => bot.id === id));
-    const pinned = known.filter((id) => preferences.favorites.includes(id)).length;
+    const pinned = known.filter(
+      (id) => id === preferences.mainBotId || preferences.favorites.includes(id),
+    ).length;
     return known.length ? (
       <>
         {assistants(known.length)}
@@ -908,6 +910,7 @@ function SectionPage({
       <div className="settings-group" role="group" aria-label={`Assistants in ${section.name}`}>
         {bots.map((bot) => {
           const elsewhere = sectionOf(preferences, bot.id);
+          const isMain = preferences.mainBotId === bot.id;
           return (
             <BotChoice
               key={bot.id}
@@ -916,7 +919,11 @@ function SectionPage({
               detail={
                 [
                   elsewhere && elsewhere.id !== section.id ? `In ${elsewhere.name}` : undefined,
-                  preferences.favorites.includes(bot.id) ? "Pinned on home" : undefined,
+                  isMain
+                    ? "Main assistant · Pinned on home"
+                    : preferences.favorites.includes(bot.id)
+                      ? "Pinned on home"
+                      : undefined,
                 ]
                   .filter(Boolean)
                   .join(" · ") || undefined

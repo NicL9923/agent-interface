@@ -17,16 +17,49 @@ import XCTest
     XCTAssertNil(MainAssistant.ineligibleReason(try bot("sage"), userId: "mom"))
   }
 
-  func testHomeShowsTheMainAssistantOnlyOnItsOwnRow() throws {
+  func testHomePutsTheMainAssistantFirstInPinnedAndRestoresPriorPositionOnClear() throws {
     let bots = try [bot("ranch", shared: true, owner: nil), bot("sage"), bot("notes")]
-    var preferences = try JSONDecoder().decode(Preferences.self, from: Data(#"{"presentation":"simple","theme":"system","favorites":["sage","ranch"],"sections":[],"followBots":[],"mainBotId":"sage"}"#.utf8))
+    var preferences = try JSONDecoder().decode(Preferences.self, from: Data(#"{"presentation":"simple","theme":"system","favorites":["ranch","sage"],"sections":[{"id":"daily","name":"Daily","botIds":["sage","notes"]}],"followBots":[],"mainBotId":"sage"}"#.utf8))
     XCTAssertEqual(preferences.mainAssistant(bots)?.id, "sage")
-    XCTAssertEqual(preferences.pinnedAssistants(bots).map(\.id), ["ranch"])
+    // Main leads pinned even when later in favorites, and is excluded from groups/sections.
+    XCTAssertEqual(preferences.pinnedAssistants(bots).map(\.id), ["sage", "ranch"])
     XCTAssertEqual(preferences.assistantGroups(bots).flatMap(\.bots).map(\.id), ["notes"])
+    // Main alone (0 other favorites) still renders in pinned; unpinned ranch moves to remaining.
+    preferences.favorites = []
+    XCTAssertEqual(preferences.pinnedAssistants(bots).map(\.id), ["sage"])
+    XCTAssertEqual(preferences.assistantGroups(bots).flatMap(\.bots).map(\.id), ["notes", "ranch"])
+    // Clearing main restores its saved section automatically.
+    preferences.mainBotId = nil
+    XCTAssertTrue(preferences.pinnedAssistants(bots).isEmpty)
+    XCTAssertEqual(preferences.assistantGroups(bots).first?.bots.map(\.id), ["sage", "notes"])
+    // Clearing main when it was in favorites restores its prior favorite position.
+    preferences.favorites = ["ranch", "sage"]
+    XCTAssertEqual(preferences.pinnedAssistants(bots).map(\.id), ["ranch", "sage"])
     // A main assistant this person can no longer see is not shown.
     preferences.mainBotId = "gone"
     XCTAssertNil(preferences.mainAssistant(bots))
-    XCTAssertEqual(preferences.pinnedAssistants(bots).map(\.id), ["sage", "ranch"])
+    XCTAssertEqual(preferences.pinnedAssistants(bots).map(\.id), ["ranch", "sage"])
+  }
+
+  func testWidgetSnapshotTreatsMainAsPinnedFirstWhilePreservingAttentionAndWorkingPriority() throws {
+    let boot = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
+      {"user":{"id":"mom","name":"Mom","email":"m@example.test"},"household":[],
+       "preferences":{"presentation":"simple","theme":"system","favorites":["ranch"],"sections":[],"followBots":[],"mainBotId":"sage"},
+       "bots":[
+         {"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"idle","lastMessage":{"text":"Newer","at":"2026-12-01T12:05:00Z"}},
+         {"id":"sage","name":"Sage","model":"m","shared":false,"ownerId":"mom","activity":"idle","lastMessage":{"text":"Older","at":"2026-12-01T12:00:00Z"}},
+         {"id":"worker","name":"Worker","model":"m","shared":true,"activity":"working"},
+         {"id":"alert","name":"Alert","model":"m","shared":true,"activity":"waiting"},
+         {"id":"other","name":"Other","model":"m","shared":true,"activity":"idle","lastMessage":{"text":"Latest","at":"2026-12-01T12:10:00Z"}}
+       ],
+       "capabilities":{},"connection":{"connected":true}}
+      """#.utf8))
+    let snapshot = WidgetSnapshot(bootstrap: boot, scope: "mom", at: Date(timeIntervalSince1970: 1_800_000_000))
+    let sage = try XCTUnwrap(snapshot.assistants.first { $0.id == "sage" })
+    XCTAssertTrue(sage.pinned)
+    XCTAssertEqual(sage.pinnedRank, 0)
+    // Attention -> working -> pinned (main first even if older, then favorite order) -> recent.
+    XCTAssertEqual(snapshot.ordered.map(\.id), ["alert", "worker", "sage", "ranch", "other"])
   }
 
   func testOlderServersPreferencesDecodeWithoutAMainAssistant() throws {
