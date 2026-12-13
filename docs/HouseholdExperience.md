@@ -40,8 +40,9 @@ confirms first and turns off its check-ins before others can read its chat.
 ### Check-ins
 
 **Check in with me** (off by default) runs one managed interval routine named Check-ins every 1
-to 4 hours (default 2). Its instructions include the member's timezone, tell it to stay silent
-overnight and reply `[SILENT]` when nothing needs attention soon. Silent, failed, or stopped
+to 4 hours (default 2). The scheduler skips checks and deliveries from 10 PM until 7 AM
+in the member's timezone. Checks consider due follow-ups and the last three alerts delivered
+in 24 hours to avoid repeating news. The assistant replies `[SILENT]` when nothing needs attention. Silent, failed, or stopped
 check-ins send no notification, unread dot, or Today entry (failed check-ins show a run card in
 chat; non-silent ones post a message). Check-ins do not appear in Today's scheduled work.
 
@@ -72,6 +73,13 @@ Today shows pending confirmations and questions, current work, tracked tasks, re
 since you last caught up, and recent attachments. **Mark caught up** advances the account's read
 marker across web and iOS using the page's durable event frontier so late-arriving completions
 stay unread; marking a page loads the next when more wait.
+
+Use the summary to jump to decisions, due follow-ups and completed results. A task can count
+as both due and needing a decision. **Ready to review** keeps email drafts and calendar proposals
+linked to their original replies. An explicit email revision replaces its predecessor and shows
+changes. **Mark reviewed** clears only your copy across devices. It sends nothing and creates
+no event. **Mark caught up** leaves outstanding reviews alone. Older proposals appear gradually
+as Today indexes previous chats. The morning brief uses the scheduled timezone's current date.
 
 Unreachable assistants show unknown activity while keeping loaded results visible with a stale
 notice. Today refreshes every 30 seconds while open and active (and once on return; pull to
@@ -126,6 +134,9 @@ echo cancellation and ends if a phone call or another app takes audio.
 Assistant settings > **Memory & learning** edits the assistant's SQLite notes and user facts with
 optimistic revision guards so concurrent changes are never silently overwritten. Personal
 assistant memory is visible only to its owner. Saved edits take effect at the next turn boundary.
+When space runs short, matching words in your question or scheduled follow-up titles help select
+relevant facts. Shared personal memory includes only active user facts from participating personal
+assistants with the same owner.
 
 ## Confirmations, questions and steering
 
@@ -232,6 +243,8 @@ when scheduled. Check the history before starting another trial if the outcome i
   `/api/tasks` (surfaced in Today with `working`, `needs_input`, `ready_for_review`, and `done`
   states). Only household members can complete or reopen tasks. The sender can retry
   unconfirmed or failed assignments from Today without adding feedback twice.
+  Schedule, change or clear a follow-up in Today. Follow-ups appear when due and inform the
+  assistant's enabled check-ins and morning brief. For an exact-time alert, use an alarm.
 - **Memory & skills:** Assistant settings > **Memory & learning** manages editable SQLite memory
   and skills injected into the assistant's system prompt.
 - **Routine Advanced options:** select skills, provider/model pin, toolsets, scripts, script-only

@@ -97,6 +97,7 @@ type ApiRouteContractEntry = { fixture: string } | { exempt: ApiRouteExemption }
  */
 const apiRouteManifest = {
   "GET /today": { fixture: "today" },
+  "PUT /today/reviewed": { fixture: "today-reviewed" },
   "PUT /today/seen": { fixture: "today-seen" },
   "GET /search": { fixture: "search" },
   "GET /bots/:botId/history/:sessionId": { fixture: "history" },
@@ -1599,17 +1600,51 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       files: [generated],
     } satisfies RuntimeEvent;
     store.events.recordEvents([event], "cursor-1");
+    await record("deliverables", "GET", "/api/deliverables");
     simulateArchiveOffline = true;
+    await record("automations", "GET", "/api/automations");
+    const email = {
+      id: "pickup",
+      type: "email",
+      title: "Arrange pickup",
+      to: ["coop@example.test"],
+      body: "Can we collect the plants on Friday?",
+    };
+    const gardenDrafts = [
+      [email],
+      [
+        {
+          ...email,
+          id: "pickup2__revises__pickup",
+          body: "Can we collect the plants on Saturday?",
+        },
+        { type: "event", id: "visit", title: "Collect plants", start: "2026-10-03T10:00:00-05:00" },
+      ],
+    ];
+    store.transcripts.appendMessages(
+      "garden",
+      gardenDrafts.map((cards, i) => ({
+        id: `garden-draft-${i}`,
+        role: "assistant" as const,
+        text: "Drafts ready.\n```agent-ui\n" + JSON.stringify({ version: 1, cards }) + "\n```",
+        createdAt: at(i ? "11:59" : "11:58"),
+      })),
+      "harness",
+    );
     const today = (await record("today", "GET", "/api/today")) as {
       generatedAt: string;
       frontier: string;
     };
+    await record("today-reviewed", "PUT", "/api/today/reviewed", {
+      botId: "garden",
+      messageId: "garden-draft-1",
+      cardId: "pickup2__revises__pickup",
+    });
     await record("today-seen", "PUT", "/api/today/seen", {
       seenAt: today.generatedAt,
       frontier: today.frontier,
     });
     await record("search", "GET", "/api/search?q=dinners");
-    await record("automations", "GET", "/api/automations");
     simulateArchiveOffline = false;
 
     // Native profile memory (WildBots SQLite store).
@@ -1845,7 +1880,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       sessionId: "household",
     });
 
-    // Mac Link, tasks, confirmations, deliverables, main assistant preferences, channels, bot create.
+    // Mac Link, tasks, confirmations, main assistant preferences, channels, bot create.
     const enrolledMac = store.macs.enroll("local-one", {
       name: "Household MacBook",
       model: "Mac16,7",
@@ -1872,9 +1907,13 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       { revision: seededTask.revision, summary: "Co-op is $14 cheaper this week." },
       { id: "bot:household", allowComplete: false },
     );
+    const scheduled = await record("task-follow-up", "PATCH", `/api/tasks/${seededTask.id}`, {
+      revision: reviewedTask.revision,
+      followUpAt: "2026-10-02T14:30:00.000Z",
+    });
     await record("tasks", "GET", "/api/tasks");
     await record("task-update", "PATCH", `/api/tasks/${seededTask.id}`, {
-      revision: reviewedTask.revision,
+      revision: scheduled.task.revision,
       status: "done",
     });
     await record("task-create", "POST", "/api/tasks", {
@@ -1900,8 +1939,6 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       `/api/bots/household/confirmations/${seededConfirmation.id}`,
       { decision: "approved", note: "Go ahead" },
     );
-
-    await record("deliverables", "GET", "/api/deliverables");
 
     await record("preferences-main", "PUT", "/api/preferences/main", { botId: "garden" });
     await record("preferences-check-ins", "PUT", "/api/preferences/check-ins", {

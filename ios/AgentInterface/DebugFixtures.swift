@@ -439,6 +439,26 @@
     /// AGENT_INTERFACE_UI_HANDOFF: an assistant's computer handoff until it is handed back or declined.
     nonisolated(unsafe) static var handoffOpen = true
     nonisolated(unsafe) static var trackedTasks: [[String: Any]] = []
+    nonisolated(unsafe) static var reviewedCards = Set<String>()
+    nonisolated(unsafe) static var failedReview = false
+    static func reviewOverview() -> [String: Any] {
+      let previous: [String: Any] = ["type": "email", "id": "pickup", "title": "Pickup", "body": "Meet Friday"]
+      let email: [String: Any] = ["type": "email", "id": "pickup2__revises__pickup", "title": "Pickup", "body": "Meet Saturday"]
+      let event: [String: Any] = ["type": "event", "id": "visit", "title": "Farm visit", "start": "2026-10-03T10:00:00-05:00"]
+      let source: [String: Any] = ["botId": "ranch", "botName": "Ranch hand", "messageId": "fixture-cards", "createdAt": "2026-10-01T13:00:00Z"]
+      let drafts = [email, event].compactMap { card -> [String: Any]? in
+        guard let id = card["id"] as? String, !reviewedCards.contains(id) else { return nil }
+        var draft = source
+        draft["card"] = card
+        if id != "visit" { draft["previous"] = previous }
+        return draft
+      }
+      var brief = source
+      brief["text"] = "Plans for this week.\n```agent-ui\n{\"cards\":[]}\n```"
+      brief["cards"] = [email, event]
+      return ["readyDrafts": drafts, "morningBrief": brief, "items": [], "events": [], "unavailableBots": [],
+        "generatedAt": "2026-10-01T13:30:00Z", "since": todaySince, "frontier": "0", "hasMore": false]
+    }
     nonisolated(unsafe) static var todayReads = 0
     nonisolated(unsafe) static var todayFrontier = "0"
     nonisolated(unsafe) static var todaySince = "2026-09-30T13:30:00Z"
@@ -996,11 +1016,24 @@
       } else if path == "/api/tasks/tracked-1", method == "PATCH", var task = Self.trackedTasks.first,
         let revision = task["revision"] as? Int, revision == body["revision"] as? Int {
         task["revision"] = revision + 1
-        task["status"] = body["reopen"] as? Bool == true ? "working" : body["status"] as? String
+        if let followUp = body["followUpAt"] { task["followUpAt"] = followUp }
+        if body["reopen"] as? Bool == true { task["status"] = "working" }
+        else if let next = body["status"] as? String { task["status"] = next }
         Self.trackedTasks[0] = task
         object = ["task": task]
       } else if path == "/api/tasks", method == "GET", request.url?.query == "status=done" {
         object = ["tasks": Self.trackedTasks.filter { $0["status"] as? String == "done" }]
+      } else if path == "/api/today", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_TODAY_REVIEW"] == "1" {
+        object = Self.reviewOverview()
+      } else if path == "/api/today/reviewed", method == "PUT" {
+        if body["botId"] as? String != "ranch" || body["messageId"] as? String != "fixture-cards" {
+          status = 400; object = ["error": "Unexpected source"]
+        } else if !Self.failedReview {
+          Self.failedReview = true
+          status = 409; object = ["error": "Review unavailable. Try again."]
+        } else if let id = body["cardId"] as? String {
+          Self.reviewedCards.insert(id)
+        }
       } else if path == "/api/today", let overview = Self.designFixture?["overview"] {
         // Design-only transport states. A pending response lets the tour capture real loading UI.
         if Self.designFixture?["mode"] as? String == "loading" { return }

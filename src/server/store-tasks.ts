@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import {
   BOT_TASK_STATUSES,
@@ -10,6 +11,15 @@ import {
   type TaskDelivery,
 } from "../shared/tasks.js";
 import type { StoreDatabase } from "./store-database.js";
+
+export const followUpAtSchema = z.iso.datetime({ offset: true }).nullish();
+
+function followUpMillis(value: string | null | undefined) {
+  if (value == null) return null;
+  if (!followUpAtSchema.safeParse(value).success)
+    throw new InvalidInput("Provide followUpAt as an ISO timestamp with Z or a UTC offset.");
+  return Date.parse(value);
+}
 
 function staleTask() {
   return new Conflict(
@@ -29,6 +39,7 @@ type TaskRow = {
   notes: string;
   status: TaskStatus;
   summary: string | null;
+  follow_up_at: number | null;
   source_message_id: string | null;
   created_by: string;
   created_at: number;
@@ -48,6 +59,7 @@ function toTask(row: TaskRow): NativeTask {
     notes: row.notes,
     status: row.status,
     summary: row.summary,
+    followUpAt: row.follow_up_at === null ? null : new Date(row.follow_up_at).toISOString(),
     sourceMessageId: row.source_message_id,
     createdBy: row.created_by,
     createdAt: new Date(row.created_at).toISOString(),
@@ -72,7 +84,12 @@ export class TaskRepository {
 
   listForBots(
     botIds: readonly string[],
-    options: { status?: TaskStatus | "open"; limit?: number; forAssistant?: boolean } = {},
+    options: {
+      status?: TaskStatus | "open";
+      limit?: number;
+      forAssistant?: boolean;
+      now?: number;
+    } = {},
   ): NativeTask[] {
     if (!botIds.length) return [];
     const placeholders = botIds.map(() => "?").join(",");
@@ -87,12 +104,13 @@ export class TaskRepository {
     }
     if (options.forAssistant)
       filter += " AND (delivery_state IS NULL OR delivery_state='accepted')";
-    params.push(limit);
+    params.push(options.now ?? Date.now(), limit);
     const rows = this.db
       .prepare(
         `SELECT * FROM native_tasks
          WHERE bot_id IN (${placeholders})${filter}
          ORDER BY
+           CASE WHEN status<>'done' AND follow_up_at<=? THEN follow_up_at END ASC NULLS LAST,
            CASE status
              WHEN 'ready_for_review' THEN 0
              WHEN 'needs_input' THEN 1
@@ -112,6 +130,7 @@ export class TaskRepository {
     title: string;
     notes?: string;
     status?: BotTaskStatus;
+    followUpAt?: string | null;
     sourceMessageId?: string | null;
     createdBy: string;
     now?: number;
@@ -131,8 +150,8 @@ export class TaskRepository {
     this.db
       .prepare(
         `INSERT INTO native_tasks(
-          id,bot_id,title,notes,status,summary,source_message_id,created_by,created_at,updated_at,completed_at,completed_by
-        ) VALUES(?,?,?,?,?,NULL,?,?,?,?,NULL,NULL)`,
+          id,bot_id,title,notes,status,summary,follow_up_at,source_message_id,created_by,created_at,updated_at,completed_at,completed_by
+        ) VALUES(?,?,?,?,?,NULL,?,?,?,?,?,NULL,NULL)`,
       )
       .run(
         id,
@@ -140,6 +159,7 @@ export class TaskRepository {
         title,
         notes,
         status,
+        followUpMillis(input.followUpAt),
         input.sourceMessageId ?? null,
         input.createdBy,
         now,
@@ -161,6 +181,7 @@ export class TaskRepository {
       notes?: string;
       status?: TaskStatus;
       summary?: string | null;
+      followUpAt?: string | null;
       feedback?: string;
     },
     actor: { id: string; allowComplete: boolean; expectedBotId?: string; now?: number },
@@ -210,16 +231,29 @@ export class TaskRepository {
           ? null
           : patch.summary.trim().slice(0, TASK_LIMITS.summaryMax) || null;
     const now = actor.now ?? Date.now();
+    const followUpAt =
+      patch.followUpAt === undefined ? existing.follow_up_at : followUpMillis(patch.followUpAt);
     const completedAt = status === "done" ? (existing.completed_at ?? now) : null;
     const completedBy = status === "done" ? (existing.completed_by ?? actor.id) : null;
     const changed = this.db
       .prepare(
         `UPDATE native_tasks
-         SET title=?,notes=?,status=?,summary=?,updated_at=?,completed_at=?,completed_by=?,
+         SET title=?,notes=?,status=?,summary=?,follow_up_at=?,updated_at=?,completed_at=?,completed_by=?,
            revision=revision+1, delivery_state=NULL, delivery_sender=NULL, delivery_text=NULL
          WHERE id=? AND revision=?`,
       )
-      .run(title, notes, status, summary, now, completedAt, completedBy, id, patch.revision);
+      .run(
+        title,
+        notes,
+        status,
+        summary,
+        followUpAt,
+        now,
+        completedAt,
+        completedBy,
+        id,
+        patch.revision,
+      );
     if (!changed.changes) throw staleTask();
     return this.get(id)!;
   }
@@ -247,15 +281,24 @@ export class TaskRepository {
     };
   }
 
-  settleDelivery(id: string, revision: number, delivery: TaskDelivery) {
+  settleDelivery(id: string, revision: number, delivery: TaskDelivery, messageId?: string) {
     // Rejected and interrupted requests can have terminal queue receipts. Retry those with a new ID, but preserve the key for unknown outcomes.
     // A delayed failure cannot undo another retry's acceptance or resurrect a completed task.
     this.db
       .prepare(`UPDATE native_tasks SET revision=revision+?, delivery_state=?,
+      source_message_id=COALESCE(source_message_id,?),
       delivery_sender=CASE WHEN ?='accepted' THEN NULL ELSE delivery_sender END,
       delivery_text=CASE WHEN ?='accepted' THEN NULL ELSE delivery_text END
       WHERE id=? AND revision=? AND delivery_text IS NOT NULL`)
-      .run(Number(delivery === "failed"), delivery, delivery, delivery, id, revision);
+      .run(
+        Number(delivery === "failed"),
+        delivery,
+        delivery === "accepted" ? (messageId ?? null) : null,
+        delivery,
+        delivery,
+        id,
+        revision,
+      );
     const task = this.get(id);
     if (!task) throw new NotFound("Task not found.");
     return task;

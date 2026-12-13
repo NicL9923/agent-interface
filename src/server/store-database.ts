@@ -255,6 +255,30 @@ const additions = `
     last_mismatch_at INTEGER
   );
   -- END transcripts
+  -- Today keeps pointers only. Replacing or deleting a transcript row removes its index entries.
+  CREATE TABLE IF NOT EXISTS today_cards(
+    bot_id TEXT NOT NULL, seq INTEGER NOT NULL, position INTEGER NOT NULL,
+    message_id TEXT NOT NULL, card_id TEXT NOT NULL, draft TEXT, revises TEXT,
+    PRIMARY KEY(bot_id,seq,position),
+    FOREIGN KEY(bot_id,seq) REFERENCES transcript_messages(bot_id,seq) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS today_cards_lineage ON today_cards(bot_id,draft,seq,position);
+  CREATE INDEX IF NOT EXISTS today_cards_revises ON today_cards(bot_id,revises,seq,position);
+  CREATE TABLE IF NOT EXISTS today_briefs(
+    bot_id TEXT NOT NULL, seq INTEGER NOT NULL, created_ms INTEGER NOT NULL, routine_id TEXT,
+    PRIMARY KEY(bot_id,seq),
+    FOREIGN KEY(bot_id,seq) REFERENCES transcript_messages(bot_id,seq) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS today_briefs_time ON today_briefs(bot_id,created_ms);
+  CREATE TABLE IF NOT EXISTS today_reviewed(
+    bot_id TEXT NOT NULL, message_id TEXT NOT NULL, card_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY(bot_id,message_id,card_id,user_id)
+  );
+  -- A one-time high-water mark per existing chat. New replies are indexed as they are written.
+  CREATE TABLE IF NOT EXISTS today_backfill AS
+    SELECT bot_id,last_allocated_seq AS through_seq FROM transcript_sync WHERE last_allocated_seq>0;
+  CREATE INDEX IF NOT EXISTS today_backfill_bot ON today_backfill(bot_id);
   -- BEGIN native_groups
   -- Group chats among native assistants that WildBots runs directly. Member IDs are
   -- a JSON array of managed bot IDs; a message's round is the bot turn that wrote it (0 for people).
@@ -567,6 +591,7 @@ function migrateTrackedTasks(db: DatabaseSync) {
   addColumn(db, "native_tasks", "delivery_state", "TEXT");
   addColumn(db, "native_tasks", "delivery_sender", "TEXT");
   addColumn(db, "native_tasks", "delivery_text", "TEXT");
+  addColumn(db, "native_tasks", "follow_up_at", "INTEGER");
 }
 // Trial receipts outlive their routine's run history, which cascades on routine deletion.
 function migrateRoutineReceipts(db: DatabaseSync) {

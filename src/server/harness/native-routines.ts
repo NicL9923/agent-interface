@@ -6,6 +6,7 @@ import { isSilentAnswer } from "../../shared/main-assistant.js";
 import { formatCronDeliveryPrefix, type RoutineRunStatus } from "../../shared/routine-runs.js";
 import type { FileRef, Routine } from "../../shared/types.js";
 import { roomLeaks } from "../collaboration.js";
+import { managedRoutinePrompt } from "../main-assistant.js";
 import { formatRoutineSchedule, parseNativeSchedule } from "../native-routine-schedule.js";
 import { NativeScheduler } from "../scheduler.js";
 import {
@@ -155,6 +156,8 @@ export function createNativeRoutinesService({
 
   const scheduler = new NativeScheduler(store.nativeRoutines, {
     tickIntervalMs: 15_000,
+    managedQuietHours: (routine) =>
+      store.checkIns.isCheckIn(routine.botId, routine.id) ? { start: "22:00", end: "07:00" } : null,
     executeRun: async (routine, run, signal) => {
       const bot = requireBot(routine.botId);
       const cwd = await cwdFor(bot);
@@ -172,9 +175,10 @@ export function createNativeRoutinesService({
         scriptOutput = redactText(bot.id, output);
         if (!routine.prompt.trim()) return scriptOutput;
       }
+      const prompt = managedRoutinePrompt(store, routine) ?? routine.prompt;
       const promptText = scriptOutput
-        ? `[Script output for routine "${routine.name}"]\n${scriptOutput}\n\n${routine.prompt}`
-        : routine.prompt;
+        ? `[Script output for routine "${routine.name}"]\n${scriptOutput}\n\n${prompt}`
+        : prompt;
       try {
         return await runRoutinePrompt(routine, promptText, signal, (files) => {
           if (files.length) {

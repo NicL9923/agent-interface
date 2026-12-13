@@ -56,6 +56,8 @@ export type SecretInputOutcome =
 export interface WildbotsMcpOptions {
   store: Pick<Store, "managedBots" | "presentations">;
   secrets: SecretRepository;
+  /** Runs before invoking a tool, even if the provider never reports its execution. */
+  onToolDispatch?: (context: McpBotContext) => void;
   onSecretRequest?: (
     request: SecretInputRequest,
     signal: AbortSignal,
@@ -435,6 +437,7 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
     try {
       signal.throwIfAborted();
       assertSession(context);
+      options.onToolDispatch?.(context);
       const result = tool.provider
         ? await tool.provider.callTool(context, params.name, args, signal)
         : textResult(await builtIns.get(params.name)!.call(context, args, signal));

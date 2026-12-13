@@ -122,6 +122,7 @@ interface BlockContext {
   live: boolean;
   breaks: boolean;
   readOnlyCards: boolean;
+  hideInteractive: boolean;
   actionableIds: Set<string>;
   botId?: string;
   messageId?: string;
@@ -161,6 +162,11 @@ function FencedBlock({ block, context }: { block: CodeNode; context: BlockContex
   const code = block.value;
   const language = block.lang || undefined;
   const exactLanguage = block.fenced ? block.info : language;
+  if (
+    context.hideInteractive &&
+    (exactLanguage === "agent-ui" || exactLanguage === "wildbots-html")
+  )
+    return null;
   const closed = block.fenced && block.closed;
   if (context.live && !closed) {
     if (exactLanguage === "wildbots-html" && context.inlineUi) {
@@ -969,6 +975,8 @@ type MessageMarkdownProps = {
   /** Preserve single line breaks inside prose paragraphs (used for 1:1 user chat messages). */
   breaks?: boolean;
   readOnlyCards?: boolean;
+  /** Summaries keep the prose around cards and inline views, even for unfinished fences. */
+  hideInteractive?: boolean;
 };
 /** Whether a reply's prose sits in bubbles; see bubbleRuns. Classic replies render flat. */
 type ReplyStyle = { bubbles?: boolean };
@@ -1045,6 +1053,7 @@ export const sameBlock = (a: MessageMarkdownProps, b: MessageMarkdownProps) =>
   a.inlineUi === b.inlineUi &&
   a.breaks === b.breaks &&
   a.readOnlyCards === b.readOnlyCards &&
+  a.hideInteractive === b.hideInteractive &&
   a.botId === b.botId &&
   a.userId === b.userId &&
   a.unavailable === b.unavailable &&
@@ -1108,13 +1117,15 @@ export function parseBlock({
   live = false,
   breaks = false,
   readOnlyCards = false,
+  hideInteractive = false,
 }: MessageMarkdownProps): ReplyPiece[] {
   const context: BlockContext = {
     inlineUi,
     live,
     breaks,
     readOnlyCards,
-    actionableIds: new Set(replyCardsFromText(text).map((card) => card.id)),
+    hideInteractive,
+    actionableIds: new Set(hideInteractive ? [] : replyCardsFromText(text).map((card) => card.id)),
     botId,
     messageId,
     userId,
@@ -1167,18 +1178,7 @@ type Parsed = { props: MessageMarkdownProps; pieces: ReplyPiece[] };
  * selection in them, as it did when each block was its own memoized component.
  */
 function useParsedBlocks(texts: string[], props: MessageMarkdownProps): Parsed[] {
-  const { botId, messageId, userId, unavailable, inlineUi, live, breaks, readOnlyCards } = props;
-  const blocks = texts.map((text) => ({
-    text,
-    botId,
-    messageId,
-    userId,
-    unavailable,
-    inlineUi,
-    live,
-    breaks,
-    readOnlyCards,
-  }));
+  const blocks = texts.map((text) => ({ ...props, text }));
   return useCachedMap(
     blocks,
     (old, block) => sameBlock(old.props, block),

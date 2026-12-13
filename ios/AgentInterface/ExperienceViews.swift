@@ -95,6 +95,7 @@ struct TodayLearningProposal: Decodable, Identifiable {
 struct TodayOverview: Decodable {
   var generatedAt: String; var since: String; var items: [TodayItem]; var events: [TodayEvent]; var unavailableBots: [String]; var frontier: String; var hasMore: Bool; var upcoming: [Routine]?
   var morningBrief: TodayMorningBrief? = nil
+  var readyDrafts: [TodayReadyDraft]? = nil
   var confirmations: [TodayActionConfirmation]? = nil
   var tasks: [TodayNativeTask]? = nil
   var learningProposals: [TodayLearningProposal]? = nil
@@ -145,9 +146,17 @@ struct TodayView: View {
   @State private var applied: String?
   /// When this device last confirmed the overview. A 304 keeps the overview's own generatedAt.
   @State private var checkedAt: Date?
+  @State private var now = Date()
   @Environment(\.dynamicTypeSize) private var typeSize
   var body: some View {
-    List {
+    ScrollViewReader { scroll in
+      overview(scroll)
+    }
+  }
+
+  private func overview(_ scroll: ScrollViewProxy) -> some View {
+    let agenda = value.map { TodayAgenda($0, now: now) }
+    return List {
       if let error {
         Section {
           ErrorBanner(message: TodayCopy.failure(error))
@@ -160,48 +169,14 @@ struct TodayView: View {
       if value == nil && error == nil {
         Section { TodayLoadingPlaceholder() }.listRowBackground(Color.clear)
       }
-      if let value {
+      if let value, let agenda {
         Section {
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) { counts(value) }
-            VStack(alignment: .leading, spacing: 8) { counts(value) }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
+          TodaySummary(agenda: agenda, checkedAll: value.unavailableBots.isEmpty, scroll: scroll)
         } footer: {
-          Text("Checked \(checkedAt.map { When.format($0, inline: true) } ?? When.format(value.generatedAt, inline: true))")
+          Text("\(agenda.working.count) at work · Checked \(checkedAt.map { When.format($0, inline: true) } ?? When.format(value.generatedAt, inline: true))")
             .font(.caption).foregroundStyle(Palette.muted)
         }.listRowBackground(Color.clear)
-        if let brief = value.morningBrief {
-          Section {
-            VStack(alignment: .leading, spacing: 8) {
-              HStack {
-                Text(brief.botName).font(.subheadline.bold())
-                Spacer()
-                Text(When.format(brief.createdAt, inline: true)).font(.caption).foregroundStyle(Palette.muted)
-              }
-              let long = TodayBrief.isLong(brief.text)
-              MarkdownView(text: brief.text).font(.subheadline)
-                .frame(maxHeight: long && !briefExpanded ? TodayBrief.collapsedHeight : nil, alignment: .top)
-                .clipped()
-                .overlay(alignment: .bottom) {
-                  if long && !briefExpanded {
-                    LinearGradient(colors: [Palette.raised(scheme).opacity(0), Palette.raised(scheme)], startPoint: .top, endPoint: .bottom)
-                      .frame(height: 36).allowsHitTesting(false).accessibilityHidden(true)
-                  }
-                }
-              HStack(spacing: 16) {
-                if long {
-                  Button(briefExpanded ? "Show less" : "Show more") { briefExpanded.toggle() }
-                    .font(.footnote.weight(.medium)).tint(Palette.accent)
-                    .accessibilityHint(briefExpanded ? "Shortens the morning brief" : "Shows the whole morning brief")
-                }
-                Button("Open conversation") { open(brief.botId) }
-                  .font(.footnote.weight(.medium)).tint(Palette.accent)
-              }.buttonStyle(.borderless)
-            }.padding(.vertical, 4)
-          } header: { sectionTitle("Morning brief") }
-            .listRowBackground(Palette.raised(scheme))
-        }
+        tasks(agenda, priority: true)
         if let confirmations = value.confirmations, !confirmations.isEmpty {
           Section {
             ForEach(confirmations) { confirmation in
@@ -224,13 +199,13 @@ struct TodayView: View {
               )
             }
           } header: { sectionTitle("Actions to confirm") }
-            .listRowBackground(Palette.raised(scheme))
+            .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.confirmations)
         }
-        if !attention(value).isEmpty {
+        if !agenda.attention.isEmpty {
           Section {
-            ForEach(attention(value)) { item in TodayAttentionRow(item: item) { open(item.botId) } }
+            ForEach(agenda.attention) { item in TodayAttentionRow(item: item) { open(item.botId) } }
           } header: { sectionTitle("Needs your attention") }
-            .listRowBackground(Palette.raised(scheme))
+            .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.attention)
         }
         if let proposals = value.learningProposals, !proposals.isEmpty {
           Section {
@@ -254,12 +229,49 @@ struct TodayView: View {
               }.padding(.vertical, 4).buttonStyle(.borderless)
             }
           } header: { sectionTitle("Memory & skill updates") }
+            .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.learning)
+        }
+        if !agenda.drafts.isEmpty {
+          Section {
+            ForEach(agenda.drafts) { draft in
+              TodayDraftRow(draft: draft, open: { openSource(draft.botId, draft.messageId) }, reviewed: reviewed)
+            }
+          } header: { sectionTitle("Ready to review") }
+            .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.drafts)
+        }
+        tasks(agenda, priority: false)
+        if let brief = value.morningBrief {
+          Section {
+            VStack(alignment: .leading, spacing: 8) {
+              HStack {
+                Text(brief.botName).font(.subheadline.bold())
+                Spacer()
+                Text(When.format(brief.createdAt, inline: true)).font(.caption).foregroundStyle(Palette.muted)
+              }
+              let prose = brief.prose
+              let long = TodayBrief.isLong(prose)
+              MarkdownView(text: prose).font(.subheadline)
+                .frame(maxHeight: long && !briefExpanded ? TodayBrief.collapsedHeight : nil, alignment: .top)
+                .clipped()
+                .overlay(alignment: .bottom) {
+                  if long && !briefExpanded {
+                    LinearGradient(colors: [Palette.raised(scheme).opacity(0), Palette.raised(scheme)], startPoint: .top, endPoint: .bottom)
+                      .frame(height: 36).allowsHitTesting(false).accessibilityHidden(true)
+                  }
+                }
+              HStack(spacing: 16) {
+                if long {
+                  Button(briefExpanded ? "Show less" : "Show more") { briefExpanded.toggle() }
+                    .font(.footnote.weight(.medium)).tint(Palette.accent)
+                    .accessibilityHint(briefExpanded ? "Shortens the morning brief" : "Shows the whole morning brief")
+                }
+                Button("Open conversation") { openSource(brief.botId, brief.messageId) }
+                  .font(.footnote.weight(.medium)).tint(Palette.accent)
+              }.buttonStyle(.borderless)
+            }.padding(.vertical, 4)
+          } header: { sectionTitle("Morning brief") }
             .listRowBackground(Palette.raised(scheme))
         }
-        TodayTasks(tasks: value.tasks ?? [], checkedAt: checkedAt, open: { task in
-          openBot()
-          Task { await store.openConversation(botId: task.botId, atMessage: task.sourceMessageId) }
-        }, refresh: refreshTasks, form: $taskForm).id(store.scope)
         Section {
           if value.events.isEmpty { Text("You're caught up. New results will appear here.").font(.subheadline).foregroundStyle(Palette.muted) }
           ForEach(value.events) { event in
@@ -282,8 +294,8 @@ struct TodayView: View {
             sectionTitle("Since you were away")
             Text("Since \(When.format(value.since, inline: true))").font(.caption).textCase(nil).foregroundStyle(Palette.muted)
           }
-        }.listRowBackground(Color.clear)
-        let working = active(value).filter { item in !attention(value).contains { $0.botId == item.botId } }
+        }.listRowBackground(Color.clear).id(TodayAgenda.Destination.results)
+        let working = agenda.working
         if !working.isEmpty || !(value.upcoming ?? []).isEmpty {
           Section {
             ForEach(working) { item in
@@ -326,7 +338,14 @@ struct TodayView: View {
       }
     }
     // A Section can have several presentation hosts in a List. Present the editor once.
-    .sheet(item: $taskForm) { item in TaskEditor(form: item, saved: refreshTasks).appStore(store) }
+    .sheet(item: $taskForm) { item in
+      TaskEditor(form: item, overview: $value, saved: refreshTasks).appStore(store)
+    }
+    .task(id: agenda?.nextFollowUp) {
+      guard let due = agenda?.nextFollowUp else { return }
+      do { try await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow))) } catch { return }
+      now = Date()
+    }
     .refreshable { await load(manual: true) }
     // A split-view transition can cancel the view task while its first read is pending.
     .onAppear { Task { await load() } }
@@ -340,21 +359,19 @@ struct TodayView: View {
   private func sectionTitle(_ title: String) -> some View {
     Text(title).font(.caption.weight(.semibold)).tracking(1.1).textCase(.uppercase).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
   }
-  @ViewBuilder private func counts(_ value: TodayOverview) -> some View {
-    let actionableTasks = value.tasks?.filter { $0.awaitingDelivery || $0.replyLabel != nil }.count ?? 0
-    let pending = attention(value).count + actionableTasks
-    if pending == 0 {
-      Label(value.unavailableBots.isEmpty ? "All clear" : "No requests in checked assistants", systemImage: "checkmark")
-        .font(.subheadline.weight(.medium)).foregroundStyle(Palette.accent)
-    } else { count(pending, "need you") }
-    count(active(value).filter { item in !attention(value).contains { $0.botId == item.botId } }.count, "at work")
-    count(value.events.filter { $0.kind == "completed" }.count, "finished")
+  private func tasks(_ agenda: TodayAgenda, priority: Bool) -> some View {
+    TodayTasks(agenda: agenda, priority: priority, checkedAt: checkedAt, open: { task in
+      openSource(task.botId, task.sourceMessageId)
+    }, refresh: refreshTasks, form: $taskForm).id("\(store.scope ?? ""):task-priority-\(priority)")
   }
-  private func count(_ number: Int, _ label: String) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 4) {
-      Text("\(number)").fontWeight(.semibold).monospacedDigit().foregroundStyle(Color.primary)
-      Text(label).foregroundStyle(Palette.muted)
-    }.font(.subheadline).accessibilityElement(children: .combine)
+  private func openSource(_ botID: String, _ messageID: String?) {
+    openBot()
+    Task { await store.openConversation(botId: botID, atMessage: messageID) }
+  }
+  private func reviewed(_ id: TodayReadyDraft.ID) async {
+    value?.readyDrafts?.removeAll { $0.id == id }
+    applied = nil
+    await load()
   }
   private func botName(_ id: String) -> String { store.bootstrap?.bots.first { $0.id == id }?.name ?? "Assistant" }
   private func avatar(_ id: String, name: String) -> some View {
@@ -372,12 +389,6 @@ struct TodayView: View {
       Image(systemName: "chevron.right").font(.caption).foregroundStyle(Palette.muted)
     }.padding(.vertical, 4).accessibilityElement(children: .combine)
   }
-  private func attention(_ value: TodayOverview) -> [TodayItem] {
-    value.items.filter { $0.error != nil || (!$0.attention.isEmpty || [.blocked, .interrupted, .failed].contains($0.activity.state)) }
-  }
-  private func active(_ value: TodayOverview) -> [TodayItem] {
-    value.items.filter { $0.error == nil && [.thinking, .working, .waiting].contains($0.activity.state) }
-  }
   private func open(_ bot: String, routine: String? = nil) {
     let selection = store.prepareSelection(bot, navigate: false)
     openBot()
@@ -389,6 +400,7 @@ struct TodayView: View {
   /// A background poll leaves the controls alone and keeps an earlier error until a read succeeds, like the web.
   private func load(manual: Bool = false) async {
     guard store.scope != nil else { return }
+    now = Date()
     let id = UUID(); loadId = id
     let since = value == nil ? nil : applied
     let response: (value: TodayOverview?, etag: String?)? = await store.run(busy: manual ? $refreshing : nil, error: $error, current: { loadId == id }) {

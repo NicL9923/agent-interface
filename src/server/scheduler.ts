@@ -29,6 +29,8 @@ export interface NativeSchedulerOptions {
   tickIntervalMs?: number;
   /** Maximum runtime for one routine execution before it is aborted to free the lock. Default 15 minutes. */
   maxRunMs?: number;
+  /** Server-owned quiet hours for managed jobs, including schedules created before this policy. */
+  managedQuietHours?: (routine: NativeRoutine) => NativeRoutine["quietHours"];
   /** Dispatch routine.prompt or routine.scriptCommand through the configured runner. */
   executeRun(
     routine: NativeRoutine,
@@ -175,8 +177,8 @@ export class NativeScheduler {
         { startImmediately: true },
       );
       const signal = AbortSignal.any([stopSignal, timeoutController.signal]);
-      const isQuietNow = () =>
-        routine.quietHours !== null && isInQuietHours(routine.quietHours, routine.timezone, now());
+      const hours = options.managedQuietHours?.(routine) ?? routine.quietHours;
+      const isQuietNow = () => hours !== null && isInQuietHours(hours, routine.timezone, now());
 
       const outcome = yield* Effect.exit(
         fromPromise<

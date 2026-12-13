@@ -478,7 +478,7 @@ export class MemorySkillsRepository {
     ownerId: string,
     targetBotId: string,
     sourceBotIds: readonly string[],
-    charBudget = 4_000,
+    { charBudget = 4_000, topic = "" }: { charBudget?: number; topic?: string } = {},
   ): string {
     if (!ownerId || !sourceBotIds.length) return "";
     const eligible = sourceBotIds.filter(
@@ -487,7 +487,7 @@ export class MemorySkillsRepository {
     if (!eligible.length) return "";
     const ownKeys = new Set(this.listEntries(targetBotId, "active").map((entry) => entry.key));
     const siblingGroups = eligible.map((botId) => this.listEntries(botId, "active"));
-    return formatSharedOwnerMemoryMarkdown(ownKeys, siblingGroups, charBudget);
+    return formatSharedOwnerMemoryMarkdown(ownKeys, siblingGroups, charBudget, topic);
   }
 
   // Proposals

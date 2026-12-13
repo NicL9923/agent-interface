@@ -48,9 +48,9 @@
         },
         "attention": [],
         "latestMessage": {
-          "id": "harness-reply-00000000-0000-4000-8000-000000000002",
-          "text": "Checked the raised beds.",
-          "createdAt": "2026-10-01T12:00:00.000Z"
+          "id": "garden-draft-1",
+          "text": "Drafts ready.\n```agent-ui\n{\"version\":1,\"cards\":[{\"id\":\"pickup2__revises__pickup\",\"type\":\"email\",\"title\":\"Arrange pickup\",\"to\":[\"coop@example.test\"],\"body\":\"Can we collect the plants on Saturday?\"},{\"type\":\"event\",\"id\":\"visit\",\"title\":\"Collect plants\",\"start\":\"2026-10-03T10:00:00-05:00\"}]}\n```",
+          "createdAt": "2026-10-01T11:59:00.000Z"
         },
         "files": []
       },
@@ -62,7 +62,7 @@
         },
         "attention": [],
         "latestMessage": {
-          "id": "routine-run-00000000-0000-4000-8000-000000000003",
+          "id": "routine-run-00000000-0000-4000-8000-000000000002",
           "text": "[Cron delivery: Morning brief]\n\nFive dinners and a grocery list.",
           "createdAt": "2026-10-01T12:00:00.000Z"
         },
@@ -92,19 +92,19 @@
     ],
     "events": [
       {
-        "id": "harness:00000000-0000-4000-8000-000000000004",
+        "id": "harness:00000000-0000-4000-8000-000000000003",
         "botId": "household",
-        "runId": "00000000-0000-4000-8000-000000000004",
-        "sessionId": "00000000-0000-4000-8000-000000000005",
+        "runId": "00000000-0000-4000-8000-000000000003",
+        "sessionId": "00000000-0000-4000-8000-000000000004",
         "kind": "completed",
         "title": "Household replied",
         "body": "Updated the five dinners for this week.",
         "occurredAt": "2026-10-01T12:00:00.000Z"
       },
       {
-        "id": "harness:00000000-0000-4000-8000-000000000002",
+        "id": "harness:00000000-0000-4000-8000-000000000005",
         "botId": "garden",
-        "runId": "00000000-0000-4000-8000-000000000002",
+        "runId": "00000000-0000-4000-8000-000000000005",
         "sessionId": "00000000-0000-4000-8000-000000000006",
         "kind": "completed",
         "title": "Garden replied",
@@ -115,7 +115,7 @@
         "id": "harness:00000000-0000-4000-8000-000000000007",
         "botId": "household",
         "runId": "00000000-0000-4000-8000-000000000007",
-        "sessionId": "00000000-0000-4000-8000-000000000005",
+        "sessionId": "00000000-0000-4000-8000-000000000004",
         "kind": "completed",
         "title": "Household replied",
         "body": "We have basil and tomatoes ready.",
@@ -141,6 +141,40 @@
         ]
       }
     ],
-    "unavailableBots": ["archive"]
+    "unavailableBots": ["archive"],
+    "readyDrafts": [
+      {
+        "botId": "garden",
+        "botName": "Garden",
+        "messageId": "garden-draft-1",
+        "card": {
+          "id": "pickup2__revises__pickup",
+          "type": "email",
+          "title": "Arrange pickup",
+          "to": ["coop@example.test"],
+          "body": "Can we collect the plants on Saturday?"
+        },
+        "createdAt": "2026-10-01T11:59:00.000Z",
+        "previous": {
+          "id": "pickup",
+          "type": "email",
+          "title": "Arrange pickup",
+          "to": ["coop@example.test"],
+          "body": "Can we collect the plants on Friday?"
+        }
+      },
+      {
+        "botId": "garden",
+        "botName": "Garden",
+        "messageId": "garden-draft-1",
+        "card": {
+          "id": "visit",
+          "type": "event",
+          "title": "Collect plants",
+          "start": "2026-10-03T10:00:00-05:00"
+        },
+        "createdAt": "2026-10-01T11:59:00.000Z"
+      }
+    ]
   }
 }

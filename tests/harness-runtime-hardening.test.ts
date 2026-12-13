@@ -1234,6 +1234,159 @@ describe("deleting an assistant", () => {
 });
 
 describe("launch policy, collected turns, and canonical sessionId", () => {
+  const fallback = {
+    harness: "claude-code",
+    model: "claude-sonnet-4-6",
+    provider: "anthropic",
+    credentialId: "claude-fallback-cred",
+  } as const;
+
+  it("keeps a rejected startTurn from replaying a tool that already started", async () => {
+    const { runtime, codex, claude, store } = createEnv({ fallback });
+    const bot = await createBot(runtime);
+    codex.onOpen = (spec) => {
+      const session = new MockSession(spec.sessionKey, spec);
+      session.onStartTurn = ({ turnId }) => {
+        session.emit({ type: "tool.started", turnId, callId: "send", name: "send_email" });
+        throw new Error("Driver disconnected before acknowledging the turn.");
+      };
+      return session;
+    };
+
+    const receipt = await runtime.submit(submitReq(bot.id, "mail", "Send the invoice."));
+    await vi.waitFor(() => expect(codex.opened[0]?.closed).toBe(true));
+    expect(store.events.runOutcome(bot.id, receipt.runId!)).toBe("failed");
+    expect(claude.opened).toHaveLength(0);
+    expect((await runtime.conversation(bot.id)).messages.at(-1)?.toolCall).toMatchObject({
+      id: "send",
+      status: "failed",
+    });
+  });
+
+  it("keeps a late rejection and handoff from a retired session out of its replacement", async () => {
+    const { runtime, codex, claude, store } = createEnv({ fallback });
+    const bot = await createBot(runtime);
+    const peer = await createBot(runtime, { name: "Helper" });
+    let rejectStart!: (reason: Error) => void;
+    codex.onOpen = (spec) => {
+      const session = new MockSession(spec.sessionKey, spec);
+      session.onStartTurn = ({ turnId }) => {
+        session.emit({ type: "turn.failed", turnId, message: "Unavailable" });
+        return new Promise<void>((_, reject) => {
+          rejectStart = reject;
+        });
+      };
+      return session;
+    };
+    const receipt = await runtime.submit(submitReq(bot.id, "check", "Check the barn."));
+    await vi.waitFor(() => expect(claude.opened[0]?.turns[0]?.turnId).toBe(receipt.runId));
+    rejectStart(new Error("Late disconnect"));
+    await expect(
+      runtime.deliverBotMessage({
+        sourceBotId: bot.id,
+        sourceSessionKey: codex.opened[0]!.id,
+        targetBotId: peer.id,
+        message: "Stale request",
+      }),
+    ).rejects.toThrow("The sending assistant's turn is no longer active.");
+    expect(store.queue.list(peer.id, { includeSettled: true })).toEqual([]);
+    claude.opened[0]!.emit({ type: "turn.completed", turnId: receipt.runId!, text: "All clear." });
+    expect(store.events.runOutcome(bot.id, receipt.runId!)).toBe("completed");
+    expect((await runtime.conversation(bot.id)).messages.at(-1)?.text).toBe("All clear.");
+  });
+
+  it.each(["handoff", "tool", "interruption"] as const)(
+    "does not replay or publish an incomplete routine after %s",
+    async (scenario) => {
+      const { runtime, codex, claude, store } = createEnv({ fallback });
+      const bot = await createBot(runtime);
+      const peer = await createBot(runtime, { name: "Helper" });
+      const routine = await runtime.saveRoutine({
+        botId: bot.id,
+        name: "Fence check",
+        prompt: "Arrange the fence inspection.",
+        schedule: "every 1h",
+        enabled: true,
+      });
+      let lateHandoffError: unknown;
+      const open = (spec: HarnessSessionSpec) => {
+        const session = new MockSession(spec.sessionKey, spec);
+        session.onStartTurn = async ({ turnId }) => {
+          if (spec.botId === peer.id) {
+            session.emit({ type: "turn.completed", turnId, text: "Booked." });
+            return;
+          }
+          if (scenario === "handoff") {
+            // The MCP call reaches the server before any provider tool event.
+            await runtime.deliverBotMessage({
+              sourceBotId: bot.id,
+              sourceSessionKey: spec.sessionKey,
+              targetBotId: peer.id,
+              message: "Book a fence inspection.",
+            });
+          } else if (scenario === "tool") {
+            session.emit({ type: "tool.started", turnId, callId: "book", name: "book_visit" });
+          }
+          if (spec.model === fallback.model) {
+            session.emit({ type: "turn.completed", turnId, text: "Booked again." });
+          } else if (scenario === "interruption") {
+            session.emit({
+              type: "turn.completed",
+              turnId,
+              stopReason: "interrupted",
+              text: "Partial",
+            });
+            // startTurn has not returned yet, but the provider has ended the turn.
+            await runtime
+              .deliverBotMessage({
+                sourceBotId: bot.id,
+                sourceSessionKey: spec.sessionKey,
+                targetBotId: peer.id,
+                message: "Too late",
+              })
+              .catch((error: unknown) => {
+                lateHandoffError = error;
+              });
+          } else {
+            session.emit({ type: "turn.failed", turnId, message: "Lost connection" });
+          }
+        };
+        return session;
+      };
+      codex.onOpen = open;
+      claude.onOpen = open;
+      await runtime.experienceRequest({
+        operation: "run",
+        profile: bot.id,
+        routineId: routine.id,
+        requestId: "fence",
+        senderId: "alice",
+      });
+      await vi.waitFor(() => {
+        const run = store.nativeRoutines.listRuns(routine.id)[0];
+        expect(run && run.status !== "running").toBe(true);
+      });
+      if (scenario === "handoff") {
+        expect(store.queue.list(peer.id, { includeSettled: true })).toMatchObject([
+          { senderId: `bot:${bot.id}`, text: expect.stringContaining("Book a fence inspection.") },
+        ]);
+      } else if (scenario === "interruption") {
+        expect(lateHandoffError).toMatchObject({
+          message: "The sending assistant's turn is no longer active.",
+        });
+        expect(store.queue.list(peer.id, { includeSettled: true })).toEqual([]);
+      }
+      expect(claude.opened).toHaveLength(0);
+      expect(store.nativeRoutines.listRuns(routine.id)[0]).toMatchObject({
+        status: "failed",
+        error:
+          scenario === "interruption" ? expect.stringMatching(/interrupted/i) : "Lost connection",
+        outputText: null,
+      });
+      expect(store.transcripts.listPage(bot.id, { limit: 10 }).messages).toEqual([]);
+    },
+  );
+
   it("treats one-shot turn.completed stopReason error as a failure and triggers fallback without clearing cooldown", async () => {
     let nowMs = 10_000;
     const { runtime, codex, claude } = createEnv({

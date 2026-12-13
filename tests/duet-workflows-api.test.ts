@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
@@ -548,6 +548,12 @@ describe("MCP action confirmations for external side effects", () => {
 });
 
 describe("Card-emitting check-ins, Morning Brief & inline Today triage", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-11-26T14:00:00Z") });
+    return () => {
+      vi.useRealTimers();
+    };
+  });
   it("schedules Morning Brief, upgrades checkInPrompt, and enriches Today additively", async () => {
     const { app, store, one, routines } = await setupApp();
     expect(checkInPrompt({ member: "Nic", timezone: "America/Chicago", everyHours: 2 })).toContain(

@@ -94,6 +94,15 @@ export interface SessionSpecInput {
   fullPermissions?: boolean;
 }
 
+/** Per-attempt state shared with MCP, which can run ahead of driver tool events. */
+export interface CollectedTurn {
+  botId: string;
+  files: FileRef[];
+  toolDispatched?: boolean;
+}
+
+class NonReplayableTurnError extends Error {}
+
 export interface CollectSessionTurnInput {
   session: HarnessSession;
   turnId: string;
@@ -104,10 +113,8 @@ export interface CollectSessionTurnInput {
   onFailure?: () => void;
   onAbort?: () => void;
   redactText?: (text: string) => string;
-  artifacts?: {
-    registry: Map<string, FileRef[]>;
-    key: string;
-  };
+  botId: string;
+  registry: Map<string, CollectedTurn>;
 }
 
 /**
@@ -125,13 +132,15 @@ export async function collectSessionTurn({
   onFailure,
   onAbort,
   redactText = (value) => value,
-  artifacts,
+  botId,
+  registry,
 }: CollectSessionTurnInput): Promise<{ text: string; files: FileRef[] }> {
   signal.throwIfAborted();
   let text = "";
   let finished = false;
   let failure: string | undefined;
-  const collectedArtifacts: FileRef[] = [];
+  const turn: CollectedTurn = { botId, files: [] };
+  let interrupted = false;
   const usage = createTurnUsage();
   let usageFlushed = false;
   const flushUsage = () => {
@@ -146,22 +155,30 @@ export async function collectSessionTurn({
   const finishTurn = () => {
     if (finished) return;
     finished = true;
+    // Some drivers still hold startTurn open after the terminal event.
+    registry.delete(session.id);
     resolveDone();
   };
   const handleAbort = () => {
     onAbort?.();
-    void session.interrupt(turnId).catch(() => undefined);
     finishTurn();
+    void session.interrupt(turnId).catch(() => undefined);
   };
   signal.addEventListener("abort", handleAbort, { once: true });
   const unsubscribe = subscribe((event) => {
-    if (finished) return;
-    if (event.type === "text.delta") {
+    if (finished || ("turnId" in event && event.turnId !== turnId)) return;
+    if (event.type === "tool.started" || event.type === "tool.completed") {
+      turn.toolDispatched = true;
+    } else if (event.type === "text.delta") {
       text += event.delta;
-    } else if (event.type === "usage.reported" && event.turnId === turnId) {
+    } else if (event.type === "usage.reported") {
       applyUsageEvent(usage, event);
     } else if (event.type === "turn.completed") {
-      if (event.stopReason === "error") {
+      if (event.stopReason === "interrupted") {
+        interrupted = true;
+        failure = "The harness interrupted the reply.";
+        onFailure?.();
+      } else if (event.stopReason === "error") {
         failure = "The harness reported a turn failure.";
         onFailure?.();
       } else if (event.text !== undefined) {
@@ -169,7 +186,7 @@ export async function collectSessionTurn({
       }
       finishTurn();
     } else if (event.type === "turn.failed") {
-      failure = event.message;
+      failure = event.message || "The harness reported a turn failure.";
       onFailure?.();
       finishTurn();
     } else if (event.type === "session.closed") {
@@ -177,21 +194,30 @@ export async function collectSessionTurn({
       finishTurn();
     }
   });
-  if (artifacts) artifacts.registry.set(artifacts.key, collectedArtifacts);
   try {
-    await session.startTurn({ turnId, text: promptText });
+    if (!finished) {
+      registry.set(session.id, turn);
+      await session.startTurn({ turnId, text: promptText });
+    }
     await done;
+    signal.throwIfAborted();
+    if (failure) throw new Error(failure);
+  } catch (error) {
+    if (!signal.aborted && (interrupted || turn.toolDispatched || turn.files.length)) {
+      throw new NonReplayableTurnError(errorText(error) ?? "The harness turn failed.", {
+        cause: error,
+      });
+    }
+    throw error;
   } finally {
-    if (artifacts) artifacts.registry.delete(artifacts.key);
+    finishTurn();
     unsubscribe();
     signal.removeEventListener("abort", handleAbort);
     flushUsage();
   }
-  signal.throwIfAborted();
-  if (failure) throw new Error(failure);
   return {
     text: redactText(text.trim()),
-    files: collectedArtifacts,
+    files: turn.files,
   };
 }
 
@@ -515,6 +541,7 @@ export function createLaunchPolicy({
     } catch (error) {
       if (signal.aborted) throw error;
       if (useCooldown) notePrimaryFailure(bot, errorText(error));
+      if (error instanceof NonReplayableTurnError) throw error;
       const fallbackTarget = resolveFallback(bot);
       if (!fallbackTarget) throw error;
       return (runOnFailureFallback ?? run)(fallbackTarget);

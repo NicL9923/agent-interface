@@ -3,6 +3,7 @@ import { isActivityMessage } from "../shared/message-origin.js";
 import { markdownPlain } from "../shared/plain-text.js";
 import type { FileRef, Message } from "../shared/types.js";
 import type { StoreDatabase } from "./store-database.js";
+import type { ReviewRepository } from "./store-reviews.js";
 
 export type TranscriptMessageInput = Message & { sourceRowId?: string };
 export type TranscriptMessage = TranscriptMessageInput & {
@@ -83,7 +84,10 @@ export class TranscriptRepository {
     { messageId: string; text: string; at?: string } | undefined
   >();
 
-  constructor(private readonly database: StoreDatabase) {}
+  constructor(
+    private readonly database: StoreDatabase,
+    private readonly reviews: ReviewRepository,
+  ) {}
   private get db() {
     return this.database.db;
   }
@@ -165,6 +169,7 @@ export class TranscriptRepository {
         if (seq !== undefined && seq > lastAllocatedSeq) lastAllocatedSeq = seq;
         lastMessageId = message.id;
       }
+      this.reviews.prune(botId);
       return this.saveSyncState(
         botId,
         sourceRuntime,
@@ -460,6 +465,7 @@ export class TranscriptRepository {
   /** Called by the bot-retention transaction. The delete trigger removes the indexed text. */
   forgetBot(botId: string) {
     this.db.prepare("DELETE FROM transcript_messages WHERE bot_id=?").run(botId);
+    this.reviews.forgetBot(botId);
     this.db.prepare("DELETE FROM transcript_sync WHERE bot_id=?").run(botId);
     this.previewCache.delete(botId);
   }
@@ -471,6 +477,7 @@ export class TranscriptRepository {
         .prepare("DELETE FROM transcript_messages WHERE bot_id=? AND message_id=?")
         .run(botId, messageId);
       if (!result.changes) return false;
+      this.reviews.forgetMessage(botId, messageId);
       const latest = this.db
         .prepare(
           "SELECT message_id FROM transcript_messages WHERE bot_id=? ORDER BY seq DESC LIMIT 1",
@@ -547,6 +554,7 @@ export class TranscriptRepository {
         sourceRuntime,
         message.sourceRowId ?? null,
       ) as { seq: number } | undefined;
+    if (row) this.reviews.index(botId, row.seq, message, row.seq < nextSeq);
     return row?.seq;
   }
 

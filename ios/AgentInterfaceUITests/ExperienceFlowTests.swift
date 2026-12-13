@@ -19,11 +19,12 @@ import XCTest
     app.buttons["Reset view"].tap()
     XCTAssertTrue(app.webViews.staticTexts["24 days"].waitForExistence(timeout: 5))
   }
-  private func launch() -> XCUIApplication {
+  private func launch(review: Bool = false) -> XCUIApplication {
     let app = XCUIApplication()
     app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
     app.launchEnvironment["AGENT_INTERFACE_UI_EXPERIENCE"] = "1"
+    if review { app.launchEnvironment["AGENT_INTERFACE_UI_TODAY_REVIEW"] = "1" }
     app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
     app.launch(); return app
   }
@@ -85,18 +86,50 @@ import XCTest
     XCTAssertTrue(app.buttons["settingsPage.learning"].waitForExistence(timeout: 5), "Discarding goes back to Memory & learning")
     XCTAssertFalse(back.exists)
   }
-  func testTodayCreatesCompletesAndReopensTask() {
-    let app = launch()
+  private func openToday(_ app: XCUIApplication) {
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
     if !app.buttons["openToday"].canTap {
       let back = app.navigationBars.buttons.matching(identifier: "Your assistants").firstMatch
       if back.exists { back.tap() } else { app.navigationBars.buttons.firstMatch.tap() }
     }
     app.buttons["openToday"].tapWhenReady()
+  }
+
+  func testTodayReviewsOneDraftAtATimeAndKeepsFailedReviewsRetryable() {
+    let app = launch(review: true)
+    openToday(app)
+    XCTAssertTrue(app.buttons["2 decisions"].waitForExistence(timeout: 10))
+    let id = "pickup2__revises__pickup"
+    XCTAssertTrue(app.buttons["emailChanges." + id].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["emailRevise." + id].exists)
+    let review = app.buttons["markReviewed." + id]
+    if !review.canTap { app.collectionViews["todayOverview"].swipeUp() }
+    review.tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Review unavailable. Try again."].waitForExistence(timeout: 5))
+    review.tapWhenReady()
+    XCTAssertTrue(review.waitForDisappearance())
+    app.collectionViews["todayOverview"].swipeDown()
+    XCTAssertTrue(app.buttons["1 decision"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Farm visit"].exists)
+    app.buttons["refreshToday"].tapWhenReady()
+    app.buttons["openDraftSource.visit"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["Grocery checklist"].waitForExistence(timeout: 10))
+  }
+
+  func testTodayCreatesCompletesAndReopensTask() {
+    let app = launch()
+    openToday(app)
     app.buttons["newTrackedTask"].tapWhenReady()
     app.textFields["taskTitle"].typeWhenFocused("Inspect the fence")
     app.buttons["saveTrackedTask"].tapWhenReady()
     XCTAssertTrue(app.staticTexts["Inspect the fence"].waitForExistence(timeout: 10))
+    let followUp = app.buttons["followUp.tracked-1"]
+    followUp.tapWhenReady()
+    app.buttons["saveTrackedTask"].tapWhenReady()
+    XCTAssertTrue(followUp.wait(until: "label BEGINSWITH %@", "Follow up "))
+    followUp.tapWhenReady()
+    app.buttons["clearTaskFollowUp"].tapWhenReady()
+    XCTAssertTrue(followUp.wait(until: "label == %@", "Set follow-up"))
     let done = app.buttons["completeTask.tracked-1"]
     done.tapWhenReady()
     XCTAssertTrue(done.waitForNonExistence(timeout: 10))

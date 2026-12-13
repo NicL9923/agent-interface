@@ -861,10 +861,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
     expect(audioRes.headers["x-content-type-options"]).toBe("nosniff");
   });
 
-  it("attaches artifacts created during bot-to-bot handoff turns", async () => {
-    let handoffFile!: FileRef;
-    const driver = new InteractiveDriver();
-    const { app, ownerHeaders, botId: botA } = await bootServer(driver);
+  async function createPlanner({ app, ownerHeaders }: Awaited<ReturnType<typeof bootServer>>) {
     const createB = await app.inject({
       method: "POST",
       url: "/api/bots",
@@ -878,7 +875,64 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
       },
     });
     expect(createB.statusCode).toBe(200);
-    const botB = (createB.json() as { id: string }).id;
+    return (createB.json() as { id: string }).id;
+  }
+
+  it.each(["message_bot", "task_create"])(
+    "does not retry a failed resume after %s runs without driver telemetry",
+    async (tool) => {
+      const driver = new InteractiveDriver();
+      const server = await bootServer(driver);
+      const { composed, store, botId } = server;
+      const peerId = tool === "message_bot" ? await createPlanner(server) : undefined;
+      driver.onTurnStart = async ({ spec, session, input }) => {
+        const { turnId } = input;
+        if (spec.botId === peerId) {
+          session.emit({ type: "turn.completed", turnId, text: "Booked." });
+          return;
+        }
+        const wildbots = spec.mcpServers!.find((server) => server.name === "wildbots")!;
+        await callMcpTool(
+          wildbots,
+          tool,
+          peerId
+            ? { botId: peerId, message: "Book a fence inspection." }
+            : { title: "Book a fence inspection." },
+        );
+        // A failed provider resume can reach the runtime without any tool telemetry.
+        session.emit({ type: "turn.failed", turnId, message: "Session lost", resumeFailed: true });
+      };
+
+      const receipt = await composed.runtime.submit({
+        requestId: randomUUID(),
+        botId,
+        senderId: store.managedBots.getManagedBot(botId)!.ownerId!,
+        text: "Arrange a fence inspection.",
+        attachments: [],
+      });
+      await until(
+        () => store.events.runOutcome(botId, receipt.runId!) === "failed",
+        "sender failure",
+      );
+      if (peerId) {
+        expect(store.queue.list(peerId, { includeSettled: true })).toMatchObject([
+          { senderId: `bot:${botId}`, text: expect.stringContaining("Book a fence inspection.") },
+        ]);
+      } else {
+        expect(store.tasks.listForBots([botId]).map((task) => task.title)).toEqual([
+          "Book a fence inspection.",
+        ]);
+      }
+      expect(driver.opened.filter(({ spec }) => spec.botId === botId)).toHaveLength(1);
+    },
+  );
+
+  it("attaches artifacts created during bot-to-bot handoff turns", async () => {
+    let handoffFile!: FileRef;
+    const driver = new InteractiveDriver();
+    const server = await bootServer(driver);
+    const { app, ownerHeaders, botId: botA } = server;
+    const botB = await createPlanner(server);
 
     driver.onTurnStart = async ({ spec, session, input }) => {
       const wildbots = spec.mcpServers!.find((server) => server.name === "wildbots")!;

@@ -165,6 +165,8 @@ function reviewPrompt(
 
 Rules:
 - Propose only lasting facts: people, preferences, routines, plans and decisions. Skip one-off details, small talk and anything memory already says.
+- Keep the person's name with stated preferences, relationships, and recurring responsibilities. Preserve the reasons for durable project decisions. Never infer a personal preference from another speaker, a quoted message, or your own suggestion.
+- Keep temporary reminders, deadlines and task status in tracked tasks. Do not turn them into lasting facts. Respect requests to forget information or leave it out of memory.
 - If the conversation shows an entry is wrong, update it; if it shows an entry is no longer true, retire it.
 - Propose a skill only for a multi-step task the assistant is likely to repeat, written as clear steps.
 ${untrusted}

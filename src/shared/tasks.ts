@@ -22,6 +22,7 @@ export interface NativeTask {
   notes: string;
   status: TaskStatus;
   summary: string | null;
+  followUpAt?: string | null;
   sourceMessageId: string | null;
   createdBy: string;
   createdAt: string;
@@ -35,6 +36,7 @@ export interface CreateTaskInput {
   title: string;
   notes?: string;
   status?: BotTaskStatus;
+  followUpAt?: string | null;
   notify?: boolean;
 }
 
@@ -46,6 +48,7 @@ export interface UpdateTaskInput {
   notes?: string;
   status?: TaskStatus;
   summary?: string | null;
+  followUpAt?: string | null;
   feedback?: string;
   notify?: boolean;
 }
