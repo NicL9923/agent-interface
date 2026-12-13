@@ -96,6 +96,20 @@ import XCTest
     app.buttons["Close"].tap()
     app.buttons["openToday"].tap()
     XCTAssertTrue(app.buttons["refreshToday"].waitForExistence(timeout: 10))
+    // The toolbar appears before the overview loads. Audit the populated summary.
+    XCTAssertTrue(app.buttons["1 recap result"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.staticTexts["All clear"].exists)
+    XCTAssertTrue(app.staticTexts["0 decisions"].exists)
+    XCTAssertTrue(app.staticTexts["0 follow-ups due"].exists)
+    XCTAssertTrue(app.buttons["1 recap result"].isEnabled)
+    let summary = XCTAttachment(screenshot: app.screenshot())
+    summary.name = "Today at accessibility XL"
+    summary.lifetime = .keepAlways
+    add(summary)
+    let create = app.buttons["newTrackedTask"]
+    let completed = app.buttons["showCompletedTasks"]
+    XCTAssertTrue(create.exists && completed.exists)
+    XCTAssertLessThanOrEqual(create.frame.maxY, completed.frame.minY, "Large task actions need separate rows")
     try audit(app, screen: "today")
     app.navigationBars.buttons.firstMatch.tap()
     app.buttons["bot.ranch"].tap()

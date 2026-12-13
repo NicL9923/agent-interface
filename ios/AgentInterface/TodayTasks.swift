@@ -263,6 +263,7 @@ struct TodayTasks: View {
   var loading: Bool
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
   @Binding var form: TaskForm?
   @State private var deleting: TodayNativeTask?
   @State private var completed: TrackedTaskList?
@@ -283,7 +284,11 @@ struct TodayTasks: View {
     } else {
       Section {
         if store.bootstrap?.bots.isEmpty == false {
-          Button("New task", systemImage: "plus") { form = TaskForm() }.accessibilityIdentifier("newTrackedTask")
+          Button { form = TaskForm() } label: {
+            if typeSize >= .xxLarge { Text("New task") } else { Label("New task", systemImage: "plus") }
+          }
+          .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+          .accessibilityIdentifier("newTrackedTask")
         }
         ForEach(agenda.remaining) { task in row(task) }
         if agenda.moreTasks {
@@ -296,6 +301,7 @@ struct TodayTasks: View {
       Section {
         let count = agenda.completedCount.map { " (\($0))" } ?? ""
         Button((showCompleted ? "Hide completed tasks" : "Completed tasks") + count) { showCompleted.toggle() }
+          .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("showCompletedTasks")
           .task(id: CompletedRead(visible: showCompleted, checkedAt: checkedAt, pages: donePages)) {
             completedError = nil

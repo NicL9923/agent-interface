@@ -334,6 +334,7 @@ import XCTest
     expectation(for: cleared, evaluatedWith: app.staticTexts["Fixture late imported completion"])
     waitForExpectations(timeout: 5)
     XCTAssertTrue(marker.waitForDisappearance())
+    XCTAssertTrue(app.staticTexts["All clear"].waitForExistence(timeout: 5))
   }
 
 }

@@ -122,8 +122,14 @@ struct TodaySummary: View {
         HStack(alignment: .top, spacing: 8) { counts }
       }
       if agenda.caughtUp {
-        Label(checkedAll ? "All clear" : "No requests in checked assistants", systemImage: "checkmark")
-          .font(.subheadline.weight(.medium)).foregroundStyle(Palette.accent)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+          Image(systemName: "checkmark").accessibilityHidden(true)
+          Text(checkedAll ? "All clear" : "No requests in checked assistants")
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.subheadline.weight(.medium)).foregroundStyle(Palette.accent)
       }
     }
   }
@@ -135,17 +141,24 @@ struct TodaySummary: View {
     count(agenda.resultCount, agenda.resultCount == 1 ? "recap result" : "recap results", .results)
   }
 
-  private func count(_ number: Int, _ label: String, _ destination: TodayAgenda.Destination?) -> some View {
-    Button {
-      if let destination { scroll.scrollTo(destination, anchor: .top) }
-    } label: {
-      VStack(spacing: 2) {
-        Text("\(number)").font(.headline).monospacedDigit()
-          .foregroundStyle(number == 0 ? Palette.muted : Palette.accent)
-        Text(label).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
-          .fixedSize(horizontal: false, vertical: true)
-      }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain).disabled(number == 0).accessibilityLabel("\(number) \(label)")
+  @ViewBuilder private func count(_ number: Int, _ label: String, _ destination: TodayAgenda.Destination?) -> some View {
+    let content = VStack(spacing: 2) {
+      Text("\(number)").font(.headline).monospacedDigit()
+        .foregroundStyle(number == 0 ? Palette.muted : Palette.accent)
+      Text(label).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
+        .fixedSize(horizontal: false, vertical: true)
+    }.frame(maxWidth: .infinity, minHeight: 44)
+    if number > 0, let destination {
+      Button {
+        scroll.scrollTo(destination, anchor: .top)
+      } label: {
+        content.contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityLabel("\(number) \(label)")
+    } else {
+      // A disabled button dims the count even though it is still useful information.
+      content.accessibilityElement(children: .ignore).accessibilityLabel("\(number) \(label)")
+        .accessibilityAddTraits(.isStaticText)
+    }
   }
 }
 
