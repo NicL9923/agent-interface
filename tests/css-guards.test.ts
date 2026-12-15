@@ -201,9 +201,10 @@ describe("the cascade layer order", () => {
   it("is declared in the page before anything that loads a stylesheet", () => {
     const declared = head.search(/<style>\s*@layer\s/);
     expect(declared).toBeGreaterThan(-1);
-    const loaders = [head.indexOf("<script"), head.search(/<link[^>]+stylesheet/)].filter(
+    const loaders = [page.indexOf("<script"), page.search(/<link[^>]+stylesheet/)].filter(
       (at) => at > -1,
     );
+    expect(loaders.length).toBeGreaterThan(0);
     expect(loaders.every((at) => declared < at)).toBe(true);
   });
 

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeEach, vi } from "vitest";
 import { recordActWarning, takeActWarnings } from "./act-guard";
+import { takeHeartbeats, takeUnconfiguredClientApiCalls } from "./helpers/request-mock";
 import { browserLocks } from "./helpers/web-locks";
 
 // Only files that run in jsdom have a document; server tests skip all of this.
@@ -65,6 +66,7 @@ if (typeof document !== "undefined") {
   };
   beforeEach(() => {
     takeActWarnings();
+    takeUnconfiguredClientApiCalls();
     // Modern secure browsers expose Web Locks. Unsupported-browser cases explicitly remove this I/O boundary.
     Object.defineProperty(navigator, "locks", { configurable: true, value: browserLocks() });
   });
@@ -115,12 +117,21 @@ if (typeof document !== "undefined") {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     Reflect.deleteProperty(navigator, "locks");
+    // Drain any suppressed heartbeat writes (including unmount reports) so they never leak across tests.
+    takeHeartbeats();
     // Last, so that updates from unmounting count too.
+    const unconfigured = takeUnconfiguredClientApiCalls();
     const found = takeActWarnings();
+    const problems: string[] = [];
+    if (unconfigured.length)
+      problems.push(
+        `Test hit ${unconfigured.length} unconfigured client-api route(s):\n${unconfigured.join("\n")}`,
+      );
     if (found.length)
-      throw new Error(
+      problems.push(
         `React reported ${found.length} act() problem(s). Await every act(), wrap async work in it, and never nest acts:\n${found.join("\n")}`,
       );
+    if (problems.length) throw new Error(problems.join("\n\n"));
   });
   // File-scoped prototype and navigator patches installed in beforeAll must survive every test in
   // the file, then reset cleanly before the next file runs in the same worker.
@@ -129,5 +140,10 @@ if (typeof document !== "undefined") {
       if (descriptor) Object.defineProperty(target, key, descriptor);
       else Reflect.deleteProperty(target, key);
     }
+  });
+} else {
+  afterEach(() => {
+    takeHeartbeats();
+    takeUnconfiguredClientApiCalls();
   });
 }

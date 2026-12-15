@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
 import { api, ApiError, uploadFile, write } from "../src/client-api";
-import { takeHeartbeats } from "./helpers/request-mock";
+import {
+  resetStrictClientApi,
+  takeHeartbeats,
+  unconfiguredClientApi,
+} from "./helpers/request-mock";
 import { defaultPreferences } from "../src/shared/types";
 import type { Bootstrap, Conversation, Message, Preferences } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
@@ -25,14 +29,8 @@ import {
 import { mockOf } from "./helpers/mock-of";
 
 vi.mock("../src/client-api", async (original) =>
-  (await import("./helpers/request-mock")).withRequest(
-    await (async (original) => ({
-      ...(await original<typeof import("../src/client-api")>()),
-      api: vi.fn(),
-      write: vi.fn().mockResolvedValue({}),
-      uploadFile: vi.fn(),
-      clearResponseCache: vi.fn(),
-    }))(original),
+  (await import("./helpers/request-mock")).strictClientApi(
+    await original<typeof import("../src/client-api")>(),
     { heartbeats: false },
   ),
 );
@@ -73,6 +71,7 @@ beforeEach(() => {
   // A decline in one test would otherwise still be waiting for the next message in the next.
   vi.useFakeTimers();
   vi.clearAllMocks();
+  resetStrictClientApi({ api, write, uploadFile });
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   // Reduced motion shows a live reply as it arrives, not paced over the next 300 ms, and holds the avatars still; streaming-reveal.test.ts
@@ -88,16 +87,16 @@ beforeEach(() => {
     files: [],
     activity: { state: "interrupted", runId: "old-run" },
   };
-  vi.mocked(api).mockImplementation(async <T>(path: string) => {
-    const result =
-      path === "/bootstrap?roster=lean"
-        ? bootstrap
-        : path === "/bots/shared/draft"
-          ? savedDraft
-          : path.startsWith("/bots/shared/conversation?")
-            ? conversation
-            : null;
-    return result as T;
+  vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+    if (path === "/bootstrap?roster=lean") return Promise.resolve(bootstrap) as never;
+    if (path === "/groups")
+      return Promise.resolve({ supported: false, canSend: false, rooms: [] }) as never;
+    if (path.startsWith("/bots/shared/routine-runs"))
+      return Promise.resolve({ runs: [], unavailable: [] }) as never;
+    if (path === "/bots/shared/draft") return Promise.resolve(savedDraft) as never;
+    if (path.startsWith("/bots/shared/conversation?"))
+      return Promise.resolve(conversation) as never;
+    return unconfiguredClientApi(init?.method ?? "GET", path);
   });
   ({ container, root } = mountRoot());
 });
@@ -129,6 +128,17 @@ async function loaded() {
 const reviewCheckbox = () =>
   container.querySelector<HTMLInputElement>(".interruption-review input")!;
 const sendButton = () => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!;
+const onPostMessage = (
+  handler: (body: unknown) => unknown,
+  { allowDraft = false }: { allowDraft?: boolean } = {},
+) =>
+  vi.mocked(write).mockImplementation((path: string, body?: unknown, method = "POST") => {
+    if (path === "/bots/shared/messages" && method === "POST")
+      return Promise.resolve().then(() => handler(body)) as never;
+    if (allowDraft && path === "/bots/shared/draft" && method === "PUT")
+      return Promise.resolve({}) as never;
+    return unconfiguredClientApi(method, path);
+  });
 
 describe("conversation state", () => {
   it("sends a custom answer to a question with suggestions and keeps it after a failure", async () => {
@@ -173,7 +183,17 @@ describe("conversation state", () => {
     );
     expect(submit.disabled).toBe(true);
     await typeInto(custom, "A different plan");
-    vi.mocked(write).mockRejectedValueOnce(new Error("Try again"));
+    let failedOnce = false;
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/requests/ask" && method === "POST") {
+        if (!failedOnce) {
+          failedOnce = true;
+          return Promise.reject(new Error("Try again"));
+        }
+        return Promise.resolve({}) as never;
+      }
+      return unconfiguredClientApi(method, path);
+    });
     await act(async () => submit.click());
     expect(write).toHaveBeenCalledWith("/bots/shared/requests/ask", {
       answers: { plan: "A different plan", note: "Keep the draft" },
@@ -883,17 +903,20 @@ describe("conversation state", () => {
         bootstrap.bots.push(other);
         try {
           const serve = vi.mocked(api).getMockImplementation()!;
-          vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
-            path.startsWith("/bots/other/conversation?")
-              ? ({
-                  ...conversation,
-                  botId: "other",
-                  activity: { state: "idle" },
-                  version: "z:1:9",
-                  messages: [{ id: "o1", role: "assistant", text: "Other chat" }],
-                } as T)
-              : (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest),
-          );
+          vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+            if (path.startsWith("/bots/other/conversation?"))
+              return Promise.resolve({
+                ...conversation,
+                botId: "other",
+                activity: { state: "idle" },
+                version: "z:1:9",
+                messages: [{ id: "o1", role: "assistant", text: "Other chat" }],
+              }) as never;
+            if (path === "/bots/other/draft") return Promise.resolve(null) as never;
+            if (path.startsWith("/bots/other/routine-runs"))
+              return Promise.resolve({ runs: [], unavailable: [] }) as never;
+            return serve(path, init);
+          });
           conversation = bootA();
           await render();
           const answer = holdNextRead();
@@ -1046,12 +1069,23 @@ describe("conversation state", () => {
       },
     });
     const original = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string) =>
-      path === "/auth/config" ? ({ localDevAuth: true } as T) : (original(path) as Promise<T>),
-    );
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      order.push(path);
-      return {} as T;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/auth/config") return Promise.resolve({ localDevAuth: true }) as never;
+      if (path === "/usage/accounts")
+        return Promise.resolve({ accounts: [], unavailableBots: [] }) as never;
+      if (path === "/mac/devices")
+        return Promise.resolve({ available: false, reason: "", devices: [] }) as never;
+      return original(path, init);
+    });
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (
+        (path === "/push/subscriptions" && method === "DELETE") ||
+        (path === "/auth/logout" && method === "POST")
+      ) {
+        order.push(path);
+        return Promise.resolve({}) as never;
+      }
+      return unconfiguredClientApi(method, path);
     });
     await render();
     // The avatar opens the profile menu; Settings is one of its items.
@@ -1074,7 +1108,6 @@ describe("conversation state", () => {
     expect(write).toHaveBeenCalledWith("/push/subscriptions", { endpoint }, "DELETE");
     expect(order).toEqual(["/push/subscriptions", "unsubscribe", "/auth/logout"]);
     expect(container.querySelector(".sign-in")).not.toBeNull();
-    vi.mocked(write).mockReset().mockResolvedValue({});
   });
 
   it("asks before signing out from the profile menu, and opens Usage from it", async () => {
@@ -1091,11 +1124,13 @@ describe("conversation state", () => {
       },
     });
     const original = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string) =>
-      path === "/usage/accounts"
-        ? ({ accounts: [], unavailableBots: [] } as T)
-        : (original(path) as Promise<T>),
-    );
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/usage/accounts")
+        return Promise.resolve({ accounts: [], unavailableBots: [] }) as never;
+      if (path === "/mac/devices")
+        return Promise.resolve({ available: false, reason: "", devices: [] }) as never;
+      return original(path, init);
+    });
     await render();
     const item = (text: string) =>
       [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((row) =>
@@ -1177,6 +1212,27 @@ describe("conversation state", () => {
   });
 
   it("shows current work inline in the transcript and stops claiming work during a disconnect", async () => {
+    const pinnedHome: Bootstrap = {
+      ...bootstrap,
+      bots: [
+        ...bootstrap.bots,
+        { id: "pinned", name: "Pinned", shared: true, model: "test", activity: "idle" },
+      ],
+      preferences: { ...bootstrap.preferences, defaultBotId: "shared", favorites: ["pinned"] },
+    };
+    const serve = vi.mocked(api).getMockImplementation()!;
+    let disconnected = false;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bootstrap?roster=lean") return Promise.resolve(pinnedHome) as never;
+      if (path.startsWith("/bots/shared/conversation?") && disconnected)
+        return Promise.reject(new Error("Disconnected"));
+      return serve(path, init);
+    });
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/stop" && method === "POST") return Promise.resolve({}) as never;
+      if (path === "/bots/shared/draft" && method === "PUT") return Promise.resolve({}) as never;
+      return unconfiguredClientApi(method, path);
+    });
     conversation = {
       ...conversation,
       activity: { state: "working", detail: "Running terminal" },
@@ -1198,10 +1254,12 @@ describe("conversation state", () => {
     // The inline work indicator, the header avatar and pinned assistants animate; the home list stays still.
     expect(still(container.querySelector(".conversation-activity .avatar-wrap"))).toBe(false);
     expect(still(container.querySelector(".chat-header .avatar-wrap"))).toBe(false);
-    expect(
-      [...container.querySelectorAll(".home-pinned .avatar-wrap")].every((item) => !still(item)),
-    ).toBe(true);
-    expect([...container.querySelectorAll(".home-list .avatar-wrap")].every(still)).toBe(true);
+    const pinnedAvatars = [...container.querySelectorAll(".home-pinned .avatar-wrap")];
+    const listAvatars = [...container.querySelectorAll(".home-list .avatar-wrap")];
+    expect(pinnedAvatars.length).toBeGreaterThan(0);
+    expect(listAvatars.length).toBeGreaterThan(0);
+    expect(pinnedAvatars.every((item) => !still(item))).toBe(true);
+    expect(listAvatars.every(still)).toBe(true);
     expect(container.querySelector(".activity-copy")?.textContent).toContain(
       "Shared is running terminal...",
     );
@@ -1214,10 +1272,7 @@ describe("conversation state", () => {
     const stop = container.querySelector<HTMLButtonElement>('[aria-label="Stop response"]')!;
     await act(async () => stop.click());
     expect(write).toHaveBeenCalledWith("/bots/shared/stop", {});
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
-      if (path.startsWith("/bots/shared/conversation?")) throw new Error("Disconnected");
-      return (path === "/bootstrap?roster=lean" ? bootstrap : savedDraft) as T;
-    });
+    disconnected = true;
     await changed();
     // One failed read that may be a blip shows once no read has succeeded for the grace period.
     await advance(OUTAGE_GRACE_MS);
@@ -1233,6 +1288,11 @@ describe("conversation state", () => {
   });
 
   it("names the run it shows when Stop is pressed, and names none when it shows none", async () => {
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/stop" && method === "POST") return Promise.resolve({}) as never;
+      if (path === "/bots/shared/draft" && method === "PUT") return Promise.resolve({}) as never;
+      return unconfiguredClientApi(method, path);
+    });
     conversation = { ...conversation, activity: { state: "working", runId: "run-one" } };
     await render();
     await typeInto(container.querySelector("textarea")!, "");
@@ -1370,12 +1430,11 @@ describe("conversation state", () => {
     /** Sends the draft while the chat works, and answers its receipt. */
     const sendWith = async (receipt: Record<string, unknown>) => {
       let finish!: (answer: unknown) => void;
-      vi.mocked(write).mockImplementation(async <T>(path: string) =>
-        path === "/bots/shared/messages"
-          ? await new Promise<T>((resolve) => {
-              finish = (answer) => resolve(answer as T);
-            })
-          : ({} as T),
+      onPostMessage(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
       );
       await render();
       await act(async () => guidanceButton().click());
@@ -1394,9 +1453,6 @@ describe("conversation state", () => {
         messages: [{ id: "earlier", role: "assistant", text: "On it" }, ...messages],
       };
     };
-    afterEach(() => {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    });
 
     it("keeps an accepted form answer as the viewer's steer", async () => {
       const form =
@@ -1414,13 +1470,18 @@ describe("conversation state", () => {
         }) +
         "\n```";
       working({ id: "form", role: "assistant", text: form });
+      const serve = vi.mocked(api).getMockImplementation()!;
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+        if (path.startsWith("/submissions/"))
+          return Promise.resolve({ status: "uncertain" }) as never;
+        return serve(path, init);
+      });
       let finish!: (answer: unknown) => void;
-      vi.mocked(write).mockImplementation(async <T>(path: string) =>
-        path === "/bots/shared/messages"
-          ? await new Promise<T>((resolve) => {
-              finish = (answer) => resolve(answer as T);
-            })
-          : ({} as T),
+      onPostMessage(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
       );
       await render();
       await act(async () => {
@@ -1471,11 +1532,16 @@ describe("conversation state", () => {
           }) +
           "\n```";
         working({ id: "form-no-claim", role: "assistant", text: form });
-        vi.mocked(write).mockImplementation(async <T>(path: string, body?: unknown) =>
-          path === "/bots/shared/messages"
-            ? ({ requestId: (body as { requestId: string }).requestId, status } as T)
-            : ({} as T),
-        );
+        const serve = vi.mocked(api).getMockImplementation()!;
+        vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+          if (path.startsWith("/submissions/"))
+            return Promise.resolve({ status: "uncertain" }) as never;
+          return serve(path, init);
+        });
+        onPostMessage((body) => ({
+          requestId: (body as { requestId: string }).requestId,
+          status,
+        }));
         await render();
         await act(async () => {
           await vi.dynamicImportSettled();
@@ -1517,15 +1583,17 @@ describe("conversation state", () => {
         }) +
         "\n```";
       working({ id: "form-other-answer", role: "assistant", text: form });
-      vi.mocked(write).mockImplementation(async <T>(path: string, body?: unknown) =>
-        path === "/bots/shared/messages"
-          ? ({
-              requestId: (body as { requestId: string }).requestId,
-              status: "accepted",
-              text: "Different answers",
-            } as T)
-          : ({} as T),
-      );
+      const serve = vi.mocked(api).getMockImplementation()!;
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+        if (path.startsWith("/submissions/"))
+          return Promise.resolve({ status: "uncertain" }) as never;
+        return serve(path, init);
+      });
+      onPostMessage((body) => ({
+        requestId: (body as { requestId: string }).requestId,
+        status: "accepted",
+        text: "Different answers",
+      }));
       await render();
       await act(async () => {
         await vi.dynamicImportSettled();
@@ -1570,15 +1638,18 @@ describe("conversation state", () => {
       const serve = vi.mocked(api).getMockImplementation()!;
       let body: { requestId: string; text: string } | undefined;
       let accepted = false;
-      vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) => {
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
         if (path.startsWith("/bots/other/conversation?"))
-          return {
+          return Promise.resolve({
             ...conversation,
             botId: "other",
             messages: [{ id: "other-anchor", role: "assistant", text: "Other chat" }],
-          } as T;
+          }) as never;
+        if (path === "/bots/other/draft") return Promise.resolve(null) as never;
+        if (path.startsWith("/bots/other/routine-runs"))
+          return Promise.resolve({ runs: [], unavailable: [] }) as never;
         if (path.startsWith("/submissions/"))
-          return (
+          return Promise.resolve(
             body
               ? {
                   requestId: body.requestId,
@@ -1586,14 +1657,13 @@ describe("conversation state", () => {
                   text: body.text,
                   steered: true,
                 }
-              : null
-          ) as T;
-        return (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest);
+              : null,
+          ) as never;
+        return serve(path, init);
       });
-      vi.mocked(write).mockImplementation(async <T>(path: string, value?: unknown) => {
-        if (path !== "/bots/shared/messages") return {} as T;
+      onPostMessage((value) => {
         body = value as typeof body;
-        return { requestId: body!.requestId, status: "uncertain" } as T;
+        return { requestId: body!.requestId, status: "uncertain" };
       });
       try {
         await render();
@@ -1641,6 +1711,12 @@ describe("conversation state", () => {
         }) +
         "\n```";
       working({ id: "form-account", role: "assistant", text: form });
+      const serve = vi.mocked(api).getMockImplementation()!;
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+        if (path.startsWith("/submissions/"))
+          return Promise.resolve({ status: "uncertain" }) as never;
+        return serve(path, init);
+      });
       await render();
       await act(async () => {
         await vi.dynamicImportSettled();
@@ -1704,8 +1780,7 @@ describe("conversation state", () => {
           ? ((body ? { requestId: body.requestId, status: "accepted", steered: true } : null) as T)
           : (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest),
       );
-      vi.mocked(write).mockImplementation(async <T>(path: string, value?: unknown) => {
-        if (path !== "/bots/shared/messages") return {} as T;
+      onPostMessage((value) => {
         body = value as typeof body;
         throw new ApiError("Another copy sent different answers", 409, "submission_conflict");
       });
@@ -1744,22 +1819,26 @@ describe("conversation state", () => {
       working({ id: "form-switch", role: "assistant", text: form });
       bootstrap.bots.push({ ...bootstrap.bots[0], id: "other", name: "Other" });
       const serve = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
-        path.startsWith("/bots/other/conversation?")
-          ? ({
-              ...conversation,
-              botId: "other",
-              messages: [{ id: "other-anchor", role: "assistant", text: "Other chat" }],
-            } as T)
-          : (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest),
-      );
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+        if (path.startsWith("/bots/other/conversation?"))
+          return Promise.resolve({
+            ...conversation,
+            botId: "other",
+            messages: [{ id: "other-anchor", role: "assistant", text: "Other chat" }],
+          }) as never;
+        if (path === "/bots/other/draft") return Promise.resolve(null) as never;
+        if (path.startsWith("/bots/other/routine-runs"))
+          return Promise.resolve({ runs: [], unavailable: [] }) as never;
+        if (path.startsWith("/submissions/"))
+          return Promise.resolve({ status: "uncertain" }) as never;
+        return serve(path, init);
+      });
       let finish!: (answer: unknown) => void;
-      vi.mocked(write).mockImplementation(async <T>(path: string) =>
-        path === "/bots/shared/messages"
-          ? await new Promise<T>((resolve) => {
-              finish = (answer) => resolve(answer as T);
-            })
-          : ({} as T),
+      onPostMessage(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
       );
       try {
         await render();
@@ -1853,12 +1932,11 @@ describe("conversation state", () => {
 
     it("reads a copy that arrived before the server answered as the viewer's once it accepts the send", async () => {
       let finish!: (answer: unknown) => void;
-      vi.mocked(write).mockImplementation(async <T>(path: string) =>
-        path === "/bots/shared/messages"
-          ? await new Promise<T>((resolve) => {
-              finish = (answer) => resolve(answer as T);
-            })
-          : ({} as T),
+      onPostMessage(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
       );
       working();
       await render();
@@ -1887,21 +1965,18 @@ describe("conversation state", () => {
         messages: [{ id: "native", role: "user", text: "From another device" }],
       };
       let sharing = true;
-      vi.mocked(api).mockImplementation(async <T>(path: string) =>
+      const serve = vi.mocked(api).getMockImplementation()!;
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) =>
         path === "/bootstrap?roster=lean"
-          ? ({
+          ? (Promise.resolve({
               ...bootstrap,
               bots: [
                 sharing
                   ? bootstrap.bots[0]
                   : { ...bootstrap.bots[0], shared: false, ownerId: "one" },
               ],
-            } as T)
-          : path.startsWith("/bots/shared/conversation?")
-            ? (conversation as T)
-            : path === "/bots/shared/draft"
-              ? (savedDraft as T)
-              : (null as T),
+            }) as never)
+          : serve(path, init),
       );
       const refreshed = async () => {
         await act(async () => {
@@ -1968,85 +2043,81 @@ describe("conversation state", () => {
 
   it("spins Send without a status bar until a send ends without a receipt", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path.startsWith("/submissions/"))
+        return Promise.resolve({ status: "uncertain" }) as never;
+      return serve(path, init);
+    });
     let finish!: (receipt: { requestId: string; status: "uncertain" }) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string, _value?: unknown) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (receipt) => resolve(receipt as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     );
-    try {
-      await render();
-      await act(async () => sendButton().click());
-      expect(sendButton().disabled).toBe(true);
-      expect(sendButton().getAttribute("aria-busy")).toBe("true");
-      expect(sendButton().querySelector(".spin")).not.toBeNull();
-      expect(container.querySelector(".composer-area .notice")).toBeNull();
-      const requestId = (
-        vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
-          requestId: string;
-        }
-      ).requestId;
-      await act(async () => finish({ requestId, status: "uncertain" }));
-      expect(container.querySelector(".composer-area .notice")?.textContent).toContain(
-        "Retry this saved message",
-      );
-      expect(sendButton().disabled).toBe(true);
-    } finally {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    }
+    await render();
+    await act(async () => sendButton().click());
+    expect(sendButton().disabled).toBe(true);
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+    expect(sendButton().querySelector(".spin")).not.toBeNull();
+    expect(container.querySelector(".composer-area .notice")).toBeNull();
+    const requestId = (
+      vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
+        requestId: string;
+      }
+    ).requestId;
+    await act(async () => finish({ requestId, status: "uncertain" }));
+    expect(container.querySelector(".composer-area .notice")?.textContent).toContain(
+      "Retry this saved message",
+    );
+    expect(sendButton().disabled).toBe(true);
   });
 
   it("shows a sent message at once and hands its place to the server's copy", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
     let finish!: (receipt: { requestId: string; status: "accepted" }) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (receipt) => resolve(receipt as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     );
     const sent = () => [...container.querySelectorAll<HTMLElement>(".message-user")];
-    try {
-      await render();
-      await act(async () => sendButton().click());
-      expect(sent()).toHaveLength(1);
-      expect(sent()[0].textContent).toContain("My saved server draft");
-      expect(sent()[0].classList.contains("message-sending")).toBe(true);
-      expect(sent()[0].querySelector(".message-meta .message-delivery")?.textContent).toBe(
-        "Sending…",
-      );
-      expect(container.querySelector("textarea")!.value).toBe("");
-      expect(sendButton().getAttribute("aria-busy")).toBe("true");
-      const requestId = (
-        vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
-          requestId: string;
-        }
-      ).requestId;
-      // Accepted before the transcript has it: the echo stays, as an ordinary message.
-      await act(async () => finish({ requestId, status: "accepted" }));
-      expect(sent()).toHaveLength(1);
-      expect(sent()[0].classList.contains("message-outgoing")).toBe(false);
-      expect(sendButton().getAttribute("aria-busy")).toBe("false");
-      conversation = {
-        ...conversation,
-        activity: { state: "thinking", runId: "run" },
-        messages: [
-          {
-            id: requestId,
-            role: "user",
-            text: "My saved server draft",
-            sender: { id: "one", name: "One" },
-          },
-        ],
-      };
-      await changed();
-      expect(sent()).toHaveLength(1);
-    } finally {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    }
+    await render();
+    await act(async () => sendButton().click());
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0].textContent).toContain("My saved server draft");
+    expect(sent()[0].classList.contains("message-sending")).toBe(true);
+    expect(sent()[0].querySelector(".message-meta .message-delivery")?.textContent).toBe(
+      "Sending…",
+    );
+    expect(container.querySelector("textarea")!.value).toBe("");
+    expect(sendButton().getAttribute("aria-busy")).toBe("true");
+    const requestId = (
+      vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
+        requestId: string;
+      }
+    ).requestId;
+    // Accepted before the transcript has it: the echo stays, as an ordinary message.
+    await act(async () => finish({ requestId, status: "accepted" }));
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0].classList.contains("message-outgoing")).toBe(false);
+    expect(sendButton().getAttribute("aria-busy")).toBe("false");
+    conversation = {
+      ...conversation,
+      activity: { state: "thinking", runId: "run" },
+      messages: [
+        {
+          id: requestId,
+          role: "user",
+          text: "My saved server draft",
+          sender: { id: "one", name: "One" },
+        },
+      ],
+    };
+    await changed();
+    expect(sent()).toHaveLength(1);
   });
 
   // The server clears the draft when it accepts a send; draft reads then return this.
@@ -2065,68 +2136,62 @@ describe("conversation state", () => {
 
   it("keeps the same words typed again right after the server accepts them", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
-    try {
-      vi.mocked(write).mockImplementation(async <T>(path: string, value?: unknown) =>
-        path === "/bots/shared/messages"
-          ? ({ requestId: (value as { requestId: string }).requestId, status: "accepted" } as T)
-          : ({} as T),
-      );
-      await render();
-      await act(async () => sendButton().click());
-      serveClearedDraft();
-      await type("My saved server draft");
-      await advance(3000);
-      expect(container.querySelector("textarea")!.value).toBe("My saved server draft");
-      expect(
-        vi
-          .mocked(write)
-          .mock.calls.some(
-            ([path, value, method]) =>
-              path === "/bots/shared/draft" &&
-              method === "PUT" &&
-              (value as { text: string }).text === "My saved server draft",
-          ),
-      ).toBe(true);
-    } finally {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    }
+    onPostMessage(
+      (value) => ({
+        requestId: (value as { requestId: string }).requestId,
+        status: "accepted",
+      }),
+      { allowDraft: true },
+    );
+    await render();
+    await act(async () => sendButton().click());
+    serveClearedDraft();
+    await type("My saved server draft");
+    await advance(3000);
+    expect(container.querySelector("textarea")!.value).toBe("My saved server draft");
+    expect(
+      vi
+        .mocked(write)
+        .mock.calls.some(
+          ([path, value, method]) =>
+            path === "/bots/shared/draft" &&
+            method === "PUT" &&
+            (value as { text: string }).text === "My saved server draft",
+        ),
+    ).toBe(true);
   });
 
   it("frees the composer when the server clears the draft before the receipt, and keeps what is typed", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
     let finish!: (receipt: { requestId: string; status: "accepted" }) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (receipt) => resolve(receipt as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      { allowDraft: true },
     );
-    try {
-      await render();
-      await act(async () => sendButton().click());
-      expect(container.querySelector("textarea")!.readOnly).toBe(true);
-      serveClearedDraft();
-      // The chat's stream announces the cleared draft's revision.
-      await act(async () => {
-        for (const stream of FakeEventSource.streams)
-          if (stream.url.startsWith("/api/bots/shared/events")) stream.emit("draft", "1");
-      });
-      await advance(0);
-      expect(container.querySelector("textarea")!.readOnly).toBe(false);
-      await type("My saved server draft");
-      expect(container.querySelector("textarea")!.value).toBe("My saved server draft");
-      const requestId = (
-        vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
-          requestId: string;
-        }
-      ).requestId;
-      await act(async () => finish({ requestId, status: "accepted" }));
-      await advance(3000);
-      expect(container.querySelector("textarea")!.value).toBe("My saved server draft");
-    } finally {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    }
+    await render();
+    await act(async () => sendButton().click());
+    expect(container.querySelector("textarea")!.readOnly).toBe(true);
+    serveClearedDraft();
+    // The chat's stream announces the cleared draft's revision.
+    await act(async () => {
+      for (const stream of FakeEventSource.streams)
+        if (stream.url.startsWith("/api/bots/shared/events")) stream.emit("draft", "1");
+    });
+    await advance(0);
+    expect(container.querySelector("textarea")!.readOnly).toBe(false);
+    await type("My saved server draft");
+    expect(container.querySelector("textarea")!.value).toBe("My saved server draft");
+    const requestId = (
+      vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
+        requestId: string;
+      }
+    ).requestId;
+    await act(async () => finish({ requestId, status: "accepted" }));
+    await advance(3000);
+    expect(container.querySelector("textarea")!.value).toBe("My saved server draft");
   });
 
   it("still knows a reloaded copy as the sent copy once the server clears it", async () => {
@@ -2181,64 +2246,55 @@ describe("conversation state", () => {
   it("holds the composer read-only while a message sends, and gives a refused one back", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
     let refuse!: () => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((_, reject) => {
-            refuse = () => reject(new ApiError("Too large", 413));
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((_, reject) => {
+          refuse = () => reject(new ApiError("Too large", 413));
+        }),
     );
-    try {
-      await render();
-      await act(async () => sendButton().click());
-      const textarea = container.querySelector("textarea")!;
-      expect(textarea.readOnly).toBe(true);
-      expect(textarea.placeholder).toBe("Sending…");
-      expect(
-        container.querySelector<HTMLButtonElement>(
-          'button[aria-label="Attach images, PDFs, or text"]',
-        )!.disabled,
-      ).toBe(true);
-      await act(async () => refuse());
-      expect(textarea.readOnly).toBe(false);
-      expect(textarea.value).toBe("My saved server draft");
-      expect(container.querySelector(".message-user")).toBeNull();
-    } finally {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    }
+    await render();
+    await act(async () => sendButton().click());
+    const textarea = container.querySelector("textarea")!;
+    expect(textarea.readOnly).toBe(true);
+    expect(textarea.placeholder).toBe("Sending…");
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Attach images, PDFs, or text"]',
+      )!.disabled,
+    ).toBe(true);
+    await act(async () => refuse());
+    expect(textarea.readOnly).toBe(false);
+    expect(textarea.value).toBe("My saved server draft");
+    expect(container.querySelector(".message-user")).toBeNull();
   });
 
   it("keeps guidance submission feedback when the draft is cleared mid-send", async () => {
     conversation = { ...conversation, activity: { state: "working" } };
     let finish!: (receipt: { requestId: string; status: "accepted" }) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (receipt) => resolve(receipt as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      { allowDraft: true },
     );
-    try {
-      await render();
-      await act(async () =>
-        container.querySelector<HTMLButtonElement>('[aria-label="Send guidance"]')!.click(),
-      );
-      const textarea = container.querySelector("textarea")!;
-      await typeInto(textarea, "");
-      expect(container.querySelector('[aria-label="Stop response"]')).toBeNull();
-      expect(
-        container.querySelector('[aria-label="Send guidance"]')?.getAttribute("aria-busy"),
-      ).toBe("true");
-      const requestId = (
-        vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
-          requestId: string;
-        }
-      ).requestId;
-      await act(async () => finish({ requestId, status: "accepted" }));
-      expect(container.querySelector('[aria-label="Stop response"]')).not.toBeNull();
-    } finally {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    }
+    await render();
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Send guidance"]')!.click(),
+    );
+    const textarea = container.querySelector("textarea")!;
+    await typeInto(textarea, "");
+    expect(container.querySelector('[aria-label="Stop response"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Send guidance"]')?.getAttribute("aria-busy")).toBe(
+      "true",
+    );
+    const requestId = (
+      vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
+        requestId: string;
+      }
+    ).requestId;
+    await act(async () => finish({ requestId, status: "accepted" }));
+    expect(container.querySelector('[aria-label="Stop response"]')).not.toBeNull();
   });
 
   it("opens the file picker from a real Attach button", async () => {
@@ -2270,18 +2326,18 @@ describe("conversation state", () => {
     beforeEach(() => {
       conversation = { ...conversation, activity: { state: "idle" } };
       uploads = [];
-      vi.mocked(uploadFile).mockImplementation(
-        (_path, file, options) =>
-          new Promise((resolve, reject) =>
-            uploads.push({
-              file,
-              progress: (sent) => options!.onProgress!(sent),
-              signal: options!.signal!,
-              finish: resolve as (value: unknown) => void,
-              fail: reject,
-            }),
-          ),
-      );
+      vi.mocked(uploadFile).mockImplementation((path, file, options) => {
+        if (path !== "/bots/shared/uploads") return unconfiguredClientApi("POST", path);
+        return new Promise((resolve, reject) =>
+          uploads.push({
+            file,
+            progress: (sent) => options!.onProgress!(sent),
+            signal: options!.signal!,
+            finish: resolve as (value: unknown) => void,
+            fail: reject,
+          }),
+        );
+      });
       Object.assign(URL, {
         createObjectURL: vi.fn(() => "blob:local-preview"),
         revokeObjectURL: vi.fn(),
@@ -2308,6 +2364,11 @@ describe("conversation state", () => {
     const chips = () => [...container.querySelectorAll<HTMLElement>(".attachment")];
 
     it("uploads a pasted screenshot with visible progress and keeps it in the saved draft", async () => {
+      vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") =>
+        path === "/bots/shared/draft" && method === "PUT"
+          ? (Promise.resolve({}) as never)
+          : unconfiguredClientApi(method, path),
+      );
       await render();
       await dispatch(
         container.querySelector("textarea")!,
@@ -2410,6 +2471,25 @@ describe("conversation state", () => {
     it("adds a finished upload to its own assistant after switching away and back", async () => {
       bootstrap.bots.push({ ...bootstrap.bots[0]!, id: "other", name: "Other" });
       const original = vi.mocked(api).getMockImplementation()!;
+      const withOther = (path: string, init?: RequestInit) => {
+        if (path === "/bots/other/draft") return Promise.resolve(null) as never;
+        if (path.startsWith("/bots/other/conversation?"))
+          return Promise.resolve({ ...conversation, botId: "other", messages: [] }) as never;
+        if (path.startsWith("/bots/other/routine-runs"))
+          return Promise.resolve({ runs: [], unavailable: [] }) as never;
+        return original(path, init);
+      };
+      vi.mocked(api).mockImplementation(withOther);
+      vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+        if (
+          (path === "/bots/shared/draft" ||
+            path === "/bots/shared/read-position" ||
+            path === "/bots/other/read-position") &&
+          method === "PUT"
+        )
+          return Promise.resolve({}) as never;
+        return unconfiguredClientApi(method, path);
+      });
       try {
         await render();
         await dispatch(
@@ -2431,10 +2511,10 @@ describe("conversation state", () => {
         const gate = new Promise<void>((resolve) => {
           release = resolve;
         });
-        vi.mocked(api).mockImplementation(async <T>(path: string) =>
+        vi.mocked(api).mockImplementation((path: string, init?: RequestInit) =>
           path === "/bots/shared/draft"
-            ? gate.then(() => savedDraft as T)
-            : (original(path) as Promise<T>),
+            ? (gate.then(() => savedDraft) as never)
+            : withOther(path, init),
         );
         await act(async () =>
           uploads[0]!.finish({ id: "map", name: "map.png", mime: "image/png" }),
@@ -2478,9 +2558,15 @@ describe("conversation state", () => {
     };
     const home = { ...bootstrap, bots: [...bootstrap.bots, other] };
     const original = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string) =>
-      path === "/bootstrap?roster=lean" ? (home as T) : (original(path) as Promise<T>),
-    );
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bootstrap?roster=lean") return Promise.resolve(home) as never;
+      if (path === "/bots/other/draft") return Promise.resolve(null) as never;
+      if (path.startsWith("/bots/other/conversation?"))
+        return Promise.resolve({ ...conversation, botId: "other", messages: [] }) as never;
+      if (path.startsWith("/bots/other/routine-runs"))
+        return Promise.resolve({ runs: [], unavailable: [] }) as never;
+      return original(path, init);
+    });
     await render();
     const marked = () =>
       [...container.querySelectorAll(".bot-row.unread strong")].map((item) => item.textContent);
@@ -2516,70 +2602,69 @@ describe("conversation state", () => {
       preferences: { ...bootstrap.preferences, favorites: ["shared"] },
     };
     const original = vi.mocked(api).getMockImplementation()!;
-    vi.mocked(api).mockImplementation(async <T>(path: string) =>
-      path === "/bootstrap?roster=lean" ? (home as T) : (original(path) as Promise<T>),
-    );
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bootstrap?roster=lean") return Promise.resolve(home) as never;
+      if (path === "/bots/other/draft") return Promise.resolve(null) as never;
+      if (path.startsWith("/bots/other/conversation?"))
+        return Promise.resolve({ ...conversation, botId: "other", messages: [] }) as never;
+      if (path.startsWith("/bots/other/routine-runs"))
+        return Promise.resolve({ runs: [], unavailable: [] }) as never;
+      return original(path, init);
+    });
     const preferences = preferenceServer(() => home.preferences);
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, value?: unknown) =>
-        (path === "/preferences" ? preferences(value) : {}) as T,
+    vi.mocked(write).mockImplementation((path: string, value?: unknown, method = "POST") =>
+      path === "/preferences" && method === "PATCH"
+        ? (Promise.resolve(preferences(value)) as never)
+        : unconfiguredClientApi(method, path),
     );
-    try {
-      await render();
-      const pinned = () =>
-        [...container.querySelectorAll(".home-pinned .pinned-name")].map(
-          (item) => item.textContent,
-        );
-      expect(pinned()).toEqual(["Shared"]);
-      const row = container.querySelector<HTMLButtonElement>(".home-list .bot-row")!;
-      expect(row.textContent).toContain("Pot roast tonight.");
-      expect(row.querySelector("time")?.getAttribute("dateTime")).toBe(other.lastMessage.at);
-      await act(async () =>
-        row.dispatchEvent(
-          new MouseEvent("contextmenu", {
-            bubbles: true,
-            cancelable: true,
-            button: 2,
-            clientX: 20,
-            clientY: 20,
-          }),
-        ),
-      );
-      await act(async () =>
-        [...document.body.querySelectorAll<HTMLButtonElement>('.bot-menu [role="menuitem"]')]
-          .find((item) => item.textContent === "Pin to top")!
-          .click(),
-      );
-      expect(write).toHaveBeenCalledWith(
-        "/preferences",
-        expect.objectContaining({ favorites: ["shared", "other"] }),
-        "PATCH",
-      );
-      expect(pinned()).toEqual(["Shared", "Other"]);
-      expect(document.body.querySelector(".bot-menu")).toBeNull();
-      // Pinning also lives in the assistant's details, opened from the header.
-      Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = true;
-        },
-      });
-      await act(async () =>
-        container.querySelector<HTMLButtonElement>(".chat-header .chat-identity")!.click(),
-      );
-      await loaded();
-      const toggle = container.querySelector<HTMLButtonElement>(
-        '.bot-details [aria-pressed="true"]',
-      )!;
-      expect(toggle.textContent).toBe("Unpin");
-      await act(async () => toggle.click());
-      expect(pinned()).toEqual(["Other"]);
-      expect(container.querySelector('.bot-details [aria-pressed="false"]')?.textContent).toBe(
-        "Pin",
-      );
-    } finally {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    }
+    await render();
+    const pinned = () =>
+      [...container.querySelectorAll(".home-pinned .pinned-name")].map((item) => item.textContent);
+    expect(pinned()).toEqual(["Shared"]);
+    const row = container.querySelector<HTMLButtonElement>(".home-list .bot-row")!;
+    expect(row.textContent).toContain("Pot roast tonight.");
+    expect(row.querySelector("time")?.getAttribute("dateTime")).toBe(other.lastMessage.at);
+    await act(async () =>
+      row.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 20,
+          clientY: 20,
+        }),
+      ),
+    );
+    await act(async () =>
+      [...document.body.querySelectorAll<HTMLButtonElement>('.bot-menu [role="menuitem"]')]
+        .find((item) => item.textContent === "Pin to top")!
+        .click(),
+    );
+    expect(write).toHaveBeenCalledWith(
+      "/preferences",
+      expect.objectContaining({ favorites: ["shared", "other"] }),
+      "PATCH",
+    );
+    expect(pinned()).toEqual(["Shared", "Other"]);
+    expect(document.body.querySelector(".bot-menu")).toBeNull();
+    // Pinning also lives in the assistant's details, opened from the header.
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".chat-header .chat-identity")!.click(),
+    );
+    await loaded();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '.bot-details [aria-pressed="true"]',
+    )!;
+    expect(toggle.textContent).toBe("Unpin");
+    await act(async () => toggle.click());
+    expect(pinned()).toEqual(["Other"]);
+    expect(container.querySelector('.bot-details [aria-pressed="false"]')?.textContent).toBe("Pin");
   });
 
   it("opens the pin menu on a held touch but not while the list scrolls", async () => {
@@ -2613,17 +2698,25 @@ describe("conversation state", () => {
       };
       let finish!: () => void;
       const original = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation(async <T>(path: string) =>
-        path.startsWith("/bots/other/conversation?")
-          ? await new Promise<T>((resolve) => {
-              finish = () =>
-                resolve({
-                  ...conversation,
-                  botId: "other",
-                  messages: [{ id: "latest", role: "assistant", text: "Latest" }],
-                } as T);
-            })
-          : (original(path) as Promise<T>),
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+        if (path === "/bots/other/draft") return Promise.resolve(null) as never;
+        if (path.startsWith("/bots/other/routine-runs"))
+          return Promise.resolve({ runs: [], unavailable: [] }) as never;
+        if (path.startsWith("/bots/other/conversation?"))
+          return new Promise((resolve) => {
+            finish = () =>
+              resolve({
+                ...conversation,
+                botId: "other",
+                messages: [{ id: "latest", role: "assistant", text: "Latest" }],
+              });
+          }) as never;
+        return original(path, init);
+      });
+      vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") =>
+        path === "/bots/shared/read-position" && method === "PUT"
+          ? (Promise.resolve({}) as never)
+          : unconfiguredClientApi(method, path),
       );
       await render();
       await advance(20);
@@ -2684,16 +2777,32 @@ describe("conversation state", () => {
       let hidden = false,
         reads = 0;
       const original = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation(async <T>(path: string) => {
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
         if (path === "/bootstrap?roster=lean")
-          return { ...bootstrap, bots: hidden ? bootstrap.bots : [books, ...bootstrap.bots] } as T;
+          return Promise.resolve({
+            ...bootstrap,
+            bots: hidden ? bootstrap.bots : [books, ...bootstrap.bots],
+          }) as never;
+        if (path === "/bots/books/draft") return Promise.resolve(null) as never;
+        if (path.startsWith("/bots/books/routine-runs"))
+          return Promise.resolve({ runs: [], unavailable: [] }) as never;
         if (path.startsWith("/bots/books/conversation?")) {
           reads++;
-          if (hidden) throw new ApiError("Assistant not found", 404, "assistant_not_found");
-          return { ...conversation, botId: "books", activity: { state: "idle" } } as T;
+          if (hidden)
+            return Promise.reject(new ApiError("Assistant not found", 404, "assistant_not_found"));
+          return Promise.resolve({
+            ...conversation,
+            botId: "books",
+            activity: { state: "idle" },
+          }) as never;
         }
-        return original(path) as Promise<T>;
+        return original(path, init);
       });
+      vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") =>
+        path === "/bots/books/read-position" && method === "PUT"
+          ? (Promise.resolve({}) as never)
+          : unconfiguredClientApi(method, path),
+      );
       history.replaceState(null, "", "/?bot=books");
       await render();
       if (phone)
@@ -2741,21 +2850,22 @@ describe("conversation state", () => {
         { id: "answer", role: "assistant", text: "Tailscale is up." },
       ],
     };
-    vi.mocked(api).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/bootstrap?roster=lean"
-          ? {
-              ...bootstrap,
-              preferences: {
-                ...defaultPreferences,
-                startPage: "assistant",
-                presentation: "advanced",
-              },
-            }
-          : path.startsWith("/bots/shared/conversation?")
-            ? conversation
-            : savedDraft) as T,
-    );
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bootstrap?roster=lean")
+        return Promise.resolve({
+          ...bootstrap,
+          preferences: {
+            ...defaultPreferences,
+            startPage: "assistant",
+            presentation: "advanced",
+          },
+        }) as never;
+      if (path === "/models?botId=shared&scope=all")
+        return Promise.resolve({ models: [] }) as never;
+      if (path === "/bots/shared/inference") return Promise.resolve({}) as never;
+      return serve(path, init);
+    });
     await render();
     const accordions = container.querySelectorAll(".reasoning-calls");
     expect(accordions).toHaveLength(1);
@@ -3195,19 +3305,22 @@ describe("conversation state", () => {
     try {
       conversation = { ...conversation, activity: { state: "working" } };
       const original = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation(async <T>(path: string) =>
-        path.endsWith("/draft")
-          ? ({ text: "", attachments: [] } as T)
-          : path.startsWith("/bots/other/conversation?")
-            ? ({ ...conversation, botId: "other" } as T)
-            : (original(path) as Promise<T>),
-      );
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+        if (path.endsWith("/draft")) return Promise.resolve({ text: "", attachments: [] }) as never;
+        if (path.startsWith("/bots/other/conversation?"))
+          return Promise.resolve({ ...conversation, botId: "other" }) as never;
+        if (path.startsWith("/bots/other/routine-runs"))
+          return Promise.resolve({ runs: [], unavailable: [] }) as never;
+        return original(path, init);
+      });
       let reject!: (error: Error) => void;
-      vi.mocked(write).mockReturnValueOnce(
-        new Promise((_, fail) => {
-          reject = fail;
-        }),
-      );
+      vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+        if (path === "/bots/shared/stop" && method === "POST")
+          return new Promise((_, fail) => {
+            reject = fail;
+          }) as never;
+        return unconfiguredClientApi(method, path);
+      });
       await render();
       await act(async () =>
         container.querySelector<HTMLButtonElement>('[aria-label="Stop response"]')!.click(),
@@ -3227,7 +3340,6 @@ describe("conversation state", () => {
       expect(container.textContent).not.toContain("Previous assistant failed");
     } finally {
       bootstrap.bots.pop();
-      vi.mocked(write).mockReset().mockResolvedValue({});
     }
   });
 
@@ -3301,21 +3413,22 @@ describe("conversation state", () => {
     expect(container.querySelector(".transcript")!.textContent).not.toContain(
       "Checking the working directory.",
     );
-    vi.mocked(api).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/bootstrap?roster=lean"
-          ? {
-              ...bootstrap,
-              preferences: {
-                ...defaultPreferences,
-                startPage: "assistant",
-                presentation: "advanced",
-              },
-            }
-          : path.startsWith("/bots/shared/conversation?")
-            ? conversation
-            : savedDraft) as T,
-    );
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bootstrap?roster=lean")
+        return Promise.resolve({
+          ...bootstrap,
+          preferences: {
+            ...defaultPreferences,
+            startPage: "assistant",
+            presentation: "advanced",
+          },
+        }) as never;
+      if (path === "/models?botId=shared&scope=all")
+        return Promise.resolve({ models: [] }) as never;
+      if (path === "/bots/shared/inference") return Promise.resolve({}) as never;
+      return serve(path, init);
+    });
     await act(async () => {
       for (const stream of FakeEventSource.streams)
         if (stream.url === "/api/events?ping=10") stream.emit("roster", "roster");
@@ -3342,40 +3455,30 @@ describe("conversation state", () => {
       activity: { state: "working", detail: "Running terminal" },
       toolCalls: [{ id: "live-call", name: "terminal", status: "running", arguments: "pwd" }],
     };
-    vi.mocked(api).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/bootstrap?roster=lean"
-          ? {
-              ...bootstrap,
-              preferences: {
-                ...defaultPreferences,
-                startPage: "assistant",
-                presentation: "advanced",
-              },
-            }
-          : path.startsWith("/bots/shared/conversation?")
-            ? conversation
-            : savedDraft) as T,
-    );
+    const serve = vi.mocked(api).getMockImplementation()!;
+    let disconnected = false;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bootstrap?roster=lean")
+        return Promise.resolve({
+          ...bootstrap,
+          preferences: {
+            ...defaultPreferences,
+            startPage: "assistant",
+            presentation: "advanced",
+          },
+        }) as never;
+      if (path === "/models?botId=shared&scope=all")
+        return Promise.resolve({ models: [] }) as never;
+      if (path === "/bots/shared/inference") return Promise.resolve({}) as never;
+      if (path.startsWith("/bots/shared/conversation?") && disconnected)
+        return Promise.reject(new Error("Disconnected"));
+      return serve(path, init);
+    });
     await render();
     expect(
       container.querySelector('[data-tool-call-id="live-call"] summary')?.textContent,
     ).toContain("Running");
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
-      if (path.startsWith("/bots/shared/conversation?")) throw new Error("Disconnected");
-      return (
-        path === "/bootstrap?roster=lean"
-          ? {
-              ...bootstrap,
-              preferences: {
-                ...defaultPreferences,
-                startPage: "assistant",
-                presentation: "advanced",
-              },
-            }
-          : savedDraft
-      ) as T;
-    });
+    disconnected = true;
     await changed();
     await advance(OUTAGE_GRACE_MS);
     expect(
@@ -3388,9 +3491,12 @@ describe("conversation state", () => {
     const draftResponse = new Promise<typeof savedDraft>((resolve) => {
       resolveDraft = resolve;
     });
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
-      if (path.startsWith("/bots/shared/conversation?")) throw new Error("Server unavailable");
-      return (path === "/bootstrap?roster=lean" ? bootstrap : await draftResponse) as T;
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path.startsWith("/bots/shared/conversation?"))
+        return Promise.reject(new Error("Server unavailable"));
+      if (path === "/bots/shared/draft") return draftResponse as never;
+      return serve(path, init);
     });
     await render();
     const textarea = container.querySelector("textarea")!;
@@ -3590,11 +3696,14 @@ describe("reply announcements", () => {
     });
     try {
       const original = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation(async <T>(path: string) =>
-        path.startsWith("/bots/other/conversation?")
-          ? ({ ...conversation, botId: "other", messages: [] } as T)
-          : (original(path) as Promise<T>),
-      );
+      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+        if (path.startsWith("/bots/other/conversation?"))
+          return Promise.resolve({ ...conversation, botId: "other", messages: [] }) as never;
+        if (path === "/bots/other/draft") return Promise.resolve(null) as never;
+        if (path.startsWith("/bots/other/routine-runs"))
+          return Promise.resolve({ runs: [], unavailable: [] }) as never;
+        return original(path, init);
+      });
       hold(settled);
       await render();
       hold([...settled, message("a2", "assistant", "Done.")]);
@@ -3670,54 +3779,59 @@ describe("chat style", () => {
     ];
     // As the server does, this keeps a choice a save leaves out and answers with all it holds.
     const preferences = preferenceServer(() => bootstrap.preferences);
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, value?: unknown) =>
-        (path === "/preferences" ? preferences(value) : {}) as T,
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/usage/accounts")
+        return Promise.resolve({ accounts: [], unavailableBots: [] }) as never;
+      if (path === "/mac/devices")
+        return Promise.resolve({ available: false, reason: "", devices: [] }) as never;
+      return serve(path, init);
+    });
+    vi.mocked(write).mockImplementation((path: string, value?: unknown, method = "POST") =>
+      path === "/preferences" && method === "PATCH"
+        ? (Promise.resolve(preferences(value)) as never)
+        : unconfiguredClientApi(method, path),
     );
-    try {
-      await render();
-      const reply = () => container.querySelector(".message-assistant .message-markdown")!;
-      expect(reply().querySelectorAll(":scope > .reply-bubble")).toHaveLength(2);
-      await act(async () => container.querySelector<HTMLButtonElement>(".home-account")!.click());
-      await act(async () =>
-        [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-          .find((item) => item.textContent === "Settings")!
-          .click(),
-      );
-      await loaded();
-      const choose = async (label: string, value: string) => {
-        const select = [...container.querySelectorAll(".settings-row")]
-          .find((row) => row.querySelector(".row-label")?.textContent === label)!
-          .querySelector("select")!;
-        select.value = value;
-        await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
-      };
-      await choose("Chat style", "classic");
-      expect(write).toHaveBeenLastCalledWith(
-        "/preferences",
-        expect.objectContaining({ chatStyle: "classic" }),
-        "PATCH",
-      );
-      // Classic shows the reply flat: its paragraphs sit directly in the reply.
-      expect(reply().querySelector(".reply-bubble")).toBeNull();
-      expect(reply().querySelectorAll(":scope > p")).toHaveLength(2);
-      await choose("Your messages", "solid");
-      expect(write).toHaveBeenLastCalledWith(
-        "/preferences",
-        expect.objectContaining({ ownBubble: "solid" }),
-        "PATCH",
-      );
-      // A save carries only the choice this edit changed, so this tab's copy of the other one cannot write over a
-      // choice made since on another device. The server keeps what it had, and Classic is still on screen.
-      expect(vi.mocked(write).mock.lastCall![1]).not.toHaveProperty("chatStyle");
-      expect(reply().querySelector(".reply-bubble")).toBeNull();
-      // The chat carries the choice to its stylesheet; without it, Solid would change nothing.
-      expect(container.querySelector<HTMLElement>(".conversation-panel")!.dataset.ownBubble).toBe(
-        "solid",
-      );
-    } finally {
-      vi.mocked(write).mockReset().mockResolvedValue({});
-    }
+    await render();
+    const reply = () => container.querySelector(".message-assistant .message-markdown")!;
+    expect(reply().querySelectorAll(":scope > .reply-bubble")).toHaveLength(2);
+    await act(async () => container.querySelector<HTMLButtonElement>(".home-account")!.click());
+    await act(async () =>
+      [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+        .find((item) => item.textContent === "Settings")!
+        .click(),
+    );
+    await loaded();
+    const choose = async (label: string, value: string) => {
+      const select = [...container.querySelectorAll(".settings-row")]
+        .find((row) => row.querySelector(".row-label")?.textContent === label)!
+        .querySelector("select")!;
+      select.value = value;
+      await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
+    };
+    await choose("Chat style", "classic");
+    expect(write).toHaveBeenLastCalledWith(
+      "/preferences",
+      expect.objectContaining({ chatStyle: "classic" }),
+      "PATCH",
+    );
+    // Classic shows the reply flat: its paragraphs sit directly in the reply.
+    expect(reply().querySelector(".reply-bubble")).toBeNull();
+    expect(reply().querySelectorAll(":scope > p")).toHaveLength(2);
+    await choose("Your messages", "solid");
+    expect(write).toHaveBeenLastCalledWith(
+      "/preferences",
+      expect.objectContaining({ ownBubble: "solid" }),
+      "PATCH",
+    );
+    // A save carries only the choice this edit changed, so this tab's copy of the other one cannot write over a
+    // choice made since on another device. The server keeps what it had, and Classic is still on screen.
+    expect(vi.mocked(write).mock.lastCall![1]).not.toHaveProperty("chatStyle");
+    expect(reply().querySelector(".reply-bubble")).toBeNull();
+    // The chat carries the choice to its stylesheet; without it, Solid would change nothing.
+    expect(container.querySelector<HTMLElement>(".conversation-panel")!.dataset.ownBubble).toBe(
+      "solid",
+    );
   });
 
   // Another device saved Classic while this tab held Bubbles. An answer brings Classic on screen while a save built
@@ -3737,17 +3851,25 @@ describe("chat style", () => {
     bootstrap.preferences = { ...before, chatStyle: "bubbles" };
     const bodies: Record<string, unknown>[] = [];
     const answers: (() => void)[] = [];
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/usage/accounts")
+        return Promise.resolve({ accounts: [], unavailableBots: [] }) as never;
+      if (path === "/mac/devices")
+        return Promise.resolve({ available: false, reason: "", devices: [] }) as never;
+      return serve(path, init);
+    });
     // As the server does, this keeps a choice a save leaves out. Each save answers when the test lets it.
     let held: Record<string, unknown> = { ...bootstrap.preferences };
-    vi.mocked(write).mockImplementation(<T>(path: string, value?: unknown) => {
-      if (path !== "/preferences") return Promise.resolve({} as T);
+    vi.mocked(write).mockImplementation((path: string, value?: unknown, method = "POST") => {
+      if (path !== "/preferences" || method !== "PATCH") return unconfiguredClientApi(method, path);
       bodies.push(value as Record<string, unknown>);
-      return new Promise<T>((resolve) =>
+      return new Promise((resolve) =>
         answers.push(() => {
           held = { ...held, ...(value as Record<string, unknown>) };
-          resolve(held as T);
+          resolve(held);
         }),
-      );
+      ) as never;
     });
     const openSettings = async () => {
       await act(async () => container.querySelector<HTMLButtonElement>(".home-account")!.click());
@@ -3786,7 +3908,6 @@ describe("chat style", () => {
       expect(picker("Chat style").value).toBe("bubbles");
     } finally {
       bootstrap.preferences = before;
-      vi.mocked(write).mockReset().mockResolvedValue({});
     }
   });
 
@@ -3812,9 +3933,18 @@ describe("chat style", () => {
     };
     const server = preferenceServer(() => elsewhere);
     let stored = elsewhere;
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, value?: unknown) =>
-        (path === "/preferences" ? (stored = server(value)) : {}) as T,
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/usage/accounts")
+        return Promise.resolve({ accounts: [], unavailableBots: [] }) as never;
+      if (path === "/mac/devices")
+        return Promise.resolve({ available: false, reason: "", devices: [] }) as never;
+      return serve(path, init);
+    });
+    vi.mocked(write).mockImplementation((path: string, value?: unknown, method = "POST") =>
+      path === "/preferences" && method === "PATCH"
+        ? (Promise.resolve((stored = server(value))) as never)
+        : unconfiguredClientApi(method, path),
     );
     const choose = async (label: string, value: string) => {
       const select = [...container.querySelectorAll(".settings-row")]
@@ -3843,7 +3973,6 @@ describe("chat style", () => {
       expect(stored).not.toHaveProperty("defaultBotId");
     } finally {
       bootstrap.preferences = before;
-      vi.mocked(write).mockReset().mockResolvedValue({});
     }
   });
 });

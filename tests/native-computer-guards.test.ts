@@ -671,7 +671,9 @@ describe("shared computer connections and processes", () => {
     );
     await expect(lock.run(async () => "next")).resolves.toBe("next");
     targetPort = dropPort;
-    await expect(client.withPage(async () => "ok")).rejects.toThrow();
+    await expect(client.withPage(async () => "ok")).rejects.toThrow(
+      /socket hang up|ECONNRESET|Browser connection closed/i,
+    );
   });
 
   it("emits a TcpRfbBridge close once with the requested code, even if the peer never closes", async () => {

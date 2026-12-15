@@ -172,6 +172,7 @@ if (args[0] === "auth" && args[1] === "status") {
     });
 
     const [first] = await driver.listModels();
+    expect(first?.models.length).toBeGreaterThan(0);
     expect(first?.models.every((m) => !m.available)).toBe(true);
     expect(first?.warning).toContain("exited with 1");
 

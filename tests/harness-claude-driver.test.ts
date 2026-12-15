@@ -272,6 +272,7 @@ describe("auth", () => {
 
   it("marks every model unavailable when the CLI is missing", async () => {
     const [provider] = await createClaudeDriver({ command: join(dir, "no-claude") }).listModels();
+    expect(provider?.models.length).toBeGreaterThan(0);
     expect(provider?.models.every((model) => !model.available)).toBe(true);
     expect(provider?.warning).toContain("was not found");
   });

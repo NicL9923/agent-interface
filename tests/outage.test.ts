@@ -62,6 +62,7 @@ describe("an outage", () => {
 
   it("shows a definite loss at once and as lasting, whether it starts or becomes definite", async () => {
     await set(true, true);
+    expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((outage) => outage.shown && outage.lasting)).toBe(true);
     await set(false);
     seen = [];

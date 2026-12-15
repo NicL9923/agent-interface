@@ -13,7 +13,7 @@ import {
   getAntigravityQuotaHit,
   resetAntigravityQuotaHit,
 } from "../src/server/harness/antigravity-outcome.js";
-import { resolveLinuxCaBundlePath, type HarnessEvent } from "../src/server/harness/driver.js";
+import type { HarnessEvent } from "../src/server/harness/driver.js";
 
 const fixture = fileURLToPath(
   new URL("./fixtures/harness/antigravity-mock-acp.mjs", import.meta.url),
@@ -365,6 +365,8 @@ describe("antigravity ACP driver", () => {
   it("scrubs desktop/electron env vars, sets AGY_CLI_DISABLE_AUTO_UPDATE=true, and resolves Linux SSL_CERT_FILE", async () => {
     const dir = makeTempDir();
     const envDump = join(dir, "env.json");
+    const tempCaFile = join(dir, "ca-bundle.crt");
+    writeFileSync(tempCaFile, "");
     const script = writeMockAcpScript(
       dir,
       "env-probe.mjs",
@@ -390,6 +392,9 @@ console.log("antigravity 1.5.16");
         ELECTRON_RUN_AS_NODE: "1",
         DISPLAY: ":1",
         WAYLAND_DISPLAY: "wayland-0",
+        NIX_SSL_CERT_FILE: tempCaFile,
+        SSL_CERT_FILE: undefined,
+        SSL_CERT_DIR: undefined,
       },
     });
     expect(await driver.probe()).toEqual({ available: true, version: "1.5.16" });
@@ -399,10 +404,7 @@ console.log("antigravity 1.5.16");
     expect(seen.display).toBeNull();
     expect(seen.wayland).toBeNull();
     expect(seen.disableAutoUpdate).toBe("true");
-    const expectedCa = resolveLinuxCaBundlePath(process.env);
-    if (expectedCa) {
-      expect(seen.sslCertFile).toBe(expectedCa);
-    }
+    expect(seen.sslCertFile).toBe(process.platform === "linux" ? tempCaFile : null);
   });
 
   it("marks completed shell tool calls with non-zero exitCode or exit_code as failed", async () => {

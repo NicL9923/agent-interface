@@ -301,7 +301,7 @@ describe("math", () => {
       /^Couldn't typeset this formula\. \S/,
     );
     expect(container.querySelector("[aria-label='TeX source']")?.textContent).toBe("\\frac{a");
-    expect(() => button("Show TeX")).toThrow();
+    expect(() => button("Show TeX")).toThrow('a "Show TeX" button');
   });
 
   it("shows a `$$` block still streaming in as TeX, without an error", async () => {

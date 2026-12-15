@@ -157,9 +157,7 @@ describe("dictation across a chat switch in the app", () => {
       }),
     );
   });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
+  // tests/setup-ui.ts unmounts React, flushes one frame, and restores real timers in afterEach.
   const composer = () => mount.container.querySelector<HTMLTextAreaElement>("textarea#message")!;
   const openChat = async (name: string) => {
     const row = [...mount.container.querySelectorAll<HTMLButtonElement>(".bot-row")].find(

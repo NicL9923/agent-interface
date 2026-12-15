@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, useState } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer, inlineSlotWidth } from "../src/app/Composer";
 import { Conversation } from "../src/app/Conversation";
 import { clearResponseCache, setCsrf } from "../src/client-api";
@@ -57,10 +57,7 @@ beforeEach(() => {
   mount = mountRoot();
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-});
+// tests/setup-ui.ts unmounts React, flushes one frame, restores real timers, and unstubs globals in afterEach.
 
 describe("Composer Stop + Send side-by-side controls (#1)", () => {
   function renderComposer({

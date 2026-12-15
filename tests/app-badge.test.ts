@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppBadge } from "../src/app/badge";
+import { quietConsoleErrors } from "./act-guard";
 import { mountRoot } from "./ui-harness";
 
 type Badging = { setAppBadge: ReturnType<typeof vi.fn>; clearAppBadge: ReturnType<typeof vi.fn> };
@@ -49,8 +50,20 @@ describe("useAppBadge", () => {
   it("stays quiet when the browser lacks the Badging API", async () => {
     Reflect.deleteProperty(navigator, "setAppBadge");
     Reflect.deleteProperty(navigator, "clearAppBadge");
-    const mount = mountRoot();
-    await mount.render(createElement(Probe, { count: 4 }));
-    await act(async () => mount.root.unmount());
+    const errorSpy = quietConsoleErrors();
+    try {
+      const mount = mountRoot();
+      await mount.render(createElement(Probe, { count: 4 }));
+      expect(document.title).toBe("(4) WildBots");
+      await act(async () => mount.root.unmount());
+      expect(document.title).toBe("WildBots");
+      expect("setAppBadge" in navigator).toBe(false);
+      expect("clearAppBadge" in navigator).toBe(false);
+      expect(badging.setAppBadge).not.toHaveBeenCalled();
+      expect(badging.clearAppBadge).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

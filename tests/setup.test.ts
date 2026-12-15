@@ -253,7 +253,7 @@ describe("host-local connection setup", () => {
     const missingDbCheck = await checkDatabasePath(nestedDb, dir);
     expect(missingDbCheck.status).toBe("warn");
     expect(missingDbCheck.detail).toContain("does not exist yet");
-    await expect(fs.stat(path.join(dir, "uncreated-subdir"))).rejects.toThrow();
+    await expect(fs.stat(path.join(dir, "uncreated-subdir"))).rejects.toThrow(/ENOENT/);
 
     // :memory: DB warns cleanly.
     const memoryCheck = await checkDatabasePath(":memory:", dir);

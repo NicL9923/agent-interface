@@ -136,23 +136,32 @@ const attachment = (s: Awaited<ReturnType<typeof setup>>, headers = s.one) =>
 
 it("requires explicit terminal opt-in and absolute private configuration", () => {
   expect(loadConfig({}).computerTerminal).toBeUndefined();
-  for (const env of [
-    { COMPUTER_TERMINAL_ENABLED: "yes" },
-    { COMPUTER_TERMINAL_ENABLED: "true" },
-    {
-      COMPUTER_TERMINAL_ENABLED: "true",
-      COMPUTER_STATE_DIR: "relative",
-      COMPUTER_TERMINAL_CWD: "/workspace",
-      COMPUTER_TERMINAL_RUNTIME: "/usr/local/bin/bun",
-    },
-    {
-      COMPUTER_TERMINAL_ENABLED: "true",
-      COMPUTER_STATE_DIR: "/private/terminal",
-      COMPUTER_TERMINAL_CWD: "/workspace",
-      COMPUTER_TERMINAL_RUNTIME: "relative/bun",
-    },
-  ])
-    expect(() => loadConfig(env)).toThrow();
+  for (const [env, expectedError] of [
+    [{ COMPUTER_TERMINAL_ENABLED: "yes" }, "COMPUTER_TERMINAL_ENABLED must be true or false"],
+    [
+      { COMPUTER_TERMINAL_ENABLED: "true" },
+      "The computer terminal requires absolute state, workspace and runtime paths",
+    ],
+    [
+      {
+        COMPUTER_TERMINAL_ENABLED: "true",
+        COMPUTER_STATE_DIR: "relative",
+        COMPUTER_TERMINAL_CWD: "/workspace",
+        COMPUTER_TERMINAL_RUNTIME: "/usr/local/bin/bun",
+      },
+      "The computer terminal requires absolute state, workspace and runtime paths",
+    ],
+    [
+      {
+        COMPUTER_TERMINAL_ENABLED: "true",
+        COMPUTER_STATE_DIR: "/private/terminal",
+        COMPUTER_TERMINAL_CWD: "/workspace",
+        COMPUTER_TERMINAL_RUNTIME: "relative/bun",
+      },
+      "The computer terminal requires absolute state, workspace and runtime paths",
+    ],
+  ] as const)
+    expect(() => loadConfig(env)).toThrow(expectedError);
   expect(
     loadConfig({
       COMPUTER_TERMINAL_ENABLED: "true",

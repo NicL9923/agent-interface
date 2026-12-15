@@ -274,7 +274,7 @@ describe("effect support", () => {
       expect(runs).toBe(3);
 
       controller.abort();
-      await expect(running).rejects.toThrow();
+      await expect(running).rejects.toThrow(/operation was aborted/i);
       expect(vi.getTimerCount()).toBe(0);
     });
 

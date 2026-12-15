@@ -1,3 +1,4 @@
+import { vi } from "vitest";
 import {
   routeParts,
   routeUrl,
@@ -16,6 +17,40 @@ type Options = {
   keepalive?: boolean;
   plainJson?: boolean;
 };
+
+const unconfiguredCalls: string[] = [];
+/** Unconfigured client-api calls seen since the last drain, oldest first. */
+export function takeUnconfiguredClientApiCalls() {
+  return unconfiguredCalls.splice(0);
+}
+
+/** Throws a descriptive error when a test triggers a client-api route it did not configure. */
+export function unconfiguredClientApi(method: string, url: string): never {
+  const entry = `${method.toUpperCase()} ${url}`;
+  unconfiguredCalls.push(entry);
+  throw new Error(`Unconfigured client-api ${entry}`);
+}
+
+async function strictApiDefault(url: string, init?: RequestInit): Promise<unknown> {
+  return unconfiguredClientApi(init?.method ?? "GET", url);
+}
+
+async function strictWriteDefault(
+  url: string,
+  _value?: unknown,
+  method = "POST",
+  _init?: RequestInit,
+): Promise<unknown> {
+  return unconfiguredClientApi(method, url);
+}
+
+async function strictUploadFileDefault(
+  url: string,
+  _file?: File,
+  _options?: { onProgress?: (sent: number) => void; signal?: AbortSignal },
+): Promise<unknown> {
+  return unconfiguredClientApi("POST", url);
+}
 
 /** The app's own background reports, which each have a test file of their own. */
 const HEARTBEATS: ReadonlySet<ApiRoute> = new Set<ApiRoute>([
@@ -69,4 +104,48 @@ export function withRequest<M extends Mocked>(
             : (mocked.write as Call)(url, body, method);
     },
   };
+}
+
+export type StrictClientApiOptions<M extends Record<string, unknown>> = {
+  heartbeats?: boolean;
+  overrides?: Partial<M>;
+};
+
+/**
+ * Wraps the real `src/client-api` module with `withRequest()` and strict `vi.fn()` mocks for
+ * `api`, `write`, and `uploadFile` that throw on any unconfigured route.
+ */
+export function strictClientApi<M extends Record<string, unknown>>(
+  original: M,
+  { heartbeats = true, overrides = {} }: StrictClientApiOptions<M> = {},
+) {
+  return withRequest(
+    {
+      ...original,
+      api: vi.fn(strictApiDefault),
+      write: vi.fn(strictWriteDefault),
+      uploadFile: vi.fn(strictUploadFileDefault),
+      clearResponseCache: vi.fn(),
+      ...overrides,
+    },
+    { heartbeats },
+  );
+}
+
+/**
+ * Resets strict `client-api` mocks so call history and per-test implementations do not leak
+ * between tests while keeping the strict throwing default for unconfigured calls.
+ */
+export function resetStrictClientApi(mocks: {
+  api?: unknown;
+  write?: unknown;
+  uploadFile?: unknown;
+  clearResponseCache?: unknown;
+}) {
+  if (vi.isMockFunction(mocks.api)) mocks.api.mockReset().mockImplementation(strictApiDefault);
+  if (vi.isMockFunction(mocks.write))
+    mocks.write.mockReset().mockImplementation(strictWriteDefault);
+  if (vi.isMockFunction(mocks.uploadFile))
+    mocks.uploadFile.mockReset().mockImplementation(strictUploadFileDefault);
+  if (vi.isMockFunction(mocks.clearResponseCache)) mocks.clearResponseCache.mockReset();
 }

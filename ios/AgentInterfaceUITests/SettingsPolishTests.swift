@@ -18,7 +18,6 @@ import XCTest
     return app
   }
   private func capture(_ name: String) throws {
-    Thread.sleep(forTimeInterval: 0.8)
     let screenshot = XCUIScreen.main.screenshot()
     let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
@@ -133,6 +132,7 @@ import XCTest
     app.buttons["assistantCheck.ranch"].tapWhenReady()
     waitFor("selected == true", app.buttons["assistantCheck.ranch"])
     app.buttons["assistantCheck.kitchen"].tapWhenReady()
+    waitFor("selected == true", app.buttons["assistantCheck.kitchen"])
     try capture("after-follow-list")
     back(app)
     waitFor("label CONTAINS 'Following 2 assistants'", follow)
@@ -197,7 +197,7 @@ import XCTest
     fox.tap()
     for _ in 0..<3 { app.collectionViews.firstMatch.swipeDown() }
     try capture("after-create-look")
-    app.buttons["creationNext"].tap()
+    app.buttons["creationNext"].tapWhenReady()
     XCTAssertTrue(app.buttons["creationCreate"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.buttons["creationBack"].exists)
     XCTAssertTrue(app.staticTexts["Step 2 of 2"].canTap || app.descendants(matching: .any)["creationStep"].canTap, "Step 2 opens at its top")

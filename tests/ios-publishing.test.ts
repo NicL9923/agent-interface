@@ -97,14 +97,23 @@ describe("iOS publishing fences", () => {
   });
   it("rejects a different app, marketing version, build, and unfinished or expired builds", () => {
     expect(() => requireReadyBuild(ready(), "1.0", 42, "wildbots")).not.toThrow();
-    for (const change of [
-      { marketingVersion: "2.0" },
-      { relationships: { app: { data: { id: "steadlog" } } } },
+    const invalidBuilds: [Record<string, unknown>, string][] = [
+      [{ marketingVersion: "2.0" }, "Build belongs to a different marketing version"],
+      [
+        { relationships: { app: { data: { id: "steadlog" } } } },
+        "Build belongs to a different app",
+      ],
       ...[{ version: "43" }, { processingState: "PROCESSING" }, { expired: true }].map(
-        (attributes) => ({ attributes: { ...ready().attributes, ...attributes } }),
+        (attributes): [Record<string, unknown>, string] => [
+          { attributes: { ...ready().attributes, ...attributes } },
+          "The exact uploaded build is not valid and unexpired",
+        ],
       ),
-    ])
-      expect(() => requireReadyBuild({ ...ready(), ...change }, "1.0", 42, "wildbots")).toThrow();
+    ];
+    for (const [change, expectedError] of invalidBuilds)
+      expect(() => requireReadyBuild({ ...ready(), ...change }, "1.0", 42, "wildbots")).toThrow(
+        expectedError,
+      );
   });
 
   it("does not forward a bearer token through unexpected pagination links", async () => {
