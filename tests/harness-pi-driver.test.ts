@@ -174,9 +174,11 @@ describe("listModels", () => {
       "openai",
       "ollama",
     ]);
-    expect(providers.every((p) => !p.authenticated && p.models.every((m) => !m.available))).toBe(
-      true,
-    );
+    expect(
+      providers.every(
+        (p) => !p.authenticated && p.models.length > 0 && p.models.every((m) => !m.available),
+      ),
+    ).toBe(true);
     expect(providers[0]!.warning).toContain("models unavailable");
   });
 

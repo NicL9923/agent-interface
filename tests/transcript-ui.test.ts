@@ -9,7 +9,8 @@ import {
   nextRecord,
   type Saved,
 } from "../src/components/FormReplyCard";
-import { ApiError, api, write } from "../src/client-api";
+import { ApiError, api, uploadFile, write } from "../src/client-api";
+import { resetStrictClientApi, unconfiguredClientApi } from "./helpers/request-mock";
 import { defaultPreferences } from "../src/shared/types";
 import type {
   AttentionRequest,
@@ -32,14 +33,8 @@ import {
 } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
-  (await import("./helpers/request-mock")).withRequest(
-    await (async (original) => ({
-      ...(await original<typeof import("../src/client-api")>()),
-      api: vi.fn(),
-      write: vi.fn().mockResolvedValue({}),
-      uploadFile: vi.fn(),
-      clearResponseCache: vi.fn(),
-    }))(original),
+  (await import("./helpers/request-mock")).strictClientApi(
+    await original<typeof import("../src/client-api")>(),
     { heartbeats: false },
   ),
 );
@@ -96,6 +91,7 @@ beforeEach(() => {
   // A decline in one test would otherwise still be waiting for the next message in the next.
   vi.useFakeTimers();
   vi.clearAllMocks();
+  resetStrictClientApi({ api, write, uploadFile });
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   stubMatchMedia(reducedMotionOnly);
@@ -110,19 +106,19 @@ beforeEach(() => {
     files: [],
     activity: { state: "idle" },
   };
-  vi.mocked(write).mockReset().mockResolvedValue({});
-  vi.mocked(api).mockImplementation(async <T>(path: string) => {
-    const result =
-      path === "/bootstrap?roster=lean"
-        ? bootstrap
-        : path === "/bots/shared/draft"
-          ? savedDraft
-          : path.startsWith("/bots/shared/conversation?")
-            ? conversation
-            : path.startsWith("/search?")
-              ? { hits: searchHits, unavailableBots: [] }
-              : null;
-    return result as T;
+  vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+    if (path === "/bootstrap?roster=lean") return Promise.resolve(bootstrap) as never;
+    if (path === "/groups")
+      return Promise.resolve({ supported: false, canSend: false, rooms: [] }) as never;
+    if (path === "/saved") return Promise.resolve([]) as never;
+    if (path.startsWith("/bots/shared/routine-runs"))
+      return Promise.resolve({ runs: [], unavailable: [] }) as never;
+    if (path === "/bots/shared/draft") return Promise.resolve(savedDraft) as never;
+    if (path.startsWith("/bots/shared/conversation?"))
+      return Promise.resolve(conversation) as never;
+    if (path.startsWith("/search?"))
+      return Promise.resolve({ hits: searchHits, unavailableBots: [] }) as never;
+    return unconfiguredClientApi(init?.method ?? "GET", path);
   });
   ({ container, root } = mountRoot());
 });
@@ -146,6 +142,15 @@ const buttonText = (text: string) =>
   [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
 const messagesWritten = () =>
   vi.mocked(write).mock.calls.filter(([path]) => path === "/bots/shared/messages");
+const onPostMessage = (
+  handler: (body: unknown, path: string) => unknown,
+  match: (path: string) => boolean = (path) => path === "/bots/shared/messages",
+) =>
+  vi.mocked(write).mockImplementation((path: string, body?: unknown, method = "POST") => {
+    if (match(path) && method === "POST")
+      return Promise.resolve().then(() => handler(body, path)) as never;
+    return unconfiguredClientApi(method, path);
+  });
 
 describe("retry a failed turn", () => {
   const file = { id: "photo", name: "gate.jpg", mime: "image/jpeg" };
@@ -199,19 +204,17 @@ describe("retry a failed turn", () => {
     return lookups;
   };
   const lost = () =>
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path === "/bots/shared/messages") throw new TypeError("Failed to fetch");
-      return {} as T;
+    onPostMessage(() => {
+      throw new TypeError("Failed to fetch");
     });
 
   it("resends the person's message with its files under the failed turn's ID, without touching the draft", async () => {
     let finish!: (value: unknown) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (value) => resolve(value as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     );
     await render();
     expect(textarea().value).toBe("My saved draft");
@@ -240,14 +243,13 @@ describe("retry a failed turn", () => {
 
   it("offers Retry again with the same ID after the server refused it outright, and not after a rejected receipt", async () => {
     let refuse = true;
-    vi.mocked(write).mockImplementation(async <T>(path: string, body: unknown) => {
-      if (path !== "/bots/shared/messages") return {} as T;
+    onPostMessage((body) => {
       if (refuse) throw new ApiError("Wait for the current reply to finish before retrying", 409);
       return {
         requestId: (body as { requestId: string }).requestId,
         status: "rejected",
         message: "The attachment is gone.",
-      } as T;
+      };
     });
     await render();
     await act(async () => buttonText("Retry")!.click());
@@ -271,17 +273,12 @@ describe("retry a failed turn", () => {
 
   // The server answers that ID the same way again, so the retry reads as not taken, with the server's reason.
   it("explains a retry that a typed stop phrase used to end voice chat, as the server took nothing", async () => {
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, body: unknown) =>
-        (path === "/bots/shared/messages"
-          ? {
-              requestId: (body as { requestId: string }).requestId,
-              status: "accepted",
-              turn: "none",
-              message: "Voice chat ended. Nothing was sent to the assistant.",
-            }
-          : {}) as T,
-    );
+    onPostMessage((body) => ({
+      requestId: (body as { requestId: string }).requestId,
+      status: "accepted",
+      turn: "none",
+      message: "Voice chat ended. Nothing was sent to the assistant.",
+    }));
     await render();
     await act(async () => buttonText("Retry")!.click());
     await posted(1);
@@ -294,6 +291,10 @@ describe("retry a failed turn", () => {
   });
 
   it("explains a refused retry from the server's record after a reload, and adds the message and its files to the draft", async () => {
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/draft" && method === "PUT") return Promise.resolve({}) as never;
+      return unconfiguredClientApi(method, path);
+    });
     conversation = {
       ...conversation,
       retry: {
@@ -319,10 +320,7 @@ describe("retry a failed turn", () => {
       vi.mocked(write).mock.calls.findLast(([path]) => path === "/bots/shared/draft")?.[1],
     ).toMatchObject({ text: "My saved draft\n\nCheck the gate", attachments: [file] });
     // While a message is on its way, the draft stays as sent and nothing is offered.
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/bots/shared/messages" ? new Promise<T>(() => {}) : {}) as T,
-    );
+    onPostMessage(() => new Promise(() => {}));
     await act(async () => labelled("Send message").click());
     expect(buttonText("Put my message in the message box")).toBeUndefined();
     expect(messagesWritten()[0][1]).toMatchObject({
@@ -333,17 +331,17 @@ describe("retry a failed turn", () => {
 
   it("keeps a slow retry of one assistant's turn from blocking or settling another's after switching assistants", async () => {
     const held = new Map<string, (value: unknown) => void>();
-    vi.mocked(write).mockImplementation(async <T>(path: string, body: unknown) =>
-      path.endsWith("/messages")
-        ? await new Promise<T>((resolve) => {
-            held.set(path, (value) =>
-              resolve({
-                requestId: (body as { requestId: string }).requestId,
-                ...(value as object),
-              } as T),
-            );
-          })
-        : ({} as T),
+    onPostMessage(
+      (body, path) =>
+        new Promise((resolve) => {
+          held.set(path, (value) =>
+            resolve({
+              requestId: (body as { requestId: string }).requestId,
+              ...(value as object),
+            }),
+          );
+        }),
+      (path) => path.endsWith("/messages"),
     );
     let hook!: ReturnType<typeof useTurnRetry>;
     // Switching assistants keeps the conversation view, and so this hook, mounted.
@@ -447,6 +445,7 @@ describe("retry a failed turn", () => {
   });
 
   it("uses one ID for the same failed turn in every tab, whatever happened in the others", async () => {
+    receipts(() => "uncertain");
     lost();
     const hooks: ReturnType<typeof useTurnRetry>[] = [];
     const Tab = ({ index }: { index: number }) => {
@@ -484,10 +483,7 @@ describe("retry a failed turn", () => {
     const claimed = "0d6f7d2e-5a3c-8b1d-9e4f-2a6b8c0d1e3f";
     const lookups = receipts(() => "uncertain");
     // Another tab or person retried first: the server answers with that request's receipt.
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/bots/shared/messages" ? { requestId: claimed, status: "uncertain" } : {}) as T,
-    );
+    onPostMessage(() => ({ requestId: claimed, status: "uncertain" }));
     await render();
     await act(async () => buttonText("Retry")!.click());
     await posted(1);
@@ -530,6 +526,14 @@ describe("retry a failed turn", () => {
 });
 
 describe("questions", () => {
+  beforeEach(() => {
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/requests/ask" && method === "POST")
+        return Promise.resolve({}) as never;
+      return unconfiguredClientApi(method, path);
+    });
+  });
+
   it("picks options with number keys, moves to the next question and sends several choices as one answer", async () => {
     conversation = {
       ...conversation,
@@ -769,7 +773,17 @@ describe("questions", () => {
         },
       ],
     };
-    vi.mocked(write).mockRejectedValueOnce(new Error("The connection was interrupted."));
+    let failedOnce = false;
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/requests/ask" && method === "POST") {
+        if (!failedOnce) {
+          failedOnce = true;
+          return Promise.reject(new Error("The connection was interrupted."));
+        }
+        return Promise.resolve({}) as never;
+      }
+      return unconfiguredClientApi(method, path);
+    });
     await render();
     const field = container.querySelector<HTMLTextAreaElement>('[aria-label="Your plan?"]')!;
     await typeInto(field, "A slow morning\nBring water");
@@ -809,6 +823,11 @@ describe("reply actions", () => {
   });
 
   it("saves the reply as a saved item", async () => {
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/saved" && method === "POST")
+        return Promise.resolve({ id: "saved-a" }) as never;
+      return unconfiguredClientApi(method, path);
+    });
     await render();
     await act(async () => labelled("Save reply").click());
     // The title's parser loads on first save.
@@ -843,10 +862,7 @@ describe("reply actions", () => {
       vi.advanceTimersToNextFrame();
     });
     expect(document.activeElement).toBe(textarea());
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/bots/shared/messages" ? new Promise<T>(() => {}) : {}) as T,
-    );
+    onPostMessage(() => new Promise(() => {}));
     await act(async () => labelled("Send message").click());
     await act(async () => labelled("Quote in reply").click());
     expect(status()).toContain("still sending");
@@ -856,6 +872,11 @@ describe("reply actions", () => {
 });
 
 it("saves the original history row when reading a handoff projected from a reply", async () => {
+  vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+    if (path === "/bots/shared/read-position" && method === "PUT")
+      return Promise.resolve({}) as never;
+    return unconfiguredClientApi(method, path);
+  });
   conversation = {
     ...conversation,
     messages: [
@@ -1152,20 +1173,16 @@ describe("find in chat", () => {
 
   it("drops a search response for an older query", async () => {
     let first!: (value: unknown) => void;
-    vi.mocked(api).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/search?q=ga&botId=shared"
-          ? new Promise((resolve) => {
-              first = resolve;
-            })
-          : path === "/bootstrap?roster=lean"
-            ? bootstrap
-            : path === "/bots/shared/draft"
-              ? savedDraft
-              : path.startsWith("/search?")
-                ? { hits: [], unavailableBots: [] }
-                : conversation) as T,
-    );
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/search?q=ga&botId=shared")
+        return new Promise((resolve) => {
+          first = resolve;
+        }) as never;
+      if (path.startsWith("/search?"))
+        return Promise.resolve({ hits: [], unavailableBots: [] }) as never;
+      return serve(path, init);
+    });
     await render();
     await act(async () =>
       window.dispatchEvent(
@@ -1378,6 +1395,10 @@ describe("turn work", () => {
   });
 
   it("offers Watch while the running tool uses the household computer", async () => {
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/computer/desktop" && method === "POST") return new Promise(() => {}) as never;
+      return unconfiguredClientApi(method, path);
+    });
     conversation = {
       ...conversation,
       activity: { state: "working", runId: "r" },
@@ -2335,16 +2356,13 @@ describe("form replies", () => {
     return looked;
   };
   const accept = () =>
-    vi
-      .mocked(write)
-      .mockImplementation(
-        async <T>(path: string, body: unknown) =>
-          (path === "/bots/shared/messages"
-            ? { requestId: (body as { requestId: string }).requestId, status: "accepted" }
-            : {}) as T,
-      );
+    onPostMessage((body) => ({
+      requestId: (body as { requestId: string }).requestId,
+      status: "accepted",
+    }));
   beforeEach(() => {
     conversation = { ...conversation, messages: [prompt("q", "Plan a trip"), reply()] };
+    receipts(new Map());
   });
 
   it("sends the answers as the person's message under the form's own ID, never touching the draft", async () => {
@@ -2453,12 +2471,10 @@ describe("form replies", () => {
     const statuses = new Map<string, string>();
     const looked = receipts(statuses);
     let status = "rejected";
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, body: unknown) =>
-        (path === "/bots/shared/messages"
-          ? { requestId: (body as { requestId: string }).requestId, status }
-          : {}) as T,
-    );
+    onPostMessage((body) => ({
+      requestId: (body as { requestId: string }).requestId,
+      status,
+    }));
     await render();
     await fill();
     await send();
@@ -2513,12 +2529,11 @@ describe("form replies", () => {
 
   it("never lets a late answer to an earlier attempt overwrite a newer attempt's saved record", async () => {
     let finish!: (value: unknown) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (value) => resolve(value as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     );
     await render();
     await fill();
@@ -2659,12 +2674,11 @@ describe("form replies", () => {
 
   it("keeps another copy's sent record when a stale copy is edited after a late refusal", async () => {
     let finish!: (value: unknown) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (value) => resolve(value as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     );
     await render();
     await fill();
@@ -2698,12 +2712,9 @@ describe("form replies", () => {
           } as T)
         : (previous(path, ...(rest as [])) as T),
     );
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path === "/bots/shared/messages") {
-        tried = true;
-        throw new TypeError("Failed to fetch");
-      }
-      return {} as T;
+    onPostMessage(() => {
+      tried = true;
+      throw new TypeError("Failed to fetch");
     });
     await render();
     await fill();
@@ -2749,12 +2760,11 @@ describe("form replies", () => {
 
   it("keeps this copy's admitted answers when a restart was saved before its acceptance arrived", async () => {
     let finish!: (value: unknown) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (value) => resolve(value as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     );
     await render();
     await fill();
@@ -2799,12 +2809,9 @@ describe("form replies", () => {
           } as T)
         : (previous(path, ...(rest as [])) as T),
     );
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path === "/bots/shared/messages") {
-        tried = true;
-        throw new TypeError("Failed to fetch");
-      }
-      return {} as T;
+    onPostMessage(() => {
+      tried = true;
+      throw new TypeError("Failed to fetch");
     });
     await render();
     await fill();
@@ -2839,12 +2846,9 @@ describe("form replies", () => {
           } as T)
         : (previous(path, ...(rest as [])) as T),
     );
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path === "/bots/shared/messages") {
-        tried = true;
-        throw new TypeError("Failed to fetch");
-      }
-      return {} as T;
+    onPostMessage(() => {
+      tried = true;
+      throw new TypeError("Failed to fetch");
     });
     await render();
     await fill();
@@ -2857,12 +2861,11 @@ describe("form replies", () => {
 
   it("never lets a late refusal of an earlier attempt overwrite a later attempt that was sent", async () => {
     let finish!: (value: unknown) => void;
-    vi.mocked(write).mockImplementation(async <T>(path: string) =>
-      path === "/bots/shared/messages"
-        ? await new Promise<T>((resolve) => {
-            finish = (value) => resolve(value as T);
-          })
-        : ({} as T),
+    onPostMessage(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
     );
     await render();
     await fill();
@@ -2880,10 +2883,8 @@ describe("form replies", () => {
   });
 
   it("keeps a refused answer's words in the form across leaving the chat, under the same ID", async () => {
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path === "/bots/shared/messages")
-        throw new ApiError("Review the interrupted task before starting another message.", 409);
-      return {} as T;
+    onPostMessage(() => {
+      throw new ApiError("Review the interrupted task before starting another message.", 409);
     });
     await render();
     await fill();
@@ -2910,16 +2911,11 @@ describe("form replies", () => {
 
   it("moves to a new attempt only after the server refuses one", async () => {
     let status = "rejected";
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, body: unknown) =>
-        (path === "/bots/shared/messages"
-          ? {
-              requestId: (body as { requestId: string }).requestId,
-              status,
-              message: "The server is busy.",
-            }
-          : {}) as T,
-    );
+    onPostMessage((body) => ({
+      requestId: (body as { requestId: string }).requestId,
+      status,
+      message: "The server is busy.",
+    }));
     await render();
     await fill();
     await send();
@@ -2942,9 +2938,8 @@ describe("form replies", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("Full", "QuotaExceededError");
     });
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path === "/bots/shared/messages") throw new TypeError("Failed to fetch");
-      return {} as T;
+    onPostMessage(() => {
+      throw new TypeError("Failed to fetch");
     });
     await render();
     await fill();
@@ -2964,9 +2959,8 @@ describe("form replies", () => {
   it("checks answers whose outcome is unknown by their ID, across a reload, and never sends them twice", async () => {
     const statuses = new Map<string, string>();
     receipts(statuses);
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path === "/bots/shared/messages") throw new TypeError("Failed to fetch");
-      return {} as T;
+    onPostMessage(() => {
+      throw new TypeError("Failed to fetch");
     });
     await render();
     await fill();
@@ -2988,14 +2982,12 @@ describe("form replies", () => {
   it("follows another tab's different answers under the same ID instead of reporting a failure", async () => {
     const statuses = new Map<string, string>();
     receipts(statuses);
-    vi.mocked(write).mockImplementation(async <T>(path: string) => {
-      if (path === "/bots/shared/messages")
-        throw new ApiError(
-          "This submission ID was already used for different content",
-          409,
-          "submission_conflict",
-        );
-      return {} as T;
+    onPostMessage(() => {
+      throw new ApiError(
+        "This submission ID was already used for different content",
+        409,
+        "submission_conflict",
+      );
     });
     await render();
     await fill();

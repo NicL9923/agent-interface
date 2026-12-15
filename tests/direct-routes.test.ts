@@ -80,7 +80,11 @@ describe("direct route addresses", () => {
       "tailnet",
       "tailnet",
     ]);
-    expect(directAddresses(interfaces, ["lan"]).every((entry) => entry.kind === "lan")).toBe(true);
+    expect(directAddresses(interfaces, ["lan"])).toEqual([
+      { kind: "lan", address: "192.168.1.20" },
+      { kind: "lan", address: "10.0.0.5" },
+      { kind: "lan", address: "172.20.1.1" },
+    ]);
   });
 });
 

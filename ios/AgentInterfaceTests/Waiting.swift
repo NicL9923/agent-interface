@@ -45,10 +45,15 @@ final class FixedWaitRuleTests: XCTestCase {
     }
 
     func testEveryFixedSleepSaysWhyItIsNotABoundedWait() throws {
-        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let unitDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let uiDirectory = unitDirectory.deletingLastPathComponent().appendingPathComponent("AgentInterfaceUITests")
+        let unitFiles = try FileManager.default.contentsOfDirectory(at: unitDirectory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "Waiting.swift" }
-        XCTAssertFalse(files.isEmpty, "The test sources are readable from \(directory.path)")
+        let uiFiles = try FileManager.default.contentsOfDirectory(at: uiDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "UITestSupport.swift" }
+        XCTAssertFalse(unitFiles.isEmpty, "The unit test sources are readable from \(unitDirectory.path)")
+        XCTAssertFalse(uiFiles.isEmpty, "The UI test sources are readable from \(uiDirectory.path)")
+        let files = unitFiles + uiFiles
         // Every way Swift test code can block for a fixed time: Task.sleep with or without generic
         // arguments, Task.sleep(until:), usleep, sleep, Thread.sleep and Darwin.sleep.
         let sleep = /Task(<[^>]*>)?\.sleep\b|\busleep\(|(^|[^.\w])sleep\(|Thread\.sleep\b|Darwin\.sleep\(/
@@ -59,7 +64,8 @@ final class FixedWaitRuleTests: XCTestCase {
             for (index, line) in lines.enumerated() where line.contains(sleep) {
                 let previous = index > 0 ? lines[index - 1] : ""
                 if !line.contains(reason) && !previous.contains(reason) {
-                    unexplained.append("\(file.lastPathComponent):\(index + 1): \(line.trimmingCharacters(in: .whitespaces))")
+                    let target = file.deletingLastPathComponent().lastPathComponent
+                    unexplained.append("\(target)/\(file.lastPathComponent):\(index + 1): \(line.trimmingCharacters(in: .whitespaces))")
                 }
             }
         }

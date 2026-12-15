@@ -22,12 +22,7 @@ import {
   vibeConfig,
 } from "../src/components/avatar-style";
 import { avatar as avatarSchema } from "../src/server/schemas";
-import {
-  avatarVibes,
-  type Avatar,
-  type AvatarEyewear,
-  type AvatarHeadwear,
-} from "../src/shared/types";
+import { type Avatar, type AvatarEyewear, type AvatarHeadwear } from "../src/shared/types";
 
 const HEX6 = /^#[0-9A-F]{6}$/;
 
@@ -156,7 +151,6 @@ describe("vibe configuration and motion helpers", () => {
     expect(vibeConfig(undefined)).toEqual({ tempoScale: 1, amplitude: 1, still: false });
     expect(vibeConfig("energetic")).toEqual({ tempoScale: 1.28, amplitude: 1.28, still: false });
     expect(vibeConfig("still")).toEqual({ tempoScale: 0, amplitude: 0, still: true });
-    expect(avatarVibes.every((v) => typeof vibeConfig(v).tempoScale === "number")).toBe(true);
   });
 
   it("modulates poses and tempos with vibe without altering tumble pitch", () => {

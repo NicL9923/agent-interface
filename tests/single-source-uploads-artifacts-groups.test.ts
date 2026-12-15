@@ -34,16 +34,9 @@ import {
   type GroupRequest,
   type GroupResponse,
 } from "../src/shared/collaboration.js";
-import {
-  HISTORY_PAGE_SIZE,
-  SEARCH_DEBOUNCE_MS,
-  SEARCH_MIN_CHARS,
-  SEARCH_QUERY_LIMIT,
-} from "../src/shared/discovery.js";
 import { InvalidInput, NotFound } from "../src/shared/errors.js";
 import { NATIVE_HARNESS_KINDS, type ManagedBotRecord } from "../src/shared/harness.js";
 import { inlineViewsFromText, MAX_INLINE_UI } from "../src/shared/inline-ui.js";
-import { insertMention, matchMembers, mentionAt } from "../src/shared/mentions.js";
 import { messageOrigin } from "../src/shared/message-origin.js";
 import { replyCardsFromText } from "../src/shared/reply-cards.js";
 import { formatCronDeliveryPrefix } from "../src/shared/routine-runs.js";
@@ -729,19 +722,15 @@ describe("3. Group chat limits, reserved handles, and mentions single source", (
     expect(updateCalls).toHaveLength(0);
   });
 
-  it("shares mention helpers from src/shared/mentions.ts and re-exports them from src/app/mentions.ts", () => {
-    expect(appMentionAt).toBe(mentionAt);
-    expect(appMatchMembers).toBe(matchMembers);
-    expect(appInsertMention).toBe(insertMention);
-
-    const found = mentionAt("Hey @sc", 7);
+  it("exposes working mention helpers through src/app/mentions.ts", () => {
+    const found = appMentionAt("Hey @sc", 7);
     expect(found).toEqual({ start: 4, query: "sc" });
     const members = [
       { member_id: "scout", profile: "scout", handle: "scout", display_name: "Trail Scout" },
       { member_id: "sage", profile: "sage", handle: "sage", display_name: "Herb Sage" },
     ];
-    expect(matchMembers(members, "sc").map((m) => m.handle)).toEqual(["scout"]);
-    expect(insertMention("Hey @sc", found!, "scout")).toEqual({
+    expect(appMatchMembers(members, "sc").map((m) => m.handle)).toEqual(["scout"]);
+    expect(appInsertMention("Hey @sc", found!, "scout")).toEqual({
       text: "Hey @scout ",
       caret: 11,
     });
@@ -750,7 +739,6 @@ describe("3. Group chat limits, reserved handles, and mentions single source", (
 
 describe("4. Shared client modules (Vault, Discovery, Message Origin, Badge, Harness)", () => {
   it("validates vault origins, secret names, keys, limits, and uncertain HTTP statuses", () => {
-    expect(VAULT_LIMITS.secretName).toBe(128);
     expect(validOrigin("https://example.com")).toBe(true);
     expect(validOrigin("http://localhost:8080/")).toBe(true);
     expect(validOrigin("https://example.com/login")).toBe(false);
@@ -758,6 +746,8 @@ describe("4. Shared client modules (Vault, Discovery, Message Origin, Badge, Har
     expect(validOrigin("javascript:alert(1)")).toBe(false);
 
     expect(validSecretName("API_TOKEN.v1-prod")).toBe(true);
+    expect(validSecretName("a".repeat(VAULT_LIMITS.secretName))).toBe(true);
+    expect(validSecretName("a".repeat(VAULT_LIMITS.secretName + 1))).toBe(false);
     expect(validSecretName("bad name")).toBe(false);
     expect(validSecretName("-leading-dash")).toBe(false);
 
@@ -774,12 +764,7 @@ describe("4. Shared client modules (Vault, Discovery, Message Origin, Badge, Har
     }
   });
 
-  it("exports discovery constants and parses cron prefixes via shared routine-runs patterns", () => {
-    expect(SEARCH_QUERY_LIMIT).toBe(200);
-    expect(HISTORY_PAGE_SIZE).toBe(100);
-    expect(SEARCH_DEBOUNCE_MS).toBe(300);
-    expect(SEARCH_MIN_CHARS).toBe(2);
-
+  it("parses cron prefixes via shared routine-runs patterns", () => {
     const cronPrompt: Message = {
       id: "m1",
       role: "user",

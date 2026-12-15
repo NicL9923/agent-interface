@@ -50,4 +50,115 @@ final class ShareInboxTests:XCTestCase {
   func testBoundedCapture() {
     let value=SharedCapture(id:UUID().uuidString,scope:"account",text:"",files:Array(repeating:"a.pdf",count:11),createdAt:Date());XCTAssertFalse(ShareInbox.valid(value))
   }
+  func testPruneOrphansDeletesOnlyStaleUnsavedUUIDDirectories() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("share-inbox-\(UUID().uuidString)", isDirectory: true)
+    let outside = manager.temporaryDirectory.appendingPathComponent("share-inbox-outside-\(UUID().uuidString)", isDirectory: true)
+    try manager.createDirectory(at: root, withIntermediateDirectories: true)
+    try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+    defer {
+      try? manager.removeItem(at: root)
+      try? manager.removeItem(at: outside)
+    }
+    let now = Date()
+    func folder(_ name: String = UUID().uuidString, age: TimeInterval = 0) throws -> URL {
+      let path = root.appendingPathComponent(name, isDirectory: true)
+      try manager.createDirectory(at: path, withIntermediateDirectories: true)
+      try manager.setAttributes([.creationDate: now.addingTimeInterval(-age)], ofItemAtPath: path.path)
+      try Data("private shared content".utf8).write(to: path.appendingPathComponent("item.txt"))
+      return path
+    }
+    let orphan = try folder(age: 172_800)
+    let fresh = try folder()
+    let saved = try folder(age: 172_800)
+    try Data("{}".utf8).write(to: root.appendingPathComponent(saved.lastPathComponent + ".json"))
+    let unrelated = try folder("unrelated", age: 172_800)
+    try manager.setAttributes([.creationDate: now.addingTimeInterval(-172_800)], ofItemAtPath: outside.path)
+    let link = root.appendingPathComponent(UUID().uuidString)
+    try manager.createSymbolicLink(at: link, withDestinationURL: outside)
+
+    ShareInbox.pruneOrphans(in: root, now: now)
+
+    XCTAssertFalse(manager.fileExists(atPath: orphan.path), "Old unsaved files were retained")
+    XCTAssertTrue(manager.fileExists(atPath: fresh.path), "A share still being prepared was removed")
+    XCTAssertTrue(manager.fileExists(atPath: saved.path), "A saved draft's files were removed")
+    XCTAssertTrue(manager.fileExists(atPath: unrelated.path), "An unrelated directory was removed")
+    XCTAssertTrue(manager.fileExists(atPath: link.path), "A symbolic link was removed")
+    XCTAssertTrue(manager.fileExists(atPath: outside.path), "A symbolic link target outside the inbox was removed")
+  }
+  func testSaveReopensEditsAndRejectsBlockedOrUnsafeCaptures() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("share-inbox-\(UUID().uuidString)", isDirectory: true)
+    try manager.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? manager.removeItem(at: root) }
+    let now = Date()
+    let capture = SharedCapture(id: UUID().uuidString, scope: "account", text: "Review before sending", files: ["item.txt"], createdAt: now)
+    XCTAssertTrue(ShareInbox.valid(capture), "Valid share refused")
+    try ShareInbox.save(capture, in: root)
+    var edited = capture
+    edited.text = "My edited shared text"
+    edited.botId = "garden"
+    try ShareInbox.save(edited, in: root)
+    let restored = try JSONDecoder().decode(SharedCapture.self, from: Data(contentsOf: root.appendingPathComponent(capture.id + ".json")))
+    XCTAssertEqual(restored.text, edited.text, "Edits were lost when reopening a saved share")
+    XCTAssertEqual(restored.botId, "garden", "Assistant assignment was lost when reopening a saved share")
+
+    let blocked = root.appendingPathComponent("not-a-directory")
+    try Data().write(to: blocked)
+    XCTAssertThrowsError(try ShareInbox.save(edited, in: blocked), "A failed save was reported as successful")
+
+    let unsafe = SharedCapture(id: UUID().uuidString, scope: "account", text: "Review before sending", files: ["../outside.txt"], createdAt: now)
+    XCTAssertFalse(ShareInbox.valid(unsafe), "A file escaped its capture directory")
+    XCTAssertThrowsError(try ShareInbox.save(unsafe, in: root), "An invalid share was written")
+    XCTAssertFalse(manager.fileExists(atPath: root.appendingPathComponent(unsafe.id + ".json").path), "An invalid share file was created")
+  }
+  func testTransferTextClearsOnSaveFailureAndPreservesRejectedText() throws {
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent("share-inbox-\(UUID().uuidString)", isDirectory: true)
+    try manager.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? manager.removeItem(at: root) }
+    let blocked = root.appendingPathComponent("not-a-directory")
+    try Data().write(to: blocked)
+    let capture = SharedCapture(id: UUID().uuidString, scope: "account", text: "Review before sending", files: ["item.txt"], createdAt: Date())
+
+    var importing = capture
+    var held: [String] = []
+    XCTAssertThrowsError(
+      try ShareInbox.transferText(&importing, hold: { held.append($0.text); return true }, save: { try ShareInbox.save($0, in: blocked) }),
+      "A failed capture update was reported as successful"
+    )
+    XCTAssertTrue(importing.text.isEmpty, "Accepted text must be cleared even when saving fails")
+    XCTAssertEqual(held, [capture.text], "Accepted text must be held once")
+
+    try ShareInbox.save(importing, in: root)
+    _ = try ShareInbox.transferText(&importing, hold: { held.append($0.text); return true }, save: { try ShareInbox.save($0, in: root) })
+    let afterRetry = try JSONDecoder().decode(SharedCapture.self, from: Data(contentsOf: root.appendingPathComponent(capture.id + ".json")))
+    XCTAssertEqual(held, [capture.text], "Retry must save the cleared capture without holding text twice")
+    XCTAssertTrue(afterRetry.text.isEmpty, "Retry must keep the cleared text empty")
+
+    var rejected = capture
+    let accepted = try ShareInbox.transferText(&rejected, hold: { _ in false }, save: { _ in XCTFail("Rejected text was saved") })
+    XCTAssertFalse(accepted, "Rejected transfer must report false")
+    XCTAssertEqual(rejected.text, capture.text, "Rejected text must remain in the capture")
+  }
+  func testSharedTextReceiptMatchesOnlyItsCaptureAndPrunesExpiredReceipts() throws {
+    let now = Date()
+    let capture = SharedCapture(id: UUID().uuidString, scope: "account", text: "Review before sending", files: ["item.txt"], createdAt: now)
+    var edited = capture
+    edited.text = "My edited shared text"
+    var twin = capture
+    twin.id = UUID().uuidString
+
+    // A receipt read back after a relaunch still knows its share's text, and only that share's text.
+    let receipt = SharedTextReceipt(capture: capture.id, text: capture.text, at: now)
+    let reread = try JSONDecoder().decode([SharedTextReceipt].self, from: JSONEncoder().encode([receipt]))
+    let decoded = try XCTUnwrap(reread.first)
+    XCTAssertTrue(decoded.matches(capture), "A saved receipt no longer matched its share")
+    XCTAssertFalse(decoded.matches(edited), "New words typed into a share matched the text it already added")
+    XCTAssertFalse(decoded.matches(twin), "The same words from another share matched")
+
+    let stale = SharedTextReceipt(capture: twin.id, text: twin.text, at: now.addingTimeInterval(-ShareInbox.lifetime - 1))
+    let kept = SharedTextReceipt.recording([receipt], in: [stale], now: now)
+    XCTAssertEqual(kept, [receipt], "A receipt outlived the shares it can match, or a new one was dropped")
+  }
 }

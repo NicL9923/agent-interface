@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/server/app.js";
@@ -337,13 +329,6 @@ describe("a page from the previous release after a deploy", () => {
     rmSync(layout.file);
     expect(summary(await (await withReleases(layout)).inject("/assets/old-AbC12345.js"))).toEqual(
       NOT_FOUND,
-    );
-  });
-
-  it("derives the previous-release file path from the client root it serves", () => {
-    // The server derives dist/previous-release.json from the client root it serves, so the two cannot drift.
-    expect(readFileSync("src/server/app.ts", "utf8")).toContain(
-      'join(dirname(clientRoot), "previous-release.json")',
     );
   });
 

@@ -159,6 +159,7 @@ describe("Codex app-server HarnessDriver", () => {
     const [signedOut] = await driver("signed-out").listModels();
     expect(signedOut.authenticated).toBe(false);
     expect(signedOut.warning).toBe("Sign in to Codex with ChatGPT or connect an OpenAI API key.");
+    expect(signedOut.models.length).toBeGreaterThan(0);
     expect(signedOut.models.every((model) => !model.available)).toBe(true);
     await expect(driver("bad-cursor").listModels()).rejects.toThrow("repeated a model list cursor");
   });

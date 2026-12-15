@@ -1470,6 +1470,7 @@ describe("conversation change stream", () => {
     await events.until(() => events.text.includes("retry"));
     await apps.pop()!.close();
     await events.until(() => events.done);
+    expect(events.done).toBe(true);
   });
 });
 

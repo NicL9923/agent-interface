@@ -1112,7 +1112,9 @@ describe("4. Driver normalization & config alignment", () => {
     expect(OS_USERNAME_PATTERN.test("BadUser")).toBe(false);
     expect(OS_USERNAME_PATTERN.test("bad.user")).toBe(false);
     expect(OS_USERNAME_PATTERN.test("bad$")).toBe(false);
-    expect(() => assertValidOsUsername("BadUser")).toThrow();
+    expect(() => assertValidOsUsername("BadUser")).toThrow(
+      "Invalid Unix user for a harness process.",
+    );
 
     expect(() =>
       loadConfig({

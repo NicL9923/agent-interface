@@ -199,9 +199,6 @@ esac
     // Editing Swift code invalidates full-run for the new source state.
     writeFileSync(join(repo, "ios", "AgentInterface", "App.swift"), "struct App { let x = 1 }\n");
     expect(runState(["full-run"]).status).toBe(1);
-    expect(readFileSync(join(repo, ".agents/tools/validate-ios.sh"), "utf8")).not.toContain(
-      "python3",
-    );
   });
 
   it("caps default full-suite workers at 2 on <=24 GiB hosts and keeps 4 on larger hosts", () => {

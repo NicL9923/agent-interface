@@ -549,9 +549,13 @@ describe("WildBots mini-vault", () => {
     expect(await reopened.getSecret(personal, "key")).toBe(value);
 
     store.db.exec("UPDATE bot_secrets SET name='swapped' WHERE name='key'");
-    await expect(reopened.getSecret(personal, "swapped")).rejects.toThrow();
+    await expect(reopened.getSecret(personal, "swapped")).rejects.toThrow(
+      /Unsupported state or unable to authenticate data/,
+    );
     store.db.exec("UPDATE bot_secrets SET name='key',tag=zeroblob(16) WHERE name='swapped'");
-    await expect(reopened.getSecret(personal, "key")).rejects.toThrow();
+    await expect(reopened.getSecret(personal, "key")).rejects.toThrow(
+      /Unsupported state or unable to authenticate data/,
+    );
   });
 
   it("uses the configured key without saving it and detects a different key on restart", async () => {
@@ -990,7 +994,7 @@ describe("WildBots MCP callbacks", () => {
       // Deleting the bot removes its per-bot artifact directory so a reused bot ID cannot reopen it.
       const registeredPath = files.fileValue(file.id).path;
       await workspaceFiles.removeBotFiles(personal.botId);
-      await expect(stat(registeredPath)).rejects.toThrow();
+      await expect(stat(registeredPath)).rejects.toThrow(/ENOENT/);
       await expect(workspaceFiles.download(file.id, 1024, personal.botId)).rejects.toMatchObject({
         code: "file_not_found",
       });

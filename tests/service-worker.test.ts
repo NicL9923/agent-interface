@@ -270,26 +270,31 @@ describe("service worker privacy and return path", () => {
     sw.fetch.mockImplementation((path: string) =>
       path === "/index.html" ? Promise.reject(new Error("offline")) : healthy(path),
     );
-    await expect(sw.tryInstall()).rejects.toThrow();
+    await expect(sw.tryInstall()).rejects.toThrow("offline");
     sw.fetch.mockRejectedValue(new Error("offline"));
     expect(await (await sw.navigate()).text()).toBe("static shell");
   });
 
   it.each([
-    ["an error status", () => new Response("gone", { status: 404 })],
+    [
+      "an error status",
+      () => new Response("gone", { status: 404 }),
+      "Cannot install /icon-192.png: 404",
+    ],
     [
       "a failed fetch",
       () => {
         throw new Error("offline");
       },
+      "offline",
     ],
-  ])("refuses to install on %s", async (_name, bad) => {
+  ])("refuses to install on %s", async (_name, bad, expectedError) => {
     const sw = worker();
     sw.fetch.mockImplementation((path: string) =>
       path === "/icon-192.png" ? Promise.resolve().then(bad) : healthy(path),
     );
     sw.stores.delete("agent-interface-test");
-    await expect(sw.tryInstall()).rejects.toThrow();
+    await expect(sw.tryInstall()).rejects.toThrow(expectedError);
     expect(sw.stores.has("agent-interface-test")).toBe(false);
   });
 

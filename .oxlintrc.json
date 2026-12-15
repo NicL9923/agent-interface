@@ -57,11 +57,18 @@
     },
     {
       "files": ["tests/**"],
+      "plugins": ["unicorn", "oxc", "typescript", "react", "vitest"],
       "rules": {
         "react/jsx-no-constructed-context-values": "off",
         "react/no-array-index-key": "off",
         "react/globals": "off",
-        "react/no-children-prop": "off"
+        "react/no-children-prop": "off",
+        "vitest/no-focused-tests": "error",
+        "vitest/no-disabled-tests": "error",
+        "vitest/no-commented-out-tests": "error",
+        "vitest/no-identical-title": "error",
+        "vitest/valid-expect-in-promise": "error",
+        "vitest/require-to-throw-message": "error"
       }
     },
     {

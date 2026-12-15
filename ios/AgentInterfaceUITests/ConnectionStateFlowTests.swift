@@ -36,7 +36,7 @@ import XCTest
   }
   /// Seconds since the fixture lost the connection.
   private func since(_ lostAt: Date) -> TimeInterval { Date().timeIntervalSince(lostAt) }
-  private func sleep(until date: Date) {
+  private func pause(until date: Date) {
     let wait = date.timeIntervalSinceNow
     // Timer: the moment inside the grace period is the behavior under test, so it is a fixed point in time.
     if wait > 0 { Thread.sleep(forTimeInterval: wait) }
@@ -47,7 +47,7 @@ import XCTest
     let (app, lostAt) = launch("runtime")
     _ = openChat(app, before: lostAt)
     // The chat reads every 1.5 seconds, so the loss is found within that and shows 3 seconds later.
-    sleep(until: lostAt.addingTimeInterval(1.5))
+    pause(until: lostAt.addingTimeInterval(1.5))
     XCTAssertFalse(card(app).exists, "Nothing shows inside the grace period")
     try capture("ios-1-in-grace")
     let line = app.staticTexts["Reconnecting…"]

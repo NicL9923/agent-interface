@@ -3,20 +3,17 @@ import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { api } from "../src/client-api";
+import { api, write } from "../src/client-api";
+import { resetStrictClientApi, unconfiguredClientApi } from "./helpers/request-mock";
 import { defaultPreferences } from "../src/shared/types";
 import type { Bootstrap } from "../src/shared/types";
 import { mountRoot, stubMatchMedia } from "./ui-harness";
 import { quietConsoleErrors } from "./act-guard";
 
 vi.mock("../src/client-api", async (original) =>
-  (await import("./helpers/request-mock")).withRequest(
-    await (async (original) => ({
-      ...(await original<typeof import("../src/client-api")>()),
-      api: vi.fn(),
-      write: vi.fn().mockResolvedValue({}),
-      clearResponseCache: vi.fn(),
-    }))(original),
+  (await import("./helpers/request-mock")).strictClientApi(
+    await original<typeof import("../src/client-api")>(),
+    { heartbeats: false },
   ),
 );
 // Find and the model picker cannot load, as when a release retired their files. The test runs from disk, where no file goes missing, so the
@@ -68,23 +65,32 @@ let root: Root;
 beforeEach(() => {
   stubMatchMedia();
   quietConsoleErrors();
+  resetStrictClientApi({ api, write });
   history.replaceState(null, "", "/");
-  vi.mocked(api).mockImplementation(
-    async <T>(path: string) =>
-      (path === "/bootstrap?roster=lean"
-        ? bootstrap
-        : path === "/groups"
-          ? {
-              supported: true,
-              canSend: true,
-              rooms: [{ room_id: "room", name: "Supper planning", members: [] }],
-            }
-          : path === "/groups/room"
-            ? { room: { room_id: "room", name: "Supper planning", members: [], latest_seq: 0 } }
-            : path.startsWith("/groups/room/log?")
-              ? { events: [], cursor: 0, latest_seq: 0, has_more: false }
-              : null) as T,
-  );
+  vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+    if (path === "/bootstrap?roster=lean") return Promise.resolve(bootstrap) as never;
+    if (path === "/bots/shared/draft") return Promise.resolve(null) as never;
+    if (path.startsWith("/bots/shared/conversation?"))
+      return Promise.resolve({
+        botId: "shared",
+        messages: [],
+        files: [],
+        activity: { state: "idle" },
+      }) as never;
+    if (path === "/groups")
+      return Promise.resolve({
+        supported: true,
+        canSend: true,
+        rooms: [{ room_id: "room", name: "Supper planning", members: [] }],
+      }) as never;
+    if (path === "/groups/room")
+      return Promise.resolve({
+        room: { room_id: "room", name: "Supper planning", members: [], latest_seq: 0 },
+      }) as never;
+    if (path.startsWith("/groups/room/log?"))
+      return Promise.resolve({ events: [], cursor: 0, latest_seq: 0, has_more: false }) as never;
+    return unconfiguredClientApi(init?.method ?? "GET", path);
+  });
   ({ container, root } = mountRoot());
 });
 const loaded = () =>
@@ -94,12 +100,15 @@ const loaded = () =>
 
 describe("screens that fail to load", () => {
   it("keeps the chat and composer usable if the advanced model picker cannot load", async () => {
-    vi.mocked(api).mockImplementation(
-      async <T>(path: string) =>
-        (path === "/bootstrap?roster=lean"
-          ? { ...bootstrap, preferences: { ...bootstrap.preferences, presentation: "advanced" } }
-          : null) as T,
-    );
+    const serve = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bootstrap?roster=lean")
+        return Promise.resolve({
+          ...bootstrap,
+          preferences: { ...bootstrap.preferences, presentation: "advanced" },
+        }) as never;
+      return serve(path, init);
+    });
     await act(async () => root.render(createElement(App)));
     await loaded();
     const unavailable = container.querySelector<HTMLButtonElement>(

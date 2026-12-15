@@ -767,7 +767,7 @@ it("drains the worker before closing its runtime and database", async () => {
     await Promise.all([tick, closing]);
   }
   expect(close).toHaveBeenCalledTimes(1);
-  expect(() => store.accounts.users()).toThrow();
+  expect(() => store.accounts.users()).toThrow(/database is not open/i);
 });
 
 it("never replaces settled admission with a delayed uncertain or conflicting receipt", () => {

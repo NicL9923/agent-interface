@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { api, write } from "../src/client-api";
+import { api, uploadFile, write } from "../src/client-api";
+import { resetStrictClientApi, unconfiguredClientApi } from "./helpers/request-mock";
 import { TranscriptTools } from "../src/app/ReplyActions";
 import { EmailDraftCard } from "../src/components/EmailDraftCard";
 import { FormReplyCard } from "../src/components/FormReplyCard";
@@ -25,14 +26,8 @@ import {
 } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
-  (await import("./helpers/request-mock")).withRequest(
-    await (async (orig) => ({
-      ...(await orig<typeof import("../src/client-api")>()),
-      api: vi.fn(),
-      write: vi.fn().mockResolvedValue({}),
-      uploadFile: vi.fn(),
-      clearResponseCache: vi.fn(),
-    }))(original),
+  (await import("./helpers/request-mock")).strictClientApi(
+    await original<typeof import("../src/client-api")>(),
     { heartbeats: false },
   ),
 );
@@ -57,6 +52,7 @@ const makeTools = (overrides: Partial<TranscriptTools> = {}): TranscriptTools =>
 beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
+  resetStrictClientApi({ api, write, uploadFile });
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   stubMatchMedia(reducedMotionOnly);
@@ -75,9 +71,7 @@ beforeEach(() => {
   }
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-});
+// tests/setup-ui.ts unmounts React, flushes one frame, and restores real timers in afterEach.
 
 describe("EmailDraftCard inline edit and revise (#9)", () => {
   const card: EmailCard = {
@@ -147,8 +141,16 @@ describe("EmailDraftCard inline edit and revise (#9)", () => {
 describe("Checklist & Itinerary share progress (#9)", () => {
   it("shows Share update on a checklist once an item is checked and prefills composer", async () => {
     const tools = makeTools();
-    vi.mocked(api).mockResolvedValue({ checkedIds: [], notes: {} });
-    vi.mocked(write).mockResolvedValue({ checkedIds: ["milk"], notes: {} });
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bots/bot-1/messages/m1/cards/groceries/state")
+        return Promise.resolve({ checkedIds: [], notes: {} }) as never;
+      return unconfiguredClientApi(init?.method ?? "GET", path);
+    });
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/bot-1/messages/m1/cards/groceries/state" && method === "PUT")
+        return Promise.resolve({ checkedIds: ["milk"], notes: {} }) as never;
+      return unconfiguredClientApi(method, path);
+    });
     const doc: ReplyDocument = {
       version: 1,
       cards: [
@@ -199,7 +201,11 @@ describe("Checklist & Itinerary share progress (#9)", () => {
 
   it("shows Share update on an itinerary once a note is added and prefills composer", async () => {
     const tools = makeTools();
-    vi.mocked(api).mockResolvedValue({ checkedIds: [], notes: { stop1: "Bring coats" } });
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bots/bot-1/messages/m2/cards/trip/state")
+        return Promise.resolve({ checkedIds: [], notes: { stop1: "Bring coats" } }) as never;
+      return unconfiguredClientApi(init?.method ?? "GET", path);
+    });
     const doc: ReplyDocument = {
       version: 1,
       cards: [
@@ -251,7 +257,11 @@ describe("FormReplyCard copy answers and edit & resend (#9)", () => {
       JSON.stringify({ attempt: 0, state: "sent", answers: { city: "Marfa" } }),
     );
     const nextId = await formRequestId("u1", "bot-1", "m1", card.id, 1);
-    vi.mocked(write).mockResolvedValueOnce({ requestId: nextId, status: "accepted" });
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/bot-1/messages" && method === "POST")
+        return Promise.resolve({ requestId: nextId, status: "accepted" }) as never;
+      return unconfiguredClientApi(method, path);
+    });
 
     const tools = makeTools();
     const mount = mountRoot();
@@ -404,51 +414,63 @@ describe("Saved items hydration/unsave (#8), prompt reuse & Try again (#10)", ()
       files: [{ id: "f1", name: "notes.txt", mime: "text/plain" }],
       activity: { state: "idle" },
     };
-    vi.mocked(api).mockImplementation(async <T>(path: string) => {
-      if (path === "/bootstrap?roster=lean") return bootstrap as T;
-      if (path === "/bots/shared/draft") return { text: "Existing draft", attachments: [] } as T;
-      if (path.startsWith("/bots/shared/conversation")) return conversation as T;
-      if (path === "/bots/shared/routine-runs") return { runs: [], unavailable: [] } as T;
+    vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
+      if (path === "/bootstrap?roster=lean") return Promise.resolve(bootstrap) as never;
+      if (path === "/bots/shared/draft")
+        return Promise.resolve({ text: "Existing draft", attachments: [] }) as never;
+      if (path.startsWith("/bots/shared/conversation"))
+        return Promise.resolve(conversation) as never;
+      if (path === "/bots/shared/routine-runs")
+        return Promise.resolve({ runs: [], unavailable: [] }) as never;
       if (path === "/groups")
-        return { supported: false, canSend: false, rooms: [], reason: "" } as T;
-      if (path === "/usage/accounts") return { accounts: [], unavailableBots: [] } as T;
-      if (path === "/mac/devices") return { available: false, reason: "", devices: [] } as T;
-      if (path === "/saved") return [...savedStore] as T;
-      return {} as T;
+        return Promise.resolve({
+          supported: false,
+          canSend: false,
+          rooms: [],
+          reason: "",
+        }) as never;
+      if (path === "/usage/accounts")
+        return Promise.resolve({ accounts: [], unavailableBots: [] }) as never;
+      if (path === "/mac/devices")
+        return Promise.resolve({ available: false, reason: "", devices: [] }) as never;
+      if (path === "/saved") return Promise.resolve([...savedStore]) as never;
+      return unconfiguredClientApi(init?.method ?? "GET", path);
     });
-    vi.mocked(write).mockImplementation(
-      async <T>(path: string, body?: unknown, method = "POST") => {
-        if (path === "/saved" && method === "POST") {
-          const input = body as {
-            botId: string;
-            sessionId: string;
-            messageId: string;
-            title: string;
-          };
-          const created: SavedItem = {
-            id: `saved-${input.messageId}`,
-            botId: input.botId,
-            kind: "session",
-            sessionId: input.sessionId,
-            messageId: input.messageId,
-            title: input.title,
-            createdAt: "2026-11-10T10:05:00Z",
-          };
-          savedStore.push(created);
-          return created as T;
-        }
-        if (path.startsWith("/saved/") && method === "DELETE") {
-          const id = decodeURIComponent(path.slice("/saved/".length));
-          savedStore = savedStore.filter((item) => item.id !== id);
-          return { ok: true } as T;
-        }
-        if (path === "/bots/shared/messages") {
-          const input = body as { requestId: string };
-          return { requestId: input.requestId, status: "accepted", runId: "run-new" } as T;
-        }
-        return {} as T;
-      },
-    );
+    vi.mocked(write).mockImplementation((path: string, body?: unknown, method = "POST") => {
+      if (path === "/saved" && method === "POST") {
+        const input = body as {
+          botId: string;
+          sessionId: string;
+          messageId: string;
+          title: string;
+        };
+        const created: SavedItem = {
+          id: `saved-${input.messageId}`,
+          botId: input.botId,
+          kind: "session",
+          sessionId: input.sessionId,
+          messageId: input.messageId,
+          title: input.title,
+          createdAt: "2026-11-10T10:05:00Z",
+        };
+        savedStore.push(created);
+        return Promise.resolve(created) as never;
+      }
+      if (path.startsWith("/saved/") && method === "DELETE") {
+        const id = decodeURIComponent(path.slice("/saved/".length));
+        savedStore = savedStore.filter((item) => item.id !== id);
+        return Promise.resolve({ ok: true }) as never;
+      }
+      if (path === "/bots/shared/messages" && method === "POST") {
+        const input = body as { requestId: string };
+        return Promise.resolve({
+          requestId: input.requestId,
+          status: "accepted",
+          runId: "run-new",
+        }) as never;
+      }
+      return unconfiguredClientApi(method, path);
+    });
   }
 
   it("hydrates saved state, toggles unsave/save, reuses user prompt, and regenerates latest reply", async () => {

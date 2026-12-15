@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, write } from "../src/client-api";
 import { GroupRoomView } from "../src/components/GroupChats";
 import { defaultPreferences, type Bootstrap } from "../src/shared/types";
@@ -98,9 +98,7 @@ beforeEach(() => {
   ({ container, root } = mountRoot());
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-});
+// tests/setup-ui.ts unmounts React, flushes one frame, and restores real timers in afterEach.
 
 describe("GroupChats ergonomics and thread navigation", () => {
   it("uses a flex-column transcript and docked composer-area footer without sticky CSS hacks", async () => {

@@ -172,9 +172,11 @@ import XCTest
     XCTAssertTrue(app.buttons["computerPeek"].waitForExistence(timeout: 15), app.debugDescription)
     app.buttons["computerPeekClose"].tapWhenReady()
     XCTAssertTrue(app.buttons["computerPeek"].waitForNonExistence(timeout: 5), "Close hides the preview")
-    // The conversation refreshes while the turn runs; the preview stays hidden through it.
+    XCTAssertTrue(app.buttons["computerPeekRestore"].waitForExistence(timeout: 5), "Close leaves the restore pill")
     XCTAssertTrue(app.buttons["liveWatch"].exists)
-    Thread.sleep(forTimeInterval: 6)
+    // Absence: the live-computer fixture polls every 1.5s with no refresh counter; outlast a refresh to prove the preview stays hidden.
+    Thread.sleep(forTimeInterval: 3)
     XCTAssertFalse(app.buttons["computerPeek"].exists, "A dismissed preview stays hidden for the turn")
+    XCTAssertTrue(app.buttons["computerPeekRestore"].exists, "The restore pill stays available through refreshes")
   }
 }
