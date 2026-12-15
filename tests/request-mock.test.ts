@@ -10,43 +10,43 @@ import {
 } from "./helpers/request-mock";
 
 describe("strictClientApi", () => {
-  it("throws descriptive errors naming method and path for unconfigured calls", () => {
+  it("rejects with descriptive errors naming method and path for unconfigured calls", async () => {
     const mocked = strictClientApi(realClientApi);
 
-    expect(() => mocked.api("/bootstrap?roster=lean")).toThrow(
+    await expect(mocked.api("/bootstrap?roster=lean")).rejects.toThrow(
       "Unconfigured client-api GET /bootstrap?roster=lean",
     );
-    expect(() => mocked.api("/sessions/old", { method: "delete" })).toThrow(
+    await expect(mocked.api("/sessions/old", { method: "delete" })).rejects.toThrow(
       "Unconfigured client-api DELETE /sessions/old",
     );
-    expect(() => mocked.write("/bots/shared/messages", { text: "hi" })).toThrow(
+    await expect(mocked.write("/bots/shared/messages", { text: "hi" })).rejects.toThrow(
       "Unconfigured client-api POST /bots/shared/messages",
     );
-    expect(() => mocked.write("/bots/shared/draft", { text: "hi" }, "PUT")).toThrow(
+    await expect(mocked.write("/bots/shared/draft", { text: "hi" }, "PUT")).rejects.toThrow(
       "Unconfigured client-api PUT /bots/shared/draft",
     );
-    expect(() => mocked.write("/saved/item-1", {}, "DELETE")).toThrow(
+    await expect(mocked.write("/saved/item-1", {}, "DELETE")).rejects.toThrow(
       "Unconfigured client-api DELETE /saved/item-1",
     );
-    expect(() => mocked.uploadFile("/bots/shared/uploads")).toThrow(
+    await expect(mocked.uploadFile("/bots/shared/uploads")).rejects.toThrow(
       "Unconfigured client-api POST /bots/shared/uploads",
     );
 
-    expect(() => mocked.request("GET /bootstrap", { query: { roster: "lean" } })).toThrow(
+    await expect(mocked.request("GET /bootstrap", { query: { roster: "lean" } })).rejects.toThrow(
       "Unconfigured client-api GET /bootstrap?roster=lean",
     );
-    expect(() =>
+    await expect(
       mocked.request("POST /bots/:id/stop", { params: { id: "shared" }, body: {} }),
-    ).toThrow("Unconfigured client-api POST /bots/shared/stop");
-    expect(() =>
+    ).rejects.toThrow("Unconfigured client-api POST /bots/shared/stop");
+    await expect(
       mocked.request("PUT /bots/:id/draft", {
         params: { id: "shared" },
         body: { text: "hello", attachments: [] },
       }),
-    ).toThrow("Unconfigured client-api PUT /bots/shared/draft");
-    expect(() => mocked.request("DELETE /saved/:id", { params: { id: "saved-1" } })).toThrow(
-      "Unconfigured client-api DELETE /saved/saved-1",
-    );
+    ).rejects.toThrow("Unconfigured client-api PUT /bots/shared/draft");
+    await expect(
+      mocked.request("DELETE /saved/:id", { params: { id: "saved-1" } }),
+    ).rejects.toThrow("Unconfigured client-api DELETE /saved/saved-1");
     expect(takeUnconfiguredClientApiCalls()).toEqual([
       "GET /bootstrap?roster=lean",
       "DELETE /sessions/old",
@@ -63,17 +63,17 @@ describe("strictClientApi", () => {
 
   it("serves configured handlers and restores strict defaults on reset", async () => {
     const mocked = strictClientApi(realClientApi);
-    mocked.api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path === "/saved") return Promise.resolve([{ id: "saved-1" }]);
+    mocked.api.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/saved") return [{ id: "saved-1" }];
       return unconfiguredClientApi(init?.method ?? "GET", path);
     });
-    mocked.write.mockImplementation((path: string, body?: unknown, method = "POST") => {
-      if (path === "/saved/saved-1" && method === "DELETE") return Promise.resolve({ ok: true });
-      if (path === "/saved" && method === "POST") return Promise.resolve(body);
+    mocked.write.mockImplementation(async (path: string, body?: unknown, method = "POST") => {
+      if (path === "/saved/saved-1" && method === "DELETE") return { ok: true };
+      if (path === "/saved" && method === "POST") return body;
       return unconfiguredClientApi(method, path);
     });
-    mocked.uploadFile.mockImplementation((path: string) => {
-      if (path === "/bots/shared/uploads") return Promise.resolve({ id: "file-1" });
+    mocked.uploadFile.mockImplementation(async (path: string) => {
+      if (path === "/bots/shared/uploads") return { id: "file-1" };
       return unconfiguredClientApi("POST", path);
     });
 
@@ -93,7 +93,7 @@ describe("strictClientApi", () => {
       mocked.request("DELETE /saved/:id", { params: { id: "saved-1" } }),
     ).resolves.toEqual({ ok: true });
     await expect(mocked.uploadFile("/bots/shared/uploads")).resolves.toEqual({ id: "file-1" });
-    expect(() => mocked.request("GET /bootstrap")).toThrow(
+    await expect(mocked.request("GET /bootstrap")).rejects.toThrow(
       "Unconfigured client-api GET /bootstrap",
     );
 
@@ -101,11 +101,13 @@ describe("strictClientApi", () => {
     expect(mocked.api).not.toHaveBeenCalled();
     expect(mocked.write).not.toHaveBeenCalled();
     expect(mocked.uploadFile).not.toHaveBeenCalled();
-    expect(() => mocked.request("GET /saved")).toThrow("Unconfigured client-api GET /saved");
-    expect(() => mocked.request("DELETE /saved/:id", { params: { id: "saved-1" } })).toThrow(
-      "Unconfigured client-api DELETE /saved/saved-1",
+    await expect(mocked.request("GET /saved")).rejects.toThrow(
+      "Unconfigured client-api GET /saved",
     );
-    expect(() => mocked.uploadFile("/bots/shared/uploads")).toThrow(
+    await expect(
+      mocked.request("DELETE /saved/:id", { params: { id: "saved-1" } }),
+    ).rejects.toThrow("Unconfigured client-api DELETE /saved/saved-1");
+    await expect(mocked.uploadFile("/bots/shared/uploads")).rejects.toThrow(
       "Unconfigured client-api POST /bots/shared/uploads",
     );
     expect(takeUnconfiguredClientApiCalls()).toEqual([
@@ -140,22 +142,24 @@ describe("strictClientApi", () => {
     expect(takeHeartbeats()).toEqual([]);
 
     // Non-heartbeat routes still fail loudly.
-    expect(() =>
+    await expect(
       mocked.request("PUT /bots/:id/draft", {
         params: { id: "shared" },
         body: { text: "x", attachments: [] },
       }),
-    ).toThrow("Unconfigured client-api PUT /bots/shared/draft");
+    ).rejects.toThrow("Unconfigured client-api PUT /bots/shared/draft");
     expect(takeUnconfiguredClientApiCalls()).toEqual(["PUT /bots/shared/draft"]);
   });
 
   describe("heartbeat log isolation between tests", () => {
     it("leaves an untaken heartbeat behind in one test", async () => {
       const mocked = strictClientApi(realClientApi, { heartbeats: false });
-      await mocked.request("PUT /bots/:id/presence", {
-        params: { id: "shared" },
-        body: { active: true },
-      });
+      await expect(
+        mocked.request("PUT /bots/:id/presence", {
+          params: { id: "shared" },
+          body: { active: true },
+        }),
+      ).resolves.toEqual({});
     });
 
     it("sees an empty heartbeat log in the next test after setup-ui afterEach", () => {

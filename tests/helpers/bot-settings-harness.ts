@@ -1,11 +1,12 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { beforeEach, vi } from "vitest";
 import { BotSettings } from "../../src/BotSettings";
 import { api, write } from "../../src/client-api";
 import { defaultPreferences } from "../../src/shared/types";
 import type { Bootstrap, Bot } from "../../src/shared/types";
 import { click, mountRoot, typeInto } from "../ui-harness";
+import { unconfiguredClientApi } from "./request-mock";
 
 export const bot: Bot = {
   instructions: "",
@@ -90,7 +91,6 @@ export function createBotSettingsHarness() {
   let root!: Root;
   let routes = new Map<string, unknown>();
   let writes = new Map<string, unknown>();
-  let unexpected: string[] = [];
   const onClose = vi.fn();
   const onSaved = vi.fn();
   const onCreated = vi.fn();
@@ -124,9 +124,7 @@ export function createBotSettingsHarness() {
       const baseline = emptyGets.find(([pattern]) => pattern.test(key));
       if (baseline) return baseline[1];
     }
-    const call = `api ${method} ${path}`;
-    unexpected.push(call);
-    throw new Error(`Unconfigured api() route: ${method} ${path}`);
+    return unconfiguredClientApi(method, path);
   }
 
   function answerWrite(path: string, body?: unknown, method?: string) {
@@ -141,9 +139,7 @@ export function createBotSettingsHarness() {
           )
         : hit.value;
     }
-    const call = `write ${verb} ${path}`;
-    unexpected.push(call);
-    throw new Error(`Unconfigured write() route: ${verb} ${path}`);
+    return unconfiguredClientApi(verb, path);
   }
 
   const paths = () => vi.mocked(api).mock.calls.map(([path]) => String(path).split("?")[0]);
@@ -179,7 +175,6 @@ export function createBotSettingsHarness() {
     vi.clearAllMocks();
     routes = new Map<string, unknown>();
     writes = new Map<string, unknown>();
-    unexpected = [];
     vi.mocked(api)
       .mockReset()
       .mockImplementation(
@@ -207,10 +202,6 @@ export function createBotSettingsHarness() {
       }),
     });
     ({ container, root } = mountRoot());
-  });
-
-  afterEach(() => {
-    expect(unexpected, "unconfigured client-api calls").toEqual([]);
   });
 
   return {

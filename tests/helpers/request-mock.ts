@@ -31,11 +31,11 @@ export function unconfiguredClientApi(method: string, url: string): never {
   throw new Error(`Unconfigured client-api ${entry}`);
 }
 
-function strictApiDefault(url: string, init?: RequestInit): Promise<unknown> {
+async function strictApiDefault(url: string, init?: RequestInit): Promise<unknown> {
   return unconfiguredClientApi(init?.method ?? "GET", url);
 }
 
-function strictWriteDefault(
+async function strictWriteDefault(
   url: string,
   _value?: unknown,
   method = "POST",
@@ -44,7 +44,7 @@ function strictWriteDefault(
   return unconfiguredClientApi(method, url);
 }
 
-function strictUploadFileDefault(
+async function strictUploadFileDefault(
   url: string,
   _file?: File,
   _options?: { onProgress?: (sent: number) => void; signal?: AbortSignal },

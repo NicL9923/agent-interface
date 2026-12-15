@@ -122,14 +122,16 @@ if (typeof document !== "undefined") {
     // Last, so that updates from unmounting count too.
     const unconfigured = takeUnconfiguredClientApiCalls();
     const found = takeActWarnings();
+    const problems: string[] = [];
     if (unconfigured.length)
-      throw new Error(
+      problems.push(
         `Test hit ${unconfigured.length} unconfigured client-api route(s):\n${unconfigured.join("\n")}`,
       );
     if (found.length)
-      throw new Error(
+      problems.push(
         `React reported ${found.length} act() problem(s). Await every act(), wrap async work in it, and never nest acts:\n${found.join("\n")}`,
       );
+    if (problems.length) throw new Error(problems.join("\n\n"));
   });
   // File-scoped prototype and navigator patches installed in beforeAll must survive every test in
   // the file, then reset cleanly before the next file runs in the same worker.
