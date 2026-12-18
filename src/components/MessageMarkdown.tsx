@@ -919,6 +919,7 @@ function MarkdownTable({ block, options }: { block: TableNode; options: RenderOp
       const align = block.align[column];
       return createElement(
         tag,
+        // oxlint-disable-next-line react/no-array-index-key -- a parsed tree is immutable and replaced whole, so position is identity
         { key: column, style: align ? { textAlign: align } : undefined },
         inlineNodes(content, { ...options, tex }),
       );

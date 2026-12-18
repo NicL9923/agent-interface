@@ -80,7 +80,7 @@ export class LiveActivities {
     private runtime: Pick<Runtime, "listBots" | "conversation">,
     private config: Config,
     private send?: LiveActivitySender,
-    private log: Log = quietLog,
+    log: Log = quietLog,
     private now: () => number = Date.now,
   ) {
     this.push = new FailureTracker(log, "Live Activity delivery");
