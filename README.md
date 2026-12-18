@@ -52,7 +52,7 @@ Household installation: [agentui.wildflowersranch.com](https://agentui.wildflowe
 
 ## Run locally
 
-Use Node 26.13+ and pnpm (pinned in `.node-version` and `packageManager`), or the Bun
+Use Node 26.15+ and pnpm (pinned in `.node-version` and `packageManager`), or the Bun
 in `.bun-version` for the production bundle.
 
 ```sh
