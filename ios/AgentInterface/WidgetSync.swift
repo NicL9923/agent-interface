@@ -42,6 +42,10 @@ import WidgetKit
 /// to enrich lean bootstrap snapshots in the foreground app. Never stores tokens and is cleared on
 /// sign-out or account change.
 @MainActor enum WidgetSyncCache {
+  /// Automatic foreground live-metadata HTTP fetches are disabled under XCTest by default so
+  /// unrelated unit tests using fake servers do not receive unsolicited background requests.
+  static var autoRefreshEnabled: Bool =
+    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
   private static var cachedScope: String?
   private static var metadata = WidgetLiveMetadata()
   private static var inFlightScope: String?
@@ -265,7 +269,9 @@ extension AppStore {
     scope: String,
     at now: Date
   ) {
-    guard let api, let token = api.token, !sessionExpired, !signingIn else { return }
+    guard WidgetSyncCache.autoRefreshEnabled,
+      let api, let token = api.token, !sessionExpired, !signingIn
+    else { return }
     let hasActive = snapshot.assistants.contains { $0.isWorking || $0.needsAttention }
     let needsRun = snapshot.assistants.contains { $0.isWorking && ($0.runId?.isEmpty ?? true) }
     let needsApproval = snapshot.assistants.contains {

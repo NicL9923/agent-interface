@@ -380,6 +380,16 @@ process.exit(process.env.FAIL_BACKUP ? 1 : 0);
     ]);
 
     const failEnv = { ...env, FAIL_BACKUP: "1" };
+    const swappedToolsDir = join(realpathSync(join(remoteRoot, "current")), ".agents", "tools");
+    mkdirSync(swappedToolsDir, { recursive: true });
+    writeFileSync(
+      join(swappedToolsDir, "backup-app.mjs"),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(backupLog)}, JSON.stringify(process.argv.slice(2)));
+process.exit(process.env.FAIL_BACKUP ? 1 : 0);
+`,
+      "utf8",
+    );
     const beforeReleases = readdirSync(join(remoteRoot, "releases")).sort();
     const beforeCurrent = readlinkSync(join(remoteRoot, "current"));
     const failResult = spawnSync(TSX_BIN, args, { env: failEnv, encoding: "utf8" });

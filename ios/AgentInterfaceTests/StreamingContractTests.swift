@@ -1271,6 +1271,7 @@ import UIKit
         defer { watchdog.stop() }
         // Feed heartbeats past the original deadline so a live stream stays open.
         for _ in 0..<3 {
+            // Timer: pace heartbeats across the 80ms watchdog window to confirm resets prevent timeout.
             try await Task.sleep(for: .milliseconds(45))
             watchdog.heard()
         }

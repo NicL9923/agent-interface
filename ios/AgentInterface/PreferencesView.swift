@@ -141,13 +141,6 @@ struct PreferencesView: View {
           NavigationLink { IntegrationsView() } label: {
             settingsRow("Integrations & MCP", icon: "puzzlepiece.extension", detail: "Custom MCP servers, OAuth, and API keys")
           }.accessibilityIdentifier("integrations")
-          Button { choosingMain = true } label: {
-            HStack {
-              settingsRow("Main assistant", icon: "star", detail: store.mainAssistant?.name ?? "Choose a personal assistant for check-ins and morning brief")
-              Spacer()
-              Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }.contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityIdentifier("mainAssistantSettings")
           if macScope == store.scope {
             if let list = macs.list {
               NavigationLink { MacsView(state: macs) } label: {
@@ -200,6 +193,15 @@ struct PreferencesView: View {
             Text("Today").tag("today"); Text("Assistant").tag("assistant")
           }
           defaultPicker
+        }.disabled(store.sessionExpired)
+        Section {
+          Button { choosingMain = true } label: {
+            HStack {
+              settingsRow("Main assistant", icon: "star", detail: store.mainAssistant?.name ?? "Choose a personal assistant for check-ins and morning brief")
+              Spacer()
+              Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }.contentShape(Rectangle())
+          }.buttonStyle(.plain).accessibilityIdentifier("mainAssistantSettings")
         }.disabled(store.sessionExpired)
         Section {
           DeviceNotificationSettings().id("captureNotifications")

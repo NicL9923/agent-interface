@@ -503,6 +503,7 @@ private typealias Check = @MainActor (Data) throws -> Void
       // Reply titles from the turn engine read as the reply itself; a routine keeps its own name.
       XCTAssertEqual(overview.events.map(EventCopy.headline), [
         "Updated the five dinners for this week.", "Checked the raised beds.", "We have basil and tomatoes ready.",
+        "Morning brief: Five dinners and a grocery list.",
         "Dinner plan ready: Five dinners and a grocery list.",
       ])
       let drafts = try XCTUnwrap(overview.readyDrafts)
@@ -514,7 +515,7 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertTrue(changes.body.contains(DiffPart(kind: .added, text: "Saturday?")))
       XCTAssertEqual(drafts.last?.card.start, "2026-10-03T10:00:00-05:00")
       XCTAssertEqual(overview.upcoming?.count, 1)
-      XCTAssertEqual(overview.frontier, "4"); XCTAssertFalse(overview.hasMore)
+      XCTAssertEqual(overview.frontier, "5"); XCTAssertFalse(overview.hasMore)
     },
     "today-reviewed": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
     "today-seen": check([String: Bool].self) { XCTAssertEqual($0["ok"], true) },

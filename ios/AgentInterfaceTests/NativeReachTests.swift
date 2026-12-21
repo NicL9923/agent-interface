@@ -105,10 +105,13 @@ import XCTest
   }
 
   func testBackgroundRefreshPopulatesActiveRunIdsAndPendingApprovalsFromExistingEndpoints() async throws {
-    let lock = NSLock()
-    var confirmationsJSON = #"{"confirmations":[{"id":"cf-1","botId":"kitchen","botName":"Kitchen","kind":"send_email","title":"Send?","summary":"Email","status":"pending"}]}"#
-    var conversationStatus = 200
-    var conversationJSON = #"{"botId":"ranch","messages":[],"activity":{"state":"working","runId":"run-7"},"files":[]}"#
+    let stub = BackgroundMetadataStub(
+      activity: "working",
+      runId: "run-7",
+      confirmationsJSON: #"{"confirmations":[{"id":"cf-1","botId":"kitchen","botName":"Kitchen","kind":"send_email","title":"Send?","summary":"Email","status":"pending"}]}"#,
+      conversationStatus: 200,
+      conversationJSON: #"{"botId":"ranch","messages":[],"activity":{"state":"working","runId":"run-7"},"files":[]}"#
+    )
     let fake = FakeServer { request in
       let path = request.url?.path ?? ""
       if path == "/api/bootstrap" {
@@ -121,10 +124,10 @@ import XCTest
           """)
       }
       if path == "/api/confirmations" {
-        return .init(body: lock.withLock { confirmationsJSON })
+        return .init(body: stub.confirmations())
       }
       if path == "/api/bots/ranch/conversation" {
-        return lock.withLock { .init(status: conversationStatus, body: conversationJSON) }
+        return stub.conversationReply()
       }
       return .init(body: "{}")
     }
@@ -140,18 +143,18 @@ import XCTest
     XCTAssertEqual(fake.requests.first { $0.url?.path == "/api/bots/ranch/conversation" }?.url?.query, "turns=0&compactTools=1")
 
     // Transient conversation failure preserves the prior same-scope runId.
-    lock.withLock { conversationStatus = 500; conversationJSON = #"{"error":"boom"}"# }
+    stub.setConversation(status: 500, json: #"{"error":"boom"}"#)
     let fallbackRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0.addingTimeInterval(60) })
     XCTAssertTrue(fallbackRefreshed)
     let fallback = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
     XCTAssertEqual(fallback.assistants.first { $0.id == "ranch" }?.runId, "run-7")
 
     // Successful empty server responses clear stale runId and approvalId.
-    lock.withLock {
-      conversationStatus = 200
-      conversationJSON = #"{"botId":"ranch","messages":[],"activity":{"state":"working"},"files":[]}"#
-      confirmationsJSON = #"{"confirmations":[]}"#
-    }
+    stub.setConversation(
+      status: 200,
+      json: #"{"botId":"ranch","messages":[],"activity":{"state":"working"},"files":[]}"#
+    )
+    stub.setConfirmations(#"{"confirmations":[]}"#)
     let clearedRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0.addingTimeInterval(120) })
     XCTAssertTrue(clearedRefreshed)
     let cleared = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
@@ -160,14 +163,17 @@ import XCTest
   }
 
   func testWorkingBotGetsPendingApprovalAndClearsStaleRunAcrossIdleTransition() async throws {
-    let lock = NSLock()
-    var activity = "working"
-    var runId = "run-a"
-    var confirmationsJSON = #"{"confirmations":[{"id":"cf-work","botId":"ranch","botName":"Ranch","kind":"send_email","title":"Send?","summary":"Email","status":"pending"}]}"#
+    let stub = BackgroundMetadataStub(
+      activity: "working",
+      runId: "run-a",
+      confirmationsJSON: #"{"confirmations":[{"id":"cf-work","botId":"ranch","botName":"Ranch","kind":"send_email","title":"Send?","summary":"Email","status":"pending"}]}"#,
+      conversationStatus: 200,
+      conversationJSON: ""
+    )
     let fake = FakeServer { request in
       let path = request.url?.path ?? ""
       if path == "/api/bootstrap" {
-        let currentActivity = lock.withLock { activity }
+        let currentActivity = stub.activityValue()
         return .init(body: """
           {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
            "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
@@ -176,10 +182,10 @@ import XCTest
           """)
       }
       if path == "/api/confirmations" {
-        return .init(body: lock.withLock { confirmationsJSON })
+        return .init(body: stub.confirmations())
       }
       if path == "/api/bots/ranch/conversation" {
-        let currentRunId = lock.withLock { runId }
+        let currentRunId = stub.runIdValue()
         return .init(body: #"{"botId":"ranch","messages":[],"activity":{"state":"working","runId":"\#(currentRunId)"},"files":[]}"#)
       }
       return .init(body: "{}")
@@ -197,7 +203,7 @@ import XCTest
     XCTAssertTrue(fake.requests.contains { $0.url?.path == "/api/confirmations" })
 
     // Going idle clears run-a.
-    lock.withLock { activity = "idle"; confirmationsJSON = #"{"confirmations":[]}"# }
+    stub.setState(activity: "idle", confirmationsJSON: #"{"confirmations":[]}"#)
     let idleRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0.addingTimeInterval(30) })
     XCTAssertTrue(idleRefreshed)
     let idle = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
@@ -205,7 +211,7 @@ import XCTest
     XCTAssertNil(idle.assistants.first { $0.id == "ranch" }?.approvalId)
 
     // Next working session fetches fresh run-b instead of stale run-a.
-    lock.withLock { activity = "working"; runId = "run-b" }
+    stub.setState(activity: "working", runId: "run-b")
     let secondRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0.addingTimeInterval(60) })
     XCTAssertTrue(secondRefreshed)
     let second = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
@@ -382,6 +388,54 @@ import XCTest
     let quiet = WidgetSnapshot(scope: "a", generatedAt: now, assistants: [assistant("Barn", "idle")])
     XCTAssertEqual(quiet.spokenSummary(at: now), "All caught up. Nobody needs you and nothing is running.")
     XCTAssertTrue(quiet.spokenSummary(at: now.addingTimeInterval(45 * 60)).hasPrefix("WildBots last checked"))
+  }
+}
+
+/// Thread-safe mutable reply holder used from `FakeServer`'s URLProtocol thread without
+/// capturing `@MainActor`-isolated local variables in Swift 6.
+private final class BackgroundMetadataStub: @unchecked Sendable {
+  private let lock = NSLock()
+  private var activity: String
+  private var runId: String
+  private var confirmationsJSON: String
+  private var conversationStatus: Int
+  private var conversationJSON: String
+
+  init(
+    activity: String,
+    runId: String,
+    confirmationsJSON: String,
+    conversationStatus: Int,
+    conversationJSON: String
+  ) {
+    self.activity = activity
+    self.runId = runId
+    self.confirmationsJSON = confirmationsJSON
+    self.conversationStatus = conversationStatus
+    self.conversationJSON = conversationJSON
+  }
+
+  func activityValue() -> String { lock.withLock { activity } }
+  func runIdValue() -> String { lock.withLock { runId } }
+  func confirmations() -> String { lock.withLock { confirmationsJSON } }
+  func conversationReply() -> FakeServer.Reply {
+    lock.withLock { .init(status: conversationStatus, body: conversationJSON) }
+  }
+  func setConversation(status: Int, json: String) {
+    lock.withLock {
+      conversationStatus = status
+      conversationJSON = json
+    }
+  }
+  func setConfirmations(_ json: String) {
+    lock.withLock { confirmationsJSON = json }
+  }
+  func setState(activity: String, runId: String? = nil, confirmationsJSON: String? = nil) {
+    lock.withLock {
+      self.activity = activity
+      if let runId { self.runId = runId }
+      if let confirmationsJSON { self.confirmationsJSON = confirmationsJSON }
+    }
   }
 }
 

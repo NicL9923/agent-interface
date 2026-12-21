@@ -1383,12 +1383,23 @@
           Self.preferencesFailures -= 1; status = 503; object = ["error": "Fixture settings save failed"]
         } else {
           if method == "PATCH" {
-            // As the server: model stars, the main assistant and its check-ins keep their own routes.
-            let kept = ["modelFavorites", "mainBotId", "checkIns"].reduce(into: [String: Any]()) { $0[$1] = Self.preferences[$1] }
-            // An omitted chat style choice keeps the saved one; a server from before them drops both.
-            let choices = ["chatStyle", "ownBubble"].reduce(into: [String: Any]()) { $0[$1] = body[$1] ?? Self.preferences[$1] }
-            Self.preferences = body; Self.preferences.merge(kept) { _, old in old }
-            Self.preferences.merge(choices) { _, saved in saved }
+            // RFC 7396 merge-patch matching `PATCH /api/preferences`: omitted keys keep their saved
+            // values, explicit JSON `null` removes nullable keys, and server-owned keys stay intact.
+            let protectedKeys: Set<String> = ["modelFavorites", "mainBotId", "checkIns"]
+            for (key, value) in body where !protectedKeys.contains(key) {
+              if value is NSNull {
+                Self.preferences.removeValue(forKey: key)
+              } else if key == "notifications", let patchDict = value as? [String: Any] {
+                var merged = (Self.preferences["notifications"] as? [String: Any]) ?? [:]
+                for (nKey, nVal) in patchDict {
+                  if nVal is NSNull { merged.removeValue(forKey: nKey) }
+                  else { merged[nKey] = nVal }
+                }
+                Self.preferences["notifications"] = merged
+              } else {
+                Self.preferences[key] = value
+              }
+            }
           }
           object = Self.preferences
         }
