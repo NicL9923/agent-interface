@@ -102,37 +102,91 @@ extension View {
     modifier(GroupWatch(roomId: roomId, changed: changed))
   }
 }
-private struct GroupWatch: ViewModifier {
+struct GroupWatch: ViewModifier {
   var roomId: String
   var changed: () async -> Void
   @Environment(AppStore.self) private var store
   @Environment(\.scenePhase) private var scenePhase
-  func body(content: Content) -> some View {
-    content.task(id: "\(store.scope ?? "")|\(roomId)|\(scenePhase == .active)") {
-      guard scenePhase == .active, let api = store.api else { return }
-      var failures = 0
-      while !Task.isCancelled {
-        do {
-          let stream = try await api.events("/api/events?group=\(APIClient.component(roomId))")
-          failures = 0
-          // Notices sent before the subscription are lost, so connecting counts as one.
-          await changed()
-          var event = ""
-          for try await line in stream.lines {
-            guard !Task.isCancelled else { return }
-            if line.hasPrefix("event:") { event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
-            if line.hasPrefix("data:") {
-              let data = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-              if GroupNotice.news(GroupNotice.parse(event: event, data: data), room: roomId) { await changed() }
-              event = ""
+
+  static func taskId(store: AppStore, roomId: String, active: Bool) -> String {
+    "\(store.scope ?? "")|\(store.generation.uuidString)|\(roomId)|\(active)|\(!store.sessionExpired)|\(!store.deviceOffline)"
+  }
+
+  static func eventPath(roomId: String) -> String {
+    "/api/events?group=\(APIClient.component(roomId))&ping=10"
+  }
+
+  @MainActor static func run(
+    store: AppStore,
+    api: APIClient,
+    roomId: String,
+    changed: @escaping () async -> Void
+  ) async {
+    var failures = 0
+    while !Task.isCancelled, !store.sessionExpired, !store.deviceOffline, store.api === api {
+      do {
+        let stream = try await api.events(eventPath(roomId: roomId))
+        guard !Task.isCancelled, !store.sessionExpired, !store.deviceOffline, store.api === api else {
+          stream.task.cancel()
+          return
+        }
+        let openedAt = store.now()
+        var pingInterval = SSESupport.legacyPingInterval
+        var recovered = false
+        let watchdog = SSESilenceWatchdog(
+          timeout: SSESupport.silenceTimeout(pingInterval: pingInterval)
+        ) {
+          stream.task.cancel()
+        }
+        defer { watchdog.stop() }
+        // Notices sent before the subscription are lost, so connecting counts as one.
+        await changed()
+        guard !Task.isCancelled, !store.sessionExpired, !store.deviceOffline, store.api === api else {
+          stream.task.cancel()
+          return
+        }
+        var event = ""
+        for try await line in stream.lines {
+          guard !Task.isCancelled, !store.sessionExpired, !store.deviceOffline, store.api === api else {
+            stream.task.cancel()
+            return
+          }
+          let heardAt = store.now()
+          watchdog.heard()
+          if line.hasPrefix("event:") {
+            event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+          } else if line.hasPrefix("data:") {
+            let data = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if event == "ping" || line == "data: ping" {
+              if let seconds = Int(data), (1...60).contains(seconds) {
+                pingInterval = .seconds(seconds)
+                watchdog.updateTimeout(SSESupport.silenceTimeout(pingInterval: pingInterval))
+              }
+            } else if GroupNotice.news(GroupNotice.parse(event: event, data: data), room: roomId) {
+              await changed()
+            }
+            event = ""
+            if !recovered, SSESupport.shouldResetFailures(
+              openedAt: openedAt,
+              now: heardAt,
+              pingInterval: pingInterval
+            ) {
+              recovered = true
+              failures = 0
             }
           }
-        } catch {}
-        guard !Task.isCancelled else { return }
-        failures += 1
-        // Timer: a reconnect delay that grows with failures, as the conversation streams use.
-        try? await Task.sleep(for: .seconds(min(30, 3 * failures)))
-      }
+        }
+      } catch {}
+      guard !Task.isCancelled, !store.sessionExpired, !store.deviceOffline, store.api === api else { return }
+      failures += 1
+      try? await SSESupport.sleep(failures: failures)
+    }
+  }
+
+  func body(content: Content) -> some View {
+    content.task(id: Self.taskId(store: store, roomId: roomId, active: scenePhase == .active)) {
+      guard scenePhase == .active, !store.sessionExpired, !store.deviceOffline, let api = store.api else { return }
+      await Self.run(store: store, api: api, roomId: roomId, changed: changed)
     }
   }
 }

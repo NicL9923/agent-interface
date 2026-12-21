@@ -2,8 +2,17 @@ import AppKit
 import SwiftUI
 import WildBotsMacCore
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+  func applicationWillTerminate(_ notification: Notification) {
+    MainActor.assumeIsolated {
+      AppModel.shared?.shutdown()
+    }
+  }
+}
+
 @main
 struct WildBotsApp: App {
+  @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
   @State private var model: AppModel? = WildBotsApp.makeModel()
   /// Why the app could not start, such as a journal it cannot read. Nothing connects or runs then.
   @MainActor static var startupError = "WildBots could not open its data folder in Application Support."

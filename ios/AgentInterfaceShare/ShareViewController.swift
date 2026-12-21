@@ -48,21 +48,19 @@ final class ShareViewController: UIViewController {
         }
         let fileType = [UTType.pdf, UTType.image, UTType.plainText].first { provider.hasItemConformingToTypeIdentifier($0.identifier) }
         guard let fileType else { throw CocoaError(.fileReadUnsupportedScheme) }
-        var data: Data
-        var ext: String
-        switch try await load(provider,fileType.identifier) {
-        case .text(let string): text += (text.isEmpty ? "" : "\n") + string; continue
-        case .url(let url):
-          let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-          guard (try url.resourceValues(forKeys:[.fileSizeKey])).fileSize ?? 0 <= 20 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-          data = try Data(contentsOf:url); ext = url.pathExtension.isEmpty ? fileType.preferredFilenameExtension ?? "bin" : url.pathExtension
-        case .png(let png): data = png; ext = "png"
-        case .data(let bytes): data = bytes; ext = fileType.preferredFilenameExtension ?? "bin"
+        let loaded = try await load(provider, fileType.identifier)
+        if case .text(let string) = loaded {
+          text += (text.isEmpty ? "" : "\n") + string
+          continue
         }
-        guard data.count <= 20 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-        if fileType.conforms(to:.image) { let prepared=try ShareImage.prepare(data);data=prepared.data;ext=prepared.ext }
-        let name = "shared-\(files.count + 1).\(ext)"
-        try data.write(to:directory.appendingPathComponent(name),options:.atomic); files.append(name)
+        let name = try await Self.stageAttachment(
+          loaded,
+          fileType: fileType,
+          isImage: fileType.conforms(to: .image),
+          index: files.count + 1,
+          directory: directory
+        )
+        files.append(name)
       }
       guard text.count <= 50000 else { throw CocoaError(.fileReadTooLarge) }
       loading = false
@@ -77,6 +75,47 @@ final class ShareViewController: UIViewController {
   }
   /// A shared item as plain values, read where the provider delivers it: the item itself cannot cross to the main actor.
   private enum Loaded: Sendable { case url(URL), text(String), png(Data), data(Data) }
+  /// Reads, prepares, and atomically writes a shared attachment off the main actor, keeping security-scoped access tightly around the read.
+  private nonisolated static func stageAttachment(
+    _ loaded: Loaded,
+    fileType: UTType,
+    isImage: Bool,
+    index: Int,
+    directory: URL
+  ) async throws -> String {
+    try await Task.detached(priority: .userInitiated) {
+      let maxBytes = ShareImage.maxUploadBytes
+      var data: Data
+      var ext: String
+      switch loaded {
+      case .text:
+        throw CocoaError(.fileReadUnknown)
+      case .url(let url):
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard (try url.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0 <= maxBytes else {
+          throw CocoaError(.fileReadTooLarge)
+        }
+        data = try Data(contentsOf: url)
+        ext = url.pathExtension.isEmpty ? fileType.preferredFilenameExtension ?? "bin" : url.pathExtension
+      case .png(let png):
+        data = png
+        ext = "png"
+      case .data(let bytes):
+        data = bytes
+        ext = fileType.preferredFilenameExtension ?? "bin"
+      }
+      guard data.count <= maxBytes else { throw CocoaError(.fileReadTooLarge) }
+      if isImage {
+        let prepared = try ShareImage.prepare(data)
+        data = prepared.data
+        ext = prepared.ext
+      }
+      let name = "shared-\(index).\(ext)"
+      try data.write(to: directory.appendingPathComponent(name), options: .atomic)
+      return name
+    }.value
+  }
   private func load(_ provider: NSItemProvider, _ type: String) async throws -> Loaded {
     try await withCheckedThrowingContinuation { continuation in provider.loadItem(forTypeIdentifier:type, options:nil) { item,error in
       if let error { continuation.resume(throwing:error); return }

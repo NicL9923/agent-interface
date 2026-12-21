@@ -1,5 +1,8 @@
 import CryptoKit
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// A bounded read-only copy for this installation and this exact sign-in session.
 /// Secure prompts, tool output, draft/admission state, and credentials never enter it.
@@ -242,6 +245,21 @@ struct BootSnapshot: Codable {
       }.value
     }
   }
+  #if canImport(UIKit)
+  @MainActor private final class BackgroundSaveTask {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+    init(name: String) {
+      id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+        self?.end()
+      }
+    }
+    func end() {
+      guard id != .invalid else { return }
+      UIApplication.shared.endBackgroundTask(id)
+      id = .invalid
+    }
+  }
+  #endif
   /// Writes `snapshot` after the debounce, or now when `immediately`, as when the app leaves the
   /// screen or the account changes: those never wait for a scroll.
   func replace(_ snapshot: OfflineLibrary, at url: URL, immediately: Bool = false) {
@@ -249,7 +267,13 @@ struct BootSnapshot: Codable {
     deferred = nil
     let ticket = disk.advance()
     let disk = disk, delay = delay
+    #if canImport(UIKit)
+    let backgroundTask = immediately ? BackgroundSaveTask(name: "SaveOfflineLibrary") : nil
+    #endif
     pending = Task { [weak self] in
+      #if canImport(UIKit)
+      defer { backgroundTask?.end() }
+      #endif
       if !immediately { try? await Task.sleep(for: delay) }
       guard !Task.isCancelled else { return }
       if !immediately, let self, self.scrolling {

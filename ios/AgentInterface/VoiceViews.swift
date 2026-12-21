@@ -562,7 +562,11 @@ extension APIClient {
     let boundary = "NativeVoice-\(UUID().uuidString)"
     var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"voice.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8)
     body.append(audio); body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-    return try JSONDecoder().decode(VoiceTranscript.self, from: await data(path: "/api/bots/\(Self.component(botId))/voice/transcribe", method: "POST", body: body, contentType: "multipart/form-data; boundary=\(boundary)"))
+    let path = "/api/bots/\(Self.component(botId))/voice/transcribe"
+    let response = try await data(
+      path: path, method: "POST", body: body,
+      contentType: "multipart/form-data; boundary=\(boundary)")
+    return try await Self.decoded(response, from: path)
   }
 }
 

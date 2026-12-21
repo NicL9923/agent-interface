@@ -15,6 +15,9 @@ import WildBotsMacCore
 /// Screenshots of the main display through ScreenCaptureKit, at most `maxWidth` pixels wide.
 struct ScreenCaptureProvider: ScreenshotProvider {
   func capture(maxWidth: Int) async throws -> Screenshot {
+    guard !SystemWatcher.screenIsLocked else {
+      throw ActionError(.screenLocked, "The Mac's screen is locked.")
+    }
     guard CGPreflightScreenCaptureAccess() else {
       throw ActionError(.permissionNeeded, "WildBots needs Screen Recording permission in System Settings > Privacy & Security.")
     }
@@ -78,7 +81,9 @@ enum ScreenAccess {
 
   nonisolated static var screenIsLocked: Bool {
     guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
-    return session["CGSSessionScreenIsLocked"] as? Bool ?? false
+    if session["CGSSessionScreenIsLocked"] as? Bool == true { return true }
+    if let onConsole = session[kCGSessionOnConsoleKey as String] as? Bool, !onConsole { return true }
+    return false
   }
 
   nonisolated static var onACPower: Bool {

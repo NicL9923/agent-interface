@@ -303,7 +303,8 @@ export function useSubmission({
       draft.otherDraft ||
       !botId ||
       draft.botId !== botId ||
-      draft.userId !== userId
+      draft.userId !== userId ||
+      (!draft.text.trim() && !draft.attachments.length)
     )
       return;
     const lock = sendLockKey(userId, botId);

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createHash, createPrivateKey, sign } from "node:crypto";
-import { connect, type ClientHttp2Session } from "node:http2";
+import { connect, type ClientHttp2Session, type SecureClientSessionOptions } from "node:http2";
 import type { Config } from "./config.js";
 import type { LiveActivitySender } from "./live-activity.js";
 
@@ -165,6 +165,13 @@ export const apnsBadgePayload = (badge: number) => JSON.stringify({ aps: { badge
 export function createApnsSender(
   config: Config["apns"],
   transport?: ApnsTransport,
+  options?: {
+    origin?: string;
+    requestTimeoutMs?: number;
+    idleTimeoutMs?: number;
+    pingTimeoutMs?: number;
+    connectOptions?: SecureClientSessionOptions;
+  },
 ):
   | (ApnsSender & {
       close(): void;
@@ -181,10 +188,48 @@ export function createApnsSender(
   let cachedToken = "",
     issuedAt = 0,
     session: ClientHttp2Session | undefined;
+  const pendingBySession = new Map<ClientHttp2Session, Set<(error: unknown) => void>>();
   const origin =
-    config.environment === "sandbox"
+    options?.origin ??
+    (config.environment === "sandbox"
       ? "https://api.sandbox.push.apple.com"
-      : "https://api.push.apple.com";
+      : "https://api.push.apple.com");
+  const requestTimeoutMs = options?.requestTimeoutMs ?? 15_000;
+  const idleTimeoutMs = options?.idleTimeoutMs ?? 60_000;
+  const pingTimeoutMs = options?.pingTimeoutMs ?? Math.min(requestTimeoutMs, 5_000);
+  const resetSession = (target: ClientHttp2Session, error?: unknown) => {
+    if (session === target) session = undefined;
+    const waiters = pendingBySession.get(target);
+    pendingBySession.delete(target);
+    if (waiters && error !== undefined) {
+      for (const fail of waiters) fail(error);
+    }
+    if (!target.destroyed) target.destroy();
+  };
+  const getSession = (targetUrl: string): ClientHttp2Session => {
+    if (!session || session.closed || session.destroyed) {
+      const created = connect(targetUrl, {
+        minVersion: "TLSv1.2",
+        ...options?.connectOptions,
+      });
+      session = created;
+      pendingBySession.set(created, new Set());
+      created.on("goaway", () => {
+        if (session === created) session = undefined;
+      });
+      created.on("close", () => {
+        if (session === created) session = undefined;
+        pendingBySession.delete(created);
+      });
+      created.on("error", (error) => {
+        resetSession(created, error);
+      });
+      created.setTimeout(idleTimeoutMs, () => {
+        resetSession(created, new Error("APNs session timed out"));
+      });
+    }
+    return session;
+  };
   const providerToken = () => {
     const now = Math.floor(Date.now() / 1000);
     if (!cachedToken || now - issuedAt >= 3000 || now < issuedAt) {
@@ -194,49 +239,111 @@ export function createApnsSender(
     }
     return cachedToken;
   };
-  const sendRequest: ApnsTransport =
-    transport ??
-    (async (url, headers, body) => {
-      if (!session || session.closed || session.destroyed) {
-        const created = connect(url, { minVersion: "TLSv1.2" });
-        created.on("error", () => {
-          created.destroy();
-        });
-        session = created;
+  const sendOnce = (
+    targetUrl: string,
+    headers: Record<string, string>,
+    body: string,
+    allowRetry: boolean,
+  ): Promise<{ statusCode: number; reason?: string }> => {
+    const current = getSession(targetUrl);
+    let request: ReturnType<ClientHttp2Session["request"]>;
+    try {
+      request = current.request(headers);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      if (
+        allowRetry &&
+        (code === "ERR_HTTP2_GOAWAY_SESSION" || code === "ERR_HTTP2_INVALID_SESSION")
+      ) {
+        if (session === current) session = undefined;
+        if (
+          code === "ERR_HTTP2_INVALID_SESSION" ||
+          (pendingBySession.get(current)?.size ?? 0) === 0
+        ) {
+          resetSession(current);
+        }
+        return sendOnce(targetUrl, headers, body, false);
       }
-      const current = session;
-      return new Promise((resolve, reject) => {
-        const request = current.request(headers);
-        let statusCode = 0,
-          responseBody = "";
-        const timeout = setTimeout(() => {
-          request.close();
-          reject(new Error("APNs delivery timed out"));
-        }, 15000);
-        request.on("response", (response) => {
-          statusCode = Number(response[":status"]);
-        });
-        request.setEncoding("utf8");
-        request.on("data", (chunk) => {
-          if (responseBody.length < 8192) responseBody += chunk;
-        });
-        request.on("error", (error) => {
-          clearTimeout(timeout);
-          reject(error);
-        });
-        request.on("end", () => {
-          clearTimeout(timeout);
-          let reason: string | undefined;
-          try {
-            reason = (JSON.parse(responseBody) as { reason?: string }).reason;
-          } catch {
-            /* Empty successful response. */
-          }
-          resolve({ statusCode, reason });
-        });
-        request.end(body);
+      throw error;
+    }
+    let waiters = pendingBySession.get(current);
+    if (!waiters) {
+      waiters = new Set();
+      pendingBySession.set(current, waiters);
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let statusCode = 0;
+      let responseBody = "";
+      const fail = (error: unknown) => done(error);
+      const done = (error?: unknown, result?: { statusCode: number; reason?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        waiters?.delete(fail);
+        if (error !== undefined) reject(error);
+        else resolve(result!);
+      };
+      waiters.add(fail);
+      const timeout = setTimeout(() => {
+        request.close();
+        const otherInFlight = waiters.size > 1;
+        done(new Error("APNs delivery timed out"));
+        if (!otherInFlight) {
+          resetSession(current);
+        } else {
+          const pingTimer = setTimeout(() => {
+            if (!current.destroyed && !current.closed) {
+              resetSession(current, new Error("APNs session ping timed out"));
+            }
+          }, pingTimeoutMs);
+          pingTimer.unref?.();
+          current.ping((pingError) => {
+            clearTimeout(pingTimer);
+            if (pingError) resetSession(current, pingError);
+          });
+        }
+      }, requestTimeoutMs);
+      timeout.unref?.();
+      request.on("response", (response) => {
+        statusCode = Number(response[":status"]);
       });
+      request.setEncoding("utf8");
+      request.on("data", (chunk) => {
+        if (responseBody.length < 8192) responseBody += chunk;
+      });
+      request.on("error", (error) => {
+        done(error);
+      });
+      request.on("aborted", () => {
+        done(new Error("APNs request aborted by remote host"));
+      });
+      request.on("close", () => {
+        if (!settled) {
+          const rstCode = (request as { rstCode?: number }).rstCode;
+          done(
+            new Error(
+              rstCode
+                ? `APNs stream closed prematurely (RST_STREAM ${rstCode})`
+                : "APNs stream closed prematurely",
+            ),
+          );
+        }
+      });
+      request.on("end", () => {
+        let reason: string | undefined;
+        try {
+          reason = (JSON.parse(responseBody) as { reason?: string }).reason;
+        } catch {
+          /* Empty successful response. */
+        }
+        done(undefined, { statusCode, reason });
+      });
+      request.end(body);
     });
+  };
+  const sendRequest: ApnsTransport =
+    transport ?? ((url, headers, body) => sendOnce(url, headers, body, true));
   const send: ApnsSender = async (device, payload) => {
     if (device.environment !== config.environment)
       throw new Error("APNs device environment does not match this host");
@@ -396,7 +503,7 @@ export function createApnsSender(
   };
   return Object.assign(send, {
     close() {
-      session?.destroy();
+      if (session) resetSession(session);
     },
     liveActivity,
     clear,

@@ -16,12 +16,75 @@ struct ShareCaptureView: View {
   @State private var needsCaptureSave = false
   @State private var notice: String?
   @Environment(\.colorScheme) private var scheme
+  static func addToDraftState(
+    store: AppStore,
+    botId: String,
+    hasFiles: Bool,
+    busy: Bool,
+    waitingForSend: Bool
+  ) -> (enabled: Bool, hint: String?) {
+    let reachable = store.householdReachable && !store.sessionExpired
+    let targetBot = store.bootstrap?.bots.first { $0.id == botId }
+    let uploadsAllowed = !hasFiles || store.supports(.uploads, for: targetBot)
+    let hint: String?
+    if !reachable {
+      hint = "Connect to add this. It stays saved here."
+    } else if !uploadsAllowed {
+      hint = "This assistant can't receive files."
+    } else {
+      hint = nil
+    }
+    let enabled = !botId.isEmpty && !busy && !waitingForSend && reachable && uploadsAllowed
+    return (enabled, hint)
+  }
+
+  /// Reads a shared attachment's size and bytes off the main actor while enforcing the upload limit.
+  nonisolated static func readSharedFile(at url: URL) async throws -> Data {
+    try await Task.detached(priority: .userInitiated) {
+      let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+      guard size <= ShareImage.maxUploadBytes else { throw CocoaError(.fileReadTooLarge) }
+      let data = try Data(contentsOf: url)
+      guard data.count <= ShareImage.maxUploadBytes else { throw CocoaError(.fileReadTooLarge) }
+      return data
+    }.value
+  }
+
+  /// Reads a shared attachment and uploads it only if the account, generation, selected assistant,
+  /// and picker choice remain unchanged after the suspended read finishes.
+  static func readAndUploadSharedFile(
+    api: APIClient,
+    store: AppStore,
+    targetBotId: String,
+    expectedScope: String,
+    expectedGeneration: UUID,
+    currentBotId: () -> String,
+    name: String,
+    url: URL,
+    readFile: (URL) async throws -> Data = readSharedFile(at:)
+  ) async throws -> FileRef {
+    let data = try await readFile(url)
+    guard store.generation == expectedGeneration,
+      store.scope == expectedScope,
+      store.selectedBotId == targetBotId,
+      currentBotId() == targetBotId
+    else {
+      throw APIError(message: "The selected account or assistant changed. Review this draft again.", status: 409)
+    }
+    // The same rules as the composer: any text format goes as plain text.
+    let mime = try UploadRules.prepare(
+      name: name,
+      mime: UploadRules.mime(of: url, contentType: nil),
+      size: data.count
+    ).mapError { APIError(message: $0.message, status: 400) }.get()
+    return try await api.upload(botId: targetBotId, name: name, mime: mime, data: data)
+  }
+
   private var held: Bool { !botId.isEmpty && store.holdsAdditions(botId) }
   var body: some View {
     NavigationStack {
       Form {
         Section("Shared draft") {
-          Picker("Assistant",selection:$botId) { Text("Choose an assistant").tag("");ForEach(store.bootstrap?.bots ?? []) { bot in Text(bot.name).tag(bot.id) } }.disabled(needsCaptureSave)
+          Picker("Assistant",selection:$botId) { Text("Choose an assistant").tag("");ForEach(store.bootstrap?.bots ?? []) { bot in Text(bot.name).tag(bot.id) } }.disabled(busy || waitingForSend || needsCaptureSave)
           TextEditor(text:$capture.text).frame(minHeight:120).accessibilityLabel("Shared text").disabled(busy || waitingForSend || needsCaptureSave)
           ForEach(capture.files,id:\.self) { Text($0) }
           Text("Add this to the assistant’s editable draft. Existing draft text and attachments are kept. Review before sending.").font(.footnote).foregroundStyle(.secondary)
@@ -29,10 +92,16 @@ struct ShareCaptureView: View {
         if let error { ErrorBanner(message:error) }
         if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
         if waitingForSend { Text("Your last message to this assistant is still on its way. This is added to the draft once it settles.").font(.footnote).foregroundStyle(.secondary) }
+        let state = Self.addToDraftState(
+          store: store,
+          botId: botId,
+          hasFiles: !capture.files.isEmpty,
+          busy: busy,
+          waitingForSend: waitingForSend
+        )
         Section {
-        Button("Add to draft") { Task { await importDraft() } }.disabled(botId.isEmpty || busy || waitingForSend || !store.connected || !store.supports(.uploads) && !capture.files.isEmpty)
-        if !store.connected { Text("Connect to add this. It stays saved here.").font(.footnote).foregroundStyle(.secondary) }
-        else if !store.supports(.uploads) && !capture.files.isEmpty { Text("This assistant can't receive files.").font(.footnote).foregroundStyle(.secondary) }
+          Button("Add to draft") { Task { await importDraft() } }.disabled(!state.enabled)
+          if let hint = state.hint { Text(hint).font(.footnote).foregroundStyle(.secondary) }
         }
         Section { Button("Discard shared draft",role:.destructive) { confirmDiscard = true }.disabled(busy) }
         if busy { ProgressView("Adding to draft…") }
@@ -75,39 +144,47 @@ struct ShareCaptureView: View {
     catch { self.error = capture.text.count > 50_000 ? "Shared text can contain up to 50,000 characters. Shorten it before saving." : "Could not save your edits. Keep this screen open and try Later again." }
   }
   private func importDraft() async {
+    let targetBotId = botId
+    let expectedGeneration = store.generation
     guard capture.text.count <= 50_000 else { error="Shared text can contain up to 50,000 characters. Shorten it before adding.";return }
-    guard let api=store.api,let scope=store.scope,scope==capture.scope,ShareInbox.valid(capture),store.bootstrap?.bots.contains(where:{$0.id==botId})==true else { error="Sign in to the account that saved this draft.";return }
+    guard let api=store.api,let expectedScope=store.scope,expectedScope==capture.scope,ShareInbox.valid(capture),store.bootstrap?.bots.contains(where:{$0.id==targetBotId})==true else { error="Sign in to the account that saved this draft.";return }
     busy=true;defer { busy=false }
     if needsCaptureSave {
       do { try persist() } catch { self.error="Could not save the imported text update. Keep this screen open and try again."; return }
     }
-    await store.select(botId)
-    guard scope==store.scope,store.selectedBotId==botId,store.draftReady else { error="Reconnect before importing this draft.";return }
+    await store.select(targetBotId)
+    guard store.generation==expectedGeneration,store.scope==expectedScope,store.selectedBotId==targetBotId,botId==targetBotId,store.draftReady else { error="Reconnect before importing this draft.";return }
     guard store.draft.attachments.count + capture.files.count <= 10,store.draft.text.utf16.count + capture.text.utf16.count + 2 <= AppStore.maxMessageLength else { error="The combined draft is too large. Keep up to 10 attachments and 50,000 characters.";return }
     do {
       if !capture.text.isEmpty {
         // Held with Siri's and notification text: it joins once a send on its way settles.
-        capture.botId = botId
+        capture.botId = targetBotId
         needsCaptureSave = true
-        let accepted = try ShareInbox.transferText(&capture, hold: { store.holdShared($0, botId: botId) }, save: { value in
-          guard store.scope == value.scope else { throw APIError(message: "Sign in to the account that saved this draft.", status: 409) }
+        let accepted = try ShareInbox.transferText(&capture, hold: { store.holdShared($0, botId: targetBotId) }, save: { value in
+          guard store.generation == expectedGeneration, store.scope == value.scope else { throw APIError(message: "Sign in to the account that saved this draft.", status: 409) }
           try ShareInbox.save(value)
         })
         if !accepted { needsCaptureSave = false; error="Sign in to the account that saved this draft.";return }
-        savedText = capture.text; savedBotId = botId; needsCaptureSave = false
+        savedText = capture.text; savedBotId = targetBotId; needsCaptureSave = false
       }
       // Files upload here, and wait in the inbox while a message is still on its way.
       while let name=capture.files.first {
-        guard scope==store.scope,store.selectedBotId==botId else { throw APIError(message:"Return to this assistant to finish importing.",status:409) }
-        if store.holdsAdditions(botId) { waitingForSend = true; return }
-        guard let url=ShareInbox.fileURLs(capture).first,(try url.resourceValues(forKeys:[.fileSizeKey])).fileSize ?? 0 <= 20 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-        let data=try Data(contentsOf:url)
-        // The same rules as the composer: any text format goes as plain text.
-        let mime=try UploadRules.prepare(name:name,mime:UploadRules.mime(of:url,contentType:nil),size:data.count).mapError { APIError(message:$0.message,status:400) }.get()
-        let file=try await api.upload(botId:botId,name:name,mime:mime,data:data)
-        guard scope==store.scope,store.selectedBotId==botId else { throw APIError(message:"The selected account or assistant changed. Review this draft again.",status:409) }
+        guard store.generation==expectedGeneration,store.scope==expectedScope,store.selectedBotId==targetBotId,botId==targetBotId else { throw APIError(message:"Return to this assistant to finish importing.",status:409) }
+        if store.holdsAdditions(targetBotId) { waitingForSend = true; return }
+        guard let url = ShareInbox.fileURLs(capture).first else { throw CocoaError(.fileReadTooLarge) }
+        let file = try await Self.readAndUploadSharedFile(
+          api: api,
+          store: store,
+          targetBotId: targetBotId,
+          expectedScope: expectedScope,
+          expectedGeneration: expectedGeneration,
+          currentBotId: { botId },
+          name: name,
+          url: url
+        )
+        guard store.generation==expectedGeneration,store.scope==expectedScope,store.selectedBotId==targetBotId,botId==targetBotId else { throw APIError(message:"The selected account or assistant changed. Review this draft again.",status:409) }
         // A send that began during the upload holds the file; it uploads again once that settles.
-        guard store.addShared(file:file,botId:botId) else { waitingForSend = store.holdsAdditions(botId);return }
+        guard store.addShared(file:file,botId:targetBotId) else { waitingForSend = store.holdsAdditions(targetBotId);return }
         capture.files.removeFirst();try persist()
       }
       ShareInbox.remove(capture);dismiss()

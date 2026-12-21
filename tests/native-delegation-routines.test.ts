@@ -853,4 +853,233 @@ describe("native delegation policy, main assistant check-ins, and routine group 
       runId: runs[0].id,
     });
   });
+
+  it("emits redacted RuntimeEvents for delivered, failed, and interrupted native routine runs and skips silent completions", async () => {
+    const { store, runtime, driver } = await setup();
+    store.secrets.setSecret(
+      { kind: "bot", id: "shared-ops" },
+      "API_TOKEN",
+      "super-secret-routine-token-12345",
+      "local-one",
+    );
+    const routine = await runtime.saveRoutine({
+      botId: "shared-ops",
+      name: "Status Check",
+      prompt: "Check status.",
+      schedule: "every 1h",
+      enabled: true,
+    });
+    const eventsFor = () =>
+      store.db
+        .prepare("SELECT id,value FROM notification_events ORDER BY rowid ASC")
+        .all()
+        .map((row) => JSON.parse((row as { value: string }).value));
+
+    // 1. Delivered completion emits a completed event with redacted excerpt <= 240 chars.
+    driver.nextReply = () =>
+      `All green with super-secret-routine-token-12345 ${"word ".repeat(80)}`;
+    await runtime.experienceRequest({
+      operation: "run",
+      profile: "shared-ops",
+      routineId: routine.id,
+      requestId: "ev-delivered",
+      senderId: "local-one",
+    });
+    await vi.waitFor(() =>
+      expect(store.nativeRoutines.listRuns(routine.id)[0]?.status).toBe("completed"),
+    );
+    const deliveredRun = store.nativeRoutines.listRuns(routine.id)[0]!;
+    const deliveredEvent = eventsFor().find(
+      (event) => event.id === `harness:routine:${deliveredRun.id}`,
+    );
+    expect(deliveredEvent).toMatchObject({
+      id: `harness:routine:${deliveredRun.id}`,
+      botId: "shared-ops",
+      routineId: routine.id,
+      runId: deliveredRun.id,
+      kind: "completed",
+      title: "Status Check",
+    });
+    expect(deliveredEvent.body).not.toContain("super-secret-routine-token-12345");
+    expect(deliveredEvent.body.length).toBeLessThanOrEqual(240);
+    expect(Number.isFinite(Date.parse(deliveredEvent.occurredAt))).toBe(true);
+
+    // 2. Non-delivered silent completion emits NO RuntimeEvent.
+    const countBeforeSilent = eventsFor().length;
+    driver.nextReply = () => "[SILENT]";
+    await runtime.experienceRequest({
+      operation: "run",
+      profile: "shared-ops",
+      routineId: routine.id,
+      requestId: "ev-silent",
+      senderId: "local-one",
+    });
+    await vi.waitFor(() =>
+      expect(store.nativeRoutines.listRuns(routine.id)[0]?.status).toBe("completed"),
+    );
+    expect(store.nativeRoutines.listRuns(routine.id)[0]?.delivered).toBe(false);
+    expect(eventsFor()).toHaveLength(countBeforeSilent);
+
+    // 3. Failure emits a failed event with redacted error.
+    driver.nextReply = () => {
+      throw new Error("Boom super-secret-routine-token-12345");
+    };
+    await runtime.experienceRequest({
+      operation: "run",
+      profile: "shared-ops",
+      routineId: routine.id,
+      requestId: "ev-failed",
+      senderId: "local-one",
+    });
+    await vi.waitFor(() =>
+      expect(store.nativeRoutines.listRuns(routine.id)[0]?.status).toBe("failed"),
+    );
+    const failedRun = store.nativeRoutines.listRuns(routine.id)[0]!;
+    const failedEvent = eventsFor().find((event) => event.id === `harness:routine:${failedRun.id}`);
+    expect(failedEvent).toMatchObject({
+      id: `harness:routine:${failedRun.id}`,
+      botId: "shared-ops",
+      routineId: routine.id,
+      runId: failedRun.id,
+      kind: "failed",
+      title: "Status Check",
+    });
+    expect(failedEvent.body).not.toContain("super-secret-routine-token-12345");
+    expect(failedEvent.body).toContain("Boom");
+
+    // 4. Listener errors in onSettled never break scheduler bookkeeping, and interruptions notify onSettled.
+    const { NativeScheduler } = await import("../src/server/scheduler.js");
+    const onError = vi.fn();
+    const failingScheduler = new NativeScheduler(store.nativeRoutines, {
+      executeRun: () => "healthy output",
+      onDeliver: () => true,
+      onSettled: () => {
+        throw new Error("listener boom");
+      },
+      onError,
+    });
+    const settled = await failingScheduler.runNow(routine.id);
+    expect(settled?.status).toBe("completed");
+    expect(settled?.delivered).toBe(true);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(store.nativeRoutines.get(routine.id)?.lastStatus).toBe("completed");
+
+    const settledRuns: string[] = [];
+    const interruptScheduler = new NativeScheduler(store.nativeRoutines, {
+      executeRun: (_routine, _run, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      onDeliver: () => true,
+      onSettled: (_routine, run) => {
+        settledRuns.push(`${run.status}:${run.error ?? ""}`);
+      },
+    });
+    const pendingRun = interruptScheduler.runNow(routine.id);
+    await vi.waitFor(() =>
+      expect(store.nativeRoutines.get(routine.id)?.lastStatus).toBe("running"),
+    );
+    expect(interruptScheduler.stopRun(routine.id)).toBe(true);
+    const interrupted = await pendingRun;
+    expect(interrupted?.status).toBe("interrupted");
+    expect(settledRuns).toEqual(["interrupted:Routine stopped."]);
+  });
+
+  it("tracks and clears Morning Brief recipients across enable, disable, and main-assistant changes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wildbots-brief-recipients-"));
+    const store = new Store(join(dir, "app.sqlite"));
+    store.accounts.user({ id: "local-one", email: "one@localhost.invalid", name: "Alice" });
+    store.managedBots.upsertCredential({
+      id: "cred-1",
+      label: "API key",
+      kind: "api_key",
+      vendor: "openai",
+      envVar: "TEST_OPENAI_KEY",
+      allowedHarnesses: ["codex"],
+    });
+    process.env.TEST_OPENAI_KEY = "test-key";
+    store.managedBots.upsertManagedBot({
+      id: "alice-main",
+      name: "Alice Main",
+      description: "",
+      instructions: "You are Alice Main.",
+      harness: "codex",
+      model: "gpt-5.4",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      ownerId: "local-one",
+      ownerOsUser: "",
+      shared: false,
+      credentialId: "cred-1",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: ["wildbots"],
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const runtime = createHarnessRuntime({
+      store,
+      drivers: { codex: new StubDriver() },
+      workspaceRoot: join(dir, "harness"),
+      files: fileSigner(store.files.fileKeys()),
+    });
+    const config = loadConfig({
+      LOCAL_DEV_AUTH: "true",
+      APP_ORIGIN: "http://127.0.0.1:3000",
+      APP_DATABASE: ":memory:",
+    });
+    const { app } = await createApp(config, runtime, { store, background: false });
+    cleanups.push(async () => {
+      delete process.env.TEST_OPENAI_KEY;
+      await app.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const alice = signIn(store, "http://127.0.0.1:3000", "local-one");
+
+    await app.inject({
+      method: "PUT",
+      url: "/api/preferences/main",
+      headers: alice,
+      payload: { botId: "alice-main" },
+    });
+    const enable = await app.inject({
+      method: "PUT",
+      url: "/api/preferences/morning-brief",
+      headers: alice,
+      payload: { enabled: true, timeOfDay: "07:30", timezone: "America/Chicago" },
+    });
+    expect(enable.statusCode).toBe(200);
+    const brief = (await runtime.routines("alice-main"))[0]!;
+    expect(store.routines.getRoutineRecipients("alice-main", brief.id)).toEqual(["local-one"]);
+
+    // Disable clears recipients.
+    const disable = await app.inject({
+      method: "PUT",
+      url: "/api/preferences/morning-brief",
+      headers: alice,
+      payload: { enabled: false, timeOfDay: "07:30", timezone: "America/Chicago" },
+    });
+    expect(disable.statusCode).toBe(200);
+    expect(store.routines.getRoutineRecipients("alice-main", brief.id)).toEqual([]);
+
+    // Re-enable then clear main assistant also clears recipients via removeManagedRoutinesForBot.
+    const reenable = await app.inject({
+      method: "PUT",
+      url: "/api/preferences/morning-brief",
+      headers: alice,
+      payload: { enabled: true, timeOfDay: "07:30", timezone: "America/Chicago" },
+    });
+    expect(reenable.statusCode).toBe(200);
+    const brief2 = (await runtime.routines("alice-main"))[0]!;
+    expect(store.routines.getRoutineRecipients("alice-main", brief2.id)).toEqual(["local-one"]);
+    const clearMain = await app.inject({
+      method: "PUT",
+      url: "/api/preferences/main",
+      headers: alice,
+      payload: { botId: null },
+    });
+    expect(clearMain.statusCode).toBe(200);
+    expect(store.routines.getRoutineRecipients("alice-main", brief2.id)).toEqual([]);
+  });
 });

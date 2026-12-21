@@ -39,6 +39,9 @@ let frames = new Map<number, FrameRequestCallback>();
 let nextFrame = 0;
 let reduceMotion = false;
 let reportVisibility: (visible: boolean) => void = () => {};
+let observerInstances = 0;
+let observerDisconnects = 0;
+let observedTargets = new Set<Element>();
 
 const render = (
   state: ActivityState,
@@ -177,14 +180,27 @@ beforeEach(() => {
   });
   vi.stubGlobal("cancelAnimationFrame", (handle: number) => frames.delete(handle));
   stubMatchMedia(() => reduceMotion);
+  observerInstances = 0;
+  observerDisconnects = 0;
+  observedTargets = new Set();
   vi.stubGlobal(
     "IntersectionObserver",
     class {
-      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
-        reportVisibility = (visible) => callback([{ isIntersecting: visible }]);
+      constructor(callback: (entries: { target: Element; isIntersecting: boolean }[]) => void) {
+        observerInstances++;
+        reportVisibility = (visible) =>
+          callback([...observedTargets].map((target) => ({ target, isIntersecting: visible })));
       }
-      observe() {}
-      disconnect() {}
+      observe(target: Element) {
+        observedTargets.add(target);
+      }
+      unobserve(target: Element) {
+        observedTargets.delete(target);
+      }
+      disconnect() {
+        observerDisconnects++;
+        observedTargets.clear();
+      }
     },
   );
   ({ container, root } = mountRoot());
@@ -415,12 +431,13 @@ describe("avatar shapes", () => {
     expect(cut).toEqual([]);
     // Both eyes were there to be checked for most of it; they are out of sight only mid-spin.
     expect(facing).toBeGreaterThan(200);
-    // The blob has room for them, so there they are as large and as far apart as chosen.
+    // The blob has room for them (fit = 1, eyeOffset = 22.5, faceRadius = 42), so at rest
+    // under reduced motion they render at full width (~12.39 after spherical foreshortening).
     reduceMotion = true;
     await render("idle", shaped("blob", widest));
     const [left, right] = drawnEyes(10, 4.5);
     expect(right.x - left.x).toBeCloseTo(45, 6);
-    expect(left.reach).toBeGreaterThan(13);
+    expect(left.reach).toBeCloseTo(12.39, 2);
   });
 
   it("draws an eye style it does not have as oval eyes instead of none", async () => {
@@ -908,5 +925,92 @@ describe("interactive tap-to-boop", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("avatar observer and listener hygiene", () => {
+  it("skips creating an IntersectionObserver for static avatars", async () => {
+    reduceMotion = true;
+    await render("working", shaped("blob"));
+    expect(observerInstances).toBe(0);
+
+    reduceMotion = false;
+    await render("idle", { mode: "portrait", src: "/api/files/portrait" } as AvatarConfig);
+    expect(observerInstances).toBe(0);
+
+    await render("disconnected", shaped("blob"));
+    expect(observerInstances).toBe(0);
+
+    await render("interrupted", shaped("blob"));
+    expect(observerInstances).toBe(0);
+
+    await render("working", shaped("blob", { vibe: "still" }));
+    expect(observerInstances).toBe(0);
+  });
+
+  it("shares one IntersectionObserver across animated avatars and disconnects when all unmount", async () => {
+    await act(async () =>
+      root.render(
+        createElement(
+          "div",
+          null,
+          createElement(Avatar, { state: "working", size: 48, name: "One" }),
+          createElement(Avatar, { state: "thinking", size: 48, name: "Two" }),
+          createElement(Avatar, { state: "idle", size: 48, name: "Three" }),
+        ),
+      ),
+    );
+    expect(observerInstances).toBe(1);
+    expect(observedTargets.size).toBe(3);
+
+    act(() => root.unmount());
+    expect(observerDisconnects).toBe(1);
+  });
+
+  it("shares one reduced-motion matchMedia listener across avatars and reacts to changes", async () => {
+    const listeners = new Set<() => void>();
+    let added = 0;
+    let removed = 0;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      media: query,
+      matches: reduceMotion && query === "(prefers-reduced-motion: reduce)",
+      addEventListener: (_type: string, fn: () => void) => {
+        if (query === "(prefers-reduced-motion: reduce)") {
+          added++;
+          listeners.add(fn);
+        }
+      },
+      removeEventListener: (_type: string, fn: () => void) => {
+        if (query === "(prefers-reduced-motion: reduce)") {
+          removed++;
+          listeners.delete(fn);
+        }
+      },
+    }));
+    await act(async () =>
+      root.render(
+        createElement(
+          "div",
+          null,
+          createElement(Avatar, { state: "working", size: 48, name: "One" }),
+          createElement(Avatar, { state: "working", size: 48, name: "Two" }),
+        ),
+      ),
+    );
+    expect(added).toBe(1);
+    expect(frames.size).toBeGreaterThan(0);
+
+    reduceMotion = true;
+    await act(async () => {
+      for (const fn of listeners) fn();
+    });
+    expect(frames.size).toBe(0);
+
+    act(() => root.unmount());
+    expect(removed).toBe(1);
+  });
+
+  it("memoizes Avatar", () => {
+    expect((Avatar as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
   });
 });

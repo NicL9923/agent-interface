@@ -120,6 +120,17 @@ enum Defaults {
     updateAwake()
   }
 
+  func shutdown() {
+    dispatcher.closeAdmission()
+    guard let link else { return }
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+      await link.stop()
+      done.signal()
+    }
+    _ = done.wait(timeout: .now() + .milliseconds(250))
+  }
+
   // MARK: Linking
 
   var isLinked: Bool { credential != nil }
@@ -217,6 +228,10 @@ enum Defaults {
       error = refusal.description
     case .success(let path):
       guard !policy.folders.contains(where: { $0.path == path }) else { return }
+      guard policy.folders.count < StateLimits.maxFolders else {
+        error = "At most \(StateLimits.maxFolders) folders can be shared."
+        return
+      }
       error = nil
       updatePolicy { $0.folders.append(FolderGrant(name: (path as NSString).lastPathComponent, path: path)) }
     }
@@ -234,6 +249,15 @@ enum Defaults {
   func addAssistant(id: String, name: String) {
     let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !id.isEmpty, policy.grant(for: id) == nil else { return }
+    guard id.utf16.count <= StateLimits.maxAssistantIdLength else {
+      error = "Assistant ID must be at most \(StateLimits.maxAssistantIdLength) characters."
+      return
+    }
+    guard policy.grants.count < StateLimits.maxGrants else {
+      error = "At most \(StateLimits.maxGrants) assistants can be added."
+      return
+    }
+    error = nil
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     updatePolicy { $0.grants.append(Grant(assistantId: id, assistantName: name.isEmpty ? id : name)) }
   }
@@ -317,9 +341,18 @@ enum Defaults {
   }
 
   private func tick() {
+    var changed = false
+    let locked = SystemWatcher.screenIsLocked
+    if locked != screenLocked {
+      screenLocked = locked
+      changed = true
+    }
     let permission = ScreenAccess.current
     if permission != screenPermission {
       screenPermission = permission
+      changed = true
+    }
+    if changed {
       rebuildSnapshot()
       Task { await link.sendState() }
     }

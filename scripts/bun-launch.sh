@@ -4,7 +4,7 @@
 #   ExecStartPre=/bin/sh scripts/bun-launch.sh check
 #   ExecStart=/bin/sh scripts/bun-launch.sh run
 # And for the system terminal supervisor (agent-interface-terminal.service):
-#   ExecStartPre=/bin/sh APP_BASE/current/scripts/bun-launch.sh check
+#   ExecStartPre=/bin/sh APP_BASE/current/scripts/bun-launch.sh check-terminal
 #   ExecStart=/bin/sh APP_BASE/current/scripts/bun-launch.sh terminal --serve --socket ... --cwd ...
 # Bun is looked up at APP_BASE/runtime/bun-vX.Y.Z/bun, with X.Y.Z from this release's .bun-version.
 # WILDBOTS_RUNTIME_DIR overrides APP_BASE/runtime.
@@ -18,6 +18,10 @@ case "${1:-}" in
     cd "$RELEASE"
     exec node scripts/bun-service-check.mjs "$BUN"
     ;;
+  check-terminal)
+    cd "$RELEASE"
+    exec node scripts/bun-service-check.mjs --server-only "$BUN"
+    ;;
   run)
     cd "$RELEASE"
     exec "$BUN" run --no-env-file --no-install dist/server/index.js
@@ -29,7 +33,7 @@ case "${1:-}" in
     exec "$BUN" run --no-env-file --no-install "$RELEASE/dist/server/terminal-host.js" "$@"
     ;;
   *)
-    echo "Usage: bun-launch.sh check|run|terminal [args...]" >&2
+    echo "Usage: bun-launch.sh check|check-terminal|run|terminal [args...]" >&2
     exit 2
     ;;
 esac

@@ -1,4 +1,4 @@
-import { InvalidInput } from "../../shared/errors.js";
+import { Conflict, InvalidInput } from "../../shared/errors.js";
 import {
   CONFIRMATION_KINDS,
   type ConfirmationField,
@@ -55,7 +55,7 @@ const definitions: readonly McpToolDefinition[] = [
 
 export function createConfirmationMcpTools(
   confirmations: ConfirmationRepository,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; redactForBot?: (botId: string, text: string) => string } = {},
 ): McpToolProvider {
   return {
     listTools: () => definitions,
@@ -67,6 +67,10 @@ export function createConfirmationMcpTools(
     ): Promise<McpToolResult> {
       if (name !== "action_confirm")
         return { content: [{ type: "text", text: "Unknown confirmation tool." }], isError: true };
+      if (ctx.scheduled !== false)
+        throw new Conflict(
+          "No person is present in this unattended run to confirm an external action.",
+        );
       const kind = args.kind as ConfirmationKind;
       if (!CONFIRMATION_KINDS.includes(kind))
         throw new InvalidInput("Choose a supported external action kind.");
@@ -74,7 +78,9 @@ export function createConfirmationMcpTools(
         throw new InvalidInput("Provide a confirmation title.");
       if (typeof args.summary !== "string" || !args.summary.trim())
         throw new InvalidInput("Provide a confirmation summary.");
-      const target = typeof args.target === "string" ? args.target : undefined;
+      const redact = (text: string) =>
+        options.redactForBot ? options.redactForBot(ctx.botId, text) : text;
+      const target = typeof args.target === "string" ? redact(args.target) : undefined;
       const fields: ConfirmationField[] = Array.isArray(args.fields)
         ? args.fields
             .filter(
@@ -84,13 +90,13 @@ export function createConfirmationMcpTools(
                 typeof (item as ConfirmationField).label === "string" &&
                 typeof (item as ConfirmationField).value === "string",
             )
-            .map((item) => ({ label: item.label, value: item.value }))
+            .map((item) => ({ label: redact(item.label), value: redact(item.value) }))
         : [];
       const created = confirmations.createPending({
         botId: ctx.botId,
         kind,
-        title: args.title,
-        summary: args.summary,
+        title: redact(args.title),
+        summary: redact(args.summary),
         target,
         fields,
       });

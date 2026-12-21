@@ -38,6 +38,65 @@ import WidgetKit
   }
 }
 
+/// Scoped in-memory cache of active run IDs and pending confirmation IDs fetched asynchronously
+/// to enrich lean bootstrap snapshots in the foreground app. Never stores tokens and is cleared on
+/// sign-out or account change.
+@MainActor enum WidgetSyncCache {
+  private static var cachedScope: String?
+  private static var metadata = WidgetLiveMetadata()
+  private static var inFlightScope: String?
+  private static var lastFetchedAt: Date?
+  private static let cooldown: TimeInterval = 10
+
+  static func clear() {
+    cachedScope = nil
+    metadata = WidgetLiveMetadata()
+    inFlightScope = nil
+    lastFetchedAt = nil
+  }
+
+  static func value(for scope: String) -> WidgetLiveMetadata? {
+    cachedScope == scope ? metadata : nil
+  }
+
+  static func store(_ value: WidgetLiveMetadata, for scope: String, at now: Date = Date()) {
+    cachedScope = scope
+    metadata = value
+    lastFetchedAt = now
+  }
+
+  /// Drops cached `activeRuns` for bots that are no longer working or thinking so stale run IDs
+  /// cannot survive an idle transition and block fetching the next run.
+  static func pruneInactive(for bots: [Bot], scope: String) {
+    guard cachedScope == scope else { return }
+    let activeIds = Set(
+      bots.filter { $0.activity == .thinking || $0.activity == .working }.map(\.id)
+    )
+    metadata.activeRuns = metadata.activeRuns.filter { activeIds.contains($0.key) }
+  }
+
+  static func isCooldownElapsed(for scope: String, at now: Date) -> Bool {
+    guard cachedScope == scope, let lastFetchedAt else { return true }
+    return now.timeIntervalSince(lastFetchedAt) >= cooldown
+  }
+
+  static func beginFetch(for scope: String, at now: Date) -> Bool {
+    if cachedScope != scope {
+      cachedScope = scope
+      metadata = WidgetLiveMetadata()
+      lastFetchedAt = nil
+    }
+    guard inFlightScope != scope else { return false }
+    if let lastFetchedAt, now.timeIntervalSince(lastFetchedAt) < cooldown { return false }
+    inFlightScope = scope
+    return true
+  }
+
+  static func endFetch(for scope: String) {
+    if inFlightScope == scope { inFlightScope = nil }
+  }
+}
+
 extension WidgetSnapshot {
   /// What widgets and Apple Watch may show for this account: names, states, message previews,
   /// pending approval IDs, and active run IDs — never a sign-in token.
@@ -45,7 +104,8 @@ extension WidgetSnapshot {
     bootstrap: Bootstrap,
     scope: String,
     at now: Date,
-    activeRuns: [String: String] = [:]
+    activeRuns: [String: String] = [:],
+    pendingApprovals: [String: String] = [:]
   ) {
     let pinnedOrder = Dictionary(
       uniqueKeysWithValues: bootstrap.preferences.pinnedAssistants(bootstrap.bots).enumerated().map { ($1.id, $0) }
@@ -53,13 +113,16 @@ extension WidgetSnapshot {
     self.init(scope: scope, generatedAt: now, assistants: bootstrap.bots.map { bot in
       let working = bot.activity == .thinking || bot.activity == .working
       let pinnedRank = pinnedOrder[bot.id]
+      let approvalId = pendingApprovals[bot.id].flatMap { $0.isEmpty ? nil : $0 }
+      let runId = working ? activeRuns[bot.id].flatMap { $0.isEmpty ? nil : $0 } : nil
       return Assistant(
         id: bot.id, name: bot.name, activity: bot.activity.rawValue,
         lastMessage: bot.lastMessage.map { String($0.text.prefix(200)) },
         lastMessageAt: bot.lastMessage?.at.flatMap(ServerDate.parse),
         color: bot.avatar?.mode == .portrait ? nil : bot.avatar?.color, pinned: pinnedRank != nil,
         pinnedRank: pinnedRank,
-        runId: working ? activeRuns[bot.id] : nil)
+        approvalId: approvalId,
+        runId: runId)
     })
   }
 }
@@ -85,6 +148,7 @@ extension AppStore {
         // person's names and previews even while the runtime is not connected.
         if WidgetSnapshotStore.read(from: widgetSnapshotURL)?.scope != scope {
           if WidgetSnapshotStore.write(nil, to: widgetSnapshotURL) { WidgetCenter.shared.reloadAllTimelines() }
+          WidgetSyncCache.clear()
           RoutineSnapshotStore.write(nil)
           publishedSurfaces = PublishedSurfaces()
           WatchBridge.shared.sync(nil)
@@ -95,24 +159,30 @@ extension AppStore {
         clearOtherAccountPrefetch(bootstrap)
         return
       }
-      var runs: [String: String] = [:]
-      for (cachedBotId, cached) in conversationCache {
-        if let runId = cached.activity.runId, !runId.isEmpty {
-          runs[cachedBotId] = runId
+      WidgetSyncCache.pruneInactive(for: bootstrap.bots, scope: scope)
+      for bot in bootstrap.bots where bot.activity != .thinking && bot.activity != .working {
+        if conversationCache[bot.id]?.activity.runId != nil {
+          conversationCache[bot.id]?.activity.runId = nil
         }
       }
-      if let open = conversation {
-        if let runId = open.activity.runId, !runId.isEmpty {
-          runs[open.botId] = runId
-        }
-      }
-      next = WidgetSnapshot(bootstrap: bootstrap, scope: scope, at: now, activeRuns: runs)
+      let merged = widgetLiveMetadata(for: scope, bootstrap: bootstrap)
+      next = WidgetSnapshot(
+        bootstrap: bootstrap,
+        scope: scope,
+        at: now,
+        activeRuns: merged.activeRuns,
+        pendingApprovals: merged.pendingApprovals
+      )
     } else {
+      WidgetSyncCache.clear()
       next = nil
     }
     // The file is written either way: Siri, Shortcuts, Controls and the Watch's refresh read it too.
     // Only the timelines wait for a widget, and a sign-out clear reloads them regardless.
     if WidgetSnapshotStore.write(next, to: widgetSnapshotURL) { InstalledWidgets.reloadTimelines(clearing: next == nil) }
+    if let next, let bootstrap {
+      refreshWidgetLiveMetadataIfNeeded(bootstrap: bootstrap, snapshot: next, scope: next.scope, at: now)
+    }
     if next == nil {
       RoutineSnapshotStore.write(nil)
       // Every surface below clears now, and is given the next account's state in full.
@@ -135,6 +205,125 @@ extension AppStore {
           expectedEpoch: startEpoch
         )
       }
+    }
+  }
+  /// Merges `conversationCache` (lowest precedence), freshly fetched `WidgetSyncCache` metadata,
+  /// and the live open `conversation` (highest precedence). Active run IDs are retained only for
+  /// bots currently working or thinking.
+  private func widgetLiveMetadata(for scope: String, bootstrap: Bootstrap) -> WidgetLiveMetadata {
+    var result = WidgetLiveMetadata()
+    for (cachedBotId, cached) in conversationCache {
+      if let runId = cached.activity.runId, !runId.isEmpty {
+        result.activeRuns[cachedBotId] = runId
+      }
+      if let confirmations = cached.confirmations {
+        if let pending = confirmations.first(where: { $0.status == "pending" && !$0.id.isEmpty }) {
+          result.pendingApprovals[cachedBotId] = pending.id
+        } else {
+          result.pendingApprovals.removeValue(forKey: cachedBotId)
+        }
+      }
+    }
+    if let fresh = WidgetSyncCache.value(for: scope) {
+      for (botId, runId) in fresh.activeRuns where !runId.isEmpty {
+        result.activeRuns[botId] = runId
+      }
+      // Fresh server confirmations override stale cached conversation entries.
+      for bot in bootstrap.bots {
+        if let approvalId = fresh.pendingApprovals[bot.id], !approvalId.isEmpty {
+          result.pendingApprovals[bot.id] = approvalId
+        } else {
+          result.pendingApprovals.removeValue(forKey: bot.id)
+        }
+      }
+    }
+    if let open = conversation {
+      if let runId = open.activity.runId, !runId.isEmpty {
+        result.activeRuns[open.botId] = runId
+      } else {
+        result.activeRuns.removeValue(forKey: open.botId)
+      }
+      if let confirmations = open.confirmations {
+        if let pending = confirmations.first(where: { $0.status == "pending" && !$0.id.isEmpty }) {
+          result.pendingApprovals[open.botId] = pending.id
+        } else {
+          result.pendingApprovals.removeValue(forKey: open.botId)
+        }
+      }
+    }
+    let activeIds = Set(
+      bootstrap.bots.filter { $0.activity == .thinking || $0.activity == .working }.map(\.id)
+    )
+    result.activeRuns = result.activeRuns.filter { activeIds.contains($0.key) }
+    return result
+  }
+  /// Fetches fresh `runId` and pending confirmation `approvalId` values for working/waiting bots
+  /// when IDs are missing or the cache cooldown has elapsed, without stalling synchronous publishes.
+  private func refreshWidgetLiveMetadataIfNeeded(
+    bootstrap: Bootstrap,
+    snapshot: WidgetSnapshot,
+    scope: String,
+    at now: Date
+  ) {
+    guard let api, let token = api.token, !sessionExpired, !signingIn else { return }
+    let hasActive = snapshot.assistants.contains { $0.isWorking || $0.needsAttention }
+    let needsRun = snapshot.assistants.contains { $0.isWorking && ($0.runId?.isEmpty ?? true) }
+    let needsApproval = snapshot.assistants.contains {
+      ($0.needsAttention || $0.isWorking) && ($0.approvalId?.isEmpty ?? true)
+    }
+    let shouldRevalidate = hasActive && WidgetSyncCache.isCooldownElapsed(for: scope, at: now)
+    guard needsRun || needsApproval || shouldRevalidate else { return }
+    guard WidgetSyncCache.beginFetch(for: scope, at: now) else { return }
+    let targetScope = scope
+    let startedAPI = api
+    let startedToken = token
+    let prior = WidgetSnapshotStore.read(from: widgetSnapshotURL)
+    let priorForScope = prior?.scope == targetScope ? prior : snapshot
+    Task { @MainActor [weak self] in
+      defer { WidgetSyncCache.endFetch(for: targetScope) }
+      let fetched = await BackgroundRefresh.fetchLiveMetadata(
+        for: bootstrap,
+        using: startedAPI,
+        prior: priorForScope,
+        scope: targetScope
+      )
+      guard let self else { return }
+      if let expired = fetched.sessionExpired {
+        self.handleSessionExpiryIfCurrent(expired, client: startedAPI, token: startedToken)
+        return
+      }
+      guard self.scope == targetScope,
+        self.api === startedAPI,
+        startedAPI.token == startedToken,
+        !self.sessionExpired,
+        !self.signingIn,
+        let currentBootstrap = self.bootstrap,
+        currentBootstrap.connection.connected,
+        !self.rosterFromCache
+      else { return }
+      let before = WidgetSyncCache.value(for: targetScope)
+      WidgetSyncCache.store(fetched.metadata, for: targetScope, at: now)
+      WidgetSyncCache.pruneInactive(for: currentBootstrap.bots, scope: targetScope)
+      guard before != WidgetSyncCache.value(for: targetScope) else { return }
+      let merged = self.widgetLiveMetadata(for: targetScope, bootstrap: currentBootstrap)
+      let enriched = WidgetSnapshot(
+        bootstrap: currentBootstrap,
+        scope: targetScope,
+        at: Date(),
+        activeRuns: merged.activeRuns,
+        pendingApprovals: merged.pendingApprovals
+      )
+      guard enriched.assistants != snapshot.assistants else { return }
+      if WidgetSnapshotStore.write(enriched, to: self.widgetSnapshotURL) {
+        InstalledWidgets.reloadTimelines()
+      }
+      WatchBridge.shared.sync(enriched)
+      let startEpoch = CriticalAlarmManager.shared.currentEpoch
+      await CriticalAlarmManager.shared.escalateWaitingBatch(
+        enriched.assistants,
+        scope: targetScope,
+        expectedEpoch: startEpoch
+      )
     }
   }
   /// Publishes non-secret routine metadata for Shortcuts (`TryOnceIntent`), Core Spotlight, and

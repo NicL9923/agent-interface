@@ -47,8 +47,8 @@ export function VoiceControls({
   const latest = useRef({ onTranscript, onStateChange, connectionLost });
   useInsertionEffect(() => {
     latest.current = { onTranscript, onStateChange, connectionLost };
-    store.configure({ connectionLost: () => latest.current.connectionLost });
     owned?.configure({
+      connectionLost: () => latest.current.connectionLost,
       deliver: (_, text) => {
         latest.current.onTranscript?.(text);
         return true;

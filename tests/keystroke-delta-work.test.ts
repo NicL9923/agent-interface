@@ -356,6 +356,74 @@ describe("work per streamed delta in the open chat", () => {
     await delta("The north gate is latched");
     expect(scans() - before).toBe(0);
   });
+
+  it("does not trigger an extra App render per streaming delta after a send settles when Date.now() advances", async () => {
+    const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(
+      async (input: RequestInfo | URL, init: RequestInit = {}) => {
+        const href = input instanceof Request ? input.url : input;
+        const url = new URL(href, location.origin);
+        const call = `${init.method ?? "GET"} ${url.pathname.replace(/^\/api/, "")}`;
+        if (call === "POST /bots/home/messages") {
+          const body = JSON.parse(typeof init.body === "string" ? init.body : "{}") as {
+            requestId: string;
+            text: string;
+          };
+          generation++;
+          server = {
+            ...server,
+            version: `boot:0:${generation}`,
+            messages: [
+              ...server.messages,
+              {
+                id: "u2",
+                role: "user",
+                text: body.text,
+                sender: bootstrap.user,
+                createdAt: new Date(Date.now()).toISOString(),
+              },
+            ],
+          };
+          return respond({
+            requestId: body.requestId,
+            status: "accepted",
+            messageId: "u2",
+            steered: true,
+          });
+        }
+        return baseFetch(input, init);
+      },
+    );
+    await open();
+    // Measure baseline App renders per streaming delta before any send occurs.
+    await delta("Pre0");
+    const preBefore = renders.app;
+    for (const text of ["Pre1", "Pre2"]) {
+      vi.setSystemTime(Date.now() + 100);
+      await delta(text);
+    }
+    const baselinePerDelta = (renders.app - preBefore) / 2;
+
+    await typeInto(composer(), "Double check the latch");
+    await act(async () =>
+      mount.container
+        .querySelector<HTMLButtonElement>('.composer-send-actions [aria-label="Send guidance"]')!
+        .click(),
+    );
+    await advance(0);
+    await act(async () => stream().emit("message", "change"));
+    await advance(60);
+
+    // Warm up one delta, then verify settled sends add zero extra App renders as Date.now() advances.
+    await delta("Checking");
+    const before = renders.app;
+    const chunks = ["Checking the", "Checking the north", "Checking the north gate"];
+    for (const text of chunks) {
+      vi.setSystemTime(Date.now() + 100);
+      await delta(text);
+    }
+    expect(renders.app - before).toBe(chunks.length * baselinePerDelta);
+  });
 });
 
 describe("the chat header's renders", () => {

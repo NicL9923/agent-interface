@@ -59,6 +59,8 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
     private var draftRecords: [String: [String: Any]]?
     /// The chat style choices a preferences save last kept, as the app server keeps an omitted one.
     private var savedChoices: [String: Any] = [:]
+    /// The preferences a merge-patch save last kept, matching `PATCH /api/preferences` on the server.
+    private var savedPreferences: [String: Any]?
     let origin: URL
     /// `signIn` set skips the system sign-in browser, as the Debug app does for its fixture host.
     init(signIn: Bool = false) {
@@ -408,13 +410,29 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
         else if path == "/api/preferences/models" { data = FakeExchange.body(request) ?? Data() }
         else if path == "/api/native/push/config" { data = Self.json(["available": lock.withLock { pushAvailable }]) }
         else if path == "/api/preferences" {
-            if var saved = FakeExchange.body(request).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
-                lock.withLock {
-                    for key in ["chatStyle", "ownBubble"] {
-                        if let value = saved[key] { savedChoices[key] = value } else { saved[key] = savedChoices[key] }
+            let contentType = request.value(forHTTPHeaderField: "Content-Type")?
+                .split(separator: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let patch = FakeExchange.body(request).flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
+                let merged: [String: Any] = lock.withLock {
+                    if contentType == "application/merge-patch+json" {
+                        let base = savedPreferences ?? [
+                            "presentation": "simple",
+                            "theme": storedTheme,
+                            "favorites": [String](),
+                            "sections": [[String: Any]](),
+                            "followBots": [String](),
+                        ]
+                        let next = Self.applyMergePatch(base, patch)
+                        savedPreferences = next
+                        return next
                     }
+                    var whole = patch
+                    for key in ["chatStyle", "ownBubble"] {
+                        if let value = whole[key] { savedChoices[key] = value } else { whole[key] = savedChoices[key] }
+                    }
+                    return whole
                 }
-                data = Self.json(saved)
+                data = Self.json(merged)
             } else { data = FakeExchange.body(request) ?? Data() }
         }
         else if path == "/api/auth/logout" {
@@ -453,6 +471,20 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
     }()
     static func errorBody(_ message: String, code: String?) -> Data {
         json(code.map { ["error": message, "code": $0] } ?? ["error": message])
+    }
+    private static func applyMergePatch(_ target: [String: Any], _ patch: [String: Any]) -> [String: Any] {
+        var result = target
+        for (key, value) in patch {
+            if value is NSNull {
+                result.removeValue(forKey: key)
+            } else if let nestedPatch = value as? [String: Any] {
+                let nestedTarget = result[key] as? [String: Any] ?? [:]
+                result[key] = applyMergePatch(nestedTarget, nestedPatch)
+            } else {
+                result[key] = value
+            }
+        }
+        return result
     }
     static func json(_ object: Any) -> Data { try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) }
 }

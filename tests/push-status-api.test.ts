@@ -1,7 +1,9 @@
-import { afterEach, expect, it } from "vitest";
+import { createECDH, randomBytes } from "node:crypto";
+import { afterEach, expect, it, vi } from "vitest";
 import * as webpush from "web-push";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
+import { createWebPushSender, MAX_PUSH_ENDPOINT_LENGTH } from "../src/server/notifications.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 
 const origin = "https://app.example.invalid";
@@ -205,4 +207,159 @@ it("keeps the stored keys when a member refreshes their own subscription and whe
   // The rotated keys are now the proof: the old ones no longer move the subscription.
   expect((await subscribe(s, s.two, { endpoint, keys })).statusCode).toBe(409);
   expect(owned(s)).toEqual({ one: [endpoint], two: [] });
+});
+
+const exactMaxEndpoint =
+  "https://push.example.invalid/" +
+  "a".repeat(MAX_PUSH_ENDPOINT_LENGTH - "https://push.example.invalid/".length);
+const overMaxEndpoint = `${exactMaxEndpoint}a`;
+
+it.each([
+  ["loopback IPv4", "https://127.0.0.1/device", /private or loopback/i],
+  ["RFC1918 10/8", "https://10.0.0.1/device", /private or loopback/i],
+  ["RFC1918 172.16/12", "https://172.16.0.1/device", /private or loopback/i],
+  ["RFC1918 192.168/16", "https://192.168.1.1/device", /private or loopback/i],
+  ["CGNAT 100.64/10", "https://100.64.0.1/device", /private or loopback/i],
+  ["link-local metadata IPv4", "https://169.254.169.254/latest/meta-data", /cannot be used/i],
+  ["metadata hostname", "https://metadata.google.internal/computeMetadata/v1/", /cannot be used/i],
+  ["localhost", "https://localhost/device", /private or loopback/i],
+  ["localhost subdomain", "https://sub.localhost/device", /private or loopback/i],
+  ["IPv6 loopback", "https://[::1]/device", /private or loopback/i],
+  ["IPv4-mapped IPv6 loopback", "https://[::ffff:127.0.0.1]/device", /private or loopback/i],
+  ["IPv6 ULA", "https://[fd00::1]/device", /private or loopback/i],
+  ["embedded credentials", "https://user:pass@push.example.invalid/device", /credentials/i],
+  ["plaintext http", "http://push.example.invalid/device", /https:\/\//i],
+  ["over 8192 bytes", overMaxEndpoint, /8192/],
+])(
+  "rejects unsafe push endpoint (%s) on status, subscribe, and unsubscribe",
+  async (_name, badEndpoint, reason) => {
+    const s = await setup();
+    const requests = [
+      {
+        label: "POST /push/subscriptions/status",
+        method: "POST" as const,
+        url: "/api/push/subscriptions/status",
+        payload: { endpoint: badEndpoint },
+      },
+      {
+        label: "POST /push/subscriptions",
+        method: "POST" as const,
+        url: "/api/push/subscriptions",
+        payload: { endpoint: badEndpoint, keys },
+      },
+      {
+        label: "DELETE /push/subscriptions",
+        method: "DELETE" as const,
+        url: "/api/push/subscriptions",
+        payload: { endpoint: badEndpoint },
+      },
+    ];
+    for (const { label, ...request } of requests) {
+      const response = await s.app.inject({ ...request, headers: s.one });
+      expect(response.statusCode, label).toBe(400);
+      const details = response.json().details as { path: string[]; message: string }[];
+      expect(
+        details.some((detail) => detail.path[0] === "endpoint" && reason.test(detail.message)),
+        `${label}: ${JSON.stringify(details)}`,
+      ).toBe(true);
+    }
+    expect(owned(s)).toEqual({ one: [], two: [] });
+  },
+);
+
+it("accepts a push endpoint at the exact 8192-byte limit across status, subscribe, and unsubscribe", async () => {
+  const s = await setup();
+  expect(Buffer.byteLength(exactMaxEndpoint, "utf8")).toBe(MAX_PUSH_ENDPOINT_LENGTH);
+  expect((await subscribe(s, s.one, { endpoint: exactMaxEndpoint, keys })).statusCode).toBe(200);
+  expect(
+    (
+      await s.app.inject({
+        method: "POST",
+        url: "/api/push/subscriptions/status",
+        headers: s.one,
+        payload: { endpoint: exactMaxEndpoint },
+      })
+    ).json(),
+  ).toEqual({ registered: true });
+  expect(
+    (
+      await s.app.inject({
+        method: "DELETE",
+        url: "/api/push/subscriptions",
+        headers: s.one,
+        payload: { endpoint: exactMaxEndpoint },
+      })
+    ).statusCode,
+  ).toBe(200);
+});
+
+it("blocks private DNS answers, mixed answers, and DNS rebinding during Web Push delivery", async () => {
+  const vapid = webpush.generateVAPIDKeys();
+  webpush.setVapidDetails("mailto:one@example.invalid", vapid.publicKey, vapid.privateKey);
+  const receiver = createECDH("prime256v1");
+  receiver.generateKeys();
+  const subKeys = {
+    p256dh: receiver.getPublicKey().toString("base64url"),
+    auth: randomBytes(16).toString("base64url"),
+  };
+  const blockedSets: { address: string; family: number }[][] = [
+    [{ address: "127.0.0.1", family: 4 }],
+    [{ address: "10.0.0.1", family: 4 }],
+    [{ address: "169.254.169.254", family: 4 }],
+    [{ address: "fd00::1", family: 6 }],
+    [
+      { address: "93.184.216.34", family: 4 },
+      { address: "127.0.0.1", family: 4 },
+    ],
+  ];
+  for (const answers of blockedSets) {
+    const lookupFn = vi.fn(async () => answers);
+    const sender = createWebPushSender({ lookupFn });
+    await expect(
+      sender({ endpoint: "https://rebind.example.invalid/device", keys: subKeys }, "hello"),
+    ).rejects.toThrow(/private or loopback/i);
+    expect(lookupFn).toHaveBeenCalledWith("rebind.example.invalid", { all: true });
+  }
+
+  // DNS rebinding: first resolution returns a public IP, second resolution rebinds to loopback.
+  // Because keepAlive is disabled, the second delivery re-runs DNS vetting and fails before connecting.
+  let call = 0;
+  const rebindLookup = vi.fn(async () => {
+    call += 1;
+    if (call === 1) return [{ address: "93.184.216.34", family: 4 }];
+    return [{ address: "127.0.0.1", family: 4 }];
+  });
+  // Verify pre-flight endpoint validation refuses stored bad endpoints without calling web-push.
+  const sendSpy = vi.fn(async () => {
+    throw new Error("should not be called");
+  });
+  const guarded = createWebPushSender({ sendNotification: sendSpy });
+  for (const [bad, reason] of [
+    ["http://push.example.invalid/device", /https:\/\//i],
+    ["https://127.0.0.1/device", /private or loopback/i],
+    ["https://169.254.169.254/latest/meta-data", /cannot be used/i],
+    ["https://user:pass@push.example.invalid/device", /credentials/i],
+    [overMaxEndpoint, /8192/],
+  ] as const) {
+    await expect(guarded({ endpoint: bad, keys: subKeys }, "hello")).rejects.toThrow(reason);
+  }
+  expect(sendSpy).not.toHaveBeenCalled();
+
+  // Prove the second call re-resolves DNS and blocks the rebound loopback IP via the real https.Agent.
+  const { createSafePushAgent } = await import("../src/server/notifications.js");
+  const agent = createSafePushAgent(rebindLookup);
+  const resolved: string[] = [];
+  await new Promise<void>((resolve) => {
+    agent.options.lookup?.("rebind.example.invalid", { all: true }, (err, addresses) => {
+      expect(err).toBeNull();
+      resolved.push((addresses as unknown as { address: string }[])[0]!.address);
+      resolve();
+    });
+  });
+  expect(resolved).toEqual(["93.184.216.34"]);
+  const rebindSender = createWebPushSender({ agent });
+  await expect(
+    rebindSender({ endpoint: "https://rebind.example.invalid/device", keys: subKeys }, "hello"),
+  ).rejects.toThrow(/private or loopback/i);
+  expect(rebindLookup).toHaveBeenCalledTimes(2);
 });

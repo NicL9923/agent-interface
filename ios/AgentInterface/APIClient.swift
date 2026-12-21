@@ -107,7 +107,7 @@ extension Data {
   /// Bodies kept for conditional GETs, in bytes. Long chats with many files reach megabytes each,
   /// so the path bound alone could hold far more than the app needs; the oldest go first.
   static let conditionalCacheByteLimit = 16 * 1024 * 1024
-  private struct Validated { var etag: String; var data: Data }
+  private struct Validated { var etag: String; var data: Data; var started: UInt64 }
   /// Called immediately when any authenticated request (other than `/api/auth/logout`) receives
   /// HTTP `401` with `code == "session_expired"`, passing the error, client, and token that sent it
   /// so `AppStore` invalidates the session regardless of which view or request wrapper called it.
@@ -139,6 +139,13 @@ extension Data {
   private(set) var validatedBytes = 0
   /// Bumped on every clear, so a response that was in flight for an earlier identity is not cached.
   private var validatedGeneration = 0
+  /// Monotonic start order for conditional GET reads so slower older responses cannot overwrite
+  /// entries validated by reads that started later, matching `src/client-api.ts`.
+  private var readSequence: UInt64 = 0
+  private func nextReadSequence() -> UInt64 {
+    readSequence &+= 1
+    return readSequence
+  }
   // Direct routes (DirectRoutes.swift). `baseURL` stays this server's identity; only API requests
   // travel over `activeRoute` when one is set, each with its route's pin in its own delegate.
   var directRoutes: [DirectRoute] = [] {
@@ -314,12 +321,13 @@ extension Data {
     validatedOrder.removeAll()
     validatedBytes = 0
   }
-  private func remember(_ path: String, etag: String?, data: Data) {
+  private func remember(_ path: String, etag: String?, data: Data, started: UInt64) {
+    if let current = validated[path], current.started > started { return }
     validatedOrder.removeAll { $0 == path }
     if let old = validated.removeValue(forKey: path) { validatedBytes -= old.data.count }
     // A body over the whole budget would evict everything else and still not fit.
     guard let etag, !etag.isEmpty, data.count <= Self.conditionalCacheByteLimit else { return }
-    validated[path] = Validated(etag: etag, data: data)
+    validated[path] = Validated(etag: etag, data: data, started: started)
     validatedOrder.append(path)
     validatedBytes += data.count
     while validatedOrder.count > Self.conditionalCacheLimit || validatedBytes > Self.conditionalCacheByteLimit {
@@ -395,6 +403,7 @@ extension Data {
     request.httpBody = body
     let sent = conditional ? validated[path] : nil
     let generation = validatedGeneration
+    let seq = nextReadSequence()
     if let sent { request.setValue(sent.etag, forHTTPHeaderField: "If-None-Match") }
     let (data, response): (Data, URLResponse)
     do { (data, response) = try await session.data(for: request, delegate: pinning) } catch {
@@ -422,7 +431,7 @@ extension Data {
       // Reuse the body only if it is still the one this request validated. A sign-out or
       // identity change while the request was in flight clears it; then ask again in full.
       if let sent, let current = validated[path], current.etag == sent.etag {
-        remember(path, etag: current.etag, data: current.data)
+        remember(path, etag: current.etag, data: current.data, started: seq)
         return (current.data, current.etag)
       }
       return try await exchange(
@@ -446,7 +455,7 @@ extension Data {
     }
     // Only JSON is kept; file downloads can be large and are never polled.
     let etag = method == "GET" && response.mimeType == "application/json" ? response.value(forHTTPHeaderField: "ETag") : nil
-    if method == "GET", generation == validatedGeneration { remember(path, etag: etag, data: data) }
+    if method == "GET", generation == validatedGeneration { remember(path, etag: etag, data: data, started: seq) }
     return (data, etag)
   }
   /// Event streams stay open for hours, so they get their own session without the resource
@@ -589,14 +598,14 @@ extension Data {
           contentType: "application/json", authenticated: false), from: "/api" + path)
     }
   }
-  func write<T: Decodable & SendableMetatype, V: Encodable>(_ path: String, _ value: V, method: String = "POST")
-    async throws -> T
-  {
+  func write<T: Decodable & SendableMetatype, V: Encodable>(
+    _ path: String, _ value: V, method: String = "POST", contentType: String = "application/json"
+  ) async throws -> T {
     try await live {
       try await Self.decoded(
         await data(
           path: "/api" + path, method: method, body: JSONEncoder().encode(value),
-          contentType: "application/json"), from: "/api" + path)
+          contentType: contentType), from: "/api" + path)
     }
   }
   func delete(_ path: String) async throws {

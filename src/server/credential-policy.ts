@@ -66,6 +66,21 @@ export function assertCredentialConfiguration(
   }
 }
 
+/**
+ * Rejects missing credentials and another member's personal credential with the same error so
+ * callers cannot use selection or model-preview routes as a credential existence oracle.
+ */
+export function assertCredentialSelectableBy(
+  store: { managedBots: { getCredential(id: string): CredentialRecord | undefined } },
+  credentialId: string,
+  actorUserId: string | undefined,
+): CredentialRecord {
+  const credential = store.managedBots.getCredential(credentialId);
+  if (!credential || (credential.ownerId !== undefined && credential.ownerId !== actorUserId))
+    throw new InvalidInput("Choose a provider account that still exists.");
+  return credential;
+}
+
 /** Checks the proposed bot configuration and its use. Supply context from server-owned chat and bot records. */
 export function assertCredentialPolicy(
   bot: Pick<ManagedBotRecord, "harness" | "ownerId" | "ownerOsUser" | "shared">,

@@ -285,13 +285,41 @@ import os
     XCTAssertEqual(emptyRunReply["ok"] as? Bool, false)
     XCTAssertTrue(performedActions.isEmpty)
 
-    // Legacy Watch decline opens the chat on iPhone instead of calling removed approval routes.
+    // Watch decline sends the confirmation decline decision when approvalId is present.
+    var declinedConfirmations: [(String, String, String, String)] = []
+    var nextDeclineResult = ActivityActionResult(ok: true, message: "Declined for Kitchen.")
+    bridge.declineHandler = { botId, name, confirmationId, scope in
+      declinedConfirmations.append((botId, name, confirmationId, scope))
+      return nextDeclineResult
+    }
     let declineAction = WatchAction(scope: scope, kind: .decline(botId: "kitchen", name: "Kitchen", approvalId: "ap-1"))
     let declined = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(declineAction)])
-    XCTAssertEqual(declined["ok"] as? Bool, false)
-    XCTAssertEqual(declined["error"] as? String, "Open WildBots on iPhone to review.")
+    XCTAssertEqual(declined["ok"] as? Bool, true)
+    XCTAssertEqual(declined["message"] as? String, "Declined for Kitchen.")
+    XCTAssertEqual(declinedConfirmations.count, 1)
+    XCTAssertEqual(declinedConfirmations.first?.0, "kitchen")
+    XCTAssertEqual(declinedConfirmations.first?.2, "ap-1")
+    XCTAssertTrue(openedURLs.isEmpty)
+
+    // Failed Watch decline while backgrounded posts a local review notification instead of silently failing.
+    nextDeclineResult = ActivityActionResult(ok: false, message: "Already resolved.")
+    let failedDecline = WatchAction(scope: scope, kind: .decline(botId: "kitchen", name: "Kitchen", approvalId: "ap-2"))
+    let failedDeclineReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(failedDecline)])
+    XCTAssertEqual(failedDeclineReply["ok"] as? Bool, false)
+    XCTAssertEqual(failedDeclineReply["error"] as? String, "Already resolved.")
     XCTAssertEqual(openedURLs, [DeepLink.bot("kitchen")])
+    XCTAssertEqual(reviewNotified, ["kitchen"])
     openedURLs.removeAll()
+    reviewNotified.removeAll()
+
+    // Empty approvalId falls back to opening chat + local notification when backgrounded.
+    let emptyDecline = WatchAction(scope: scope, kind: .decline(botId: "kitchen", name: "Kitchen", approvalId: ""))
+    let emptyDeclineReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(emptyDecline)])
+    XCTAssertEqual(emptyDeclineReply["ok"] as? Bool, false)
+    XCTAssertEqual(openedURLs, [DeepLink.bot("kitchen")])
+    XCTAssertEqual(reviewNotified, ["kitchen"])
+    openedURLs.removeAll()
+    reviewNotified.removeAll()
 
     // Stop forwards runId and reports success.
     nextActionResult = ActivityActionResult(ok: true, message: "Stop requested for Ranch.")
@@ -367,6 +395,44 @@ import os
     XCTAssertEqual(decoded["runId"] as? String, "run-99")
     XCTAssertNotNil(decoded["account"] as? String)
     store.suspend()
+  }
+
+  func testWatchBridgeDeclineCallsConfirmationsEndpointWithDeclinedDecision() async throws {
+    let server = FakeServer { _ in .init(body: #"{"confirmation":{"id":"ap-1","botId":"kitchen","title":"Pay","summary":"$10","status":"declined"}}"#) }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = server.api(token: "tok")
+    store.bootstrap = try sampleBootstrap()
+    let scope = try XCTUnwrap(store.scope)
+    let bridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    bridge.store = store
+    let action = WatchAction(scope: scope, kind: .decline(botId: "kitchen", name: "Kitchen", approvalId: "ap-1"))
+    let reply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(action)])
+    XCTAssertEqual(reply["ok"] as? Bool, true)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "POST")
+    XCTAssertEqual(server.lastRequest?.url?.path, "/api/bots/kitchen/confirmations/ap-1")
+    XCTAssertEqual(try server.lastJSON() as? [String: String], ["decision": "declined"])
+    store.suspend()
+  }
+
+  func testCriticalAlarmsDedupOnApprovalIdForWaitingAssistants() async throws {
+    let defaults = isolatedDefaults()
+    let backend = FakeAlarmBackend()
+    backend.authState = .authorized
+    backend.nextAuthResult = .authorized
+    let manager = CriticalAlarmManager(backend: backend, defaults: defaults)
+    _ = await manager.setEnabled(true, for: "scope-1")
+    manager.setBotWaitingEnabled(true, botId: "kitchen", for: "scope-1")
+
+    let first = WidgetSnapshot.Assistant(id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Msg 1", lastMessageAt: nil, color: nil, pinned: true, approvalId: "cf-1")
+    let updatedMessageSameApproval = WidgetSnapshot.Assistant(id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Msg 2", lastMessageAt: nil, color: nil, pinned: true, approvalId: "cf-1")
+    let nextApproval = WidgetSnapshot.Assistant(id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Msg 2", lastMessageAt: nil, color: nil, pinned: true, approvalId: "cf-2")
+
+    await manager.escalateWaitingBatch([first], scope: "scope-1")
+    await manager.escalateWaitingBatch([updatedMessageSameApproval], scope: "scope-1")
+    XCTAssertEqual(backend.scheduled.count, 1, "Same approvalId must dedup even if lastMessage changes")
+    await manager.escalateWaitingBatch([nextApproval], scope: "scope-1")
+    XCTAssertEqual(backend.scheduled.count, 2, "A new approvalId must escalate again")
   }
 
   // MARK: 3. VisionKit Document Scanner PDF builder
@@ -832,7 +898,7 @@ import os
 
     await model.load(using: store)
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/bots/kitchen/conversation")
-    XCTAssertEqual(server.lastRequest?.url?.query, "turns=20")
+    XCTAssertEqual(server.lastRequest?.url?.query, "turns=20&compactTools=1")
 
     // First send fails -> pending is retained with its original requestId.
     model.draft = "Check oven timer"
@@ -895,6 +961,93 @@ import os
     XCTAssertEqual(server.bodies.count, requestsAfterReconcile)
     XCTAssertEqual(model.draft, "New unsent follow-up")
     store.suspend()
+  }
+
+  func testSecondaryChatPollingAndPerWindowConnectionHealth() async throws {
+    XCTAssertTrue(SecondaryChatModel.shouldPoll(sceneActive: true, deviceOffline: false, sessionExpired: false))
+    XCTAssertFalse(SecondaryChatModel.shouldPoll(sceneActive: false, deviceOffline: false, sessionExpired: false))
+    XCTAssertFalse(SecondaryChatModel.shouldPoll(sceneActive: true, deviceOffline: true, sessionExpired: false))
+    XCTAssertFalse(SecondaryChatModel.shouldPoll(sceneActive: true, deviceOffline: false, sessionExpired: true))
+
+    let activeKey = SecondaryChatModel.pollKey(scope: "s1", botId: "kitchen", sceneActive: true, deviceOffline: false, sessionExpired: false)
+    XCTAssertNotEqual(activeKey, SecondaryChatModel.pollKey(scope: "s1", botId: "kitchen", sceneActive: true, deviceOffline: true, sessionExpired: false))
+    XCTAssertNotEqual(activeKey, SecondaryChatModel.pollKey(scope: "s1", botId: "kitchen", sceneActive: true, deviceOffline: false, sessionExpired: true))
+    XCTAssertNotEqual(activeKey, SecondaryChatModel.pollKey(scope: "s1", botId: "kitchen", sceneActive: false, deviceOffline: false, sessionExpired: false))
+
+    let failKitchen = OSAllocatedUnfairLock(initialState: false)
+    let server = FakeServer { _ in
+      if failKitchen.withLock({ $0 }) {
+        return .init(status: 503, body: #"{"error":"kitchen unavailable"}"#)
+      }
+      return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"approvals":[],"attention":[],"files":[]}"#)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = server.api(token: "tok")
+    store.bootstrap = try sampleBootstrap()
+    store.selectedBotId = "ranch"
+    let model = SecondaryChatModel(botId: "kitchen")
+
+    // Main window's selected bot fails, but household is still reachable and kitchen loads cleanly.
+    store.readFailedFor = "ranch"
+    XCTAssertFalse(store.connected)
+    XCTAssertTrue(store.householdReachable)
+    await model.load(using: store)
+    XCTAssertFalse(model.readFailed)
+    XCTAssertTrue(model.connected)
+
+    // Kitchen's own load fails while the main window is healthy -> secondary window reports disconnected.
+    store.readFailedFor = nil
+    XCTAssertTrue(store.connected)
+    failKitchen.withLock { $0 = true }
+    await model.load(using: store)
+    XCTAssertTrue(model.readFailed)
+    XCTAssertFalse(model.connected)
+
+    // Recovery on next successful load restores secondary window health.
+    failKitchen.withLock { $0 = false }
+    await model.load(using: store)
+    XCTAssertFalse(model.readFailed)
+    XCTAssertTrue(model.connected)
+
+    // Device offline and session expiry immediately turn per-window health off.
+    store.deviceOffline = true
+    XCTAssertFalse(model.connected)
+    store.deviceOffline = false
+    XCTAssertTrue(model.connected)
+    store.sessionExpired = true
+    XCTAssertFalse(model.connected)
+    store.sessionExpired = false
+    XCTAssertTrue(model.connected)
+
+    // Reset clears any prior load failure.
+    failKitchen.withLock { $0 = true }
+    await model.load(using: store)
+    XCTAssertTrue(model.readFailed)
+    model.reset()
+    XCTAssertFalse(model.readFailed)
+    XCTAssertTrue(model.connected)
+    store.suspend()
+  }
+
+  func testSecondaryFileOpenRelayPreservesIdentityAndForwardsAfterRefill() {
+    let relay = SecondaryFileOpenRelay()
+    let copy = relay
+    XCTAssertEqual(relay, copy)
+    XCTAssertNotEqual(relay, SecondaryFileOpenRelay())
+
+    let file = FileRef(id: "f1", name: "notes.pdf", mime: "application/pdf")
+    // Empty relay is a safe no-op.
+    relay.open(file, "source-0")
+
+    let handedOut = relay.open
+    var events: [String] = []
+    relay.box.open = { f, source in events.append("first:\(f.id):\(source)") }
+    handedOut(file, "source-1")
+    relay.box.open = { f, source in events.append("second:\(f.id):\(source)") }
+    XCTAssertEqual(relay, copy)
+    handedOut(file, "source-2")
+    XCTAssertEqual(events, ["first:f1:source-1", "second:f1:source-2"])
   }
 
   func testWatchRefreshSucceedsWhenHandlerSyncsSameScopeAndDeduplicatesInFlightAction() async throws {

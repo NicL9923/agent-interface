@@ -1,10 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { setTimeout as realDelay } from "node:timers/promises";
-import { request as httpRequest } from "node:http";
+import { IncomingMessage, request as httpRequest, ServerResponse } from "node:http";
+import { Socket } from "node:net";
+import { Duplex } from "node:stream";
+import type { FastifyReply } from "fastify";
 import { createApp } from "../src/server/app.js";
 import { LIVE_TICK_MS, TURN_HOLD_MS, TURN_TICK_MS } from "../src/server/conversation-routes.js";
 import { loadConfig } from "../src/server/config.js";
+import {
+  eventStreamConnection,
+  FAST_PING_MS,
+  MAX_STREAMS_PER_USER,
+} from "../src/server/event-stream.js";
 import { hash } from "../src/server/auth.js";
 import { LiveTools } from "../src/server/live-tools.js";
 import type {
@@ -1685,5 +1694,262 @@ describe("roster compatibility and household events", () => {
     await pass(0);
     expect(events.notices()).toBeGreaterThanOrEqual(3);
     await events.close();
+  });
+
+  it("evicts backpressured and stalled streams, frees stream slots, and ends on socket error", () => {
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "Date"],
+    });
+    const fakeReply = (userId: string, query: Record<string, unknown> = {}) => {
+      const raw = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writableEnded: false,
+        writableLength: 0,
+        writableNeedDrain: false,
+        writeHead: vi.fn(),
+        write: vi.fn(() => true),
+        end: vi.fn(),
+        destroy: vi.fn(),
+      });
+      return {
+        raw,
+        request: { query, user: { id: userId } },
+        hijack: vi.fn(),
+        getHeaders: () => ({}),
+      } as unknown as FastifyReply & {
+        raw: EventEmitter & {
+          destroyed: boolean;
+          writableEnded: boolean;
+          writableLength: number;
+          writableNeedDrain: boolean;
+          writeHead: ReturnType<typeof vi.fn>;
+          write: ReturnType<typeof vi.fn>;
+          end: ReturnType<typeof vi.fn>;
+          destroy: ReturnType<typeof vi.fn>;
+        };
+      };
+    };
+
+    const streams = new Set<() => void>();
+    const firstReply = fakeReply("user-cap");
+    const firstTeardown = vi.fn();
+    const first = eventStreamConnection(firstReply).open(streams, {
+      allowed: () => true,
+      teardown: firstTeardown,
+      maxBufferedBytes: 64,
+    });
+    for (let i = 1; i < MAX_STREAMS_PER_USER; i++) {
+      eventStreamConnection(fakeReply("user-cap")).open(streams, {
+        allowed: () => true,
+        teardown: () => {},
+      });
+    }
+    expect(() =>
+      eventStreamConnection(fakeReply("user-cap")).open(streams, {
+        allowed: () => true,
+        teardown: () => {},
+      }),
+    ).toThrow(/Too many open live update streams/);
+
+    // Exceeding maxBufferedBytes on send() destroys the stalled stream and releases its per-user slot.
+    firstReply.raw.writableLength = 128;
+    expect(first.send("data: change\n\n")).toBe(false);
+    expect(firstTeardown).toHaveBeenCalledTimes(1);
+    expect(firstReply.raw.destroy).toHaveBeenCalledTimes(1);
+    expect(firstReply.raw.end).not.toHaveBeenCalled();
+    expect(streams.size).toBe(MAX_STREAMS_PER_USER - 1);
+
+    // Slot is now free for a new stream.
+    const stalledReply = fakeReply("user-cap", { ping: "10" });
+    const stalledTeardown = vi.fn();
+    eventStreamConnection(stalledReply).open(streams, {
+      allowed: () => true,
+      teardown: stalledTeardown,
+    });
+    expect(streams.size).toBe(MAX_STREAMS_PER_USER);
+
+    // A transient drain recovers without eviction.
+    stalledReply.raw.writableNeedDrain = true;
+    vi.advanceTimersByTime(FAST_PING_MS);
+    expect(stalledTeardown).not.toHaveBeenCalled();
+    stalledReply.raw.writableNeedDrain = false;
+    stalledReply.raw.emit("drain");
+    vi.advanceTimersByTime(FAST_PING_MS);
+    expect(stalledTeardown).not.toHaveBeenCalled();
+
+    // Staying writableNeedDrain across a full ping interval destroys the stalled client.
+    stalledReply.raw.writableNeedDrain = true;
+    vi.advanceTimersByTime(FAST_PING_MS);
+    expect(stalledTeardown).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(FAST_PING_MS);
+    expect(stalledTeardown).toHaveBeenCalledTimes(1);
+    expect(stalledReply.raw.destroy).toHaveBeenCalledTimes(1);
+    expect(stalledReply.raw.end).not.toHaveBeenCalled();
+    expect(streams.size).toBe(MAX_STREAMS_PER_USER - 1);
+
+    // Response error ends the stream gracefully and releases its slot.
+    const errorReply = fakeReply("user-cap");
+    const errorTeardown = vi.fn();
+    eventStreamConnection(errorReply).open(streams, {
+      allowed: () => true,
+      teardown: errorTeardown,
+    });
+    errorReply.raw.emit("error", new Error("EPIPE"));
+    expect(errorTeardown).toHaveBeenCalledTimes(1);
+    expect(errorReply.raw.end).toHaveBeenCalledTimes(1);
+    expect(errorReply.raw.destroy).not.toHaveBeenCalled();
+    expect(streams.size).toBe(MAX_STREAMS_PER_USER - 1);
+  });
+
+  it("destroys a real ServerResponse over a stalled socket on backpressure eviction and frees its slot", () => {
+    const req = new IncomingMessage(new Socket());
+    const response = new ServerResponse(req);
+    const stalledSocket = new Duplex({
+      read() {},
+      write(_chunk, _encoding, _callback) {
+        // Never invokes callback, keeping bytes buffered inside the writable stream.
+      },
+    });
+    response.assignSocket(stalledSocket as unknown as Socket);
+    const reply = {
+      raw: response,
+      request: { query: {}, user: { id: "user-real-socket" } },
+      hijack: vi.fn(),
+      getHeaders: () => ({}),
+    } as unknown as FastifyReply;
+
+    const streams = new Set<() => void>();
+    const teardown = vi.fn();
+    const opened = eventStreamConnection(reply).open(streams, {
+      allowed: () => true,
+      teardown,
+      maxBufferedBytes: 64,
+    });
+    expect(streams.size).toBe(1);
+
+    // Fill the response buffer past maxBufferedBytes, then trigger eviction on the next send.
+    opened.send(`data: ${"x".repeat(256)}\n\n`);
+    expect(response.writableLength).toBeGreaterThan(64);
+    expect(opened.send("data: overflow\n\n")).toBe(false);
+    expect(response.destroyed).toBe(true);
+    expect(teardown).toHaveBeenCalledTimes(1);
+    expect(streams.size).toBe(0);
+  });
+
+  it("refuses /api/bots/:id/events before writeHead when session or privacy is revoked during setup", async () => {
+    const s = await setup();
+    const token = s.cookie.split("=")[1]!;
+    s.store.presentations.savePresentation("other-private", {
+      shared: false,
+      ownerId: "local-two",
+    });
+
+    // Privacy revoked during redactAgents await -> 404 before writeHead, no watcher registered.
+    let reads = 0;
+    s.runtime.listBots = async () => {
+      if (++reads === 2) {
+        s.store.presentations.savePresentation("shared", {
+          shared: false,
+          ownerId: "local-two",
+        });
+      }
+      return s.bots.map((bot) => ({ ...bot, activity: "disconnected" as const }));
+    };
+    const privateRes = await fetch(`${s.base}/api/bots/shared/events?inflight=1`, {
+      headers: { cookie: s.cookie },
+    });
+    expect(privateRes.status).toBe(404);
+    expect((await privateRes.json()).code).toBe("assistant_not_found");
+    expect(s.watchers.get("shared")?.size ?? 0).toBe(0);
+
+    // Restore visibility, then revoke session during redactAgents await -> 401 before writeHead.
+    s.store.presentations.savePresentation("shared", { shared: true });
+    reads = 0;
+    s.runtime.listBots = async () => {
+      if (++reads === 2) {
+        s.store.accounts.deleteSession(hash(token));
+      }
+      return s.bots.map((bot) => ({ ...bot, activity: "disconnected" as const }));
+    };
+    const expiredRes = await fetch(`${s.base}/api/bots/shared/events?inflight=1`, {
+      headers: { cookie: s.cookie },
+    });
+    expect(expiredRes.status).toBe(401);
+    expect((await expiredRes.json()).code).toBe("session_expired");
+    expect(s.watchers.get("shared")?.size ?? 0).toBe(0);
+
+    // Also verify /api/events rejects with 401 before writeHead if session expires during setup.
+    const freshSignIn = await fetch(`${s.base}/api/auth/local`, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ member: "one" }),
+    });
+    const freshCookie = freshSignIn.headers.getSetCookie()[0].split(";")[0];
+    const freshToken = freshCookie.split("=")[1]!;
+    s.runtime.listBots = async () => {
+      s.store.accounts.deleteSession(hash(freshToken));
+      return s.bots;
+    };
+    const householdRes = await fetch(`${s.base}/api/events`, {
+      headers: { cookie: freshCookie },
+    });
+    expect(householdRes.status).toBe(401);
+    expect((await householdRes.json()).code).toBe("session_expired");
+  });
+
+  it("does not re-arm timers or write after teardown when an in-flight redactAgents refresh settles", async () => {
+    const s = await setup();
+    let restored: (() => void) | undefined;
+    s.runtime.followTurns = (_botId, callback) => {
+      restored = callback;
+      return () => {
+        restored = undefined;
+      };
+    };
+    s.runtime.turn = () => ({
+      botId: "shared",
+      version: "b:1:2",
+      message: { id: "sid-inflight", role: "assistant", text: "Hello" },
+      activity: { state: "working", runId: "run" },
+      toolCalls: [],
+      turn: { messages: [], after: null },
+    });
+    const responses: import("node:http").ServerResponse[] = [];
+    s.app.server.on("request", (req, res) => {
+      if (req.url?.includes("/events")) responses.push(res);
+    });
+
+    const events = await stream(`${s.base}/api/bots/shared/events?inflight=3`, s.cookie);
+    await events.until(() => events.text.includes("retry"));
+    const response = responses[0]!;
+    const writeSpy = vi.spyOn(response, "write");
+
+    // Expire Roster's 10s cache so redactAgents() actually calls listBots() and awaits listGate.
+    await pass(11_000);
+    let rejectList!: (error: Error) => void;
+    const listGate = new Promise<Bot[]>((_, reject) => {
+      rejectList = reject;
+    });
+    s.runtime.listBots = () => listGate;
+    // Mark privacy changed so the next inflight tick awaits redactAgents().
+    s.store.presentations.savePresentation("new-private", {
+      shared: false,
+      ownerId: "local-two",
+    });
+    s.change("shared", undefined, "b:1:2");
+    restored?.();
+    await pass(TURN_TICK_MS);
+    writeSpy.mockClear();
+
+    // Tear down the stream while redactAgents() is still pending and a held timer is armed.
+    await events.close();
+    await pass(0);
+    expect(s.watchers.get("shared")?.size ?? 0).toBe(0);
+    writeSpy.mockClear();
+
+    // Rejecting the pending refresh and advancing past TURN_HOLD_MS must not write or re-arm timers.
+    rejectList(new Error("late failure"));
+    await pass(TURN_HOLD_MS * 2 + 2000);
+    expect(writeSpy).not.toHaveBeenCalled();
   });
 });

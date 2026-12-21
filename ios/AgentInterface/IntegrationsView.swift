@@ -322,14 +322,14 @@ struct IntegrationsView: View {
       } footer: { Text("Choose data on this iPhone and share it with an assistant. Sharing requires this app to be open.") } }
     }.navigationTitle("Integrations").navigationBarTitleDisplayMode(.inline)
       .disabled(store.sessionExpired)
-      .refreshable { await refresh() }
+      .refreshable { await refresh(force: true) }
   }
   private var statusSection: some View {
     Section {
       HStack {
         Text(catalog?.connectedSummary ?? "Checking connections…").foregroundStyle(.secondary)
         Spacer()
-        Button(loading ? "Refreshing…" : "Refresh status") { Task { await refresh() } }
+        Button(loading ? "Refreshing…" : "Refresh status") { Task { await refresh(force: true) } }
           .disabled(loading || busy).accessibilityIdentifier("refreshIntegrations")
       }
     }
@@ -433,11 +433,13 @@ struct IntegrationsView: View {
     if let apiError = error as? APIError, apiError.status >= 500 { return "We couldn't confirm this connection change. Refresh status before trying again. The request won't be sent again automatically." }
     return error.localizedDescription
   }
-  private func refresh() async {
+  private func refresh(force: Bool = false) async {
     guard let api = store.api, !profile.isEmpty, !busy else { return }
     let currentProfile = profile
+    if force { self.error = nil }
     busy = true; loading = true; defer { busy = false; loading = false }
-    do { let value: IntegrationCatalog = try await api.get("/integrations?profile=\(APIClient.component(currentProfile))"); guard profile == currentProfile, store.api === api else { return }; catalog = value; error = nil; focus?.loaded(value) }
+    let query = force ? "&refresh=1" : ""
+    do { let value: IntegrationCatalog = try await api.get("/integrations?profile=\(APIClient.component(currentProfile))\(query)"); guard profile == currentProfile, store.api === api else { return }; catalog = value; error = nil; focus?.loaded(value) }
     catch { self.error = error.localizedDescription; if (error as? APIError)?.status == 401 { store.report(error) } }
   }
   private func operate(_ connection: IntegrationConnection, _ action: String) async {
@@ -476,7 +478,11 @@ struct IntegrationsView: View {
     busy = true; error = nil; defer { busy = false }
     do {
       let value: IntegrationFlow
-      if cancel { value = try JSONDecoder().decode(IntegrationFlow.self, from: await api.data(path: "/api/integrations/flows/\(APIClient.component(id))?profile=\(APIClient.component(profile))", method: "DELETE")) }
+      if cancel {
+        let path = "/api/integrations/flows/\(APIClient.component(id))?profile=\(APIClient.component(profile))"
+        let data = try await api.data(path: path, method: "DELETE")
+        value = try await APIClient.decoded(data, from: path)
+      }
       else { value = try await api.write("/integrations/flows/\(APIClient.component(id))/callback", ["profile": profile, "callbackUrl": callback]) }
       guard flow?.flowId == id, store.api === api else { return }
       flow = value; callback = ""

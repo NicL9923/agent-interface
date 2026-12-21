@@ -63,15 +63,20 @@ export class EventRepository {
     });
   }
   enqueueKnownEvents(now = Date.now()) {
+    // Late participants still receive recent events; a new follower never gets a month of history.
+    const rows = this.db
+      .prepare("SELECT value FROM notification_events WHERE created_at>=?")
+      .all(now - 86400000) as { value: string }[];
+    if (!rows.length) return;
+    const followers = this.notifications.loadFollowers();
+    const pending: (RuntimeEvent & { quiet?: boolean })[] = [];
+    for (const row of rows) {
+      const event = JSON.parse(row.value) as RuntimeEvent & { quiet?: boolean };
+      if (this.notifications.pendingRecipients(event, followers).length) pending.push(event);
+    }
+    if (!pending.length) return;
     this.database.transaction(() => {
-      // Late participants still receive recent events; a new follower never gets a month of history.
-      for (const row of this.db
-        .prepare("SELECT value FROM notification_events WHERE created_at>=?")
-        .all(now - 86400000) as { value: string }[])
-        this.notifications.enqueue(JSON.parse(row.value));
-      this.db
-        .prepare("DELETE FROM notification_events WHERE created_at<?")
-        .run(now - 30 * 86400000);
+      for (const event of pending) this.notifications.enqueue(event, followers);
     });
   }
   /** How the runtime last reported a run ending, from discovered events, or undefined before it has. */

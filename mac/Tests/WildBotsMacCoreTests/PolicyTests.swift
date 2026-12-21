@@ -38,6 +38,29 @@ final class FolderValidatorTests: XCTestCase {
     }
   }
 
+  func testEnforcesServerPathAndNameLengthCaps() {
+    let maxName = String(repeating: "f", count: StateLimits.maxFolderNameLength)
+    let okNamePath = home + "/dev/" + maxName
+    XCTAssertEqual(FolderValidator.check(okNamePath, home: home), .success(okNamePath))
+    let tooLongNamePath = home + "/dev/" + String(repeating: "f", count: StateLimits.maxFolderNameLength + 1)
+    XCTAssertEqual(FolderValidator.check(tooLongNamePath, home: home), .failure(.nameTooLong))
+
+    // Split into <=100-char segments so only the full path length cap is exercised.
+    var parts = [home, "dev"]
+    var remaining = StateLimits.maxFolderPathLength - (home + "/dev").utf16.count
+    while remaining > 0 {
+      let chunk = min(100, remaining - 1)
+      parts.append(String(repeating: "p", count: chunk))
+      remaining -= chunk + 1
+    }
+    let exactPath = parts.joined(separator: "/")
+    XCTAssertEqual(exactPath.utf16.count, StateLimits.maxFolderPathLength)
+    XCTAssertEqual(FolderValidator.check(exactPath, home: home), .success(exactPath))
+    let tooLongPath = exactPath + "q"
+    XCTAssertEqual(tooLongPath.utf16.count, StateLimits.maxFolderPathLength + 1)
+    XCTAssertEqual(FolderValidator.check(tooLongPath, home: home), .failure(.pathTooLong))
+  }
+
   func testValidateResolvesSymbolicLinksBeforeChecking() throws {
     let box = try Sandbox()
     let link = box.home + "/looks-harmless"
@@ -52,8 +75,16 @@ final class FolderValidatorTests: XCTestCase {
   func testProtectedMatchIgnoresCaseAndNeedsWholeComponents() {
     XCTAssertEqual(ProtectedPaths.match(["Users", "nic", "dev", ".SSH", "id"]), [".ssh"])
     XCTAssertEqual(ProtectedPaths.match(["a", ".Config", "GH", "hosts.yml"]), [".config", "gh"])
+    XCTAssertEqual(ProtectedPaths.match(["a", ".GCloud", "credentials.db"]), [".gcloud"])
+    XCTAssertEqual(ProtectedPaths.match(["a", ".Cargo", "Credentials"]), [".cargo", "credentials"])
+    XCTAssertEqual(ProtectedPaths.match(["a", ".cargo", "CREDENTIALS.TOML"]), [".cargo", "credentials.toml"])
+    XCTAssertEqual(ProtectedPaths.match(["a", ".config", "GIT", "credentials"]), [".config", "git", "credentials"])
     XCTAssertNil(ProtectedPaths.match(["a", ".sshd", "x"]))
     XCTAssertNil(ProtectedPaths.match(["a", ".config", "ghost"]))
+    XCTAssertNil(ProtectedPaths.match(["a", ".gcloudignore"]))
+    XCTAssertNil(ProtectedPaths.match(["a", ".cargo", "config.toml"]))
+    XCTAssertNil(ProtectedPaths.match(["a", ".config", "git", "config"]))
+    XCTAssertNil(ProtectedPaths.match(["a", ".config", "git", "credentials.example"]))
   }
 
   func testPolicyDocumentToleratesMissingKeysAndKeepsGrants() throws {

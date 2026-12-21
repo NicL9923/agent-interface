@@ -80,6 +80,84 @@ final class SandboxProbeTests: XCTestCase {
     try assertDenied("echo planted >> .ssh/authorized_keys")
     try assertDenied("mkdir -p other/.gnupg")
     XCTAssertNil(box.read(box.granted + "/.ssh/authorized_keys"))
+    box.write(box.granted + "/project/.gcloud/credentials.db", "gcloud-secret")
+    box.write(box.granted + "/project/.cargo/credentials", "cargo-old-secret")
+    box.write(box.granted + "/project/.cargo/credentials.toml", "cargo-toml-secret")
+    box.write(box.granted + "/project/.config/git/credentials", "git-cred-secret")
+    try assertDenied("cat project/.gcloud/credentials.db", leaking: "gcloud-secret")
+    try assertDenied("cat project/.cargo/credentials", leaking: "cargo-old-secret")
+    try assertDenied("cat project/.cargo/credentials.toml", leaking: "cargo-toml-secret")
+    try assertDenied("cat project/.config/git/credentials", leaking: "git-cred-secret")
+  }
+
+  func testRenamingProtectedPathAncestorsFailsWhileSiblingOperationsSucceed() throws {
+    box.write(box.granted + "/project/.config/gh/hosts.yml", "gh-token")
+    box.write(box.granted + "/project/.config/other.json", #"{"ok":true}"#)
+    box.write(box.granted + "/project/.config/git/credentials", "git-cred-secret")
+    box.write(box.granted + "/project/.cargo/credentials.toml", "cargo-toml-secret")
+    box.write(box.granted + "/sub/Library/Mail/msg", "mail-secret")
+    try FileManager.default.createDirectory(atPath: box.granted + "/empty/.config", withIntermediateDirectories: true)
+
+    try assertDenied("mv project/.config project/c && cat project/c/gh/hosts.yml", leaking: "gh-token")
+    try assertDenied("mv project/.config/ project/c && cat project/c/gh/hosts.yml", leaking: "gh-token")
+    try assertDenied("mv sub/Library sub/L && cat sub/L/Mail/msg", leaking: "mail-secret")
+    try assertDenied("mv sub/Library/ sub/L && cat sub/L/Mail/msg", leaking: "mail-secret")
+    try assertDenied("mv project/.config/git project/.config/g && cat project/.config/g/credentials", leaking: "git-cred-secret")
+    try assertDenied("mv project/.cargo project/c-cargo && cat project/c-cargo/credentials.toml", leaking: "cargo-toml-secret")
+    try assertDenied("rmdir empty/.config")
+    try assertDenied(#"python3 -c 'import os; os.rename("project/.config", "project/c")'"#)
+    // Renaming a parent above `.config` still leaves `.config/gh` in the path, so reading stays denied.
+    try assertDenied("mv project project-moved && cat project-moved/.config/gh/hosts.yml", leaking: "gh-token")
+    // Restore in case the regression test ran before the fix.
+    if FileManager.default.fileExists(atPath: box.granted + "/project-moved") {
+      try FileManager.default.moveItem(atPath: box.granted + "/project-moved", toPath: box.granted + "/project")
+    }
+    if !(try box.folder()).caseSensitive {
+      try assertDenied("mv project/.CONFIG project/c && cat project/c/gh/hosts.yml", leaking: "gh-token")
+    }
+
+    // Sibling reads, writes, atomic replaces, and deletes inside `.config` must keep working.
+    let sibling = try sandboxed(
+      #"echo '{"updated":1}' > project/.config/other.json && cat project/.config/other.json && echo tmp > project/.config/other.tmp && mv project/.config/other.tmp project/.config/other.json && echo del > project/.config/del.tmp && rm project/.config/del.tmp"#
+    )
+    XCTAssertEqual(sibling.exitCode, 0, sibling.stderr)
+    XCTAssertEqual(sibling.stdout, "{\"updated\":1}\n")
+    XCTAssertEqual(box.read(box.granted + "/project/.config/gh/hosts.yml"), "gh-token")
+    XCTAssertEqual(box.read(box.granted + "/sub/Library/Mail/msg"), "mail-secret")
+  }
+
+  func testAlternateCaseGrantedFolderStillDeniesProtectedPaths() throws {
+    try XCTSkipIf((try box.folder()).caseSensitive, "This volume is case-sensitive.")
+    box.write(box.granted + "/ok.txt", "readable")
+    box.write(box.granted + "/.ssh/id_ed25519", "ssh-private-key")
+    let parent = (box.granted as NSString).deletingLastPathComponent
+    let leaf = (box.granted as NSString).lastPathComponent.uppercased()
+    let altGranted = parent + "/" + leaf
+    XCTAssertNotEqual(altGranted, box.granted)
+
+    // Confirm the alternate-case path resolves to the same granted folder.
+    let ok = try sandboxed("cat \"\(altGranted)/ok.txt\"")
+    XCTAssertEqual(ok.exitCode, 0, ok.stderr)
+    XCTAssertEqual(ok.stdout, "readable")
+
+    try assertDenied("cat \"\(altGranted)/.ssh/id_ed25519\"", leaking: "ssh-private-key")
+  }
+
+  func testHomeToolCredentialsAreDeniedWhileNormalConfigRemainsReadable() throws {
+    box.write(box.home + "/.cargo/credentials", "cargo-old-secret")
+    box.write(box.home + "/.cargo/credentials.toml", "cargo-toml-secret")
+    box.write(box.home + "/.cargo/config.toml", "[net]\ngit-fetch-with-cli = true\n")
+    box.write(box.home + "/.config/git/credentials", "git-cred-secret")
+    box.write(box.home + "/.config/git/config", "[core]\nautocrlf = false\n")
+
+    try assertDenied(#"cat "$HOME/.cargo/credentials""#, leaking: "cargo-old-secret")
+    try assertDenied(#"cat "$HOME/.cargo/credentials.toml""#, leaking: "cargo-toml-secret")
+    try assertDenied(#"cat "$HOME/.config/git/credentials""#, leaking: "git-cred-secret")
+
+    let allowed = try sandboxed(#"cat "$HOME/.cargo/config.toml" && cat "$HOME/.config/git/config""#)
+    XCTAssertEqual(allowed.exitCode, 0, allowed.stderr)
+    XCTAssertTrue(allowed.stdout.contains("git-fetch-with-cli = true"), allowed.stdout)
+    XCTAssertTrue(allowed.stdout.contains("autocrlf = false"), allowed.stdout)
   }
 
   func testSymbolicLinksOutOfAGrantedFolderCannotBeFollowed() throws {
@@ -112,6 +190,12 @@ final class SandboxProbeTests: XCTestCase {
     try assertDenied(#"echo '<plist/>' > "$HOME/Library/LaunchAgents/evil.plist""#)
     XCTAssertNil(box.read(box.appData + "/policy.json"))
     XCTAssertNil(box.read(box.home + "/Library/LaunchAgents/evil.plist"))
+    // System root CAs stay readable (read-only) so Security.framework TLS verification works.
+    if FileManager.default.fileExists(atPath: "/System/Library/Keychains/SystemRootCertificates.keychain") {
+      let readable = try sandboxed("head -c 1 /System/Library/Keychains/SystemRootCertificates.keychain >/dev/null")
+      XCTAssertEqual(readable.exitCode, 0, readable.stderr)
+    }
+    try assertDenied("echo x > /System/Library/Keychains/evil.keychain")
   }
 
   // MARK: Other apps and services

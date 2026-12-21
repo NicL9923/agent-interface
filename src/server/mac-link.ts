@@ -143,6 +143,7 @@ interface Invocation {
   device?: string;
   action: "list" | Action;
   args: Record<string, unknown>;
+  signal?: AbortSignal;
 }
 
 /** How long the Mac may take, from the action's own arguments; the Mac validates them again. */
@@ -159,6 +160,7 @@ export class MacBroker {
   private readonly links = new Map<string, Link>();
   private readonly pending = new Map<string, Pending>();
   private generation = 0;
+  private closed = false;
   private readonly scope: ManagedScope = makeManagedScope();
   constructor(
     private readonly store: Store,
@@ -182,6 +184,10 @@ export class MacBroker {
 
   /** Attaches an authenticated Mac. A newer socket replaces the older one, whose late events are ignored. */
   attach(device: MacDevice, socket: WebSocket) {
+    if (this.closed) {
+      if (socket.readyState === WebSocket.OPEN) socket.close(1001, "Server is shutting down");
+      return;
+    }
     const previous = this.links.get(device.id);
     const link: Link = {
       device,
@@ -214,10 +220,12 @@ export class MacBroker {
     socket.on("error", () => socket.terminate());
   }
 
-  private send(link: Link, message: Record<string, unknown>) {
-    if (link.socket.readyState !== WebSocket.OPEN) return false;
-    link.socket.send(JSON.stringify(message));
-    return true;
+  private send(link: Link, message: Record<string, unknown>): "sent" | "closed" | "too_large" {
+    if (link.socket.readyState !== WebSocket.OPEN) return "closed";
+    const payload = JSON.stringify(message);
+    if (Buffer.byteLength(payload) > MAX_FRAME) return "too_large";
+    link.socket.send(payload);
+    return "sent";
   }
 
   private receive(link: Link, data: RawData, binary: boolean) {
@@ -369,24 +377,40 @@ export class MacBroker {
       };
     if (!macs.length)
       return failure("no_mac", "No Mac is linked. The user can link one with WildBots for Mac.");
+    const choices = (candidates: MacDevice[]) =>
+      candidates.map((candidate) => ({
+        id: candidate.id,
+        name: candidate.name,
+        online: this.online(candidate.id),
+      }));
     let mac: MacDevice | undefined;
     if (request.device) {
-      const wanted = request.device.toLowerCase();
-      mac =
-        macs.find((candidate) => candidate.id === request.device) ??
-        macs.find((candidate) => candidate.name.toLowerCase() === wanted);
-      if (!mac)
-        return failure(
-          "choose_mac",
-          `No linked Mac is called "${request.device}". Choose one of these.`,
-          { macs: macs.map((m) => m.name) },
-        );
+      const exact = macs.find((candidate) => candidate.id === request.device);
+      if (exact) {
+        mac = exact;
+      } else {
+        const wanted = request.device.toLowerCase();
+        const matches = macs.filter((candidate) => candidate.name.toLowerCase() === wanted);
+        if (matches.length > 1)
+          return failure(
+            "choose_mac",
+            `More than one linked Mac is called "${request.device}". Pass device with one of these IDs.`,
+            { macs: choices(matches) },
+          );
+        mac = matches[0];
+        if (!mac)
+          return failure(
+            "choose_mac",
+            `No linked Mac is called "${request.device}". Choose one of these.`,
+            { macs: choices(macs) },
+          );
+      }
     } else if (macs.length === 1) mac = macs[0];
     else
       return failure(
         "choose_mac",
-        "More than one Mac is linked. Pass device with one of these names.",
-        { macs: macs.map((m) => m.name) },
+        "More than one Mac is linked. Pass device with one of these IDs or unique names.",
+        { macs: choices(macs) },
       );
     const link = this.links.get(mac.id);
     if (!link?.state)
@@ -425,19 +449,30 @@ export class MacBroker {
       );
     if (this.pending.has(request.invocationId))
       return failure("invalid_arguments", "This invocation ID is already in use.");
+    if (request.signal?.aborted)
+      return failure("cancelled", "The Mac action was cancelled before dispatch.");
+    const assistantName =
+      request.assistantName?.trim() ||
+      this.store.managedBots.getManagedBot(request.assistantId)?.name?.trim() ||
+      request.assistantId;
     const deferred = Deferred.makeUnsafe<LinkOutcome>();
     this.pending.set(request.invocationId, { deviceId: mac.id, deferred });
     const sent = this.send(link, {
       type: "invoke",
       id: request.invocationId,
       assistantId: request.assistantId,
-      assistantName: request.assistantName ?? request.assistantId,
+      assistantName,
       scheduled: request.scheduled,
       action,
       args: request.args,
       timeoutMs: timeout,
     });
-    if (!sent)
+    if (sent === "too_large")
+      this.settle(
+        request.invocationId,
+        failure("too_large", "The request exceeds the maximum link message size. Nothing ran."),
+      );
+    else if (sent === "closed")
       this.settle(
         request.invocationId,
         failure(
@@ -446,6 +481,19 @@ export class MacBroker {
           { lastSeenAt: new Date(this.now()).toISOString() },
         ),
       );
+    const onAbort = () => {
+      if (this.pending.get(request.invocationId)?.deferred !== deferred) return;
+      const currentLink = this.links.get(mac.id);
+      if (currentLink) this.send(currentLink, { type: "cancel", id: request.invocationId });
+      this.settle(
+        request.invocationId,
+        failure("cancelled", `The action on ${mac.name} was cancelled.`),
+      );
+    };
+    if (sent === "sent" && request.signal) {
+      if (request.signal.aborted) onAbort();
+      else request.signal.addEventListener("abort", onAbort, { once: true });
+    }
     const waitEffect = withTimeout(Deferred.await(deferred), timeout + GRACE_MS, {
       unref: true,
     }).pipe(
@@ -459,6 +507,7 @@ export class MacBroker {
       ),
       Effect.ensuring(
         Effect.sync(() => {
+          if (request.signal) request.signal.removeEventListener("abort", onAbort);
           if (this.pending.get(request.invocationId)?.deferred === deferred) {
             this.pending.delete(request.invocationId);
           }
@@ -484,6 +533,7 @@ export class MacBroker {
     const state = this.links.get(mac.id)?.state;
     const grant = state?.grants.find((candidate) => candidate.assistantId === assistantId);
     return {
+      id: mac.id,
       name: mac.name,
       online: Boolean(state),
       lastSeenAt: mac.lastSeenAt ? new Date(mac.lastSeenAt).toISOString() : null,
@@ -501,9 +551,14 @@ export class MacBroker {
   }
 
   close() {
+    this.closed = true;
     void this.scope.close();
-    for (const link of this.links.values()) link.socket.close(1001, "Server is shutting down");
+    const links = [...this.links.values()];
     this.links.clear();
+    for (const link of links) {
+      if (link.socket.readyState === WebSocket.OPEN)
+        link.socket.close(1001, "Server is shutting down");
+    }
     for (const id of [...this.pending.keys()])
       this.settle(
         id,

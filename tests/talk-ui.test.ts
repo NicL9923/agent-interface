@@ -302,6 +302,30 @@ describe("live talk", () => {
     );
     expect(peers.at(-1)!.close).toHaveBeenCalled();
   });
+
+  it("closes the speculative AudioContext immediately when taking the OpenAI WebRTC branch", async () => {
+    const audioContexts: FakeAudioContext[] = [];
+    class FakeAudioContext {
+      resume = vi.fn(async () => {});
+      close = vi.fn(async () => {});
+      constructor() {
+        audioContexts.push(this);
+      }
+    }
+    vi.stubGlobal("AudioContext", FakeAudioContext);
+    try {
+      write.mockResolvedValue(session);
+      const mount = mountRoot();
+      await mount.render(createElement(Harness, { botId: "ranch" }));
+      await act(async () => talk.start());
+      expect(audioContexts).toHaveLength(1);
+      expect(audioContexts[0]!.close).toHaveBeenCalledTimes(1);
+      await press("End talk");
+      expect(audioContexts[0]!.close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.stubGlobal("AudioContext", undefined);
+    }
+  });
 });
 
 describe("voice picker", () => {

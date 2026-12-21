@@ -10,7 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -131,7 +131,7 @@ describe("check-all.mjs lockfile & install checks", () => {
   });
 });
 
-describe("check-all.mjs locks, ports, counts, and battery", () => {
+describe("check-all.mjs locks, counts, container checks, and battery", () => {
   let tmp: string;
 
   beforeEach(() => {
@@ -160,23 +160,94 @@ describe("check-all.mjs locks, ports, counts, and battery", () => {
     second.release();
   });
 
-  it("picks free app+control port pairs and refuses busy or locked ports", async () => {
-    const locks = join(tmp, "locks");
-    const server = createServer();
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
-    const busyPort = (server.address() as { port: number }).port;
-    try {
-      await expect(checkAll.pickE2ePort(locks, "w", { requested: busyPort })).rejects.toThrow(
-        `port ${busyPort} is in use`,
-      );
-      const lease = await checkAll.pickE2ePort(locks, "w", { base: 34200, pairs: 20 });
-      await expect(checkAll.pickE2ePort(locks, "w2", { requested: lease.port })).rejects.toThrow(
-        "locked by another check-all",
-      );
-      lease.release();
-    } finally {
-      await new Promise<void>((r) => server.close(() => r()));
-    }
+  it("pins playwrightImage to a sha256 digest and refuses missing or invalid digests", () => {
+    const root = join(tmp, "repo-digest");
+    mkdirSync(join(root, "node_modules", "@playwright", "test"), { recursive: true });
+    mkdirSync(join(root, ".github"), { recursive: true });
+    writeFileSync(
+      join(root, "node_modules", "@playwright", "test", "package.json"),
+      '{"version":"1.65.0"}',
+      "utf8",
+    );
+
+    expect(() => checkAll.playwrightImage(root)).toThrow(/Could not read Playwright image digests/);
+
+    writeFileSync(join(root, ".github", "playwright-image-digests.json"), "{}", "utf8");
+    expect(() => checkAll.playwrightImage(root)).toThrow(
+      /Missing or invalid sha256 digest for @playwright\/test 1\.65\.0/,
+    );
+
+    writeFileSync(
+      join(root, ".github", "playwright-image-digests.json"),
+      '{"1.65.0":"sha256:not-a-digest"}',
+      "utf8",
+    );
+    expect(() => checkAll.playwrightImage(root)).toThrow(/Missing or invalid sha256 digest/);
+
+    const digest = `sha256:${"a".repeat(64)}`;
+    writeFileSync(
+      join(root, ".github", "playwright-image-digests.json"),
+      JSON.stringify({ "1.65.0": digest }),
+      "utf8",
+    );
+    expect(checkAll.playwrightImage(root)).toBe(
+      `mcr.microsoft.com/playwright:v1.65.0-noble@${digest}`,
+    );
+  });
+
+  it("checks container Node version against package.json engines.node before execing the payload", () => {
+    const root = join(tmp, "repo-container-node");
+    const bin = join(tmp, "bin-container-node");
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(root, "scripts", "node-engine.mjs"),
+      readFileSync(join(process.cwd(), "scripts", "node-engine.mjs"), "utf8"),
+      "utf8",
+    );
+
+    const cmd = checkAll.containerCommand(
+      "podman",
+      root,
+      "mcr.microsoft.com/playwright:v1.65.0-noble@sha256:deadbeef",
+      "check-all-webkit-1",
+      30,
+      ["./node_modules/.bin/playwright", "test", "--project=webkit"],
+    );
+    expect(cmd).not.toContain("E2E_PORT");
+    const shIdx = cmd.indexOf("sh");
+    expect(shIdx).toBeGreaterThan(-1);
+    const shArgs = cmd.slice(shIdx + 1);
+
+    // Matching host node passes the check and execs the payload with its exact arguments.
+    const major = Number(process.version.replace(/^v/, "").split(".")[0]);
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ engines: { node: `^${major}.0.0` } }),
+      "utf8",
+    );
+    const okRun = spawnSync(
+      "sh",
+      [...shArgs.slice(0, 4), process.execPath, "-e", "console.log(process.argv[1])", "ok arg"],
+      { cwd: root, encoding: "utf8" },
+    );
+    expect(okRun.status).toBe(0);
+    expect(okRun.stdout.trim()).toBe("ok arg");
+
+    // Out-of-range engine fails before the payload executes.
+    writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ engines: { node: `^${major + 2}.0.0` } }),
+      "utf8",
+    );
+    const badRun = spawnSync(
+      "sh",
+      [...shArgs.slice(0, 4), process.execPath, "-e", "console.log('should-not-run')"],
+      { cwd: root, encoding: "utf8" },
+    );
+    expect(badRun.status).toBe(1);
+    expect(badRun.stdout).toBe("");
+    expect(badRun.stderr).toContain(`Container node ${process.version} is outside`);
   });
 
   it("parses counts and formats summaries for test, build, and e2e including skipped Vitest tests", () => {
@@ -236,15 +307,22 @@ describe("check-all.mjs locks, ports, counts, and battery", () => {
     const callsLog = join(tmp, "calls.log");
     mkdirSync(join(root, "node_modules", ".pnpm"), { recursive: true });
     mkdirSync(join(root, "node_modules", "@playwright", "test"), { recursive: true });
+    mkdirSync(join(root, ".github"), { recursive: true });
     mkdirSync(join(root, "dist", "client"), { recursive: true });
     mkdirSync(bin, { recursive: true });
 
+    const digest = `sha256:${"b".repeat(64)}`;
     const lock = lockYaml({ "a@1.0.0": {} });
     writeFileSync(join(root, "pnpm-lock.yaml"), lock, "utf8");
     writeFileSync(join(root, "node_modules", ".pnpm", "lock.yaml"), lock, "utf8");
     writeFileSync(
       join(root, "node_modules", "@playwright", "test", "package.json"),
       '{"version":"1.65.0"}',
+      "utf8",
+    );
+    writeFileSync(
+      join(root, ".github", "playwright-image-digests.json"),
+      JSON.stringify({ "1.65.0": digest }),
       "utf8",
     );
     writeFileSync(join(root, "dist", "client", "index.html"), "<html>", "utf8");
@@ -295,6 +373,8 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
     expect(logged).toContain("./node_modules/.bin/playwright test --project=webkit");
     // podman's default 2048-task cap starves WebKit's threads and crashes pages mid-suite.
     expect(logged).toMatch(/^podman run .*--pids-limit=16384 /m);
+    expect(logged).toContain(`mcr.microsoft.com/playwright:v1.65.0-noble@${digest}`);
+    expect(logged).not.toContain("E2E_PORT");
     expect(logged).toContain("podman rm --force --ignore --time 5 check-all-webkit-");
   });
 
@@ -486,7 +566,7 @@ echo "      Tests  1 passed (1)"
     ]);
   });
 
-  it("discovers bun from ~/.bun/bin fallback, runs build:server:bun + smoke:bun, and warns/skips when absent", async () => {
+  it("handles bun fallback on PATH for test, runs bun:check between build and smoke, and refuses --only bun when missing", async () => {
     const root = join(tmp, "repo-bun");
     const cache = join(tmp, "cache-bun");
     const bin = join(tmp, "bin-bun");
@@ -510,6 +590,10 @@ if [[ "$*" == *"satisfiesEngine"* ]]; then
   echo '{"ok":true,"version":"v24.22.2","range":"^24.22.2"}'
   exit 0
 fi
+if [[ "\${1:-}" == "scripts/bun-service-check.mjs" ]]; then
+  echo "node $*" >> ${JSON.stringify(callsLog)}
+  exit 0
+fi
 exit 97
 `,
     );
@@ -517,16 +601,36 @@ exit 97
       join(bin, "pnpm"),
       `#!/usr/bin/env bash
 echo "pnpm $* | bun=$(command -v bun || echo missing)" >> ${JSON.stringify(callsLog)}
+if [[ "$*" == *"build:client"* || "$*" == "run build" ]]; then echo "✓ 10 modules transformed."; fi
+if [[ "$*" == "test" ]]; then echo " Test Files  1 passed (1)"; echo "      Tests  1 passed (1)"; fi
 `,
     );
-    writeScript(join(fakeHome, ".bun", "bin", "bun"), "#!/usr/bin/env bash\necho 1.4.5\n");
+    const bunBin = join(fakeHome, ".bun", "bin", "bun");
+    writeScript(bunBin, "#!/usr/bin/env bash\necho 1.4.5\n");
 
-    // 1. Absent from both PATH and ~/.bun/bin -> skipped + explicit warning.
+    // 1. Absent from both PATH and ~/.bun/bin + explicit --only bun -> Refusal (exit 2).
     const envMissing = { ...process.env, HOME: emptyHome, PATH: `${bin}${delimiter}/usr/bin:/bin` };
     expect(checkAll.findBun(envMissing)).toBeNull();
+    await expect(
+      checkAll.runBattery(
+        root,
+        { only: "bun", keepGoing: false, verbose: false, lockTimeout: 10, checkTimeout: 30 },
+        cache,
+        () => {},
+        envMissing,
+      ),
+    ).rejects.toThrow(/bun is not on PATH or ~\/\.bun\/bin, and --only requested bun.*1\.4\.5/);
+
+    // 2. Absent from both PATH and ~/.bun/bin + non-explicit battery -> skipped + explicit warning.
     const skippedRun = await checkAll.runBattery(
       root,
-      { only: "bun", keepGoing: false, verbose: false, lockTimeout: 10, checkTimeout: 30 },
+      {
+        skip: "typecheck,lint,format,docs,build,test,e2e",
+        keepGoing: false,
+        verbose: false,
+        lockTimeout: 10,
+        checkTimeout: 30,
+      },
       cache,
       () => {},
       envMissing,
@@ -537,13 +641,14 @@ echo "pnpm $* | bun=$(command -v bun || echo missing)" >> ${JSON.stringify(calls
     expect(skippedRun.warnings).toEqual([
       expect.stringContaining("bun is not on PATH or ~/.bun/bin; skipped bun validation"),
     ]);
+    expect(skippedRun.warnings[0]).toContain("bun-service-check.mjs");
     expect(skippedRun.warnings[0]).toContain("1.4.5");
     const skippedSummary = checkAll.renderSummary(skippedRun.results, skippedRun.warnings);
     expect(skippedSummary).toContain("SKIPPED");
     expect(skippedSummary).toContain("0 run checks passed, 1 skipped");
     expect(skippedSummary).toContain("warning: bun is not on PATH");
 
-    // 2. Present in ~/.bun/bin -> prepended to PATH and runs build:server:bun + smoke:bun.
+    // 3. Present in ~/.bun/bin + --only bun (no build) -> --server-only passed to bun-service-check.mjs.
     const envFallback = {
       ...process.env,
       HOME: fakeHome,
@@ -551,11 +656,11 @@ echo "pnpm $* | bun=$(command -v bun || echo missing)" >> ${JSON.stringify(calls
     };
     const found = checkAll.findBun(envFallback);
     expect(found).toEqual({
-      bin: join(fakeHome, ".bun", "bin", "bun"),
+      bin: bunBin,
       dir: join(fakeHome, ".bun", "bin"),
       fromHomeFallback: true,
     });
-    const fallbackRun = await checkAll.runBattery(
+    const bunOnlyRun = await checkAll.runBattery(
       root,
       { only: "bun", keepGoing: false, verbose: false, lockTimeout: 10, checkTimeout: 30 },
       cache,
@@ -563,16 +668,49 @@ echo "pnpm $* | bun=$(command -v bun || echo missing)" >> ${JSON.stringify(calls
       envFallback,
     );
     expect(
-      fallbackRun.results.map((r: { name: string; status: string }) => [r.name, r.status]),
+      bunOnlyRun.results.map((r: { name: string; status: string }) => [r.name, r.status]),
     ).toEqual([
       ["bun:build", "pass"],
+      ["bun:check", "pass"],
       ["bun:smoke", "pass"],
     ]);
-    expect(fallbackRun.warnings).toEqual([]);
-    const logged = readFileSync(callsLog, "utf8").trim().split("\n");
-    expect(logged).toEqual([
-      `pnpm run build:server:bun | bun=${join(fakeHome, ".bun", "bin", "bun")}`,
-      `pnpm run smoke:bun | bun=${join(fakeHome, ".bun", "bin", "bun")}`,
+    expect(bunOnlyRun.warnings).toEqual([]);
+    expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual([
+      `pnpm run build:server:bun | bun=${bunBin}`,
+      `node scripts/bun-service-check.mjs --server-only ${bunBin}`,
+      `pnpm run smoke:bun | bun=${bunBin}`,
+    ]);
+
+    // 4. Present in ~/.bun/bin + build,bun,test -> no --server-only, and test also receives ~/.bun/bin on PATH.
+    writeFileSync(callsLog, "", "utf8");
+    const withBuildAndTest = await checkAll.runBattery(
+      root,
+      {
+        only: "build,bun,test",
+        keepGoing: false,
+        verbose: false,
+        lockTimeout: 10,
+        checkTimeout: 30,
+      },
+      cache,
+      () => {},
+      envFallback,
+    );
+    expect(
+      withBuildAndTest.results.map((r: { name: string; status: string }) => [r.name, r.status]),
+    ).toEqual([
+      ["build", "pass"],
+      ["bun:build", "pass"],
+      ["bun:check", "pass"],
+      ["bun:smoke", "pass"],
+      ["test", "pass"],
+    ]);
+    expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual([
+      `pnpm run build | bun=${bunBin}`,
+      `pnpm run build:server:bun | bun=${bunBin}`,
+      `node scripts/bun-service-check.mjs ${bunBin}`,
+      `pnpm run smoke:bun | bun=${bunBin}`,
+      `pnpm test | bun=${bunBin}`,
     ]);
   });
 });

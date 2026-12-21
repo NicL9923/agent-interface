@@ -161,4 +161,186 @@ final class ShareInboxTests:XCTestCase {
     let kept = SharedTextReceipt.recording([receipt], in: [stale], now: now)
     XCTAssertEqual(kept, [receipt], "A receipt outlived the shares it can match, or a new one was dropped")
   }
+
+  @MainActor func testShareCaptureGatesUploadsByTargetBotAndHouseholdReachability() throws {
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data("""
+      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
+       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
+       "bots":[
+         {"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle",
+          "capabilities":{"uploads":{"supported":false,"reason":"No uploads"}}},
+         {"id":"ranch","name":"Ranch","model":"m","shared":false,"ownerId":"one","activity":"idle",
+          "capabilities":{"uploads":{"supported":true}}}
+       ],
+       "capabilities":{"uploads":{"supported":false,"reason":"Global off"}},
+       "connection":{"connected":true}}
+      """.utf8))
+    store.selectedBotId = "kitchen"
+
+    // Target bot capability overrides both global uploads=false and the main window's selected bot.
+    let ranchFiles = ShareCaptureView.addToDraftState(store: store, botId: "ranch", hasFiles: true, busy: false, waitingForSend: false)
+    XCTAssertTrue(ranchFiles.enabled)
+    XCTAssertNil(ranchFiles.hint)
+
+    let kitchenFiles = ShareCaptureView.addToDraftState(store: store, botId: "kitchen", hasFiles: true, busy: false, waitingForSend: false)
+    XCTAssertFalse(kitchenFiles.enabled)
+    XCTAssertEqual(kitchenFiles.hint, "This assistant can't receive files.")
+
+    let kitchenTextOnly = ShareCaptureView.addToDraftState(store: store, botId: "kitchen", hasFiles: false, busy: false, waitingForSend: false)
+    XCTAssertTrue(kitchenTextOnly.enabled)
+    XCTAssertNil(kitchenTextOnly.hint)
+
+    // Main window chat read failure (store.connected == false) does not block Share when household is reachable.
+    store.readFailedFor = "kitchen"
+    XCTAssertFalse(store.connected)
+    XCTAssertTrue(store.householdReachable)
+    let stillReachable = ShareCaptureView.addToDraftState(store: store, botId: "ranch", hasFiles: true, busy: false, waitingForSend: false)
+    XCTAssertTrue(stillReachable.enabled)
+    XCTAssertNil(stillReachable.hint)
+
+    // Device offline and session expiry block Share with the reconnect hint.
+    store.deviceOffline = true
+    let offline = ShareCaptureView.addToDraftState(store: store, botId: "ranch", hasFiles: true, busy: false, waitingForSend: false)
+    XCTAssertFalse(offline.enabled)
+    XCTAssertEqual(offline.hint, "Connect to add this. It stays saved here.")
+
+    store.deviceOffline = false
+    store.sessionExpired = true
+    let expired = ShareCaptureView.addToDraftState(store: store, botId: "ranch", hasFiles: true, busy: false, waitingForSend: false)
+    XCTAssertFalse(expired.enabled)
+    XCTAssertEqual(expired.hint, "Connect to add this. It stays saved here.")
+    store.suspend()
+  }
+
+  func testShareCaptureReadSharedFileLoadsAndEnforcesLimit() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("share-read-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let smallURL = dir.appendingPathComponent("note.txt")
+    let payload = Data("hello share".utf8)
+    try payload.write(to: smallURL)
+    let read = try await ShareCaptureView.readSharedFile(at: smallURL)
+    XCTAssertEqual(read, payload)
+
+    let largeURL = dir.appendingPathComponent("too-big.bin")
+    FileManager.default.createFile(atPath: largeURL.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: largeURL)
+    try handle.truncate(atOffset: UInt64(ShareImage.maxUploadBytes + 1))
+    try handle.close()
+    do {
+      _ = try await ShareCaptureView.readSharedFile(at: largeURL)
+      XCTFail("Expected fileReadTooLarge for oversized share file")
+    } catch let error as CocoaError {
+      XCTAssertEqual(error.code, .fileReadTooLarge)
+    }
+  }
+
+  @MainActor func testReadAndUploadSharedFileAbortsWith409WhenDestinationChangesDuringRead() async throws {
+    let fake = FakeServer { _ in
+      .init(body: #"{"id":"file-1","name":"secret.txt","mime":"text/plain","size":6}"#)
+    }
+    let api = fake.api()
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = api
+    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data("""
+      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
+       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
+       "bots":[
+         {"id":"private-bot","name":"Private","model":"m","shared":false,"ownerId":"one","activity":"idle",
+          "capabilities":{"uploads":{"supported":true}}},
+         {"id":"shared-bot","name":"Shared","model":"m","shared":true,"activity":"idle",
+          "capabilities":{"uploads":{"supported":true}}}
+       ],
+       "capabilities":{"uploads":{"supported":true}},
+       "connection":{"connected":true}}
+      """.utf8))
+    let expectedScope = try XCTUnwrap(store.scope)
+    let fileURL = URL(fileURLWithPath: "/tmp/secret.txt")
+
+    // Case 1: Picker choice (`currentBotId`) changes while the file read is suspended.
+    final class PickerBot: @unchecked Sendable {
+      private let lock = NSLock()
+      private var id: String
+      init(_ id: String) { self.id = id }
+      var value: String {
+        get { lock.withLock { id } }
+        set { lock.withLock { id = newValue } }
+      }
+    }
+    store.selectedBotId = "private-bot"
+    let gen1 = store.generation
+    let activePickerBot = PickerBot("private-bot")
+    do {
+      _ = try await ShareCaptureView.readAndUploadSharedFile(
+        api: api,
+        store: store,
+        targetBotId: "private-bot",
+        expectedScope: expectedScope,
+        expectedGeneration: gen1,
+        currentBotId: { activePickerBot.value },
+        name: "secret.txt",
+        url: fileURL,
+        readFile: { _ in
+          activePickerBot.value = "shared-bot"
+          return Data("secret".utf8)
+        }
+      )
+      XCTFail("Expected 409 when picker bot changed during suspended read")
+    } catch let error as APIError {
+      XCTAssertEqual(error.status, 409)
+    }
+
+    // Case 2: Store's selected assistant changes while the file read is suspended.
+    store.selectedBotId = "private-bot"
+    let gen2 = store.generation
+    do {
+      _ = try await ShareCaptureView.readAndUploadSharedFile(
+        api: api,
+        store: store,
+        targetBotId: "private-bot",
+        expectedScope: expectedScope,
+        expectedGeneration: gen2,
+        currentBotId: { "private-bot" },
+        name: "secret.txt",
+        url: fileURL,
+        readFile: { _ in
+          await MainActor.run { store.selectedBotId = "shared-bot" }
+          return Data("secret".utf8)
+        }
+      )
+      XCTFail("Expected 409 when selectedBotId changed during suspended read")
+    } catch let error as APIError {
+      XCTAssertEqual(error.status, 409)
+    }
+
+    // Case 3: Account generation changes while the file read is suspended.
+    store.selectedBotId = "private-bot"
+    let gen3 = store.generation
+    do {
+      _ = try await ShareCaptureView.readAndUploadSharedFile(
+        api: api,
+        store: store,
+        targetBotId: "private-bot",
+        expectedScope: expectedScope,
+        expectedGeneration: gen3,
+        currentBotId: { "private-bot" },
+        name: "secret.txt",
+        url: fileURL,
+        readFile: { _ in
+          await MainActor.run { store.generation = UUID() }
+          return Data("secret".utf8)
+        }
+      )
+      XCTFail("Expected 409 when generation changed during suspended read")
+    } catch let error as APIError {
+      XCTAssertEqual(error.status, 409)
+    }
+
+    XCTAssertTrue(fake.requests.isEmpty, "Zero uploads may fire after a destination change")
+    store.suspend()
+  }
 }

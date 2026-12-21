@@ -47,6 +47,8 @@ export interface NotificationCollaborators {
   submissions: SubmissionRepository;
 }
 
+type FollowSnapshot = { userId: string; followBots: Set<string> }[];
+
 /** Who hears about each event, the push outbox and its subscriptions, and which chats people have seen. */
 export class NotificationRepository {
   constructor(
@@ -56,18 +58,45 @@ export class NotificationRepository {
   private get db() {
     return this.database.db;
   }
-  recipients(event: RuntimeEvent): string[] {
+  loadFollowers(): FollowSnapshot {
+    return this.areas.accounts.users().map((user) => ({
+      userId: user.id,
+      followBots: new Set(this.areas.personal.preferences(user.id).followBots),
+    }));
+  }
+  recipients(event: RuntimeEvent, followers?: FollowSnapshot): string[] {
     const ids = new Set<string>();
     if (event.routineId)
       for (const userId of this.areas.routines.getRoutineRecipients(event.botId, event.routineId))
         ids.add(userId);
     else if (event.runId)
       for (const userId of this.areas.submissions.participants(event.runId)) ids.add(userId);
-    for (const user of this.areas.accounts.users())
-      if (this.areas.personal.preferences(user.id).followBots.includes(event.botId))
-        ids.add(user.id);
+    if (followers) {
+      for (const entry of followers) if (entry.followBots.has(event.botId)) ids.add(entry.userId);
+    } else {
+      for (const user of this.areas.accounts.users())
+        if (this.areas.personal.preferences(user.id).followBots.includes(event.botId))
+          ids.add(user.id);
+    }
     // A private assistant's news goes only to its owner, whoever else followed or joined in.
     return [...ids].filter((userId) => this.areas.presentation.mayReceive(event, userId));
+  }
+  pendingRecipients(
+    event: RuntimeEvent & { quiet?: boolean },
+    followers?: FollowSnapshot,
+  ): string[] {
+    // A silent check-in run: see CheckInRepository.quiet.
+    if (event.quiet) return [];
+    // The replay in enqueueKnownEvents offers every recent event again, and almost every row already
+    // exists, so work out who has none before doing anything that costs more.
+    const queued = new Set(
+      (
+        this.db.prepare("SELECT user_id FROM outbox WHERE event_id=?").all(event.id) as {
+          user_id: string;
+        }[]
+      ).map((row) => row.user_id),
+    );
+    return this.recipients(event, followers).filter((userId) => !queued.has(userId));
   }
   queueNotification(eventId: string, userId: string, payload: object) {
     return (
@@ -80,24 +109,20 @@ export class NotificationRepository {
   }
   /** Assistant display names for notification titles, refreshed by the background worker. */
   botNames = new Map<string, string>();
-  enqueue(event: RuntimeEvent & { quiet?: boolean }) {
-    // A silent check-in run: see CheckInRepository.quiet.
-    if (event.quiet) return;
-    // The replay in enqueueKnownEvents offers every recent event again, and almost every row already
-    // exists, so work out who has none before doing anything that costs more.
-    const queued = new Set(
-      (
-        this.db.prepare("SELECT user_id FROM outbox WHERE event_id=?").all(event.id) as {
-          user_id: string;
-        }[]
-      ).map((row) => row.user_id),
-    );
-    const waiting = this.recipients(event).filter((userId) => !queued.has(userId));
+  enqueue(event: RuntimeEvent & { quiet?: boolean }, followers?: FollowSnapshot) {
+    const waiting = this.pendingRecipients(event, followers);
     if (!waiting.length) return;
     // A notification is plain text, so the reply's Markdown becomes its words.
+    const botName =
+      this.botNames.get(event.botId) ??
+      (
+        this.db.prepare("SELECT name FROM managed_bots WHERE id=?").get(event.botId) as
+          | { name: string }
+          | undefined
+      )?.name;
     const copy = notificationCopy(
       { ...event, body: event.body && markdownPlain(event.body) },
-      this.botNames.get(event.botId),
+      botName,
     );
     for (const userId of waiting)
       this.queueNotification(event.id, userId, {
@@ -330,15 +355,37 @@ export class NotificationRepository {
   }
   deliveryGroups(now = Date.now()) {
     const ready = this.outbox();
+    if (!ready.length) return [];
+    const readyIdsJson = JSON.stringify(ready.map((row) => row.id));
+    const batchedIds = new Set(
+      (
+        this.db
+          .prepare(
+            "SELECT outbox_id FROM notification_batch_items WHERE outbox_id IN (SELECT value FROM json_each(?))",
+          )
+          .all(readyIdsJson) as { outbox_id: string }[]
+      ).map((row) => row.outbox_id),
+    );
+    const deliveredIds = new Set(
+      (
+        this.db
+          .prepare(
+            "SELECT DISTINCT outbox_id FROM delivered WHERE outbox_id IN (SELECT value FROM json_each(?))",
+          )
+          .all(readyIdsJson) as { outbox_id: string }[]
+      ).map((row) => row.outbox_id),
+    );
     const groups: { id: string; user_id: string; payload: string; items: typeof ready }[] = [];
     const seen = new Set<string>();
     for (const item of ready) {
       if (seen.has(item.id)) continue;
-      const existing = this.db
-        .prepare(
-          "SELECT b.* FROM notification_batches b JOIN notification_batch_items i ON i.batch_id=b.id WHERE i.outbox_id=?",
-        )
-        .get(item.id) as { id: string; user_id: string; payload: string } | undefined;
+      const existing = batchedIds.has(item.id)
+        ? (this.db
+            .prepare(
+              "SELECT b.* FROM notification_batches b JOIN notification_batch_items i ON i.batch_id=b.id WHERE i.outbox_id=?",
+            )
+            .get(item.id) as { id: string; user_id: string; payload: string } | undefined)
+        : undefined;
       if (existing) {
         const members = this.db
           .prepare(
@@ -363,7 +410,7 @@ export class NotificationRepository {
       if (
         !minutes ||
         !payload.kind ||
-        this.db.prepare("SELECT 1 FROM delivered WHERE outbox_id=?").get(item.id) ||
+        deliveredIds.has(item.id) ||
         payload.kind === "approval" ||
         payload.kind === "failed" ||
         payload.kind === "security"
@@ -377,10 +424,8 @@ export class NotificationRepository {
         (row) =>
           row.user_id === item.user_id &&
           !seen.has(row.id) &&
-          !this.db
-            .prepare("SELECT 1 FROM notification_batch_items WHERE outbox_id=?")
-            .get(row.id) &&
-          !this.db.prepare("SELECT 1 FROM delivered WHERE outbox_id=?").get(row.id) &&
+          !batchedIds.has(row.id) &&
+          !deliveredIds.has(row.id) &&
           ["completed", "activity", "interrupted"].includes(JSON.parse(row.payload).kind),
       );
       const batchId = randomUUID();
@@ -396,7 +441,10 @@ export class NotificationRepository {
         for (const row of items)
           this.db.prepare("INSERT INTO notification_batch_items VALUES(?,?)").run(row.id, batchId);
       });
-      items.forEach((row) => seen.add(row.id));
+      for (const row of items) {
+        seen.add(row.id);
+        batchedIds.add(row.id);
+      }
       groups.push({ id: batchId, user_id: item.user_id, payload: digest, items });
     }
     return groups;

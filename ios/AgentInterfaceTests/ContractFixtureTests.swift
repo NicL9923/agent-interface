@@ -203,6 +203,7 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.items.first?.card?.items?.first?.title, "Botanical garden")
     },
     "device-activity": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
+    "group-archive": check(GroupArchiveResponse.self) { XCTAssertTrue($0.archived) },
     "group-context": check(GroupContextSaved.self) {
       XCTAssertEqual($0.context, GroupContext(purpose: "Plan the week's dinners.", notes: "No mushrooms.", routing: "lead", lead_member_id: "garden"))
     },

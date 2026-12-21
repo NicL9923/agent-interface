@@ -4,10 +4,11 @@ import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
 import { afterEach, expect, it, vi } from "vitest";
 import { installAuth } from "../src/server/auth.js";
+import { createDirectVoiceService } from "../src/server/direct-voice.js";
 import { Store } from "../src/server/store.js";
 import { loadConfig } from "../src/server/config.js";
 import { registerVoiceRoutes } from "../src/server/voice.js";
-import { MAX_VOICE_BYTES } from "../src/shared/voice.js";
+import { MAX_VOICE_BYTES, type VoiceAudio } from "../src/shared/voice.js";
 import { redactAgents, Roster } from "../src/server/bot-access.js";
 import type { Conversation } from "../src/shared/types.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
@@ -35,7 +36,7 @@ async function setup() {
   await installAuth(app, store, config);
   app.setErrorHandler(errorHandler({ production: true }));
   const transcribeVoice = vi.fn(async () => ({ text: " Pick up milk ", provider: "fixture" }));
-  const synthesizeVoice = vi.fn(async () => ({
+  const synthesizeVoice = vi.fn<(botId: string, text: string) => Promise<VoiceAudio>>(async () => ({
     data: Buffer.from("fixture audio"),
     mime: "audio/mpeg",
   }));
@@ -439,4 +440,67 @@ it("speaks any completed reply in the conversation, not only the latest", async 
   });
   expect(response.statusCode).toBe(200);
   expect(s.synthesizeVoice).toHaveBeenCalledExactlyOnceWith("ranch", "The first answer.");
+});
+
+it.each(["ara", "eve"] as const)(
+  "reads aloud with the OpenAI fallback voice when a bot's saved voice is Grok voice %s",
+  async (grokVoice) => {
+    const s = await setup();
+    const sentVoices: unknown[] = [];
+    const directVoice = createDirectVoiceService({
+      apiKey: "sk-test-voice",
+      fetch: async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url !== "https://api.openai.com/v1/audio/speech")
+          throw new Error(`Unexpected fetch URL: ${url}`);
+        sentVoices.push(JSON.parse(typeof init?.body === "string" ? init.body : "{}").voice);
+        return new Response(Buffer.from("fallback-mp3"), {
+          status: 200,
+          headers: { "content-type": "audio/mpeg" },
+        });
+      },
+    });
+    s.synthesizeVoice.mockImplementation((botId, text) =>
+      directVoice.synthesizeVoice(botId, text, s.store.presentations.voice(botId)),
+    );
+    s.store.presentations.saveVoice("ranch", grokVoice);
+
+    const response = await s.app.inject({
+      method: "POST",
+      url: "/api/bots/ranch/voice/speak",
+      headers: s.first,
+      payload: { messageId: "reply" },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(sentVoices).toEqual(["marin"]);
+    const audio = await s.app.inject({ url: response.json().url, headers: s.first });
+    expect(audio.statusCode).toBe(200);
+    expect(audio.body).toBe("fallback-mp3");
+  },
+);
+
+it("returns 400 when read aloud receives an unknown saved voice", async () => {
+  const s = await setup();
+  const unexpectedFetch = vi.fn(async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  });
+  const directVoice = createDirectVoiceService({
+    apiKey: "sk-test-voice",
+    fetch: unexpectedFetch,
+  });
+  s.synthesizeVoice.mockImplementation((botId, text) =>
+    directVoice.synthesizeVoice(botId, text, "not-a-voice" as never),
+  );
+
+  const response = await s.app.inject({
+    method: "POST",
+    url: "/api/bots/ranch/voice/speak",
+    headers: s.first,
+    payload: { messageId: "reply" },
+  });
+  expect(response.statusCode).toBe(400);
+  expect(response.json().error).toBe("Choose one of the supported voices.");
+  expect(unexpectedFetch).not.toHaveBeenCalled();
 });

@@ -962,3 +962,36 @@ it("detaches at once a terminal page that cannot resume, or that broke the input
   }
   expect(terminals.children).toHaveLength(2);
 });
+
+it("refuses new terminal attachments with 1013 once a member reaches the active cap", async () => {
+  const terminals = echoTerminals();
+  const s = await setup({ admins: "one@example.invalid", terminals });
+  const base = (await s.app.listen({ port: 0, host: "127.0.0.1" })).replace("http:", "ws:");
+  const open = async () => {
+    const { path } = (
+      await s.app.inject({
+        method: "POST",
+        url: "/api/computer/terminal",
+        headers: s.one,
+        payload: {},
+      })
+    ).json();
+    return terminalSocket(base + path + "&stream=new", s.one);
+  };
+  const sockets = [];
+  for (let index = 0; index < 8; index++) sockets.push(await open());
+  expect(terminals.children).toHaveLength(8);
+  const { path } = (
+    await s.app.inject({
+      method: "POST",
+      url: "/api/computer/terminal",
+      headers: s.one,
+      payload: {},
+    })
+  ).json();
+  const extra = new WebSocket(base + path + "&stream=new", { headers: s.one });
+  const [code] = await once(extra, "close");
+  expect(code).toBe(1013);
+  expect(terminals.children).toHaveLength(8);
+  for (const item of sockets) item.ws.close();
+});

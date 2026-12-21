@@ -8,6 +8,7 @@ import { assistantNotFoundError, visibleTo } from "./bot-access.js";
 import type { Config } from "./config.js";
 import { httpError } from "./http-error.js";
 import type { LiveActivities } from "./live-activity.js";
+import { MAX_PUSH_ENDPOINT_LENGTH, validatePushEndpointUrl } from "./notifications.js";
 import { apnsToken, id } from "./schemas.js";
 import type { Store } from "./store.js";
 
@@ -27,9 +28,21 @@ export function installPushRoutes(
     .string()
     .regex(deviceIdPattern, "deviceId must be a UUID")
     .transform((value) => value.toLowerCase());
-  const endpoint = z
-    .object({ endpoint: z.string().url().max(8192), deviceId: deviceId.optional() })
-    .strict();
+  const pushEndpoint = z
+    .string()
+    .url()
+    .max(MAX_PUSH_ENDPOINT_LENGTH)
+    .superRefine((value, ctx) => {
+      try {
+        validatePushEndpointUrl(value);
+      } catch (error) {
+        ctx.addIssue({
+          code: "custom",
+          message: error instanceof Error ? error.message : "Invalid push subscription endpoint.",
+        });
+      }
+    });
+  const endpoint = z.object({ endpoint: pushEndpoint, deviceId: deviceId.optional() }).strict();
   // A client that names its installation attaches it to its own registration while checking it,
   // so subscriptions made before device IDs existed join routing without another request.
   apiRoute(
@@ -72,10 +85,7 @@ export function installPushRoutes(
   });
   // END device activity
   const subscription = z.object({
-    endpoint: z
-      .string()
-      .url()
-      .refine((x) => new URL(x).protocol === "https:"),
+    endpoint: pushEndpoint,
     keys: z.object({
       p256dh: z.string().min(1).max(1000),
       auth: z.string().min(1).max(1000),
@@ -118,7 +128,7 @@ export function installPushRoutes(
   apiRoute(
     app,
     "DELETE /push/subscriptions",
-    { body: z.object({ endpoint: z.string().url() }) },
+    { body: z.object({ endpoint: pushEndpoint }) },
     async (req, { endpoint }) => {
       store.notifications.unsubscribe(signedIn(req).id, endpoint);
       return { ok: true };

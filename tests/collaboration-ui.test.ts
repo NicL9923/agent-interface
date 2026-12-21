@@ -9,7 +9,7 @@ import { GroupCreate } from "../src/components/GroupCreate";
 import { RoutineResults } from "../src/components/RoutineResults";
 import { AgentExchange } from "../src/components/AgentExchange";
 import { defaultPreferences, type Bootstrap } from "../src/shared/types";
-import { click, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
+import { click, mountRoot, renderedProps, stubMatchMedia, typeInto } from "./ui-harness";
 import { FakeEventSource } from "./fake-event-source";
 import { GROUP_FALLBACK_POLL_MS, GROUPS_EVENT } from "../src/app/use-session";
 vi.mock("../src/client-api", async (original) =>
@@ -127,6 +127,45 @@ it("keeps routine history readable when the routine-name lookup fails", async ()
   expect(container.querySelector("h2")?.textContent).toBe("Routine results");
   expect(container.textContent).toContain("The gate is closed.");
   expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+it("keeps an explicitly opened resultId selected even when it is absent from the recent results list", async () => {
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === "/routines"
+      ? [{ id: "morning", botId: "ranch", name: "Morning check" }]
+      : path.endsWith("/results")
+        ? [
+            { id: "run-new", title: "Newest", previewOnly: false },
+            { id: "run-prev", title: "Previous", previewOnly: false },
+          ]
+        : path.endsWith("/results/saved-old")
+          ? {
+              messages: [{ id: "old-msg", role: "assistant", text: "Saved older output." }],
+              previewOnly: false,
+            }
+          : {
+              messages: [{ id: "new-msg", role: "assistant", text: "Newest output." }],
+              previewOnly: false,
+            },
+  );
+  await act(async () =>
+    root.render(
+      createElement(RoutineResults, {
+        botId: "ranch",
+        routineId: "morning",
+        resultId: "saved-old",
+        onClose: vi.fn(),
+      }),
+    ),
+  );
+  expect(api).toHaveBeenCalledWith(
+    "/bots/ranch/routines/morning/results/saved-old",
+    expect.anything(),
+  );
+  const select = container.querySelector("select") as HTMLSelectElement | null;
+  expect(select?.value).toBe("saved-old");
+  expect(Array.from(select?.options ?? []).some((opt) => opt.value === "saved-old")).toBe(true);
+  expect(container.textContent).toContain("Saved older output.");
+  expect(container.textContent).not.toContain("Newest output.");
 });
 it("reports a saved routine output as a notice, not an error", async () => {
   vi.mocked(api).mockImplementation(async (path) =>
@@ -734,6 +773,10 @@ describe("group conversation", () => {
     await act(async () => root.render(view()));
     await type("Ask @");
     expect(suggestions()).toEqual(["@ranch", "@planner"]);
+    expect(field().getAttribute("role")).toBeNull();
+    expect(field().getAttribute("aria-haspopup")).toBeNull();
+    expect(field().getAttribute("aria-expanded")).toBeNull();
+    expect(field().getAttribute("aria-autocomplete")).toBe("list");
     expect(field().getAttribute("aria-controls")).toBe(
       container.querySelector(".mention-list")!.id,
     );
@@ -745,13 +788,22 @@ describe("group conversation", () => {
     expect(field().value).toBe("Ask @planner ");
     expect(write).not.toHaveBeenCalled();
     expect(container.querySelector(".mention-list")).toBeNull();
+    expect(field().getAttribute("aria-controls")).toBeNull();
+    expect(field().getAttribute("aria-activedescendant")).toBeNull();
     await type("Ask @planner and @r");
     expect(suggestions()).toEqual(["@ranch"]);
+    expect(field().getAttribute("aria-controls")).toBe(
+      container.querySelector(".mention-list")!.id,
+    );
     await press("Escape");
     expect(container.querySelector(".mention-list")).toBeNull();
+    expect(field().getAttribute("aria-controls")).toBeNull();
+    expect(field().getAttribute("aria-activedescendant")).toBeNull();
     await type("Ask @planner and @ra");
     await press("Tab");
     expect(field().value).toBe("Ask @planner and @ranch ");
+    expect(field().getAttribute("aria-controls")).toBeNull();
+    expect(field().getAttribute("aria-activedescendant")).toBeNull();
   });
 
   // Ctrl+Enter and Cmd+Enter send everywhere, so the list of members must not take them as a pick.
@@ -840,6 +892,181 @@ describe("group conversation", () => {
     expect(reads()).toBe(before + 3);
     await act(async () => finish());
     expect(reads()).toBe(before + 3);
+  });
+
+  it("toggles data-find-highlights on the transcript when Find opens and closes", async () => {
+    serve([
+      {
+        event_id: "e1",
+        seq: 1,
+        kind: "message.user",
+        actor: { kind: "user", id: "one" },
+        payload: { text: "Check the north gate", thread_id: "t1" },
+        created_at: 1,
+      },
+    ]);
+    await act(async () => root.render(view()));
+    const transcript = container.querySelector<HTMLElement>(".group-transcript")!;
+    expect(transcript.hasAttribute("data-find-highlights")).toBe(false);
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '.group-heading-actions button[aria-label="Find in group chat"]',
+        )!
+        .click();
+    });
+    expect(transcript.hasAttribute("data-find-highlights")).toBe(true);
+
+    const findInput = container.querySelector<HTMLInputElement>(".group-find-bar input")!;
+    await act(async () => {
+      findInput.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(transcript.hasAttribute("data-find-highlights")).toBe(false);
+  });
+
+  it("exposes a single Group conversation region landmark and coarse touch targets on actions", async () => {
+    serve([
+      {
+        event_id: "e1",
+        seq: 1,
+        kind: "message.user",
+        actor: { kind: "user", id: "one" },
+        payload: { text: "Check the north gate", thread_id: "t1" },
+        created_at: 1,
+      },
+      {
+        event_id: "e2",
+        seq: 2,
+        kind: "message.member",
+        actor: { kind: "member", id: "planner" },
+        payload: { text: "Separate dinner update.", thread_id: "t2", member_id: "planner" },
+        created_at: 2,
+      },
+      {
+        event_id: "e3",
+        seq: 3,
+        kind: "message.member",
+        actor: { kind: "member", id: "ranch" },
+        payload: { text: "Latch secured.", thread_id: "t1", member_id: "ranch" },
+        created_at: 3,
+      },
+    ]);
+    await act(async () => root.render(view()));
+    const regions = [
+      ...container.querySelectorAll('[role="region"][aria-label="Group conversation"]'),
+    ];
+    expect(regions).toHaveLength(1);
+    expect(container.querySelectorAll('section[aria-label="Group conversation"]')).toHaveLength(0);
+
+    for (const selector of [
+      ".group-copy",
+      ".group-quote",
+      ".group-reply",
+      ".group-view-thread",
+      ".group-thread-context",
+      ".group-thread-filter-pill",
+    ]) {
+      const button = container.querySelector<HTMLButtonElement>(selector)!;
+      expect(button, selector).not.toBeNull();
+      expect(button.className, selector).toContain("coarse:min-h-[44px]");
+    }
+    for (const selector of [".group-copy", ".group-quote"]) {
+      expect(container.querySelector<HTMLButtonElement>(selector)!.className, selector).toContain(
+        "coarse:min-w-[44px]",
+      );
+    }
+  });
+
+  it("does not re-render transcript rows while typing in the group composer", async () => {
+    serve([
+      {
+        event_id: "e1",
+        seq: 1,
+        kind: "message.user",
+        actor: { kind: "user", id: "one" },
+        payload: { text: "Morning check", thread_id: "t1" },
+        created_at: 1,
+      },
+      {
+        event_id: "e2",
+        seq: 2,
+        kind: "message.member",
+        actor: { kind: "member", id: "ranch" },
+        payload: { text: "Gate is latched.", thread_id: "t1", member_id: "ranch" },
+        created_at: 2,
+      },
+    ]);
+    await act(async () => root.render(view()));
+    const frame = container.querySelector<HTMLElement>(".transcript-frame")!;
+    const elements = [frame, ...frame.querySelectorAll<HTMLElement>("*")];
+    const before = new Map(elements.map((element) => [element, renderedProps(element)]));
+    const fieldBefore = renderedProps(field());
+    expect(field().getAttribute("role")).toBeNull();
+    expect(field().getAttribute("aria-expanded")).toBeNull();
+    for (const text of ["O", "On", "On ", "On i", "On it"]) await type(text);
+    expect(field().value).toBe("On it");
+    expect(renderedProps(field())).not.toBe(fieldBefore);
+    const rerendered = elements.filter((element) => renderedProps(element) !== before.get(element));
+    expect(rerendered.map((element) => `${element.localName}.${element.className}`)).toEqual([]);
+  });
+
+  it("debounces group draft writes and flushes on pagehide, room switch, unmount, and send", async () => {
+    const draftKey = "agent-interface:group-send:one:room:draft";
+    const other = { ...room, room_id: "other", name: "Fence repair" };
+    vi.mocked(api).mockImplementation(async (path) =>
+      path === "/groups"
+        ? { supported: true, canSend: true, rooms: [room, other] }
+        : path === "/groups/other"
+          ? { room: other, driver_status: { working: false, blocked: false, pending_actions: [] } }
+          : path.includes("/log")
+            ? { events: [], cursor: 0, has_more: false }
+            : state,
+    );
+    vi.mocked(write).mockResolvedValue({ accepted: true });
+
+    await act(async () => root.render(view()));
+    await type("Check the well");
+    // Not written synchronously on every keystroke.
+    expect(localStorage.getItem(draftKey)).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Check the well"));
+
+    // pagehide flushes immediately before debounce expires.
+    await type("Check the pump");
+    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Check the well"));
+    await act(async () => window.dispatchEvent(new Event("pagehide")));
+    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Check the pump"));
+
+    // Switching rooms flushes immediately before debounce expires and restores on return.
+    await type("Check the trough");
+    await act(async () => root.render(view({ roomId: "other" })));
+    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Check the trough"));
+    await act(async () => root.render(view({ roomId: "room" })));
+    expect(field().value).toBe("Check the trough");
+
+    // Sending cancels the pending debounce write so the sent draft is not resurrected.
+    await type("Sending soon");
+    await act(async () => field().form!.requestSubmit());
+    expect(localStorage.getItem(draftKey)).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(localStorage.getItem(draftKey)).toBeNull();
+
+    // Clearing the box removes the saved draft after debounce.
+    await type("Temporary");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Temporary"));
+    await type("");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(localStorage.getItem(draftKey)).toBeNull();
+
+    // Unmount flushes an unsaved draft immediately.
+    await type("Keep on unmount");
+    expect(localStorage.getItem(draftKey)).toBeNull();
+    await act(async () => root.render(createElement("div")));
+    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Keep on unmount"));
   });
 });
 

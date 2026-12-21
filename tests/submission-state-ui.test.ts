@@ -7,11 +7,17 @@ import {
   useSubmission,
   type SubmissionMap,
 } from "../src/app/use-submission";
-import { ownSentRows, useSentEchoes } from "../src/app/sent-echo";
-import type { Pending, SavedConversation } from "../src/app/storage";
+import { Composer } from "../src/app/Composer";
+import { SENDING_ROW_MS, ownSentRows, useSentEchoes } from "../src/app/sent-echo";
+import type { Draft, Pending, SavedConversation } from "../src/app/storage";
 import { request } from "../src/client-api";
 import { mountRoot } from "./ui-harness";
-import type { SubmissionReceipt } from "../src/shared/types";
+import {
+  defaultPreferences,
+  type Bootstrap,
+  type Bot,
+  type SubmissionReceipt,
+} from "../src/shared/types";
 
 vi.mock("../src/client-api", async (original) => ({
   ...(await original<object>()),
@@ -333,4 +339,205 @@ it("switching bots mid-send preserves Bot A's echo, receipt, and OwnSend attribu
   ]);
   await ui.render(createElement(Harness, { botId: "a", conversation: updatedA }));
   expect(ownSentRows(echoState.sends, updatedA).has("row-a-1")).toBe(true);
+});
+
+it("useSubmission.send ignores empty and whitespace-only drafts without posting", async () => {
+  let submission!: ReturnType<typeof useSubmission>;
+  function Harness({ draft }: { draft: Draft }) {
+    const identityEpoch = useRef(0);
+    submission = useSubmission({
+      botId: "a",
+      userId: "one",
+      identityEpoch,
+      readDraft: () => draft,
+      setDraft: vi.fn(),
+      draftReady: true,
+      reviewed: false,
+      connectionLost: false,
+      setError: vi.fn(),
+    });
+    return null;
+  }
+  const ui = mountRoot();
+  await ui.render(
+    createElement(Harness, {
+      draft: { botId: "a", userId: "one", text: "   \n\t  ", attachments: [] },
+    }),
+  );
+  await act(async () => {
+    await submission.send();
+  });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("Composer form submit enforces uploading, empty draft, and unreviewed interruption guards", async () => {
+  const send = vi.fn(async () => {});
+  const bot: Bot = { id: "a", name: "Alpha", shared: true, model: "test", activity: "idle" };
+  const boot: Bootstrap = {
+    user: { id: "one", name: "One", email: "one@example.test" },
+    household: [],
+    preferences: defaultPreferences,
+    bots: [bot],
+    capabilities: {
+      chat: { supported: true },
+      steering: { supported: true },
+      queueManagement: { supported: false },
+      uploads: { supported: true },
+      generatedFiles: { supported: true },
+      stop: { supported: true },
+      idempotency: { supported: true },
+    } as Bootstrap["capabilities"],
+    connection: { connected: true },
+    csrfToken: "csrf",
+  };
+  const ui = mountRoot();
+  const renderComposer = (
+    overrides: Partial<Parameters<typeof Composer>[0]> = {},
+    draftText = "Hello",
+  ) =>
+    ui.render(
+      createElement(Composer, {
+        boot,
+        selected: bot,
+        botId: "a",
+        prompts: [],
+        state: "idle",
+        active: false,
+        connectionLost: false,
+        connectionShown: false,
+        draft: { botId: "a", userId: "one", text: draftText, attachments: [] },
+        setDraft: vi.fn(),
+        draftReady: true,
+        uploads: [],
+        previews: {},
+        uploading: false,
+        refusals: [],
+        dismissRefusals: vi.fn(),
+        upload: vi.fn(),
+        retryUpload: vi.fn(),
+        cancelUpload: vi.fn(),
+        pending: null,
+        receipt: null,
+        sending: false,
+        send,
+        retry: vi.fn(),
+        discard: vi.fn(),
+        reviewed: false,
+        setReviewed: vi.fn(),
+        stopping: false,
+        onStop: vi.fn(),
+        ...overrides,
+      }),
+    );
+  const submitForm = () =>
+    act(async () => {
+      ui.container
+        .querySelector("form.composer")!
+        .dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+    });
+
+  await renderComposer({ uploading: true }, "Hello");
+  await submitForm();
+  await renderComposer({}, "   ");
+  await submitForm();
+  await renderComposer({ state: "interrupted", reviewed: false }, "Hello");
+  await submitForm();
+  expect(send).not.toHaveBeenCalled();
+
+  await renderComposer({ state: "interrupted", reviewed: true }, "Hello");
+  await submitForm();
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("useSentEchoes bails out on Date.now() changes once echoes settle or turn slow, while updating active sends", async () => {
+  vi.useFakeTimers({ now: 1_000 });
+  try {
+    let renders = 0;
+    let echoState!: ReturnType<typeof useSentEchoes>;
+    function Harness({
+      submissions,
+      conversation,
+    }: {
+      submissions: SubmissionMap;
+      conversation: SavedConversation | null;
+    }) {
+      renders++;
+      echoState = useSentEchoes({
+        submissions,
+        conversation,
+        sender: { id: "one", name: "One" },
+      });
+      return null;
+    }
+    const baseConv = (messages: SavedConversation["messages"]): SavedConversation => ({
+      botId: "a",
+      messages,
+      files: [],
+      activity: { state: "working" },
+      draft: null,
+      readPosition: null,
+    });
+    const req: Pending = {
+      requestId: "r1",
+      botId: "a",
+      text: "Check",
+      attachments: [],
+      reviewedInterruption: false,
+    };
+    const ui = mountRoot();
+    // Active sending echo stays awaiting without unnecessary now churn before SENDING_ROW_MS,
+    // then updates once SENDING_ROW_MS is crossed.
+    const sendingSubs: SubmissionMap = { a: { kind: "sending", pending: req } };
+    const conv0 = baseConv([]);
+    await ui.render(createElement(Harness, { submissions: sendingSubs, conversation: conv0 }));
+    const initialNow = echoState.echoNow;
+    const beforeMid = renders;
+    vi.setSystemTime(1_000 + 500);
+    await ui.render(
+      createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }),
+    );
+    expect(echoState.echoNow).toBe(initialNow);
+    expect(renders - beforeMid).toBe(1);
+
+    // Once past SENDING_ROW_MS, now advances on the deadline crossing and the echo turns slow.
+    vi.setSystemTime(1_000 + SENDING_ROW_MS + 100);
+    await ui.render(
+      createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }),
+    );
+    expect(echoState.echoNow).toBe(1_000 + SENDING_ROW_MS + 100);
+    const slowNow = echoState.echoNow;
+    const beforeSlow = renders;
+    vi.setSystemTime(1_000 + SENDING_ROW_MS + 500);
+    await ui.render(
+      createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }),
+    );
+    expect(echoState.echoNow).toBe(slowNow);
+    expect(renders - beforeSlow).toBe(1);
+
+    // Settled submission with echoed copy removed and non-empty sends: 0 extra renders on Date.now() changes.
+    const settledSubs: SubmissionMap = {
+      a: { kind: "settled", receipt: { requestId: "r1", status: "accepted", messageId: "m1" } },
+    };
+    await ui.render(
+      createElement(Harness, {
+        submissions: settledSubs,
+        conversation: baseConv([{ id: "m1", role: "user", text: "Check" }]),
+      }),
+    );
+    expect(echoState.echoes).toHaveLength(0);
+    expect(echoState.sends).toHaveLength(1);
+    const settledNow = echoState.echoNow;
+    const beforeSettled = renders;
+    vi.setSystemTime(1_000 + SENDING_ROW_MS + 1_500);
+    await ui.render(
+      createElement(Harness, {
+        submissions: settledSubs,
+        conversation: baseConv([{ id: "m1", role: "user", text: "Check" }]),
+      }),
+    );
+    expect(echoState.echoNow).toBe(settledNow);
+    expect(renders - beforeSettled).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

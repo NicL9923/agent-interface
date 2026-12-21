@@ -1,7 +1,7 @@
 /**
- * The app, and a second port where the server reports the CSP violations the browser sent it. `E2E_PORT` moves both,
- * so a measuring tool can run beside another worktree's suite. `.agents/tools/check-all` picks a free pair and sets it;
- * run without that tool, the suite uses 4173 and 4174.
+ * Default app and control ports for standalone `e2e/server.ts` runs (where the control port reports CSP violations).
+ * Playwright workers call `startE2eServer()` with ephemeral loopback ports, so they do not read `E2E_PORT`.
+ * Set `E2E_PORT` to move both standalone ports; otherwise they default to 4173 and 4174.
  */
 const raw = process.env.E2E_PORT;
 export const port = raw ? Number(raw) : 4173;

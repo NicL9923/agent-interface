@@ -27,7 +27,18 @@ public struct HostEnvironment: Sendable, Equatable {
     let temp = canonical(NSTemporaryDirectory()) + "/" + ProtectedPaths.appSupportName + ".commands"
     try FileManager.default.createDirectory(atPath: temp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     chmod(temp, 0o700)
-    return HostEnvironment(home: home, appDataDir: canonical(support), tempRoot: canonical(temp), developerDir: detectDeveloperDir())
+    let canonicalTemp = canonical(temp)
+    sweepTempRoot(canonicalTemp)
+    return HostEnvironment(home: home, appDataDir: canonical(support), tempRoot: canonicalTemp, developerDir: detectDeveloperDir())
+  }
+
+  /// Removes leftover per-command temporary folders from previous runs.
+  public static func sweepTempRoot(_ tempRoot: String) {
+    let fm = FileManager.default
+    guard let entries = try? fm.contentsOfDirectory(atPath: tempRoot) else { return }
+    for entry in entries {
+      try? fm.removeItem(atPath: tempRoot + "/" + entry)
+    }
   }
 
   /// The active Xcode or Command Line Tools folder. Its `usr/bin` goes first on PATH, so `git` and
@@ -163,8 +174,19 @@ public final class Dispatcher: @unchecked Sendable {
   private let snapshot: @Sendable () -> LiveSnapshot
   private let onEvent: @Sendable (DispatchEvent) -> Void
   private let maxConcurrent: Int
+  private final class PendingCancellation {
+    let flag: CancellationFlag
+    var waiters: Int
+    var cancelled = false
+    init(flag: CancellationFlag, waiters: Int = 1) {
+      self.flag = flag
+      self.waiters = waiters
+    }
+  }
+
   private let lock = NSLock()
   private var running: [String: CancellationFlag] = [:]
+  private var pending: [String: PendingCancellation] = [:]
   /// Bumped by every `cancelAll`. An invocation admitted under a different value than it read
   /// its snapshot under was authorized before a Pause or Unlink, so it does not start.
   private var cancelEpoch = 0
@@ -186,12 +208,77 @@ public final class Dispatcher: @unchecked Sendable {
   }
 
   public var activeCount: Int { lock.withLock { running.count } }
+  var pendingCount: Int { lock.withLock { pending.count } }
 
-  /// Stops every running action, for Pause and when the link is revoked.
+  /// Pre-registers a cancellation flag for an invocation before its task starts executing,
+  /// so a `cancel` frame arriving before admission is never dropped.
+  public func prepareCancellation(id: String) -> CancellationFlag {
+    lock.withLock {
+      if let existing = pending[id] {
+        existing.waiters += 1
+        return existing.flag
+      }
+      let flag = CancellationFlag()
+      pending[id] = PendingCancellation(flag: flag)
+      return flag
+    }
+  }
+
+  private func resolveFlag(id: String, provided: CancellationFlag?) -> (flag: CancellationFlag, ownsPending: Bool) {
+    if let provided {
+      return (provided, true)
+    }
+    return lock.withLock {
+      if let existing = pending[id] {
+        return (existing.flag, true)
+      }
+      return (CancellationFlag(), false)
+    }
+  }
+
+  private func releasePending(id: String, flag: CancellationFlag) {
+    lock.withLock {
+      guard let existing = pending[id], existing.flag === flag else { return }
+      existing.waiters -= 1
+      if existing.waiters <= 0 {
+        pending[id] = nil
+      }
+    }
+  }
+
+  private func collectAndCancelFlagsLocked(clearPending: Bool) -> [CancellationFlag] {
+    cancelEpoch += 1
+    var flags = Array(running.values)
+    for entry in pending.values {
+      entry.cancelled = true
+      if !flags.contains(where: { $0 === entry.flag }) {
+        flags.append(entry.flag)
+      }
+    }
+    if clearPending {
+      pending.removeAll()
+    }
+    return flags
+  }
+
+  /// Stops every running or queued action, for Pause and when the link is revoked.
   public func cancelAll() {
+    let flags = lock.withLock { collectAndCancelFlagsLocked(clearPending: false) }
+    flags.forEach { $0.cancel() }
+  }
+
+  /// Stops one running or queued action by ID without pausing the Mac or affecting other concurrent actions.
+  public func cancel(id: String) {
     let flags = lock.withLock { () -> [CancellationFlag] in
-      cancelEpoch += 1
-      return Array(running.values)
+      var matched: [CancellationFlag] = []
+      if let flag = running[id] { matched.append(flag) }
+      if let entry = pending[id] {
+        entry.cancelled = true
+        if !matched.contains(where: { $0 === entry.flag }) {
+          matched.append(entry.flag)
+        }
+      }
+      return matched
     }
     flags.forEach { $0.cancel() }
   }
@@ -199,8 +286,11 @@ public final class Dispatcher: @unchecked Sendable {
   /// Unlinking or revocation: stops everything and admits nothing until `openAdmission()`. An invocation
   /// already past authorization when this lands is refused at admission, whatever its snapshot said.
   public func closeAdmission() {
-    lock.withLock { admitting = false }
-    cancelAll()
+    let flags = lock.withLock { () -> [CancellationFlag] in
+      admitting = false
+      return collectAndCancelFlagsLocked(clearPending: true)
+    }
+    flags.forEach { $0.cancel() }
   }
 
   /// Linked again: actions may start.
@@ -210,11 +300,14 @@ public final class Dispatcher: @unchecked Sendable {
     .paused, "The action did not start because assistants were paused or this Mac was unlinked.")
 
   /// The result to send for an `invoke` or a malformed one; nil for any other message.
-  public func handle(_ message: InboundMessage) async -> (id: String, outcome: ActionOutcome)? {
+  public func handle(_ message: InboundMessage, cancel: CancellationFlag? = nil) async -> (id: String, outcome: ActionOutcome)? {
     switch message {
     case .invoke(let invocation):
-      return (invocation.id, await handle(invocation))
+      return (invocation.id, await handle(invocation, cancel: cancel))
     case .malformedInvoke(let malformed):
+      defer {
+        if let cancel { releasePending(id: malformed.id, flag: cancel) }
+      }
       if let early = begin(id: malformed.id, fingerprint: malformed.fingerprint) { return (malformed.id, early) }
       let entry = ActivityEntry(
         id: malformed.id, at: Date(), assistantId: malformed.assistantId ?? "unknown", assistantName: nil, scheduled: false,
@@ -246,7 +339,13 @@ public final class Dispatcher: @unchecked Sendable {
     }
   }
 
-  public func handle(_ invocation: Invocation) async -> ActionOutcome {
+  public func handle(_ invocation: Invocation, cancel: CancellationFlag? = nil) async -> ActionOutcome {
+    let (flag, ownsPending) = resolveFlag(id: invocation.id, provided: cancel)
+    defer {
+      if ownsPending {
+        releasePending(id: invocation.id, flag: flag)
+      }
+    }
     if let early = begin(id: invocation.id, fingerprint: invocation.fingerprint) { return early }
     let started = Date()
     // Read before the snapshot: a Pause that lands after this changes it, whatever the snapshot says.
@@ -260,9 +359,11 @@ public final class Dispatcher: @unchecked Sendable {
       request = parsed
     }
 
-    let flag = CancellationFlag()
     let refusal: ActionError? = lock.withLock {
-      guard admitting, cancelEpoch == epoch else { return Self.stoppedBeforeStart }
+      let pendingCancelled = pending[invocation.id].map { $0.flag === flag && $0.cancelled } ?? false
+      guard admitting, cancelEpoch == epoch, !pendingCancelled, !flag.isCancelled else {
+        return Self.stoppedBeforeStart
+      }
       guard running.count < maxConcurrent else {
         return ActionError(.busy, "This Mac is already running \(maxConcurrent) actions. Try again shortly.")
       }
@@ -274,7 +375,9 @@ public final class Dispatcher: @unchecked Sendable {
     }
     onEvent(.activeCount(activeCount))
     var outcome = await perform(request, snapshot: current, cancel: flag)
-    lock.withLock { running[invocation.id] = nil }
+    lock.withLock {
+      if running[invocation.id] === flag { running[invocation.id] = nil }
+    }
     // What a read gathered never leaves after Pause or Unlink. A write or command that already
     // finished reports what it did, because it did it.
     if case .success = outcome, flag.isCancelled, request.revealsOnly {

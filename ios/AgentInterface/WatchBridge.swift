@@ -195,6 +195,7 @@ private final class SentReply: @unchecked Sendable {
   var actHandler: @MainActor (ActivityAction) async -> ActivityActionResult = {
     await NotificationController.shared.performAction($0)
   }
+  var declineHandler: (@MainActor (String, String, String, String) async -> ActivityActionResult)?
   var openHandler: @MainActor (URL) async -> Void = { await NotificationController.shared.open($0) }
   var isForegroundActive: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
   var notifyReview: @MainActor (String) async -> Void = { botId in
@@ -424,9 +425,33 @@ private final class SentReply: @unchecked Sendable {
       recordOutcome(id: action.id, ok: result.ok, message: result.message, now: now)
       return WatchActionReply(ok: result.ok, message: result.message)
 
-    case .decline(let botId, _, _):
+    case .decline(let botId, let name, let approvalId):
+      if !approvalId.isEmpty {
+        let result: ActivityActionResult
+        if let declineHandler {
+          result = await declineHandler(botId, name, approvalId, activeScope)
+        } else {
+          result = await declineConfirmation(botId: botId, name: name, confirmationId: approvalId, scope: activeScope)
+        }
+        if result.ok {
+          recordOutcome(id: action.id, ok: true, message: result.message, now: now)
+          return WatchActionReply(ok: true, message: result.message)
+        }
+        await openHandler(DeepLink.bot(botId))
+        if !isForegroundActive() {
+          await notifyReview(botId)
+        }
+        recordOutcome(id: action.id, ok: false, message: result.message, now: now)
+        return WatchActionReply(ok: false, message: result.message)
+      }
       await openHandler(DeepLink.bot(botId))
-      let msg = "Open WildBots on iPhone to review."
+      let msg: String
+      if isForegroundActive() {
+        msg = "Opened on iPhone."
+      } else {
+        await notifyReview(botId)
+        msg = "Open WildBots on iPhone to review."
+      }
       recordOutcome(id: action.id, ok: false, message: msg, now: now)
       return WatchActionReply(ok: false, message: msg)
 
@@ -465,6 +490,56 @@ private final class SentReply: @unchecked Sendable {
 
     case .refresh:
       return WatchActionReply(ok: false, message: "Refresh is handled directly.")
+    }
+  }
+
+  /// Declines a pending action confirmation via `POST /api/bots/:id/confirmations/:confirmationId`.
+  /// Declining never requires biometric unlock.
+  func declineConfirmation(
+    botId: String,
+    name: String,
+    confirmationId: String,
+    scope: String
+  ) async -> ActivityActionResult {
+    struct DeclineBody: Encodable { var decision = "declined" }
+    guard activeAuthenticatedScope() == scope else {
+      return ActivityActionResult(ok: false, message: "Sign in to this account on iPhone first.")
+    }
+    let client: APIClient?
+    let mounted: Bool
+    if let store, store.scope == scope, let api = store.api, api.token != nil {
+      client = api
+      mounted = true
+    } else if let cold = NotificationController.shared.actionClient(),
+      WatchBridge.scopeMatchesCredential(scope, client: cold, defaults: defaults)
+    {
+      client = cold
+      mounted = false
+    } else {
+      client = nil
+      mounted = false
+    }
+    guard let api = client, let token = api.token else {
+      return ActivityActionResult(ok: false, message: "Sign in to this account on iPhone first.")
+    }
+    do {
+      let _: EmptyResponse = try await api.write(
+        "/bots/\(APIClient.component(botId))/confirmations/\(APIClient.component(confirmationId))",
+        DeclineBody()
+      )
+      return ActivityActionResult(ok: true, message: "Declined for \(name).")
+    } catch let error as APIError where error.isSessionExpired {
+      if mounted, let store {
+        store.handleSessionExpiryIfCurrent(error, client: api, token: token)
+      } else {
+        BackgroundRefresh.handleColdSessionExpiry(error, client: api, token: token)
+      }
+      return ActivityActionResult(ok: false, message: error.message)
+    } catch {
+      let message = error.localizedDescription.isEmpty
+        ? "Could not decline for \(name). Open WildBots on iPhone to review."
+        : error.localizedDescription
+      return ActivityActionResult(ok: false, message: message)
     }
   }
 }

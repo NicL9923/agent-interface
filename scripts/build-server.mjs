@@ -1,9 +1,33 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { asciiBundle } from "./ascii-bundle.mjs";
 
 const root = new URL("../", import.meta.url);
 const outdir = new URL("dist/server/", root);
+const pin = readFileSync(new URL(".bun-version", root), "utf8").trim();
+
+const probe = spawnSync("bun", ["--version"], {
+  cwd: root,
+  encoding: "utf8",
+  timeout: 5000,
+});
+if (probe.error?.code === "ENOENT") {
+  console.error(`Bun is missing from PATH. Install Bun ${pin} and add its directory to PATH.`);
+  process.exit(1);
+}
+if (probe.error) throw probe.error;
+if (probe.status !== 0) {
+  if (probe.stderr) process.stderr.write(probe.stderr);
+  process.exit(probe.status ?? 1);
+}
+const actual = probe.stdout.trim();
+if (actual !== pin) {
+  console.error(`Expected Bun ${pin} (from .bun-version), found ${actual}.`);
+  process.exit(1);
+}
+
+rmSync(outdir, { recursive: true, force: true });
+
 const build = spawnSync(
   "bun",
   [
@@ -24,7 +48,6 @@ const build = spawnSync(
 );
 
 if (build.error?.code === "ENOENT") {
-  const pin = readFileSync(new URL(".bun-version", root), "utf8").trim();
   console.error(`Bun is missing from PATH. Install Bun ${pin} and add its directory to PATH.`);
   process.exit(1);
 }

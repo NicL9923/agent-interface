@@ -12,8 +12,19 @@ import type {
   HarnessSessionSpec,
   HarnessTurnInput,
 } from "../src/server/harness/driver.js";
+import { createLaunchPolicy } from "../src/server/harness/launch-policy.js";
+import { createMaintenanceScheduler } from "../src/server/harness/maintenance.js";
+import { createNativeVaultService } from "../src/server/harness/native-vault.js";
+import { createPromptBuilder } from "../src/server/harness/prompt-builder.js";
 import { createHarnessRuntime } from "../src/server/harness/runtime.js";
+import { createStageLogger } from "../src/server/harness/runtime-log.js";
 import { HarnessSessionCoordinator } from "../src/server/harness/session-coordinator.js";
+import {
+  createTurnEngine,
+  type ActiveTurn,
+  type GroupTurn,
+} from "../src/server/harness/turn-engine.js";
+import { createWorkspaceFileStore } from "../src/server/harness/workspace-files.js";
 import { Store } from "../src/server/store.js";
 
 class MockSession implements HarnessSession {
@@ -1679,5 +1690,352 @@ describe("launch policy, collected turns, and canonical sessionId", () => {
     });
     expect((await runtime.botDetail(bot.id)).sessionId).toBe(bot.id);
     expect((await runtime.conversation(bot.id)).sessionId).toBe(bot.id);
+  });
+});
+
+describe("maintenance timeouts, idle turn watchdog, and crash fallback", () => {
+  it("times out a hung maintenance pass so later maintenance runs proceed", async () => {
+    const store = new Store(":memory:");
+    cleanups.push(() => store.close());
+    store.managedBots.upsertCredential({
+      id: "codex-cred",
+      label: "Codex",
+      vendor: "openai",
+      kind: "subscription",
+      source: "cli_login",
+      ownerId: "alice",
+      allowedHarnesses: ["codex"],
+    });
+    const bot = store.managedBots.upsertManagedBot({
+      id: "maint-bot",
+      name: "MaintBot",
+      description: "",
+      harness: "codex",
+      model: "gpt-5.4",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      instructions: "Test bot",
+      credentialId: "codex-cred",
+      ownerId: "alice",
+      ownerOsUser: "",
+      shared: true,
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+    store.transcripts.appendMessages(
+      bot.id,
+      [
+        { id: "u1", role: "user", text: "Hello", createdAt: new Date().toISOString() },
+        { id: "a1", role: "assistant", text: "Hi there", createdAt: new Date().toISOString() },
+      ],
+      "harness",
+    );
+
+    const signals: AbortSignal[] = [];
+    let calls = 0;
+    const scheduler = createMaintenanceScheduler({
+      store,
+      clock: () => 10_000,
+      isClosed: () => false,
+      isDeleting: () => false,
+      getBot: (id) => (id === bot.id ? bot : undefined),
+      driverFor: () => new MockDriver("codex"),
+      passTimeoutMs: 40,
+      logStage: () => {},
+      runOneShotPrompt: (_bot, _prefix, promptText, signal) => {
+        signals.push(signal);
+        calls += 1;
+        // Wedge the very first call (learning review) by ignoring signal and never resolving.
+        if (calls === 1) return new Promise<string>(() => {});
+        if (promptText.toLowerCase().includes("summary")) return Promise.resolve("Saved summary.");
+        return Promise.resolve('{"actions":[]}');
+      },
+    });
+
+    scheduler.schedule(bot.id, { forceFlush: true });
+    await vi.waitFor(() => {
+      expect(signals.length).toBeGreaterThanOrEqual(2);
+    });
+    // The hung first pass was aborted by passTimeoutMs, and checkpoint summary still ran.
+    expect(signals[0]!.aborted).toBe(true);
+    await vi.waitFor(() => {
+      expect(store.sessions.getSummary(bot.id)?.summaryMarkdown).toBe("Saved summary.");
+    });
+
+    // Subsequent schedule() runs cleanly because tasks.delete(botId) was released.
+    const before = calls;
+    store.transcripts.appendMessages(
+      bot.id,
+      [
+        { id: "u2", role: "user", text: "Second", createdAt: new Date().toISOString() },
+        { id: "a2", role: "assistant", text: "Done", createdAt: new Date().toISOString() },
+      ],
+      "harness",
+    );
+    scheduler.schedule(bot.id, { forceFlush: true });
+    await vi.waitFor(() => {
+      expect(calls).toBeGreaterThan(before);
+    });
+    await Promise.all(scheduler.abortAll());
+  });
+
+  it("triggers configured fallback on unexpected session.closed before output, but not after output or clean close", async () => {
+    const { store, codex, claude, runtime } = createEnv({
+      fallback: {
+        harness: "claude-code",
+        model: "claude-sonnet-4-6",
+        provider: "anthropic",
+        credentialId: "claude-fallback-cred",
+      },
+    });
+    const bot = await createBot(runtime, { name: "CrashFallback" });
+
+    // 1. Unexpected crash before any output triggers Claude fallback.
+    const r1 = await runtime.submit(submitReq(bot.id, "req-crash-fb-1", "Recover me"));
+    await vi.waitFor(() => expect(codex.opened[0]?.turns).toHaveLength(1));
+    codex.opened[0]!.emit({
+      type: "session.closed",
+      reason: "Codex exited unexpectedly",
+      unexpected: true,
+    });
+    await vi.waitFor(() => expect(claude.opened[0]?.turns).toHaveLength(1));
+    claude.opened[0]!.emit({
+      type: "turn.completed",
+      turnId: r1.runId!,
+      text: "Recovered on fallback.",
+    });
+    await vi.waitFor(async () => {
+      expect((await runtime.conversation(bot.id)).activity.state).toBe("idle");
+    });
+    expect(store.transcripts.listPage(bot.id, { limit: 10 }).messages.at(-1)?.text).toBe(
+      "Recovered on fallback.",
+    );
+
+    // 2. Clean close before output does NOT trigger fallback.
+    await runtime.submit(submitReq(bot.id, "req-crash-fb-2", "Clean close"));
+    await vi.waitFor(() => expect(codex.opened[1]?.turns).toHaveLength(1));
+    codex.opened[1]!.emit({
+      type: "session.closed",
+      reason: "Closed cleanly",
+      unexpected: false,
+    });
+    await vi.waitFor(async () => {
+      expect((await runtime.conversation(bot.id)).activity.state).toBe("interrupted");
+    });
+    expect(claude.opened).toHaveLength(1);
+
+    // 3. Unexpected crash AFTER partial output does NOT trigger fallback.
+    await runtime.submit({
+      ...submitReq(bot.id, "req-crash-fb-3", "Partial output"),
+      reviewedInterruption: true,
+    });
+    await vi.waitFor(() => expect(codex.opened[2]?.turns).toHaveLength(1));
+    codex.opened[2]!.emit({
+      type: "text.delta",
+      turnId: codex.opened[2]!.turns[0]!.turnId,
+      delta: "Partial",
+    });
+    codex.opened[2]!.emit({
+      type: "session.closed",
+      reason: "Codex exited unexpectedly",
+      unexpected: true,
+    });
+    await vi.waitFor(async () => {
+      expect((await runtime.conversation(bot.id)).activity.state).toBe("interrupted");
+    });
+    expect(claude.opened).toHaveLength(1);
+  });
+
+  it("interrupts and retires wedged turns after idleTimeoutMs, resets on activity, and pauses while awaiting human input", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    cleanups.push(() => {
+      vi.useRealTimers();
+    });
+
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-idle-watchdog-"));
+    const store = new Store(":memory:");
+    const files = fileSigner(store.files.fileKeys());
+    const codex = new MockDriver("codex");
+    const drivers = { codex };
+    store.accounts.user({ id: "alice", name: "Alice", email: "alice@example.net" });
+    store.managedBots.upsertCredential({
+      id: "codex-cred",
+      label: "Codex",
+      vendor: "openai",
+      kind: "subscription",
+      source: "cli_login",
+      ownerId: "alice",
+      allowedHarnesses: ["codex"],
+    });
+    const bot = store.managedBots.upsertManagedBot({
+      id: "watchdog-bot",
+      name: "Watchdog",
+      description: "",
+      harness: "codex",
+      model: "gpt-5.4",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      instructions: "Test bot",
+      credentialId: "codex-cred",
+      ownerId: "alice",
+      ownerOsUser: "",
+      shared: true,
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+
+    const coordinator = new HarnessSessionCoordinator<ActiveTurn>(store.transcripts, undefined, {
+      idleTtlMs: 60_000,
+      maxIdleSessions: 4,
+      now: Date.now,
+      sessions: store.sessions,
+    });
+    const groupCoordinator = new HarnessSessionCoordinator<GroupTurn>(
+      store.transcripts,
+      undefined,
+      { idleTtlMs: 60_000, maxIdleSessions: 4, now: Date.now },
+    );
+    const workspaceFiles = createWorkspaceFileStore({
+      workspaceRoot: dir,
+      files,
+      getBot: (id) => (id === bot.id ? bot : undefined),
+      requireBot: () => bot,
+      effectiveOsUserFor: () => undefined,
+      isDeleting: () => false,
+      isClosed: () => false,
+      assertOpen: () => {},
+      trackPreparation: (_id, work) => work,
+    });
+    const launchPolicy = createLaunchPolicy({
+      store,
+      drivers,
+      authRoot: workspaceFiles.authRoot,
+      extraEnvForBot: () => ({}),
+    });
+    const promptBuilder = createPromptBuilder({
+      store,
+      drivers,
+      imageGenerationAvailable: false,
+      isDeleting: () => false,
+    });
+    const nativeVault = createNativeVaultService({ store, requireBot: () => bot });
+    const engine = createTurnEngine({
+      store,
+      runtimeId: "harness",
+      eventPrefix: "harness:",
+      coordinator,
+      groupCoordinator,
+      launchPolicy,
+      workspaceFiles,
+      promptBuilder,
+      nativeVault,
+      prepareMcpServersFor: async () => [],
+      getBot: (id) => (id === bot.id ? bot : undefined),
+      isClosed: () => false,
+      isDeleting: () => false,
+      backgroundMaintenance: false,
+      scheduleMaintenance: () => {},
+      trackPreparation: (_id, work) => work,
+      version: (id) => `b:0:${store.queue.version(id)}`,
+      changed: () => {},
+      structural: () => {},
+      notifyTurnFollowers: () => {},
+      rosterChanged: () => {},
+      logStage: createStageLogger(),
+      idleTimeoutMs: 100,
+    });
+
+    cleanups.push(async () => {
+      nativeVault.close();
+      await coordinator.close();
+      await groupCoordinator.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const flush = async () => {
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    // 1. Activity resets the timer; prolonged silence interrupts and retires the session.
+    store.queue.enqueue({
+      botId: bot.id,
+      requestId: "wd-1",
+      senderId: "alice",
+      senderName: "Alice",
+      text: "Hello",
+      files: [],
+    });
+    const turn1 = engine.drain(bot.id)!;
+    await flush();
+    const s1 = codex.opened[0]!;
+    await vi.advanceTimersByTimeAsync(70);
+    s1.emit({ type: "text.delta", turnId: turn1.runId, delta: "Working" });
+    await vi.advanceTimersByTimeAsync(70);
+    expect(s1.interrupted).toBe(false);
+    expect(s1.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(40);
+    await flush();
+    expect(s1.interrupted).toBe(true);
+    expect(s1.closed).toBe(true);
+    expect(engine.activity(bot).state).toBe("interrupted");
+
+    // 2. Pauses while awaiting a question, then times out after the question is cleared.
+    store.queue.enqueue({
+      botId: bot.id,
+      requestId: "wd-2",
+      senderId: "alice",
+      senderName: "Alice",
+      text: "Ask me something",
+      files: [],
+    });
+    const turn2 = engine.drain(bot.id, true)!;
+    await flush();
+    const s2 = codex.opened[1]!;
+    s2.emit({
+      type: "question.asked",
+      turnId: turn2.runId,
+      requestId: "q1",
+      prompt: "Pick one",
+      questions: [{ id: "opt", question: "Color?" }],
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(s2.interrupted).toBe(false);
+    expect(s2.closed).toBe(false);
+    turn2.questions.clear();
+    await vi.advanceTimersByTimeAsync(300);
+    await flush();
+    expect(s2.interrupted).toBe(true);
+    expect(s2.closed).toBe(true);
+
+    // 3. Pauses while awaiting a pending confirmation, then times out once decided.
+    store.queue.enqueue({
+      botId: bot.id,
+      requestId: "wd-3",
+      senderId: "alice",
+      senderName: "Alice",
+      text: "Confirm action",
+      files: [],
+    });
+    engine.drain(bot.id, true);
+    await flush();
+    const s3 = codex.opened[2]!;
+    const confirmation = store.confirmations.createPending({
+      botId: bot.id,
+      kind: "send_email",
+      title: "Send email",
+      summary: "Confirm send",
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(s3.interrupted).toBe(false);
+    store.confirmations.decide(bot.id, confirmation.id, "approved", "alice");
+    await vi.advanceTimersByTimeAsync(300);
+    await flush();
+    expect(s3.interrupted).toBe(true);
+    expect(s3.closed).toBe(true);
   });
 });

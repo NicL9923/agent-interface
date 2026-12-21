@@ -10,6 +10,7 @@ import {
   botIdFor,
   reasoningLevels,
   serviceTiers,
+  type Avatar,
   type Bot,
   type BotInput,
   type RequireCapability,
@@ -21,13 +22,14 @@ import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { assistantNotFoundError, visible, type Roster } from "./bot-access.js";
 import { assertRoutinesStayPrivate, serialDelivery } from "./collaboration.js";
+import { assertCredentialSelectableBy } from "./credential-policy.js";
 import { httpError } from "./http-error.js";
 import { avatar, botSaveRequest, id } from "./schemas.js";
 import { ALL_TALK_VOICES } from "../shared/voice.js";
 import type { Store } from "./store.js";
 import { readRoster } from "./runtime-snapshot.js";
 import type { RosterPresentation } from "./store-presentation.js";
-import { endCheckInsBeforeSharing } from "./main-assistant.js";
+import { assertMainShareConfirmed, clearMainAssistantAfterSharing } from "./main-assistant.js";
 
 /** Marks a row unread when its latest message is newer than this person's last read of the chat. */
 function withUnread(bot: Bot, readAt: number | undefined): Bot {
@@ -150,6 +152,72 @@ function withOwner(input: BotInput, ownerId: string | undefined): BotInput & { o
   return ownerId && asksForNativeHarness(input.harness) ? { ...input, ownerId } : input;
 }
 
+export interface CreateBotWithPresentationOptions {
+  id: string;
+  userId: string;
+  input: BotInput & { ownerId?: string };
+  presentation: { shared: boolean; ownerId?: string; avatar?: Avatar };
+}
+
+/**
+ * Checks name uniqueness and routine privacy, records sharing before the runtime creates the
+ * profile, handles incomplete creation and rollback, and refreshes roster and directory caches.
+ */
+export async function createBotWithPresentation(
+  collaborators: {
+    runtime: Runtime;
+    store: Store;
+    roster: Roster;
+    directory?: BotDirectory;
+  },
+  options: CreateBotWithPresentationOptions,
+): Promise<Bot> {
+  const { runtime, store, roster, directory } = collaborators;
+  const { id, userId, input, presentation } = options;
+  // A room may still list an earlier assistant with this ID, which the new one would open again.
+  // Checked and created in one turn with the other changes that decide who reads routine posts.
+  const bot = await serialDelivery(store, async () => {
+    if (await roster.has(id))
+      throw httpError(409, "An assistant with this name already exists. Choose another name.");
+    await assertRoutinesStayPrivate(runtime, store, userId, id, presentation);
+    const prior = store.presentations.presentation(id);
+    const version = store.presentations.swapPresentation(id, prior, presentation);
+    let saved: Bot;
+    try {
+      saved = await runtime.saveBot(withOwner(input, presentation.ownerId));
+    } catch (error) {
+      // If the runtime created the profile and then failed to remove it, it stays the creator's.
+      if (error instanceof IncompleteCreationError) {
+        const created = error.createdBotId;
+        if (created !== id) {
+          if (version !== false) store.presentations.restorePresentation(id, version, prior);
+          store.presentations.savePresentation(created, presentation);
+        } else if (presentation.avatar) {
+          store.presentations.savePresentation(created, presentation);
+        }
+        roster.forget();
+        throw httpError(
+          502,
+          `WildBots created ${input.name} but could not finish setting it up. It exists${input.shared ? "" : " and stays your personal assistant"}; review it in its settings.`,
+          { expose: true, code: "created_incomplete" },
+        );
+      }
+      if (version !== false) store.presentations.restorePresentation(id, version, prior);
+      throw error;
+    }
+    // A runtime that names it differently still gets its record; avatar is stored after swapPresentation.
+    if (saved.id !== id) {
+      if (version !== false) store.presentations.restorePresentation(id, version, prior);
+      store.presentations.savePresentation(saved.id, presentation);
+    } else if (presentation.avatar) {
+      store.presentations.savePresentation(saved.id, presentation);
+    }
+    roster.forget();
+    return saved;
+  });
+  return directory ? directory.decorate(directory.remember(bot), userId) : bot;
+}
+
 /** Creating, reading, changing and deleting assistants, with their avatar, inference and skills. */
 export function installBotRoutes(
   app: FastifyInstance,
@@ -215,50 +283,19 @@ export function installBotRoutes(
     },
     async (req, body) => {
       const { confirmPrivate: _, confirmMainCleared: __, ...input } = body;
-      const next = { shared: input.shared, ownerId: input.shared ? undefined : signedIn(req).id };
+      const userId = signedIn(req).id;
+      if (input.credentialId !== undefined)
+        assertCredentialSelectableBy(store, input.credentialId, userId);
+      const next = { shared: input.shared, ownerId: input.shared ? undefined : userId };
       // Its sharing is recorded before the runtime creates it, so a personal one is never briefly
       // public and a recreated ID never inherits an old record. An existing assistant's is never touched.
       const id = botIdFor(input.name);
       // A name of only emoji or punctuation makes no ID, so the runtime would get no valid assistant ID.
       if (!id) throw new InvalidInput(assistantNameMessage, "assistant_name_invalid");
-      if (await roster.has(id))
-        throw httpError(409, "An assistant with this name already exists. Choose another name.");
-      // A room may still list an earlier assistant with this ID, which the new one would open again.
-      // Checked and created in one turn with the other changes that decide who reads routine posts.
-      const bot = await serialDelivery(store, async () => {
-        await assertRoutinesStayPrivate(runtime, store, signedIn(req).id, id, next);
-        const prior = store.presentations.presentation(id);
-        const version = store.presentations.swapPresentation(id, prior, next);
-        let bot;
-        try {
-          bot = await runtime.saveBot(withOwner(input, next.ownerId));
-        } catch (error) {
-          // If the runtime created the profile and then failed to remove it, it stays the creator's.
-          if (error instanceof IncompleteCreationError) {
-            const created = error.createdBotId;
-            if (created !== id) {
-              if (version !== false) store.presentations.restorePresentation(id, version, prior);
-              store.presentations.savePresentation(created, next);
-            }
-            roster.forget();
-            throw httpError(
-              502,
-              `WildBots created ${input.name} but could not finish setting it up. It exists${input.shared ? "" : " and stays your personal assistant"}; review it in its settings.`,
-              { expose: true, code: "created_incomplete" },
-            );
-          }
-          if (version !== false) store.presentations.restorePresentation(id, version, prior);
-          throw error;
-        }
-        // A runtime that names it differently still gets its record.
-        if (bot.id !== id) {
-          if (version !== false) store.presentations.restorePresentation(id, version, prior);
-          store.presentations.savePresentation(bot.id, next);
-        }
-        return bot;
-      });
-      roster.forget();
-      return directory.decorate(directory.remember(bot), signedIn(req).id);
+      return createBotWithPresentation(
+        { runtime, store, roster, directory },
+        { id, userId, input, presentation: next },
+      );
     },
   );
   apiRoute(app, "GET /bots/:id", {}, async (req) => {
@@ -275,6 +312,8 @@ export function installBotRoutes(
     // person saving it. Claiming one everyone could see hides it from them, so it needs a yes.
     const id = req.params.id,
       userId = signedIn(req).id;
+    if (input.credentialId !== undefined)
+      assertCredentialSelectableBy(store, input.credentialId, userId);
     const previous = store.presentations.presentation(id);
     // Another member may have made it theirs since this request was let in.
     if (!visible(previous, userId)) throw assistantNotFoundError();
@@ -285,13 +324,14 @@ export function installBotRoutes(
         { code: "private_confirmation_required" },
       );
     // Only its owner can share a personal assistant, so only their main assistant can end this way.
-    if (input.shared && previous.shared === false && previous.ownerId === userId)
-      await endCheckInsBeforeSharing(store, runtime, userId, id, confirmMainCleared);
+    const sharingOwnedPrivate =
+      input.shared && previous.shared === false && previous.ownerId === userId;
     // Claim the new sharing before changing anything, and only if nobody changed it first.
     const next = { shared: input.shared, ownerId: input.shared ? undefined : userId };
     let bot;
     try {
       bot = await serialDelivery(store, async () => {
+        if (sharingOwnedPrivate) assertMainShareConfirmed(store, userId, id, confirmMainCleared);
         await assertRoutinesStayPrivate(runtime, store, userId, id, next);
         const version = store.presentations.swapPresentation(id, previous, next);
         if (version === false)
@@ -301,12 +341,15 @@ export function installBotRoutes(
             { code: "sharing_changed" },
           );
         // A failed save puts sharing back only if no later save has changed it since.
+        let saved;
         try {
-          return await runtime.saveBot(withOwner(input, next.ownerId), id);
+          saved = await runtime.saveBot(withOwner(input, next.ownerId), id);
         } catch (error) {
           store.presentations.restorePresentation(id, version, previous);
           throw error;
         }
+        if (sharingOwnedPrivate) await clearMainAssistantAfterSharing(store, runtime, userId, id);
+        return saved;
       });
     } finally {
       roster.forget();

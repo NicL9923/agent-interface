@@ -159,6 +159,7 @@ public enum InboundMessage: Equatable, Sendable {
   case welcome(protocolVersion: Int)
   case invoke(Invocation)
   case malformedInvoke(MalformedInvocation)
+  case cancel(id: String)
   case ack(id: String)
   case revoked
   /// Valid JSON the app does not act on, such as an unknown type from a newer server.
@@ -182,6 +183,11 @@ public enum LinkCodec {
     case "ack"?:
       guard let id = fields["id"]?.stringValue, !id.isEmpty else { return .ignored(reason: "ack without an id") }
       return .ack(id: id)
+    case "cancel"?:
+      guard let id = fields["id"]?.stringValue, !id.isEmpty, id.utf16.count <= maxInvocationIdLength else {
+        return .ignored(reason: "cancel without a usable id")
+      }
+      return .cancel(id: id)
     case "revoked"?:
       return .revoked
     case "invoke"?:
@@ -248,6 +254,15 @@ public enum ScreenPermission: String, Sendable, Codable {
   case granted, denied, unknown
 }
 
+/// Wire limits matching `stateSchema` in `src/server/mac-link.ts`.
+public enum StateLimits {
+  public static let maxFolders = 64
+  public static let maxFolderNameLength = 200
+  public static let maxFolderPathLength = 4096
+  public static let maxGrants = 200
+  public static let maxAssistantIdLength = 200
+}
+
 /// What the Mac tells the server about itself in `hello` and `state`.
 public struct MacState: Equatable, Sendable {
   public struct Folder: Equatable, Sendable {
@@ -283,11 +298,20 @@ public struct MacState: Equatable, Sendable {
   }
 
   public var json: JSONValue {
-    .object([
+    let validFolders = folders.lazy
+      .filter {
+        !$0.name.isEmpty && $0.name.utf16.count <= StateLimits.maxFolderNameLength
+          && !$0.path.isEmpty && $0.path.utf16.count <= StateLimits.maxFolderPathLength
+      }
+      .prefix(StateLimits.maxFolders)
+    let validGrants = grants.lazy
+      .filter { !$0.assistantId.isEmpty && $0.assistantId.utf16.count <= StateLimits.maxAssistantIdLength }
+      .prefix(StateLimits.maxGrants)
+    return .object([
       "paused": .bool(paused), "screenLocked": .bool(screenLocked), "screenPermission": .string(screenPermission.rawValue),
-      "folders": .array(folders.map { ["name": .string($0.name), "path": .string($0.path)] }),
+      "folders": .array(validFolders.map { ["name": .string($0.name), "path": .string($0.path)] }),
       "grants": .array(
-        grants.map {
+        validGrants.map {
           [
             "assistantId": .string($0.assistantId), "abilities": .array($0.abilities.map { .string($0.rawValue) }),
             "unattended": .bool($0.unattended),

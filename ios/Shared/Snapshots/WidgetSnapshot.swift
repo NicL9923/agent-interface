@@ -19,14 +19,16 @@ struct WidgetSnapshot: Codable, Equatable {
     var approvalId: String? = nil
     /// Active run ID when the assistant is working so widgets/Watch only stop the exact run displayed.
     var runId: String? = nil
-    var needsAttention: Bool { activity == "waiting" || activity == "blocked" }
+    var hasPendingApproval: Bool { approvalId.map { !$0.isEmpty } ?? false }
+    var needsAttention: Bool { activity == "waiting" || activity == "blocked" || hasPendingApproval }
     var isWorking: Bool { activity == "thinking" || activity == "working" }
     /// Idle and disconnected have no phase of their own; the row shows the last message instead.
     var phase: ActivityPhase? {
       activity == "idle" || activity == "disconnected" ? nil : ActivityPhase(rawValue: activity) ?? .unknown
     }
     var status: String? {
-      switch activity {
+      if hasPendingApproval && isWorking { return "Needs approval" }
+      return switch activity {
       case "idle": nil
       case "thinking": "Thinking"
       case "working": "Working"

@@ -16,6 +16,7 @@ final class WebSocketConnection: NSObject, LinkSocket, URLSessionWebSocketDelega
   private var session: URLSession?
   private var task: URLSessionWebSocketTask?
   private var opening: CheckedContinuation<Void, Error>?
+  private var openCancelled = false
   private var closeCode: Int?
 
   func open(url: URL, authorization: String) async throws {
@@ -34,10 +35,61 @@ final class WebSocketConnection: NSObject, LinkSocket, URLSessionWebSocketDelega
       self.session = session
       self.task = task
     }
-    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      lock.withLock { opening = continuation }
-      task.resume()
+    do {
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+          let cancelNow: Bool = lock.withLock {
+            if openCancelled {
+              self.session = nil
+              self.task = nil
+              return true
+            }
+            opening = continuation
+            return false
+          }
+          if cancelNow {
+            session.invalidateAndCancel()
+            continuation.resume(throwing: CancellationError())
+            return
+          }
+          task.resume()
+        }
+      } onCancel: {
+        self.cancelOpen()
+      }
+    } catch {
+      let oldSession = lock.withLock { () -> URLSession? in
+        defer {
+          opening = nil
+          self.session = nil
+          self.task = nil
+        }
+        return self.session
+      }
+      oldSession?.invalidateAndCancel()
+      throw error
     }
+  }
+
+  private func cancelOpen() {
+    let (continuation, oldTask, oldSession) = lock.withLock {
+      () -> (CheckedContinuation<Void, Error>?, URLSessionWebSocketTask?, URLSession?) in
+      openCancelled = true
+      guard let cont = opening else { return (nil, nil, nil) }
+      opening = nil
+      defer {
+        self.task = nil
+        self.session = nil
+      }
+      return (cont, self.task, self.session)
+    }
+    oldTask?.cancel(with: .normalClosure, reason: nil)
+    oldSession?.invalidateAndCancel()
+    continuation?.resume(throwing: CancellationError())
+  }
+
+  private func resolvedCloseCode(for task: URLSessionWebSocketTask) -> Int? {
+    lock.withLock { closeCode } ?? (task.closeCode == .invalid ? nil : task.closeCode.rawValue)
   }
 
   func send(_ text: String) async throws {
@@ -45,7 +97,7 @@ final class WebSocketConnection: NSObject, LinkSocket, URLSessionWebSocketDelega
     do {
       try await task.send(.string(text))
     } catch {
-      throw LinkClosed(code: lock.withLock { closeCode })
+      throw LinkClosed(code: resolvedCloseCode(for: task))
     }
   }
 
@@ -56,8 +108,7 @@ final class WebSocketConnection: NSObject, LinkSocket, URLSessionWebSocketDelega
       do {
         message = try await task.receive()
       } catch {
-        let code = lock.withLock { closeCode } ?? (task.closeCode == .invalid ? nil : task.closeCode.rawValue)
-        throw LinkClosed(code: code)
+        throw LinkClosed(code: resolvedCloseCode(for: task))
       }
       switch message {
       case .string(let text): return text
@@ -79,7 +130,13 @@ final class WebSocketConnection: NSObject, LinkSocket, URLSessionWebSocketDelega
   }
 
   func close(code: Int) {
-    let (task, session) = lock.withLock { (self.task, self.session) }
+    let (task, session) = lock.withLock { () -> (URLSessionWebSocketTask?, URLSession?) in
+      defer {
+        self.task = nil
+        self.session = nil
+      }
+      return (self.task, self.session)
+    }
     task?.cancel(with: URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure, reason: nil)
     session?.finishTasksAndInvalidate()
   }
@@ -102,10 +159,16 @@ final class WebSocketConnection: NSObject, LinkSocket, URLSessionWebSocketDelega
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-    let (continuation, code) = lock.withLock { () -> (CheckedContinuation<Void, Error>?, Int?) in
-      defer { opening = nil }
-      return (opening, closeCode)
+    let (continuation, code, oldSession) = lock.withLock { () -> (CheckedContinuation<Void, Error>?, Int?, URLSession?) in
+      defer {
+        opening = nil
+        self.session = nil
+        self.task = nil
+      }
+      return (opening, closeCode, self.session)
     }
+    // Break URLSession's strong retain on its delegate so failed reconnects do not leak.
+    (oldSession ?? session).invalidateAndCancel()
     // Only a close code ends the link. An HTTP error before the upgrade, which a proxy may
     // produce for its own reasons, is retried and never deletes the credential.
     continuation?.resume(throwing: LinkClosed(code: code))

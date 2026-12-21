@@ -37,7 +37,9 @@ export function RoutineResults({
       request("GET /bots/:botId/routines/:routineId/results", { params, signal }),
     onData: (value) =>
       setSelected((current) =>
-        value.some((run) => run.id === current) ? current : value[0]?.id || "",
+        current && (current === resultId || value.some((run) => run.id === current))
+          ? current
+          : value[0]?.id || "",
       ),
   });
   const output = useResource(
@@ -97,6 +99,11 @@ export function RoutineResults({
           <label>
             Run
             <NativeSelect value={selected} onChange={(event) => setSelected(event.target.value)}>
+              {selected && !runs.some((run) => run.id === selected) && (
+                <option key={selected} value={selected}>
+                  Saved run
+                </option>
+              )}
               {runs.map((run) => (
                 <option key={run.id} value={run.id}>
                   {(run.startedAt && formatWhen(run.startedAt)) || run.title}

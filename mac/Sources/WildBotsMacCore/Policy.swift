@@ -82,8 +82,10 @@ public struct KnownAssistant: Equatable, Sendable, Codable, Identifiable, Hashab
 public enum ProtectedPaths {
   public static let appSupportName = "dev.agentinterface.mac"
   public static let patterns: [[String]] = [
-    [".ssh"], [".gnupg"], [".aws"], [".netrc"], [".config", "gh"], [".config", "gcloud"], [".azure"], [".kube"],
-    [".docker"], [".git-credentials"], ["Keychains"], [".mozilla"],
+    [".ssh"], [".gnupg"], [".aws"], [".gcloud"], [".netrc"],
+    [".config", "gh"], [".config", "gcloud"], [".config", "git", "credentials"],
+    [".cargo", "credentials"], [".cargo", "credentials.toml"],
+    [".azure"], [".kube"], [".docker"], [".git-credentials"], ["Keychains"], [".mozilla"],
     ["Library", "Mail"], ["Library", "Messages"], ["Library", "Safari"], ["Library", "Cookies"],
     ["Library", "LaunchAgents"], ["Library", "LaunchDaemons"],
     ["Library", "Application Support", "Google", "Chrome"],
@@ -123,6 +125,8 @@ public enum FolderValidator {
     case volumeRoot
     case protected(String)
     case unsupportedCharacters
+    case pathTooLong
+    case nameTooLong
 
     public var description: String {
       switch self {
@@ -134,6 +138,8 @@ public enum FolderValidator {
       case .volumeRoot: return "A whole disk cannot be added. Choose a folder on it."
       case .protected(let pattern): return "Folders under \(pattern) hold credentials and cannot be added."
       case .unsupportedCharacters: return "Folders whose path has quotes or control characters cannot be added."
+      case .pathTooLong: return "Folder paths must be at most \(StateLimits.maxFolderPathLength) characters."
+      case .nameTooLong: return "Folder names must be at most \(StateLimits.maxFolderNameLength) characters."
       }
     }
   }
@@ -160,6 +166,13 @@ public enum FolderValidator {
   public static func check(_ resolved: String, home: String) -> Result<String, Refusal> {
     if resolved.unicodeScalars.contains(where: { $0 == "\"" || $0.value < 0x20 || $0.value == 0x7f }) {
       return .failure(.unsupportedCharacters)
+    }
+    if resolved.utf16.count > StateLimits.maxFolderPathLength {
+      return .failure(.pathTooLong)
+    }
+    let name = (resolved as NSString).lastPathComponent
+    if name.utf16.count > StateLimits.maxFolderNameLength {
+      return .failure(.nameTooLong)
     }
     let components = pathComponents(resolved)
     let homeComponents = pathComponents(home)

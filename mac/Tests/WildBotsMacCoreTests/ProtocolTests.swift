@@ -105,6 +105,55 @@ final class ProtocolTests: XCTestCase {
     XCTAssertFalse(value.serialized.contains("\n"))
   }
 
+  func testDecodesCancelAndIgnoresMalformedCancel() {
+    XCTAssertEqual(LinkCodec.decode(#"{"type":"cancel","id":"inv-42"}"#), .cancel(id: "inv-42"))
+    let overlong = String(repeating: "a", count: maxInvocationIdLength + 1)
+    for bad in [#"{"type":"cancel"}"#, #"{"type":"cancel","id":""}"#, #"{"type":"cancel","id":"\#(overlong)"}"#] {
+      guard case .ignored(let reason) = LinkCodec.decode(bad) else {
+        XCTFail("\(bad) was not ignored")
+        continue
+      }
+      XCTAssertTrue(reason.contains("cancel without a usable id"), "\(bad): \(reason)")
+    }
+  }
+
+  func testMacStateSerializationEnforcesServerCaps() {
+    let exactFolders = (0..<StateLimits.maxFolders).map {
+      MacState.Folder(
+        name: String(repeating: "n", count: $0 == 0 ? StateLimits.maxFolderNameLength : 1),
+        path: "/" + String(repeating: "p", count: $0 == 0 ? StateLimits.maxFolderPathLength - 1 : 2))
+    }
+    let invalidFolders = [
+      MacState.Folder(name: "", path: "/ok"),
+      MacState.Folder(name: String(repeating: "n", count: StateLimits.maxFolderNameLength + 1), path: "/ok"),
+      MacState.Folder(name: "ok", path: ""),
+      MacState.Folder(name: "ok", path: "/" + String(repeating: "p", count: StateLimits.maxFolderPathLength)),
+    ]
+    let exactGrants = (0..<StateLimits.maxGrants).map {
+      MacState.Grant(
+        assistantId: $0 == 0 ? String(repeating: "a", count: StateLimits.maxAssistantIdLength) : "a\($0)",
+        abilities: [.filesRead], unattended: false)
+    }
+    let invalidGrants = [
+      MacState.Grant(assistantId: "", abilities: [.run], unattended: false),
+      MacState.Grant(assistantId: String(repeating: "a", count: StateLimits.maxAssistantIdLength + 1), abilities: [.run], unattended: false),
+    ]
+    let state = MacState(
+      paused: false, screenLocked: false, screenPermission: .granted,
+      folders: invalidFolders + exactFolders + [MacState.Folder(name: "extra", path: "/extra")],
+      grants: invalidGrants + exactGrants + [MacState.Grant(assistantId: "extra", abilities: [], unattended: false)])
+    let json = state.json
+    let folders = json["folders"]?.arrayValue ?? []
+    let grants = json["grants"]?.arrayValue ?? []
+    XCTAssertEqual(folders.count, StateLimits.maxFolders)
+    XCTAssertEqual(folders.first?["name"]?.stringValue?.utf16.count, StateLimits.maxFolderNameLength)
+    XCTAssertEqual(folders.first?["path"]?.stringValue?.utf16.count, StateLimits.maxFolderPathLength)
+    XCTAssertFalse(folders.contains { $0["name"] == "extra" })
+    XCTAssertEqual(grants.count, StateLimits.maxGrants)
+    XCTAssertEqual(grants.first?["assistantId"]?.stringValue?.utf16.count, StateLimits.maxAssistantIdLength)
+    XCTAssertFalse(grants.contains { $0["assistantId"] == "extra" })
+  }
+
   func testOutcomeRoundTripsThroughJSONAndRejectsUnknownCodes() {
     let outcome = ActionOutcome.failure(ActionError(.hardLink, "two names"))
     XCTAssertEqual(ActionOutcome(json: outcome.json), outcome)

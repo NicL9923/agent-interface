@@ -101,6 +101,8 @@ export type ActiveTurn = {
   resumedSession?: boolean;
   resumeFallbackAttempted?: boolean;
   syncedSnapshot?: DynamicContextSnapshot;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  idlePaused?: boolean;
 };
 
 export type GroupTurn = {
@@ -108,6 +110,9 @@ export type GroupTurn = {
   promptSeq: number;
   onEvent?: (event: HarnessEvent) => void;
 };
+
+/** Default inactivity watchdog timeout (ms) before a wedged interactive turn is interrupted and retired. */
+export const DEFAULT_TURN_IDLE_TIMEOUT_MS = 12 * 60_000;
 
 const HANDOFF_DEPTH_RE = /^handoff:d(\d+):/;
 
@@ -168,6 +173,8 @@ export interface TurnEngineOptions {
   rosterChanged: () => void;
   onTurnUsage?: (entry: HarnessTurnUsage) => void;
   logStage: StageLogger;
+  /** Inactivity watchdog timeout (ms) for interactive turns. Default 12 minutes. */
+  idleTimeoutMs?: number;
 }
 
 export function createTurnEngine({
@@ -194,6 +201,7 @@ export function createTurnEngine({
   rosterChanged,
   onTurnUsage,
   logStage,
+  idleTimeoutMs = DEFAULT_TURN_IDLE_TIMEOUT_MS,
 }: TurnEngineOptions) {
   const collectedTurns = new Map<string, CollectedTurn>();
   const eventId = (runId: string) =>
@@ -319,9 +327,93 @@ export function createTurnEngine({
     };
   }
 
+  const isAwaitingHuman = (turn: ActiveTurn) =>
+    turn.questions.size > 0 ||
+    nativeVault.hasPending(turn.bot.id) ||
+    store.confirmations.listPendingForBots([turn.bot.id], 1).length > 0;
+
+  function clearIdleTimer(turn: ActiveTurn) {
+    if (turn.idleTimer !== undefined) {
+      clearTimeout(turn.idleTimer);
+      turn.idleTimer = undefined;
+    }
+  }
+
+  function onIdleTimeout(turn: ActiveTurn) {
+    const botId = turn.bot.id;
+    if (isClosed() || turn.stopping || active(botId) !== turn) return;
+    turn.stopping = true;
+    clearIdleTimer(turn);
+    logStage(
+      "warn",
+      {
+        botId,
+        stage: "turn.idle_timeout",
+        error: new Error(`Turn ${turn.runId} idle for ${idleTimeoutMs}ms`),
+      },
+      "Turn timed out waiting for harness activity",
+    );
+    const session = turn.sessionId ? coordinator.session(botId) : undefined;
+    if (session) {
+      try {
+        void Promise.resolve(session.interrupt(turn.runId)).catch((error: unknown) => {
+          logStage(
+            "warn",
+            { botId, stage: "turn.idle_timeout.interrupt", error },
+            "Failed to interrupt idle harness turn",
+          );
+        });
+      } catch (error: unknown) {
+        logStage(
+          "warn",
+          { botId, stage: "turn.idle_timeout.interrupt", error },
+          "Failed to interrupt idle harness turn",
+        );
+      }
+    }
+    finish(turn, "interrupted", "The harness stopped responding during the reply.");
+    void coordinator.retireSession(botId).catch((error: unknown) => {
+      logStage(
+        "warn",
+        { botId, stage: "turn.idle_timeout.retire", error },
+        "Failed to retire idle harness session",
+      );
+    });
+  }
+
+  function scheduleIdleTimer(turn: ActiveTurn) {
+    clearIdleTimer(turn);
+    if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return;
+    if (isClosed() || turn.stopping || active(turn.bot.id) !== turn) return;
+    const timer = setTimeout(() => {
+      turn.idleTimer = undefined;
+      if (isClosed() || turn.stopping || active(turn.bot.id) !== turn) return;
+      if (isAwaitingHuman(turn)) {
+        // Keep the turn alive while waiting on a person and grant a full fresh window once answered.
+        turn.idlePaused = true;
+        scheduleIdleTimer(turn);
+        return;
+      }
+      if (turn.idlePaused) {
+        turn.idlePaused = false;
+        scheduleIdleTimer(turn);
+        return;
+      }
+      onIdleTimeout(turn);
+    }, idleTimeoutMs);
+    timer.unref?.();
+    turn.idleTimer = timer;
+  }
+
+  function resetIdleTimer(turn: ActiveTurn) {
+    turn.idlePaused = false;
+    scheduleIdleTimer(turn);
+  }
+
   function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
     const botId = turn.bot.id;
     if (active(botId) !== turn) return;
+    clearIdleTimer(turn);
     turn.redactStream = undefined;
     // Flush held-back trailing non-secret text only on normal completion; interrupted or failed turns
     // keep withheld trailing prefixes out of the transcript so a cut-off secret prefix is never saved.
@@ -511,6 +603,7 @@ export function createTurnEngine({
     turn.usage = createTurnUsage();
     turn.reply.reasoning = undefined;
     turn.activity.state = "thinking";
+    resetIdleTimer(turn);
     void trackPreparation(
       turn.bot.id,
       coordinator
@@ -530,6 +623,42 @@ export function createTurnEngine({
     return true;
   }
 
+  function tryFallback(turn: ActiveTurn, failureMessage?: string): boolean {
+    if (isClosed() || turn.stopping) return false;
+    const target = launchPolicy.fallbackAfterFailure(
+      turn.bot,
+      failureMessage,
+      Boolean(turn.fallbackAttempted),
+    );
+    if (!target || !canRetry(turn)) return false;
+    turn.fallbackAttempted = true;
+    emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
+    turn.rawText = "";
+    turn.rawReasoning = "";
+    turn.lastProgress = undefined;
+    turn.usage = createTurnUsage();
+    turn.reply.reasoning = undefined;
+    turn.activity.state = "thinking";
+    resetIdleTimer(turn);
+    void trackPreparation(
+      turn.bot.id,
+      coordinator
+        .retireSession(turn.bot.id)
+        .catch((error: unknown) => {
+          logStage(
+            "warn",
+            { botId: turn.bot.id, stage: "session.retire", error },
+            "Failed to retire session during fallback",
+          );
+        })
+        .then(() => {
+          if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
+            return prepareTurn(turn, target);
+        }),
+    );
+    return true;
+  }
+
   function terminal(turn: ActiveTurn, event: Terminal) {
     if (turn.stopping) return;
     if (
@@ -544,38 +673,7 @@ export function createTurnEngine({
       if (tryResumeFallback(turn, event.type === "turn.failed" && event.resumeFailed === true))
         return;
       const failureMessage = event.type === "turn.failed" ? event.message : undefined;
-      const target = launchPolicy.fallbackAfterFailure(
-        turn.bot,
-        failureMessage,
-        Boolean(turn.fallbackAttempted),
-      );
-      if (target && canRetry(turn)) {
-        turn.fallbackAttempted = true;
-        emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
-        turn.rawText = "";
-        turn.rawReasoning = "";
-        turn.lastProgress = undefined;
-        turn.usage = createTurnUsage();
-        turn.reply.reasoning = undefined;
-        turn.activity.state = "thinking";
-        void trackPreparation(
-          turn.bot.id,
-          coordinator
-            .retireSession(turn.bot.id)
-            .catch((error: unknown) => {
-              logStage(
-                "warn",
-                { botId: turn.bot.id, stage: "session.retire", error },
-                "Failed to retire session during fallback",
-              );
-            })
-            .then(() => {
-              if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
-                return prepareTurn(turn, target);
-            }),
-        );
-        return;
-      }
+      if (tryFallback(turn, failureMessage)) return;
       finish(turn, "failed", "The harness reported a turn failure.");
     } else if (event.stopReason === "interrupted") {
       finish(turn, "interrupted", "The harness interrupted the reply.");
@@ -605,6 +703,7 @@ export function createTurnEngine({
   function onEvent(botId: string, turn: ActiveTurn | undefined, event: HarnessEvent) {
     if (event.type === "session.closed") {
       if (turn && event.unexpected && tryResumeFallback(turn)) return;
+      if (turn && event.unexpected && canRetry(turn) && tryFallback(turn, event.reason)) return;
       if (turn)
         finish(
           turn,
@@ -621,6 +720,7 @@ export function createTurnEngine({
         return;
       case "text.delta":
       case "reasoning.delta": {
+        resetIdleTimer(turn);
         // Keep raw accumulation private and hold back trailing prefixes of known secrets before publishing over SSE.
         turn.redactStream ??= store.secrets.streamRedactor(botId);
         let firstText = false;
@@ -640,6 +740,7 @@ export function createTurnEngine({
         return;
       }
       case "tool.started": {
+        resetIdleTimer(turn);
         if (turn.rawText.trim()) {
           const progressMessage: Message = {
             id: `harness-progress-${turn.runId}-${turn.progressSeq}`,
@@ -670,6 +771,7 @@ export function createTurnEngine({
         return;
       }
       case "tool.completed": {
+        resetIdleTimer(turn);
         const tool: ToolCall = {
           ...turn.tools.get(event.callId),
           id: event.callId,
@@ -727,6 +829,8 @@ export function createTurnEngine({
           },
         });
         turn.activity.state = "waiting";
+        turn.idlePaused = true;
+        scheduleIdleTimer(turn);
         // Question cards require an immediate conversation refetch even if the stream supports live turn rows.
         structural(botId, undefined, true);
         rosterChanged();
@@ -925,6 +1029,7 @@ export function createTurnEngine({
       questions: new Map(),
     };
     coordinator.reserve(botId, turn);
+    resetIdleTimer(turn);
     void trackPreparation(botId, prepareTurn(turn));
     changed(botId, undefined, version(botId));
     notifyTurnFollowers(botId);

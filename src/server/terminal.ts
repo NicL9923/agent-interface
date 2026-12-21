@@ -146,7 +146,7 @@ export class SystemTerminal {
   end(userId: string) {
     return this.endSession(this.sessionId(userId));
   }
-  async endSession(sessionId: string) {
+  async endSession(sessionId: string, timeoutMs = TERMINAL_END_TIMEOUT_MS) {
     if (!(await this.isAvailable()))
       throw httpError(
         409,
@@ -158,14 +158,30 @@ export class SystemTerminal {
       env: { PATH: process.env.PATH, LANG: process.env.LANG },
     });
     await new Promise<void>((resolve, reject) => {
-      child.once("error", reject);
+      let settled = false;
+      const done = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Process may have exited concurrently.
+        }
+        done(() => reject(new Error("Timed out ending terminal session")));
+      }, timeoutMs);
+      timer.unref?.();
+      child.once("error", (error) => done(() => reject(error)));
       child.once("exit", (code) =>
-        code === 0 ? resolve() : reject(new Error("Terminal could not be ended")),
+        done(() => (code === 0 ? resolve() : reject(new Error("Terminal could not be ended")))),
       );
     });
   }
   close() {
-    for (const child of this.children) child.stdin.end();
+    for (const child of this.children) stopHostChild(child);
   }
 }
 
@@ -175,6 +191,12 @@ export const TERMINAL_HISTORY_CHARS = 256 * 1024;
 export const TERMINAL_RESUME_MS = 30_000;
 /** Waiting attachments each member may hold; another detaches the one waiting longest. */
 export const TERMINAL_WAITING_PER_USER = 4;
+/** Total active attachments (waiting or held) each member may hold at once. */
+export const TERMINAL_ACTIVE_PER_USER = 8;
+/** Maximum time to wait for a tmux `--end` command before killing it. */
+export const TERMINAL_END_TIMEOUT_MS = 5_000;
+/** Grace period after ending a terminal host's stdin before escalating to SIGTERM, then SIGKILL. */
+export const TERMINAL_EXIT_GRACE_MS = 2_000;
 /** The most a terminal host line may hold before the server takes the host for broken. */
 const MAX_HOST_LINE = 256 * 1024;
 // Small appends join the last chunk, so the history stays a few dozen strings however chatty the shell.
@@ -242,7 +264,60 @@ export interface TerminalSink {
 }
 /** Who may take an attachment back: the member, through the sign-in that opened it. */
 export type TerminalOwner = { userId: string; session: string };
-type HostChild = Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout" | "stderr" | "on">;
+type HostChild = Pick<ChildProcessWithoutNullStreams, "stdin" | "stdout" | "stderr" | "on"> &
+  Partial<
+    Pick<ChildProcessWithoutNullStreams, "kill" | "exitCode" | "signalCode" | "once" | "off">
+  >;
+const stoppingChildren = new WeakSet<HostChild>();
+
+function stopHostChild(child: HostChild, graceMs = TERMINAL_EXIT_GRACE_MS) {
+  if (stoppingChildren.has(child)) return;
+  stoppingChildren.add(child);
+  try {
+    if (!child.stdin.writableEnded && !child.stdin.destroyed) child.stdin.end();
+  } catch {
+    // Stdin may already be closed.
+  }
+  if (typeof child.kill !== "function") return;
+  if (child.exitCode !== null && child.exitCode !== undefined) return;
+  if (child.signalCode !== null && child.signalCode !== undefined) return;
+
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let exited = false;
+  const clearTimers = () => {
+    clearTimeout(termTimer);
+    if (killTimer) clearTimeout(killTimer);
+  };
+  const onExit = () => {
+    exited = true;
+    clearTimers();
+  };
+  const listen = typeof child.once === "function" ? child.once.bind(child) : child.on.bind(child);
+  listen("exit", onExit);
+
+  const termTimer = setTimeout(() => {
+    if (exited) return;
+    if (child.exitCode !== null && child.exitCode !== undefined) return;
+    if (child.signalCode !== null && child.signalCode !== undefined) return;
+    try {
+      child.kill!("SIGTERM");
+    } catch {
+      return;
+    }
+    killTimer = setTimeout(() => {
+      if (exited) return;
+      if (child.exitCode !== null && child.exitCode !== undefined) return;
+      if (child.signalCode !== null && child.signalCode !== undefined) return;
+      try {
+        child.kill!("SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+    }, graceMs);
+    killTimer.unref?.();
+  }, graceMs);
+  termTimer.unref?.();
+}
 
 /**
  * One tmux client and the output it wrote. It reads the host's JSON lines, joins the output in each
@@ -305,11 +380,12 @@ export class TerminalAttachment {
   end() {
     if (!this.gone) {
       this.gone = true;
-      this.child.stdin.end();
+      stopHostChild(this.child);
     }
     this.release();
   }
-  write(line: string) {
+  write(sink: TerminalSink, line: string): boolean {
+    if (this.gone || this.sink !== sink) return true;
     return this.child.stdin.write(line);
   }
   private release() {
@@ -364,13 +440,44 @@ export class TerminalAttachments {
   private readonly open = new Map<string, TerminalAttachment>();
   // Orders waiting attachments, oldest first, even within one millisecond.
   private waits = 0;
-  constructor(private readonly options: { resumeMs?: number; waitingPerUser?: number } = {}) {}
+  constructor(
+    private readonly options: {
+      resumeMs?: number;
+      waitingPerUser?: number;
+      activePerUser?: number;
+    } = {},
+  ) {}
+  /**
+   * Reserves room for one more attachment for `userId` under `activePerUser`.
+   * Evicts the longest-waiting attachment first; returns false when all slots are actively held.
+   */
+  admit(userId: string): boolean {
+    const limit = this.options.activePerUser ?? TERMINAL_ACTIVE_PER_USER;
+    const owned = [...this.open.values()].filter(
+      (attachment) => !attachment.ended && attachment.owner.userId === userId,
+    );
+    if (owned.length < limit) return true;
+    const waiting = owned
+      .filter((attachment) => attachment.waitingSince !== undefined)
+      .sort((a, b) => a.waitingSince! - b.waitingSince!);
+    let excess = owned.length - limit + 1;
+    for (const old of waiting) {
+      if (excess <= 0) break;
+      old.end();
+      excess--;
+    }
+    return excess <= 0;
+  }
   /** Starts an attachment for `child`. Only a resumable one can be taken back. */
   start(owner: TerminalOwner, child: HostChild, resumable: boolean) {
+    if (!this.admit(owner.userId)) {
+      stopHostChild(child);
+      throw httpError(429, "Too many active terminal connections.");
+    }
     const attachment = new TerminalAttachment(owner, child, resumable, (gone) => {
       if (this.open.get(gone.id) === gone) this.open.delete(gone.id);
     });
-    if (resumable) this.open.set(attachment.id, attachment);
+    this.open.set(attachment.id, attachment);
     return attachment;
   }
   /**
@@ -382,6 +489,7 @@ export class TerminalAttachments {
     const attachment = this.open.get(stream);
     if (
       !attachment ||
+      !attachment.resumable ||
       attachment.ended ||
       attachment.owner.userId !== owner.userId ||
       attachment.owner.session !== owner.session

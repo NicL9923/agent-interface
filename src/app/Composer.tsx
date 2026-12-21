@@ -22,6 +22,7 @@ import { useDictationSession, useVoiceSlot, type Dictation } from "../components
 import { QueuePanel } from "../components/QueuePanel";
 import { TalkPanel } from "../components/TalkPanel";
 import { useTalk } from "./use-talk";
+import { useSavedMessages } from "./use-saved-messages";
 import { useStableCallback } from "./use-stable-callback";
 import { request } from "../client-api";
 import { MAX_MESSAGE_TEXT } from "../shared/api";
@@ -104,8 +105,13 @@ export function useOwnPrompts(
   userId: string | undefined,
   options?: { ownRows?: ReadonlySet<string>; privateAssistant?: boolean },
 ) {
-  const serialized = JSON.stringify(ownPrompts(messages, userId ?? "", options));
-  return useMemo(() => JSON.parse(serialized) as string[], [serialized]);
+  const ownRows = options?.ownRows;
+  const privateAssistant = options?.privateAssistant;
+  const saved = useSavedMessages(messages as Message[] | undefined);
+  return useMemo(
+    () => ownPrompts(saved, userId ?? "", { ownRows, privateAssistant }),
+    [saved, userId, ownRows, privateAssistant],
+  );
 }
 
 const cssSizesField = () =>
@@ -701,28 +707,36 @@ export const Composer = memo(function Composer({
     ? voice.state !== "idle" || !!voice.recording
     : voiceState !== "idle";
   const livePanel = <TalkPanel talk={talk} name={selected.name} />;
-  // What the message box asks of the footer. Stable, so typing never renders the footer through them.
-  const fieldSend = useStableCallback(() => {
+  const canSendState =
+    draftReady &&
+    !voicePending &&
+    pending === null &&
+    !sending &&
+    !uploading &&
+    !connectionLost &&
+    chatCap.supported &&
+    !(active && !canSendWhileActive) &&
+    !(state === "interrupted" && !reviewed);
+  const canSendNow = () => {
     const draft = readDraft();
-    const filled = Boolean(draft.text.trim() || draft.attachments.length);
-    if (
-      !(
-        voicePending ||
-        pending ||
-        draft.otherDraft ||
-        sending ||
-        uploading ||
-        connectionLost ||
-        textTooLong ||
-        !chatCap.supported ||
-        (state === "interrupted" && !reviewed) ||
-        (active && !canSendWhileActive)
-      ) &&
-      filled
-    )
+    return (
+      canSendState &&
+      draft.text.length <= MAX_MESSAGE_TEXT &&
+      !draft.otherDraft &&
+      Boolean(draft.text.trim() || draft.attachments.length)
+    );
+  };
+  const submitDraft = () => {
+    if (canSendNow()) {
       void send();
-    else if (filled) refusedForConnection();
-  });
+      return;
+    }
+    const draft = readDraft();
+    if (draft.text.trim() || draft.attachments.length) refusedForConnection();
+  };
+  const sendDisabled = !canSendState || textTooLong || !!facts.conflict || !hasContent;
+  // What the message box asks of the footer. Stable, so typing never renders the footer through them.
+  const fieldSend = useStableCallback(submitDraft);
   const fieldEdited = useStableCallback(() => {
     if (statusRef.current) setStatus("");
     dictation?.clearNotice(botId);
@@ -785,7 +799,7 @@ export const Composer = memo(function Composer({
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!voicePending && !textTooLong && !readDraft().otherDraft) void send();
+          submitDraft();
         }}
       >
         <div className="composer-extras min-h-0 min-w-0 self-stretch overflow-y-auto overscroll-contain [grid-area:extras] has-[>:not(:empty)]:px-2 has-[>:not(:empty)]:py-1">
@@ -981,20 +995,7 @@ export const Composer = memo(function Composer({
                     ? `Message exceeds ${MAX_MESSAGE_TEXT.toLocaleString("en-US")} characters.`
                     : sendReason
               }
-              disabled={
-                !draftReady ||
-                voicePending ||
-                !!facts.conflict ||
-                pending !== null ||
-                sending ||
-                uploading ||
-                connectionLost ||
-                textTooLong ||
-                !chatCap.supported ||
-                (active && !canSendWhileActive) ||
-                (state === "interrupted" && !reviewed) ||
-                !hasContent
-              }
+              disabled={sendDisabled}
             >
               <Icon
                 name={submitting ? "spinner" : "send"}

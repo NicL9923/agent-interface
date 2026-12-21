@@ -45,7 +45,7 @@ import XCTest
     let url = refreshing(with: fake) { api }
     let refreshed = await BackgroundRefresh.refreshWidgets()
     XCTAssertTrue(refreshed)
-    XCTAssertEqual(fake.lastRequest?.url?.path, "/api/bootstrap")
+    XCTAssertEqual(fake.requests.first?.url?.path, "/api/bootstrap")
     let written = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
     XCTAssertEqual(written.scope, AppStore.scope(server: fake.origin, userId: "one"), "The same scope the open app writes")
     XCTAssertEqual(written.assistants.map(\.activity), ["waiting"])
@@ -102,6 +102,114 @@ import XCTest
     let current = await BackgroundRefresh.refreshWidgets(at: { started.addingTimeInterval(120) })
     XCTAssertTrue(current)
     XCTAssertEqual(WidgetSnapshotStore.read(from: url)?.generatedAt, started.addingTimeInterval(120))
+  }
+
+  func testBackgroundRefreshPopulatesActiveRunIdsAndPendingApprovalsFromExistingEndpoints() async throws {
+    let lock = NSLock()
+    var confirmationsJSON = #"{"confirmations":[{"id":"cf-1","botId":"kitchen","botName":"Kitchen","kind":"send_email","title":"Send?","summary":"Email","status":"pending"}]}"#
+    var conversationStatus = 200
+    var conversationJSON = #"{"botId":"ranch","messages":[],"activity":{"state":"working","runId":"run-7"},"files":[]}"#
+    let fake = FakeServer { request in
+      let path = request.url?.path ?? ""
+      if path == "/api/bootstrap" {
+        return .init(body: """
+          {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
+           "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
+           "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting"},
+                   {"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"working"}],
+           "capabilities":{},"connection":{"connected":true}}
+          """)
+      }
+      if path == "/api/confirmations" {
+        return .init(body: lock.withLock { confirmationsJSON })
+      }
+      if path == "/api/bots/ranch/conversation" {
+        return lock.withLock { .init(status: conversationStatus, body: conversationJSON) }
+      }
+      return .init(body: "{}")
+    }
+    let api = fake.api()
+    let url = refreshing(with: fake) { api }
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    let firstRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0 })
+    XCTAssertTrue(firstRefreshed)
+    let first = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
+    XCTAssertEqual(first.assistants.first { $0.id == "kitchen" }?.approvalId, "cf-1")
+    XCTAssertEqual(first.assistants.first { $0.id == "ranch" }?.runId, "run-7")
+    XCTAssertEqual(fake.requests.first { $0.url?.path == "/api/bots/ranch/conversation" }?.url?.query, "turns=0&compactTools=1")
+
+    // Transient conversation failure preserves the prior same-scope runId.
+    lock.withLock { conversationStatus = 500; conversationJSON = #"{"error":"boom"}"# }
+    let fallbackRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0.addingTimeInterval(60) })
+    XCTAssertTrue(fallbackRefreshed)
+    let fallback = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
+    XCTAssertEqual(fallback.assistants.first { $0.id == "ranch" }?.runId, "run-7")
+
+    // Successful empty server responses clear stale runId and approvalId.
+    lock.withLock {
+      conversationStatus = 200
+      conversationJSON = #"{"botId":"ranch","messages":[],"activity":{"state":"working"},"files":[]}"#
+      confirmationsJSON = #"{"confirmations":[]}"#
+    }
+    let clearedRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0.addingTimeInterval(120) })
+    XCTAssertTrue(clearedRefreshed)
+    let cleared = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
+    XCTAssertNil(cleared.assistants.first { $0.id == "kitchen" }?.approvalId)
+    XCTAssertNil(cleared.assistants.first { $0.id == "ranch" }?.runId)
+  }
+
+  func testWorkingBotGetsPendingApprovalAndClearsStaleRunAcrossIdleTransition() async throws {
+    let lock = NSLock()
+    var activity = "working"
+    var runId = "run-a"
+    var confirmationsJSON = #"{"confirmations":[{"id":"cf-work","botId":"ranch","botName":"Ranch","kind":"send_email","title":"Send?","summary":"Email","status":"pending"}]}"#
+    let fake = FakeServer { request in
+      let path = request.url?.path ?? ""
+      if path == "/api/bootstrap" {
+        let currentActivity = lock.withLock { activity }
+        return .init(body: """
+          {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
+           "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
+           "bots":[{"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"\(currentActivity)"}],
+           "capabilities":{},"connection":{"connected":true}}
+          """)
+      }
+      if path == "/api/confirmations" {
+        return .init(body: lock.withLock { confirmationsJSON })
+      }
+      if path == "/api/bots/ranch/conversation" {
+        let currentRunId = lock.withLock { runId }
+        return .init(body: #"{"botId":"ranch","messages":[],"activity":{"state":"working","runId":"\#(currentRunId)"},"files":[]}"#)
+      }
+      return .init(body: "{}")
+    }
+    let api = fake.api()
+    let url = refreshing(with: fake) { api }
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    // Working-only bot still fetches /confirmations and gets both run-a and cf-work.
+    let firstRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0 })
+    XCTAssertTrue(firstRefreshed)
+    let first = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
+    XCTAssertEqual(first.assistants.first { $0.id == "ranch" }?.runId, "run-a")
+    XCTAssertEqual(first.assistants.first { $0.id == "ranch" }?.approvalId, "cf-work")
+    XCTAssertTrue(fake.requests.contains { $0.url?.path == "/api/confirmations" })
+
+    // Going idle clears run-a.
+    lock.withLock { activity = "idle"; confirmationsJSON = #"{"confirmations":[]}"# }
+    let idleRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0.addingTimeInterval(30) })
+    XCTAssertTrue(idleRefreshed)
+    let idle = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
+    XCTAssertNil(idle.assistants.first { $0.id == "ranch" }?.runId)
+    XCTAssertNil(idle.assistants.first { $0.id == "ranch" }?.approvalId)
+
+    // Next working session fetches fresh run-b instead of stale run-a.
+    lock.withLock { activity = "working"; runId = "run-b" }
+    let secondRefreshed = await BackgroundRefresh.refreshWidgets(at: { t0.addingTimeInterval(60) })
+    XCTAssertTrue(secondRefreshed)
+    let second = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
+    XCTAssertEqual(second.assistants.first { $0.id == "ranch" }?.runId, "run-b")
   }
 
   func testOnlyAWidgetRefreshPushAsksForIt() {

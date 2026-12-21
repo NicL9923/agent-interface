@@ -132,6 +132,7 @@ export class RetentionRepository {
       "SELECT id FROM outbox WHERE state<>'pending' AND created_at<? AND NOT EXISTS(SELECT 1 FROM notification_events e WHERE e.id=outbox.event_id)";
     const cutoff = now - 30 * 86400000;
     const historyCutoff = now - 90 * 86400000;
+    const usageCutoff = now - 180 * 86400000;
     return this.database.transaction(() => {
       const sessions = this.db.prepare("DELETE FROM sessions WHERE expires<=?").run(now).changes;
       this.accounts.pruneNativeAuth(now);
@@ -151,6 +152,8 @@ export class RetentionRepository {
       this.db
         .prepare("DELETE FROM approval_resolutions WHERE resolved_at<?")
         .run(now - 2 * 86400000);
+      // Aged-out events leave here instead of inside the 5-second outbox replay loop.
+      this.db.prepare("DELETE FROM notification_events WHERE created_at<?").run(cutoff);
       // Settled historical records age out after 90 days so long-lived installations stay bounded.
       this.db
         .prepare(
@@ -160,6 +163,46 @@ export class RetentionRepository {
       this.db.prepare("DELETE FROM approval_attribution WHERE created_at<?").run(historyCutoff);
       this.db.prepare("DELETE FROM retry_claims WHERE created_at<?").run(historyCutoff);
       this.db.prepare("DELETE FROM group_senders WHERE created_at<?").run(historyCutoff);
+      // Keep the 3 newest runs per routine for contextOutput plus any run referenced by saved_items.
+      this.db
+        .prepare(
+          `DELETE FROM native_routine_runs
+           WHERE status<>'running' AND started_at<?
+             AND id NOT IN (
+               SELECT keep.id FROM native_routine_runs keep
+               WHERE keep.routine_id=native_routine_runs.routine_id
+               ORDER BY keep.started_at DESC, keep.rowid DESC
+               LIMIT 3
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM saved_items s
+               WHERE json_valid(s.value)
+                 AND json_extract(s.value,'$.kind')='routine'
+                 AND json_extract(s.value,'$.botId')=native_routine_runs.bot_id
+                 AND json_extract(s.value,'$.routineId')=native_routine_runs.routine_id
+                 AND json_extract(s.value,'$.resultId')=native_routine_runs.id
+             )`,
+        )
+        .run(historyCutoff);
+      // Keep the newest completed/interrupted row per bot so latestSettlement remains accurate.
+      this.db
+        .prepare(
+          `DELETE FROM bot_queue
+           WHERE status IN ('completed','interrupted','cancelled') AND settled_at<?
+             AND id NOT IN (
+               SELECT keep.id FROM bot_queue keep
+               WHERE keep.bot_id=bot_queue.bot_id AND keep.status IN ('completed','interrupted')
+               ORDER BY keep.settled_at DESC, keep.rowid DESC
+               LIMIT 1
+             )`,
+        )
+        .run(historyCutoff);
+      // Retain native_trial_receipts and routine_trials indefinitely as compact idempotency records
+      // so a stale browser retrying a manual run's requestId never re-executes external side effects.
+      this.db
+        .prepare("DELETE FROM action_confirmations WHERE status<>'pending' AND decided_at<?")
+        .run(historyCutoff);
+      this.db.prepare("DELETE FROM turn_usage WHERE recorded_at<?").run(usageCutoff);
       // A send's idempotency record keeps its message ID; once that message has aged out or was
       // deleted, a retry of the same request could not be matched to it anyway.
       this.db

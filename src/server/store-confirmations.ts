@@ -199,6 +199,20 @@ export class ConfirmationRepository {
     return updated;
   }
 
+  expireAllPending(now = Date.now()): number {
+    const rows = this.db
+      .prepare(
+        "UPDATE action_confirmations SET status='expired',decided_at=? WHERE status='pending' RETURNING *",
+      )
+      .all(now) as ConfirmationRow[];
+    for (const row of rows) {
+      const updated = toConfirmation(row);
+      this.resolveWaiters(updated.id, updated);
+      this.emit(updated);
+    }
+    return rows.length;
+  }
+
   waitForDecision(
     id: string,
     signal?: AbortSignal,

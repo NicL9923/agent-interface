@@ -164,3 +164,122 @@ it("keeps a recipient who already has a row out of the copy when a new one joins
     payload: original.payload,
   });
 });
+
+it("falls back to managed_bots.name when botNames has no entry yet", () => {
+  const store = seeded();
+  store.managedBots.upsertCredential({
+    id: "cred-1",
+    label: "Key",
+    kind: "api_key",
+    vendor: "openai",
+    envVar: "OPENAI_KEY",
+    allowedHarnesses: ["codex"],
+  });
+  store.managedBots.upsertManagedBot({
+    id: "sage",
+    name: "Sage Helper",
+    description: "",
+    instructions: "",
+    harness: "codex",
+    model: "gpt-5",
+    provider: "openai",
+    reasoning: "",
+    speed: "",
+    ownerId: "one",
+    ownerOsUser: "",
+    shared: true,
+    credentialId: "cred-1",
+    enabledTools: [],
+    enabledSkills: [],
+    enabledMcpServers: [],
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  follow(store, "one", "sage");
+  store.events.recordEvents([done("e-sage", { botId: "sage", title: "Morning brief" })], "c");
+  const payload = JSON.parse(
+    (store.db.prepare("SELECT payload FROM outbox").get() as { payload: string }).payload,
+  );
+  expect(payload.title).toBe("Sage Helper");
+});
+
+it("loads followers once per replay and skips BEGIN IMMEDIATE when no new outbox rows are needed", () => {
+  const store = seeded();
+  follow(store, "one", "shared");
+  store.events.recordEvents([done("e1"), done("e2"), done("e3")], "c");
+  const usersSpy = vi.spyOn(store.accounts, "users");
+  const execSpy = vi.spyOn(store.db, "exec");
+  store.events.enqueueKnownEvents();
+  expect(usersSpy).toHaveBeenCalledTimes(1);
+  expect(execSpy).not.toHaveBeenCalledWith("BEGIN IMMEDIATE");
+  // Wait for a new follower to trigger a write transaction, still reading users only once.
+  usersSpy.mockClear();
+  execSpy.mockClear();
+  follow(store, "two", "shared");
+  store.events.enqueueKnownEvents();
+  expect(usersSpy).toHaveBeenCalledTimes(1);
+  expect(execSpy).toHaveBeenCalledWith("BEGIN IMMEDIATE");
+});
+
+it("leaves aged notification_events deletion to pruneRetention instead of enqueueKnownEvents", () => {
+  const store = seeded();
+  store.events.recordEvents([done("stale-event")], "c");
+  age(store, "stale-event", 31 * day);
+  store.events.enqueueKnownEvents();
+  expect(
+    store.db.prepare("SELECT id FROM notification_events WHERE id='stale-event'").get(),
+  ).toEqual({ id: "stale-event" });
+  store.retention.pruneRetention();
+  expect(
+    store.db.prepare("SELECT id FROM notification_events WHERE id='stale-event'").get(),
+  ).toBeUndefined();
+});
+
+it("batches pending notification_batch_items and delivered lookups inside deliveryGroups", () => {
+  const store = seeded();
+  const now = Date.now();
+  store.personalState.savePreferences("one", {
+    ...defaultPreferences,
+    notifications: { timezone: "UTC", batchMinutes: 5 },
+  });
+  const insert = (id: string, kind: string, ageMs: number) =>
+    store.db
+      .prepare(
+        "INSERT INTO outbox(id,event_id,user_id,payload,state,created_at) VALUES(?,?,?,?,'pending',?)",
+      )
+      .run(
+        id,
+        `ev-${id}`,
+        "one",
+        JSON.stringify({
+          title: "Sage",
+          body: `Done ${id}`,
+          url: "/?bot=shared",
+          tag: `ev-${id}`,
+          kind,
+          botId: "shared",
+          queuedAt: now - ageMs,
+        }),
+        now - ageMs,
+      );
+  insert("item-a", "completed", 10 * 60_000);
+  insert("item-b", "activity", 10 * 60_000);
+  insert("item-delivered", "completed", 10 * 60_000);
+  insert("item-already-batched", "completed", 10 * 60_000);
+  store.notifications.markDelivered("item-delivered", "https://push.example.test/one");
+  store.db
+    .prepare("INSERT INTO notification_batches VALUES('old-batch','one',?)")
+    .run(JSON.stringify({ title: "Old", body: "", url: "/?view=today", tag: "old-batch" }));
+  store.db
+    .prepare("INSERT INTO notification_batch_items VALUES('item-already-batched','old-batch')")
+    .run();
+  const groups = store.notifications.deliveryGroups(now);
+  const digest = groups.find((group) => group.id !== "item-delivered" && group.id !== "old-batch");
+  expect(digest?.items.map((row) => row.id)).toEqual(["item-a", "item-b"]);
+  expect(groups.find((group) => group.id === "item-delivered")?.items.map((row) => row.id)).toEqual(
+    ["item-delivered"],
+  );
+  expect(groups.find((group) => group.id === "old-batch")?.items.map((row) => row.id)).toEqual([
+    "item-already-batched",
+  ]);
+});

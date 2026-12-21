@@ -180,6 +180,43 @@ describe("chunk cycle guard", () => {
     expect(() => assertNoBannedEntryImports(lookalike)).not.toThrow();
   });
 
+  it.each(["katex", "pele"])(
+    "throws when %s is statically reachable from index.html and allows it in lazy chunks",
+    (pkg) => {
+      const lazyChunkName = `assets/lazy-${pkg}.js`;
+      const lazyBundle: OutputBundleLike = {
+        ...acyclicBundle,
+        [lazyChunkName]: {
+          type: "chunk",
+          fileName: lazyChunkName,
+          isEntry: false,
+          imports: [],
+          modules: {
+            [`/repo/node_modules/${pkg}/index.js`]: {},
+          },
+        },
+      };
+      expect(() => assertNoBannedEntryImports(lazyBundle)).not.toThrow();
+
+      const transitiveLeak: OutputBundleLike = {
+        ...lazyBundle,
+        "assets/vendor-markdown.js": {
+          type: "chunk",
+          fileName: "assets/vendor-markdown.js",
+          isEntry: false,
+          imports: [lazyChunkName],
+          modules: {
+            "/repo/node_modules/react-markdown/index.js": {},
+          },
+        },
+      };
+      expect(() => assertNoBannedEntryImports(transitiveLeak)).toThrow(new RegExp(pkg));
+      expect(() => assertNoBannedEntryImports(transitiveLeak)).toThrow(
+        new RegExp(lazyChunkName.replace(".", "\\.")),
+      );
+    },
+  );
+
   it("wires both checks in the Vite generateBundle hook", () => {
     const plugin = chunkCycleGuardPlugin();
     const hook = plugin.generateBundle;

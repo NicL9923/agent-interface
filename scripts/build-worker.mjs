@@ -29,7 +29,18 @@ const template = await readFile(join(root, "scripts/service-worker.js"), "utf8")
 hash.update(template);
 const version = hash.digest("hex").slice(0, 16);
 const names = files.map((file) => relative(output, file).split("\\").join("/"));
-const manifest = JSON.parse(await readFile(join(output, ".vite/manifest.json"), "utf8"));
+const viteManifestPath = join(output, ".vite/manifest.json");
+const preservedManifestPath = join(root, "dist/client-manifest.json");
+let manifestRaw;
+let fromViteDir = false;
+try {
+  manifestRaw = await readFile(viteManifestPath, "utf8");
+  fromViteDir = true;
+} catch (error) {
+  if (error?.code !== "ENOENT") throw error;
+  manifestRaw = await readFile(preservedManifestPath, "utf8");
+}
+const manifest = JSON.parse(manifestRaw);
 const budgetConfig = JSON.parse(await readFile(join(root, "scripts/bundle-budget.json"), "utf8"));
 const budgetResults = checkBundleBudget({
   manifest,
@@ -38,8 +49,12 @@ const budgetResults = checkBundleBudget({
 });
 const entryBudget = budgetResults.find((item) => item.key === "index.html");
 const plan = precachePlan(manifest, names);
-// Nothing serves or needs it after this, so it does not ship.
-await rm(join(output, ".vite"), { recursive: true });
+// Preserve Vite's manifest outside dist/client/ so subsequent checks remain idempotent,
+// while removing dist/client/.vite/ so it is never served publicly.
+if (fromViteDir) {
+  await writeFile(preservedManifestPath, manifestRaw);
+}
+await rm(join(output, ".vite"), { recursive: true, force: true });
 const slash = (list) => JSON.stringify(list.map((name) => "/" + name));
 const worker = template
   .replace("__BUILD_ID__", version)

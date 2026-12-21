@@ -1,6 +1,11 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
+import { fileSigner } from "../src/server/file-signer.js";
+import { createHarnessRuntime } from "../src/server/harness/runtime.js";
 import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
 import { createTaskMcpTools } from "../src/server/mcp/task-tools.js";
 import { createWildbotsMcpServer } from "../src/server/mcp/wildbots-mcp.js";
@@ -412,7 +417,12 @@ describe("Tasks with human-only Done gate", () => {
       enabledMcpServers: [],
     });
 
-    const { spec } = mcp.createSessionSpec({ botId: "sage", ownerId: "local-one", shared: false });
+    const { spec } = mcp.createSessionSpec({
+      botId: "sage",
+      ownerId: "local-one",
+      shared: false,
+      scheduled: false,
+    });
     await mcpInit(spec);
     const created = await mcpCall(spec, "task_create", {
       title: "Compare solar quotes",
@@ -559,7 +569,12 @@ describe("MCP action confirmations for external side effects", () => {
       enabledMcpServers: [],
     });
 
-    const { spec } = mcp.createSessionSpec({ botId: "sage", ownerId: "local-one", shared: false });
+    const { spec } = mcp.createSessionSpec({
+      botId: "sage",
+      ownerId: "local-one",
+      shared: false,
+      scheduled: false,
+    });
     await mcpInit(spec);
     const pendingCall = mcpCall(spec, "action_confirm", {
       kind: "send_email",
@@ -639,6 +654,215 @@ describe("MCP action confirmations for external side effects", () => {
       payload: { decision: "declined" },
     });
     expect(again.statusCode).toBe(409);
+  });
+
+  it.each([
+    ["scheduled true", true],
+    ["scheduled omitted", undefined],
+  ] as const)("rejects action_confirm when %s", async (_label, scheduled) => {
+    const { store } = await setupApp();
+    const mcp = await createWildbotsMcpServer({
+      store,
+      secrets: store.secrets,
+      extraToolProviders: [createConfirmationMcpTools(store.confirmations, { timeoutMs: 5_000 })],
+    });
+    cleanups.push(() => mcp.close());
+    store.managedBots.upsertCredential({
+      id: "cred-claude",
+      label: "Claude key",
+      vendor: "anthropic",
+      kind: "api_key",
+      allowedHarnesses: ["claude-code"],
+      envVar: "ANTHROPIC_API_KEY",
+    });
+    store.managedBots.upsertManagedBot({
+      id: "sage",
+      name: "Sage",
+      description: "",
+      instructions: "",
+      harness: "claude-code",
+      model: "claude-opus-5-5",
+      provider: "anthropic",
+      reasoning: "medium",
+      speed: "normal",
+      ownerId: "local-one",
+      ownerOsUser: "nic",
+      shared: false,
+      credentialId: "cred-claude",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+
+    const { spec } = mcp.createSessionSpec({
+      botId: "sage",
+      ownerId: "local-one",
+      shared: false,
+      ...(scheduled === undefined ? {} : { scheduled }),
+    });
+    await mcpInit(spec);
+    const reply = await mcpCall(spec, "action_confirm", {
+      kind: "send_email",
+      title: "Send invoice",
+      summary: "Email billing.",
+    });
+    expect(reply.result?.isError).toBe(true);
+    expect(reply.result?.content?.[0]).toEqual({
+      type: "text",
+      text: "No person is present in this unattended run to confirm an external action.",
+    });
+    expect(store.confirmations.listPendingForBots(["sage"])).toEqual([]);
+  });
+
+  it("redacts bot secrets in title, summary, target, and fields before persisting", async () => {
+    const { store } = await setupApp();
+    const secretValue = "sk-super-secret-value-987654";
+    store.secrets.setSecret({ kind: "bot", id: "sage" }, "API_KEY", secretValue, "local-one");
+    const mcp = await createWildbotsMcpServer({
+      store,
+      secrets: store.secrets,
+      extraToolProviders: [
+        createConfirmationMcpTools(store.confirmations, {
+          timeoutMs: 5_000,
+          redactForBot: (botId, text) => store.secrets.redactForBot(botId, text),
+        }),
+      ],
+    });
+    cleanups.push(() => mcp.close());
+    store.managedBots.upsertCredential({
+      id: "cred-claude",
+      label: "Claude key",
+      vendor: "anthropic",
+      kind: "api_key",
+      allowedHarnesses: ["claude-code"],
+      envVar: "ANTHROPIC_API_KEY",
+    });
+    store.managedBots.upsertManagedBot({
+      id: "sage",
+      name: "Sage",
+      description: "",
+      instructions: "",
+      harness: "claude-code",
+      model: "claude-opus-5-5",
+      provider: "anthropic",
+      reasoning: "medium",
+      speed: "normal",
+      ownerId: "local-one",
+      ownerOsUser: "nic",
+      shared: false,
+      credentialId: "cred-claude",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+
+    const { spec } = mcp.createSessionSpec({
+      botId: "sage",
+      ownerId: "local-one",
+      shared: false,
+      scheduled: false,
+    });
+    await mcpInit(spec);
+    const pendingCall = mcpCall(spec, "action_confirm", {
+      kind: "send_email",
+      title: `Rotate ${secretValue}`,
+      summary: `Confirm rotating ${secretValue} now.`,
+      target: `https://api.example.invalid?key=${secretValue}`,
+      fields: [{ label: `Key ${secretValue}`, value: `Bearer ${secretValue}` }],
+    });
+
+    let pending = store.confirmations.listPendingForBots(["sage"]);
+    for (let attempt = 0; attempt < 20 && !pending.length; attempt++) {
+      await new Promise((r) => setTimeout(r, 10));
+      pending = store.confirmations.listPendingForBots(["sage"]);
+    }
+    expect(pending).toHaveLength(1);
+    const row = pending[0]!;
+    expect(row.title).not.toContain(secretValue);
+    expect(row.summary).not.toContain(secretValue);
+    expect(row.target).not.toContain(secretValue);
+    expect(row.fields[0]?.label).not.toContain(secretValue);
+    expect(row.fields[0]?.value).not.toContain(secretValue);
+    expect(JSON.stringify(row)).not.toContain(secretValue);
+
+    store.confirmations.decide("sage", row.id, "declined", "local-one");
+    expect((await pendingCall).result?.structuredContent).toMatchObject({
+      id: row.id,
+      status: "declined",
+    });
+  });
+
+  it("expires all pending confirmations in repository and on harness runtime startup", async () => {
+    const { store } = await setupApp();
+    const decided = store.confirmations.createPending({
+      botId: "sage",
+      kind: "send_email",
+      title: "Already approved",
+      summary: "Done",
+      now: 1_000,
+    });
+    store.confirmations.decide("sage", decided.id, "approved", "local-one", undefined, 1_500);
+    const pendingA = store.confirmations.createPending({
+      botId: "sage",
+      kind: "send_email",
+      title: "Pending A",
+      summary: "Waiting",
+      now: 2_000,
+    });
+    const pendingB = store.confirmations.createPending({
+      botId: "other",
+      kind: "payment",
+      title: "Pending B",
+      summary: "Waiting",
+      now: 2_100,
+    });
+    const waiter = store.confirmations.waitForDecision(pendingA.id, undefined, 60_000);
+    const seen: { id: string; status: string }[] = [];
+    const unsubscribe = store.confirmations.onChange((item) =>
+      seen.push({ id: item.id, status: item.status }),
+    );
+    try {
+      expect(store.confirmations.expireAllPending(5_000)).toBe(2);
+      expect(store.confirmations.expireAllPending(6_000)).toBe(0);
+    } finally {
+      unsubscribe();
+    }
+    expect(await waiter).toMatchObject({
+      id: pendingA.id,
+      status: "expired",
+      decidedAt: new Date(5_000).toISOString(),
+    });
+    expect(store.confirmations.get(decided.id)).toMatchObject({
+      status: "approved",
+      decidedAt: new Date(1_500).toISOString(),
+    });
+    expect(store.confirmations.get(pendingB.id)).toMatchObject({
+      status: "expired",
+      decidedAt: new Date(5_000).toISOString(),
+    });
+    expect(seen).toEqual([
+      { id: pendingA.id, status: "expired" },
+      { id: pendingB.id, status: "expired" },
+    ]);
+
+    const stale = store.confirmations.createPending({
+      botId: "sage",
+      kind: "send_email",
+      title: "Stale before restart",
+      summary: "Server crashed before decision",
+    });
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "wildbots-confirm-startup-"));
+    cleanups.push(() => rm(workspaceRoot, { recursive: true, force: true }));
+    const runtime = createHarnessRuntime({
+      store,
+      files: fileSigner(store.files.fileKeys()),
+      workspaceRoot,
+      drivers: {},
+      startScheduler: false,
+    });
+    cleanups.push(() => runtime.close());
+    expect(store.confirmations.get(stale.id)?.status).toBe("expired");
+    expect(store.confirmations.get(stale.id)?.decidedAt).toBeTruthy();
   });
 });
 

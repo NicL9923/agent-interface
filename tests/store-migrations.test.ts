@@ -166,6 +166,48 @@ describe("store migrations", () => {
         Date.now(),
       ),
     ).toContain("outbox_ready");
+    expect(
+      plan(
+        store.db,
+        `SELECT d.outbox_id,d.endpoint,o.user_id,o.payload,o.created_at,
+          e.value AS event_value,e.created_at AS discovered,
+          r.read_at,r.client_id AS reader,
+          EXISTS(SELECT 1 FROM chat_presence p WHERE p.user_id=o.user_id AND p.bot_id=r.bot_id AND p.updated_at>?) AS present
+        FROM delivered d
+        JOIN outbox o ON o.id=d.outbox_id
+        JOIN chat_reads r ON r.user_id=o.user_id AND r.bot_id=json_extract(o.payload,'$.botId')
+        LEFT JOIN notification_events e ON e.id=o.event_id
+        WHERE (d.endpoint LIKE 'apns:%' OR d.endpoint LIKE 'skipped:apns:%') AND o.created_at>?
+          AND NOT EXISTS(SELECT 1 FROM delivered c WHERE c.outbox_id=d.outbox_id AND c.endpoint='cleared:'||d.endpoint)
+        ORDER BY o.created_at`,
+        Date.now() - 45_000,
+        Date.now() - 7 * 86_400_000,
+      ),
+    ).toContain("outbox_created");
+    expect(
+      plan(
+        store.db,
+        `SELECT COUNT(DISTINCT COALESCE(run_id, message_id)) AS turns
+        FROM transcript_messages
+        WHERE bot_id IN (SELECT value FROM json_each(?))
+          AND role='assistant'
+          AND interim IS NOT 1
+          AND updated_at>=?`,
+        JSON.stringify(["ranch"]),
+        Date.now() - 86_400_000,
+      ),
+    ).toContain("transcript_assistant_updated");
+    const unmeteredPlan = plan(
+      store.db,
+      `SELECT COUNT(DISTINCT CASE WHEN t.run_id IS NOT NULL AND u.run_id IS NULL THEN t.run_id END) AS unmetered
+      FROM transcript_messages t
+      LEFT JOIN turn_usage u ON u.bot_id = t.bot_id AND u.run_id = t.run_id
+      WHERE t.bot_id=? AND t.role='assistant' AND t.interim IS NOT 1 AND t.updated_at>=?`,
+      "ranch",
+      Date.now() - 86_400_000,
+    );
+    expect(unmeteredPlan).toContain("transcript_assistant_updated");
+    expect(unmeteredPlan).toContain("turn_usage_bot_run");
   });
 
   it("reopens a migrated database without changes", () => {
@@ -254,6 +296,11 @@ describe("rollback to the previous release", () => {
       ["native_routines_due", "native_routines"],
       ["native_routine_single_flight", "native_routine_runs"],
     ]);
+    const partialNewTableIndexes = new Map([
+      ["bot_queue_settled_at", "bot_queue"],
+      ["action_confirmations_decided", "action_confirmations"],
+      ["transcript_assistant_updated", "transcript_messages"],
+    ]);
     for (const added of current.filter((object) => !known.has(object.name))) {
       if (added.type === "trigger" && /^today_(insert|update)$/.test(added.name)) {
         expect(added.tableName).toBe("transcript_messages");
@@ -270,10 +317,17 @@ describe("rollback to the previous release", () => {
       }
       if (added.type === "index") {
         const nativeTable = nativeRoutineIndexes.get(added.name);
+        const partialNewTable = partialNewTableIndexes.get(added.name);
         if (nativeTable) {
           // The previous release never writes either native routine table.
           expect(added.tableName, added.name).toBe(nativeTable);
           expect(oldTables.has(nativeTable), added.name).toBe(false);
+        } else if (partialNewTable) {
+          // Non-unique partial indexes on tables the previous release never writes.
+          expect(added.tableName, added.name).toBe(partialNewTable);
+          expect(oldTables.has(partialNewTable), added.name).toBe(false);
+          expect(added.sql, added.name).toMatch(/^CREATE INDEX /);
+          expect(added.sql, added.name).toContain(" WHERE ");
         } else if (added.name === "transcript_files") {
           // Older writers maintain this non-unique index through the existing files column.
           expect(added.sql.replace(/\s+/g, " ")).toBe(
@@ -721,5 +775,62 @@ describe("legacy Hermes managed_bots and transcript_sync migration", () => {
     const reopened = open(path);
     expect(reopened.managedBots.getManagedBot("legacy-hermes")?.archivedAt).toBe(200);
     expect(reopened.transcripts.syncState("legacy-hermes")?.canonicalSource).toBe("local");
+  });
+
+  it("backfills recipients for active pre-upgrade morning_brief_jobs without touching removed or cleared sets", () => {
+    const dir = mkdtempSync(join(tmpdir(), "agent-interface-brief-backfill-"));
+    directories.push(dir);
+    const path = join(dir, "store.db");
+    const first = open(path);
+    first.accounts.user({ id: "u1", name: "Alice", email: "alice@example.test" });
+    first.accounts.user({ id: "u2", name: "Bob", email: "bob@example.test" });
+    const insertBrief = first.db.prepare(
+      "INSERT INTO morning_brief_jobs(bot_id,job_id,user_id,created_at,removed_at) VALUES(?,?,?,?,?)",
+    );
+    // Active brief without a recipient set -> should be backfilled.
+    insertBrief.run("alice-main", "brief-active", "u1", 100, null);
+    // Removed brief -> must not be backfilled.
+    insertBrief.run("alice-main", "brief-removed", "u1", 100, 200);
+    // Active brief with an explicit empty recipient set -> must remain empty.
+    insertBrief.run("bob-main", "brief-cleared", "u2", 100, null);
+    first.routines.routineRecipients("bob-main", "brief-cleared", []);
+    const versionBefore = (
+      first.db.prepare("PRAGMA user_version").get() as { user_version: number }
+    ).user_version;
+    first.close();
+    stores.pop();
+
+    const migrated = open(path);
+    const versionAfter = (
+      migrated.db.prepare("PRAGMA user_version").get() as { user_version: number }
+    ).user_version;
+    expect(versionAfter).toBe(versionBefore);
+    expect(migrated.routines.getRoutineRecipients("alice-main", "brief-active")).toEqual(["u1"]);
+    expect(migrated.routines.getRoutineRecipients("alice-main", "brief-removed")).toEqual([]);
+    expect(migrated.routines.getRoutineRecipients("bob-main", "brief-cleared")).toEqual([]);
+
+    // Completing the backfilled Morning Brief queues a notification for its owner without re-saving settings.
+    migrated.presentations.savePresentation("alice-main", { shared: false, ownerId: "u1" });
+    migrated.presentations.savePresentation("bob-main", { shared: false, ownerId: "u2" });
+    const event = {
+      id: "evt-brief-done",
+      botId: "alice-main",
+      routineId: "brief-active",
+      kind: "completed" as const,
+      title: "Morning brief",
+      body: "Sunny today.",
+      occurredAt: new Date().toISOString(),
+    };
+    migrated.events.recordEvents([event], "cursor-1");
+    migrated.notifications.enqueue(event);
+    expect(
+      migrated.db.prepare("SELECT user_id FROM outbox WHERE event_id=?").all("evt-brief-done"),
+    ).toEqual([{ user_id: "u1" }]);
+    migrated.close();
+    stores.pop();
+
+    // Idempotent on subsequent restart.
+    const reopened = open(path);
+    expect(reopened.routines.getRoutineRecipients("alice-main", "brief-active")).toEqual(["u1"]);
   });
 });

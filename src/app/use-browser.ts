@@ -98,6 +98,7 @@ export function useAppInstall() {
       checkedAt = 0;
       check();
     }, UPDATE_CHECK_MS);
+    let onUpdateFound: (() => void) | undefined;
     void navigator.serviceWorker
       .register("/sw.js")
       .then((value) => {
@@ -105,18 +106,20 @@ export function useAppInstall() {
         registration = value;
         cancelWarm = warmOfflineWhenIdle(navigator.serviceWorker);
         if (value.waiting) waiting();
-        value.addEventListener("updatefound", () => {
+        onUpdateFound = () => {
           const worker = value.installing;
           worker?.addEventListener("statechange", () => {
             if (worker.state === "installed" && navigator.serviceWorker.controller) waiting();
           });
-        });
+        };
+        value.addEventListener("updatefound", onUpdateFound);
       })
       .catch(() => setNotice("Offline installation is unavailable in this browser."));
     return () => {
       cancelled = true;
       cancelWarm();
       clearInterval(timer);
+      if (onUpdateFound) registration?.removeEventListener("updatefound", onUpdateFound);
       navigator.serviceWorker.removeEventListener("controllerchange", switched);
       document.removeEventListener("visibilitychange", visible);
       window.removeEventListener("online", check);

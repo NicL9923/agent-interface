@@ -528,6 +528,10 @@ export async function installComputerRoutes(
         stream && stream !== "new"
           ? attachments.resume(owner, stream, Number(offset ?? 0))
           : undefined;
+      if (!resumed && !attachments.admit(ticket.session.userId)) {
+        socket.close(1013, "Too many active terminal connections");
+        return;
+      }
       const attachment =
         resumed?.attachment ??
         attachments.start(owner, terminals.attach(ticket.session.userId), stream !== undefined);
@@ -607,7 +611,7 @@ export async function installComputerRoutes(
             close(1013, "Terminal input is too fast");
             return;
           }
-          if (!attachment.write(JSON.stringify(message) + "\n") && !inputPaused) {
+          if (!attachment.write(sink, JSON.stringify(message) + "\n") && !inputPaused) {
             inputPaused = true;
             socket.pause();
             attachment.child.stdin.once("drain", () => {
@@ -665,14 +669,20 @@ export async function installComputerRoutes(
         }
       }
   }
-  app.addHook("onClose", async () => {
+  const beginClose = () => {
     closing = true;
     for (const timer of timers) clearInterval(timer);
     timers.clear();
     tickets.clear();
-    viewers.clear();
-    for (const socket of sockets) socket.close(1001, "Application restarting");
+    for (const socket of sockets) {
+      if (socket.readyState === WebSocket.OPEN) socket.close(1001, "Application restarting");
+    }
     attachments.close();
+  };
+  app.addHook("onClose", async () => {
+    beginClose();
+    viewers.clear();
     terminals.close();
   });
+  return { beginClose };
 }

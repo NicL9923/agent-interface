@@ -1,0 +1,365 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { Store } from "../src/server/store.js";
+
+const day = 86_400_000;
+const stores: Store[] = [];
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+});
+
+function createStore() {
+  const store = new Store(":memory:");
+  stores.push(store);
+  store.accounts.user({ id: "u1", name: "Alice", email: "alice@example.test" });
+  return store;
+}
+
+describe("retention pruning and bounded routine runs", () => {
+  it("prunes aged notification_events after 30 days while keeping newer events", () => {
+    const store = createStore();
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const insert = (id: string, createdAt: number) =>
+      store.db
+        .prepare("INSERT INTO notification_events(id,value,created_at) VALUES(?,?,?)")
+        .run(id, JSON.stringify({ id, botId: "b1", kind: "completed", title: "Done" }), createdAt);
+    insert("old", now - 30 * day - 1);
+    insert("boundary", now - 30 * day);
+    insert("fresh", now - day);
+
+    store.retention.pruneRetention(now);
+
+    const remaining = (
+      store.db.prepare("SELECT id FROM notification_events ORDER BY id").all() as { id: string }[]
+    ).map((row) => row.id);
+    expect(remaining).toEqual(["boundary", "fresh"]);
+  });
+
+  it("prunes settled native_routine_runs past 90 days while keeping the 3 newest runs per routine and active runs", () => {
+    const store = createStore();
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const routineA = store.nativeRoutines.create(
+      {
+        botId: "b1",
+        name: "A",
+        kind: "interval",
+        scheduleExpr: "3600000",
+        prompt: "Check A",
+      },
+      now - 200 * day,
+    );
+    const routineB = store.nativeRoutines.create(
+      {
+        botId: "b1",
+        name: "B",
+        kind: "interval",
+        scheduleExpr: "3600000",
+        prompt: "Check B",
+      },
+      now - 200 * day,
+    );
+    const addRun = (
+      id: string,
+      routineId: string,
+      status: string,
+      startedAt: number,
+      output: string | null = null,
+    ) =>
+      store.db
+        .prepare(
+          `INSERT INTO native_routine_runs(id,routine_id,bot_id,trigger,status,started_at,finished_at,output_text,delivered)
+           VALUES(?,?,?,'scheduled',?,?,?,?,0)`,
+        )
+        .run(
+          id,
+          routineId,
+          "b1",
+          status,
+          startedAt,
+          status === "running" ? null : startedAt + 1000,
+          output,
+        );
+    // Routine A: 5 old settled runs + 1 old running run. Newest 3 overall are kept (a-run, a-4, a-3).
+    addRun("a-1", routineA.id, "completed", now - 150 * day, "out-1");
+    addRun("a-2", routineA.id, "failed", now - 140 * day, "out-2");
+    addRun("a-3", routineA.id, "completed", now - 130 * day, "out-3");
+    addRun("a-4", routineA.id, "suppressed", now - 120 * day, null);
+    addRun("a-run", routineA.id, "running", now - 110 * day, null);
+    // Routine B: 4 old settled runs; newest 3 (b-2, b-3, b-4) stay for contextOutput lookback.
+    addRun("b-1", routineB.id, "completed", now - 150 * day, "b-out-1");
+    addRun("b-2", routineB.id, "completed", now - 140 * day, "b-out-2");
+    addRun("b-3", routineB.id, "completed", now - 130 * day, "");
+    addRun("b-4", routineB.id, "completed", now - 120 * day, "");
+
+    // Save a-1 (older than 90 days and outside the 3 newest runs) so it must survive pruning.
+    store.personalState.saveItem("u1", {
+      kind: "routine",
+      botId: "b1",
+      routineId: routineA.id,
+      resultId: "a-1",
+      title: "Saved old output",
+    });
+    // Malformed saved_items JSON and a mismatched botId pointer must neither crash nor retain b-1.
+    store.db
+      .prepare("INSERT INTO saved_items(id,user_id,pointer_key,value) VALUES(?,?,?,?)")
+      .run("corrupt-saved", "u1", "corrupt-key", "{bad-json");
+    store.personalState.saveItem("u1", {
+      kind: "routine",
+      botId: "other-bot",
+      routineId: routineB.id,
+      resultId: "b-1",
+      title: "Wrong bot",
+    });
+
+    store.retention.pruneRetention(now);
+
+    const remaining = (
+      store.db
+        .prepare("SELECT id FROM native_routine_runs ORDER BY routine_id, started_at")
+        .all() as { id: string }[]
+    ).map((row) => row.id);
+    expect(remaining.sort()).toEqual(["a-1", "a-3", "a-4", "a-run", "b-2", "b-3", "b-4"]);
+    expect(store.nativeRoutines.contextOutput("b1", routineB.id)).toBe("b-out-2");
+  });
+
+  it("prunes settled bot_queue rows past 90 days while keeping the newest completed/interrupted row per bot", () => {
+    const store = createStore();
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const addQueue = (
+      id: string,
+      botId: string,
+      status: string,
+      settledAt: number | null,
+      runId: string | null = id,
+    ) =>
+      store.db
+        .prepare(
+          `INSERT INTO bot_queue(id,bot_id,request_id,sender_id,sender_name,text,files,position,status,priority,conversation_version,created_at,updated_at,run_id,settled_at)
+           VALUES(?,?,?,?,?,?, '[]', 1, ?, 0, 1, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          botId,
+          `req-${id}`,
+          "u1",
+          "Alice",
+          id,
+          status,
+          settledAt ?? now - 150 * day,
+          settledAt ?? now - 150 * day,
+          runId,
+          settledAt,
+        );
+    addQueue("q-old-done", "b1", "completed", now - 120 * day);
+    addQueue("q-latest-interrupted", "b1", "interrupted", now - 100 * day);
+    addQueue("q-old-cancelled", "b1", "cancelled", now - 95 * day);
+    addQueue("q-running", "b1", "running", null);
+    addQueue("q-recent-cancelled", "b1", "cancelled", now - 89 * day);
+    addQueue("q2-only-done", "b2", "completed", now - 150 * day);
+
+    store.retention.pruneRetention(now);
+
+    const remaining = (
+      store.db.prepare("SELECT id FROM bot_queue ORDER BY id").all() as { id: string }[]
+    ).map((row) => row.id);
+    expect(remaining).toEqual([
+      "q-latest-interrupted",
+      "q-recent-cancelled",
+      "q-running",
+      "q2-only-done",
+    ]);
+    expect(store.queue.latestSettlement("b1")?.runId).toBe("q-latest-interrupted");
+    expect(store.queue.latestSettlement("b2")?.runId).toBe("q2-only-done");
+  });
+
+  it("retains native_trial_receipts and routine_trials across pruning so replayed requestIds never re-run", () => {
+    const store = createStore();
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const routine = store.nativeRoutines.create(
+      {
+        botId: "b1",
+        name: "Daily report",
+        kind: "interval",
+        scheduleExpr: "86400000",
+        prompt: "Send report",
+      },
+      now - 200 * day,
+    );
+    const addReceipt = (
+      requestId: string,
+      status: string,
+      startedAt: number | null,
+      finishedAt: number | null,
+    ) =>
+      store.db
+        .prepare(
+          `INSERT INTO native_trial_receipts(request_id,bot_id,routine_id,sender_id,run_id,started_at,finished_at,status)
+           VALUES(?,?,?,?,?,?,?,?)`,
+        )
+        .run(requestId, "b1", routine.id, "u1", `run-${requestId}`, startedAt, finishedAt, status);
+    const addTrial = (requestId: string, status: string) =>
+      store.db
+        .prepare(
+          "INSERT INTO routine_trials(request_id,user_id,routine_id,bot_id,status) VALUES(?,?,?,?,?)",
+        )
+        .run(requestId, "u1", routine.id, "b1", status);
+
+    addReceipt("old-completed", "completed", now - 120 * day, now - 119 * day);
+    addTrial("old-completed", "completed");
+
+    addReceipt("old-started-only", "failed", now - 100 * day, null);
+    addTrial("old-started-only", "failed");
+
+    addReceipt("recent-completed", "completed", now - 10 * day, now - 9 * day);
+    addTrial("recent-completed", "completed");
+
+    addReceipt("old-accepted", "accepted", now - 150 * day, null);
+    addTrial("old-accepted", "accepted");
+
+    addReceipt("legacy-null", "uncertain", null, null);
+    addTrial("legacy-null", "uncertain");
+
+    addTrial("orphan-uncertain", "uncertain");
+    addTrial("orphan-accepted", "accepted");
+    addTrial("orphan-settled", "settled");
+
+    store.retention.pruneRetention(now);
+
+    const receipts = (
+      store.db
+        .prepare("SELECT request_id FROM native_trial_receipts ORDER BY request_id")
+        .all() as { request_id: string }[]
+    ).map((row) => row.request_id);
+    expect(receipts).toEqual([
+      "legacy-null",
+      "old-accepted",
+      "old-completed",
+      "old-started-only",
+      "recent-completed",
+    ]);
+
+    const trials = (
+      store.db.prepare("SELECT request_id FROM routine_trials ORDER BY request_id").all() as {
+        request_id: string;
+      }[]
+    ).map((row) => row.request_id);
+    expect(trials).toEqual([
+      "legacy-null",
+      "old-accepted",
+      "old-completed",
+      "old-started-only",
+      "orphan-accepted",
+      "orphan-settled",
+      "orphan-uncertain",
+      "recent-completed",
+    ]);
+
+    // Replaying an aged-out completed requestId still returns the original receipt and blocks a duplicate claim.
+    expect(store.nativeRoutines.trialReceipt("old-completed", "u1", routine.id, "b1")).toEqual({
+      requestId: "old-completed",
+      routineId: routine.id,
+      botId: "b1",
+      status: "completed",
+      startedAt: new Date(now - 120 * day).toISOString(),
+      finishedAt: new Date(now - 119 * day).toISOString(),
+      executionId: "run-old-completed",
+    });
+    expect(() =>
+      store.nativeRoutines.claimManual(routine.id, now, {
+        requestId: "old-completed",
+        senderId: "u1",
+        botId: "b1",
+      }),
+    ).toThrow(/already in use/i);
+  });
+
+  it("prunes decided action_confirmations past 90 days and turn_usage past 180 days", () => {
+    const store = createStore();
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const addConf = (id: string, status: string, createdAt: number, decidedAt: number | null) =>
+      store.db
+        .prepare(
+          `INSERT INTO action_confirmations(id,bot_id,kind,title,summary,status,created_at,decided_at)
+           VALUES(?, 'b1', 'external_write', ?, 'Summary', ?, ?, ?)`,
+        )
+        .run(id, id, status, createdAt, decidedAt);
+    addConf("c-old-approved", "approved", now - 120 * day, now - 91 * day);
+    addConf("c-boundary", "declined", now - 120 * day, now - 90 * day);
+    addConf("c-pending", "pending", now - 150 * day, null);
+
+    store.usage.recordTurnUsage({
+      botId: "b1",
+      inputTokens: 10,
+      outputTokens: 5,
+      recordedAt: now - 180 * day - 1,
+    });
+    store.usage.recordTurnUsage({
+      botId: "b1",
+      inputTokens: 20,
+      outputTokens: 10,
+      recordedAt: now - 180 * day,
+    });
+
+    store.retention.pruneRetention(now);
+
+    const confs = (
+      store.db.prepare("SELECT id FROM action_confirmations ORDER BY id").all() as { id: string }[]
+    ).map((row) => row.id);
+    expect(confs).toEqual(["c-boundary", "c-pending"]);
+
+    expect(store.usage.summarize("b1", 0)).toEqual({
+      inputTokens: 20,
+      outputTokens: 10,
+      turns: 1,
+    });
+  });
+
+  it("bounds NativeRoutineRepository.listRuns to 100 rows by default while preserving saved runs past the limit", () => {
+    const store = createStore();
+    const base = Date.UTC(2026, 11, 21, 0, 0, 0);
+    const routine = store.nativeRoutines.create(
+      {
+        botId: "b1",
+        name: "Frequent",
+        kind: "interval",
+        scheduleExpr: "3600000",
+        prompt: "Ping",
+      },
+      base,
+    );
+    const insert = store.db.prepare(
+      `INSERT INTO native_routine_runs(id,routine_id,bot_id,trigger,status,started_at,finished_at,delivered)
+       VALUES(?,?, 'b1', 'scheduled', 'completed', ?, ?, 0)`,
+    );
+    for (let i = 0; i < 120; i++) {
+      insert.run(`run-${String(i).padStart(3, "0")}`, routine.id, base + i * 1000, base + i * 1000);
+    }
+    store.personalState.saveItem("u1", {
+      kind: "routine",
+      botId: "b1",
+      routineId: routine.id,
+      resultId: "run-005",
+      title: "Saved run",
+    });
+
+    const defaultRuns = store.nativeRoutines.listRuns(routine.id);
+    expect(defaultRuns).toHaveLength(101);
+    expect(defaultRuns[0]?.id).toBe("run-119");
+    expect(defaultRuns[99]?.id).toBe("run-020");
+    expect(defaultRuns[100]?.id).toBe("run-005");
+
+    const capped = store.nativeRoutines.listRuns(routine.id, undefined, 5);
+    expect(capped.map((run) => run.id)).toEqual([
+      "run-119",
+      "run-118",
+      "run-117",
+      "run-116",
+      "run-115",
+      "run-005",
+    ]);
+
+    // When the saved run is already inside the recent window, it is not duplicated.
+    const withOverlap = store.nativeRoutines.listRuns(routine.id, undefined, 120);
+    expect(withOverlap).toHaveLength(120);
+  });
+});

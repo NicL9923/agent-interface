@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
+import { fileSigner } from "../src/server/file-signer.js";
+import { composeServerRuntime } from "../src/server/native-harness.js";
+import { Store } from "../src/server/store.js";
 import {
   MintLimit,
   spokenProgress,
@@ -29,9 +35,13 @@ import { fakeRuntime, localLogin } from "./helpers/server.js";
 
 const origin = "http://127.0.0.1:3000";
 const apps: { close(): Promise<unknown> }[] = [];
+const tempDirs: string[] = [];
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   for (const app of apps.splice(0)) await app.close();
+  for (const dir of tempDirs.splice(0)) await rm(dir, { recursive: true, force: true });
 });
 
 const ranch = botFixture({
@@ -232,6 +242,113 @@ describe("talk session", () => {
         .statusCode,
     ).toBe(429);
     expect(s.realtimeSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes unset and Grok-voiced talk sessions to xAI on an xAI-only server", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "");
+    vi.stubEnv("XAI_API_KEY", "xai-test-only-key");
+    const fetchSpy = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "https://api.x.ai/v1/realtime/client_secrets") {
+        return new Response(
+          JSON.stringify({ value: "xai_ek_fixture", expires_at: 1_900_000_000 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "wildbots-xai-talk-"));
+    tempDirs.push(workspaceRoot);
+    const store = new Store(":memory:");
+    const config = loadConfig({
+      LOCAL_DEV_AUTH: "true",
+      APP_DATABASE: ":memory:",
+      WILDBOTS_WORKSPACE_ROOT: workspaceRoot,
+    });
+    const composed = await composeServerRuntime({
+      config,
+      store,
+      files: fileSigner(store.files.fileKeys()),
+      drivers: {},
+    });
+    const { app } = await createApp(config, composed.runtime, {
+      store,
+      background: false,
+      probeHarnesses: composed.probeHarnesses,
+      providerAccounts: composed.providerAccounts,
+      closeServices: () => composed.close(),
+    });
+    apps.push(app);
+    store.managedBots.upsertCredential({
+      id: "cred-claude",
+      label: "Claude key",
+      vendor: "anthropic",
+      kind: "api_key",
+      allowedHarnesses: ["claude-code"],
+      envVar: "ANTHROPIC_API_KEY",
+    });
+    store.managedBots.upsertManagedBot({
+      id: "ranch",
+      name: "Ranch Hand",
+      description: "Keeps the ranch running.",
+      instructions: "",
+      harness: "claude-code",
+      model: "claude-opus-5-5",
+      provider: "anthropic",
+      reasoning: "medium",
+      speed: "normal",
+      ownerId: "local-one",
+      ownerOsUser: "nic",
+      shared: true,
+      credentialId: "cred-claude",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const one = await localLogin(app, origin, "one");
+
+    const unsetRes = await app.inject({
+      method: "POST",
+      url: "/api/bots/ranch/talk/session",
+      headers: one,
+    });
+    expect(unsetRes.statusCode).toBe(200);
+    expect(unsetRes.json()).toMatchObject({
+      clientSecret: "xai_ek_fixture",
+      provider: "xai",
+      voice: "eve",
+      sessionUpdate: { session: { voice: "eve" } },
+    });
+
+    vi.setSystemTime(Date.now() + 6_000);
+    store.presentations.saveVoice("ranch", "ara");
+    const grokRes = await app.inject({
+      method: "POST",
+      url: "/api/bots/ranch/talk/session",
+      headers: one,
+    });
+    expect(grokRes.statusCode).toBe(200);
+    expect(grokRes.json()).toMatchObject({
+      clientSecret: "xai_ek_fixture",
+      provider: "xai",
+      voice: "ara",
+      sessionUpdate: { session: { voice: "ara" } },
+    });
+
+    vi.setSystemTime(Date.now() + 6_000);
+    store.presentations.saveVoice("ranch", "cedar");
+    const openAiVoiceRes = await app.inject({
+      method: "POST",
+      url: "/api/bots/ranch/talk/session",
+      headers: one,
+    });
+    expect(openAiVoiceRes.statusCode).toBe(409);
+    expect(openAiVoiceRes.json().error).toContain("OPENAI_API_KEY");
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import { z } from "zod";
 import { SAFE_INLINE_MIME_TYPES } from "../shared/artifacts.js";
 import {
+  assistantNotFoundMessage,
   interruptionPendingMessage,
   RuntimeRefusal,
   submissionConflictMessage,
@@ -347,12 +348,14 @@ export function installConversationRoutes(
     let seen = store.privacyVersion;
     let redact = optedIn ? await redactAgents(store, roster, signedIn(req).id) : undefined;
     if (connection.closed) return connection.abandon();
+    let closed = false;
     let last = 0,
       pending: ReturnType<typeof setTimeout> | undefined;
     let livePending: ReturnType<typeof setTimeout> | undefined,
       liveLast = 0;
     let stream: EventStream | undefined;
     const queueChanged = () => {
+      if (closed) return;
       stream?.send("event: queue\ndata: queue\n\n");
     };
     // Each viewer has their own projection. Let it go with the turn's immutable snapshot.
@@ -384,6 +387,7 @@ export function installConversationRoutes(
       | undefined;
     const sendChange = () => {
       pending = undefined;
+      if (closed) return;
       last = Date.now();
       // A client drops the live reply it holds on this notice, so the next one goes whole. A turn
       // stream's client keeps it: versions, not this notice, say which read it belongs with.
@@ -394,8 +398,10 @@ export function installConversationRoutes(
     // interactive approvals, confirmations, and questions bypass the throttle so cards appear
     // and settle immediately.
     const changed = (immediate = false) => {
+      if (closed) return;
       if (immediate) {
         clearTimeout(pending);
+        pending = undefined;
         clearTimeout(held?.timer);
         held = undefined;
         sendChange();
@@ -410,9 +416,11 @@ export function installConversationRoutes(
     const sendHeld = () => {
       clearTimeout(held?.timer);
       held = undefined;
+      if (closed) return;
       changed();
     };
     const hold = (version: string) => {
+      if (closed) return;
       if (!held) held = { version, timer: setTimeout(sendHeld, TURN_HOLD_MS) };
       else if ((compareVersions(version, held.version) ?? 0) > 0) held.version = version;
     };
@@ -500,6 +508,7 @@ export function installConversationRoutes(
     // The server's own turn read has landed, and the next tick answers it.
     let restoredRead = false;
     const notice: ConversationListener = (kind, turnVersion, firstText) => {
+      if (closed) return;
       if (!optedIn || kind !== "inflight") {
         const hadPendingLive = livePending !== undefined;
         clearTimeout(livePending);
@@ -547,6 +556,7 @@ export function installConversationRoutes(
       livePending ??= setTimeout(
         () => {
           livePending = undefined;
+          if (closed) return;
           // A client that has not read what this stream already wrote gets nothing more until it has, so a slow
           // one never has the server hold more than one update past the socket's buffer. `sent` stays what the
           // client last got, so the update after the drain carries all the growth it missed.
@@ -562,6 +572,7 @@ export function installConversationRoutes(
             if (store.privacyVersion !== seen) {
               const version = store.privacyVersion;
               const refreshed = await redactAgents(store, roster, signedIn(req).id);
+              if (closed) return;
               // Changed again while rebuilding: leave it stale for the next tick and have the client refetch.
               if (store.privacyVersion !== version) {
                 sendHeld();
@@ -570,6 +581,7 @@ export function installConversationRoutes(
               redact = refreshed;
               seen = version;
             }
+            if (closed) return;
             const result = redact ? emitLive(redact) : { hasValue: false };
             if (!result.hasValue) {
               if (turns) liveLast = previous;
@@ -577,11 +589,13 @@ export function installConversationRoutes(
             }
             if (result.turnVersion !== undefined) delivered = true;
           })()
-            .catch(() => changed())
+            .catch(() => {
+              if (!closed) changed();
+            })
             .finally(() => {
               // The read landed and no turn event went out for it, as when the turn just ended: nothing carries the change, so
               // the client's own read does.
-              if (afterRead && !delivered && held) sendHeld();
+              if (!closed && afterRead && !delivered && held) sendHeld();
             });
         },
         Math.max(0, liveLast + tick - Date.now()),
@@ -591,9 +605,13 @@ export function installConversationRoutes(
     const queues = queueStreams.get(botId) ?? new Set();
     const ownDraft = draftKey(signedIn(req).id, botId);
     const drafts = draftStreams.get(ownDraft) ?? new Set();
-    const draftChanged = (revision: number) => stream?.send(`event: draft\ndata: ${revision}\n\n`);
+    const draftChanged = (revision: number) => {
+      if (closed) return;
+      stream?.send(`event: draft\ndata: ${revision}\n\n`);
+    };
     let unwatch: (() => void) | undefined, unfollow: (() => void) | undefined;
     const teardown = () => {
+      closed = true;
       unwatch?.();
       unfollow?.();
       listeners.delete(changed);
@@ -603,8 +621,11 @@ export function installConversationRoutes(
       drafts.delete(draftChanged);
       if (!drafts.size && draftStreams.get(ownDraft) === drafts) draftStreams.delete(ownDraft);
       clearTimeout(pending);
+      pending = undefined;
       clearTimeout(livePending);
+      livePending = undefined;
       clearTimeout(held?.timer);
+      held = undefined;
     };
     stream = connection.open(streams, {
       reserve: () => {
@@ -617,6 +638,7 @@ export function installConversationRoutes(
         // saved reply of a turn that just ended, and comes at most once per server read.
         if (turns)
           unfollow = runtime.followTurns?.(botId, () => {
+            if (closed) return;
             clearTimeout(livePending);
             livePending = undefined;
             liveLast = 0;
@@ -626,9 +648,13 @@ export function installConversationRoutes(
       },
       // Ends, sending nothing more, once the person signs out or the assistant becomes someone else's.
       allowed: () => stillSignedIn(store, config, req) && visibleTo(store, botId, req.user?.id),
+      onDenied: () =>
+        stillSignedIn(store, config, req)
+          ? httpError(404, assistantNotFoundMessage, { code: "assistant_not_found" })
+          : httpError(401, "Sign in required", { code: "session_expired" }),
       teardown,
     });
-    if (sendState && optedIn && redact) {
+    if (sendState && optedIn && redact && !closed) {
       // Privacy changed while opening. Rebuild before sending the initial view.
       if (store.privacyVersion !== seen) return notice("inflight");
       try {

@@ -38,6 +38,9 @@ struct RoutineResultsView: View {
         if !busy && rows.isEmpty && error == nil { Text("No saved runs yet. Run the routine or return after its next scheduled run.") }
         if !rows.isEmpty {
           Picker("Run", selection: $selected) {
+            if !selected.isEmpty && !rows.contains(where: { $0.id == selected }) {
+              Text("Saved run").tag(selected)
+            }
             ForEach(rows) { row in Text(row.startedAt.map { When.format($0) }.flatMap { $0.isEmpty ? nil : $0 } ?? row.title).tag(row.id) }
           }
         }
@@ -71,12 +74,18 @@ struct RoutineResultsView: View {
     let saved: SavedItem? = await store.run(error: $error) { try await $0.api.write("/saved", pointer) }
     if saved != nil { error = nil; notice = "Saved to your saved items." }
   }
+  /// Keeps an explicitly opened `initialResultId` even when it is older than the recent page.
+  static func resolvedSelection(current: String, initialResultId: String?, rows: [RoutineResultRow]) -> String {
+    if !current.isEmpty && rows.contains(where: { $0.id == current }) { return current }
+    if !current.isEmpty && current == initialResultId { return current }
+    return rows.first?.id ?? ""
+  }
   private func load() async {
     error = nil
     let result: [RoutineResultRow]? = await store.run(busy: $busy, error: $error) { try await $0.api.get(path) }
     guard let result else { return }
     rows = result
-    if !rows.contains(where: { $0.id == selected }) { selected = rows.first?.id ?? "" }
+    selected = Self.resolvedSelection(current: selected, initialResultId: resultId, rows: rows)
   }
   private func loadOutput() async {
     output = nil
@@ -178,6 +187,9 @@ struct GroupEvent: Decodable, Identifiable {
 enum GroupLimits {
   static let name = 100
   static let message = 16000
+  static let defaultMaxRounds = 4
+  static let maxRounds = 12
+  static let maxRoundChoices = [1, 2, 3, 4, 6, 8, 10, 12]
   /// Counted in UTF-16 units, as the browser's `maxLength` and the server's validation count.
   static func clip(_ value: String, to limit: Int) -> String {
     guard value.utf16.count > limit else { return value }
@@ -614,6 +626,7 @@ private struct GroupEdgeTracking: ViewModifier {
 
 struct GroupConversationView: View {
   var room: GroupRoom; var canSend: Bool
+  var onArchived: (() -> Void)? = nil
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -775,7 +788,22 @@ struct GroupConversationView: View {
     }
     .sheet(isPresented: $session.settingsOpen) {
       if let state = session.state, let context = state.context {
-        NavigationStack { GroupSettingsView(roomId: room.id, name: state.room.name, members: state.room.members, context: context) { Task { await load() } } }
+        NavigationStack {
+          GroupSettingsView(
+            roomId: room.id,
+            name: state.room.name,
+            members: state.room.members,
+            context: context,
+            maxRounds: state.driver_status?.max_rounds ?? GroupLimits.defaultMaxRounds,
+            onSaved: { Task { await load() } },
+            onArchived: onArchived.map { callback in
+              {
+                session.settingsOpen = false
+                callback()
+              }
+            }
+          )
+        }
       }
     }
     .onAppear { visible = true }

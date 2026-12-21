@@ -34,6 +34,10 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - name: Check Xcode project sync
         run: node ios/tools/generate-project.mjs --check
+      - name: Lint iOS tools
+        run: pnpm exec oxlint --deny-warnings ios/tools
+      - name: Check formatting
+        run: pnpm run format:check
       - name: Check documentation budgets and links
         run: pnpm run check:docs
       - name: Run cross-platform parity tests

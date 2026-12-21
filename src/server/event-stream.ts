@@ -4,6 +4,8 @@ import { markStream } from "./request-log.js";
 
 /** Maximum concurrent SSE streams allowed per signed-in user across all stream endpoints. */
 export const MAX_STREAMS_PER_USER = 32;
+/** Maximum unsent buffered bytes allowed on an SSE socket before the stream is evicted. */
+export const MAX_STREAM_BUFFERED_BYTES = 2 * 1024 * 1024;
 // Tracks open streams per user scoped to each app's `streams` set, so independent app instances in tests do not collide.
 const userStreamCounts = new WeakMap<Set<() => void>, Map<string, number>>();
 
@@ -72,9 +74,20 @@ export function eventStreamConnection(reply: FastifyReply) {
      */
     open(
       streams: Set<() => void>,
-      options: { allowed: () => boolean; teardown: () => void; reserve?: () => void },
+      options: {
+        allowed: () => boolean;
+        teardown: () => void;
+        reserve?: () => void;
+        onDenied?: () => Error;
+        maxBufferedBytes?: number;
+      },
     ): EventStream {
       response.off("close", left);
+      if (!options.allowed()) {
+        throw (
+          options.onDenied?.() ?? httpError(401, "Sign in required", { code: "session_expired" })
+        );
+      }
       const userId = reply.request.user?.id;
       let counts: Map<string, number> | undefined;
       let counted = false;
@@ -107,7 +120,12 @@ export function eventStreamConnection(reply: FastifyReply) {
         return openEventStream(
           reply,
           streams,
-          { allowed: options.allowed, teardown, ping: pingFor(reply.request.query) },
+          {
+            allowed: options.allowed,
+            teardown,
+            ping: pingFor(reply.request.query),
+            maxBufferedBytes: options.maxBufferedBytes ?? MAX_STREAM_BUFFERED_BYTES,
+          },
           closed,
         );
       } catch (error) {
@@ -126,21 +144,40 @@ export function eventStreamConnection(reply: FastifyReply) {
 function openEventStream(
   reply: FastifyReply,
   streams: Set<() => void>,
-  options: { allowed: () => boolean; teardown: () => void; ping: ReturnType<typeof pingFor> },
+  options: {
+    allowed: () => boolean;
+    teardown: () => void;
+    ping: ReturnType<typeof pingFor>;
+    maxBufferedBytes: number;
+  },
   closed: boolean,
 ): EventStream {
   reply.hijack();
   const response = reply.raw;
   let ended = false,
-    draining = false;
+    draining = false,
+    needDrainObserved = false;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let onRetryDrain: (() => void) | undefined;
+  const onDrain = () => {
+    needDrainObserved = false;
+  };
   const send = (text: string) => {
     if (!options.allowed()) {
-      end();
+      close();
       return false;
     }
     if (ended) return false;
-    response.write(text);
+    if (response.destroyed) {
+      close();
+      return false;
+    }
+    if (response.writableLength > options.maxBufferedBytes) {
+      evict();
+      return false;
+    }
+    const ok = response.write(text);
+    if (ok === false || response.writableNeedDrain) needDrainObserved = true;
     // Clients count any event as a sign of life, so a busy stream needs no ping: the next one is due a
     // whole interval after this write. `refresh` moves the existing timer without allocating another.
     heartbeat?.refresh();
@@ -151,28 +188,40 @@ function openEventStream(
     if (!response.writableNeedDrain) return true;
     if (!draining) {
       draining = true;
-      response.once("drain", () => {
+      onRetryDrain = () => {
         draining = false;
+        onRetryDrain = undefined;
         if (!ended) retry();
-      });
+      };
+      response.once("drain", onRetryDrain);
     }
     return false;
   };
-  function end() {
+  function end(destroy = false) {
     if (ended) return;
     ended = true;
     clearInterval(heartbeat);
-    streams.delete(end);
+    streams.delete(close);
+    response.off("close", close);
+    response.off("error", close);
+    response.off("drain", onDrain);
+    if (onRetryDrain) {
+      response.off("drain", onRetryDrain);
+      onRetryDrain = undefined;
+    }
     try {
       options.teardown();
     } finally {
-      response.end();
+      if (destroy) response.destroy();
+      else response.end();
     }
   }
+  const close = () => end(false);
+  const evict = () => end(true);
   // The close event already fired for a client that left during setup.
-  if (closed || response.destroyed) {
-    end();
-    return { send, writable, end };
+  if (closed || response.destroyed || !options.allowed()) {
+    close();
+    return { send, writable, end: close };
   }
   // A hijacked reply writes its own headers, so the hooks' security headers are copied over.
   response.writeHead(200, {
@@ -187,13 +236,35 @@ function openEventStream(
   // Pings keep proxies from closing a quiet stream and let the client notice a dead one. Only a stream
   // that has been quiet for a whole interval pings; each real event restarts the wait.
   heartbeat = setInterval(() => {
-    if (!options.allowed()) end();
-    else if (!ended) response.write(options.ping.text);
+    if (!options.allowed() || ended) {
+      close();
+      return;
+    }
+    if (response.writableLength > options.maxBufferedBytes) {
+      evict();
+      return;
+    }
+    if (response.writableNeedDrain) {
+      if (needDrainObserved) {
+        evict();
+        return;
+      }
+      needDrainObserved = true;
+      return;
+    }
+    needDrainObserved = false;
+    if (response.write(options.ping.text) === false || response.writableNeedDrain) {
+      needDrainObserved = true;
+    }
   }, options.ping.every);
-  streams.add(end);
-  response.on("close", end);
+  heartbeat.unref?.();
+  streams.add(close);
+  response.on("close", close);
+  response.on("error", close);
+  response.on("drain", onDrain);
   // Clients refetch on open; an initial notice would duplicate that read. A fast-ping stream pings at
   // once, so its client learns the interval before it could mistake silence for a dead stream.
-  response.write(`retry: 3000\n\n${options.ping.atOpen ? options.ping.text : ""}`);
-  return { send, writable, end };
+  const opened = response.write(`retry: 3000\n\n${options.ping.atOpen ? options.ping.text : ""}`);
+  if (opened === false || response.writableNeedDrain) needDrainObserved = true;
+  return { send, writable, end: close };
 }

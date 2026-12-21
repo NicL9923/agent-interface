@@ -140,6 +140,123 @@ import XCTest
     XCTAssertNil(WidgetSnapshotStore.read(from: url))
   }
 
+  func testWidgetSnapshotPopulatesApprovalIdAndRunIdFromOpenConversationAndConfirmations() throws {
+    let url = temporarySnapshotURL()
+    let boot = try bootstrap()
+    var workingBoot = boot
+    workingBoot.bots[1].activity = .working
+    let direct = WidgetSnapshot(
+      bootstrap: workingBoot,
+      scope: "s1",
+      at: Date(timeIntervalSince1970: 1_800_000_000),
+      activeRuns: ["kitchen": "ignore-not-working", "garden": "run-garden"],
+      pendingApprovals: ["kitchen": "cf-kitchen", "garden": "cf-working"]
+    )
+    XCTAssertEqual(direct.assistants.first { $0.id == "kitchen" }?.approvalId, "cf-kitchen")
+    XCTAssertNil(direct.assistants.first { $0.id == "kitchen" }?.runId)
+    XCTAssertEqual(direct.assistants.first { $0.id == "garden" }?.runId, "run-garden")
+    XCTAssertEqual(direct.assistants.first { $0.id == "garden" }?.approvalId, "cf-working")
+
+    let store = AppStore()
+    store.widgetSnapshotURL = url
+    store.api = APIClient(baseURL: URL(string: "https://one.example.test")!)
+    store.conversation = Conversation(
+      botId: "kitchen",
+      messages: [],
+      activity: Activity(state: .waiting),
+      files: [],
+      confirmations: [ActionConfirmation(id: "cf-open", botId: "kitchen", title: "Approve", summary: "Email", status: "pending")]
+    )
+    store.bootstrap = boot
+    XCTAssertEqual(WidgetSnapshotStore.read(from: url)?.assistants.first { $0.id == "kitchen" }?.approvalId, "cf-open")
+
+    // Resolved confirmation clears approvalId immediately.
+    store.conversation?.confirmations = []
+    store.publishWidgetSnapshot()
+    XCTAssertNil(WidgetSnapshotStore.read(from: url)?.assistants.first { $0.id == "kitchen" }?.approvalId)
+  }
+
+  func testWidgetSyncCacheInvalidatesRunIdOnIdleAndRevalidatesAfterCooldown() throws {
+    let url = temporarySnapshotURL()
+    let store = AppStore()
+    store.widgetSnapshotURL = url
+    store.api = APIClient(baseURL: URL(string: "https://one.example.test")!)
+    defer { WidgetSyncCache.clear() }
+
+    var workingBoot = try bootstrap()
+    workingBoot.bots[1].activity = .working
+    store.bootstrap = workingBoot
+    let scope = try XCTUnwrap(store.scope)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    WidgetSyncCache.store(
+      WidgetLiveMetadata(activeRuns: ["garden": "run-a"], pendingApprovals: [:]),
+      for: scope,
+      at: t0
+    )
+    store.publishWidgetSnapshot(at: t0)
+    XCTAssertEqual(WidgetSnapshotStore.read(from: url)?.assistants.first { $0.id == "garden" }?.runId, "run-a")
+    XCTAssertFalse(WidgetSyncCache.isCooldownElapsed(for: scope, at: t0.addingTimeInterval(5)))
+    XCTAssertTrue(WidgetSyncCache.isCooldownElapsed(for: scope, at: t0.addingTimeInterval(10)))
+
+    // Transition to idle drops cached `run-a` immediately.
+    var idleBoot = workingBoot
+    idleBoot.bots[1].activity = .idle
+    store.bootstrap = idleBoot
+    store.publishWidgetSnapshot(at: t0.addingTimeInterval(1))
+    XCTAssertNil(WidgetSyncCache.value(for: scope)?.activeRuns["garden"])
+    XCTAssertNil(WidgetSnapshotStore.read(from: url)?.assistants.first { $0.id == "garden" }?.runId)
+
+    // Next working session does not inherit stale `run-a`.
+    store.bootstrap = workingBoot
+    store.publishWidgetSnapshot(at: t0.addingTimeInterval(2))
+    XCTAssertNil(WidgetSnapshotStore.read(from: url)?.assistants.first { $0.id == "garden" }?.runId)
+  }
+
+  func testFreshWidgetSyncCacheOverridesStaleConversationCacheAfterIdleTransition() throws {
+    let url = temporarySnapshotURL()
+    let store = AppStore()
+    store.widgetSnapshotURL = url
+    store.api = APIClient(baseURL: URL(string: "https://one.example.test")!)
+    defer { WidgetSyncCache.clear() }
+
+    var workingBoot = try bootstrap()
+    workingBoot.bots[1].activity = .working
+    store.conversationCache["garden"] = Conversation(
+      botId: "garden",
+      messages: [],
+      activity: Activity(state: .working, runId: "run-a"),
+      files: [],
+      confirmations: [
+        ActionConfirmation(id: "cf-a", botId: "garden", title: "Old", summary: "Old", status: "pending")
+      ]
+    )
+    store.conversation = nil
+    store.bootstrap = workingBoot
+    let scope = try XCTUnwrap(store.scope)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    // Transition through idle drops stale cached run-a before a new run starts.
+    var idleBoot = workingBoot
+    idleBoot.bots[1].activity = .idle
+    store.bootstrap = idleBoot
+    store.publishWidgetSnapshot(at: t0)
+    XCTAssertNil(store.conversationCache["garden"]?.activity.runId)
+
+    // Run B starts and background metadata refresh populates fresh run-b / cf-b.
+    store.bootstrap = workingBoot
+    WidgetSyncCache.store(
+      WidgetLiveMetadata(activeRuns: ["garden": "run-b"], pendingApprovals: ["garden": "cf-b"]),
+      for: scope,
+      at: t0.addingTimeInterval(1)
+    )
+    store.publishWidgetSnapshot(at: t0.addingTimeInterval(1))
+    let assistant = WidgetSnapshotStore.read(from: url)?.assistants.first { $0.id == "garden" }
+    XCTAssertEqual(assistant?.runId, "run-b")
+    XCTAssertEqual(assistant?.approvalId, "cf-b")
+    XCTAssertTrue(assistant?.needsAttention == true)
+  }
+
   private final class RecordedIndex: SpotlightIndexing {
     var calls: [String] = []
     func index(_ records: [SpotlightRecord]) { calls.append("index " + records.map(\.id).joined(separator: ",")) }

@@ -7,11 +7,12 @@ import {
   type ChildProcessWithoutNullStreams,
 } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import { SystemTerminal } from "../src/server/terminal.js";
 
 const HOST = fileURLToPath(new URL("../src/server/terminal-host.ts", import.meta.url));
 const hasTmux = spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
@@ -198,3 +199,26 @@ it(
     }
   },
 );
+
+it("times out SystemTerminal.endSession with SIGKILL when the runtime hangs", async ({ skip }) => {
+  if (spawnSync("tmux", ["-V"], { stdio: "ignore" }).status !== 0)
+    skip("SystemTerminal requires tmux");
+  const directory = mkdtempSync(join(tmpdir(), "terminal-end-timeout-"));
+  const runtime = join(directory, "hang-runtime");
+  writeFileSync(runtime, "#!/bin/sh\nexec sleep 30\n");
+  chmodSync(runtime, 0o755);
+  try {
+    const terminal = new SystemTerminal({
+      stateDirectory: directory,
+      cwd: directory,
+      runtime,
+    });
+    // Stub availability probe so the test exercises endSession's spawn + timeout without a live tmux server.
+    (terminal as unknown as { isAvailable: () => Promise<boolean> }).isAvailable = async () => true;
+    await expect(terminal.endSession(`member-${"b".repeat(32)}`, 100)).rejects.toThrow(
+      "Timed out ending terminal session",
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
