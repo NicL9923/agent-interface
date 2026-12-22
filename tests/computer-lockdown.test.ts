@@ -222,11 +222,11 @@ ${body}`,
       state: "unknown",
       detail: expect.stringContaining("timed out"),
     });
-    expect(await probe(binary("setsid sleep 3 & exit 5"))).toEqual({
+    expect(await probe(binary("setsid sleep 20 & exit 5"))).toEqual({
       state: "unknown",
       detail: expect.stringContaining("exited 5"),
     });
-    expect(Date.now() - from).toBeLessThan(2_500);
+    expect(Date.now() - from).toBeLessThan(15_000);
   });
 
   it("opens no port anyone on the host could use", async () => {
@@ -239,9 +239,22 @@ ${body}`,
     expect(args).not.toMatch(/--remote-debugging-port|--no-sandbox/);
   });
 
-  it("does not call a binary that cannot run blocked", async () => {
-    const result = await probeChromeSandbox(join(directory(), "missing"));
-    expect(result.state).toBe("unknown");
+  it.each([
+    ["missing", (dir: string) => join(dir, "missing")],
+    [
+      "not executable",
+      (dir: string) => (writeFileSync(join(dir, "plain"), "x"), join(dir, "plain")),
+    ],
+    ["a folder", (dir: string) => dir],
+  ])("answers for a browser that is %s, without an unheard error", async (_label, path) => {
+    const at = path(directory());
+    expect((await probeChromeSandbox(at)).state).toBe("unknown");
+    expect(await tool.probe(at, tool.BLOCKED.source)).toEqual({
+      state: "unknown",
+      detail: expect.stringContaining("could not run"),
+    });
+    // Bun reports the failure on a later turn.
+    await new Promise((resolve) => setTimeout(resolve, 50));
   });
 
   it("remembers a sandbox that works and asks again about one that did not", async () => {

@@ -82,7 +82,7 @@ export class System {
     return {
       returncode: res.status ?? 1,
       stdout: res.stdout ?? "",
-      stderr: res.stderr || res.error?.message || "",
+      stderr: [res.stderr, res.error?.message].filter(Boolean).join("\n"),
     };
   }
   read(absolute) {
@@ -244,6 +244,14 @@ export async function probe(binary, blockedPattern, timeoutMs = 20000) {
   const { join } = process.getBuiltinModule("node:path");
   const blockedOutput = new RegExp(blockedPattern);
   const directory = mkdtempSync(join(tmpdir(), "wildbots-sandbox-"));
+  let stop = () => {};
+  const interrupted = () => {
+    stop();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+    process.exit(1);
+  };
+  const signals = ["SIGHUP", "SIGINT", "SIGTERM"];
+  for (const signal of signals) process.on(signal, interrupted);
   try {
     return await new Promise((resolve) => {
       const child = spawn(
@@ -271,11 +279,11 @@ export async function probe(binary, blockedPattern, timeoutMs = 20000) {
         },
       );
       const [, , errors, commands, answers] = child.stdio;
-      const stop = () => {
+      stop = () => {
         try {
           if (child.pid) process.kill(-child.pid, "SIGKILL");
         } catch {
-          // Already gone.
+          // Already gone, or a setuid helper, which ends with the browser.
         }
       };
       let blocked;
@@ -285,45 +293,52 @@ export async function probe(binary, blockedPattern, timeoutMs = 20000) {
         if (line.trim()) last = line.trim().slice(0, 300);
         if (!blocked && blockedOutput.test(line)) blocked = last;
       };
-      errors.setEncoding("utf8").on("data", (chunk) => {
+      errors?.setEncoding("utf8").on("data", (chunk) => {
         const lines = (partial + chunk).split("\n");
         partial = lines.pop().slice(-4096);
         lines.forEach(read);
       });
       let up = false;
-      answers.on("data", () => {
+      answers?.on("data", () => {
         up = true;
         stop();
       });
-      for (const stream of [errors, commands, answers]) stream.on("error", () => {});
-      commands.write('{"id":1,"method":"Browser.getVersion"}\0');
-      let ending = "timed out";
-      const timer = setTimeout(stop, timeoutMs);
+      for (const stream of [errors, commands, answers]) stream?.on("error", () => {});
+      commands?.write('{"id":1,"method":"Browser.getVersion"}\0');
+      let ending;
+      const timer = setTimeout(() => {
+        ending = "timed out";
+        stop();
+      }, timeoutMs);
       const settle = () => {
         clearTimeout(timer);
-        for (const stream of [errors, commands, answers]) stream.destroy();
+        for (const stream of [errors, commands, answers]) stream?.destroy();
         read(partial);
         if (blocked) resolve({ state: "blocked", detail: blocked });
         else if (up) resolve({ state: "works", detail: "Started with the sandbox on." });
         else resolve({ state: "unknown", detail: `The browser ${ending}. ${last}`.trim() });
       };
-      const started = Date.now();
       child.once("error", (error) => {
         ending = `could not run: ${error.message}`;
         settle();
       });
+      let exited = false;
+      let drained = !errors;
+      errors?.once("close", () => {
+        drained = true;
+        if (exited) settle();
+      });
       child.once("exit", (code, signal) => {
-        if (Date.now() - started < timeoutMs) ending = `exited ${code ?? `on ${signal}`}`;
+        ending ??= `exited ${code ?? `on ${signal}`}`;
+        exited = true;
         stop();
         // A helper that left the browser's process group can outlive it, holding stderr open.
-        const waited = setTimeout(settle, 500);
-        errors.once("close", () => {
-          clearTimeout(waited);
-          settle();
-        });
+        if (drained) settle();
+        else setTimeout(settle, 500).unref();
       });
     });
   } finally {
+    for (const signal of signals) process.off(signal, interrupted);
     rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
   }
 }

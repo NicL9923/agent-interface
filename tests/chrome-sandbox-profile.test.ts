@@ -2,8 +2,10 @@
 
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -178,11 +180,26 @@ describe("chrome-sandbox-profile.mjs", () => {
     });
   });
 
-  it("says when a command ran out of time", () => {
-    expect(new tool.System().run(["sleep", "5"], { timeout: 50 })).toMatchObject({
-      returncode: 1,
-      stderr: expect.stringContaining("ETIMEDOUT"),
-    });
+  it("stops the browser and deletes its files when the check is cut short", async () => {
+    const { system, place } = host();
+    const seen = system.path("/seen");
+    place(
+      "/browser",
+      `#!/bin/sh\nfor a; do case $a in --user-data-dir=*) echo "$$ \${a#*=}" > ${seen}; esac; done\nexec sleep 30\n`,
+    );
+    const { run } = tool.System.prototype;
+    system.run = (argv: string[], options?: object) =>
+      run.call(system, argv.slice(4), { ...options, timeout: 1_500 });
+    expect(tool.launches(system, system.path("/browser"), "u")).toMatchObject({ ok: false });
+    const [pid, profile] = readFileSync(seen, "utf8").trim().split(" ");
+    await expect.poll(() => existsSync(profile)).toBe(false);
+    expect(() => process.kill(Number(pid), 0)).toThrow("ESRCH");
+  });
+
+  it("says when a command ran out of time, and what it said before that", () => {
+    const done = new tool.System().run(["sh", "-c", "echo hm >&2; exec sleep 5"], { timeout: 200 });
+    expect(done.returncode).toBe(1);
+    expect(done.stderr).toMatch(/hm[^]*ETIMEDOUT/);
   });
 
   it("recognizes every way Chrome says it has no sandbox", () => {

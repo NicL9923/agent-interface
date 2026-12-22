@@ -76,34 +76,42 @@ export async function probeChromeSandbox(
         }),
       },
     );
+    // Listen before anything else: a browser that cannot run reports it here, and Bun then gives no
+    // pipes. An unheard error would end the server.
+    const exited = once(child, "exit") as Promise<[number | null, string | null]>;
+    exited.catch(() => {});
     const [, , errors, commands, answers] = child.stdio as unknown as [
       null,
       null,
-      Readable,
-      Writable,
-      Readable,
+      Readable | null,
+      Writable | null,
+      Readable | null,
     ];
     const stop = () => {
-      if (child.pid) signalGroup(child.pid, "SIGKILL");
+      try {
+        if (child.pid) signalGroup(child.pid, "SIGKILL");
+      } catch {
+        // A setuid helper cannot be signaled. It ends with the browser.
+      }
     };
     let blocked: string | undefined;
     let partial = "";
     const read = (line: string) => {
       if (!blocked && blockedOutput.test(line)) blocked = line.trim().slice(0, 200);
     };
-    errors.setEncoding("utf8").on("data", (chunk: string) => {
+    errors?.setEncoding("utf8").on("data", (chunk: string) => {
       const lines = (partial + chunk).split("\n");
       partial = lines.pop()!.slice(-4096);
       lines.forEach(read);
     });
     let up = false;
-    answers.on("data", () => {
+    answers?.on("data", () => {
       up = true;
       stop();
     });
-    for (const stream of [errors, commands, answers]) stream.on("error", () => {});
-    commands.write('{"id":1,"method":"Browser.getVersion"}\0');
-    const drained = once(errors, "close").catch(() => {});
+    for (const stream of [errors, commands, answers]) stream?.on("error", () => {});
+    commands?.write('{"id":1,"method":"Browser.getVersion"}\0');
+    const drained = errors ? once(errors, "close").catch(() => {}) : undefined;
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -111,17 +119,17 @@ export async function probeChromeSandbox(
     }, timeoutMs);
     let ending: string;
     try {
-      const [code, signal] = (await once(child, "exit")) as [number | null, string | null];
+      const [code, signal] = await exited;
       ending = `exited ${code ?? `on ${signal}`}`;
+      stop();
+      // A helper that left the browser's process group can outlive it, holding stderr open.
+      await Promise.race([drained, delay(500)]);
     } catch (error) {
       return { state: "unknown", detail: (error as Error).message.slice(0, 200) };
     } finally {
       clearTimeout(timer);
+      for (const stream of [errors, commands, answers]) stream?.destroy();
     }
-    stop();
-    // A helper that left the browser's process group can outlive it, holding stderr open.
-    await Promise.race([drained, delay(500)]);
-    for (const stream of [errors, commands, answers]) stream.destroy();
     read(partial);
     if (blocked) return { state: "blocked", detail: blocked };
     if (up) return { state: "works" };
