@@ -39,7 +39,7 @@ export const HEADER =
   "# Managed by agent-interface .agents/tools/chrome-sandbox-profile.mjs. Do not edit.";
 
 // Kept in step with the server's probe in src/server/harness/chrome-sandbox.ts.
-const BLOCKED =
+export const BLOCKED =
   /No usable sandbox|SUID sandbox helper binary|Failed to move to new namespace|FATAL:[^\]\n]*(?:sandbox|zygote_host|credentials\.cc)/;
 
 /** AppArmor reads these as pattern syntax or quoting, so a path holding one could match more. */
@@ -72,12 +72,17 @@ export class System {
   path(absolute) {
     return join(this.root, absolute.replace(/^\/+/, ""));
   }
-  run(argv, { timeout = 60000 } = {}) {
-    const res = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout });
+  run(argv, { timeout = 60000, cwd } = {}) {
+    const res = spawnSync(argv[0], argv.slice(1), {
+      encoding: "utf8",
+      timeout,
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     return {
       returncode: res.status ?? 1,
       stdout: res.stdout ?? "",
-      stderr: res.stderr ?? res.error?.message ?? "",
+      stderr: res.stderr || res.error?.message || "",
     };
   }
   read(absolute) {
@@ -227,33 +232,121 @@ export function remove(system) {
   return { removed: true };
 }
 
-/** Starts the browser sandboxed as the service user, then stops it and deletes its throwaway profile. */
+/**
+ * Asks whether a browser starts sandboxed, as `probeChromeSandbox` in the server's
+ * src/server/harness/chrome-sandbox.ts does; see there for why. `launches` sends this function's
+ * source to a Node process of the service user, so it can use nothing outside itself.
+ */
+export async function probe(binary, blockedPattern, timeoutMs = 20000) {
+  const { spawn } = process.getBuiltinModule("node:child_process");
+  const { mkdtempSync, rmSync } = process.getBuiltinModule("node:fs");
+  const { tmpdir } = process.getBuiltinModule("node:os");
+  const { join } = process.getBuiltinModule("node:path");
+  const blockedOutput = new RegExp(blockedPattern);
+  const directory = mkdtempSync(join(tmpdir(), "wildbots-sandbox-"));
+  try {
+    return await new Promise((resolve) => {
+      const child = spawn(
+        binary,
+        [
+          "--headless=new",
+          "--disable-gpu",
+          "--disable-background-networking",
+          "--no-first-run",
+          "--no-default-browser-check",
+          `--user-data-dir=${directory}`,
+          "--remote-debugging-pipe",
+          "about:blank",
+        ],
+        {
+          detached: true,
+          stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
+          env: {
+            PATH: "/usr/bin:/bin",
+            HOME: directory,
+            XDG_CONFIG_HOME: directory,
+            XDG_CACHE_HOME: directory,
+            TMPDIR: directory,
+          },
+        },
+      );
+      const [, , errors, commands, answers] = child.stdio;
+      const stop = () => {
+        try {
+          if (child.pid) process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      };
+      let blocked;
+      let partial = "";
+      let last = "";
+      const read = (line) => {
+        if (line.trim()) last = line.trim().slice(0, 300);
+        if (!blocked && blockedOutput.test(line)) blocked = last;
+      };
+      errors.setEncoding("utf8").on("data", (chunk) => {
+        const lines = (partial + chunk).split("\n");
+        partial = lines.pop().slice(-4096);
+        lines.forEach(read);
+      });
+      let up = false;
+      answers.on("data", () => {
+        up = true;
+        stop();
+      });
+      for (const stream of [errors, commands, answers]) stream.on("error", () => {});
+      commands.write('{"id":1,"method":"Browser.getVersion"}\0');
+      let ending = "timed out";
+      const timer = setTimeout(stop, timeoutMs);
+      const settle = () => {
+        clearTimeout(timer);
+        for (const stream of [errors, commands, answers]) stream.destroy();
+        read(partial);
+        if (blocked) resolve({ state: "blocked", detail: blocked });
+        else if (up) resolve({ state: "works", detail: "Started with the sandbox on." });
+        else resolve({ state: "unknown", detail: `The browser ${ending}. ${last}`.trim() });
+      };
+      const started = Date.now();
+      child.once("error", (error) => {
+        ending = `could not run: ${error.message}`;
+        settle();
+      });
+      child.once("exit", (code, signal) => {
+        if (Date.now() - started < timeoutMs) ending = `exited ${code ?? `on ${signal}`}`;
+        stop();
+        // A helper that left the browser's process group can outlive it, holding stderr open.
+        const waited = setTimeout(settle, 500);
+        errors.once("close", () => {
+          clearTimeout(waited);
+          settle();
+        });
+      });
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+/** Runs `probe` as the service user, away from root's environment, folder and terminal. */
 export function launches(system, binary, user) {
-  // Chrome writes DevToolsActivePort once it is up. It sets its sandbox up first and exits if it cannot.
-  // Its output goes to a file, so a helper that outlives it cannot hold this command open. No page is
-  // loaded: `--dump-dom` hangs on builds without `headless_command_resources.pak`.
-  const script = `d=$(mktemp -d) || exit 1
-HOME="$d" XDG_CONFIG_HOME="$d" XDG_CACHE_HOME="$d" TMPDIR="$d" "$1" --headless=new --disable-gpu --disable-background-networking --no-first-run --no-default-browser-check --user-data-dir="$d/profile" --remote-debugging-port=0 about:blank >/dev/null 2>"$d/log" &
-browser=$!
-trap 'kill -KILL "$browser" 2>/dev/null; wait "$browser" 2>/dev/null; sleep 0.5; rm -rf "$d"' EXIT
-tries=0
-while [ "$tries" -lt 200 ]; do
-  [ -s "$d/profile/DevToolsActivePort" ] && exit 0
-  kill -0 "$browser" 2>/dev/null || { wait "$browser"; cat "$d/log" >&2; exit 1; }
-  tries=$((tries + 1))
-  sleep 0.1
-done
-cat "$d/log" >&2
-echo "The browser did not start within 20 seconds." >&2
-exit 1`;
-  const done = system.run(["runuser", "--user", user, "--", "sh", "-c", script, "sh", binary], {
-    timeout: 30000,
-  });
-  const blocked = done.stderr.split("\n").find((line) => BLOCKED.test(line));
-  if (blocked) return { ok: false, detail: blocked.trim().slice(0, 300) };
-  if (done.returncode !== 0)
+  const script = `(${probe.toString()})(...process.argv.slice(1)).then((r) => console.log(JSON.stringify(r)))`;
+  const done = system.run(
+    [
+      ...["runuser", "--user", user, "--", "setsid", "--wait"],
+      ...["env", "-i", "PATH=/usr/bin:/bin"],
+      ...[process.execPath, "-e", script, binary, BLOCKED.source],
+    ],
+    // Twice the probe's own limit, which is what stops the browser and deletes its files.
+    { timeout: 40000, cwd: "/" },
+  );
+  let result;
+  try {
+    result = JSON.parse(done.stdout);
+  } catch {
     return { ok: false, detail: `Exited ${done.returncode}: ${done.stderr.trim().slice(-300)}` };
-  return { ok: true, detail: "Started with the sandbox on." };
+  }
+  return { ok: result.state === "works", detail: result.detail };
 }
 
 export function check(system, { path = null, user = null } = {}) {

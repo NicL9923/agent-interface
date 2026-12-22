@@ -2,10 +2,8 @@
 
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -16,7 +14,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error plain ESM tool script without .d.ts
 import * as tool from "../.agents/tools/chrome-sandbox-profile.mjs";
-import { probeChromeSandbox } from "../src/server/harness/chrome-sandbox.js";
+import { blockedOutput } from "../src/server/harness/chrome-sandbox.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -27,13 +25,14 @@ afterEach(() => {
 const chrome = "/home/wildbots/.cache/ms-playwright/chromium-1/chrome-linux64/chrome";
 type Run = { returncode: number; stdout: string; stderr: string };
 const ok: Run = { returncode: 0, stdout: "", stderr: "" };
+const answer = (result: object): Run => ({ ...ok, stdout: `${JSON.stringify(result)}\n` });
 
 function host({ replaceable = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "wb-apparmor-"));
   roots.push(root);
   const base = new tool.System(root);
   const calls: string[][] = [];
-  const state = { launch: ok as Run, parser: ok as Run };
+  const state = { launch: answer({ state: "works" }), parser: ok as Run };
   const place = (path: string, content: string | Buffer, mode = 0o755) => {
     mkdirSync(dirname(base.path(path)), { recursive: true });
     writeFileSync(base.path(path), content);
@@ -146,61 +145,57 @@ describe("chrome-sandbox-profile.mjs", () => {
     expect(tool.check(system).problems.join("\n")).toContain(`No browser at ${chrome}.`);
   });
 
-  it("proves a sandboxed launch as the service user", () => {
+  it("proves a sandboxed launch as the service user, away from root's session", () => {
     const { system, state, calls } = host();
     tool.install(system, chrome);
     expect(tool.check(system, { user: "wildbots" })).toMatchObject({
       ok: true,
       checks: { sandboxedLaunch: true },
     });
-    expect(calls.at(-1)?.slice(0, 4)).toEqual(["runuser", "--user", "wildbots", "--"]);
-    expect(calls.at(-1)?.at(-1)).toBe(chrome);
-    state.launch = { returncode: 134, stdout: "", stderr: "x\nFATAL: No usable sandbox!\n" };
+    expect(calls.at(-1)?.join(" ")).toMatch(
+      /^runuser --user wildbots -- setsid --wait env -i PATH=\/usr\/bin:\/bin /,
+    );
+    expect(calls.at(-1)?.at(-2)).toBe(chrome);
+    state.launch = answer({ state: "blocked", detail: "FATAL: No usable sandbox!" });
     const blocked = tool.check(system, { user: "wildbots" });
     expect(blocked.ok).toBe(false);
     expect(blocked.problems).toEqual(["FATAL: No usable sandbox!"]);
+    state.launch = { returncode: 1, stdout: "", stderr: "runuser: user x does not exist\n" };
+    expect(tool.check(system, { user: "x" }).problems).toEqual([
+      "Exited 1: runuser: user x does not exist",
+    ]);
   });
 
-  it.each([
-    ["one that starts", 'echo 1 > "$profile/DevToolsActivePort"; sleep 30', true, "sandbox on"],
-    ["one that crashes", "echo oops >&2; exit 3", false, "oops"],
-  ])("launches %s and leaves nothing behind", (_label, body, works, detail) => {
+  it("runs its own check in the process it starts", () => {
     const { system, place } = host();
-    const seen = system.path("/seen");
-    place(
-      "/browser",
-      `#!/bin/sh\nfor a; do case $a in --user-data-dir=*) profile=\${a#*=}; esac; done\nmkdir -p "$profile"\nprintf '%s %s' $$ "$profile" > ${seen}\n${body}\n`,
-    );
+    place("/a browser", "#!/bin/sh\nprintf x >&4\nexec sleep 30\n");
+    // The real command, as this user rather than through runuser.
     const { run } = tool.System.prototype;
-    // Runs the real script, as this user rather than through runuser.
-    system.run = (argv: string[]) => run.call(system, argv.slice(4), { timeout: 30_000 });
-    const from = Date.now();
-    const result = tool.launches(system, system.path("/browser"), "u");
-    expect(result).toEqual({ ok: works, detail: expect.stringContaining(detail) });
-    expect(Date.now() - from).toBeLessThan(10_000);
-    const [pid, profile] = readFileSync(seen, "utf8").split(" ");
-    expect(() => process.kill(Number(pid), 0)).toThrow("ESRCH");
-    expect(existsSync(dirname(profile))).toBe(false);
+    system.run = (argv: string[], options?: object) => run.call(system, argv.slice(4), options);
+    expect(tool.launches(system, system.path("/a browser"), "u")).toEqual({
+      ok: true,
+      detail: "Started with the sandbox on.",
+    });
   });
 
-  it("agrees with the server about what a blocked sandbox prints", async () => {
-    const lines = [
+  it("says when a command ran out of time", () => {
+    expect(new tool.System().run(["sleep", "5"], { timeout: 50 })).toMatchObject({
+      returncode: 1,
+      stderr: expect.stringContaining("ETIMEDOUT"),
+    });
+  });
+
+  it("recognizes every way Chrome says it has no sandbox", () => {
+    for (const line of [
       "No usable sandbox!",
       "The SUID sandbox helper binary was found, but is not configured correctly.",
       "Failed to move to new namespace: Operation not permitted",
       "[1:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:1] x",
       "[1:FATAL:sandbox/linux/services/credentials.cc:1] x",
-      "[1:FATAL:ui/gfx/font.cc:1] x",
-    ];
-    const { system, state, place } = host();
-    tool.install(system, chrome);
-    for (const [index, line] of lines.entries()) {
-      state.launch = { returncode: 1, stdout: "", stderr: `${line}\n` };
-      const toolSays = tool.launches(system, chrome, "u").detail === line;
-      place(`/probe-${index}`, `#!/bin/sh\necho '${line}' >&2\nexit 1\n`);
-      const server = await probeChromeSandbox(system.path(`/probe-${index}`));
-      expect([line, toolSays]).toEqual([line, server.state === "blocked"]);
-    }
+    ])
+      expect([line, tool.BLOCKED.test(line)]).toEqual([line, true]);
+    expect(tool.BLOCKED.test("[1:FATAL:ui/gfx/font.cc:1] x")).toBe(false);
+    expect(tool.BLOCKED.source).toBe(blockedOutput.source);
   });
 
   it("unloads and deletes only its own profile, and can be run twice", () => {

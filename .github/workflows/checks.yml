@@ -153,8 +153,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # A job may be "skipped" only when this change does not need it. Anything else fails, including
-      # the empty result of a job GitHub never found a runner for.
+      # A job may be "skipped" only when `changes` says "false" for it. Anything else fails, including
+      # the empty result of a job GitHub never found a runner for and an area nothing was said about.
       - name: Fail unless every job this change needs passed
         env:
           APP: ${{ needs.changes.outputs.app }}
@@ -164,7 +164,7 @@ jobs:
           status=0
           check() {
             echo "$1: ${2:-no result}"
-            [[ $2 == success || ( $3 != true && $2 == skipped ) ]] || status=1
+            [[ $2 == success || ( $3 == false && $2 == skipped ) ]] || status=1
           }
           check changes "${{ needs.changes.result }}" true
           check application "${{ needs.application.result }}" true

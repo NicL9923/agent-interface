@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { childEnv } from "../child-env.js";
 import { spawn } from "../child-process.js";
 import { signalGroup } from "./process-spawn.js";
@@ -28,16 +30,17 @@ export type SandboxProbe = { state: "works" } | { state: "blocked" | "unknown"; 
 
 // What Chrome prints when the host will not let it sandbox itself, as when AppArmor restricts
 // unprivileged user namespaces and no profile covers this binary.
-const blockedOutput =
+export const blockedOutput =
   /No usable sandbox|SUID sandbox helper binary|Failed to move to new namespace|FATAL:[^\]\n]*(?:sandbox|zygote_host|credentials\.cc)/;
 
-/** Printed once the browser is up. Chrome sets its sandbox up first and exits if it cannot. */
-const started = /^DevTools listening on /m;
-
 /**
- * Starts the browser with a throwaway profile and the sandbox on, and stops it once it is up. The
- * sandbox is per binary (an AppArmor profile names one), so only running that binary answers whether
- * it works. It loads no page: `--dump-dom` hangs on builds without `headless_command_resources.pak`.
+ * Starts the browser with a throwaway profile and the sandbox on, and stops it once it answers. Chrome
+ * sets its sandbox up first and exits if it cannot. The sandbox is per binary (an AppArmor profile
+ * names one), so only running that binary answers whether it works.
+ *
+ * It loads no page, because `--dump-dom` hangs on builds without `headless_command_resources.pak`, and
+ * talks over a pipe, because any local account can use a DevTools port. The install tool asks the same
+ * way: `probe` in .agents/tools/chrome-sandbox-profile.mjs.
  */
 export async function probeChromeSandbox(
   binary: string,
@@ -54,12 +57,12 @@ export async function probeChromeSandbox(
         "--no-first-run",
         "--no-default-browser-check",
         `--user-data-dir=${directory}`,
-        "--remote-debugging-port=0",
+        "--remote-debugging-pipe",
         "about:blank",
       ],
       {
         detached: true,
-        stdio: ["ignore", "ignore", "pipe"],
+        stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
         env: childEnv({
           inherit: "nothing",
           values: {
@@ -73,37 +76,58 @@ export async function probeChromeSandbox(
         }),
       },
     );
-    let output = "";
-    let up = false;
-    child.stderr.on("data", (chunk: Buffer) => {
-      if (output.length < 64 * 1024) output += chunk.toString("utf8");
-      if (up || !started.test(output)) return;
-      up = true;
+    const [, , errors, commands, answers] = child.stdio as unknown as [
+      null,
+      null,
+      Readable,
+      Writable,
+      Readable,
+    ];
+    const stop = () => {
       if (child.pid) signalGroup(child.pid, "SIGKILL");
+    };
+    let blocked: string | undefined;
+    let partial = "";
+    const read = (line: string) => {
+      if (!blocked && blockedOutput.test(line)) blocked = line.trim().slice(0, 200);
+    };
+    errors.setEncoding("utf8").on("data", (chunk: string) => {
+      const lines = (partial + chunk).split("\n");
+      partial = lines.pop()!.slice(-4096);
+      lines.forEach(read);
     });
-    const drained = once(child.stderr, "close").catch(() => {});
+    let up = false;
+    answers.on("data", () => {
+      up = true;
+      stop();
+    });
+    for (const stream of [errors, commands, answers]) stream.on("error", () => {});
+    commands.write('{"id":1,"method":"Browser.getVersion"}\0');
+    const drained = once(errors, "close").catch(() => {});
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      if (child.pid) signalGroup(child.pid, "SIGKILL");
+      stop();
     }, timeoutMs);
-    let code: number | null;
+    let ending: string;
     try {
-      [code] = (await once(child, "exit")) as [number | null];
+      const [code, signal] = (await once(child, "exit")) as [number | null, string | null];
+      ending = `exited ${code ?? `on ${signal}`}`;
     } catch (error) {
       return { state: "unknown", detail: (error as Error).message.slice(0, 200) };
     } finally {
       clearTimeout(timer);
     }
-    // Helpers that outlive the browser hold stderr open.
-    if (child.pid) signalGroup(child.pid, "SIGKILL");
-    await drained;
-    const blocked = output.split("\n").find((line) => blockedOutput.test(line));
-    if (blocked) return { state: "blocked", detail: blocked.trim().slice(0, 200) };
+    stop();
+    // A helper that left the browser's process group can outlive it, holding stderr open.
+    await Promise.race([drained, delay(500)]);
+    for (const stream of [errors, commands, answers]) stream.destroy();
+    read(partial);
+    if (blocked) return { state: "blocked", detail: blocked };
     if (up) return { state: "works" };
     return {
       state: "unknown",
-      detail: timedOut ? "The sandbox check timed out." : `The sandbox check exited ${code}.`,
+      detail: timedOut ? "The sandbox check timed out." : `The sandbox check ${ending}.`,
     };
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});

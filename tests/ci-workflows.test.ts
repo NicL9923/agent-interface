@@ -58,6 +58,10 @@ describe("workflows", () => {
       )![1];
       for (const job of needs.split(", "))
         expect(run).toContain(`check ${job} "\${{ needs.${job}.result }}"`);
+      for (const area of ["app", "ios", "mac"])
+        expect(checks).toContain(
+          `          ${area.toUpperCase()}: \${{ needs.changes.outputs.${area} }}\n`,
+        );
     });
 
     it("passes when all pass, or when a job the change does not need is skipped", () => {
@@ -77,7 +81,13 @@ describe("workflows", () => {
 
     it("fails when an unneeded job ran and failed, or the areas are unknown", () => {
       expect(passes({ ...all, IOS: "false" }, { ios: "failure" })).toBe(false);
-      expect(passes({}, { changes: "failure", bun: "skipped", ios: "skipped" })).toBe(false);
+      const skipped = { bun: "skipped", browser: "skipped", ios: "skipped", mac: "skipped" };
+      expect(passes({ APP: "false", IOS: "false", MAC: "false" }, skipped)).toBe(true);
+      for (const area of ["APP", "IOS", "MAC"])
+        expect(
+          passes({ APP: "false", IOS: "false", MAC: "false", [area]: "" }, skipped),
+          area,
+        ).toBe(false);
     });
   });
 

@@ -141,8 +141,8 @@ export async function fakeDesktop(
 
 /**
  * Executable stand-in for Chrome: records its argv and answers DevTools on fds 3 and 4, logging
- * every command but the readiness check. With `--remote-debugging-port`, the sandbox
- * check, it only says it is up.
+ * every command but the readiness check. The headless sandbox check gets
+ * its answer and leaves no record.
  */
 export function fakeChromeBinary(dir: string) {
   const argsFile = join(dir, "chrome-args.json");
@@ -158,12 +158,10 @@ export function fakeChromeBinary(dir: string) {
 import { appendFileSync, writeFileSync } from "node:fs";
 import { Socket } from "node:net";
 const args = process.argv.slice(2);
-if (args.includes("--remote-debugging-port=0")) {
-  process.stderr.write("\\nDevTools listening on ws://127.0.0.1:1/devtools/browser/x\\n", () => process.exit(0));
-  await new Promise(() => {});
+if (!args.includes("--headless=new")) {
+  writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(args));
+  writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 }
-writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(args));
-writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 const input = new Socket({ fd: 3, readable: true, writable: false });
 const output = new Socket({ fd: 4, readable: false, writable: true });
 let buffered = "";

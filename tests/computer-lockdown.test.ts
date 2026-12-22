@@ -5,6 +5,8 @@ import type { Socket } from "node:net";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error plain ESM tool script without .d.ts
+import * as tool from "../.agents/tools/chrome-sandbox-profile.mjs";
 import { loadConfig } from "../src/server/config.js";
 import {
   chromeSandbox,
@@ -153,33 +155,88 @@ describe("shared browser sandbox probe", () => {
     return script;
   }
 
-  it("reports a browser that starts with its sandbox as working, and stops it at once", async () => {
+  const alive = (pid: string) => {
+    try {
+      process.kill(Number(pid), 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Fills a pipe and more than any one read of it.
+  const noise = `i=0; while [ $i -lt 1500 ]; do echo "[1:1:ERROR:dbus/bus.cc:405] Failed to connect to the bus" >&2; i=$((i+1)); done`;
+  const noSandbox =
+    "[1:1:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:145] No usable sandbox!";
+
+  it.each([
+    ["one that answers", "printf x >&4; exec sleep 30", { state: "works" }],
+    ["a noisy one that answers", `${noise}; printf x >&4; exec sleep 30`, { state: "works" }],
+    ["one with no sandbox", `echo '${noSandbox}' >&2; exit 134`, { state: "blocked" }],
+    [
+      "a noisy one with no sandbox",
+      `${noise}; echo '${noSandbox}' >&2; exit 134`,
+      { state: "blocked" },
+    ],
+    [
+      "one whose helper has no sandbox",
+      `echo '${noSandbox}' >&2; printf x >&4; exec sleep 30`,
+      { state: "blocked" },
+    ],
+    [
+      "one that dies without a newline",
+      "printf 'No usable sandbox!' >&2; exit 1",
+      { state: "blocked" },
+    ],
+    ["one that crashes", "echo oops >&2; exit 3", { state: "unknown", detail: /exited 3\./ }],
+    ["one that is killed", "kill -KILL $$", { state: "unknown", detail: /exited on SIGKILL\./ }],
+    ["one that stops before it is up", "exit 0", { state: "unknown", detail: /exited 0\./ }],
+  ])("judges %s the same in the server and the install tool", async (_label, body, expected) => {
     const dir = directory();
+    const helper = join(dir, "helper");
+    const profile = join(dir, "profile");
     const script = binary(
-      `echo $$ > ${dir}/pid; echo; echo 'DevTools listening on ws://127.0.0.1:1/x' >&2; sleep 30`,
+      `for a; do case $a in --user-data-dir=*) echo "\${a#*=}" > ${profile}; esac; done
+sleep 30 & echo $! > ${helper}
+${body}`,
     );
     const from = Date.now();
-    await expect(probeChromeSandbox(script)).resolves.toEqual({ state: "works" });
-    expect(Date.now() - from).toBeLessThan(5_000);
-    expect(() => process.kill(Number(readFileSync(join(dir, "pid"), "utf8")), 0)).toThrow("ESRCH");
+    for (const probe of [
+      probeChromeSandbox,
+      (path: string) => tool.probe(path, tool.BLOCKED.source),
+    ]) {
+      const { detail, state } = (await probe(script)) as { state: string; detail?: string };
+      expect(state).toBe(expected.state);
+      if ("detail" in expected) expect(detail).toMatch(expected.detail);
+      await expect.poll(() => alive(readFileSync(helper, "utf8"))).toBe(false);
+      expect(existsSync(readFileSync(profile, "utf8").trim())).toBe(false);
+    }
+    expect(Date.now() - from).toBeLessThan(10_000);
   });
 
   it.each([
-    "[1:1:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:145] No usable sandbox! If you are running on Ubuntu 23.10+",
-    "[1:1:FATAL:sandbox/linux/suid/client/setuid_sandbox_host.cc:172] The SUID sandbox helper binary was found, but is not configured correctly.",
-    "Failed to move to new namespace: PID namespaces supported, but failed: errno = Operation not permitted",
-  ])("reports %s as blocked", async (line) => {
-    const script = binary(`echo '${line}' >&2; exit 134`);
-    await expect(probeChromeSandbox(script)).resolves.toMatchObject({ state: "blocked" });
+    ["the server", (path: string) => probeChromeSandbox(path, { timeoutMs: 300 })],
+    ["the install tool", (path: string) => tool.probe(path, tool.BLOCKED.source, 300)],
+  ])("ends in time in %s when the browser hangs or a helper escapes", async (_label, probe) => {
+    const from = Date.now();
+    expect(await probe(binary("exec sleep 30"))).toEqual({
+      state: "unknown",
+      detail: expect.stringContaining("timed out"),
+    });
+    expect(await probe(binary("setsid sleep 3 & exit 5"))).toEqual({
+      state: "unknown",
+      detail: expect.stringContaining("exited 5"),
+    });
+    expect(Date.now() - from).toBeLessThan(2_500);
   });
 
-  it.each([
-    ["an unrelated crash", "echo 'error while loading shared libraries' >&2; exit 127", "127"],
-    ["a hang", "sleep 30", "timed out"],
-    ["an exit before it was up", "exit 0", "exited 0"],
-  ])("does not call %s blocked", async (_label, body, detail) => {
-    const result = await probeChromeSandbox(binary(body), { timeoutMs: 300 });
-    expect(result).toEqual({ state: "unknown", detail: expect.stringContaining(detail) });
+  it("opens no port anyone on the host could use", async () => {
+    const seen = join(directory(), "args");
+    const script = binary(`echo "$@" >> ${seen}; printf x >&4; exec sleep 30`);
+    await probeChromeSandbox(script);
+    await tool.probe(script, tool.BLOCKED.source);
+    const args = readFileSync(seen, "utf8");
+    expect(args.match(/--remote-debugging-pipe/g)).toHaveLength(2);
+    expect(args).not.toMatch(/--remote-debugging-port|--no-sandbox/);
   });
 
   it("does not call a binary that cannot run blocked", async () => {
@@ -192,7 +249,7 @@ describe("shared browser sandbox probe", () => {
     const runs = join(dir, "runs");
     const fixed = join(dir, "fixed");
     const script = binary(
-      `echo run >> ${runs}; [ -f ${fixed} ] && echo 'DevTools listening on ws://x' >&2 && exit 0; echo 'No usable sandbox!' >&2; exit 134`,
+      `echo run >> ${runs}; [ -f ${fixed} ] && printf x >&4 && exec sleep 30; echo 'No usable sandbox!' >&2; exit 134`,
     );
     const count = () => readFileSync(runs, "utf8").trim().split("\n").length;
     await expect(chromeSandbox(script)).resolves.toMatchObject({ state: "blocked" });
