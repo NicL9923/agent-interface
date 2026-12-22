@@ -537,6 +537,26 @@ describe("native group chats", () => {
   };
   const person = { userId: "bob", userName: "Bob" };
 
+  it("does not stay busy or half-send when a message cannot be saved", async () => {
+    household();
+    const coordinator = new GroupCoordinator({
+      repository: groups,
+      executeTurn: async () => ({ text: "hello" }),
+    });
+    database.db.exec(
+      "CREATE TRIGGER fail_mark BEFORE INSERT ON metadata WHEN new.key LIKE 'group_running:%' BEGIN SELECT RAISE(ABORT,'fault'); END;",
+    );
+    expect(() => coordinator.sendHumanMessage("porch", { ...person, text: "first" })).toThrow(
+      /fault/,
+    );
+    expect(coordinator.isRunning("porch")).toBe(false);
+    expect(groups.listMessages("porch", {})).toEqual([]);
+
+    database.db.exec("DROP TRIGGER fail_mark");
+    const sent = coordinator.sendHumanMessage("porch", { ...person, text: "retry" });
+    expect(await sent.round).toMatchObject({ reason: "settled" });
+  });
+
   it("routes a message to the bots it names, or to the lead when it names none", async () => {
     household();
     const fake = scripted({ scout: () => "Scout here.", sage: () => "Sage here." });
@@ -659,7 +679,8 @@ describe("native group chats", () => {
     expect(result.reason).toBe("failed");
     expect(groups.listMessages("porch").at(-1)).toMatchObject({
       senderKind: "system",
-      text: "Scout could not reply.",
+      // Only a reference to the log joins the plain words.
+      text: expect.stringMatching(/^Scout could not reply\. Reference [0-9a-f]{8}\.$/),
     });
   });
 

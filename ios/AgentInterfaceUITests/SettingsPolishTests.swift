@@ -87,7 +87,7 @@ import XCTest
   func testHostEnvironmentRequiresItsOwnSharingDecision() {
     let app = launch()
     openSettings(app)
-    app.buttons["modelAccounts"].tapWhenReady()
+    app.revealInSettings("modelAccounts").tapWhenReady()
     app.buttons["connectProvider.codex"].tapWhenReady()
     app.buttons["providerMethod.stored_key"].tapWhenReady()
     app.buttons["Household"].tapWhenReady()
@@ -180,7 +180,7 @@ import XCTest
     try capture("after-home-sections")
   }
 
-  func testCreationIsNameAndLookThenRoleAndSavesTheChosenAvatar() throws {
+  func testCreationIsNameAndPurposeThenRoleAndSavesTheChosenAvatar() throws {
     let app = launch()
     app.tapNewAssistant()
     XCTAssertTrue(app.descendants(matching: .any)["creationStep"].waitForExistence(timeout: 5))
@@ -191,6 +191,9 @@ import XCTest
     XCTAssertFalse(app.buttons["creationNext"].isEnabled)
     let name = app.textFields["Name"]
     name.typeWhenFocused("Barn cat\n")
+    XCTAssertTrue(app.descendants(matching: .any)["assistantPurpose"].exists, "Step 1 asks what it is for")
+    XCTAssertFalse(app.descendants(matching: .any)["avatarStyle"].exists, "The look waits behind Change look")
+    app.buttons["changeLook"].tapWhenReady()
     openShapeGroup(app, "Creatures")
     let fox = app.buttons["avatarTile.shape.fox"]
     reveal(app, fox)
@@ -207,6 +210,13 @@ import XCTest
     XCTAssertTrue(created.waitForExistence(timeout: 10), app.debugDescription)
     try capture("after-create-home")
     created.tap()
+    // An empty chat offers examples. One tap fills the message without sending it.
+    let example = app.buttons["exampleRequest.0"]
+    XCTAssertTrue(example.wait(until: "enabled == true"), app.debugDescription)
+    example.tap()
+    XCTAssertTrue(app.textViews["messageComposer"].wait(until: "value == %@", example.label), app.debugDescription)
+    XCTAssertTrue(example.exists, "Nothing was sent, so the chat is still empty")
+    try capture("after-create-example")
     app.openAssistantSettings("Barn cat")
     app.selectSettingsTab("Profile")
     // Profile opens on the saved shape's group, so the fox shows without choosing Creatures again.
@@ -222,6 +232,7 @@ import XCTest
     XCTAssertTrue(name.waitForExistence(timeout: 5))
     // Return closes the keyboard, which would otherwise hide the picker.
     name.typeWhenFocused("Feed tracker\n")
+    app.buttons["changeLook"].tapWhenReady()
     let pebble = app.buttons["avatarTile.shape.pebble"]
     reveal(app, pebble)
     pebble.tap()

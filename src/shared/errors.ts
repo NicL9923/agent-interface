@@ -34,6 +34,8 @@ export type ErrorCode =
   | "group_sharing_required"
   | "routine_rooms"
   | "routine_rooms_unknown"
+  // Only a household administrator may save or turn on a routine that runs a script on the server.
+  | "script_admin_required"
   | "session_expired"
   | "sharing_changed"
   // A request ID came back with different content: another tab or device already sent under it.
@@ -41,13 +43,19 @@ export type ErrorCode =
   // A native harness has no provider account this assistant may use: connect one first.
   | "credential_required"
   | "conversation_changed"
+  // Another member holds the shared computer; taking it from them is a separate choice.
+  | "computer_control_held"
   | "queue_item_not_found"
   // A tool call the conversation no longer holds, or never did.
   | "tool_call_not_found"
   | "queue_item_not_queued"
   | "queue_item_not_running"
+  // Another member's private hand-off: only that member may change it or join its turn.
+  | "queue_item_private"
+  | "turn_private"
   // --- Main assistant, check-ins, and confirmations ---
   | "main_not_personal"
+  | "main_topic_channel"
   | "main_required"
   | "main_share_confirmation_required"
   | "check_in_hours"

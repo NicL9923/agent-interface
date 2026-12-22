@@ -193,6 +193,35 @@ import os
     store.suspend()
   }
 
+  func testAReconnectNotificationOpensTheModelAccounts() async throws {
+    let store = try askStore()
+    let controller = NotificationController()
+    controller.store = store
+    controller.pendingURL = "/?view=accounts"
+    await controller.openPendingConversation()
+    XCTAssertTrue(store.modelAccountsRequested)
+    XCTAssertNil(controller.pendingURL)
+    store.suspend()
+  }
+
+  /// The addresses the web writes for its own pages, as a reply links them.
+  func testAWebAddressOpensListsAndTheNamedGroupChat() async throws {
+    let store = try askStore()
+    let controller = NotificationController()
+    controller.store = store
+    controller.pendingURL = "/?view=lists"
+    await controller.openPendingConversation()
+    XCTAssertNotNil(store.listsRequest)
+    for address in ["/?view=group&room=family", "/?group=family"] {
+      store.openGroupRoomId = nil
+      controller.pendingURL = address
+      await controller.openPendingConversation()
+      XCTAssertEqual(store.openGroupRoomId, "family", address)
+      XCTAssertNil(controller.pendingURL)
+    }
+    store.suspend()
+  }
+
   func testTalkLinkRecordsOnlyWhileFreshAndForItsAccount() async throws {
     let store = try askStore()
     let controller = NotificationController()

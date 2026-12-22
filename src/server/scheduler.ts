@@ -1,4 +1,6 @@
+import { safeError, type Log } from "./logging.js";
 import { Cause, Effect, Exit, Fiber } from "effect";
+import { TurnTimeoutError } from "./harness/turn-watchdog.js";
 import { InvalidInput } from "../shared/errors.js";
 import {
   fromPromise,
@@ -27,6 +29,8 @@ type MaybePromise<T> = T | Promise<T>;
 export interface NativeSchedulerOptions {
   now?: () => number;
   tickIntervalMs?: number;
+  /** How late a routine that came due while the server was down may still start. Default 15 minutes. */
+  startupGraceMs?: number;
   /** Maximum runtime for one routine execution before it is aborted to free the lock. Default 15 minutes. */
   maxRunMs?: number;
   /** Server-owned quiet hours for managed jobs, including schedules created before this policy. */
@@ -44,9 +48,11 @@ export interface NativeSchedulerOptions {
     outputText: string,
     signal: AbortSignal,
   ): MaybePromise<boolean | void>;
-  /** Called after a run settles as completed, failed, or interrupted (not deleted or suppressed). */
+  /** Called after a run settles as completed, failed, interrupted, or missed. */
   onSettled?: (routine: NativeRoutine, run: NativeRoutineRun) => MaybePromise<void>;
   onError?: (error: unknown) => void;
+  /** Where failures go without `onError`. Required, so none can bypass the redacting logger. */
+  log: Log;
 }
 
 type ActiveRun = {
@@ -55,10 +61,22 @@ type ActiveRun = {
   finished: Promise<NativeRoutineRun | undefined>;
 };
 
+/** Thrown by `executeRun` when a run has nothing to do. The message is shown in the run history. */
+export class RunSkipped extends Error {
+  override readonly name = "RunSkipped";
+}
+
+/** How long a run's alert is still worth saving after it finished. */
+const ANNOUNCE_WINDOW_MS = 24 * 60 * 60_000;
+
 export class NativeScheduler {
   private readonly active = new Map<string, ActiveRun>();
+  /** Writes of finished runs that failed. Left running, such a run would block its routine. */
+  private readonly unsettled = new Map<string, () => Promise<unknown>>();
+  private readonly announcing = new Set<string>();
   private readonly now: () => number;
   private readonly tickIntervalMs: number;
+  private readonly startupGraceMs: number;
   private readonly maxRunMs: number;
   private pollScope?: ManagedScope;
   private stopped = false;
@@ -70,6 +88,7 @@ export class NativeScheduler {
     this.now = options.now ?? Date.now;
     this.tickIntervalMs = options.tickIntervalMs ?? 1000;
     this.maxRunMs = options.maxRunMs ?? 15 * 60_000;
+    this.startupGraceMs = options.startupGraceMs ?? 15 * 60_000;
     if (
       !Number.isInteger(this.tickIntervalMs) ||
       this.tickIntervalMs < 1 ||
@@ -85,12 +104,16 @@ export class NativeScheduler {
     if (this.pollScope && !this.pollScope.closed) return;
     if (this.active.size)
       throw new InvalidInput("Wait for active routine runs before starting the scheduler.");
+    // A run a crash cut off alerts like any other failure. It may already have acted, so it never
+    // runs again by itself.
     this.repository.recoverInterruptedRuns(this.now());
+    // Includes any alert that could not be saved before the restart.
+    void this.announcePending();
     this.stopped = false;
     const onError =
       this.options.onError ??
       ((error: unknown) => {
-        console.error("Native routine scheduler tick failed", error);
+        this.options.log.error({ error: safeError(error) }, "Native routine scheduler tick failed");
       });
     const poll = (graceMs: number) => {
       void this.tick(graceMs).catch(onError);
@@ -102,13 +125,18 @@ export class NativeScheduler {
       Effect.sync(() => poll(this.tickIntervalMs)),
       { immediate: false, mode: "fixed", unref: true, onError },
     );
-    // At startup, only an occurrence due now is on time. Later ticks allow one poll interval.
-    poll(0);
+    // What came due while the server was down may still start. Later ticks allow one poll interval.
+    poll(this.startupGraceMs);
   }
 
   async tick(graceMs = this.tickIntervalMs): Promise<void> {
     if (this.stopped) return;
-    const claims = this.repository.claimDue(this.now(), graceMs);
+    for (const retry of [...this.unsettled.values()]) await retry();
+    const { claims } = this.repository.claimDue(this.now(), graceMs, (routine, at) =>
+      this.quietAt(routine, at),
+    );
+    // Missed runs, and any earlier alert that could not be saved.
+    void this.announcePending();
     await Promise.all(claims.map((claim) => this.launch(claim)));
   }
 
@@ -122,12 +150,9 @@ export class NativeScheduler {
     if (this.stopped) throw new InvalidInput("The native routine scheduler is stopped.");
     const claim = this.repository.claimManual(routineId, this.now(), trial);
     void this.launch(claim).catch((error: unknown) => {
-      const settled = this.repository.recordFailure(
-        claim.run.id,
-        this.now(),
-        "Routine run did not complete.",
+      void this.settle(claim.routine, claim.run.id, () =>
+        this.repository.recordFailure(claim.run.id, this.now(), "Routine run did not complete."),
       );
-      void this.notifySettled(claim.routine, settled);
       this.options.onError?.(error);
     });
   }
@@ -172,39 +197,90 @@ export class NativeScheduler {
     return finished;
   }
 
+  private quietAt(routine: NativeRoutine, at: number): boolean {
+    const hours = this.options.managedQuietHours?.(routine) ?? routine.quietHours;
+    return hours !== null && isInQuietHours(hours, routine.timezone, at);
+  }
+
+  private report(error: unknown, message: string) {
+    if (this.options.onError) this.options.onError(error);
+    else this.options.log.error({ error: safeError(error) }, message);
+  }
+
+  /** Saves how a run ended, and tries again on a later tick if that cannot be written. */
+  private async settle(
+    routine: NativeRoutine,
+    runId: string,
+    write: () => NativeRoutineRun | undefined,
+    announce = true,
+  ): Promise<NativeRoutineRun | undefined> {
+    let settled: NativeRoutineRun | undefined;
+    try {
+      settled = write();
+    } catch (error) {
+      this.unsettled.set(runId, () => this.settle(routine, runId, write, announce));
+      this.report(error, "Could not save how a routine run ended");
+      return undefined;
+    }
+    this.unsettled.delete(runId);
+    if (announce) await this.notifySettled(routine, settled);
+    return settled;
+  }
+
+  private async announcePending(): Promise<void> {
+    try {
+      for (const { routine, run } of this.repository.unannounced(this.now() - ANNOUNCE_WINDOW_MS))
+        await this.notifySettled(routine, run);
+    } catch (error) {
+      this.report(error, "Could not read unsent routine alerts");
+    }
+  }
+
   private async notifySettled(
     routine: NativeRoutine,
     run: NativeRoutineRun | undefined,
   ): Promise<void> {
-    if (!run || !this.options.onSettled) return;
+    if (!run || !this.options.onSettled || this.announcing.has(run.id)) return;
+    this.announcing.add(run.id);
     try {
       await this.options.onSettled(routine, run);
+      this.repository.announced(run.id);
     } catch (error) {
-      if (this.options.onError) this.options.onError(error);
-      else console.error("Native routine onSettled listener failed", error);
+      this.report(error, "Native routine onSettled listener failed");
+    } finally {
+      this.announcing.delete(run.id);
     }
   }
 
-  private executeEffect({ routine, run }: NativeRoutineClaim, stopSignal: AbortSignal) {
-    const { maxRunMs, now, options, repository } = this;
-    const notifySettled = (settled: NativeRoutineRun | undefined) =>
-      this.notifySettled(routine, settled);
+  private executeEffect({ routine, run, dueAt }: NativeRoutineClaim, stopSignal: AbortSignal) {
+    const { maxRunMs, now, options, repository, tickIntervalMs } = this;
+    const quietAt = this.quietAt.bind(this);
+    const settle = (write: () => NativeRoutineRun | undefined, announce?: boolean) =>
+      Effect.promise(() => this.settle(routine, run.id, write, announce));
     return Effect.gen(function* () {
       let output: string | null = null;
       const timeoutController = new AbortController();
       yield* Effect.forkScoped(
         withUnrefClock(
-          Effect.sleep(maxRunMs).pipe(Effect.andThen(Effect.sync(() => timeoutController.abort()))),
+          Effect.sleep(maxRunMs).pipe(
+            Effect.andThen(
+              Effect.sync(() => timeoutController.abort(new TurnTimeoutError("total", maxRunMs))),
+            ),
+          ),
         ),
         { startImmediately: true },
       );
       const signal = AbortSignal.any([stopSignal, timeoutController.signal]);
-      const hours = options.managedQuietHours?.(routine) ?? routine.quietHours;
-      const isQuietNow = () => hours !== null && isInQuietHours(hours, routine.timezone, now());
+      const isQuietAt = (at: number) => quietAt(routine, at);
+      const isQuietNow = () => isQuietAt(now());
+      // Late only because the server was down, and quiet hours began meanwhile.
+      const lostToQuiet = () =>
+        dueAt !== undefined && now() - dueAt > tickIntervalMs && !isQuietAt(dueAt);
 
       const outcome = yield* Effect.exit(
         fromPromise<
           | { kind: "deleted" }
+          | { kind: "missed" }
           | { kind: "suppressed"; output: string | null; reason: string }
           | { kind: "completed"; output: string; delivered: boolean }
         >(async () => {
@@ -212,8 +288,16 @@ export class NativeScheduler {
           if (!repository.isRunRunning(run.id)) return { kind: "deleted" };
           repository.assertRoutineGroupDeliveryAllowed(routine);
           if (isQuietNow())
-            return { kind: "suppressed", output, reason: "Quiet hours prevented this run." };
-          output = await options.executeRun(routine, run, signal);
+            return lostToQuiet()
+              ? { kind: "missed" }
+              : { kind: "suppressed", output, reason: "Quiet hours prevented this run." };
+          try {
+            output = await options.executeRun(routine, run, signal);
+          } catch (error) {
+            if (error instanceof RunSkipped)
+              return { kind: "suppressed", output, reason: error.message };
+            throw error;
+          }
           signal.throwIfAborted();
           if (isQuietNow())
             return { kind: "suppressed", output, reason: "Quiet hours started before delivery." };
@@ -230,36 +314,38 @@ export class NativeScheduler {
 
       if (Exit.isFailure(outcome)) {
         const error = Cause.squash(outcome.cause);
-        const settled = stopSignal.aborted
-          ? repository.recordInterrupted(run.id, now(), "Routine stopped.")
-          : timeoutController.signal.aborted
-            ? repository.recordFailure(run.id, now(), "Routine run timed out.", output)
-            : repository.recordFailure(
-                run.id,
-                now(),
-                error instanceof Error ? error.message : String(error),
-                output,
-              );
-        yield* Effect.promise(() => notifySettled(settled));
-        return settled;
+        return yield* settle(() =>
+          stopSignal.aborted
+            ? repository.recordInterrupted(run.id, now(), "Routine stopped.")
+            : timeoutController.signal.aborted
+              ? repository.recordFailure(run.id, now(), "Routine run timed out.", output)
+              : repository.recordFailure(
+                  run.id,
+                  now(),
+                  error instanceof Error ? error.message : String(error),
+                  output,
+                ),
+        );
       }
 
-      if (outcome.value.kind === "deleted") return undefined;
-      if (outcome.value.kind === "suppressed")
-        return repository.recordSuppressed(
-          run.id,
-          now(),
-          outcome.value.output,
-          outcome.value.reason,
+      const { value } = outcome;
+      if (value.kind === "deleted") return undefined;
+      if (value.kind === "missed")
+        return yield* settle(() =>
+          repository.recordMissed(
+            run.id,
+            now(),
+            "WildBots was not running when it was due, and quiet hours had started when it came back, so it did not run.",
+          ),
         );
-      const settled = repository.recordCompletion(
-        run.id,
-        now(),
-        outcome.value.output,
-        outcome.value.delivered,
+      if (value.kind === "suppressed")
+        return yield* settle(
+          () => repository.recordSuppressed(run.id, now(), value.output, value.reason),
+          false,
+        );
+      return yield* settle(() =>
+        repository.recordCompletion(run.id, now(), value.output, value.delivered),
       );
-      yield* Effect.promise(() => notifySettled(settled));
-      return settled;
     });
   }
 }

@@ -14,7 +14,6 @@ import { vendorKeyProbeForEnvVar } from "../provider-methods.js";
 import {
   createSafeOutboundFetch,
   isSafeCredentialUrl,
-  validateHttpEndpointUrl,
   type OutboundFetch,
 } from "../net/safe-http.js";
 import {
@@ -31,6 +30,13 @@ import {
   needsOAuthRefresh,
   type McpProbeResult,
 } from "./mcp-oauth.js";
+import { readOnlyMcpServers } from "./mcp-read-only.js";
+import { staticOAuthClient } from "./mcp-static-client.js";
+import {
+  GOOGLE_PERSONAL_MCP_REFUSAL,
+  isGooglePersonalMcpUrl,
+  validateMcpServerUrl,
+} from "./mcp-server-url.js";
 import {
   MCP_PREFIX,
   createMcpServerStore,
@@ -54,6 +60,8 @@ interface KeyConnectorSpec {
   envVar: string;
   description: string;
   capabilities: string[];
+  /** No longer offered. A key saved earlier stays listed so it can be removed. */
+  retired?: true;
 }
 
 const KEY_CONNECTORS: readonly KeyConnectorSpec[] = [
@@ -108,8 +116,10 @@ const KEY_CONNECTORS: readonly KeyConnectorSpec[] = [
     name: "Brave Search",
     category: "providers",
     envVar: "BRAVE_API_KEY",
-    description: "Web search API key for assistants.",
-    capabilities: ["Web search"],
+    description:
+      "WildBots has no web search tool that uses this key. Remove it unless your own scripts or tools need it.",
+    capabilities: [],
+    retired: true,
   },
   {
     id: "key:github",
@@ -131,6 +141,8 @@ export interface NativeIntegrationsHandler {
     botId: string,
     enabledNames?: readonly string[],
   ): Promise<HarnessMcpServerSpec[]>;
+  /** See `readOnlyMcpServers`: the servers an unattended session may have. */
+  readOnlyServers(specs: readonly HarnessMcpServerSpec[]): Promise<HarnessMcpServerSpec[]>;
   envForBot(botId: string): Record<string, string>;
 }
 
@@ -251,8 +263,12 @@ export function createNativeIntegrationsHandler({
       fingerprint: string;
     }
   >();
-  const runProbe =
+  const probe =
     probeMcp ?? ((url: string, token?: string) => defaultProbeMcp(url, token, outboundFetch));
+  const runProbe = async (url: string, token: string | undefined): Promise<McpProbeResult> =>
+    isGooglePersonalMcpUrl(url)
+      ? { status: "unavailable", detail: GOOGLE_PERSONAL_MCP_REFUSAL }
+      : probe(url, token);
   const defaultProbeKey = async (
     spec: KeyConnectorSpec,
     apiKey: string,
@@ -270,12 +286,7 @@ export function createNativeIntegrationsHandler({
               "User-Agent": "WildBots",
             },
           }
-        : spec.envVar === "BRAVE_API_KEY"
-          ? {
-              url: "https://api.search.brave.com/res/v1/web/search?q=test&count=1",
-              headers: { "X-Subscription-Token": trimmed },
-            }
-          : null;
+        : null;
     if (!req) return { status: "connected", detail: `${spec.name} API key is saved.` };
     try {
       const response = await outboundFetch(
@@ -315,16 +326,16 @@ export function createNativeIntegrationsHandler({
     return visibleScopes(botContext(bot));
   }
 
-  function assertHouseholdWriteAllowed(scope: SecretScope, canManageHousehold?: boolean): void {
-    if (scope.kind === "household" && canManageHousehold === false) {
+  function assertHouseholdWriteAllowed(scope: SecretScope, canManageHousehold: boolean): void {
+    if (scope.kind === "household" && !canManageHousehold) {
       throw httpError(403, HOUSEHOLD_FORBIDDEN_MESSAGE);
     }
   }
 
   function resolveWriteScope(
     bot: ManagedBotRecord,
-    requested?: IntegrationScope,
-    canManageHousehold = true,
+    requested: IntegrationScope | undefined,
+    canManageHousehold: boolean,
   ): SecretScope {
     return resolveSecretWriteScope(bot, requested, canManageHousehold, HOUSEHOLD_FORBIDDEN_MESSAGE);
   }
@@ -369,7 +380,8 @@ export function createNativeIntegrationsHandler({
     explicitScope?: IntegrationScope,
   ): ScopedMcpServer | undefined {
     const candidateScopes = explicitScope
-      ? [resolveWriteScope(bot, explicitScope)]
+      ? // A lookup only: every change checks the person's right for itself.
+        [resolveWriteScope(bot, explicitScope, true)]
       : scopesForBot(bot);
     return mcpStore.findVisible(candidateScopes, name);
   }
@@ -445,9 +457,11 @@ export function createNativeIntegrationsHandler({
     const connected = Boolean(value);
     const checkedObj = typeof checked === "object" ? checked : undefined;
     const checkedAt = typeof checked === "string" ? checked : checkedObj?.checkedAt;
-    const status: IntegrationStatus = connected
-      ? (checkedObj?.status ?? "connected")
-      : "not_connected";
+    const status: IntegrationStatus = !connected
+      ? "not_connected"
+      : spec.retired
+        ? "configured"
+        : (checkedObj?.status ?? "connected");
     const baseDetail = stored
       ? `${spec.description} Encrypted key saved in ${scopeSummary(stored.scope, bot.name)}.`
       : hasEnv
@@ -472,18 +486,20 @@ export function createNativeIntegrationsHandler({
       uses: spec.envVar,
       permissions: [],
       actions: {
-        connect: true,
-        check: true,
+        connect: !spec.retired,
+        check: !spec.retired,
         disconnect: hasStored,
       },
-      setup: [
-        {
-          key: "api_key",
-          label: `${spec.name} API key`,
-          kind: "secret",
-          required: true,
-        },
-      ],
+      setup: spec.retired
+        ? []
+        : [
+            {
+              key: "api_key",
+              label: `${spec.name} API key`,
+              kind: "secret",
+              required: true,
+            },
+          ],
       capabilities: spec.capabilities,
       botIds,
       ...(fallback ? { fallback } : {}),
@@ -499,17 +515,19 @@ export function createNativeIntegrationsHandler({
     } catch {
       /* Keep raw string. */
     }
-    const status: IntegrationStatus =
-      server.lastStatus ??
-      (server.auth === "oauth"
-        ? server.oauth?.accessToken && !isOAuthTokenExpired(server, nowMs())
-          ? "connected"
-          : server.oauth?.accessToken
-            ? "expired"
-            : "not_connected"
-        : enabled
-          ? "configured"
-          : "not_connected");
+    const refused = isGooglePersonalMcpUrl(server.url);
+    const status: IntegrationStatus = refused
+      ? "unavailable"
+      : (server.lastStatus ??
+        (server.auth === "oauth"
+          ? server.oauth?.accessToken && !isOAuthTokenExpired(server, nowMs())
+            ? "connected"
+            : server.oauth?.accessToken
+              ? "expired"
+              : "not_connected"
+          : enabled
+            ? "configured"
+            : "not_connected"));
     const enabledBots =
       scope.kind === "bot"
         ? [bot.id]
@@ -534,13 +552,14 @@ export function createNativeIntegrationsHandler({
       auth: server.auth,
       account: scopeLabel ? `${origin} · ${scopeLabel}` : origin,
       status,
-      detail:
-        server.lastDetail ??
-        (server.auth === "oauth"
-          ? `Custom OAuth HTTP MCP server (${origin}).`
-          : server.auth === "bearer"
-            ? `Custom HTTP MCP server (${origin}) with encrypted bearer token.`
-            : `Custom HTTP MCP server (${origin}).`),
+      detail: refused
+        ? GOOGLE_PERSONAL_MCP_REFUSAL
+        : (server.lastDetail ??
+          (server.auth === "oauth"
+            ? `Custom OAuth HTTP MCP server (${origin}).`
+            : server.auth === "bearer"
+              ? `Custom HTTP MCP server (${origin}) with encrypted bearer token.`
+              : `Custom HTTP MCP server (${origin}).`)),
       ...(server.checkedAt ? { checkedAt: server.checkedAt } : {}),
       uses: `MCP · ${server.url}`,
       permissions: [],
@@ -635,10 +654,13 @@ export function createNativeIntegrationsHandler({
     switch (input.operation) {
       case "list": {
         const forceRefresh = input.refresh === true;
+        const offered = KEY_CONNECTORS.filter(
+          (spec) => !spec.retired || resolveKeyMaterial(bot, spec).stored,
+        );
         const keyConnections = await Promise.all(
-          KEY_CONNECTORS.map(async (spec) => {
+          offered.map(async (spec) => {
             const { value: apiKey } = resolveKeyMaterial(bot, spec);
-            if (!apiKey) return toKeyConnection(bot, spec);
+            if (!apiKey || spec.retired) return toKeyConnection(bot, spec);
             const cacheKey = `${bot.id}:${spec.id}`;
             const cached = keyChecks.get(cacheKey);
             const fresh =
@@ -672,7 +694,7 @@ export function createNativeIntegrationsHandler({
                 !forceRefresh &&
                 Number.isFinite(checkedMs) &&
                 nowMs() - checkedMs < AUTO_CHECK_TTL_MS;
-              if (fresh) return toMcpConnection(bot, entry);
+              if (fresh || isGooglePersonalMcpUrl(server.url)) return toMcpConnection(bot, entry);
               if (server.auth === "oauth" && !server.oauth?.accessToken) {
                 return toMcpConnection(bot, entry);
               }
@@ -728,10 +750,10 @@ export function createNativeIntegrationsHandler({
           throw new InvalidInput(
             "Choose a custom MCP name with letters, numbers, underscores, or hyphens (not 'wildbots').",
           );
-        const url = validateHttpEndpointUrl(mcp.url, "MCP server URL", {
+        const url = validateMcpServerUrl(mcp.url, {
           requireHttpsUnlessLoopback: mcp.auth !== "none",
-          allowPrivate: true,
         });
+        const staticClient = staticOAuthClient(mcp, input.canManageHousehold);
         const requestedScope = parseIntegrationScope(mcp.scope ?? input.scope);
         const targetScope = resolveWriteScope(bot, requestedScope, input.canManageHousehold);
         if (mcp.auth === "oauth") {
@@ -748,6 +770,7 @@ export function createNativeIntegrationsHandler({
             redirectUri,
             existing: existing?.server,
             requestedScopes: mcp.oauthScopes,
+            staticClient,
           });
         }
         const token = mcp.auth === "bearer" ? mcp.token?.trim() : undefined;
@@ -800,6 +823,9 @@ export function createNativeIntegrationsHandler({
           if (!entry) throw new NotFound("Custom MCP connection not found.");
           let current: StoredMcpServer | undefined = mcpStore.getVersioned(entry.scope, name);
           if (!current) throw new NotFound("Custom MCP connection not found.");
+          if (isGooglePersonalMcpUrl(current.url)) {
+            return toMcpConnection(bot, { server: current, scope: entry.scope });
+          }
           if (current.auth === "oauth" && needsOAuthRefresh(current, nowMs())) {
             current = await oauthManager.refreshOAuthServer({
               server: current,
@@ -872,6 +898,8 @@ export function createNativeIntegrationsHandler({
       case "connect": {
         const id = input.id ?? "";
         const keySpec = keyMap.get(id);
+        if (keySpec?.retired)
+          throw new InvalidInput(`${keySpec.name} keys can no longer be added.`);
         if (keySpec) {
           const apiKey = input.fields?.api_key?.trim();
           if (!apiKey) throw new InvalidInput(`Enter a ${keySpec.name} API key.`);
@@ -905,11 +933,9 @@ export function createNativeIntegrationsHandler({
             if (!redirectUri) {
               throw new InvalidInput("OAuth reconnect requires an application callback URL.");
             }
-            const url = validateHttpEndpointUrl(
-              input.fields?.url?.trim() || existing.url,
-              "MCP server URL",
-              { requireHttpsUnlessLoopback: true, allowPrivate: true },
-            );
+            const url = validateMcpServerUrl(input.fields?.url?.trim() || existing.url, {
+              requireHttpsUnlessLoopback: true,
+            });
             return oauthManager.startOAuthFlow({
               bot,
               name,
@@ -921,11 +947,9 @@ export function createNativeIntegrationsHandler({
             });
           }
           const token = input.fields?.token?.trim() ? input.fields.token.trim() : existing.token;
-          const url = validateHttpEndpointUrl(
-            input.fields?.url?.trim() || existing.url,
-            "MCP server URL",
-            { requireHttpsUnlessLoopback: Boolean(token), allowPrivate: true },
-          );
+          const url = validateMcpServerUrl(input.fields?.url?.trim() || existing.url, {
+            requireHttpsUnlessLoopback: Boolean(token),
+          });
           const probe = await runProbe(url, token);
           const checkedAt = now();
           oauthManager.cancelPendingFlowsFor(entry.scope, name);
@@ -990,6 +1014,7 @@ export function createNativeIntegrationsHandler({
   }
 
   function toHarnessSpec(server: StoredMcpServer): HarnessMcpServerSpec | undefined {
+    if (isGooglePersonalMcpUrl(server.url)) return undefined;
     const token = activeTokenFor(server);
     // Never send stored bearer or OAuth credentials over plaintext non-loopback HTTP.
     if (token && !isSafeCredentialUrl(server.url)) return undefined;
@@ -1100,6 +1125,7 @@ export function createNativeIntegrationsHandler({
     handle,
     mcpServersForBot,
     prepareMcpServersForBot,
+    readOnlyServers: (specs) => readOnlyMcpServers(specs, outboundFetch),
     envForBot,
   };
 }

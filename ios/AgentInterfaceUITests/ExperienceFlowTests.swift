@@ -172,7 +172,7 @@ import XCTest
   func testTodayReviewsOneDraftAtATimeAndKeepsFailedReviewsRetryable() {
     let app = launch(review: true)
     openToday(app)
-    XCTAssertTrue(app.buttons["2 decisions"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["2 things need you"].waitForExistence(timeout: 10))
     let id = "pickup2__revises__pickup"
     XCTAssertTrue(app.buttons["emailChanges." + id].waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["emailRevise." + id].exists)
@@ -183,7 +183,7 @@ import XCTest
     review.tapWhenReady()
     XCTAssertTrue(review.waitForDisappearance())
     app.collectionViews["todayOverview"].swipeDown()
-    XCTAssertTrue(app.buttons["1 decision"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["1 thing needs you"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Farm visit"].exists)
     app.buttons["refreshToday"].tapWhenReady()
     app.buttons["openDraftSource.visit"].tapWhenReady()
@@ -209,11 +209,18 @@ import XCTest
     let done = app.buttons["completeTask.tracked-1"]
     done.tapWhenReady()
     XCTAssertTrue(done.waitForNonExistence(timeout: 10))
+    app.buttons["undoToastAction"].tapWhenReady()
+    XCTAssertTrue(done.waitForExistence(timeout: 10), "Undo brings the task back")
+    done.tapWhenReady()
+    XCTAssertTrue(done.waitForNonExistence(timeout: 10))
+    // The toast sits over the end of the list until it goes, so put it away before using the rows there.
+    app.buttons["undoToastDismiss"].tapWhenReady()
     app.buttons["showCompletedTasks"].tapWhenReady()
     app.buttons["Reopen"].tapWhenReady()
     XCTAssertTrue(done.waitForExistence(timeout: 10))
     XCTAssertFalse(app.staticTexts["Fixture resume sent"].exists)
     done.tapWhenReady()
+    app.buttons["undoToastDismiss"].tapWhenReady()
     app.buttons["Ask to resume"].tapWhenReady()
     XCTAssertTrue(app.staticTexts["Fixture resume sent"].waitForExistence(timeout: 10))
     let more = app.buttons["taskMore.tracked-1"]

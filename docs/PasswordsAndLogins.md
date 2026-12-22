@@ -19,7 +19,10 @@ model-blind MCP tools (`vault_list_logins`, `vault_login_fill`, and
 before filling. One-time verification codes (`vault_request_code`, which asks a
 household member for a code and fills it directly into the matching browser page
 without exposing it to the model) and named secret requests use the same inline
-path.
+path. Login and code cards are headed by the host, which the server takes from
+the requested address. The assistant's names, reasons and hints appear only
+labelled as its own words. Only the member whose task asked can answer a login,
+code or secret card.
 
 An assistant can ask for a login by address, without a browser page, using
 `vault_request_login`. Use this for a private network device, a service the

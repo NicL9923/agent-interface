@@ -38,6 +38,8 @@ export interface ActionConfirmation {
   decisionNote: string | null;
   createdAt: string;
   decidedAt: string | null;
+  /** The approving button, when the kind's usual wording would mislead. Older clients ignore it. */
+  approveLabel?: string;
 }
 
 export interface ConfirmationDecisionInput {

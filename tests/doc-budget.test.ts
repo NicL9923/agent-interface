@@ -385,6 +385,32 @@ describe("documentation budget and Markdown link guard", () => {
     );
   });
 
+  it("checks public and dist paths and bare code file names, allowing only known build outputs", () => {
+    const config = { budgets: { "README.md": 200 }, excluded: [] };
+    const validRepo = makeTempRepo({
+      "README.md": [
+        "# Main",
+        "",
+        "The deploy writes `dist/previous-release.json`, which is built, not committed.",
+        "`public/manifest.webmanifest` and `routines.ts` exist. `highlight.js` is a library.",
+      ].join("\n"),
+      "public/manifest.webmanifest": "{}\n",
+      "src/server/routines.ts": "export {};\n",
+    });
+    expect(() => checkDocBudget({ rootDir: validRepo, config })).not.toThrow();
+
+    const deadRepo = makeTempRepo({
+      "README.md": [
+        "# Main",
+        "",
+        "`public/gone.js`, `dist/gone.json`, `gone-helper.ts` and `Gone.swift` provide fast boot.",
+      ].join("\n"),
+    });
+    expect(() => checkDocBudget({ rootDir: deadRepo, config })).toThrow(
+      /"public\/gone\.js"[\s\S]*"dist\/gone\.json"[\s\S]*"gone-helper\.ts"[\s\S]*"Gone\.swift"/,
+    );
+  });
+
   it("refuses CLI flags such as --write so budget changes stay deliberate hand edits", () => {
     const scriptPath = fileURLToPath(new URL("../scripts/check-doc-budget.mjs", import.meta.url));
     let failed = false;

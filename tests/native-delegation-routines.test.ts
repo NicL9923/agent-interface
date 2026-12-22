@@ -1,3 +1,4 @@
+import { quietLog } from "../src/server/logging.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -292,7 +293,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     );
   });
 
-  it("rejects self-messaging, interrupted targets, and bot-to-bot hop chains beyond 3 hops, and omits senderName on bot handoffs", async () => {
+  it("rejects self-messaging, interrupted targets, and bot-to-bot hop chains beyond 3 hops, and adds no sender name to bot handoffs", async () => {
     const { runtime } = await setup();
     const receivedInputs: { botId: string; input: HarnessTurnInput }[] = [];
     const pendingTurns = new Map<
@@ -416,7 +417,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
       }),
     ).rejects.toThrow("An assistant cannot message itself.");
 
-    // 2. Human turn preserves senderName on driverInput.
+    // 2. A person's turn on a shared assistant names them.
     await guardRuntime.submit({
       requestId: "req-human-claude",
       botId: "bot-a",
@@ -425,9 +426,9 @@ describe("native delegation policy, main assistant check-ins, and routine group 
       attachments: [],
     });
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(receivedInputs[0]?.input.senderName).toBe("Alice");
+    expect(receivedInputs[0]?.input.text).toBe("Alice: Kick off work");
 
-    // 3. Hop 1 (A -> B): succeeds, omits senderName so Claude Code does not double-prefix, and sets inflight origin.
+    // 3. Hop 1 (A -> B): succeeds, adds no second name to the handoff text, and sets inflight origin.
     await guardRuntime.deliverBotMessage({
       sourceBotId: "bot-a",
       targetBotId: "bot-b",
@@ -435,7 +436,6 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(receivedInputs[1]?.botId).toBe("bot-b");
-    expect(receivedInputs[1]?.input.senderName).toBeUndefined();
     expect(receivedInputs[1]?.input.text).toBe("Message from Bot A (@bot-a): Hop 1");
     expect(guardRuntime.inflight("bot-b")?.message.origin).toEqual({
       kind: "agent",
@@ -951,6 +951,7 @@ describe("native delegation policy, main assistant check-ins, and routine group 
     const { NativeScheduler } = await import("../src/server/scheduler.js");
     const onError = vi.fn();
     const failingScheduler = new NativeScheduler(store.nativeRoutines, {
+      log: quietLog,
       executeRun: () => "healthy output",
       onDeliver: () => true,
       onSettled: () => {
@@ -966,9 +967,10 @@ describe("native delegation policy, main assistant check-ins, and routine group 
 
     const settledRuns: string[] = [];
     const interruptScheduler = new NativeScheduler(store.nativeRoutines, {
+      log: quietLog,
       executeRun: (_routine, _run, signal) =>
         new Promise((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
         }),
       onDeliver: () => true,
       onSettled: (_routine, run) => {

@@ -229,7 +229,13 @@ export function extractMarkdownLinks(markdown) {
 }
 
 const REPO_PATH_RE =
-  /^(?:src|scripts|ios|tests|docs|mac|e2e|\.agents|\.github)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$/;
+  /^(?:src|scripts|ios|tests|docs|mac|e2e|public|dist|\.agents|\.github|\.husky)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+$/;
+
+// A file named without its folder. `.js` is left out because library names end in it.
+const REPO_FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:ts|tsx|mts|mjs|swift|sh|sbpl)$/;
+
+/** Files a build or deploy writes, so docs may name them though they are never committed. */
+const BUILD_OUTPUT_PATHS = new Set(["dist/previous-release.json", "dist/server/terminal-host.js"]);
 
 const NON_CONFIG_ENV_ALLOWLIST = new Set(["APP_BASE", "SSH_CONNECTION"]);
 
@@ -283,8 +289,8 @@ function extractInlineCodeSpans(markdown) {
 }
 
 /**
- * Extracts backticked repository file paths outside fenced code blocks, skipping placeholders
- * containing `*`, `<`, `>`, `:`, or `..`.
+ * Extracts backticked repository file paths and code file names outside fenced code blocks,
+ * skipping placeholders containing `*`, `<`, `>`, `:`, or `..`.
  */
 export function extractBacktickedRepoPaths(markdown) {
   const refs = [];
@@ -301,7 +307,7 @@ export function extractBacktickedRepoPaths(markdown) {
       ) {
         continue;
       }
-      if (REPO_PATH_RE.test(token)) {
+      if (REPO_PATH_RE.test(token) || REPO_FILE_NAME_RE.test(token)) {
         refs.push({ line, path: token });
       }
     }
@@ -519,6 +525,20 @@ export function discoverMarkdownFiles(rootDir, coveredRoots = new Set(["docs"]))
   return { files: files.sort(cmp), symlinks: symlinks.sort(cmp) };
 }
 
+/** The name of every file in the repository, for docs that leave out the folder. */
+function repoFileNames(rootDir) {
+  const names = new Set();
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      if (entry.isDirectory()) walk(join(dir, entry.name));
+      else names.add(entry.name);
+    }
+  };
+  walk(rootDir);
+  return names;
+}
+
 /**
  * Validates doc word budgets, config hygiene, symlink rejection, and relative Markdown links/anchors.
  */
@@ -729,9 +749,18 @@ export function checkDocBudget({ rootDir, config }) {
   }
 
   // Verify backticked repo file paths in budgeted active docs exist on disk.
+  let fileNames;
   for (const file of budgetKeys) {
     if (!discoveredSet.has(file)) continue;
     for (const { line, path: refPath } of extractBacktickedRepoPaths(readDoc(file))) {
+      if (BUILD_OUTPUT_PATHS.has(refPath)) continue;
+      if (!refPath.includes("/")) {
+        fileNames ??= repoFileNames(resolvedRoot);
+        if (!fileNames.has(refPath)) {
+          failures.push(`${file}:${line}: no file named "${refPath}" exists in the repository.`);
+        }
+        continue;
+      }
       const targetFull = resolve(resolvedRoot, refPath);
       const relFromRoot = toPosix(relative(resolvedRoot, targetFull));
       if (!relFromRoot || relFromRoot === ".." || relFromRoot.startsWith("../")) continue;

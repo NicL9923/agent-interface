@@ -42,6 +42,8 @@ async function signOutElsewhere(context: BrowserContext) {
 async function signedInTab(context: BrowserContext, path = "/") {
   const first = await context.newPage();
   await signIn(first);
+  // A tab that loads while the worker is still switching on is never handed to it, so a tap there opens a new window.
+  await first.waitForFunction(() => !!navigator.serviceWorker.controller);
   await first.close();
   const page = await context.newPage();
   await page.goto(path);

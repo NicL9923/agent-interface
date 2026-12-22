@@ -537,7 +537,7 @@ it("gives up after 12 attempts and keeps the last delivery error", async () => {
   }
   expect(outboxRow(store, "stuck")!.last_error).toBe("Web Push 503: Push service unavailable");
   expect(warnings.filter((message) => message.startsWith("Gave up"))).toHaveLength(1);
-  expect(worker.push.lastError).toBe("Web Push 503: Push service unavailable");
+  expect(worker.webPush.lastError).toBe("Web Push 503: Push service unavailable");
   expect(worker.loop.consecutiveFailures).toBe(0);
   store.close();
 });

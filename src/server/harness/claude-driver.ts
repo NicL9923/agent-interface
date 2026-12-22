@@ -11,7 +11,7 @@
  * frames on stdout. Driving the CLI directly keeps the SDK out of the lockfile and behaves the same
  * under Node and Bun.
  */
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chown, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
@@ -22,9 +22,9 @@ import type { ModelInfo, ModelProvider, ReasoningLevel } from "../../shared/type
 import {
   checkVendorKey,
   imageMimeTypeFromBytes,
-  launchEnvironment,
   normalizeModelImageMime,
   type HarnessAttachment,
+  type HarnessAccountContext,
   type HarnessAuthContext,
   type HarnessAuthStatus,
   type HarnessDriver,
@@ -36,6 +36,8 @@ import {
   type HarnessSession,
   type HarnessSessionSpec,
   type HarnessTurnInput,
+  deliverHarnessEvent,
+  saysSignedOut,
 } from "./driver.js";
 import {
   assertValidOsUsername,
@@ -45,6 +47,9 @@ import {
   otherHarnessUser,
   spawnHarnessProcess,
 } from "./process-spawn.js";
+import { runAsAccount, startPasteCodeLogin } from "./account-login.js";
+import { childEnv, type ChildEnv } from "../child-env.js";
+import { execFile, spawn } from "../child-process.js";
 import { createJsonlFramer } from "./jsonl-framer.js";
 import { createModelCache } from "./model-cache.js";
 
@@ -65,10 +70,13 @@ export interface ClaudeCatalogModel {
 const CLAUDE_REASONING: readonly ReasoningLevel[] = ["low", "medium", "high", "xhigh", "max"];
 
 /**
- * Current models from t3code's bundled manifest (`currentModels.claudeAgent`), with the minimum
- * Claude Code version each one needs. Fable stays last so a picker never defaults to it.
+ * Current models and the ones assistants may still be saved with, with the minimum Claude Code
+ * version each needs, from Claude Code's model and fast mode docs. Newest first, and Fable stays
+ * last so a picker never defaults to it.
  */
 export const CLAUDE_MODEL_CATALOG: readonly ClaudeCatalogModel[] = [
+  { id: "claude-opus-5-6", name: "Claude Opus 5.6", minVersion: "2.1.354" },
+  { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", minVersion: "2.1.354" },
   {
     id: "claude-opus-5-5",
     name: "Claude Opus 5.5",
@@ -79,7 +87,6 @@ export const CLAUDE_MODEL_CATALOG: readonly ClaudeCatalogModel[] = [
     id: "claude-sonnet-5-5",
     name: "Claude Sonnet 5.5",
     minVersion: "2.1.284",
-    defaultReasoning: "high",
   },
   { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", minVersion: "2.1.293" },
   {
@@ -95,7 +102,7 @@ export interface ClaudeDriverOptions {
   command?: string;
   /** Arguments placed before every driver argument, such as a script path for a test double. */
   args?: string[];
-  /** Environment overrides applied on top of `process.env` for every launch. */
+  /** Environment overrides applied on top of the inherited allowlist for every launch. */
   env?: Record<string, string>;
   /** Replaces the bundled catalog. */
   models?: readonly ClaudeCatalogModel[];
@@ -164,6 +171,8 @@ function accountLabelOf(parsed: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+const CLAUDE_SIGN_IN_HOSTS = ["claude.ai", "claude.com", "platform.claude.com"];
+
 export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDriver {
   const command = options.command ?? "claude";
   const prefixArgs = options.args ?? [];
@@ -176,8 +185,13 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
     now: options.now,
   });
 
-  const baseEnv = (ctx?: Pick<HarnessAuthContext, "env" | "unsetEnv">): NodeJS.ProcessEnv =>
-    launchEnvironment({ ...process.env, ...options.env }, ctx?.env, ctx?.unsetEnv);
+  const baseEnv = (ctx?: Pick<HarnessAuthContext, "env" | "unsetEnv">): ChildEnv =>
+    childEnv({
+      driver: "claude-code",
+      configured: options.env,
+      unset: ctx?.unsetEnv,
+      values: ctx?.env,
+    });
 
   const probe = async (): Promise<HarnessProbeResult> => {
     const result = await runCommand(
@@ -201,24 +215,52 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
     return { available: true, version };
   };
 
+  const accountCommand = (ctx: HarnessAccountContext, ...args: string[]) => ({
+    command,
+    args: [...prefixArgs, ...args],
+    osUser: ctx.osUser,
+    env: ctx.env,
+  });
+
   async function authStatus(ctx?: HarnessAuthContext): Promise<HarnessAuthStatus> {
     // An API key authenticates every call without a CLI login.
     if (ctx?.env?.ANTHROPIC_API_KEY) return { state: "connected", accountLabel: "API key" };
-    const result = await runCommand(
-      command,
-      [...prefixArgs, "auth", "status", "--json"],
-      baseEnv(ctx),
-      probeTimeoutMs,
-    );
-    if (result.error) return { state: "unavailable", detail: result.error };
+    let output: string;
+    const unanswered: HarnessAuthStatus = {
+      state: "unavailable",
+      detail: "Claude Code did not answer.",
+    };
+    if (ctx?.osUser) {
+      const account = { ...ctx, osUser: ctx.osUser };
+      const result = await runAsAccount(
+        accountCommand(account, "auth", "status", "--json"),
+        probeTimeoutMs,
+      );
+      if (result.code === null) return unanswered;
+      output = result.output;
+    } else {
+      const result = await runCommand(
+        command,
+        [...prefixArgs, "auth", "status", "--json"],
+        baseEnv(ctx),
+        probeTimeoutMs,
+      );
+      if (result.error) return { state: "unavailable", detail: result.error };
+      output = result.stdout;
+    }
+    const signedOut: HarnessAuthStatus = {
+      state: "signed_out",
+      detail: "Claude Code is not signed in.",
+    };
     try {
-      const parsed: unknown = JSON.parse(result.stdout);
+      const parsed: unknown = JSON.parse(output.slice(output.indexOf("{")));
       if (isRecord(parsed) && parsed.loggedIn === true)
         return { state: "connected", accountLabel: accountLabelOf(parsed) };
+      if (isRecord(parsed) && parsed.loggedIn === false) return signedOut;
     } catch {
       // A signed-out CLI can print plain text.
     }
-    return { state: "signed_out", detail: "Claude Code is not signed in." };
+    return saysSignedOut(output) ? signedOut : unanswered;
   }
 
   function catalogModel(model: ClaudeCatalogModel, status: HarnessProbeResult): ModelInfo {
@@ -322,11 +364,25 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
       },
       validateKey: (key, signal) => checkVendorKey("anthropic", key, signal),
     },
+    accountAuth: {
+      status: authStatus,
+      startLogin: (ctx) =>
+        startPasteCodeLogin({
+          ...accountCommand(ctx, "auth", "login", "--claudeai"),
+          signInUrl: (url) => CLAUDE_SIGN_IN_HOSTS.includes(url.hostname),
+          status: () => authStatus(ctx),
+        }),
+      async logout(ctx) {
+        const result = await runAsAccount(accountCommand(ctx, "auth", "logout"), probeTimeoutMs);
+        modelCache.invalidate(ctx.cacheKey ?? "");
+        if (result.code !== 0) throw new Error("Claude Code could not sign out.");
+      },
+    },
     openSession: (spec) =>
       openClaudeSession(spec, {
         command,
         prefixArgs,
-        env: baseEnv(),
+        environment: (spec) => baseEnv(spec),
         catalog,
         getuid,
         startupTimeoutMs: options.startupTimeoutMs ?? 30_000,
@@ -341,7 +397,8 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
 interface LaunchContext {
   command: string;
   prefixArgs: string[];
-  env: NodeJS.ProcessEnv;
+  /** The server account's environment for a session with this sign-in. */
+  environment: (spec: Pick<HarnessSessionSpec, "env" | "unsetEnv">) => ChildEnv;
   catalog: readonly ClaudeCatalogModel[];
   getuid: () => number | undefined;
   startupTimeoutMs: number;
@@ -431,24 +488,24 @@ async function openClaudeSession(
   if (spec.fullPermissions) {
     args.push("--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions");
   }
+  // No built-in tools, and with no --mcp-config, no MCP servers from the user's own setup.
+  if (spec.noTools) args.push("--tools", "", "--strict-mcp-config");
 
   // Cross-user spawns (both sudo and direct UID drops) must never inherit ambient server environment variables.
-  const env: NodeJS.ProcessEnv = sudoUser
-    ? { ...spec.env }
+  let env: ChildEnv = sudoUser
+    ? childEnv({ inherit: "nothing", values: spec.env })
     : launchUser
-      ? {
-          ...Object.fromEntries(
-            ["LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TERM"]
-              .map((key) => [key, process.env[key]])
-              .filter(([, value]) => typeof value === "string"),
-          ),
-          ...filterHarnessEnv(spec.env),
-          HOME: launchUser.home,
-          USER: launchUser.name,
-          LOGNAME: launchUser.name,
-          PATH: `${launchUser.home}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
-        }
-      : launchEnvironment(ctx.env, spec.env, spec.unsetEnv);
+      ? childEnv({
+          inherit: "locale",
+          values: {
+            ...filterHarnessEnv(spec.env),
+            HOME: launchUser.home,
+            USER: launchUser.name,
+            LOGNAME: launchUser.name,
+            PATH: `${launchUser.home}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
+          },
+        })
+      : ctx.environment(spec);
 
   try {
     const privateFiles: string[] = [];
@@ -469,7 +526,7 @@ async function openClaudeSession(
       privateFiles.push(file);
       args.push("--mcp-config", file, "--strict-mcp-config");
       // WildBots supplies memory through its own MCP server.
-      env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
+      env = env.with({ CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
     }
     if (sudoUser) {
       for (const file of privateFiles) await grantStagingFileReadAcl(file, sudoUser);
@@ -489,7 +546,7 @@ async function openClaudeSession(
       const launched = spawnHarnessProcess(ctx.command, args, {
         cwd: spec.cwd,
         osUser: sudoUser,
-        env: filterHarnessEnv(env),
+        env: filterHarnessEnv(env.variables),
       });
       child = launched.child;
       closeSudoProcess = launched.close;
@@ -614,7 +671,7 @@ class ClaudeSession implements HarnessSession {
     const buffered = this.buffered;
     if (buffered) {
       this.buffered = undefined;
-      for (const event of buffered) safeCall(listener, event);
+      for (const event of buffered) deliverHarnessEvent(listener, event);
     }
     return () => {
       this.listeners.delete(listener);
@@ -796,16 +853,25 @@ class ClaudeSession implements HarnessSession {
         return this.onControlRequest(frame);
       case "control_response":
         return this.onControlResponse(frame);
-      case "control_cancel_request":
-        if (typeof frame.request_id === "string") this.pendingQuestions.delete(frame.request_id);
+      case "control_cancel_request": {
+        const requestId = frame.request_id;
+        if (typeof requestId !== "string" || !this.pendingQuestions.delete(requestId)) return;
+        if (this.turn) this.emit({ type: "question.dropped", turnId: this.turn.id, requestId });
         return;
+      }
       case "result":
         return this.onResult(frame);
     }
   }
 
+  private reportActivity(): void {
+    if (this.turn) this.emit({ type: "activity", turnId: this.turn.id });
+  }
+
   private onSystem(frame: Frame): void {
-    if (frame.subtype !== "init") return;
+    if (frame.subtype === "compact_boundary")
+      this.emit({ type: "context.compacted", ...(this.turn && { turnId: this.turn.id }) });
+    if (frame.subtype !== "init") return this.reportActivity();
     this.receivedInit = true;
     if (typeof frame.model === "string") this.model = frame.model;
     const sessionId = frame.session_id;
@@ -819,15 +885,24 @@ class ClaudeSession implements HarnessSession {
 
   private onStreamEvent(frame: Frame): void {
     const turn = this.turn;
-    if (!turn || frame.parent_tool_use_id) return;
+    if (!turn) return;
     const event = frame.event;
-    if (!isRecord(event) || event.type !== "content_block_delta" || !isRecord(event.delta)) return;
+    // Sub-agent output and tool arguments being written are progress with nothing to show.
+    if (
+      frame.parent_tool_use_id ||
+      !isRecord(event) ||
+      event.type !== "content_block_delta" ||
+      !isRecord(event.delta)
+    )
+      return this.reportActivity();
     const delta = event.delta;
     if (delta.type === "text_delta" && typeof delta.text === "string") {
       turn.text += delta.text;
       this.emit({ type: "text.delta", turnId: turn.id, delta: delta.text });
     } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
       this.emit({ type: "reasoning.delta", turnId: turn.id, delta: delta.thinking });
+    } else {
+      this.reportActivity();
     }
   }
 
@@ -973,11 +1048,18 @@ class ClaudeSession implements HarnessSession {
     this.pendingQuestions.clear();
     this.toolNames.clear();
     const usage = isRecord(frame.usage) ? frame.usage : {};
-    const inputTokens = sumKnown([
-      usage.input_tokens,
-      usage.cache_read_input_tokens,
-      usage.cache_creation_input_tokens,
-    ]);
+    const inputTokens = sumKnown([usage.input_tokens, usage.cache_creation_input_tokens]);
+    const cachedInputTokens = finiteNonNegativeInteger(usage.cache_read_input_tokens);
+    // The CLI's running total for the provider session, which `--resume` carries over.
+    const totalCost =
+      typeof frame.total_cost_usd === "number" &&
+      frame.total_cost_usd >= 0 &&
+      this.providerSessionId
+        ? {
+            usd: frame.total_cost_usd,
+            runningSession: { id: this.providerSessionId, resumed: this.resumed },
+          }
+        : undefined;
     const outputTokens = finiteNonNegativeInteger(usage.output_tokens);
     const contextWindow = this.contextWindow(frame.modelUsage);
     if (inputTokens !== undefined || outputTokens !== undefined) {
@@ -985,7 +1067,9 @@ class ClaudeSession implements HarnessSession {
         type: "usage.reported",
         turnId: turn.id,
         ...(inputTokens !== undefined ? { inputTokens } : {}),
+        ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
         ...(outputTokens !== undefined ? { outputTokens } : {}),
+        ...(totalCost ? { cost: totalCost } : {}),
         ...(turn.contextTokens !== undefined ? { contextTokens: turn.contextTokens } : {}),
         ...(contextWindow !== undefined ? { contextWindow } : {}),
       });
@@ -1081,7 +1165,7 @@ class ClaudeSession implements HarnessSession {
       this.buffered.push(event);
       return;
     }
-    for (const listener of this.listeners) safeCall(listener, event);
+    for (const listener of this.listeners) deliverHarnessEvent(listener, event);
   }
 
   private stderrSuffix(): string {
@@ -1100,7 +1184,7 @@ interface CommandResult {
 function runCommand(
   command: string,
   args: string[],
-  env: NodeJS.ProcessEnv,
+  env: ChildEnv,
   timeoutMs: number,
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
@@ -1165,7 +1249,7 @@ async function resolveLaunchUser(
       `Claude Code cannot run as osUser "${osUser}": switching users needs the server to run as root, and it runs as "${current ?? uid}".`,
     );
   }
-  const env = process.env;
+  const env = childEnv();
   const [userId, groupId] = await Promise.all([
     runCommand("id", ["-u", osUser], env, 5_000),
     runCommand("id", ["-g", osUser], env, 5_000),
@@ -1222,7 +1306,8 @@ export function claudeMcpConfig(servers: readonly HarnessMcpServerSpec[]): {
 }
 
 async function userContent(input: HarnessTurnInput): Promise<Record<string, unknown>[]> {
-  const text = input.senderName ? `${input.senderName}: ${input.text}` : input.text;
+  // The CLI runs a message that starts with "/" as its own command. Chat text is never one.
+  const text = input.text.startsWith("/") ? ` ${input.text}` : input.text;
   const content: Record<string, unknown>[] = [];
   const references: string[] = [];
   for (const attachment of input.attachments ?? []) {
@@ -1302,14 +1387,6 @@ function lastLine(text: string): string {
       .filter(Boolean)
       .at(-1) ?? ""
   );
-}
-
-function safeCall(listener: (event: HarnessEvent) => void, event: HarnessEvent): void {
-  try {
-    listener(event);
-  } catch {
-    // One listener must not break the protocol reader.
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

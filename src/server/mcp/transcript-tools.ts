@@ -1,7 +1,11 @@
 import { z } from "zod";
+import type { Message } from "../../shared/types.js";
+import type { PresentationRepository } from "../store-presentation.js";
+import { PRIVATE_MESSAGE_TEXT, recallable } from "../turn-privacy.js";
+import type { TurnOrigin } from "./confirmation-tools.js";
 import type { TranscriptRepository } from "../store-transcripts.js";
 import { mcpInputSchema } from "./schema.js";
-import type { McpToolDefinition, McpToolProvider } from "./wildbots-mcp.js";
+import type { McpBotContext, McpToolDefinition, McpToolProvider } from "./wildbots-mcp.js";
 
 const MAX_MESSAGE_CHARS = 2_000;
 
@@ -46,7 +50,7 @@ const definitions: McpToolDefinition[] = [
   {
     name: "conversation_search",
     description:
-      "Search your own past conversation transcript by keyword (full-text search). Returns matching message snippets with their `seq` numbers so you can recall details from older sessions.",
+      "Search your own past conversation transcript by keyword (full-text search). Messages holding every word come first, then ones holding some of them, rarer words counting for more. Returns snippets with their `seq` numbers so you can recall details from older sessions. If the answer is not there, search again with one distinctive word or a synonym.",
     inputSchema: mcpInputSchema(searchArgs, "conversation_search"),
   },
   {
@@ -68,10 +72,20 @@ function clip(value: string, max: number): string {
 export function createTranscriptMcpTools({
   transcripts,
   redact,
+  presentations,
+  turnOrigin,
 }: {
-  transcripts: Pick<TranscriptRepository, "search" | "listWindow">;
+  transcripts: Pick<TranscriptRepository, "search" | "listWindow" | "listRange">;
   redact: (botId: string, text: string) => string;
+  presentations: Pick<PresentationRepository, "privateOwner">;
+  turnOrigin: TurnOrigin;
 }): McpToolProvider {
+  // What this turn may repeat, by the rule in `turn-privacy.ts`.
+  const recall = (ctx: McpBotContext) => {
+    const turn = turnOrigin(ctx.botId, ctx.sessionKey);
+    return (message: Message) =>
+      recallable(message, ctx.botId, turn, (id) => presentations.privateOwner(id));
+  };
   return {
     listTools: () => definitions,
     callTool: async (ctx, name, args) => {
@@ -92,6 +106,10 @@ export function createTranscriptMcpTools({
         const hits = transcripts.search([ctx.botId], parsed.data.query, {
           limit: parsed.data.limit ?? 8,
           highlight: false,
+          readable: (botId, seq) => {
+            const [saved] = transcripts.listRange(botId, seq, seq + 1);
+            return !!saved && recall(ctx)(saved);
+          },
         });
         if (!hits.length) {
           return {
@@ -128,16 +146,22 @@ export function createTranscriptMcpTools({
             content: [{ type: "text", text: "No messages found around that sequence number." }],
           };
         }
+        const mayRepeat = recall(ctx);
         const formatted = messages
           .filter((msg) => !msg.interim)
-          .map((msg) => ({
-            seq: msg.seq,
-            role: msg.role,
-            ...(msg.sender?.name ? { sender: msg.sender.name } : {}),
-            ...(msg.toolName ? { toolName: msg.toolName } : {}),
-            ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
-            text: clip(redact(ctx.botId, msg.text), MAX_MESSAGE_CHARS),
-          }));
+          .map((msg) => {
+            const open = mayRepeat(msg);
+            return {
+              seq: msg.seq,
+              role: msg.role,
+              ...(msg.sender?.name ? { sender: msg.sender.name } : {}),
+              ...(open && msg.toolName ? { toolName: msg.toolName } : {}),
+              ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
+              text: open
+                ? clip(redact(ctx.botId, msg.text), MAX_MESSAGE_CHARS)
+                : PRIVATE_MESSAGE_TEXT,
+            };
+          });
         return {
           content: [{ type: "text", text: JSON.stringify(formatted, null, 2) }],
         };

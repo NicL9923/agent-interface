@@ -19,8 +19,9 @@ import { useStableCallback } from "../app/use-stable-callback";
 import { groupSendKey } from "../app/storage";
 import { GROUP_FALLBACK_POLL_MS, GROUPS_EVENT } from "../app/use-session";
 import { matchCombo, shortcuts } from "../app/shortcuts";
-import { matchRanges } from "../app/find-ranges";
-import { quoteBlock } from "../app/transcript-logic";
+import { matchRanges, shownMessages } from "../app/find-ranges";
+import { localMatches, quoteBlock } from "../app/transcript-logic";
+import { messageActionClass, messageActionsClass } from "../app/ReplyActions";
 import { FormMessage } from "./ui/form-message";
 import type { Bootstrap, Bot, FileRef } from "../shared/types";
 import {
@@ -574,16 +575,39 @@ function GroupRoomViewInner({
     };
   }, [state, gone, roomId, openFind, jumpToLatest]);
   const findNeedle = findQuery.trim().toLocaleLowerCase();
-  const findMatches = useMemo(() => {
-    if (!findNeedle) return [];
-    return messages.filter((event) => {
-      const text = typeof event.payload.text === "string" ? event.payload.text : "";
-      if (text.toLocaleLowerCase().includes(findNeedle)) return true;
-      return groupEventFiles(event.payload).some((file) =>
-        file.name.toLocaleLowerCase().includes(findNeedle),
-      );
+  const [findResult, setFindResult] = useState<{ needle: string; ids: string[] }>({
+    needle: "",
+    ids: [],
+  });
+  // Matches the words as they read on screen, as Find in a direct chat does, plus file names.
+  useEffect(() => {
+    if (!findNeedle) return;
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      const view = scroller.current;
+      if (controller.signal.aborted || !view) return;
+      const rendered = new Map(shownMessages(view).map((message) => [message.id, message.text]));
+      const shown = messages.map((event) => ({
+        id: event.event_id,
+        text: [
+          rendered.get(event.event_id) ?? "",
+          ...groupEventFiles(event.payload).map((file) => file.name),
+        ].join("\n"),
+      }));
+      setFindResult({
+        needle: findNeedle,
+        ids: localMatches(shown, findNeedle).map((match) => match.messageId),
+      });
     });
-  }, [messages, findNeedle]);
+    return () => {
+      controller.abort();
+    };
+  }, [messages, transcript, findNeedle]);
+  const findMatches = useMemo(() => {
+    if (findResult.needle !== findNeedle) return [];
+    const found = new Set(findResult.ids);
+    return messages.filter((event) => found.has(event.event_id));
+  }, [messages, findResult, findNeedle]);
   const findChosenIndex = findSelectedId
     ? findMatches.findIndex((event) => event.event_id === findSelectedId)
     : -1;
@@ -626,11 +650,12 @@ function GroupRoomViewInner({
     setFindSelectedId(next.event_id);
     jumpToEvent(next.event_id, true);
   };
-  const findStatus = !findNeedle
-    ? ""
-    : findMatches.length
-      ? `${findIndex + 1} of ${findMatches.length}`
-      : "No matches";
+  const findStatus =
+    !findNeedle || findResult.needle !== findNeedle
+      ? ""
+      : findMatches.length
+        ? `${findIndex + 1} of ${findMatches.length}`
+        : "No matches";
 
   const status = groupStatus(state?.driver_status, state?.context, members);
   // Who is working right now. Advanced adds each one's tool and round.
@@ -706,6 +731,8 @@ function GroupRoomViewInner({
                   onChange={(event) => {
                     setFindQuery(event.target.value);
                     setFindSelectedId(null);
+                    // Find searches what is shown, so show every thread.
+                    if (event.target.value.trim()) setFilterThreadId("");
                   }}
                   onKeyDown={(event) => {
                     if (event.key !== "Enter" || imeKey(event.nativeEvent)) return;
@@ -1109,8 +1136,11 @@ const GroupTranscript = memo(function GroupTranscript({
             )}
             <div
               className={cn(
-                "group-message-actions mt-1 flex flex-wrap items-center gap-2 text-[0.8125rem]",
-                bubbles && own && "justify-end",
+                messageActionsClass,
+                "group-message-actions mt-1 min-h-8 flex-wrap items-center",
+                bubbles && own ? "justify-end" : "-ml-[7px]",
+                // The way out of a filtered thread stays on screen.
+                isFiltered && "fine:opacity-100",
               )}
               role="group"
               aria-label="Message actions"
@@ -1119,40 +1149,41 @@ const GroupTranscript = memo(function GroupTranscript({
                 <>
                   <button
                     type="button"
-                    className="group-copy group-action-button inline-flex items-center gap-1 !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:min-h-[44px] coarse:min-w-[44px] phone:min-h-[44px]"
+                    className={cn("group-copy group-action-button", messageActionClass)}
                     aria-label={copied ? "Copied" : "Copy message"}
+                    title="Copy message"
                     onClick={() => onCopy(event.event_id, text)}
                   >
-                    <Icon name={copied ? "check" : "copy"} size={14} />
-                    <span>{copied ? "Copied" : "Copy"}</span>
+                    <Icon name={copied ? "check" : "copy"} size={16} />
                   </button>
                   <button
                     type="button"
-                    className="group-quote group-action-button inline-flex items-center gap-1 !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:min-h-[44px] coarse:min-w-[44px] phone:min-h-[44px]"
+                    className={cn("group-quote group-action-button", messageActionClass)}
                     aria-label={`Quote ${label}`}
+                    title="Quote in reply"
                     disabled={composerDisabled}
                     onClick={() => onQuote(text)}
                   >
-                    <Icon name="quote" size={14} />
-                    <span>Quote</span>
+                    <Icon name="quote" size={16} />
                   </button>
                 </>
               )}
               {eventThreadId && (
                 <button
                   type="button"
-                  className="group-reply group-action-button !border-0 !px-1 !py-0.5 text-[0.8125rem] text-brand hover:enabled:bg-transparent hover:enabled:text-brand coarse:min-h-[44px] phone:min-h-[44px]"
+                  className={cn("group-reply group-action-button", messageActionClass)}
                   aria-label={`Reply in thread to ${label}`}
+                  title="Reply in thread"
                   disabled={composerDisabled}
                   onClick={() => onReplyInThread(eventThreadId, event.event_id)}
                 >
-                  Reply in thread
+                  <Icon name="reply" size={16} />
                 </button>
               )}
               {eventThreadId && (hasThreadReplies || isFiltered) && (
                 <button
                   type="button"
-                  className="group-view-thread group-action-button !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:min-h-[44px] phone:min-h-[44px]"
+                  className="group-view-thread group-action-button h-8 rounded-lg border-0 !px-2 !py-0 text-xs whitespace-nowrap text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:h-[44px]"
                   aria-pressed={isFiltered}
                   onClick={() => onOpenThread(eventThreadId)}
                 >

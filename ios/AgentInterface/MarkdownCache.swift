@@ -52,14 +52,21 @@ final class MarkdownCache: @unchecked Sendable {
         .max { $0.settled.utf8.count < $1.settled.utf8.count } ?? Stream()
     }
     if base.text == source { return (base.blocks, base.settledBlocks.count) }
-    let tail = String(source[source.utf8.index(source.startIndex, offsetBy: base.settled.utf8.count)...])
-    let parsed = Markdown.parseTail(tail)
     var next = base
     next.text = source
-    next.blocks = base.settledBlocks + parsed.blocks
-    if parsed.settledBytes > 0 {
-      next.settled += String(tail[..<tail.utf8.index(tail.startIndex, offsetBy: parsed.settledBytes)])
-      next.settledBlocks += parsed.blocks[..<parsed.settledBlocks]
+    if MarkdownReferences.resolve(source) != source {
+      // A definition changes how earlier blocks read, so a reply with one parses whole and settles nothing.
+      next.settled = ""
+      next.settledBlocks = []
+      next.blocks = Markdown.parse(source)
+    } else {
+      let tail = String(source[source.utf8.index(source.startIndex, offsetBy: base.settled.utf8.count)...])
+      let parsed = Markdown.parseTail(tail)
+      next.blocks = base.settledBlocks + parsed.blocks
+      if parsed.settledBytes > 0 {
+        next.settled += String(tail[..<tail.utf8.index(tail.startIndex, offsetBy: parsed.settledBytes)])
+        next.settledBlocks += parsed.blocks[..<parsed.settledBlocks]
+      }
     }
     lock.withLock {
       // The stream this one grew from is replaced; the oldest goes when there are too many.

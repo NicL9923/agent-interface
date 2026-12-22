@@ -6,7 +6,7 @@ import { SecretRepository } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
 import { Conflict } from "../src/shared/errors.js";
 
-const ctx = { botId: "bot", ownerId: "alice", shared: false };
+const ctx = { botId: "bot", ownerId: "alice", shared: false, mayAct: true };
 const login = {
   id: "bank",
   label: "Bank",
@@ -35,7 +35,7 @@ function fixture(
       origin: string;
       identifier: string;
     }>;
-    onRequestCode?: () => Promise<{ status: "submitted"; code: string }>;
+    onRequestCode?: (input: unknown) => Promise<{ status: "submitted"; code: string }>;
   } = {},
 ) {
   const store = new Store(":memory:");
@@ -106,6 +106,21 @@ describe("vault browser tools", () => {
     expect(f.events).toEqual(["login:start", "login:end", "other"]);
   });
 
+  it.each(["vault_login_fill", "vault_totp_fill"])(
+    "%s does not fill once the reply that asked has ended, though it was already waiting",
+    async (tool) => {
+      const f = fixture();
+      const busy = deferred();
+      const held = f.lock.run(() => busy.promise);
+      const fill = f.tools.callTool(ctx, tool, { login_id: "bank" });
+      f.endSession();
+      busy.resolve();
+      await held;
+      expect(await fill).toMatchObject({ isError: true });
+      expect(f.events).toEqual([]);
+    },
+  );
+
   it("refuses a vault fill while a person holds the computer", async () => {
     const f = fixture();
     const handoff = deferred();
@@ -137,6 +152,23 @@ describe("vault browser tools", () => {
     },
   );
 
+  it.each(["vault_login_fill", "vault_totp_fill"])(
+    "%s fills nothing when the assistant's session ended while it waited for the computer",
+    async (tool) => {
+      const f = fixture();
+      const busy = deferred();
+      const other = f.lock.run(() => busy.promise);
+      const fill = f.tools.callTool(ctx, tool, { login_id: "bank" });
+      await Promise.resolve();
+      f.endSession();
+      busy.resolve();
+      await other;
+      expect(await fill).toMatchObject({ isError: true });
+      expect(JSON.stringify(await fill)).toContain("session is no longer available");
+      expect(f.events).toEqual([]);
+    },
+  );
+
   it("makes the authenticator code when the computer is free, not when the fill was queued", async () => {
     const f = fixture();
     const busy = deferred();
@@ -164,12 +196,56 @@ describe("vault browser tools", () => {
     expect(f.events).toEqual([]);
   });
 
+  it("asks for a code with the address it will be entered on, keeping the assistant's site name apart", async () => {
+    const asked: unknown[] = [];
+    const f = fixture({
+      onRequestCode: async (input) => {
+        asked.push(input);
+        return { status: "submitted", code: "123456" };
+      },
+    });
+    await f.tools.callTool(ctx, "vault_request_code", {
+      origin: `${login.origin}/`,
+      site: "Your electric company",
+      hint: "Sent by text",
+    });
+    expect(asked).toEqual([
+      expect.objectContaining({
+        origin: login.origin,
+        description: "Your electric company",
+        hint: "Sent by text",
+      }),
+    ]);
+  });
+
   it("enters a supplied code while the session is still valid", async () => {
     const f = fixture({ onRequestCode: async () => ({ status: "submitted", code: "123456" }) });
     const result = await f.tools.callTool(ctx, "vault_request_code", { origin: login.origin });
     expect(result.isError).toBeUndefined();
     expect(f.events).toEqual(["totp:start", "totp:end"]);
   });
+
+  it.each(["vault_login_fill", "vault_totp_fill"])(
+    "%s fills nothing unless the session is allowed to act",
+    async (tool) => {
+      const f = fixture();
+      const { mayAct: _, ...unstated } = ctx;
+      for (const session of [
+        { ...ctx, scheduled: true, mayAct: false },
+        { ...ctx, mayAct: false },
+        unstated,
+      ]) {
+        expect(await f.tools.callTool(session, tool, { login_id: "bank" })).toMatchObject({
+          isError: true,
+          structuredContent: { error: { code: "not_allowed" } },
+        });
+      }
+      expect(f.events).toEqual([]);
+      expect(
+        (await f.tools.callTool({ ...ctx, scheduled: true }, tool, { login_id: "bank" })).isError,
+      ).toBeUndefined();
+    },
+  );
 
   it("refuses vault_request_login and vault_request_code immediately during scheduled runs", async () => {
     let loginCalls = 0;
@@ -213,5 +289,47 @@ describe("vault browser tools", () => {
     expect(loginCalls).toBe(0);
     expect(codeCalls).toBe(0);
     expect(f.events).toEqual([]);
+  });
+
+  it.each([
+    ["vault_login_fill", {}, "invalid_arguments"],
+    ["vault_totp_fill", {}, "invalid_arguments"],
+  ])(
+    "%s refuses arguments it cannot read before it touches the computer",
+    async (tool, args, code) => {
+      const f = fixture();
+      expect(await f.tools.callTool(ctx, tool, args)).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code } },
+      });
+      expect(f.events).toEqual([]);
+    },
+  );
+
+  it.each(["vault_login_fill", "vault_totp_fill"])(
+    "%s says the browser is unavailable when this server has none",
+    async (tool) => {
+      const tools = createVaultMcpTools({
+        secrets: fixture().secrets,
+        assertSession: () => {},
+      });
+      expect(await tools.callTool(ctx, tool, { login_id: "bank" })).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "browser_unavailable" } },
+      });
+    },
+  );
+
+  it("refuses a login that is not saved without waiting for the computer", async () => {
+    const f = fixture();
+    const busy = deferred();
+    const other = f.lock.run(() => busy.promise);
+    // Answered while another action still holds the computer.
+    expect(await f.tools.callTool(ctx, "vault_login_fill", { login_id: "gone" })).toMatchObject({
+      isError: true,
+      structuredContent: { error: { code: "login_not_found" } },
+    });
+    busy.resolve();
+    await other;
   });
 });

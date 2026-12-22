@@ -125,7 +125,8 @@ export function AdvancedRoutineFields({
           <p className="muted">
             An existing file inside this assistant's scripts directory. With the agent, its output
             becomes context. Script-only execution skips the model, but delivery to Bot Chat starts
-            a separate model turn. Shell commands are not supported.
+            a separate model turn. Shell commands are not supported. Only a household administrator
+            can save or turn on a routine with a script.
           </p>
           <fieldset disabled={value.noAgent === true}>
             <legend>Agent settings</legend>

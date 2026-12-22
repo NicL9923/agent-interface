@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 
 @testable import WildBotsMacCore
@@ -32,7 +33,7 @@ final class JournalTests: XCTestCase {
     try journal.finish(id: "a", outcome: .success(1))
     try journal.discardUnacknowledged()
     XCTAssertTrue(journal.unacknowledged().isEmpty)
-    XCTAssertEqual(try journal.begin(id: "a", fingerprint: "f"), .finished(.success(1)))
+    XCTAssertEqual(try journal.begin(id: "a", fingerprint: "f"), .finished(InvocationJournal.deliveredOutcome))
     XCTAssertTrue(try InvocationJournal(url: url).unacknowledged().isEmpty)
   }
 
@@ -111,7 +112,7 @@ final class JournalTests: XCTestCase {
     let damaged = Data("not a record\n".utf8) + before
     try damaged.write(to: url)
     XCTAssertThrowsError(try InvocationJournal(url: url)) { error in
-      XCTAssertTrue((error as? ActionError)?.message.contains("record 1 is damaged") == true, "\(error)")
+      XCTAssertTrue((error as? DamagedJournal)?.message.contains("record 1 is damaged") == true, "\(error)")
     }
     XCTAssertEqual(try Data(contentsOf: url), damaged)
   }
@@ -129,14 +130,14 @@ final class JournalTests: XCTestCase {
     let damaged = malformed + Data("\n".utf8) + valid
     try damaged.write(to: url)
     XCTAssertThrowsError(try InvocationJournal(url: url)) { error in
-      XCTAssertTrue((error as? ActionError)?.message.contains("not a valid accepted invocation") == true, "\(error)")
+      XCTAssertTrue((error as? DamagedJournal)?.message.contains("not a valid accepted invocation") == true, "\(error)")
     }
     XCTAssertEqual(try Data(contentsOf: url), damaged)
     // A record whose type was lost is damage too: it may have been an acceptance.
     let untyped = Data(#"{"id":"z","fp":"f","at":1}"#.utf8) + Data("\n".utf8) + valid
     try untyped.write(to: url)
     XCTAssertThrowsError(try InvocationJournal(url: url)) { error in
-      XCTAssertTrue((error as? ActionError)?.message.contains("has no known type") == true, "\(error)")
+      XCTAssertTrue((error as? DamagedJournal)?.message.contains("has no known type") == true, "\(error)")
     }
     try (valid + malformed).write(to: url)
     let reopened = try InvocationJournal(url: url)
@@ -198,7 +199,129 @@ final class JournalTests: XCTestCase {
     let muchLater = try InvocationJournal(url: url, now: { clock.now })
     XCTAssertEqual(try muchLater.begin(id: "old", fingerprint: "f"), .started)
   }
+
+  // MARK: Delivered results
+
+  func testADeliveredResultLeavesMemoryAndDiskButItsIdNeverRunsAgain() throws {
+    let journal = try InvocationJournal(url: url)
+    _ = try journal.begin(id: "read", fingerprint: "f")
+    let secret = String(repeating: "private-file-content ", count: 1000)
+    try journal.finish(id: "read", outcome: .success(["content": .string(secret)]))
+    try journal.acknowledge(id: "read")
+    XCTAssertEqual(try journal.begin(id: "read", fingerprint: "f"), .finished(InvocationJournal.deliveredOutcome))
+    XCTAssertEqual(try journal.begin(id: "read", fingerprint: "other"), .mismatch)
+    XCTAssertFalse(
+      try String(contentsOf: url, encoding: .utf8).contains("private-file-content"),
+      "a large delivered result is compacted away at once")
+    XCTAssertEqual(
+      try InvocationJournal(url: url).begin(id: "read", fingerprint: "f"), .finished(InvocationJournal.deliveredOutcome))
+  }
+
+  /// "It may or may not have run" must not turn into "it finished" or "it failed" once delivered.
+  func testADeliveredUncertainResultStaysUncertain() throws {
+    do {
+      let journal = try InvocationJournal(url: url)
+      _ = try journal.begin(id: "cut", fingerprint: "f")
+    }
+    let reopened = try InvocationJournal(url: url)
+    try reopened.acknowledge(id: "cut")
+    for journal in [reopened, try InvocationJournal(url: url), try InvocationJournal(url: url)] {
+      guard case .finished(let outcome) = try journal.begin(id: "cut", fingerprint: "f") else {
+        return XCTFail("a cut off action would run again")
+      }
+      XCTAssertEqual(outcome.errorCode, .uncertain)
+    }
+  }
+
+  // MARK: A full disk
+
+  func testAnAppendThatFailsPartWayLeavesNoFragmentBehind() throws {
+    let disk = FullDisk()
+    let journal = try InvocationJournal(url: url, write: disk.write)
+    _ = try journal.begin(id: "a", fingerprint: "f")
+    try journal.finish(id: "a", outcome: .success(1))
+    let before = try Data(contentsOf: url)
+
+    disk.isFull = true
+    XCTAssertThrowsError(try journal.begin(id: "b", fingerprint: "g"))
+    XCTAssertEqual(try Data(contentsOf: url), before, "the half written record stays behind")
+
+    disk.isFull = false
+    XCTAssertEqual(try journal.begin(id: "b", fingerprint: "g"), .started, "b never ran, so it may run now")
+    let reopened = try InvocationJournal(url: url)
+    XCTAssertEqual(try reopened.begin(id: "a", fingerprint: "f"), .finished(.success(1)))
+    XCTAssertEqual(try reopened.begin(id: "b", fingerprint: "g").finishedCode, .uncertain)
+  }
+
+  /// The action has happened by the time its result is written. The app keeps answering with it,
+  /// and after a restart says it may have run rather than running it again.
+  func testAResultThatCannotBeWrittenIsStillAnsweredAndIsUncertainAfterRestart() throws {
+    let disk = FullDisk()
+    let journal = try InvocationJournal(url: url, write: disk.write)
+    _ = try journal.begin(id: "a", fingerprint: "f")
+    disk.isFull = true
+    XCTAssertThrowsError(try journal.finish(id: "a", outcome: .success("done")))
+    XCTAssertEqual(try journal.begin(id: "a", fingerprint: "f"), .finished(.success("done")))
+    XCTAssertEqual(journal.unacknowledged().map(\.id), ["a"])
+    XCTAssertEqual(try InvocationJournal(url: url).begin(id: "a", fingerprint: "f").finishedCode, .uncertain)
+  }
+
+  func testACompactionThatCannotBeWrittenKeepsTheJournalAsItWas() throws {
+    let disk = FullDisk()
+    let journal = try InvocationJournal(url: url, write: disk.write)
+    _ = try journal.begin(id: "a", fingerprint: "f")
+    try journal.finish(id: "a", outcome: .success(1))
+    let before = try Data(contentsOf: url)
+    disk.isFull = true
+    XCTAssertThrowsError(try journal.compact())
+    XCTAssertEqual(try Data(contentsOf: url), before)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)
+      .filter { $0.hasPrefix(".journal-") }, [], "the partial copy is removed")
+  }
+
+  // MARK: Moving a damaged journal aside
+
+  func testMovingADamagedJournalAsideKeepsItAndEveryIdThatCanStillBeRead() throws {
+    do {
+      let journal = try InvocationJournal(url: url)
+      _ = try journal.begin(id: "delivered", fingerprint: "f1")
+      try journal.finish(id: "delivered", outcome: .success(1))
+      try journal.acknowledge(id: "delivered")
+      _ = try journal.begin(id: "waiting", fingerprint: "f2")
+      try journal.finish(id: "waiting", outcome: .success("kept"))
+    }
+    // A full disk left a fragment that the next append joined, then other damage. The times are
+    // recent: an ID accepted more than 30 days ago is forgotten on purpose.
+    let at = Int(Date().timeIntervalSince1970)
+    let joined = #"{"at":\#(at),"fp":"x","id":"torn","t":"acc{"at":\#(at),"fp":"f3","id":"joined","t":"accepted"}"# + "\n"
+    let noFingerprint = #"{"at":\#(at),"id":"blurred","t":"accepted"}"# + "\n"
+    let orphan = #"{"at":\#(at),"id":"orphan","outcome":{"ok":true,"value":"v"},"t":"result"}"# + "\n"
+    let mangled = #"}}garbage "id":"mangled" more"# + "\n"
+    var damaged = try Data(contentsOf: url)
+    damaged.append(Data((joined + noFingerprint + orphan + mangled + "nothing readable\n").utf8))
+    try damaged.write(to: url)
+
+    var thrown: DamagedJournal?
+    XCTAssertThrowsError(try InvocationJournal(url: url)) { thrown = $0 as? DamagedJournal }
+    let damage = try XCTUnwrap(thrown)
+    let aside = try InvocationJournal.moveAside(damage)
+    XCTAssertEqual(try Data(contentsOf: aside), damaged, "the old file is kept unchanged")
+    XCTAssertEqual(aside.deletingLastPathComponent(), url.deletingLastPathComponent())
+
+    let journal = try InvocationJournal(url: url)
+    XCTAssertEqual(try journal.begin(id: "delivered", fingerprint: "f1"), .finished(InvocationJournal.deliveredOutcome))
+    XCTAssertEqual(try journal.begin(id: "waiting", fingerprint: "f2"), .finished(.success("kept")))
+    XCTAssertEqual(try journal.begin(id: "waiting", fingerprint: "other"), .mismatch)
+    XCTAssertEqual(try journal.begin(id: "joined", fingerprint: "f3").finishedCode, .uncertain)
+    // Without the original request nothing can be matched, so any request for the ID is refused a run.
+    for id in ["blurred", "orphan", "mangled"] {
+      XCTAssertEqual(try journal.begin(id: id, fingerprint: "anything").finishedCode, .uncertain, id)
+    }
+    XCTAssertEqual(try journal.begin(id: "torn", fingerprint: "x").finishedCode, .uncertain)
+    XCTAssertEqual(try journal.begin(id: "new", fingerprint: "n"), .started)
+  }
 }
+
 
 final class TestClock: @unchecked Sendable {
   private let lock = NSLock()
@@ -207,5 +330,34 @@ final class TestClock: @unchecked Sendable {
   var now: Date {
     get { lock.withLock { value } }
     set { lock.withLock { value = newValue } }
+  }
+}
+
+extension InvocationJournal.Lookup {
+  var finishedCode: ErrorCode? { if case .finished(let outcome) = self { return outcome.errorCode }; return nil }
+}
+
+/// Writes half of what it is asked and then reports no space, as a full disk does.
+final class FullDisk: @unchecked Sendable {
+  private let lock = NSLock()
+  private var full = false
+  private var wroteHalf = false
+  var isFull: Bool {
+    get { lock.withLock { full } }
+    set { lock.withLock { full = newValue; wroteHalf = false } }
+  }
+  var write: InvocationJournal.Write {
+    { descriptor, bytes, count in
+      let room = self.lock.withLock { () -> Int in
+        guard self.full else { return count }
+        defer { self.wroteHalf = true }
+        return self.wroteHalf ? 0 : max(1, count / 2)
+      }
+      if room == 0 {
+        errno = ENOSPC
+        return -1
+      }
+      return Darwin.write(descriptor, bytes, room)
+    }
   }
 }

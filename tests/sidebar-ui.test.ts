@@ -1,15 +1,21 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { Sidebar } from "../src/app/Sidebar";
 import { defaultPreferences, type Bootstrap } from "../src/shared/types";
 import type { ComponentProps } from "react";
 import { mountRoot } from "./ui-harness";
+import { loadBotMenu } from "../src/app/BotMenu";
 
 let root: Root;
 let container: HTMLDivElement;
 let props: ComponentProps<typeof Sidebar>;
+// The menu code arrives with the page here. bot-menu-ui covers gestures that beat it.
+beforeAll(async () => {
+  await loadBotMenu();
+});
+
 beforeEach(() => {
   // A minute tick renders every timestamp again, on a real timer here, and a render outside act() fails the test, so a minute that
   // turned mid-test failed correct code. A stopped Date never reaches the next minute, so a tick has nothing to render, and at the top

@@ -17,6 +17,14 @@ public final class FolderHandle: @unchecked Sendable {
   private let device: dev_t
   private let inode: ino_t
 
+  /// What tells this folder apart from another at the same path, even after its drive is mounted
+  /// again. Volumes without a UUID, such as some network shares, are told apart by file number.
+  struct Identity: Equatable {
+    var volume: String?
+    var file: UInt64
+  }
+  let identity: Identity
+
   /// Opens the folder from `/` one component at a time with `O_NOFOLLOW`. A symbolic link
   /// anywhere in the path is refused, not only at its end: with overlapping folders an assistant
   /// could otherwise swap an ancestor it can write for a link to somewhere it was never given.
@@ -37,6 +45,8 @@ public final class FolderHandle: @unchecked Sendable {
     caseSensitive = fpathconf(descriptor, _PC_CASE_SENSITIVE) == 1
     device = info.st_dev
     inode = info.st_ino
+    let volume = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+    identity = Identity(volume: volume, file: UInt64(info.st_ino))
   }
   deinit { close(fd) }
 

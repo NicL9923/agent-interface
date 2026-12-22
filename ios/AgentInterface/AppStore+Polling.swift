@@ -299,6 +299,11 @@ extension AppStore {
   var effectiveStreamSilence: Duration {
     SSESupport.silenceTimeout(pingInterval: streamPingInterval)
   }
+  /// Whether the followed chat's change stream is open and speaking, so what it announces need not be polled for.
+  func streamingChanges(of botId: String) -> Bool {
+    guard let heard = streamHeardAt, eventBotId == botId else { return false }
+    return now() - heard < effectiveStreamSilence
+  }
   /// Without a live stream the conversation is polled every pass, as before streams existed.
   private var conversationDue: Bool {
     guard let heard = streamHeardAt, let refreshed = conversationRefreshedAt,
@@ -337,7 +342,7 @@ extension AppStore {
       let selectedGeneration = selectionGeneration
       conversationSpeculativeTask = Task { [weak self] in
         defer { self?.conversationSpeculativeTask = nil }
-        guard let challenger = try? await api.events("/api/bots/\(APIClient.component(id))/events?inflight=3&ping=10&state=1") else { return }
+        guard let challenger = try? await api.events("/api/bots/\(APIClient.component(id))/events?inflight=3&ping=10&state=1&queue=1&livePreviews=1") else { return }
         guard let self, !Task.isCancelled, self.generation == currentGeneration,
           self.selectionGeneration == selectedGeneration, self.api === api,
           self.followedBotId == id, !self.suspended, !self.sessionExpired, self.pollTask != nil
@@ -507,7 +512,7 @@ extension AppStore {
             stream = ready
             pendingStream = nil
           } else {
-            stream = try await api.events("/api/bots/\(APIClient.component(id))/events?inflight=3&ping=10&state=1")
+            stream = try await api.events("/api/bots/\(APIClient.component(id))/events?inflight=3&ping=10&state=1&queue=1&livePreviews=1")
           }
           guard let self, !Task.isCancelled, self.api === api else {
             stream.task.cancel()
@@ -525,6 +530,8 @@ extension AppStore {
           }
           defer { watchdog.stop() }
           self.streamHeardAt = openedAt
+          // So the queue panel reads: a queue change before the subscription is never announced.
+          self.queueNotices += 1
           // Notices sent before the subscription are lost, so reconnecting counts as one. On an
           // initial connect right alongside an in-flight or just-started launch/resume/open read
           // for this chat, skip the duplicate immediate fetch. A new stream always starts from a
@@ -620,6 +627,9 @@ extension AppStore {
                   self.streamPingInterval = .seconds(seconds)
                   watchdog.updateTimeout(self.effectiveStreamSilence)
                 }
+              } else if event == "queue" {
+                // Only the queue changed; the conversation is as it was.
+                self.queueNotices += 1
               } else if event == "state" {
                 // Initial state hint carries no conversation change of its own.
               } else {

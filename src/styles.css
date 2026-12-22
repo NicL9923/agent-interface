@@ -253,6 +253,14 @@
     flex-shrink: 0;
     display: block;
   }
+  /* The icon is a block, so a button that holds one lays it out beside its label. Zero specificity,
+     so stacked tiles and buttons that set their own layout keep it. */
+  :where(button:has(> .icon):not([hidden])) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
   .primary {
     background: var(--accent);
     color: var(--surface);
@@ -291,6 +299,26 @@
     line-height: 25px;
     text-align: center;
     font-family: Georgia, serif;
+  }
+  /* A link that is a button, such as a download or an external calendar. */
+  a.button {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    text-align: center;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+  a.button:not(.primary) {
+    color: var(--ink);
+  }
+  a.button:not(.primary):hover {
+    background: var(--accent-soft);
   }
   .icon-button {
     display: grid;
@@ -697,4 +725,22 @@
     background-color: var(--attention);
     color: var(--surface);
   }
+}
+
+/* A finished turn off screen is not laid out or painted, so a long chat costs what is on screen. Every turn is its
+   own formatting context, so it is the same height skipped or not, and the browser remembers that height (see
+   app/render-turns.ts). The padding gives focus rings and highlights room inside the paint containment, and the
+   matching margins keep every row where it was. An open copy menu reaches past its turn, which would clip it. */
+.conversation-turn {
+  display: flow-root;
+  margin: -8px -12px 0;
+  padding: 8px 12px 0;
+  contain-intrinsic-size: auto 400px;
+}
+.conversation-turn + [role="separator"] {
+  margin-top: 0;
+}
+.transcript:not([data-render-turns])
+  .conversation-turn[data-settled]:not(:has(.markdown-table-copy[open])) {
+  content-visibility: auto;
 }

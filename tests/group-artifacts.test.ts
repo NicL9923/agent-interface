@@ -1,3 +1,4 @@
+import { quietLog } from "../src/server/logging.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InvalidInput } from "../src/shared/errors.js";
@@ -512,6 +513,7 @@ describe("native-routines group artifact delivery", () => {
     let nextOutput = "";
     let nextFiles: FileRef[] = [];
     const service = createNativeRoutinesService({
+      log: quietLog,
       store,
       runtimeId: "native",
       assertOpen: () => {},
@@ -525,7 +527,16 @@ describe("native-routines group artifact delivery", () => {
       effectiveOsUserFor: () => undefined,
       mergedEnvFor: (_bot, env) => env,
       redactText: (_botId, text) => text,
-      runOneShotPrompt: async (_bot, _prefix, _prompt, _signal, _model, _provider, onArtifacts) => {
+      runOneShotPrompt: async (
+        _bot,
+        _source,
+        _prefix,
+        _prompt,
+        _signal,
+        _model,
+        _provider,
+        onArtifacts,
+      ) => {
         if (nextFiles.length) onArtifacts?.(nextFiles);
         return nextOutput;
       },
@@ -556,6 +567,7 @@ describe("native-routines group artifact delivery", () => {
       input: {
         routineId: routine.id,
         routineName: "Weekly Chart",
+        mayAct: false,
         text: "Weekly numbers attached.",
         files: [chart],
       },
@@ -572,6 +584,7 @@ describe("native-routines group artifact delivery", () => {
       input: {
         routineId: routine.id,
         routineName: "Weekly Chart",
+        mayAct: false,
         text: "",
         files: [csv],
       },
@@ -587,6 +600,7 @@ describe("native-routines group artifact delivery", () => {
       input: {
         routineId: routine.id,
         routineName: "Weekly Chart",
+        mayAct: false,
         text: "Nothing to attach.",
       },
     });
@@ -609,6 +623,7 @@ describe("native-routines group artifact delivery", () => {
       input: {
         routineId: routine.id,
         routineName: "Weekly Chart",
+        mayAct: false,
         text: "",
         files: [silentPdf],
       },

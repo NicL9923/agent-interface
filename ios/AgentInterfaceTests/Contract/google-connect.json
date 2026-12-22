@@ -1,0 +1,6 @@
+{
+  "request": "POST /api/google/gmail/connect",
+  "response": {
+    "url": "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=1234-home.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A3000%2Fgoogle%2Fcallback&scope=openid+email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly&state=normalized-state&code_challenge=normalized-challenge&code_challenge_method=S256&access_type=offline&prompt=consent+select_account"
+  }
+}

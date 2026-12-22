@@ -33,7 +33,8 @@ export function validateDisplayFilename(
   ) {
     return {
       ok: false,
-      error: "Provide a valid filename without path separators or control characters.",
+      error:
+        "Provide a filename of at most 255 characters without path separators or control characters.",
     };
   }
   return { ok: true, name };

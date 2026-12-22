@@ -2,7 +2,7 @@
 import { act, createElement, useRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DRAFT_READY_TIMEOUT_MS, transitionUploadPhase, useDraft } from "../src/app/use-draft";
-import type { UploadPhase } from "../src/app/storage";
+import { draftKey, localRead, type UploadPhase } from "../src/app/storage";
 import { request, uploadFile } from "../src/client-api";
 import type { FileRef, SavedDraft } from "../src/shared/types";
 import { advance, mountRoot } from "./ui-harness";
@@ -231,5 +231,56 @@ describe("useDraft per-bot upload queue and retry guards", () => {
     expect(draftApi.draftSource.get().attachments).toEqual([
       expect.objectContaining({ id: "file-a", name: "a.txt" }),
     ]);
+  });
+
+  it("leaves another assistant's draft alone when the account changes while that draft loads", async () => {
+    const saved: SavedDraft = {
+      text: "",
+      attachments: [],
+      revision: 1,
+      reason: "edit",
+      sentRevision: 0,
+    };
+    let loaded!: (value: SavedDraft) => void;
+    const writes: string[] = [];
+    vi.mocked(request).mockImplementation((route, options) => {
+      const id = (options?.params as { id?: string } | undefined)?.id;
+      if (route === "GET /bots/:id/draft")
+        return (
+          id === "a"
+            ? new Promise<SavedDraft>((resolve) => (loaded = resolve))
+            : Promise.resolve(saved)
+        ) as never;
+      if (route === "PUT /bots/:id/draft") {
+        writes.push(id!);
+        return Promise.resolve(saved) as never;
+      }
+      throw new Error(`Unexpected request: ${String(route)}`);
+    });
+    vi.mocked(uploadFile).mockResolvedValue({
+      id: "file-a",
+      name: "a.txt",
+      mime: "text/plain",
+      size: 1,
+    } as never);
+    const identityEpoch = { current: 0 };
+    let draftApi!: ReturnType<typeof useDraft>;
+    function Harness() {
+      draftApi = useDraft({ botId: "b", userId: "one", identityEpoch, setError: vi.fn() });
+      return null;
+    }
+    await mountRoot().render(createElement(Harness));
+
+    // A file for assistant a, which is not on screen, needs a's saved draft first.
+    await act(async () => {
+      draftApi.upload([new File(["a"], "a.txt", { type: "text/plain" })], "a");
+    });
+    // a's draft was asked for, so the answer below is the one that arrives too late.
+    expect(loaded).toBeTypeOf("function");
+    identityEpoch.current++;
+    await act(async () => loaded(saved));
+
+    expect(writes).toEqual([]);
+    expect(localRead(draftKey("one", "a"))).toBeFalsy();
   });
 });

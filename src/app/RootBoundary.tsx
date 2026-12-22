@@ -7,14 +7,14 @@ import { reportClientError } from "./error-reports";
  * is reported. Chat and group drafts are written to this device on every edit, so a reload keeps them.
  */
 export class RootBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
+  override state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
-  componentDidCatch(error: unknown, info: ErrorInfo) {
+  override componentDidCatch(error: unknown, info: ErrorInfo) {
     reportClientError("render", error, info.componentStack ?? undefined);
   }
-  render() {
+  override render() {
     if (!this.state.failed) return this.props.children;
     return (
       <main

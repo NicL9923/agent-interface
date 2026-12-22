@@ -14,6 +14,3 @@ export const deviceBeatTtl = 45_000;
  * per install on iOS (the same ID the app registers for push). Upper case is accepted and folded.
  */
 export const deviceIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Whether a device last used `usedAt` and last heard from `beatAt` counts as in use at `now`. */
-export const deviceInUse = (beatAt: number, usedAt: number, now: number) =>
-  now - beatAt < deviceBeatTtl && now - usedAt < deviceIdleMs;

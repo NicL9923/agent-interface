@@ -1,4 +1,5 @@
 import { routeUrl } from "../shared/api";
+import { SaveToList } from "./SaveToList";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -254,6 +255,13 @@ function SavedCard({
             </li>
           ))}
         </ul>
+      )}
+      {card.type === "checklist" && !unavailable && (
+        <SaveToList
+          items={card.items
+            .filter((item) => !draft.checkedIds.includes(item.id))
+            .map((item) => item.text)}
+        />
       )}
       {card.type === "itinerary" && (
         <ol className="reply-itinerary mb-[18px] pl-5 [&_a]:my-[5px] [&_a]:mr-3 [&_a]:ml-0 [&_a]:inline-block [&_li]:pt-2 [&_li]:pr-0 [&_li]:pb-3.5 [&_li]:pl-1 [&_li+li]:border-t [&_li+li]:border-line [&_p]:my-2">

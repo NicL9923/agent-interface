@@ -101,7 +101,7 @@ import XCTest
 
   func testDockCountsWaitingDecisionsAndOffersReview() throws {
     let app = launch(["QUESTION"])
-    XCTAssertTrue(app.staticTexts["1 decision waiting"].waitForExistence(timeout: 15), app.debugDescription)
+    XCTAssertTrue(app.staticTexts["1 thing needs you"].waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertTrue(app.descendants(matching: .any)["statusDock"].exists, "It sits in the dock above the composer")
     try capture("02-dock-decisions")
     app.buttons["reviewDecisions"].tapWhenReady()
@@ -128,6 +128,9 @@ import XCTest
     XCTAssertTrue(app.descendants(matching: .any)["undoToast"].waitForDisappearance(timeout: 12))
     app.buttons["bot.kitchen"].press(forDuration: 1.0)
     XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5), app.debugDescription)
+    app.buttons["Unpin"].tapWhenReady()
+    app.buttons["undoToastDismiss"].tapWhenReady()
+    XCTAssertTrue(app.descendants(matching: .any)["undoToast"].waitForDisappearance(timeout: 2), "Dismiss puts it away early")
   }
 
   func testSearchPagesRetainEarlierResultsAndExplainMissingRoutines() {
@@ -407,7 +410,7 @@ import XCTest
   func testComputerOpensInTheAppAndTakesOverThenHandsBack() throws {
     let app = launch(home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
-    let row = app.descendants(matching: .any)["sharedComputer"]
+    let row = app.revealInSettings("sharedComputer")
     XCTAssertTrue(row.waitForExistence(timeout: 10))
     row.tapWhenReady()
     let status = app.descendants(matching: .any)["computerStatus"]
@@ -475,10 +478,31 @@ import XCTest
     XCTAssertFalse(app.buttons["computerKeyboard"].exists, "Watching offers no keyboard")
   }
 
+  func testTakingTheDesktopFromAnotherMemberAsksFirst() throws {
+    let app = launch(["COMPUTER_HELD"], home: true)
+    app.openSettingsFromProfileMenu(timeout: 15)
+    app.revealInSettings("sharedComputer").tapWhenReady()
+    let status = app.descendants(matching: .any)["computerStatus"]
+    XCTAssertTrue(status.wait(until: "label CONTAINS %@", "Kim has control"), app.debugDescription)
+    let control = app.buttons["computerControl"]
+    XCTAssertTrue(control.wait(until: "enabled == true", timeout: 15))
+    control.tapWhenReady()
+    let alert = app.alerts["Take over from Kim?"]
+    XCTAssertTrue(alert.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(alert.staticTexts["Kim has control. Taking over stops their keyboard and mouse."].exists)
+    try capture("computer-override-prompt")
+    alert.buttons["Keep watching"].tapWhenReady()
+    XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+    XCTAssertEqual(control.label, "Take over")
+    control.tapWhenReady()
+    alert.buttons["Take over anyway"].tapWhenReady()
+    XCTAssertTrue(control.wait(until: "label == %@", "Hand back"), control.label)
+  }
+
   func testTerminalCanReturnDesktopBeforeOpeningShell() {
     let app = launch(home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
-    app.descendants(matching: .any)["sharedComputer"].tapWhenReady()
+    app.revealInSettings("sharedComputer").tapWhenReady()
     let control = app.buttons["computerControl"]
     XCTAssertTrue(control.wait(until: "enabled == true", timeout: 15))
     control.tapWhenReady()
@@ -494,7 +518,7 @@ import XCTest
   func testTerminalConfirmsThenTypesIntoAShellAndEndsIt() throws {
     let app = launch(home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
-    app.descendants(matching: .any)["sharedComputer"].tapWhenReady()
+    app.revealInSettings("sharedComputer").tapWhenReady()
     app.buttons["computerTerminal"].tapWhenReady()
     // The sign-in is older than the terminal's 2-hour window, so confirming comes first.
     let confirm = app.buttons["terminalConfirm"]
@@ -543,7 +567,7 @@ import XCTest
   func testTerminalSaysWhyAnotherMemberCannotOpenIt() throws {
     let app = launch(["TERMINAL_UNAVAILABLE"], home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
-    app.descendants(matching: .any)["sharedComputer"].tapWhenReady()
+    app.revealInSettings("sharedComputer").tapWhenReady()
     app.buttons["computerTerminal"].tapWhenReady()
     let refused = app.descendants(matching: .any)["terminalUnavailable"]
     XCTAssertTrue(refused.waitForExistence(timeout: 15), app.debugDescription)

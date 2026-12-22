@@ -51,7 +51,7 @@ export const shortcuts: Record<ShortcutId, ShortcutInfo> = {
     mod: true,
     shift: true,
     inFields: true,
-    label: "Open artifacts for this assistant",
+    label: "Open outputs for this assistant",
   },
   prevTurn: { key: "ArrowUp", alt: true, label: "Scroll to the previous turn" },
   nextTurn: { key: "ArrowDown", alt: true, label: "Scroll to the next turn" },

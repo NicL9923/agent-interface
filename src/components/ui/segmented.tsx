@@ -14,12 +14,15 @@ export type SegmentOption<T extends string> = {
  */
 export function Segmented<T extends string>({
   label,
+  hideLabel = false,
   value,
   options,
   busy = false,
   onChange,
 }: {
   label: string;
+  /** Names the group for screen readers only, where the choices explain themselves. */
+  hideLabel?: boolean;
   value: T;
   options: readonly SegmentOption<T>[];
   busy?: boolean;
@@ -37,7 +40,10 @@ export function Segmented<T extends string>({
   };
   return (
     <div className="segmented-field @container grid min-w-0 gap-1.5">
-      <span className="segmented-label text-sm text-muted-text" id={labelId}>
+      <span
+        className={cn("segmented-label text-sm text-muted-text", hideLabel && "sr-only")}
+        id={labelId}
+      >
         {label}
       </span>
       <div

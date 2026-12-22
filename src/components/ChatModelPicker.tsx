@@ -26,6 +26,7 @@ import { MODEL_CHIP_CLASS, ModelChipFace, modelChipTitle } from "./ModelChip";
 import { ModelSelector } from "./ModelSelector";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Button } from "./ui/button";
+import { CloseButton } from "./ui/close-button";
 import { NativeSelect } from "./ui/native-select";
 import { Segmented, type SegmentOption } from "./ui/segmented";
 import { FormMessage } from "./ui/form-message";
@@ -339,15 +340,13 @@ function ChatModelPickerInner({ bot, bootstrap, disabled, onSaved }: ChatModelPi
           sideOffset={8}
           positionerProps={{ collisionPadding: 12 }}
         >
-          <header className="model-popover-header sticky top-[-12px] z-1 -mt-2 mb-3 flex items-center justify-between gap-3 border-b border-line bg-raised py-2">
-            <h2 className="m-0 text-lg [overflow-wrap:anywhere]">Choose a model</h2>
-            <Button
-              className="icon-button h-[44px] min-h-[44px] w-[44px] min-w-[44px] shrink-0"
-              aria-label="Close model picker"
+          <header className="model-popover-header sticky top-[-12px] z-1 -mt-2 mb-3 flex items-center gap-3 border-b border-line bg-raised py-2">
+            <CloseButton
+              label="Close model picker"
+              className="bg-surface"
               onClick={() => handleOpenChange(false)}
-            >
-              <Icon name="close" size={20} />
-            </Button>
+            />
+            <h2 className="m-0 text-lg [overflow-wrap:anywhere]">Choose a model</h2>
           </header>
           {showInferenceBody && (
             <div

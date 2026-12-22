@@ -178,6 +178,13 @@ export function settleTurns(settled: Message[], advanced: boolean): SettledTurns
   const shown = read.map((turn) => (running(turn) ? { ...turn, replyAt: undefined } : turn));
   return { read, shown, tools, prompt, advanced };
 }
+const LIVE_ROW = "live-";
+/** The ID of the row drawn for a running turn's call that no saved row holds. */
+export const liveRowId = (callId: string) => LIVE_ROW + callId;
+/** The message a row's call is saved in, when it is one the server knows. */
+export const savedRowId = (messageId: string) =>
+  messageId.startsWith(LIVE_ROW) ? undefined : messageId;
+
 /** The turns with the live rows and the running turn's calls. A turn neither changes keeps its object. */
 export function continueTurns(
   settled: SettledTurns,
@@ -241,7 +248,7 @@ export function continueTurns(
       }
       const index = turns.length - 1,
         turn = writable(index),
-        id = `live-${call.id}`;
+        id = liveRowId(call.id);
       if (!turn.tools.has(id)) turn.order.push(id);
       tools.set(turn, index, { id, role: "tool", text: "", toolCall: call });
     }

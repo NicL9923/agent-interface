@@ -6,7 +6,7 @@ import { experienceRequester } from "./helpers/runtime-fixtures.js";
 
 // Compiled by typecheck, never called. Wrong operations and incomplete fixtures
 // must be rejected before a route or test can receive an invalid result.
-function _checkContracts(runtime: Runtime) {
+export function _checkContracts(runtime: Runtime) {
   const memory = runtime.experienceRequest!({ operation: "memory", profile: "shared" });
   expectTypeOf(memory).toEqualTypeOf<Promise<ProfileMemory>>();
   const preview = runtime.experienceRequest!({

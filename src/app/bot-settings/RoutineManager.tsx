@@ -1,3 +1,4 @@
+import { UNATTENDED_HELP, UNATTENDED_LABEL } from "../unattended";
 import { useEffect, useId, useRef, useState } from "react";
 import { request } from "../../client-api";
 import type { Bootstrap, Routine } from "../../shared/types";
@@ -16,6 +17,7 @@ import {
   runTime,
 } from "../../components/RoutineEnhancements";
 import { AdvancedRoutineFields } from "../../components/AdvancedRoutineFields";
+import { useConfirmedAction } from "../../components/ConfirmIdentity";
 import { routinePresets } from "../../shared/routine-presets";
 import { runsHidden, withRunsShown } from "../../shared/routine-runs";
 import {
@@ -109,8 +111,12 @@ export function RoutineManager({
     bot && !bot.shared && bot.ownerId
       ? bootstrap.household.filter((user) => user.id === bot.ownerId)
       : bootstrap.household;
+  const identity = useConfirmedAction(
+    actions.run,
+    "A routine script is a command that runs on the WildBots host. Sign in again to change it. This lasts 2 hours.",
+  );
   const action = (work: () => Promise<unknown>) =>
-    actions.run(async () => {
+    identity.perform(async () => {
       await work();
       await reload();
     });
@@ -270,6 +276,17 @@ export function RoutineManager({
                 <div>
                   <dt>Posts in</dt>
                   <dd>{roomNames(routine.roomIds)}</dd>
+                </div>
+              )}
+              {routine.script && (
+                <div>
+                  <dt>Runs script</dt>
+                  <dd>
+                    <code>{routine.script}</code>
+                    {routine.scriptOwner && (
+                      <span className="muted block">{routine.scriptOwner}</span>
+                    )}
+                  </dd>
                 </div>
               )}
             </dl>
@@ -455,6 +472,19 @@ export function RoutineManager({
           />{" "}
           Run on schedule
         </label>
+        <label className="checkbox-label">
+          <Input
+            type="checkbox"
+            checked={form.allowUnattendedActions === true}
+            aria-describedby={`${editorId}-unattended`}
+            onChange={(e) => setForm({ ...form, allowUnattendedActions: e.target.checked })}
+          />{" "}
+          {UNATTENDED_LABEL}
+        </label>
+        <p className="muted" id={`${editorId}-unattended`}>
+          {UNATTENDED_HELP} For a shared assistant, only a household administrator can turn this on,
+          and changes by anyone else turn it off.
+        </p>
         <RoutineSchedulePreview
           key={`${editorSession.id}-${schedulePreviewKey(form)}`}
           botId={botId}
@@ -546,6 +576,7 @@ export function RoutineManager({
           )}
         </div>
       </form>
+      {identity.prompt}
     </div>
   );
 }

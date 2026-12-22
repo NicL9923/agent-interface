@@ -44,31 +44,40 @@ extension TodayMorningBrief {
   }
 }
 
-/// Due tasks take priority over decisions, both in the counts and the next-action list.
+/// Today in the web's order: what needs you, then problems, reminders, due follow-ups and other tasks.
 struct TodayAgenda {
-  enum Destination: Hashable { case task(String), more, confirmations, attention, learning, drafts, results }
-  let attention: [TodayItem]
+  enum Destination: Hashable { case task(String), more, needs, problems, results }
+  /// Questions, secure requests and blocked assistants: something waits on an answer.
+  let requests: [TodayItem]
+  /// Failed, interrupted and unreachable assistants. Nothing waits on an answer, so they are not counted as needing you.
+  let problems: [TodayItem]
   let working: [TodayItem]
   let drafts: [TodayReadyDraft]
-  let due: [TodayNativeTask]
-  let decisions: [TodayNativeTask]
+  /// Tasks waiting on you, the due ones first. Each counts once, even when its follow-up is also due.
+  let decisionTasks: [TodayNativeTask]
+  /// Tasks whose follow-up is due and that do not wait on you.
+  let followUps: [TodayNativeTask]
+  /// Every task whose follow-up is due, which marks its row wherever it sits.
+  let dueIDs: Set<String>
   let remaining: [TodayNativeTask]
   let nextFollowUp: Date?
-  let decisionCount: Int
+  let needCount: Int
+  let followUpCount: Int
   let openCount: Int
   let completedCount: Int?
-  let dueCount: Int
   let moreTasks: Bool
   let resultCount: Int
   let caughtUp: Bool
-  let firstDecision: Destination?
 
   init(_ value: TodayOverview, now: Date) {
-    attention = value.items.filter {
-      $0.error != nil || !$0.attention.isEmpty || [.blocked, .interrupted, .failed].contains($0.activity.state)
+    func failing(_ item: TodayItem) -> Bool {
+      item.error != nil || item.attention.isEmpty && [.interrupted, .failed].contains(item.activity.state)
     }
+    problems = value.items.filter(failing)
+    requests = value.items.filter { !failing($0) && (!$0.attention.isEmpty || $0.activity.state == .blocked) }
+    let listed = Set((requests + problems).map(\.botId))
     working = value.items.filter {
-      $0.error == nil && $0.attention.isEmpty && [.thinking, .working, .waiting].contains($0.activity.state)
+      $0.error == nil && [.thinking, .working, .waiting].contains($0.activity.state) && !listed.contains($0.botId)
     }
     drafts = (value.readyDrafts ?? []).filter { $0.card.type == "email" || $0.card.type == "event" }
     var deadlines: [(date: Date, task: TodayNativeTask)] = []
@@ -81,29 +90,30 @@ struct TodayAgenda {
       }
       if task.needsDecision { pending.append(task) } else { other.append(task) }
     }
-    due = deadlines.sorted { $0.date < $1.date }.map(\.task)
-    decisions = pending
+    let due = deadlines.sorted { $0.date < $1.date }.map(\.task)
+    let dueDecisions = due.filter(\.needsDecision)
+    decisionTasks = dueDecisions + pending
+    followUps = due.filter { !$0.needsDecision }
+    dueIDs = Set(due.map(\.id))
     remaining = other
     nextFollowUp = next
-    let confirmations = value.confirmations?.count ?? 0
-    let learning = value.learningProposals?.count ?? 0
     moreTasks = value.nextTaskOffset != nil
     let partial = moreTasks ? value.taskCounts : nil
-    openCount = value.taskCounts?.open ?? (due.count + decisions.count + remaining.count)
+    openCount = value.taskCounts?.open ?? (decisionTasks.count + followUps.count + remaining.count)
     completedCount = value.taskCounts?.completed
-    dueCount = max(partial?.due ?? 0, due.count)
+    // The server's totals leave due tasks out of decisions. Correct them for deadlines that passed
+    // since it counted, while later pages are still unloaded.
     let generated = ServerDate.parse(value.generatedAt) ?? now
-    let becameDue = deadlines.filter { $0.task.needsDecision && $0.date > generated }.count
-    let taskDecisions = max((partial?.decisions ?? 0) - becameDue, decisions.count)
-    decisionCount = attention.count + drafts.count + confirmations + learning + taskDecisions
+    let becameDue = partial == nil ? 0 : deadlines.filter { $0.task.needsDecision && $0.date > generated }.count
+    let decisionCount = decisionTasks.count, loadedFollowUps = followUps.count
+    let taskNeeds = partial.map { max($0.decisions - becameDue + dueDecisions.count, decisionCount) } ?? decisionCount
+    let needs = requests.count + drafts.count + (value.confirmations?.count ?? 0) + (value.learningProposals?.count ?? 0) + taskNeeds
+    let followingUp = partial.map { max($0.due - (dueDecisions.count - becameDue), loadedFollowUps) } ?? loadedFollowUps
+    needCount = needs
+    followUpCount = followingUp
     resultCount = value.events.count
-    caughtUp = resultCount == 0 && !value.hasMore && decisionCount == 0 && dueCount == 0 && working.isEmpty && openCount == 0
-    if let task = decisions.first { firstDecision = .task(task.id) }
-    else if confirmations > 0 { firstDecision = .confirmations }
-    else if !attention.isEmpty { firstDecision = .attention }
-    else if learning > 0 { firstDecision = .learning }
-    else if !drafts.isEmpty { firstDecision = .drafts }
-    else { firstDecision = decisionCount > 0 ? .more : nil }
+    let quiet = value.events.isEmpty && !value.hasMore && needs == 0 && followingUp == 0
+    caughtUp = quiet && problems.isEmpty && working.isEmpty && openCount == 0
   }
 }
 
@@ -131,17 +141,26 @@ struct TodaySummary: View {
         }
         .font(.subheadline.weight(.medium)).foregroundStyle(Palette.accent)
       }
+      if !agenda.problems.isEmpty {
+        Button {
+          scroll.scrollTo(TodayAgenda.Destination.problems, anchor: .top)
+        } label: {
+          Text("\(agenda.problems.count) \(agenda.problems.count == 1 ? "problem" : "problems")")
+            .font(.subheadline.weight(.semibold)).underline().foregroundStyle(Palette.danger)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("todayProblemsLink")
+      }
     }
   }
 
   @ViewBuilder private var counts: some View {
-    count(agenda.decisionCount, agenda.decisionCount == 1 ? "decision" : "decisions", agenda.firstDecision)
-    count(agenda.dueCount, agenda.dueCount == 1 ? "follow-up due" : "follow-ups due",
-      agenda.due.first.map { .task($0.id) } ?? .more)
-    count(agenda.resultCount, agenda.resultCount == 1 ? "recap result" : "recap results", .results)
+    count(agenda.needCount, agenda.needCount == 1 ? "thing needs you" : "things need you", .needs)
+    count(agenda.followUpCount, agenda.followUpCount == 1 ? "follow-up due" : "follow-ups due",
+      agenda.followUps.first.map { .task($0.id) } ?? .more)
+    count(agenda.resultCount, agenda.resultCount == 1 ? "new result" : "new results", .results)
   }
 
-  @ViewBuilder private func count(_ number: Int, _ label: String, _ destination: TodayAgenda.Destination?) -> some View {
+  @ViewBuilder private func count(_ number: Int, _ label: String, _ destination: TodayAgenda.Destination) -> some View {
     // When each count already has its own row, keep its number beside its wrapping label.
     let stacked = typeSize.isAccessibilitySize
     let layout = stacked ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10)) : AnyLayout(VStackLayout(spacing: 2))
@@ -149,9 +168,10 @@ struct TodaySummary: View {
       Text("\(number)").font(.headline).monospacedDigit().layoutPriority(1)
         .foregroundStyle(number == 0 ? Palette.muted : Palette.accent)
       Text(label).font(.caption.weight(.medium)).foregroundStyle(Palette.muted)
+        .multilineTextAlignment(stacked ? .leading : .center)
         .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
     }.frame(maxWidth: .infinity, minHeight: 44, alignment: stacked ? .leading : .center)
-    if number > 0, let destination {
+    if number > 0 {
       Button {
         scroll.scrollTo(destination, anchor: .top)
       } label: {

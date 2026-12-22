@@ -16,6 +16,7 @@ export const loadGroupRoomView = () => import("../components/GroupChats");
 export const loadGroupCreate = () => import("../components/GroupCreate");
 export const loadTodayPanel = () => import("../components/TodayPanel");
 export const loadOutputsPanel = () => import("../components/OutputsPanel");
+export const loadListsPanel = () => import("../components/ListsPanel");
 export const loadCommandPalette = () => import("./CommandPalette");
 export const loadMainAssistantPicker = () => import("./MainAssistantPicker");
 export const loadShortcutsDialog = () => import("./ShortcutsDialog");
@@ -69,6 +70,9 @@ export const ShortcutsDialog = lazy(() =>
 export const OutputsPanel = lazy(() =>
   loadOutputsPanel().then((module) => ({ default: module.OutputsPanel })),
 );
+export const ListsPanel = lazy(() =>
+  loadListsPanel().then((module) => ({ default: module.ListsPanel })),
+);
 export const BrainDumpDialog = lazy(() =>
   import("../components/BrainDumpDialog").then((module) => ({ default: module.BrainDumpDialog })),
 );
@@ -88,6 +92,8 @@ export const ProviderAccountsPanel = lazy(() =>
   })),
 );
 
+export const SignedInDevicesPanel = lazy(() => import("../components/SignedInDevicesPanel"));
+
 /** True once `active` has been, for panels that keep their state while closed but need not load until first use. */
 export function useOnceActive(active: boolean) {
   const [seen, setSeen] = useState(active);
@@ -100,11 +106,11 @@ class LoadFailure extends Component<
   { children: ReactNode; fallback?: ReactNode },
   { failed: boolean }
 > {
-  state = { failed: false };
+  override state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
-  render() {
+  override render() {
     return this.state.failed
       ? (this.props.fallback ?? (
           <div

@@ -41,6 +41,8 @@ struct MacDevice: Codable, Equatable, Identifiable {
   var model: String?
   var osVersion: String?
   var appVersion: String?
+  /// Present only when a newer WildBots for Mac than this Mac runs is available.
+  var availableVersion: String? = nil
   var createdAt: String?
   var lastSeenAt: String?
   var online: Bool
@@ -65,6 +67,8 @@ struct MacDevice: Codable, Equatable, Identifiable {
     ].compactMap { $0 }.filter { !$0.isEmpty }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
+
+  var updateLine: String? { availableVersion.map { "Update available: version \($0)" } }
 
   var permissionsLine: String? {
     guard let permissions else { return nil }
@@ -136,6 +140,9 @@ struct MacsView: View {
               if !state.failed { Text(mac.status()).font(.caption).foregroundStyle(mac.online ? Palette.accent : Palette.muted) }
               if let details = mac.detailsLine {
                 Text(details).font(.caption2).foregroundStyle(Palette.muted)
+              }
+              if let update = mac.updateLine {
+                Text(update).font(.caption2).foregroundStyle(Palette.accent)
               }
               if let perms = mac.permissionsLine {
                 Text(perms).font(.caption2).foregroundStyle(Palette.muted)

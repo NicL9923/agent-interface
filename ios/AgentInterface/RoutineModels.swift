@@ -37,7 +37,6 @@ struct Routine: Codable, Identifiable {
   var skills: [String]?
   var model: String?
   var provider: String?
-  var enabledToolsets: [String]?
   var script: String?
   var noAgent: Bool?
   var contextFrom: [String]?
@@ -50,17 +49,21 @@ struct Routine: Codable, Identifiable {
   var running: Bool?
   /// "check-in" or "morning-brief": managed main-assistant routines changed only from its details. Read only; older servers omit it.
   var managed: String? = nil
+  /// Who answers for the script, as a sentence to show. Read only; only routines with a script have it.
+  var scriptOwner: String? = nil
   /// Native scheduler timezone, quiet hours, and missed-run policy.
   var timezone: String? = nil
   var quietHours: RoutineQuietHours? = nil
   var missedPolicy: String? = nil
+  /// Lets unattended runs fill saved logins and use tools that change things. Older servers omit it.
+  var allowUnattendedActions: Bool? = nil
   var isCheckIn: Bool { managed == "check-in" }
   var isMorningBrief: Bool { managed == "morning-brief" }
   var isManaged: Bool { managed != nil }
   enum CodingKeys: String, CodingKey {
     case id, botId, name, prompt, schedule, enabled, recipientIds, roomIds, skills, model, provider
-    case enabledToolsets, script, noAgent, contextFrom, nextRunAt, lastRunAt, lastStatus, lastError, lastDeliveryError, running, managed
-    case timezone, quietHours, missedPolicy
+    case script, noAgent, contextFrom, nextRunAt, lastRunAt, lastStatus, lastError, lastDeliveryError, running, managed
+    case timezone, quietHours, missedPolicy, allowUnattendedActions, scriptOwner
   }
   // Explicit null releases an override; synthesized encodeIfPresent would omit it
   // and native PUT would retain the old value. Unknown native fields stay server-side.
@@ -77,13 +80,14 @@ struct Routine: Codable, Identifiable {
     try c.encodeIfPresent(skills, forKey: .skills)
     try c.encode(model, forKey: .model)
     try c.encode(provider, forKey: .provider)
-    try c.encode(enabledToolsets, forKey: .enabledToolsets)
     try c.encode(script, forKey: .script)
     try c.encodeIfPresent(noAgent, forKey: .noAgent)
     try c.encode(contextFrom, forKey: .contextFrom)
     try c.encode(timezone, forKey: .timezone)
     try c.encode(quietHours, forKey: .quietHours)
     try c.encode(missedPolicy, forKey: .missedPolicy)
+    // Left out, the server keeps the stored choice.
+    try c.encodeIfPresent(allowUnattendedActions, forKey: .allowUnattendedActions)
     try c.encodeIfPresent(nextRunAt, forKey: .nextRunAt)
     try c.encodeIfPresent(lastRunAt, forKey: .lastRunAt)
     try c.encodeIfPresent(lastStatus, forKey: .lastStatus)

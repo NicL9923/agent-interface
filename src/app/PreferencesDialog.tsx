@@ -32,7 +32,7 @@ import { SettingsConfirmation } from "../components/SettingsConfirmation";
 import { hasUnsyncedContent } from "./storage";
 import { SignOutUnconfirmed } from "./account-change";
 import { MacSettings } from "./MacSettings";
-import { Loading, ProviderAccountsPanel } from "./panels";
+import { Loading, ProviderAccountsPanel, SignedInDevicesPanel } from "./panels";
 import { initials } from "./AccountMenu";
 import { formatCombo, shortcuts } from "./shortcuts";
 
@@ -40,6 +40,7 @@ type Page =
   | { kind: "main" }
   | { kind: "accounts" }
   | { kind: "following" }
+  | { kind: "devices" }
   | { kind: "section"; id: string };
 type Commit = (
   edit: (value: Preferences) => Preferences,
@@ -185,9 +186,11 @@ export function PreferencesDialog({
       ? "Model accounts"
       : shown.kind === "following"
         ? "Following"
-        : shown.kind === "section"
-          ? section!.name
-          : "Settings";
+        : shown.kind === "devices"
+          ? "Signed-in devices"
+          : shown.kind === "section"
+            ? section!.name
+            : "Settings";
   return (
     <Dialog
       initialFocus={destination?.kind === "signout" ? "#settings-signout" : "#settings-title"}
@@ -232,6 +235,10 @@ export function PreferencesDialog({
           </Loading>
         ) : shown.kind === "following" ? (
           <FollowingPage preferences={prefs} bots={bots} commit={commit} />
+        ) : shown.kind === "devices" ? (
+          <Loading>
+            <SignedInDevicesPanel key={boot.user.id} />
+          </Loading>
         ) : shown.kind === "section" ? (
           <SectionPage
             key={section!.id}
@@ -261,29 +268,8 @@ export function PreferencesDialog({
               </span>
             </div>
 
-            <div className="settings-group">
-              <NavRow
-                icon="model"
-                label="Model accounts"
-                detail="Codex, Claude Code, and provider API keys"
-                opens="accounts"
-                onClick={() => go({ kind: "accounts" })}
-              />
-              <NavRow
-                icon="computer"
-                label="Computer"
-                detail="Shared desktop and terminal"
-                onClick={onComputer}
-              />
-              {onIntegrations && (
-                <NavRow
-                  icon="plug"
-                  label="Integrations & MCP"
-                  detail="Custom MCP servers, OAuth, and API keys"
-                  onClick={onIntegrations}
-                />
-              )}
-              {onChooseMain && (
+            {onChooseMain && (
+              <div className="settings-group">
                 <NavRow
                   icon="star"
                   label="Main assistant"
@@ -293,8 +279,8 @@ export function PreferencesDialog({
                   }
                   onClick={onChooseMain}
                 />
-              )}
-            </div>
+              </div>
+            )}
 
             <MacSettings key={boot.user.id} />
 
@@ -482,6 +468,31 @@ export function PreferencesDialog({
               onOpen={(id) => go({ kind: "section", id })}
             />
 
+            <h3 className="settings-heading">Advanced</h3>
+            <div className="settings-group">
+              <NavRow
+                icon="model"
+                label="Model accounts"
+                detail="Codex, Claude Code, and provider API keys"
+                opens="accounts"
+                onClick={() => go({ kind: "accounts" })}
+              />
+              <NavRow
+                icon="computer"
+                label="Computer"
+                detail="Shared desktop and terminal"
+                onClick={onComputer}
+              />
+              {onIntegrations && (
+                <NavRow
+                  icon="plug"
+                  label="Integrations & MCP"
+                  detail="Custom MCP servers, OAuth, and API keys"
+                  onClick={onIntegrations}
+                />
+              )}
+            </div>
+
             <div className="settings-group">
               {installEvent && (
                 <Button
@@ -493,6 +504,13 @@ export function PreferencesDialog({
                   <span className="row-label">Install app</span>
                 </Button>
               )}
+              <NavRow
+                icon="devices"
+                label="Signed-in devices"
+                detail="Sign out a lost or old phone or computer"
+                opens="devices"
+                onClick={() => go({ kind: "devices" })}
+              />
               <Button
                 id="settings-signout"
                 type="button"

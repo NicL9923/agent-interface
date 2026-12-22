@@ -1,5 +1,7 @@
 name: Dependency audit
 
+# Weekly. Fails only for high or critical advisories, so a red run means something to act on. Every
+# advisory, whatever its severity, is listed in one issue that each run rewrites.
 on:
   schedule:
     - cron: "17 13 * * 1"
@@ -7,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   audit:
@@ -21,5 +24,10 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
         with:
           install: "false"
+      # Exits non-zero for any advisory; the next step decides what fails.
       - name: Audit production pnpm dependencies
-        run: pnpm audit --prod
+        run: pnpm audit --prod --json > "$RUNNER_TEMP/audit.json" || true
+      - name: Update the issue and fail on high severity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/audit-report.mjs "$RUNNER_TEMP/audit.json"

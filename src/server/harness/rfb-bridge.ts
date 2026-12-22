@@ -2,21 +2,24 @@ import { EventEmitter } from "node:events";
 import { createConnection, type Socket } from "node:net";
 import WebSocket, { type RawData } from "ws";
 import type { DisplayBridge } from "../../shared/computer.js";
+import { RfbInputFilter } from "./rfb-input.js";
 
 /**
- * Bridges raw RFB bytes from a loopback TCP VNC server (`Xtigervnc`) to the `DisplayBridge`
- * interface expected by `src/server/computer.ts` (`/api/computer/desktop/ws`) — no `websockify` binary needed.
+ * Bridges raw RFB bytes from the VNC server's owner-only Unix socket (`Xtigervnc`) to the
+ * `DisplayBridge` interface expected by `src/server/computer.ts` (`/api/computer/desktop/ws`) — no
+ * `websockify` binary needed. Input passes only while `mayInput` says so.
  */
-export class TcpRfbBridge extends EventEmitter implements DisplayBridge {
+export class RfbBridge extends EventEmitter implements DisplayBridge {
   readyState: number = WebSocket.CONNECTING;
   private socket: Socket;
   private closeCode = 1000;
   private destroyTimer?: ReturnType<typeof setTimeout>;
+  private readonly input: RfbInputFilter;
 
-  constructor(host: string, port: number) {
+  constructor(socketPath: string, mayInput: () => boolean) {
     super();
-    this.socket = createConnection({ host, port });
-    this.socket.setNoDelay(true);
+    this.input = new RfbInputFilter(mayInput);
+    this.socket = createConnection({ path: socketPath });
     this.socket.on("connect", () => {
       if (this.readyState !== WebSocket.CONNECTING) return;
       this.readyState = WebSocket.OPEN;
@@ -54,10 +57,18 @@ export class TcpRfbBridge extends EventEmitter implements DisplayBridge {
 
   send(data: RawData, _options?: { binary?: boolean }) {
     if (this.readyState !== WebSocket.OPEN) return;
-    if (Buffer.isBuffer(data)) this.socket.write(data);
-    else if (Array.isArray(data)) this.socket.write(Buffer.concat(data));
-    else if (data instanceof ArrayBuffer) this.socket.write(Buffer.from(data));
-    else this.socket.write(Buffer.from(data as Uint8Array));
+    const bytes = Array.isArray(data)
+      ? Buffer.concat(data)
+      : data instanceof ArrayBuffer
+        ? Buffer.from(data)
+        : Buffer.from(data as Uint8Array);
+    const allowed = this.input.push(bytes);
+    if (!allowed) {
+      this.closeCode = 1008;
+      this.socket.destroy();
+      return;
+    }
+    if (allowed.length) this.socket.write(allowed);
   }
 
   close(code = 1000) {

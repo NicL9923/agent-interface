@@ -4,6 +4,17 @@ import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import type { CredentialRecord, ManagedBotRecord } from "../shared/harness.js";
 import type { FileRef } from "../shared/types.js";
 import { assertGroupChatAllowed } from "./credential-policy.js";
+import type { HarnessEvent } from "./harness/driver.js";
+import {
+  createTurnWatchdog,
+  DEFAULT_TURN_IDLE_TIMEOUT_MS,
+  DEFAULT_TURN_TOOL_IDLE_TIMEOUT_MS,
+  DEFAULT_TURN_TOOL_TIMEOUT_MS,
+  DEFAULT_UNATTENDED_TURN_TIMEOUT_MS,
+  type TurnTimeLimits,
+} from "./harness/turn-watchdog.js";
+import { turnReference } from "./harness/turn-failure.js";
+import { cleanSpeakerName } from "./speaker.js";
 import type { StoreDatabase } from "./store-database.js";
 
 /**
@@ -69,8 +80,6 @@ const MAX_DESCRIPTION = GROUP_LIMITS.maxPurpose;
 const MAX_MESSAGE = GROUP_LIMITS.maxMessage;
 const MAX_STORED_MESSAGE = GROUP_LIMITS.maxStoredMessage;
 const DEFAULT_CONTEXT_MESSAGES = 30;
-/** Default per-turn timeout (ms) before a wedged group turn is aborted and failed. */
-export const DEFAULT_GROUP_TURN_IDLE_TIMEOUT_MS = 12 * 60_000;
 
 type RoomRow = {
   id: string;
@@ -191,6 +200,11 @@ export function parseMentions(text: string, members: Pick<ManagedBotRecord, "id"
   return found;
 }
 
+/** The message that opened a discussion, with what the routine run that posted it was allowed. */
+export type GroupOpening = NativeGroupMessage & { mayAct?: boolean };
+
+const RUNNING_KEY = "group_running:";
+
 /** Rooms and their messages, with every membership change checked against the credential policy. */
 export class NativeGroupRepository {
   constructor(
@@ -203,6 +217,11 @@ export class NativeGroupRepository {
   }
   private write<T>(operation: () => T): T {
     return this.db.isTransaction ? operation() : this.database.transaction(operation);
+  }
+
+  /** Runs writes that must land together or not at all. */
+  atomically<T>(operation: () => T): T {
+    return this.write(operation);
   }
 
   /**
@@ -497,6 +516,29 @@ export class NativeGroupRepository {
       .run(`group_context:${roomId}`, JSON.stringify(extras));
   }
 
+  /** Kept while a discussion runs, so a restart that cuts it off can say so. */
+  markDiscussionRunning(roomId: string, threadId: string | null) {
+    this.db
+      .prepare(
+        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(`${RUNNING_KEY}${roomId}`, JSON.stringify({ threadId }));
+  }
+
+  clearDiscussionRunning(roomId: string) {
+    this.db.prepare("DELETE FROM metadata WHERE key=?").run(`${RUNNING_KEY}${roomId}`);
+  }
+
+  runningDiscussions(): { roomId: string; threadId: string | null }[] {
+    const rows = this.db
+      .prepare("SELECT key,value FROM metadata WHERE substr(key,1,?)=?")
+      .all(RUNNING_KEY.length, RUNNING_KEY) as { key: string; value: string }[];
+    return rows.map(({ key, value }) => ({
+      roomId: key.slice(RUNNING_KEY.length),
+      threadId: (JSON.parse(value) as { threadId: string | null }).threadId,
+    }));
+  }
+
   getRecordedSend(roomId: string, requestId: string): string | undefined {
     const row = this.db
       .prepare("SELECT value FROM metadata WHERE key=?")
@@ -515,6 +557,8 @@ export class NativeGroupRepository {
 
 /** What one bot is asked to do in its turn. */
 export interface GroupTurnInput {
+  /** Names this turn in the log, and in the room notice if it fails. */
+  runId: string;
   room: NativeGroupRoom;
   bot: ManagedBotRecord;
   /** This turn's number within the discussion, from 1. */
@@ -522,12 +566,18 @@ export interface GroupTurnInput {
   threadId: string | null;
   /** The message that named this bot, or the person's message for the lead. */
   trigger: NativeGroupMessage;
+  /** The person's message or routine post that started this discussion. */
+  origin: GroupOpening;
   /** Recent messages of this timeline, oldest first, ending with the trigger or later turns. */
   transcript: NativeGroupMessage[];
   /** The transcript as text, ready to send as the turn's prompt. */
   prompt: string;
+  /** For a session that already holds this thread's earlier messages. */
+  continuation: GroupContinuation;
   /** Aborted when the room is stopped. */
   signal: AbortSignal;
+  /** The executor reports every harness event here, so a turn that is still working is not stopped. */
+  observe: (event: HarnessEvent) => void;
 }
 export type GroupTurnExecutor = (
   input: GroupTurnInput,
@@ -544,6 +594,26 @@ export interface GroupRoundResult {
   replies: NativeGroupMessage[];
 }
 
+/** What a session that already holds a thread's earlier messages needs instead of the whole prompt. */
+export interface GroupContinuation {
+  threadId: string | null;
+  /** The newest message in the prompt. */
+  seq: number;
+  /** The prompt with only what others posted after `afterSeq`. */
+  promptSince(afterSeq: number): string;
+  /** The room's shared notes, which the prompt carries and `promptSince` leaves out. */
+  notes: string;
+  /** The household member whose message started this round. None for a routine's post. */
+  requester?: string;
+}
+
+export function withRoomNotes(prompt: string, notes: string) {
+  return `${prompt}\n\n# Shared room notes\n${notes.trim() || "_The shared notes were cleared._"}`;
+}
+
+/** A message older than the one being answered is cut to this. */
+const GROUP_HISTORY_MESSAGE_CHARS = 4_000;
+
 /** The transcript a bot reads, one line per message, naming who wrote each. */
 export function formatGroupPrompt(
   room: Pick<NativeGroupRoom, "name" | "description">,
@@ -554,15 +624,20 @@ export function formatGroupPrompt(
     `You are ${bot.name} in the group chat "${room.name}"${room.description ? `: ${room.description}` : "."}`,
     "Reply to the latest message. Name another assistant with @name only when you need it to answer next.",
     "",
-    ...transcript.map((message) => {
+    ...transcript.map((message, index) => {
+      const name = cleanSpeakerName(message.senderName) || "Someone";
       const prefix =
         message.senderKind === "bot"
-          ? `🤖 ${message.senderName}`
+          ? `🤖 ${name}`
           : message.senderKind === "system"
             ? "[room]"
-            : message.senderName;
+            : name;
+      const text =
+        index < transcript.length - 1 && message.text.length > GROUP_HISTORY_MESSAGE_CHARS
+          ? `${message.text.slice(0, GROUP_HISTORY_MESSAGE_CHARS)}… [cut]`
+          : message.text;
       // Indent continuation lines so a message cannot forge another bot's or [room]'s transcript line.
-      const safeText = message.text.replace(/\r?\n/g, "\n  ");
+      const safeText = text.replace(/\r?\n|[\r\u2028\u2029]/g, "\n  ");
       const fileNote = message.files?.length
         ? `[Attached files: ${message.files.map((file) => file.name.replace(/\r?\n/g, " ")).join(", ")}]`
         : "";
@@ -578,12 +653,15 @@ export function formatGroupPrompt(
  * than the room's `maxRounds` turns, so two bots naming each other cannot talk forever. One discussion runs
  * per room: a second message waits for it to finish or be stopped.
  */
+/** The abort reason for a closing server, which unlike a stop is reported after the restart. */
+const SHUTDOWN = Symbol("shutdown");
+
 export class GroupCoordinator {
   private readonly running = new Map<string, AbortController>();
   private readonly listeners = new Map<string, Set<(event: GroupRoomEvent) => void>>();
   private readonly now: () => number;
   private readonly contextMessages: number;
-  private readonly idleTimeoutMs: number;
+  private readonly limits: TurnTimeLimits;
 
   constructor(
     private readonly options: {
@@ -591,14 +669,21 @@ export class GroupCoordinator {
       executeTurn: GroupTurnExecutor;
       now?: () => number;
       contextMessages?: number;
-      idleTimeoutMs?: number;
+      /** Overrides for how long one bot's turn may be silent or run. */
+      limits?: Partial<TurnTimeLimits>;
       defaultRecipients?: (room: NativeGroupRoom) => string[];
       replyThreadId?: (message: NativeGroupMessage) => string | null;
     },
   ) {
     this.now = options.now ?? Date.now;
     this.contextMessages = options.contextMessages ?? DEFAULT_CONTEXT_MESSAGES;
-    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_GROUP_TURN_IDLE_TIMEOUT_MS;
+    this.limits = {
+      idleMs: DEFAULT_TURN_IDLE_TIMEOUT_MS,
+      toolIdleMs: DEFAULT_TURN_TOOL_IDLE_TIMEOUT_MS,
+      toolMs: DEFAULT_TURN_TOOL_TIMEOUT_MS,
+      totalMs: DEFAULT_UNATTENDED_TURN_TIMEOUT_MS,
+      ...options.limits,
+    };
   }
 
   /** Listen to one room's events, as an SSE stream does. Returns the unsubscribe. */
@@ -657,7 +742,7 @@ export class GroupCoordinator {
     // Credentials can change after a room was made, so every discussion checks its members again.
     const members = repository.memberBots(room, input.userId);
     const mentions = parseMentions(text, members);
-    const message = this.post({
+    const { message, controller, clearRunning } = this.begin({
       roomId,
       threadId,
       senderKind: "human",
@@ -667,11 +752,6 @@ export class GroupCoordinator {
       mentions,
       round: 0,
     });
-    const controller = new AbortController();
-    this.running.set(roomId, controller);
-    const clearRunning = () => {
-      if (this.running.get(roomId) === controller) this.running.delete(roomId);
-    };
     const round = this.discuss(
       room,
       members,
@@ -702,6 +782,7 @@ export class GroupCoordinator {
       text: string;
       files?: FileRef[];
       failed?: boolean;
+      mayAct?: boolean;
     },
   ): { message: NativeGroupMessage; round?: Promise<GroupRoundResult> } {
     const { repository } = this.options;
@@ -712,27 +793,23 @@ export class GroupCoordinator {
     if (!text && !files) throw new InvalidInput("Routine delivery text cannot be empty.");
     const members = repository.memberBots(room);
     const mentions = input.failed ? [] : parseMentions(text, members);
-    const message = this.post({
+    const posted = {
       roomId,
       threadId: null,
-      senderKind: "system",
+      senderKind: "system" as const,
       senderId: `${input.failed ? "cron-notice" : "cron"}:${input.routineId}`,
       senderName: input.routineName,
       text,
       mentions,
       ...(files ? { files } : {}),
       round: 0,
-    });
-    if (!mentions.length || this.running.has(roomId)) return { message };
-    const controller = new AbortController();
-    this.running.set(roomId, controller);
-    const clearRunning = () => {
-      if (this.running.get(roomId) === controller) this.running.delete(roomId);
     };
+    if (!mentions.length || this.running.has(roomId)) return { message: this.post(posted) };
+    const { message, controller, clearRunning } = this.begin(posted);
     const round = this.discuss(
       room,
       members,
-      message,
+      input.mayAct === undefined ? message : { ...message, mayAct: input.mayAct },
       room.createdBy,
       controller.signal,
       clearRunning,
@@ -746,6 +823,64 @@ export class GroupCoordinator {
     return { message, round };
   }
 
+  /**
+   * Posts the message that opens a discussion, claims the room for it, and returns how to end the
+   * claim. The message and the running mark are saved together, before the room looks busy.
+   */
+  private begin(input: Omit<NativeGroupMessage, "seq" | "id" | "createdAt">) {
+    const { repository } = this.options;
+    const { roomId } = input;
+    const message = repository.atomically(() => {
+      const message = repository.appendMessage(input, this.now());
+      repository.markDiscussionRunning(
+        roomId,
+        this.options.replyThreadId?.(message) ?? message.threadId,
+      );
+      return message;
+    });
+    const controller = new AbortController();
+    this.running.set(roomId, controller);
+    this.emit({ type: "message", roomId, message });
+    const clearRunning = () => {
+      if (this.running.get(roomId) !== controller) return;
+      this.running.delete(roomId);
+      // A shutdown leaves the mark for the next start to report.
+      if (controller.signal.reason === SHUTDOWN) return;
+      try {
+        this.options.repository.clearDiscussionRunning(roomId);
+      } catch (error) {
+        process.emitWarning(`Could not clear a finished group discussion: ${String(error)}`);
+      }
+    };
+    return { message, controller, clearRunning };
+  }
+
+  /** Says in each room that a restart cut its discussion off. Turns are never run again. */
+  reportInterrupted() {
+    const { repository } = this.options;
+    for (const { roomId, threadId } of repository.runningDiscussions()) {
+      if (this.running.has(roomId)) continue;
+      const room = repository.getRoom(roomId);
+      if (room && room.archivedAt === undefined)
+        this.post({
+          roomId,
+          threadId,
+          senderKind: "system",
+          senderId: roomId,
+          senderName: room.name,
+          text: "The assistants were interrupted by a restart. Send a message to continue.",
+          mentions: [],
+          round: 0,
+        });
+      repository.clearDiscussionRunning(roomId);
+    }
+  }
+
+  /** Stops every discussion because the server is closing. */
+  shutdown() {
+    for (const controller of this.running.values()) controller.abort(SHUTDOWN);
+  }
+
   /** Stops the room's discussion. The room stays busy until the abandoned turn settles. */
   stopRoom(roomId: string): boolean {
     const controller = this.running.get(roomId);
@@ -757,7 +892,7 @@ export class GroupCoordinator {
   private async discuss(
     initialRoom: NativeGroupRoom,
     initialMembers: ManagedBotRecord[],
-    message: NativeGroupMessage,
+    message: GroupOpening,
     userId: string,
     signal: AbortSignal,
     onFinish: () => void,
@@ -827,13 +962,11 @@ export class GroupCoordinator {
       const turnController = new AbortController();
       const onRoomAbort = () => turnController.abort(signal.reason);
       signal.addEventListener("abort", onRoomAbort, { once: true });
-      const turnTimer =
-        Number.isFinite(this.idleTimeoutMs) && this.idleTimeoutMs > 0
-          ? setTimeout(() => {
-              turnController.abort(new Error("Group turn timed out"));
-            }, this.idleTimeoutMs)
-          : undefined;
-      turnTimer?.unref?.();
+      const watchdog = createTurnWatchdog({
+        limits: this.limits,
+        onExpire: (error) => turnController.abort(error),
+      });
+      const runId = randomUUID();
       let reply: { text: string; files?: FileRef[] };
       try {
         reply = await abortable(
@@ -843,9 +976,24 @@ export class GroupCoordinator {
             round: turns,
             threadId,
             trigger,
+            origin: message,
             transcript,
             prompt: formatGroupPrompt(room, bot, transcript),
+            continuation: {
+              threadId,
+              seq: transcript.at(-1)?.seq ?? 0,
+              notes: "",
+              promptSince: (afterSeq) => {
+                const others = transcript.filter(
+                  (item) => item.senderKind !== "bot" || item.senderId !== bot.id,
+                );
+                const fresh = others.filter((item) => item.seq > afterSeq);
+                return formatGroupPrompt(room, bot, fresh.length ? fresh : others.slice(-1));
+              },
+            },
             signal: turnController.signal,
+            observe: (event) => watchdog.observe(event),
+            runId,
           }),
           turnController.signal,
         );
@@ -857,15 +1005,15 @@ export class GroupCoordinator {
           senderKind: "system",
           senderId: room.id,
           senderName: room.name,
-          text: turnController.signal.aborted
-            ? `${bot.name} took too long to reply.`
-            : `${bot.name} could not reply.`,
+          text: `${bot.name} ${
+            turnController.signal.aborted ? "took too long to reply" : "could not reply"
+          }. Reference ${turnReference(runId)}.`,
           mentions: [],
           round: turns,
         });
         return finish("failed");
       } finally {
-        clearTimeout(turnTimer);
+        watchdog.stop();
         signal.removeEventListener("abort", onRoomAbort);
       }
       if (signal.aborted) return finish("stopped");

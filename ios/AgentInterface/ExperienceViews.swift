@@ -7,7 +7,7 @@ struct TodayItem: Decodable, Identifiable {
   var files: [FileRef]; var error: String?
   var id: String { botId }
 }
-struct TodayEvent: Decodable, Identifiable { var id: String; var botId: String; var kind: String; var title: String; var body: String?; var occurredAt: String; var routineId: String? }
+struct TodayEvent: Decodable, Identifiable { var id: String; var botId: String; var kind: String; var title: String; var body: String?; var occurredAt: String; var routineId: String?; var missed: Bool? }
 enum TodayCopy {
   /// An error beside results that may no longer be current, as on the web.
   static func failure(_ message: String) -> String { message + " Loaded results may be out of date." }
@@ -51,6 +51,9 @@ enum EventCopy {
       // A routine's name alone reads as success, so a failed or stopped run says so.
       if event.routineId != nil && event.kind == "failed" {
         return body.isEmpty ? title + " couldn't finish. Open it to see what happened." : title + " couldn't finish: " + body
+      }
+      if event.routineId != nil && event.missed == true {
+        return body.isEmpty ? title + " didn't run." : title + " didn't run: " + body
       }
       if event.routineId != nil && event.kind == "interrupted" {
         return body.isEmpty ? title + " stopped before finishing." : title + " stopped: " + body
@@ -115,7 +118,9 @@ struct TodayView: View {
   @Environment(\.colorScheme) private var scheme
   @State private var value: TodayOverview?
   @State private var taskForm: TaskForm?
+  @State private var reminders = TodayRemindersModel()
   @State private var openPages = 0
+  @State private var undo = UndoQueue()
   @State private var error: String?
   /// A refresh the person asked for. Each action below has its own flag, so one item working never
   /// greys out the rest of Today.
@@ -155,56 +160,19 @@ struct TodayView: View {
         Section {
           TodaySummary(agenda: agenda, checkedAll: value.unavailableBots.isEmpty, scroll: scroll)
         } footer: {
-          Text("\(agenda.openCount) open \(agenda.openCount == 1 ? "task" : "tasks") · \(agenda.working.count) at work · Checked \(checkedAt.map { When.format($0, inline: true) } ?? When.format(value.generatedAt, inline: true))")
-            .font(.caption).foregroundStyle(Palette.muted)
+          Text(todayFooter(agenda, value)).font(.caption).foregroundStyle(Palette.muted)
         }.listRowBackground(Color.clear)
-        tasks(agenda, priority: true)
-        if let confirmations = value.confirmations, !confirmations.isEmpty {
+        if agenda.needCount > 0 { needsYou(value, agenda) }
+        if !agenda.problems.isEmpty {
           Section {
-            ForEach(confirmations) { confirmation in
-              ActionConfirmationCardView(
-                confirmation: confirmation,
-                pending: { self.value?.confirmations?.contains(confirmation) == true },
-                showBotName: true,
-                onOpen: { open($0) },
-                onDone: { applied = nil; Task { await load(manual: true) } }
-              )
-            }
-          } header: { sectionTitle("Actions to confirm") }
-            .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.confirmations)
+            todayHeading("Problems", count: agenda.problems.count, id: .problems)
+            ForEach(agenda.problems) { item in TodayAttentionRow(item: item) { open(item.botId) } }
+              .listRowBackground(Palette.raised(scheme))
+          }
         }
-        if !agenda.attention.isEmpty {
-          Section {
-            ForEach(agenda.attention) { item in TodayAttentionRow(item: item) { open(item.botId) } }
-          } header: { sectionTitle("Needs your attention") }
-            .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.attention)
-        }
-        if let proposals = value.learningProposals, !proposals.isEmpty {
-          Section {
-            ForEach(proposals) { proposal in
-              Button { reviewing = proposal } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                  Text("\(proposal.botName) · \(proposal.revision.targetLabel) · \(proposal.revision.name)")
-                    .font(.headline).foregroundStyle(.primary)
-                  if !proposal.revision.reason.isEmpty {
-                    Text(proposal.revision.reason).font(.caption).foregroundStyle(Palette.muted)
-                  }
-                  Text("Review change").font(.subheadline)
-                }.padding(.vertical, 4)
-              }.accessibilityIdentifier("today.learning.\(proposal.revision.id)")
-            }
-          } header: { sectionTitle("Memory & skill updates") }
-            .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.learning)
-        }
-        if !agenda.drafts.isEmpty {
-          Section {
-            ForEach(agenda.drafts) { draft in
-              TodayDraftRow(draft: draft, open: { openSource(draft.botId, draft.messageId) }, reviewed: reviewed)
-            }
-          } header: { sectionTitle("Ready to review") }
-            .listRowBackground(Palette.raised(scheme)).id(TodayAgenda.Destination.drafts)
-        }
-        tasks(agenda, priority: false)
+        TodayRemindersSection(model: reminders)
+        tasks(agenda, group: .followUps)
+        tasks(agenda, group: .other)
         if let brief = value.morningBrief {
           Section {
             VStack(alignment: .leading, spacing: 8) {
@@ -322,6 +290,7 @@ struct TodayView: View {
         Task { await load(manual: true) }
       }.appStore(store)
     }
+    .todayReminderSheet(reminders, store: store)
     .sheet(item: $taskForm) { item in
       TaskEditor(form: item, overview: $value, saved: refreshTasks).appStore(store)
     }
@@ -331,6 +300,14 @@ struct TodayView: View {
       now = Date()
     }
     .refreshable { await load(manual: true) }
+    .undoToast($undo) { change in
+      Task {
+        let failure = await store.undo(change)
+        await refreshTasks()
+        // A read that succeeds clears the error, so this is set after it.
+        if let failure { actionError.wrappedValue = failure }
+      }
+    }
     // A split-view transition can cancel the view task while its first read is pending.
     .onAppear { Task { await load() } }
     .onChange(of: store.scope) { _, _ in taskForm = nil; reviewing = nil; openPages = 0; value = nil; applied = nil; checkedAt = nil; Task { await load() } }
@@ -345,13 +322,59 @@ struct TodayView: View {
       .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
       .foregroundStyle(.primary).accessibilityAddTraits(.isHeader)
   }
-  private func tasks(_ agenda: TodayAgenda, priority: Bool) -> some View {
-    TodayTasks(agenda: agenda, priority: priority, checkedAt: checkedAt, open: { task in
+  /// One heading over everything waiting on the person, counted once.
+  private func needsYou(_ value: TodayOverview, _ agenda: TodayAgenda) -> some View {
+    Section {
+      todayHeading("Needs you", count: agenda.needCount, id: .needs)
+      Group {
+        ForEach(value.confirmations ?? []) { confirmation in
+          ActionConfirmationCardView(
+            confirmation: confirmation,
+            pending: { self.value?.confirmations?.contains(confirmation) == true },
+            showBotName: true,
+            onOpen: { open($0) },
+            onDone: { applied = nil; Task { await load(manual: true) } }
+          )
+        }
+        ForEach(agenda.requests) { item in TodayAttentionRow(item: item) { open(item.botId) } }
+        tasks(agenda, group: .needsYou)
+        ForEach(agenda.drafts) { draft in
+          TodayDraftRow(draft: draft, open: { openSource(draft.botId, draft.messageId) }, reviewed: reviewed)
+        }
+        ForEach(value.learningProposals ?? []) { proposal in
+          Button { reviewing = proposal } label: {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("\(proposal.botName) · \(proposal.revision.targetLabel) · \(proposal.revision.name)")
+                .font(.headline).foregroundStyle(.primary)
+              if !proposal.revision.reason.isEmpty {
+                Text(proposal.revision.reason).font(.caption).foregroundStyle(Palette.muted)
+              }
+              Text("Review change").font(.subheadline)
+            }.padding(.vertical, 4)
+          }.accessibilityIdentifier("today.learning.\(proposal.revision.id)")
+        }
+      }.listRowBackground(Palette.raised(scheme))
+    }
+  }
+  /// The heading is its own row, so a jump from the summary lands on it instead of hiding it behind the bar.
+  private func todayHeading(_ title: String, count: Int, id: TodayAgenda.Destination) -> some View {
+    sectionTitle("\(title) \(count)").listRowBackground(Color.clear).listRowSeparator(.hidden).id(id)
+      .accessibilityIdentifier("todayHeading.\(title)")
+  }
+  private func todayFooter(_ agenda: TodayAgenda, _ value: TodayOverview) -> String {
+    var parts: [String] = []
+    if !agenda.working.isEmpty { parts.append("\(agenda.working.count) working now") }
+    if agenda.openCount > 0 { parts.append("\(agenda.openCount) open \(agenda.openCount == 1 ? "task" : "tasks")") }
+    parts.append("Checked \(checkedAt.map { When.format($0, inline: true) } ?? When.format(value.generatedAt, inline: true))")
+    return parts.joined(separator: " · ")
+  }
+  private func tasks(_ agenda: TodayAgenda, group: TodayTasks.Placement) -> some View {
+    TodayTasks(agenda: agenda, group: group, checkedAt: checkedAt, open: { task in
       openSource(task.botId, task.sourceMessageId)
     }, refresh: refreshTasks, more: {
       openPages += 1
       await refreshTasks()
-    }, loading: refreshing, form: $taskForm).id("\(store.scope ?? ""):task-priority-\(priority)")
+    }, loading: refreshing, markedDone: { undo.show($0) }, form: $taskForm).id("\(store.scope ?? ""):tasks-\(group)")
   }
   private func openSource(_ botID: String, _ messageID: String?) {
     openBot()
@@ -390,6 +413,8 @@ struct TodayView: View {
   private func load(manual: Bool = false) async {
     guard store.scope != nil else { return }
     now = Date()
+    // Its own read, so a slow overview never holds back reminders.
+    Task { await reminders.load(store) }
     let id = UUID(); loadId = id
     let since = value == nil || openPages > 0 ? nil : applied
     let response: (value: TodayOverview?, etag: String?)? = await store.run(busy: manual ? $refreshing : nil, error: $error, current: { loadId == id }) { context in
@@ -1115,8 +1140,8 @@ struct RoutineEnhancements: View {
         }
       )) {
         VStack(alignment: .leading, spacing: 2) {
-          Text("Escalate with alarm")
-          Text("Sound an AlarmKit alert when this routine runs or fails.").font(.caption).foregroundStyle(Palette.muted)
+          Text("Play an alarm")
+          Text("Plays even in Silent mode when this routine runs or fails.").font(.caption).foregroundStyle(Palette.muted)
         }
       }.tint(Palette.accent).accessibilityIdentifier("routineAlarm-\(routine.id)")
     }
@@ -1174,7 +1199,8 @@ struct TodayAttentionRow: View {
   var body: some View {
     let question = item.attention.first
     let failed = item.error != nil || [.failed, .interrupted].contains(item.activity.state)
-    let title = item.error ?? question?.title ?? item.activity.detail ?? item.activity.state.label
+    let asked = question.map { $0.kind == "clarify" ? $0.questionSummary : $0.title }
+    let title = item.error ?? asked ?? item.activity.detail ?? item.activity.state.label
     let reason = item.error != nil ? "Disconnected" : question != nil ? (question?.kind == "clarify" ? "Question" : question?.kind == "secure" ? "Secure request" : "Needs your help") : item.activity.state.label
     let verb = item.error != nil ? "Reconnect" : question != nil ? (question?.kind == "clarify" ? "Answer" : "Review") : failed ? "View error" : "Review"
     return Button(action: open) {

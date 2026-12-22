@@ -484,6 +484,28 @@ describe("browser egress proxy robustness", () => {
     });
   });
 
+  it("drops a client that never sends a request, but keeps an established tunnel", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    cleanups.push(() => void vi.useRealTimers());
+    const upstream = await startUpstream();
+    const { proxy } = await startProxy(upstream.port);
+    const tunnel = await openSocket(proxy.port);
+    tunnel.on("error", () => {});
+    tunnel.write("CONNECT public.example:443 HTTP/1.1\r\n\r\n");
+    await once(tunnel, "data");
+    const idle = await openSocket(proxy.port);
+    idle.on("error", () => {});
+    const idleClosed = once(idle, "close");
+    // A later accept proves the proxy has accepted the idle one and started its deadline.
+    await rawExchange(proxy.port, "BROKEN\r\n\r\n");
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    await idleClosed;
+    expect(tunnel.destroyed).toBe(false);
+    tunnel.destroy();
+  });
+
   it("closes open tunnels and stops listening when closed", async () => {
     const upstream = await startUpstream();
     const { proxy } = await startProxy(upstream.port);

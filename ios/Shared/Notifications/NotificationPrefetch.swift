@@ -290,7 +290,7 @@ enum NotificationPrefetcher {
   }
 
   static func conversationURL(origin: URL, botId: String) -> URL? {
-    let path = "/api/bots/\(encodedComponent(botId))/conversation?turns=\(historyPageTurns)&compactTools=1"
+    let path = "/api/bots/\(encodedComponent(botId))/conversation?turns=\(historyPageTurns)&compactTools=1&livePreviews=1"
     guard let url = URL(string: path, relativeTo: origin)?.absoluteURL,
       url.scheme == origin.scheme,
       url.host?.lowercased() == origin.host?.lowercased(),

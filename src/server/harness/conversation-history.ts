@@ -43,12 +43,16 @@ export function readConversationHistory(
   const lower = turns > 0 ? store.transcripts.turnStartSeq(botId, anchor, turns) : anchor;
   const messages = store.transcripts.listRange(botId, lower, upper).map(publicMessage);
   const earlier = store.transcripts.countBeforeSeq(botId, lower);
-  const context = store.transcripts.listFilesBeforeSeq(botId, lower).map(publicMessage);
+  let context: Message[] | undefined;
   return {
     messages,
     window: {
       earlier,
-      context,
+      beforeSeq: lower,
+      // Read only when asked for: a page counts its earlier files from `beforeSeq` without them.
+      get context() {
+        return (context ??= store.transcripts.listFilesBeforeSeq(botId, lower).map(publicMessage));
+      },
       ...(window.before && seq !== undefined && { before: window.before }),
     },
   };

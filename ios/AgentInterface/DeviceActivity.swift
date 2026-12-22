@@ -7,6 +7,8 @@ struct DeviceActivityReport: Encodable, Equatable {
   var deviceId: String
   var state: String
   var idleMs: Int?
+  /// Reminder times are shown in the zone this device is in.
+  var timezone: String? = TimeZone.current.identifier
 }
 
 /// Whether the iPhone or iPad its person is using now is this one, so notifications go only to the

@@ -16,7 +16,10 @@ Household installation: [agentui.wildflowersranch.com](https://agentui.wildflowe
   memory/skills, tracked tasks, interactive cards, and inline `wildbots-html` views. See
   [docs/HouseholdExperience.md](docs/HouseholdExperience.md).
 - **Harnesses, models & queues:** Native Antigravity (ACP), Codex, Claude Code, Grok, and Pi
-  harnesses (with optional OpenRouter/Pi fallback), model/reasoning/speed controls, SQLite memory
+  harnesses, an optional fallback model for failed turns (on when `OPENROUTER_API_KEY` or
+  `WILDBOTS_FALLBACK_MODEL` is set, DeepSeek through Pi by default; adjust with
+  `WILDBOTS_FALLBACK_HARNESS`, `WILDBOTS_FALLBACK_PROVIDER` and `WILDBOTS_FALLBACK_CREDENTIAL`, or
+  turn off with `WILDBOTS_FALLBACK_ENABLED=false`), model/reasoning/speed controls, SQLite memory
   and skills via the localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`), and
   mid-turn steering or editable message queues.
 - **Group chats & routines:** 2–6 assistant group rooms with `@handle` addressing, thread
@@ -64,7 +67,7 @@ pnpm start
 
 - `pnpm run setup` writes a private `.env` with Google sign-in + `HOUSEHOLD_EMAILS` (or
   `LOCAL_DEV_AUTH=true` for loopback development) and checks harness availability.
-- `pnpm run doctor` checks active configuration, database, and harness binaries.
+- `pnpm run doctor` checks active configuration, database, harness binaries, and the pinned Bun.
 - For hot reload, set `APP_ORIGIN=http://127.0.0.1:5173`, run `pnpm run dev` and
   `pnpm run dev:client` in separate terminals, and open port 5173.
 - Build and smoke-test the Bun server bundle:
@@ -84,8 +87,9 @@ continuity, `/api/health/ready` verification, and automatic rollback:
 pnpm run deploy --host hermes-prod --ref main
 ```
 
-Pass `--dry-run` to preview the commit and release name without touching the remote host. See
-[docs/Hosting.md](docs/Hosting.md) for systemd setup, backups, environment variables, and
+The commit's GitHub checks must have passed, or add `--allow-unchecked`. Pass `--dry-run` to preview the commit and release name without touching the remote host. See
+[docs/Backups.md](docs/Backups.md) for backups, restore and alerts, and
+[docs/Hosting.md](docs/Hosting.md) for systemd setup, environment variables, and
 operations.
 
 ## Validate
@@ -94,6 +98,7 @@ operations.
 pnpm run verify:ci          # lint, format:check, typecheck, build, Vitest, and check:docs in parallel
 pnpm run build:server:bun   # Bun server bundle
 pnpm run smoke:bun          # Bun runtime smoke test
+pnpm run test:bun           # Server tests under the pinned Bun
 pnpm run test:e2e           # Playwright Chromium + WebKit smoke suite
 .agents/tools/check-all     # Full local validation gate (handles WebKit container on Fedora)
 ```

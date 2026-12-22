@@ -107,6 +107,11 @@ async function streamTurn() {
     ],
   ]) {
     turnEvent("item/started", { item: started });
+    // Progress WildBots does not show: command output, and an item kind it does not map.
+    if (started.type === "commandExecution") {
+      turnEvent("item/commandExecution/outputDelta", { itemId: started.id, delta: "hel" });
+      turnEvent("item/started", { item: { type: "webSearch", id: "search" } });
+    }
     turnEvent("item/completed", { item: { ...started, ...completed } });
   }
   turnEvent("thread/tokenUsage/updated", {
@@ -188,6 +193,8 @@ function contractTurn(text) {
 const input = createInterface({ input: process.stdin });
 for await (const line of input) {
   const message = JSON.parse(line);
+  // Every frame the server sends, for tests that check what reached the harness.
+  if (process.env.CODEX_MOCK_WIRE) appendFileSync(process.env.CODEX_MOCK_WIRE, `${line}\n`);
   if (!message.method && contractAnswers.has(message.id)) {
     const answered = contractAnswers.get(message.id);
     contractAnswers.delete(message.id);
@@ -462,6 +469,26 @@ for await (const line of input) {
             item: { type: "agentMessage", id: "answer", phase: "final_answer", text: "Multi-step done" },
           });
           complete("completed");
+        }
+        // Codex reports its own compaction as a thread item, and older builds as a notification.
+        if (scenario === "compact-item" || scenario === "compact-notification") {
+          if (scenario === "compact-item") {
+            turnEvent("item/started", { item: { type: "contextCompaction", id: "compaction" } });
+            turnEvent("item/completed", { item: { type: "contextCompaction", id: "compaction" } });
+          } else turnEvent("thread/compacted", {});
+          complete("completed");
+        }
+        // A thread compacted while no turn of ours is running.
+        if (scenario === "compact-later") {
+          complete("completed");
+          setTimeout(
+            () =>
+              notify("item/completed", {
+                turnId: "compaction-turn",
+                item: { type: "contextCompaction", id: "compaction" },
+              }),
+            100,
+          );
         }
       }
       break;

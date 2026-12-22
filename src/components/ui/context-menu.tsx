@@ -3,7 +3,6 @@ import { ContextMenu as Menu } from "@base-ui/react/context-menu";
 import { useOverlayContainer } from "../../lib/overlay-container";
 
 export const ContextMenu = Menu.Root;
-export const ContextMenuTrigger = Menu.Trigger;
 
 type ContentProps = ComponentProps<typeof Menu.Popup> & {
   container?: ComponentProps<typeof Menu.Portal>["container"];

@@ -1,4 +1,4 @@
-import { readdir, stat, statfs } from "node:fs/promises";
+import { readdir, readFile, stat, statfs } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -6,34 +6,52 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { allowedIdentity, type Config } from "./config.js";
 import type { Store } from "./store.js";
 import type { BackgroundWorker } from "./notifications.js";
-import { quietLog, type Log } from "./logging.js";
+import { quietLog, type FailureTracker, type Log } from "./logging.js";
+import { checkIsolation, probeAccount, type AccountProbe } from "./isolation.js";
 import type { EventLoopMonitor } from "./request-log.js";
+import { findChromeBinary, type SandboxProbe } from "./harness/chrome-sandbox.js";
 
 export type CheckStatus = "ok" | "warn" | "fail" | "unconfigured";
 export interface Check {
   status: CheckStatus;
   detail: string;
 }
-type Name = "database" | "worker" | "push" | "backup" | "disk" | "metadataFloor" | "terminal";
+type Name =
+  | "database"
+  | "worker"
+  | "webPush"
+  | "apns"
+  | "backup"
+  | "offhostBackup"
+  | "disk"
+  | "metadataFloor"
+  | "isolation"
+  | "terminal"
+  | "browserSandbox";
 export type Readiness = { ok: boolean; checks: Record<Name, Check> };
 export type TerminalHealth = {
   isAvailable(): Promise<boolean>;
   getReason(): Promise<string | undefined>;
 };
 // Completed copies written by .agents/tools/backup-app.mjs; never its .partial files.
-export const backupName = /^agent-interface-\d{4}-\d{2}-\d{2}T[\d.-]+Z-[a-f0-9-]{36}\.sqlite$/;
+export const backupName =
+  /^agent-interface-\d{4}-\d{2}-\d{2}T[\d.-]+Z-[a-f0-9-]{36}\.sqlite(\.gz)?$/;
 const minute = 60_000,
   hour = 60 * minute;
 // Only these make the app unready. Push, backup and disk problems alert but never fail readiness.
-const required: Name[] = ["database", "worker", "metadataFloor"];
+const required: Name[] = ["database", "worker", "metadataFloor", "isolation"];
 const labels: Record<Name, string> = {
   database: "The app database",
   worker: "The background worker",
-  push: "Push delivery",
+  webPush: "Browser notification delivery",
+  apns: "iPhone and iPad notification delivery",
   backup: "App backups",
+  offhostBackup: "Off-host backups",
   disk: "Free disk space",
   metadataFloor: "The metadata egress floor",
+  isolation: "Separate assistant accounts",
   terminal: "The system terminal",
+  browserSandbox: "The shared browser's sandbox",
 };
 const ago = (ms: number) =>
   ms < 2 * minute
@@ -123,9 +141,17 @@ export const defaultMetadataProbe = (config: Config): MetadataProbe | undefined 
   config.production ? probeMetadata : undefined;
 // The minute timer always probes afresh; public requests between ticks reuse the result.
 const metadataCacheMs = 50_000;
+// Each check of separate accounts starts a program as every account, so good results are kept
+// longer than failures, which should clear soon after an administrator fixes them.
+const isolationCacheMs = 5 * minute,
+  isolationRetryMs = 50_000;
+// A sandbox that fails costs a browser launch to check, and public requests reach this.
+const sandboxCacheMs = 5 * minute;
 
 export class HealthMonitor {
   private metadataChecked?: { at: number; check: Check };
+  private sandboxChecked?: { at: number; check: Check };
+  private isolationChecked?: { at: number; check: Check };
   private incidents = new Map<Name, { since: number; alerted: boolean }>();
   private pending?: Promise<Readiness>;
   private timer?: ReturnType<typeof setInterval>;
@@ -138,6 +164,10 @@ export class HealthMonitor {
       metadataProbe?: MetadataProbe;
       statfs?: StatFs;
       terminal?: TerminalHealth;
+      /** Starts a program as an assistant's account; only used while isolation is on. */
+      isolationProbe?: AccountProbe;
+      /** Launches Chrome, so only the production app passes one. */
+      sandboxProbe?: (binary: string) => Promise<SandboxProbe>;
     },
   ) {}
   start() {
@@ -159,16 +189,45 @@ export class HealthMonitor {
       Promise.resolve()
         .then(check)
         .catch((error): Check => ({ status: "fail", detail: reason(error) }));
-    const [database, worker, push, backup, disk, metadataFloor, terminal] = await Promise.all([
+    const { config, worker: delivery } = this.deps;
+    const [
+      database,
+      worker,
+      webPush,
+      apns,
+      backup,
+      offhostBackup,
+      disk,
+      metadataFloor,
+      isolation,
+      terminal,
+      browserSandbox,
+    ] = await Promise.all([
       settle(() => this.database()),
       settle(() => this.worker(now)),
-      settle(() => this.push(now)),
+      settle(() => this.push("Web Push", config.vapidPublicKey, delivery.webPush, now)),
+      settle(() => this.push("APNs", config.apns, delivery.apns, now)),
       settle(() => this.backup(now)),
+      settle(() => this.offhostBackup(now)),
       settle(() => this.disk()),
       settle(() => this.metadataFloor(now)),
+      settle(() => this.isolation(now)),
       settle(() => this.terminal()),
+      settle(() => this.browserSandbox(now)),
     ]);
-    const checks = { database, worker, push, backup, disk, metadataFloor, terminal };
+    const checks = {
+      database,
+      worker,
+      webPush,
+      apns,
+      backup,
+      offhostBackup,
+      disk,
+      metadataFloor,
+      isolation,
+      terminal,
+      browserSandbox,
+    };
     this.track(checks, now);
     return { ok: required.every((name) => checks[name].status !== "fail"), checks };
   }
@@ -189,10 +248,9 @@ export class HealthMonitor {
       detail: `No successful pass ${last === undefined ? "since start" : `for ${ago(now - last)}`}${error}`,
     };
   }
-  private push(now: number): Check {
-    if (!this.deps.config.vapidPublicKey && !this.deps.config.apns)
-      return { status: "unconfigured", detail: "Neither Web Push nor APNs is configured" };
-    const { lastSuccessAt, lastFailureAt, lastError } = this.deps.worker.push;
+  private push(name: string, configured: unknown, channel: FailureTracker, now: number): Check {
+    if (!configured) return { status: "unconfigured", detail: `${name} is not configured` };
+    const { lastSuccessAt, lastFailureAt, lastError } = channel;
     if (
       lastFailureAt !== undefined &&
       lastFailureAt > (lastSuccessAt ?? 0) &&
@@ -210,24 +268,54 @@ export class HealthMonitor {
           : `Last delivery ${ago(now - lastSuccessAt)} ago`,
     };
   }
+  /** Only daily copies count, so frequent deploy copies cannot hide a dead timer. */
   private async backup(now: number): Promise<Check> {
     const directory = this.deps.config.backupDirectory;
     if (!directory) return { status: "unconfigured", detail: "APP_BACKUP_DIR is not set" };
     let newest = 0;
+    const scan = async (folder: string) => {
+      for (const file of (await readdir(folder)).filter((name) => backupName.test(name)))
+        newest = Math.max(newest, (await stat(join(folder, file))).mtimeMs);
+    };
     try {
-      for (const file of (await readdir(directory)).filter((name) => backupName.test(name)))
-        newest = Math.max(newest, (await stat(join(directory, file))).mtimeMs);
+      // The top folder holds what earlier releases of the backup tool wrote.
+      await scan(directory);
+      await scan(join(directory, "daily")).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      });
     } catch (error) {
-      return {
-        status: "warn",
-        detail: `Cannot read the backup directory: ${(error as NodeJS.ErrnoException).code ?? reason(error)}`,
-      };
+      return { status: "warn", detail: `Cannot read the backup directory: ${errorCode(error)}` };
     }
-    if (!newest) return { status: "warn", detail: "No completed backups" };
+    if (!newest) return { status: "warn", detail: "No completed daily backups" };
     return {
       status: now - newest < 36 * hour ? "ok" : "warn",
-      detail: `Newest backup is ${ago(now - newest)} old`,
+      detail: `Newest daily backup is ${ago(now - newest)} old`,
     };
+  }
+  private async offhostBackup(now: number): Promise<Check> {
+    const { offhostDestination, backupDirectory } = this.deps.config;
+    if (!offhostDestination)
+      return { status: "unconfigured", detail: "OFFHOST_BACKUP_DESTINATION is not set" };
+    if (!backupDirectory) return { status: "warn", detail: "APP_BACKUP_DIR is not set" };
+    let recorded: string;
+    try {
+      recorded = await readFile(join(backupDirectory, "offhost-status.json"), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return { status: "warn", detail: "No off-host backup has completed" };
+    }
+    const { lastSuccessAt, skippedFiles } = JSON.parse(recorded) as {
+      lastSuccessAt: string;
+      skippedFiles: number;
+    };
+    const age = now - Date.parse(lastSuccessAt);
+    const detail = `Newest off-host backup is ${ago(age)} old`;
+    if (skippedFiles)
+      return {
+        status: "warn",
+        detail: `${detail} and left out ${skippedFiles} unreadable file(s)`,
+      };
+    return { status: age < 36 * hour ? "ok" : "warn", detail };
   }
   /** Measures free disk space on the app data directory's filesystem. */
   private async disk(): Promise<Check> {
@@ -286,6 +374,18 @@ export class HealthMonitor {
     this.metadataChecked = { at: now, check };
     return check;
   }
+  private async isolation(now: number): Promise<Check> {
+    const last = this.isolationChecked;
+    if (
+      last &&
+      now - last.at < (last.check.status === "fail" ? isolationRetryMs : isolationCacheMs)
+    )
+      return last.check;
+    const { config, store, isolationProbe = probeAccount } = this.deps;
+    const check = await checkIsolation(config, store, isolationProbe);
+    this.isolationChecked = { at: now, check };
+    return check;
+  }
   private async terminal(): Promise<Check> {
     if (!this.deps.config.computerTerminal || !this.deps.terminal)
       return { status: "unconfigured", detail: "COMPUTER_TERMINAL_ENABLED is not enabled" };
@@ -298,13 +398,46 @@ export class HealthMonitor {
         "The system terminal service is not running on this host.",
     };
   }
+  /** Never fails readiness: a browser that cannot start is not an app that cannot serve. */
+  private async browserSandbox(now: number): Promise<Check> {
+    const desktop = this.deps.config.computerDesktop;
+    if (!desktop)
+      return { status: "unconfigured", detail: "COMPUTER_DESKTOP_ENABLED is not enabled" };
+    if (!desktop.chromeSandbox)
+      return {
+        status: "warn",
+        detail:
+          "Degraded: COMPUTER_CHROME_SANDBOX=false runs the shared browser without its sandbox",
+      };
+    const probe = this.deps.sandboxProbe;
+    if (!probe) return { status: "unconfigured", detail: "Checked only in production" };
+    const binary = findChromeBinary(desktop.chromeBin);
+    if (!binary) return { status: "warn", detail: "No Chrome or Chromium binary was found" };
+    const cached = this.sandboxChecked;
+    if (cached && now >= cached.at && now - cached.at < sandboxCacheMs) return cached.check;
+    const result = await probe(binary);
+    const check: Check =
+      result.state === "works"
+        ? { status: "ok", detail: "Chrome starts with its sandbox" }
+        : result.state === "blocked"
+          ? {
+              status: "fail",
+              detail: `The shared browser is off. Run: sudo node .agents/tools/chrome-sandbox-profile.mjs install --binary ${binary} (docs/Hosting.md). ${result.detail}`,
+            }
+          : { status: "warn", detail: result.detail };
+    this.sandboxChecked = { at: now, check };
+    return check;
+  }
   // Problems that last 10 minutes notify administrators once, and again when they clear.
   private track(checks: Record<Name, Check>, now: number) {
     const log = this.deps.log ?? quietLog;
     for (const name of Object.keys(checks) as Name[]) {
       const { status, detail } = checks[name];
       const incident = this.incidents.get(name);
-      if (status !== "warn" && status !== "fail") {
+      // Sharing one account is the household's standing choice: readiness shows it, but it is no
+      // incident to log or push. Accounts that stop working fail, and do alert.
+      const standing = name === "isolation" && status === "warn";
+      if (standing || (status !== "warn" && status !== "fail")) {
         if (!incident) continue;
         this.incidents.delete(name);
         log.info({ check: name, since: incident.since }, "Readiness check recovered");

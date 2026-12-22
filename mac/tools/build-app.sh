@@ -9,8 +9,9 @@
 set -euo pipefail
 cd "${0:A:h}/.."
 
-version=${WILDBOTS_MAC_VERSION:-1.0}
-build=${WILDBOTS_MAC_BUILD:-1}
+# The server compares each Mac's version with this file, so builds take theirs from nowhere else.
+version=$(plutil -extract MARKETING_VERSION raw -o - version.json)
+build=$(plutil -extract CURRENT_PROJECT_VERSION raw -o - version.json)
 identity=${WILDBOTS_MAC_SIGN_IDENTITY:-}
 
 swift build -c release --product WildBotsMac

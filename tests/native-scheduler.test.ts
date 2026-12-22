@@ -1,3 +1,4 @@
+import { quietLog } from "../src/server/logging.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -223,7 +224,12 @@ describe("durable native scheduler", () => {
       routine.id === slow.id ? response.promise : "fast output",
     );
     const onDeliver = vi.fn();
-    const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun,
+      onDeliver,
+    });
 
     now += 1000;
     const firstTick = scheduler.tick();
@@ -257,6 +263,7 @@ describe("durable native scheduler", () => {
     const catchup = create("catchup", { missedPolicy: "run_once" });
     const executeRun = vi.fn(() => "done");
     const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
       now: () => now,
       executeRun,
       onDeliver: vi.fn(),
@@ -265,14 +272,21 @@ describe("durable native scheduler", () => {
     now += 3500;
     await scheduler.tick(0);
     await scheduler.tick(0);
-    expect(repository.listRuns(skip.id)).toEqual([]);
+    // "Skip" never runs late work, but says it was missed.
+    expect(repository.listRuns(skip.id)).toMatchObject([
+      { status: "missed", startedAt: start + 1000 },
+    ]);
+    expect(executeRun).toHaveBeenCalledTimes(1);
     expect(repository.listRuns(catchup.id)).toMatchObject([{ trigger: "catchup", startedAt: now }]);
     expect(repository.get(skip.id)?.nextRunAt).toBe(start + 4000);
     expect(repository.get(catchup.id)?.nextRunAt).toBe(start + 4000);
 
     now = start + 4050;
     await scheduler.tick(100);
-    expect(repository.listRuns(skip.id)).toMatchObject([{ trigger: "scheduled", startedAt: now }]);
+    expect(repository.listRuns(skip.id)).toMatchObject([
+      { status: "completed", startedAt: now },
+      { status: "missed" },
+    ]);
     expect(repository.listRuns(catchup.id).map((run) => run.trigger)).toEqual([
       "scheduled",
       "catchup",
@@ -282,7 +296,7 @@ describe("durable native scheduler", () => {
   it("runs an on-time occurrence even when an older occurrence expired", () => {
     const interval = create("interval");
     const cron = create("cron", { kind: "cron", scheduleExpr: "* * * * *" });
-    expect(repository.claimDue(start + 120_000)).toEqual(
+    expect(repository.claimDue(start + 120_000).claims).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           run: expect.objectContaining({ routineId: interval.id, trigger: "scheduled" }),
@@ -294,10 +308,179 @@ describe("durable native scheduler", () => {
     );
   });
 
+  it("does not call an occurrence missed when the previous run overlapped it", async () => {
+    const slow = create("slow");
+    const response = pendingOutput();
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun: () => response.promise,
+      onDeliver: vi.fn(),
+    });
+    now += 1000;
+    const first = scheduler.tick(0);
+    await Promise.resolve();
+    now += 3500;
+    response.resolve("done");
+    await first;
+    now += 100;
+    await scheduler.tick(0);
+    expect(repository.listRuns(slow.id)).toMatchObject([{ status: "completed" }]);
+  });
+
+  it("frees a routine whose finished run could not be saved at first", async () => {
+    const routine = create("flaky-disk");
+    const onSettled = vi.fn();
+    const record = vi.spyOn(repository, "recordCompletion").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun: () => "done",
+      onDeliver: vi.fn(),
+      onSettled,
+      onError: vi.fn(),
+    });
+    now += 1000;
+    await scheduler.tick(0);
+    expect(repository.listRuns(routine.id)).toMatchObject([{ status: "running" }]);
+    now += 1000;
+    await scheduler.tick(0);
+    expect(record.mock.calls.length).toBeGreaterThan(1);
+    expect(repository.listRuns(routine.id).map(({ status }) => status)).toEqual([
+      "completed",
+      "completed",
+    ]);
+    expect(onSettled).toHaveBeenCalledTimes(2);
+  });
+
+  const overnight = { start: "22:00", end: "07:00" };
+  const missedBy = async (dueFrom: string, restartAt: string, scheduleExpr: string) => {
+    now = epoch(dueFrom);
+    const routine = create("nightly", {
+      kind: "cron",
+      scheduleExpr,
+      timezone: "UTC",
+      quietHours: overnight,
+    });
+    now = epoch(restartAt);
+    const onSettled = vi.fn();
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun: () => "done",
+      onDeliver: vi.fn(),
+      onSettled,
+    });
+    await scheduler.tick(15 * 60_000);
+    await scheduler.stop();
+    return { routine, runs: repository.listRuns(routine.id), alerts: onSettled.mock.calls.length };
+  };
+
+  it("says nothing of runs that quiet hours would have held anyway", async () => {
+    const { runs, alerts, routine } = await missedBy(
+      "2026-11-23T12:00:00Z",
+      "2026-11-24T08:00:00Z",
+      "0 23 * * *",
+    );
+    expect(runs).toMatchObject([
+      { status: "suppressed", skipReason: "Quiet hours prevented this run." },
+    ]);
+    expect(alerts).toBe(0);
+    expect(repository.get(routine.id)?.nextRunAt).toBe(epoch("2026-11-24T23:00:00Z"));
+  });
+
+  it("catches nothing up for runs that quiet hours would have held anyway", async () => {
+    now = epoch("2026-11-23T12:00:00Z");
+    const routine = create("nightly", {
+      kind: "cron",
+      scheduleExpr: "0 23 * * *",
+      timezone: "UTC",
+      quietHours: overnight,
+      missedPolicy: "run_once",
+    });
+    expect(repository.claimDue(epoch("2026-11-24T08:00:00Z"), 15_000)).toEqual({
+      claims: [],
+      missed: [],
+    });
+    expect(repository.listRuns(routine.id)).toMatchObject([
+      { status: "suppressed", skipReason: "Quiet hours prevented this run." },
+    ]);
+    expect(repository.get(routine.id)?.nextRunAt).toBe(epoch("2026-11-24T23:00:00Z"));
+  });
+
+  it("reports the occurrences within a minute that the previous run had finished before", () => {
+    const routine = create("quick", { scheduleExpr: "10000" });
+    now = start + 10_000;
+    const { run } = repository.claimDue(now).claims[0]!;
+    // Still going at the next occurrence, finished before the ones after it.
+    repository.recordCompletion(run.id, start + 22_000, "done", false);
+    expect(repository.claimDue(start + 55_000, 4_000).missed).toMatchObject([
+      { dueAt: start + 30_000 },
+    ]);
+    expect(repository.listRuns(routine.id).map(({ status }) => status)).toContain("missed");
+  });
+
+  it("still reports a run missed outside quiet hours after one inside them", async () => {
+    const { runs, alerts } = await missedBy(
+      "2026-11-23T22:30:00Z",
+      "2026-11-24T10:30:00Z",
+      "0 * * * *",
+    );
+    expect(runs).toMatchObject([{ status: "missed", startedAt: epoch("2026-11-24T07:00:00Z") }]);
+    expect(alerts).toBe(1);
+  });
+
+  it("does not call a run missed when one someone stopped was still going", async () => {
+    const routine = create("long", { kind: "cron", scheduleExpr: "*/5 * * * *", timezone: "UTC" });
+    now = start + 5 * 60_000;
+    const { run } = repository.claimDue(now).claims[0]!;
+    now = start + 11 * 60_000;
+    repository.recordInterrupted(run.id, now, "Routine stopped.");
+    now += 15_000;
+    expect(repository.claimDue(now, 15_000).missed).toEqual([]);
+    expect(repository.listRuns(routine.id)).toMatchObject([{ status: "interrupted" }]);
+  });
+
+  it("reports what was missed while the server was down after a crash cut a run off", async () => {
+    const routine = create("cut", { kind: "cron", scheduleExpr: "0 * * * *", timezone: "UTC" });
+    now = start + 3_600_000;
+    repository.claimDue(now);
+    // Back two days later: the run could not have been going for that long.
+    now = start + 48 * 3_600_000 + 30 * 60_000;
+    repository.recoverInterruptedRuns(now);
+    expect(repository.claimDue(now, 15_000).missed).toHaveLength(1);
+    expect(repository.listRuns(routine.id).map(({ status }) => status)).toContain("missed");
+  });
+
+  it("starts work due up to the startup grace and records anything older as missed", async () => {
+    const at = (offset: number) => new Date(start + offset).toISOString();
+    const grace = 15 * 60_000;
+    create("inside", { kind: "once", scheduleExpr: at(1000) });
+    create("outside", { kind: "once", scheduleExpr: at(999) });
+    now = start + 1000 + grace;
+    const onSettled = vi.fn();
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun: () => "done",
+      onDeliver: vi.fn(),
+      onSettled,
+    });
+    scheduler.start();
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledTimes(2));
+    await scheduler.stop();
+    expect(repository.listRuns("inside")).toMatchObject([{ status: "completed" }]);
+    expect(repository.listRuns("outside")).toMatchObject([{ status: "missed" }]);
+    // The next run's context never reads a run that did not happen.
+    expect(repository.contextOutput("bot", "outside")).toBeUndefined();
+  });
+
   it("disables scheduled once and try-once jobs as part of the claim", () => {
     const once = create("once", { kind: "once", scheduleExpr: "2026-11-23T06:00:01-06:00" });
     const tryOnce = create("try", { tryOnce: true });
-    expect(repository.claimDue(start + 1000).map(({ routine }) => routine)).toMatchObject([
+    expect(repository.claimDue(start + 1000).claims.map(({ routine }) => routine)).toMatchObject([
       { id: once.id, enabled: false, nextRunAt: null, lastStatus: "running" },
       { id: tryOnce.id, enabled: false, nextRunAt: null, lastStatus: "running" },
     ]);
@@ -310,22 +493,24 @@ describe("durable native scheduler", () => {
         lastStatus: "completed",
       });
     }
-    expect(repository.claimDue(start + 2000)).toEqual([]);
+    expect(repository.claimDue(start + 2000)).toEqual({ claims: [], missed: [] });
   });
 
-  it("expires a missed once job, preserves an unattempted try-once job, and consumes it on a manual attempt", async () => {
+  it("records a once job it cannot start, preserves an unattempted try-once job, and consumes it on a manual attempt", async () => {
     const once = create("expired", { kind: "once", scheduleExpr: "2026-11-23T12:00:01Z" });
     const tryOnce = create("try", { tryOnce: true });
     now += 1500;
-    expect(repository.claimDue(now)).toEqual([]);
-    expect(repository.get(once.id)).toMatchObject({
-      enabled: false,
-      nextRunAt: null,
-      lastStatus: null,
-    });
+    const due = repository.claimDue(now);
+    expect(due.claims).toEqual([]);
+    expect(due.missed.map(({ routine }) => routine.id)).toEqual([once.id, tryOnce.id]);
+    expect(repository.get(once.id)).toMatchObject({ enabled: false, nextRunAt: null });
+    expect(repository.listRuns(once.id)).toMatchObject([
+      { status: "missed", skipReason: expect.stringContaining("Set a new time") },
+    ]);
     expect(repository.get(tryOnce.id)).toMatchObject({ enabled: true, nextRunAt: start + 2000 });
 
     const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
       now: () => now,
       executeRun: () => {
         throw new Error("Turn failed");
@@ -354,7 +539,12 @@ describe("durable native scheduler", () => {
     const onDeliver = vi.fn(() => {
       throw new Error("Delivery unavailable");
     });
-    const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun,
+      onDeliver,
+    });
 
     await expect(scheduler.runNow(routine.id)).resolves.toMatchObject({
       status: "failed",
@@ -385,7 +575,12 @@ describe("durable native scheduler", () => {
       .mockReturnValueOnce(" **HEARTBEAT_OK!** ")
       .mockReturnValueOnce("HEARTBEAT_OK. The gate is open.");
     const onDeliver = vi.fn();
-    const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun,
+      onDeliver,
+    });
     now += 1000;
     await scheduler.tick();
     expect(executeRun).not.toHaveBeenCalled();
@@ -418,6 +613,7 @@ describe("durable native scheduler", () => {
     const routine = create("regular");
     const onDeliver = vi.fn();
     const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
       now: () => now,
       executeRun: () => "HEARTBEAT_OK",
       onDeliver,
@@ -438,7 +634,12 @@ describe("durable native scheduler", () => {
     const routine = create("check-in", { quietHours: { start: "12:00", end: "13:00" } });
     const executeRun = vi.fn(() => "unexpected");
     const onDeliver = vi.fn();
-    const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun,
+      onDeliver,
+    });
     await expect(scheduler.runNow(routine.id)).resolves.toMatchObject({ status: "suppressed" });
     expect(executeRun).not.toHaveBeenCalled();
     expect(onDeliver).not.toHaveBeenCalled();
@@ -454,7 +655,12 @@ describe("durable native scheduler", () => {
     const response = pendingOutput();
     const executeRun = vi.fn(() => response.promise);
     const onDeliver = vi.fn();
-    const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun,
+      onDeliver,
+    });
     const running = scheduler.runNow(routine.id);
     await Promise.resolve();
     now += 1000;
@@ -490,7 +696,12 @@ describe("durable native scheduler", () => {
     const response = pendingOutput();
     const executeRun = vi.fn(() => response.promise);
     const onDeliver = vi.fn();
-    const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun,
+      onDeliver,
+    });
 
     const running = scheduler.runNow(routine.id);
     await Promise.resolve();
@@ -513,11 +724,12 @@ describe("durable native scheduler", () => {
     const executeRun = vi.fn(
       (_routine, _run, signal: AbortSignal) =>
         new Promise<string>((_resolve, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
         }),
     );
     const onDeliver = vi.fn();
     const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
       now: () => now,
       executeRun,
       onDeliver,
@@ -540,7 +752,12 @@ describe("durable native scheduler", () => {
   it("refuses an invalid poll interval and refuses to recover over its own manual run", async () => {
     const routine = create("active");
     const response = pendingOutput();
-    const options = { now: () => now, executeRun: () => response.promise, onDeliver: vi.fn() };
+    const options = {
+      log: quietLog,
+      now: () => now,
+      executeRun: () => response.promise,
+      onDeliver: vi.fn(),
+    };
     expect(() => new NativeScheduler(repository, { ...options, tickIntervalMs: 0 })).toThrow(
       "valid scheduler polling interval",
     );
@@ -569,7 +786,7 @@ describe("durable native scheduler", () => {
         },
         start,
       );
-      const [claimed] = first.claimDue(start);
+      const [claimed] = first.claimDue(start).claims;
       const concurrent = new StoreDatabase(file);
       try {
         const second = new NativeRoutineRepository(concurrent);
@@ -592,6 +809,7 @@ describe("durable native scheduler", () => {
         const restarted = new NativeRoutineRepository(after);
         const executeRun = vi.fn(() => "replayed");
         const scheduler = new NativeScheduler(restarted, {
+          log: quietLog,
           now: () => start + 1000,
           executeRun,
           onDeliver: vi.fn(),
@@ -616,7 +834,7 @@ describe("durable native scheduler", () => {
           lastRunAt: start,
           lastStatus: "interrupted",
         });
-        expect(restarted.recoverInterruptedRuns(start + 2000)).toBe(0);
+        expect(restarted.recoverInterruptedRuns(start + 2000)).toEqual([]);
         expect(
           restarted.recordCompletion(claimed.run.id, start + 2000, "late", true),
         ).toBeUndefined();
@@ -635,7 +853,12 @@ describe("durable native scheduler", () => {
     const response = pendingOutput();
     const executeRun = vi.fn(() => response.promise);
     const onDeliver = vi.fn();
-    const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+    const scheduler = new NativeScheduler(repository, {
+      log: quietLog,
+      now: () => now,
+      executeRun,
+      onDeliver,
+    });
     const running = scheduler.runNow(routine.id);
     await Promise.resolve();
     repository.forgetBot(routine.botId);
@@ -716,7 +939,12 @@ describe("durable native scheduler", () => {
       bots.upsertManagedBot({ ...record, credentialId: subscription.id });
       const executeRun = vi.fn(() => "finished");
       const onDeliver = vi.fn();
-      const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+      const scheduler = new NativeScheduler(repository, {
+        log: quietLog,
+        now: () => now,
+        executeRun,
+        onDeliver,
+      });
       await expect(scheduler.runNow(routine.id)).resolves.toMatchObject({
         status: "completed",
         delivered: true,
@@ -740,7 +968,12 @@ describe("durable native scheduler", () => {
       const response = pendingOutput();
       const executeRun = vi.fn(() => response.promise);
       const onDeliver = vi.fn(() => undefined);
-      const scheduler = new NativeScheduler(repository, { now: () => now, executeRun, onDeliver });
+      const scheduler = new NativeScheduler(repository, {
+        log: quietLog,
+        now: () => now,
+        executeRun,
+        onDeliver,
+      });
       const running = scheduler.runNow(routine.id);
       await Promise.resolve();
       expect(executeRun).toHaveBeenCalledWith(

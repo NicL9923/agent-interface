@@ -85,7 +85,7 @@ it("shows every loaded recap event, opens the right assistant and marks only the
   vi.mocked(write).mockResolvedValue({ ok: true });
   const onOpen = vi.fn();
   await render(createElement(TodayPanel, { bootstrap, onOpen }));
-  expect(container.textContent).toContain("0 at work");
+  expect(container.textContent).not.toContain("working now");
   expect(container.textContent).toContain("Offline · Disconnected");
   expect(container.textContent).toContain("Result 0");
   expect(container.textContent).toContain("Result 39");
@@ -205,9 +205,116 @@ it("leads with each request, distinguishes secure requests and lists an active a
   expect(requests[1].textContent).toContain("Bookkeeper · Secure request");
   expect(requests[1].querySelector(".today-row-action")?.textContent).toBe("Review");
   expect(container.querySelectorAll(".today-row")).toHaveLength(3);
-  expect(container.querySelector(".today-summary")?.textContent).toContain("1 at work");
+  expect(container.querySelector(".today-summary")?.textContent).toContain("1 working now");
   await act(async () => requests[1].click());
   expect(onOpen).toHaveBeenCalledWith("secure");
+});
+it("titles a question with what is asked, not the harness's header", async () => {
+  const questions = [
+    { id: "q1", prompt: "Which beds should get garlic?" },
+    { id: "q2", prompt: "Order seed now?" },
+    { id: "q3", prompt: "Mulch too?" },
+  ];
+  vi.mocked(api).mockResolvedValue({
+    generatedAt: "2026-10-02T02:00:00Z",
+    frontier: "0",
+    hasMore: false,
+    since: "2026-10-01T02:00:00Z",
+    unavailableBots: [],
+    events: [],
+    items: [
+      {
+        botId: "ranch",
+        botName: "Ranch",
+        activity: { state: "waiting" },
+        files: [],
+        attention: [
+          { id: "one", kind: "clarify", title: "Question", detail: "", questions: [questions[0]] },
+        ],
+      },
+      {
+        botId: "garden",
+        botName: "Garden",
+        activity: { state: "waiting" },
+        files: [],
+        attention: [{ id: "three", kind: "clarify", title: "Fall beds", detail: "", questions }],
+      },
+    ],
+  });
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  expect(
+    [...container.querySelectorAll(".today-attention-list .today-row strong")].map(
+      (node) => node.textContent,
+    ),
+  ).toEqual(["Which beds should get garlic?", "Which beds should get garlic? (and 2 more)"]);
+});
+it("puts what blocks an assistant first, counts it one way and lists failures as problems", async () => {
+  const task = (id: string, extra: object = {}) => ({
+    id,
+    botId: "ranch",
+    title: id,
+    notes: "",
+    revision: 1,
+    status: "working",
+    updatedAt: "2026-10-01T12:00:00Z",
+    ...extra,
+  });
+  const item = (botId: string, state: string, extra: object = {}) => ({
+    botId,
+    botName: botId,
+    activity: { state },
+    files: [],
+    attention: [],
+    ...extra,
+  });
+  vi.mocked(api).mockResolvedValue({
+    generatedAt: "2026-10-02T02:00:00Z",
+    frontier: "0",
+    hasMore: false,
+    since: "2026-10-01T02:00:00Z",
+    unavailableBots: ["offline"],
+    events: [],
+    tasks: [
+      task("Routine chore", { followUpAt: "2026-09-01T00:00:00Z" }),
+      task("Pick a supplier", { status: "needs_input", followUpAt: "2026-09-02T00:00:00Z" }),
+      task("Check the draft", { status: "ready_for_review" }),
+      task("Mow"),
+    ],
+    items: [
+      item("broken", "failed", {
+        activity: { state: "failed", detail: "The sign-in failed." },
+      }),
+      item("offline", "disconnected", { error: "Open it to reconnect." }),
+      item("bank", "blocked", {
+        attention: [{ id: "login", kind: "secure", title: "Sign in to your bank", detail: "" }],
+      }),
+    ],
+  });
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  const summary = container.querySelector(".today-summary")!.textContent!;
+  expect(summary).toContain("3 things need you");
+  expect(summary).toContain("1 follow-up due");
+  expect(summary).toContain("2 problems");
+  expect(summary).not.toContain("working now");
+  expect(
+    [...container.querySelectorAll("h2, article strong, article h3, .today-row strong")]
+      .map((node) => node.textContent)
+      .filter((text) => text !== "Morning brief"),
+  ).toEqual([
+    "Needs you 3",
+    "Sign in to your bank",
+    "Pick a supplier",
+    "Check the draft",
+    "Problems 2",
+    "The sign-in failed.",
+    "Open it to reconnect.",
+    "Reminders",
+    "Follow-ups due 1",
+    "Routine chore",
+    "Other open tasks",
+    "Mow",
+    "Since you were away",
+  ]);
 });
 it("names an assistant the server is still checking, claims nothing about its requests, and asks again until it is checked", async () => {
   vi.useFakeTimers();
@@ -296,8 +403,9 @@ it("keeps disconnected assistants named and opens their conversation to reconnec
   });
   const onOpen = vi.fn();
   await render(createElement(TodayPanel, { bootstrap, onOpen }));
-  expect(container.querySelector(".today-summary")?.textContent).toContain("1 decision");
-  const row = container.querySelector<HTMLButtonElement>(".today-attention-list .today-row")!;
+  expect(container.querySelector(".today-summary")?.textContent).toContain("1 problem");
+  expect(container.querySelector(".today-summary")?.textContent).toContain("0 things need you");
+  const row = container.querySelector<HTMLButtonElement>(".today-problem-list .today-row")!;
   expect(row.querySelector("strong")?.textContent).toContain("Open it to reconnect");
   expect(row.textContent).toContain("Ranch · Disconnected");
   expect(row.querySelector(".today-row-action")?.textContent).toBe("Reconnect");

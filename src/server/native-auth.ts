@@ -2,7 +2,8 @@ import { randomBytes, createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { allowedIdentity, loopback, type Config } from "./config.js";
-import { authCredentialBody, localDevUser, secureCookie } from "./auth.js";
+import { authCredentialBody, localDevUser, secureCookie } from "./sign-in.js";
+import { deviceName } from "./device-name.js";
 import type { Store } from "./store.js";
 import type { User } from "../shared/types.js";
 
@@ -91,7 +92,7 @@ button{display:block;margin:20px 0;padding:12px}#error{color:#a12626}
 </style></head><body>
 ${
   confirming
-    ? "<h1>Confirm it's you</h1><p>Choose the same household account to open the terminal.</p>"
+    ? "<h1>Confirm it's you</h1><p>Choose the same household account to continue.</p>"
     : "<h1>Connect WildBots</h1><p>Choose the household account to use in the iOS app.</p>"
 }
 <div id="google"></div>${local}<p id="error" role="alert"></p>
@@ -215,6 +216,7 @@ if (!settings.clientId && !document.getElementById('one')) {
     const token = random(),
       expires = Date.now() + NATIVE_SESSION_MS;
     store.accounts.nativeSession(hash(token), user.id, expires);
+    store.accounts.sessionUsed(hash(token), deviceName(req, "ios"));
     // Signing in counts as confirming it's you, as it does on the web.
     if (code!.confirmedAt !== undefined)
       store.accounts.confirmNativeSession(hash(token), code!.confirmedAt);

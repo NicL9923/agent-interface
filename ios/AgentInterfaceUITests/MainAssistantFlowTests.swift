@@ -65,6 +65,34 @@ import XCTest
     }
   }
 
+  func testChangingTheMainAssistantSaysWhatTurnsOffAndCancelChangesNothing() throws {
+    for theme in ["light", "dark"] {
+      let app = launch("switch", theme: theme)
+      app.buttons["bot.helper"].tapWhenReady()
+      app.openBotProfile("Errand helper")
+      let choose = app.buttons["profileMain"]
+      choose.tapWhenReady()
+      let turnsOff = app.descendants(matching: .any).matching(identifier: "mainChangeTurnsOff").firstMatch
+      XCTAssertTrue(turnsOff.waitForExistence(timeout: 10), app.debugDescription)
+      XCTAssertTrue(turnsOff.label.contains("Check-ins from My assistant"), turnsOff.label)
+      XCTAssertTrue(turnsOff.label.contains("morning brief"), turnsOff.label)
+      XCTAssertTrue(app.switches["keepCheckIns"].exists)
+      XCTAssertTrue(app.buttons["confirmMainChange"].canTap, "Switch is on screen without scrolling")
+      try capture("ios-main-change-\(theme)")
+      app.buttons["cancelMainChange"].tapWhenReady()
+      XCTAssertTrue(turnsOff.waitForNonExistence(timeout: 5), app.debugDescription)
+      // Nothing was saved, so this assistant can still be chosen.
+      choose.tapWhenReady()
+      app.buttons["confirmMainChange"].tapWhenReady()
+      XCTAssertTrue(turnsOff.waitForNonExistence(timeout: 10), app.debugDescription)
+      app.buttons["closeBotProfile"].tapWhenReady()
+      app.navigationBars.buttons.element(boundBy: 0).tapWhenReady()
+      let main = app.buttons["bot.helper"]
+      XCTAssertTrue(main.wait(until: "label CONTAINS %@", "main assistant"), app.debugDescription)
+      app.terminate()
+    }
+  }
+
   func testTheMainAssistantLeadsHomeChecksInAndHandsOff() throws {
     for theme in ["light", "dark"] {
       let app = launch("1", theme: theme)
@@ -93,6 +121,10 @@ import XCTest
       XCTAssertTrue(checkIns.waitForExistence(timeout: 10), app.debugDescription)
       XCTAssertEqual(checkIns.value as? String, "1")
       XCTAssertTrue(app.buttons["checkInFrequency"].exists || app.descendants(matching: .any)["checkInFrequency"].exists)
+      // Check-ins may only read until the member says otherwise.
+      let unattended = app.switches["checkInsUnattended"]
+      XCTAssertTrue(unattended.waitForExistence(timeout: 5), app.debugDescription)
+      XCTAssertEqual(unattended.value as? String, "0")
       try capture("ios-details-checkins-\(theme)")
       if theme == "light" {
         // A tap on an iOS 27 list switch row lands on its label, so drag the thumb.

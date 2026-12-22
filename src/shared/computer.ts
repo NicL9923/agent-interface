@@ -4,7 +4,14 @@ export interface ComputerStatus {
   browserReady: boolean;
   label: string;
   reason?: string;
-  control: { kind: "bot" | "human" | "idle"; botId?: string; name?: string; mine?: boolean };
+  control: {
+    kind: "bot" | "human" | "idle";
+    botId?: string;
+    name?: string;
+    mine?: boolean;
+    /** The screen that has the input, told only to the member who holds control. */
+    viewerId?: string;
+  };
   /** target is blank when this person may not use the shell. confirmationRequired asks for a fresh sign-in first. */
   terminal: { available: boolean; target: string; reason?: string; confirmationRequired?: boolean };
 }
@@ -18,7 +25,14 @@ export interface ComputerAttachment {
 export type ComputerRequest =
   | { action: "status"; actorId?: string; actorName?: string }
   | { action: "observe"; actorId: string; actorName: string; viewerId?: string }
-  | { action: "take" | "release"; actorId: string; actorName: string; viewerId: string }
+  | {
+      action: "take" | "release";
+      actorId: string;
+      actorName: string;
+      viewerId: string;
+      /** Takes control from another member who holds it. */
+      override?: boolean;
+    }
   /** Not now on an assistant's handoff request. */
   | {
       action: "handoff";
@@ -30,8 +44,6 @@ export type ComputerRequest =
       actorId: string;
       actorName: string;
     };
-
-export const computerHandoffMethod = "agent_interface.computer_handoff";
 
 /**
  * An assistant asking a person to take over the household computer.
@@ -53,7 +65,7 @@ export interface ComputerStreamTicket {
 }
 
 /**
- * Narrow display transport contract satisfied by both `ws.WebSocket` and `TcpRfbBridge`.
+ * Narrow display transport contract satisfied by both `ws.WebSocket` and `RfbBridge`.
  */
 export interface DisplayBridge {
   readonly readyState: number;

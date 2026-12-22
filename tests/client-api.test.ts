@@ -27,8 +27,11 @@ function stalledBody() {
       status: 200,
       text: () =>
         new Promise<string>((_resolve, reject) => {
-          if (signal!.aborted) reject(signal!.reason);
-          else signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+          if (signal!.aborted) reject(signal!.reason as Error);
+          else
+            signal!.addEventListener("abort", () => reject(signal!.reason as Error), {
+              once: true,
+            });
         }),
     };
   });
@@ -467,7 +470,7 @@ describe("typed route requests", () => {
 });
 
 // Compiled with the suite. Invalid calls must stay compile errors as routes evolve.
-function _checkFeatureRouteTypes() {
+export function _checkFeatureRouteTypes() {
   const memory: Promise<import("../src/shared/experience").ProfileMemory> = request(
     "GET /bots/:id/memory",
     { params: { id: "ranch" } },

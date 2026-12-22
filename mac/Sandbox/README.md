@@ -29,10 +29,13 @@ applies the last matching rule, so the denies at the end win.
   daemons.
 - **Developer tools, read and execute only:** `/opt/homebrew`, `/usr/local`, `/Library/Developer`,
   `/Library/Frameworks`, `/System/Library`, `/System/Cryptexes`, `/Applications/Xcode*.app`, the
-  active developer directory, and in the home folder `.cargo`, `.rustup`, `.nvm`, `.pyenv`,
-  `.local/bin`, `.gitconfig` and `.config/git`.
-- **Ancestors:** metadata only (stat, never list) for the folders above each granted folder, the
-  temporary folder and the home folder, so tools such as Git can look for a repository.
+  active developer directory, and in the home folder the Git settings and tool folders listed in
+  `ToolFolders.readable`. Never add a folder that can hold credentials.
+- **Certificates:** read only, one file: the PEM export of Apple's system roots, named by
+  `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and similar variables. The TrustEvaluationAgent lookup stays
+  denied, so tools cannot use the Mac's trust service. Apple's built-in `python3` ignores those variables unless a script names the file.
+- **Ancestors:** metadata only (stat, never list) for the folders above each granted folder, tool
+  folder, the temporary folder, the certificate file and the home folder.
 - **Granted folders:** read, write and map executables.
 - **Private temporary folder:** read and write, one per command, created `0700` under the app's
   temporary root and deleted afterwards. `TMPDIR` points to it. Tools that ignore `TMPDIR` and ask

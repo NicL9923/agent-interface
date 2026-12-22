@@ -49,6 +49,9 @@ const budgetResults = checkBundleBudget({
 });
 const entryBudget = budgetResults.find((item) => item.key === "index.html");
 const plan = precachePlan(manifest, names);
+// The cached shell runs boot.js before anything else, so the worker must install the two together.
+if (!plan.install.includes("boot.js"))
+  throw new Error("boot.js is not in the files the worker installs with the shell.");
 // Preserve Vite's manifest outside dist/client/ so subsequent checks remain idempotent,
 // while removing dist/client/.vite/ so it is never served publicly.
 if (fromViteDir) {

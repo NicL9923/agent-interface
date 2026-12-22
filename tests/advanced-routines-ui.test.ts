@@ -21,7 +21,6 @@ const initial = {
   provider: "old-provider",
   skills: ["saved-skill"],
   script: "morning.py",
-  enabledToolsets: ["saved-tool"],
   contextFrom: ["self", "missing"],
 };
 function Editor() {

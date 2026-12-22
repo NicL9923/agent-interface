@@ -18,6 +18,7 @@ import {
   type GroupMember,
   type GroupPage,
   type GroupRequest,
+  type FailedRoom,
   type GroupRoom,
   type GroupState,
 } from "../shared/collaboration.js";
@@ -522,6 +523,21 @@ export async function installCollaborationRoutes(
   async function profile(userId: string, botId: string) {
     if (!(await sees(userId))(botId)) throw httpError(404, notFound.error, { code: notFound.code });
   }
+  /** Names a failed room only to someone who can open it. */
+  async function failedRoomsFor<T extends { failedRooms?: FailedRoom[] }>(
+    userId: string,
+    rows: T[],
+  ): Promise<T[]> {
+    if (!rows.some((row) => row.failedRooms)) return rows;
+    const open = await openableRooms(runtime, store, userId)
+      .then(({ rooms }) => rooms)
+      .catch(() => new Map<string, GroupRoom>());
+    const shown = (room: FailedRoom) =>
+      open.has(room.id) ? room : { id: "", name: "a group chat" };
+    return rows.map((row) =>
+      row.failedRooms ? { ...row, failedRooms: row.failedRooms.map(shown) } : row,
+    );
+  }
   apiRoute(app, "GET /bots/:botId/routines/:routineId/results", {}, async (req) => {
     const p = z.object({ botId: id, routineId: id }).parse(req.params);
     await profile(signedIn(req).id, p.botId);
@@ -532,7 +548,7 @@ export async function installCollaborationRoutes(
       store,
       roster,
       signedIn(req).id,
-      await runtime.routineResults(p.botId, p.routineId),
+      await failedRoomsFor(signedIn(req).id, await runtime.routineResults(p.botId, p.routineId)),
     );
   });
   // Keep one read per assistant across viewers and polls. A broader window covers a narrower
@@ -597,7 +613,7 @@ export async function installCollaborationRoutes(
         store,
         roster,
         signedIn(req).id,
-        page.runs
+        (await failedRoomsFor(signedIn(req).id, page.runs))
           .filter((run) => runTime(run) >= from && !checkIn(run))
           .map((run) => ({
             ...run,

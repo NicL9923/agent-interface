@@ -46,7 +46,7 @@ extension NotificationController {
   /// A universal link to this household's web client. A link to another server says so instead of
   /// opening something else here.
   func openWebLink(_ url: URL) async {
-    let server = store?.api?.baseURL ?? UserDefaults.standard.string(forKey: DeviceDefaults.host).flatMap { try? ConnectionAddress.parse($0) }
+    let server = store?.api?.baseURL ?? (try? ConnectionAddress.parse(ServerAddressStore().read()))
     guard let server else { return }
     guard let path = ChatHandoff.relativePath(for: url, server: server) else {
       if url.host?.lowercased() != server.host?.lowercased() {

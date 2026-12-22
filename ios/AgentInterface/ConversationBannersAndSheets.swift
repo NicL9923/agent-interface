@@ -47,7 +47,8 @@ extension ConversationView {
     }
     // A failed poll waits with the connection notice and gives way to it; see `chatErrorShown`.
     if let error = store.chatErrorBanner {
-      ErrorBanner(message: error, dismiss: { store.dismissError() }).padding(.horizontal).padding(.bottom, 8)
+      // `announceBanner` says the chat's errors.
+      ErrorBanner(message: error, dismiss: { store.dismissError() }, announces: false).padding(.horizontal).padding(.bottom, 8)
     }
     if store.sessionExpired {
       Button("Sign in again. Your draft is saved.") { Task { await store.signIn() } }.buttonStyle(.bordered).padding(8)
@@ -217,7 +218,7 @@ struct AttentionView: View {
       // A handoff card names the assistant and its reason itself.
       if handoff == nil {
         Text(request.title).font(.headline)
-        Text(request.detail).textSelection(.enabled)
+        if !request.questionDetail.isEmpty { Text(request.questionDetail).textSelection(.enabled) }
       }
       if request.kind == "clarify" {
         ForEach(questions) { question in questionView(question).id(questionAnchor(question)).disabled(settled) }

@@ -1,5 +1,5 @@
 {
-  "request": "GET /api/bots/household/conversation?compactTools=1",
+  "request": "GET /api/bots/household/conversation?compactTools=1&livePreviews=1",
   "response": {
     "messages": [
       {

@@ -336,8 +336,8 @@ describe("creating an assistant", () => {
     await act(async () => button("Next: role and model")!.click());
   };
 
-  it("starts with name and look, and hides sections that need an existing assistant", async () => {
-    expect(title()).toBe("Name and look");
+  it("starts with name and purpose, and hides sections that need an existing assistant", async () => {
+    expect(title()).toBe("Name and purpose");
     expect(h.container.querySelector('[aria-label="Settings sections"]')).toBeNull();
     await act(async () => button("Next: role and model")!.click());
     expect(h.container.querySelector('[role="alert"]')?.textContent).toBe(
@@ -348,7 +348,7 @@ describe("creating an assistant", () => {
     expect(h.container.querySelector('[role="alert"]')?.textContent).toBe(
       "An assistant with this name already exists. Choose another name.",
     );
-    expect(title()).toBe("Name and look");
+    expect(title()).toBe("Name and purpose");
     await toRole();
     expect(title()).toBe("Role and model");
     expect(h.container.textContent).not.toContain("MCP");
@@ -360,6 +360,27 @@ describe("creating an assistant", () => {
         .find((item) => item.textContent?.trim() === "Cactus")!
         .querySelector("input")!.checked,
     ).toBe(true);
+  });
+
+  it("asks what the assistant is for first and keeps its look optional", async () => {
+    const look = h.container.querySelector("details")!;
+    expect(look.querySelector("summary")!.textContent).toBe("Change look");
+    expect(look.open).toBe(false);
+    expect(h.container.querySelector("#assistant-description-label")!.textContent).toBe(
+      "What is it for?",
+    );
+    await typeInto(
+      h.container.querySelector<HTMLTextAreaElement>("#assistant-description")!,
+      "Plan easy dinners",
+    );
+    h.serveWrite("POST /bots", created);
+    h.serveWrite("PUT /bots/ranch-hand/avatar");
+    await toRole();
+    expect(h.container.querySelector("#assistant-description")).toBeNull();
+    // Nothing is saved yet, so nothing tells the person to save changes.
+    expect(h.container.textContent).not.toContain("Save changes");
+    await act(async () => button("Create assistant")!.click());
+    expect(vi.mocked(write).mock.calls[0]![1]).toMatchObject({ description: "Plan easy dinners" });
   });
 
   it("creates the assistant, then saves the chosen avatar, then closes", async () => {

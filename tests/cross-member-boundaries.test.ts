@@ -1,14 +1,12 @@
+import { quietLog } from "../src/server/logging.js";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer as createHttpServer } from "node:http";
-import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer } from "ws";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import { fileSigner } from "../src/server/file-signer.js";
@@ -23,9 +21,9 @@ import { createNativeRoutinesService } from "../src/server/harness/native-routin
 import { createHarnessRuntime } from "../src/server/harness/runtime.js";
 import { createComputerMcpTools, ComputerLeaseLock } from "../src/server/mcp/computer-tools.js";
 import { PROVIDER_METHODS } from "../src/server/provider-methods.js";
-import { rawDataText } from "../src/server/raw-data-text.js";
 import { resolveSecretWriteScope } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
+import { fakeDesktop } from "./helpers/fake-desktop.js";
 import { activityActions, stateLabels } from "../src/shared/activity-sentence.js";
 import type { GroupRequest, GroupResponse } from "../src/shared/collaboration.js";
 import {
@@ -291,6 +289,7 @@ describe("audit invariants and single-source regressions", () => {
     const delivered: Array<{ roomId: string; text: string }> = [];
     let nextOutput = "";
     const service = createNativeRoutinesService({
+      log: quietLog,
       store,
       runtimeId: "native",
       assertOpen: () => {},
@@ -497,81 +496,27 @@ describe("audit invariants and single-source regressions", () => {
   });
 
   it("releases shared desktop human control on display WS close and hides URL/title from computer_status while human controls", async () => {
-    const tcp = createTcpServer((socket) => {
-      socket.on("error", () => {});
-      socket.write(Buffer.from("RFB 003.008\n"));
-    });
-    tcp.listen(0, "127.0.0.1");
-    await once(tcp, "listening");
-    const vncPort = (tcp.address() as AddressInfo).port;
-    cleanups.push(() => new Promise<void>((resolve) => tcp.close(() => resolve())));
-
-    const cdpCommands: string[] = [];
-    const wss = new WebSocketServer({ noServer: true });
-    const http = createHttpServer((req, res) => {
-      const port = (http.address() as AddressInfo).port;
-      res.setHeader("Content-Type", "application/json");
-      if (req.url === "/json/version") res.end(JSON.stringify({ Browser: "FakeChrome/1.0" }));
-      else if (req.url === "/json/list") {
-        res.end(
-          JSON.stringify([
-            {
-              id: "page-1",
-              type: "page",
-              url: "https://bank.example.test/oauth?token=secret",
-              title: "Private Bank",
-              webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/page-1`,
-            },
-          ]),
-        );
-      } else {
-        res.statusCode = 404;
-        res.end();
-      }
-    });
-    http.on("upgrade", (req, socket, head) => {
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        ws.on("message", (raw) => {
-          const msg = JSON.parse(rawDataText(raw)) as { id: number; method: string };
-          cdpCommands.push(msg.method);
-          if (msg.method === "Runtime.evaluate") {
-            ws.send(
-              JSON.stringify({
-                id: msg.id,
-                result: {
-                  result: {
-                    value: JSON.stringify({
-                      url: "https://bank.example.test/oauth?token=secret",
-                      title: "Private Bank",
-                    }),
-                  },
-                },
-              }),
-            );
-          } else {
-            ws.send(JSON.stringify({ id: msg.id, result: {} }));
-          }
-        });
-      });
-    });
-    http.listen(0, "127.0.0.1");
-    await once(http, "listening");
-    const cdpPort = (http.address() as AddressInfo).port;
-    cleanups.push(async () => {
-      wss.close();
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-    });
-
-    const service = createNativeComputerService(
-      {
-        display: ":99",
-        vncPort,
-        cdpPort,
-        stateDirectory: tmpdir(),
-        geometry: "1280x720",
-      },
-      { externalProcesses: true, disconnectGraceMs: 40 },
+    const desktop = await fakeDesktop(
+      (method) =>
+        method === "Runtime.evaluate"
+          ? {
+              result: {
+                value: JSON.stringify({
+                  url: "https://bank.example.test/oauth?token=secret",
+                  title: "Private Bank",
+                }),
+              },
+            }
+          : undefined,
+      { onDisplay: (socket) => socket.write(Buffer.from("RFB 003.008\n")) },
     );
+    cleanups.push(desktop.close);
+    const cdpCommands = desktop.browser.commands;
+
+    const service = createNativeComputerService(desktop.config, {
+      externalProcesses: desktop.external,
+      disconnectGraceMs: 40,
+    });
     cleanups.push(() => service.close());
 
     const tools = createComputerMcpTools({
@@ -592,8 +537,8 @@ describe("audit invariants and single-source regressions", () => {
       path: "/api/display/ws",
       viewerId: "viewer_1234567890abcdef",
     };
-    const bridge1 = service.connectComputerDisplay(attachment);
-    const bridge2 = service.connectComputerDisplay(attachment);
+    const bridge1 = service.connectComputerDisplay(attachment, "ada");
+    const bridge2 = service.connectComputerDisplay(attachment, "ada");
     await once(bridge1, "open");
     await once(bridge2, "open");
 
@@ -610,7 +555,7 @@ describe("audit invariants and single-source regressions", () => {
     expect(statusResult.isError).toBeUndefined();
     expect(statusResult.structuredContent).not.toHaveProperty("url");
     expect(statusResult.structuredContent).not.toHaveProperty("title");
-    expect(cdpCommands).not.toContain("Runtime.evaluate");
+    expect(cdpCommands.map((c) => c.method)).not.toContain("Runtime.evaluate");
 
     // Closing only bridge1 keeps human control active because bridge2 is still open.
     bridge1.close(1011);
@@ -627,7 +572,7 @@ describe("audit invariants and single-source regressions", () => {
     });
 
     // Abnormal close (1011) of the last bridge releases control after disconnectGraceMs.
-    const bridge3 = service.connectComputerDisplay(attachment);
+    const bridge3 = service.connectComputerDisplay(attachment, "ada");
     await once(bridge3, "open");
     await service.computerRequest({
       action: "take",

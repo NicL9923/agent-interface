@@ -1,3 +1,6 @@
+import { hash } from "../src/server/auth.js";
+import type { SignedInDevice } from "../src/shared/sessions.js";
+import { SESSION_MAX_AGE_MS } from "../src/shared/session.js";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -26,7 +29,9 @@ import type {
   HarnessTurnInput,
 } from "../src/server/harness/driver.js";
 import type { NativeComputerService } from "../src/server/harness/native-computer.js";
+import { createGoogleConnections } from "../src/server/google/connections.js";
 import { createHarnessRuntime, type HarnessVoiceDelegate } from "../src/server/harness/runtime.js";
+import { fakeGoogle, GOOGLE_CLIENT } from "./helpers/fake-google.js";
 import type { ProviderAccountsService } from "../src/server/provider-accounts.js";
 import { Store } from "../src/server/store.js";
 import { routeParts, type ApiRoute } from "../src/shared/api.js";
@@ -47,6 +52,7 @@ import type {
   Message,
   ModelProvider,
   Preferences,
+  Routine,
   Runtime,
   RuntimeEvent,
   ToolCall,
@@ -97,6 +103,21 @@ type ApiRouteContractEntry = { fixture: string } | { exempt: ApiRouteExemption }
  * contract fixture or explicitly exempted with an accurate reason.
  */
 const apiRouteManifest = {
+  "GET /lists": { fixture: "lists" },
+  "POST /lists": { fixture: "list-create" },
+  "DELETE /lists/:id": { fixture: "list-delete" },
+  "POST /lists/:id/restore": { fixture: "list-restore" },
+  "POST /lists/:id/items": { fixture: "list-add" },
+  "PATCH /lists/:id/items/:itemId": { fixture: "list-check" },
+  "DELETE /lists/:id/items/:itemId": { fixture: "list-remove" },
+  "POST /lists/:id/clear": { fixture: "list-clear" },
+  "POST /lists/:id/items/restore": { fixture: "list-items-restore" },
+  "GET /reminders": { fixture: "reminders" },
+  "POST /reminders": { fixture: "reminder-create" },
+  "POST /reminders/:id/snooze": { fixture: "reminder-snooze" },
+  "POST /reminders/:id/done": { fixture: "reminder-done" },
+  "POST /reminders/:id/cancel": { fixture: "reminder-cancel" },
+  "POST /reminders/:id/restore": { fixture: "reminder-restore" },
   "GET /today": { fixture: "today" },
   "PUT /today/reviewed": { fixture: "today-reviewed" },
   "PUT /today/seen": { fixture: "today-seen" },
@@ -107,6 +128,7 @@ const apiRouteManifest = {
   "DELETE /saved/:id": { exempt: "void-action" },
   "GET /automations": { fixture: "automations" },
   "GET /usage/accounts": { fixture: "usage-accounts" },
+  "PUT /usage/background-limit": { exempt: "void-action" },
   "GET /bots/:id/memory": { fixture: "memory" },
   "PUT /bots/:id/memory/:target": { exempt: "web-only" },
   "PATCH /bots/:id/memory/:target": { fixture: "memory-save" },
@@ -144,6 +166,7 @@ const apiRouteManifest = {
   "POST /provider-accounts/providers/:harness/update": { fixture: "provider-update" },
   "GET /provider-accounts/flows/:flowId": { exempt: "external-provider" },
   "DELETE /provider-accounts/flows/:flowId": { exempt: "external-provider" },
+  "POST /provider-accounts/flows/:flowId/code": { exempt: "external-provider" },
   "POST /client-errors": { exempt: "void-action" },
   "GET /bots": { exempt: "web-only" },
   "POST /bots": { fixture: "bot-create" },
@@ -207,6 +230,12 @@ const apiRouteManifest = {
   "POST /computer/terminal": { exempt: "external-provider" },
   "POST /computer/terminal/end": { exempt: "void-action" },
   "POST /bots/:id/computer-handoffs/:requestId": { fixture: "computer-handoff" },
+  "GET /google": { fixture: "google" },
+  "PUT /google/client": { fixture: "google-client-save" },
+  "DELETE /google/client": { fixture: "google-client-remove" },
+  "POST /google/:service/connect": { fixture: "google-connect" },
+  "POST /google/:service/disconnect": { fixture: "google-disconnect" },
+  "POST /google/finish": { fixture: "google-finish" },
   "GET /integrations": { fixture: "integrations" },
   "POST /integrations/:id/check": { fixture: "integration-check" },
   "POST /integrations/:id/connect": { fixture: "integration-connect" },
@@ -240,6 +269,9 @@ const apiRouteManifest = {
   "GET /deliverables": { fixture: "deliverables" },
   "GET /channels": { fixture: "channels" },
   "POST /channels": { fixture: "channel-create" },
+  "GET /sessions": { fixture: "sessions" },
+  "DELETE /sessions/:id": { exempt: "void-action" },
+  "POST /sessions/sign-out-others": { fixture: "sessions-sign-out-others" },
 } satisfies Record<ApiRoute, ApiRouteContractEntry>;
 
 const generated = {
@@ -612,7 +644,12 @@ function createFakeComputerService(): NativeComputerService {
             viewerId: input.viewerId ?? "viewer_contractFixture01",
           };
         case "take":
-          control = { kind: "human", name: input.actorName ?? "Household member", mine: true };
+          control = {
+            kind: "human",
+            name: input.actorName ?? "Household member",
+            mine: true,
+            viewerId: input.viewerId,
+          };
           return status();
         case "release":
           control = { kind: "idle" };
@@ -966,8 +1003,10 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     },
   ) as unknown as ProviderAccountsService;
 
+  const google = fakeGoogle();
   const { app, directRoutes } = await createApp(config, runtime, {
     store,
+    google: createGoogleConnections(store, { fetchImpl: google.fetchImpl }),
     background: false,
     sendApns: async () => {},
     providerAccounts,
@@ -1330,7 +1369,8 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     const pendingCode = harnessRuntime.requestCode(
       {
         botId: "household",
-        site: "Grocer",
+        origin: "https://grocer.example",
+        description: "Grocer",
         hint: "Sent to the family phone",
       },
       codeAbort.signal,
@@ -1358,7 +1398,22 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     const codeAttention = conversationData.attention?.find(
       (item) => item.kind === "secure" && item.secure?.method === "vault.code",
     );
-    expect(codeAttention?.secure).toBeDefined();
+    // A secret asked for in the same turn belongs to that member too.
+    expect(
+      conversationData.attention?.find((item) => item.secure?.method === "secret"),
+    ).toMatchObject({
+      secure: { requestedBy: { id: "local-one", name: "Local member one" } },
+    });
+    // The card names the real host and belongs to the member whose turn asked.
+    expect(codeAttention).toMatchObject({
+      title: "Verification code for grocer.example",
+      secure: {
+        site: "grocer.example",
+        origin: "https://grocer.example",
+        description: "Grocer",
+        requestedBy: { id: "local-one", name: "Local member one" },
+      },
+    });
     await record(
       "vault-secure-answer",
       "POST",
@@ -1389,7 +1444,9 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       type: "usage.reported",
       turnId: submitted.runId,
       inputTokens: 48000,
+      cachedInputTokens: 120000,
       outputTokens: 9100,
+      cost: { usd: 0.42 },
     });
     householdSession.emit({
       type: "turn.completed",
@@ -1411,7 +1468,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     const compact = (await record(
       "conversation-compact",
       "GET",
-      "/api/bots/household/conversation?compactTools=1",
+      "/api/bots/household/conversation?compactTools=1&livePreviews=1",
     )) as { messages: Message[] };
     const preview = compact.messages.find((message) => message.id === "message-tool")?.toolCall;
     expect(preview?.compacted).toBe(true);
@@ -1569,6 +1626,11 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       },
     });
     expect(gardenRoutineRes.statusCode, gardenRoutineRes.body).toBe(200);
+    // A routine with a script, so clients decode who answers for it. The route's check is tested apart.
+    const garden = gardenRoutineRes.json<Routine>();
+    await harnessRuntime.saveRoutine({ ...garden, script: "water.sh" }, garden.id, {
+      scriptAuthorId: "local-one",
+    });
     await record("routine-save", "PUT", `/api/routines/${morningId}`, {
       botId: "household",
       name: "Morning brief",
@@ -1580,6 +1642,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       timezone: "America/Chicago",
       quietHours: { start: "22:00", end: "07:00" },
       missedPolicy: "skip",
+      allowUnattendedActions: true,
     });
     await record("routines", "GET", "/api/routines");
     await record("routine-templates", "GET", "/api/routines/templates");
@@ -1605,6 +1668,12 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       return check.json().status === "completed";
     }, "routine trial to complete");
     await record("routine-run-receipt", "GET", `/api/routines/${morningId}/runs/${ids.run}`);
+    // A group chat that could not take the post, so clients decode how a run reports it.
+    store.nativeRoutines.recordRoomFailure(
+      store.nativeRoutines.listRuns(morningId)[0]!.id,
+      "room-dinner",
+      "Dinner plans",
+    );
     const results = (await record(
       "routine-results",
       "GET",
@@ -1635,6 +1704,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     } satisfies RuntimeEvent;
     store.events.recordEvents([event], "cursor-1");
     simulateArchiveOffline = true;
+    store.usage.setBackgroundLimit(5_000_000);
     await record("automations", "GET", "/api/automations");
     await record("automations-week", "GET", "/api/automations?days=7");
     const email = {
@@ -1840,6 +1910,30 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       "/api/bots/household/vault/secrets/GROCER_API_KEY",
     );
 
+    // Connect Google as the app does it: sign in, come back through the app link, finish.
+    await record("google-client-save", "PUT", "/api/google/client", GOOGLE_CLIENT);
+    const googleStart = (await record("google-connect", "POST", "/api/google/gmail/connect")) as {
+      url: string;
+    };
+    google.state.refreshTokenExpiresIn = 7 * 86_400;
+    const consented = google.consent(googleStart.url, { email: "one@gmail.example" });
+    const returned = new URL(
+      (await app.inject(`/google/callback?code=${consented.code}&state=${consented.state}`)).headers
+        .location as string,
+    );
+    await record("google-finish", "POST", "/api/google/finish", {
+      flowId: returned.searchParams.get("flow"),
+      key: returned.searchParams.get("key"),
+    });
+    await record("google", "GET", "/api/google");
+    await record("google-disconnect", "POST", "/api/google/gmail/disconnect");
+    await record("google-client-remove", "DELETE", "/api/google/client");
+    // The sign-in address carries values that are new every time.
+    const address = new URL(googleStart.url);
+    address.searchParams.set("state", "normalized-state");
+    address.searchParams.set("code_challenge", "normalized-challenge");
+    fixtures.get("google-connect")!.response = { url: address.toString() };
+
     // External integrations (OAuth / third-party MCP provider contract).
     await record("integrations", "GET", "/api/integrations?profile=household");
     await record("integration-connect", "POST", "/api/integrations/google-calendar/connect", {
@@ -1931,14 +2025,20 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       name: "Household MacBook",
       model: "Mac16,7",
       osVersion: "27.0.1",
-      appVersion: "1.0",
+      appVersion: "0.9",
     });
     expect(enrolledMac).toBeDefined();
     store.macs.seen(enrolledMac!.device.id);
     await record("mac-devices", "GET", "/api/mac/devices");
-    for (const device of (fixtures.get("mac-devices")!.response as { devices: { id: string }[] })
-      .devices) {
+    for (const device of (
+      fixtures.get("mac-devices")!.response as {
+        devices: { id: string; availableVersion?: string }[];
+      }
+    ).devices) {
       device.id = "mac_contractFixtureDevice";
+      // The current version moves with every Mac release; the fixture pins the field, not it.
+      expect(device.availableVersion).toBeDefined();
+      device.availableVersion = "1.0";
     }
 
     const seededTask = store.tasks.create({
@@ -1971,6 +2071,50 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       title: "Inventory pantry",
     });
 
+    const costco = (await record("list-create", "POST", "/api/lists", { name: "Costco" })) as {
+      list: { id: string };
+    };
+    const listPath = `/api/lists/${costco.list.id}`;
+    const added = (await record("list-add", "POST", `${listPath}/items`, {
+      items: [
+        { id: "0198d5a4-0000-4000-8000-000000000001", text: "Paper towels" },
+        { id: "0198d5a4-0000-4000-8000-000000000002", text: "Coffee" },
+        { id: "0198d5a4-0000-4000-8000-000000000003", text: "Batteries" },
+      ],
+    })) as { list: { items: { id: string }[] } };
+    const [towels, coffee] = added.list.items;
+    store.lists.setChecked(costco.list.id, coffee!.id, true, {
+      userId: "local-two",
+      botId: "household",
+    });
+    await record("list-check", "PATCH", `${listPath}/items/${towels!.id}`, { checked: true });
+    await record("lists", "GET", "/api/lists");
+    await record("list-remove", "DELETE", `${listPath}/items/${towels!.id}`);
+    await record("list-items-restore", "POST", `${listPath}/items/restore`, { ids: [towels!.id] });
+    await record("list-clear", "POST", `${listPath}/clear`);
+    await record("list-delete", "DELETE", listPath);
+    await record("list-restore", "POST", `${listPath}/restore`);
+
+    const reminded = (await record("reminder-create", "POST", "/api/reminders", {
+      text: "Move the sprinkler",
+      at: "2026-10-02T17:00:00-05:00",
+      recipientId: "local-one",
+    })) as { reminder: { id: string } };
+    const reminderPath = `/api/reminders/${reminded.reminder.id}`;
+    store.reminders.create({
+      recipientId: "local-two",
+      creatorId: "local-one",
+      text: "Bring in the mail",
+      at: "2026-10-03T09:00:00-05:00",
+    });
+    await record("reminders", "GET", "/api/reminders");
+    await record("reminder-snooze", "POST", `${reminderPath}/snooze`, {
+      at: "2026-10-02T18:00:00-05:00",
+    });
+    await record("reminder-cancel", "POST", `${reminderPath}/cancel`);
+    await record("reminder-restore", "POST", `${reminderPath}/restore`);
+    await record("reminder-done", "POST", `${reminderPath}/done`);
+
     const seededConfirmation = store.confirmations.createPending({
       botId: "household",
       kind: "send_email",
@@ -1993,6 +2137,33 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       `/api/bots/household/confirmations/${seededConfirmation.id}`,
       { decision: "approved", note: "Go ahead" },
     );
+
+    // Two more sign-ins of the same person, with different last uses so their order is fixed.
+    store.accounts.session(
+      hash("contract-web"),
+      "local-one",
+      "contract-csrf",
+      Date.parse(now) + SESSION_MAX_AGE_MS,
+    );
+    store.accounts.sessionUsed(hash("contract-web"), "Chrome on Windows", Date.parse(at("09:15")));
+    store.accounts.nativeSession(
+      hash("contract-tablet"),
+      "local-one",
+      Date.parse(now) + SESSION_MAX_AGE_MS,
+    );
+    store.accounts.sessionUsed(
+      hash("contract-tablet"),
+      "WildBots on iPad",
+      Date.parse(at("08:00")),
+    );
+    await record("sessions", "GET", "/api/sessions", undefined, {
+      "x-wildbots-device": "iPhone",
+    });
+    // Session IDs come from random tokens; number them so the fixture stays the same.
+    const listed = fixtures.get("sessions")!.response as { sessions: SignedInDevice[] };
+    for (const [index, session] of listed.sessions.entries())
+      session.id = String(index + 1).padStart(32, "0");
+    await record("sessions-sign-out-others", "POST", "/api/sessions/sign-out-others");
 
     await record("preferences-main", "PUT", "/api/preferences/main", { botId: "garden" });
     await record("preferences-check-ins", "PUT", "/api/preferences/check-ins", {
@@ -2082,6 +2253,33 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       eyes: "spark",
       vibe: "calm",
     });
+
+    // A queue held behind an interrupted reply. Recorded last: it leaves `pantry` interrupted.
+    for (const text of ["Restock flour", "Restock rice"])
+      store.queue.enqueue({
+        botId: "pantry",
+        requestId: `contract-paused-${text}`,
+        senderId: "local-one",
+        senderName: "Local member one",
+        text,
+      });
+    store.queue.fail("pantry", store.queue.claimNext("pantry", "run-cut-off")!.id, "Stopped.");
+    await record("queue-paused", "GET", "/api/bots/pantry/queue");
+    // The same cut-off reply, once it is known to have failed: it carries an ID to quote.
+    store.events.recordEvents(
+      [
+        {
+          id: "contract-failed",
+          botId: "pantry",
+          runId: "run-cut-off",
+          kind: "failed",
+          title: "Reply failed",
+          occurredAt: "2026-10-01T12:00:00.000Z",
+        },
+      ],
+      "0",
+    );
+    await record("conversation-failed", "GET", "/api/bots/pantry/conversation");
   } finally {
     for (const controller of pendingSecureAborts) controller.abort();
     await app.close();

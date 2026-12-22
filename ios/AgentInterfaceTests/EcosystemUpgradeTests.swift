@@ -898,7 +898,7 @@ import os
 
     await model.load(using: store)
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/bots/kitchen/conversation")
-    XCTAssertEqual(server.lastRequest?.url?.query, "turns=20&compactTools=1")
+    XCTAssertEqual(server.lastRequest?.url?.query, "turns=20&compactTools=1&livePreviews=1")
 
     // First send fails -> pending is retained with its original requestId.
     model.draft = "Check oven timer"

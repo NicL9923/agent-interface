@@ -45,6 +45,8 @@ export type LoginInputOutcome =
   | { status: "cancelled" }
   | { status: "saved"; loginId: string; origin: string; identifier: string; label: string };
 
+/** `origin` is where the code will be entered. The other fields are the assistant's words. */
+export type CodeInputRequest = { origin: string; description?: string; hint?: string };
 export type CodeInputOutcome = { status: "cancelled" } | { status: "submitted"; code: string };
 
 type PendingSecureEntry = {
@@ -156,9 +158,16 @@ function toVaultLogin(
 }
 
 export interface NativeVaultService {
-  handle(input: VaultRequest): Promise<VaultResponse>;
+  handle: (input: VaultRequest) => Promise<VaultResponse>;
   requestSecret(
-    input: { botId: string; name: string; prompt: string; epoch: string; sessionId: string },
+    input: {
+      botId: string;
+      name: string;
+      prompt: string;
+      requestedBy?: string;
+      epoch: string;
+      sessionId: string;
+    },
     signal: AbortSignal,
   ): Promise<SecretInputOutcome>;
   requestLogin(
@@ -174,7 +183,12 @@ export interface NativeVaultService {
     signal: AbortSignal,
   ): Promise<LoginInputOutcome>;
   requestCode(
-    input: { botId: string; site?: string; hint?: string; epoch: string; sessionId: string },
+    input: CodeInputRequest & {
+      botId: string;
+      requestedBy?: string;
+      epoch: string;
+      sessionId: string;
+    },
     signal: AbortSignal,
   ): Promise<CodeInputOutcome>;
   listPending(botId: string): AttentionRequest[];
@@ -201,8 +215,8 @@ export function createNativeVaultService({
 
   function resolveWriteScope(
     bot: ManagedBotRecord,
-    requested?: VaultItemScope,
-    canManageHousehold = true,
+    requested: VaultItemScope | undefined,
+    canManageHousehold: boolean,
   ): SecretScope {
     return resolveSecretWriteScope(
       bot,
@@ -231,7 +245,7 @@ export function createNativeVaultService({
       otpSecret?: string;
       scope?: VaultItemScope;
       actor?: string;
-      canManageHousehold?: boolean;
+      canManageHousehold: boolean;
     },
   ): { id: string; origin: string; identifier: string; label: string } {
     const label = input.label.trim();
@@ -314,7 +328,7 @@ export function createNativeVaultService({
     const bot = requireBot(input.profile);
     switch (input.operation) {
       case "overview": {
-        const allowHouseholdWrite = input.canManageHousehold !== false;
+        const allowHouseholdWrite = input.canManageHousehold === true;
         const items: VaultLogin[] = [];
         const secrets: VaultSecret[] = [];
         const seenLogins = new Set<string>();
@@ -393,9 +407,7 @@ export function createNativeVaultService({
           owner: "WildBots",
           notice:
             "Logins and secrets are encrypted in this assistant's WildBots vault and never printed in chat.",
-          ...(input.canManageHousehold !== undefined
-            ? { canManageHousehold: allowHouseholdWrite }
-            : {}),
+          canManageHousehold: allowHouseholdWrite,
           items,
           secrets,
           sources,
@@ -405,7 +417,7 @@ export function createNativeVaultService({
         const saved = saveLoginRecord(bot, {
           ...input.login,
           actor: input.actor,
-          canManageHousehold: input.canManageHousehold,
+          canManageHousehold: input.canManageHousehold === true,
         });
         return { id: saved.id };
       }
@@ -413,7 +425,7 @@ export function createNativeVaultService({
         if (!/^[A-Za-z0-9_-]{1,200}$/.test(input.itemId))
           throw new InvalidInput("Invalid login identifier.");
         const key = `${LOGIN_PREFIX}${input.itemId}`;
-        const allowHouseholdWrite = input.canManageHousehold !== false;
+        const allowHouseholdWrite = input.canManageHousehold === true;
         const candidateScopes = input.login.scope
           ? [resolveWriteScope(bot, input.login.scope, allowHouseholdWrite)]
           : scopesForBot(bot);
@@ -479,7 +491,7 @@ export function createNativeVaultService({
         if (!/^[A-Za-z0-9_-]{1,200}$/.test(input.itemId))
           throw new InvalidInput("Invalid login identifier.");
         const key = `${LOGIN_PREFIX}${input.itemId}`;
-        const allowHouseholdWrite = input.canManageHousehold !== false;
+        const allowHouseholdWrite = input.canManageHousehold === true;
         if (input.scope) {
           const removed = store.secrets.deleteSecret(
             resolveWriteScope(bot, input.scope, allowHouseholdWrite),
@@ -498,7 +510,7 @@ export function createNativeVaultService({
         if (!input.secret.value || input.secret.value.length > 20_000)
           throw new InvalidInput("Enter a secret value.");
         store.secrets.setSecret(
-          resolveWriteScope(bot, input.secret.scope, input.canManageHousehold),
+          resolveWriteScope(bot, input.secret.scope, input.canManageHousehold === true),
           name,
           input.secret.value,
           input.actor?.trim() || "vault",
@@ -507,7 +519,7 @@ export function createNativeVaultService({
       }
       case "remove_secret": {
         const name = validateSecretName(input.name);
-        const allowHouseholdWrite = input.canManageHousehold !== false;
+        const allowHouseholdWrite = input.canManageHousehold === true;
         if (input.id !== undefined) {
           const secretId = input.id.trim();
           if (!secretId) throw new InvalidInput("Invalid secret identifier.");
@@ -578,6 +590,7 @@ export function createNativeVaultService({
             identifier,
             password: input.answer.password,
             actor: input.actor,
+            canManageHousehold: false,
           });
           entry.settle({
             status: "saved",
@@ -609,15 +622,24 @@ export function createNativeVaultService({
       if (!prompt) throw new InvalidInput("Enter a prompt describing the requested secret.");
       const epoch = sanitizeToken(input.epoch, "epoch");
       const sessionId = sanitizeToken(input.sessionId, "session");
+      const requestedBy = input.requestedBy?.trim() || undefined;
       return registerPending<SecretInputOutcome>(
         {
           botId: input.botId,
           epoch,
           sessionId,
           method: "secret",
+          requestedBy,
           title: `Enter ${name}`,
           detail: prompt,
-          secure: { epoch, sessionId, method: "secret", envVar: name, prompt },
+          secure: {
+            epoch,
+            sessionId,
+            method: "secret",
+            envVar: name,
+            prompt,
+            ...(requestedBy ? { requestedBy: { id: requestedBy } } : {}),
+          },
         },
         signal,
         { status: "cancelled" },
@@ -641,8 +663,9 @@ export function createNativeVaultService({
           requestedBy,
           expectedOrigin: origin,
           loginLabel: label,
-          title: `Save login for ${label}`,
-          detail: purpose,
+          // Server-written, as for a code: the assistant's words appear only in `explicit`.
+          title: `Save login for ${site}`,
+          detail: `Enter your sign-in for ${site}. WildBots fills the password only on that website.`,
           secure: {
             epoch,
             sessionId,
@@ -663,8 +686,12 @@ export function createNativeVaultService({
     },
     requestCode(input, signal) {
       requireBot(input.botId);
-      const site = input.site?.trim() || undefined;
+      const origin = normalizeVaultOrigin(input.origin);
+      const site = new URL(origin).host;
+      const named = input.description?.trim();
+      const description = named && named !== site ? named : undefined;
       const hint = input.hint?.trim() || undefined;
+      const requestedBy = input.requestedBy?.trim() || undefined;
       const epoch = sanitizeToken(input.epoch, "epoch");
       const sessionId = sanitizeToken(input.sessionId, "session");
       return registerPending<CodeInputOutcome>(
@@ -673,14 +700,19 @@ export function createNativeVaultService({
           epoch,
           sessionId,
           method: "vault.code",
-          title: site ? `Verification code for ${site}` : "Enter verification code",
-          detail: hint || "Enter the one-time verification code to continue.",
+          requestedBy,
+          // Server-written, so every client names the address the code really goes to.
+          title: `Verification code for ${site}`,
+          detail: `Enter the one-time code for ${site}. WildBots enters it only on that website.`,
           secure: {
             epoch,
             sessionId,
             method: "vault.code",
-            ...(site ? { site } : {}),
+            origin,
+            site,
+            ...(description ? { description } : {}),
             ...(hint ? { hint } : {}),
+            ...(requestedBy ? { requestedBy: { id: requestedBy } } : {}),
           },
         },
         signal,
@@ -709,17 +741,4 @@ export function createNativeVaultService({
       for (const entry of [...pending.values()]) entry.settle({ status: "cancelled" });
     },
   };
-}
-
-/**
- * Serves bot-scoped encrypted logins and named secrets from `store.secrets` (`bot_secrets`).
- * Passwords, OTP secrets, and secret values are encrypted at rest with AES-256-GCM and never
- * returned by `overview`.
- */
-export function createNativeVaultHandler(
-  store: Store,
-  requireBot: (id: string) => ManagedBotRecord,
-): (input: VaultRequest) => Promise<VaultResponse> {
-  const service = createNativeVaultService({ store, requireBot });
-  return (input) => service.handle(input);
 }

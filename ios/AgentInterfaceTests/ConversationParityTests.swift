@@ -73,13 +73,11 @@ import XCTest
     }
   }
 
-  func testDiscussRoleAppendsToTypedText() {
-    XCTAssertEqual(RoleDiscussion.draft(appendingTo: "", description: nil),
-      "Let's discuss your role. Ask me what I need help with and how I like to work.")
-    XCTAssertEqual(RoleDiscussion.draft(appendingTo: "", description: ""),
-      "Let's discuss your role. Ask me what I need help with and how I like to work.")
-    XCTAssertEqual(RoleDiscussion.draft(appendingTo: "Fence notes", description: "Keeps the ranch running"),
-      "Fence notes\n\nLet's discuss your role: Keeps the ranch running.")
+  func testAnExampleRequestFillsTheDraftAndKeepsWhatWasTyped() {
+    XCTAssertEqual(ExampleRequest.all.count, 3)
+    XCTAssertEqual(ExampleRequest.draft(adding: "Help me plan my week.", to: ""), "Help me plan my week.")
+    XCTAssertEqual(ExampleRequest.draft(adding: "Help me plan my week.", to: "  \n"), "Help me plan my week.")
+    XCTAssertEqual(ExampleRequest.draft(adding: "Help me plan my week.", to: "Fence notes\n"), "Fence notes\n\nHelp me plan my week.")
   }
 
   func testOutgoingHandoffReadsTargetAndMessageFromTheCall() {

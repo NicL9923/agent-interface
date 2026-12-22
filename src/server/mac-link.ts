@@ -2,6 +2,7 @@ import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest }
 import { Deferred, Effect, Exit, Option } from "effect";
 import WebSocket, { type RawData } from "ws";
 import { z } from "zod";
+import macVersion from "../../mac/version.json" with { type: "json" };
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { allowedIdentity, type Config } from "./config.js";
@@ -30,6 +31,22 @@ const CONFIRMATION_WINDOW = 2 * 3600_000;
 export const MAX_FRAME = 8 * 1024 * 1024;
 const SEEN_EVERY = 60_000;
 const QUICK_ACTION_MS = 60_000;
+/** The most assistants a Mac can hold grants for, so the most it is offered. */
+const MAX_OFFERED_ASSISTANTS = 200;
+
+const versionNumbers = (version: string) =>
+  /^\d+(\.\d+){0,3}$/.test(version) ? version.split(".").map(Number) : undefined;
+/** Whether `latest` is a later release than `installed`. Unreadable versions are never called old. */
+export function isNewerVersion(latest: string, installed: string | undefined) {
+  const to = versionNumbers(latest);
+  const from = installed === undefined ? undefined : versionNumbers(installed);
+  if (!to || !from) return false;
+  for (let index = 0; index < Math.max(to.length, from.length); index++) {
+    const difference = (to[index] ?? 0) - (from[index] ?? 0);
+    if (difference) return difference > 0;
+  }
+  return false;
+}
 
 export const abilities = ["files_read", "files_write", "run", "screenshot"] as const;
 export type Ability = (typeof abilities)[number];
@@ -41,6 +58,14 @@ export const actionAbility = {
   screenshot: "screenshot",
 } as const;
 type Action = keyof typeof actionAbility;
+/** Actions that can change the Mac. A run that may not act gets none of them. */
+const changesMac = {
+  run: true,
+  read_file: false,
+  write_file: true,
+  list_dir: false,
+  screenshot: false,
+} satisfies Record<Action, boolean>;
 
 const text = (max: number) => z.string().min(1).max(max);
 const stateSchema = z
@@ -121,6 +146,8 @@ interface Link {
   state?: MacState;
   heard: number;
   seenAt: number;
+  /** The assistant list this Mac was last sent, to send it again only when it changes. */
+  offered?: string;
 }
 interface Pending {
   deviceId: string;
@@ -140,6 +167,8 @@ interface Invocation {
   assistantId: string;
   assistantName?: string;
   scheduled: boolean;
+  /** Whether the session may change things. Required, so no caller can leave it out. */
+  mayAct: boolean;
   device?: string;
   action: "list" | Action;
   args: Record<string, unknown>;
@@ -159,6 +188,8 @@ export function actionTimeout(action: Action, args: Record<string, unknown>) {
 export class MacBroker {
   private readonly links = new Map<string, Link>();
   private readonly pending = new Map<string, Pending>();
+  /** Access notices already sent, one per Mac, assistant and ability until that is allowed. */
+  private readonly requested = new Set<string>();
   private generation = 0;
   private closed = false;
   private readonly scope: ManagedScope = makeManagedScope();
@@ -265,8 +296,16 @@ export class MacBroker {
         link.socket.close(4400, "Unsupported protocol version");
         return;
       }
-      link.state = message.state;
-      this.send(link, { type: "welcome", protocol: PROTOCOL });
+      this.learn(link, message.state);
+      if (message.appVersion) this.store.macs.reported(link.device.id, message.appVersion);
+      const assistants = this.assistantsFor(link.device.userId);
+      const welcome = {
+        type: "welcome",
+        protocol: PROTOCOL,
+        latestVersion: macVersion.MARKETING_VERSION,
+        assistants,
+      };
+      if (this.send(link, welcome) === "sent") link.offered = JSON.stringify(assistants);
       this.touch(link, true);
       return;
     }
@@ -275,7 +314,7 @@ export class MacBroker {
       return;
     }
     if (message.type === "state") {
-      link.state = message.state;
+      this.learn(link, message.state);
       this.touch(link);
       return;
     }
@@ -286,6 +325,60 @@ export class MacBroker {
     this.settle(
       message.id,
       message.ok ? { ok: true, value: message.value } : { ok: false, error: message.error },
+    );
+  }
+
+  private learn(link: Link, state: MacState) {
+    link.state = state;
+    // Once allowed, a later removal makes the same question worth asking again.
+    for (const grant of state.grants)
+      for (const ability of grant.abilities)
+        this.requested.delete(requestKey(link.device.id, grant.assistantId, ability));
+  }
+
+  /** The owner's personal assistants, which their Mac offers when they add one. */
+  private assistantsFor(userId: string) {
+    const bots = this.store.managedBots.listRosterBots();
+    const presentations = this.store.presentations.rosterPresentations(bots.map((bot) => bot.id));
+    return bots
+      .filter((bot) => {
+        const presentation = presentations.get(bot.id);
+        return presentation?.shared === false && presentation.ownerId === userId;
+      })
+      .slice(0, MAX_OFFERED_ASSISTANTS)
+      .map((bot) => ({ id: bot.id, name: bot.name }));
+  }
+
+  private offerAssistants(link: Link) {
+    const assistants = this.assistantsFor(link.device.userId);
+    const offered = JSON.stringify(assistants);
+    if (offered === link.offered) return;
+    if (this.send(link, { type: "assistants", assistants }) === "sent") link.offered = offered;
+  }
+
+  /**
+   * Tells the Mac an assistant was refused for want of a grant, so its Activity list can offer
+   * to allow it. It carries no arguments, grants nothing and is sent once.
+   */
+  private requestAccess(link: Link, request: Invocation, action: Action) {
+    const key = requestKey(link.device.id, request.assistantId, actionAbility[action]);
+    if (this.requested.has(key)) return;
+    this.offerAssistants(link);
+    const notice = {
+      type: "access_requested",
+      assistantId: request.assistantId,
+      assistantName: this.assistantName(request),
+      action,
+      scheduled: request.scheduled,
+    };
+    if (this.send(link, notice) === "sent") this.requested.add(key);
+  }
+
+  private assistantName(request: Invocation) {
+    return (
+      request.assistantName?.trim() ||
+      this.store.managedBots.getManagedBot(request.assistantId)?.name?.trim() ||
+      request.assistantId
     );
   }
 
@@ -321,6 +414,8 @@ export class MacBroker {
         continue;
       }
       if (link.socket.readyState === WebSocket.OPEN) link.socket.ping();
+      // Checked here rather than at each place an assistant is created, renamed, shared or deleted.
+      if (link.state) this.offerAssistants(link);
     }
   }
 
@@ -375,6 +470,13 @@ export class MacBroker {
         ok: true,
         value: { macs: macs.map((mac) => this.describe(mac, request.assistantId)) },
       };
+    // Before the Mac is considered: its "Also when unattended" switch covers every routine of the
+    // assistant, and this one may be reading a stranger's mail.
+    if (changesMac[request.action] && !request.mayAct)
+      return failure(
+        "changes_not_allowed",
+        "Nobody is present in this unattended run, and it is not allowed to make changes, so nothing ran on the Mac. Reading files still works. The assistant's owner can turn on Let this routine sign in and make changes in the routine's settings.",
+      );
     if (!macs.length)
       return failure("no_mac", "No Mac is linked. The user can link one with WildBots for Mac.");
     const choices = (candidates: MacDevice[]) =>
@@ -429,11 +531,13 @@ export class MacBroker {
         "paused",
         `The user paused assistants on ${mac.name}. Try again later or ask them to resume.`,
       );
-    if (!grant?.abilities.includes(ability))
+    if (!grant?.abilities.includes(ability)) {
+      this.requestAccess(link, request, action);
       return failure(
         "not_allowed",
         `${mac.name} does not allow this assistant to ${describeAbility(ability)}. The user can allow it in WildBots for Mac under Assistants.`,
       );
+    }
     if (request.scheduled && !grant.unattended)
       return failure(
         "unattended_not_allowed",
@@ -451,10 +555,7 @@ export class MacBroker {
       return failure("invalid_arguments", "This invocation ID is already in use.");
     if (request.signal?.aborted)
       return failure("cancelled", "The Mac action was cancelled before dispatch.");
-    const assistantName =
-      request.assistantName?.trim() ||
-      this.store.managedBots.getManagedBot(request.assistantId)?.name?.trim() ||
-      request.assistantId;
+    const assistantName = this.assistantName(request);
     const deferred = Deferred.makeUnsafe<LinkOutcome>();
     this.pending.set(request.invocationId, { deviceId: mac.id, deferred });
     const sent = this.send(link, {
@@ -570,6 +671,9 @@ export class MacBroker {
   }
 }
 
+const requestKey = (deviceId: string, assistantId: string, ability: Ability) =>
+  JSON.stringify([deviceId, assistantId, ability]);
+
 const describeAbility = (ability: Ability) =>
   ({
     files_read: "read its files",
@@ -629,6 +733,9 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
         return {
           id: mac.id,
           name: mac.name,
+          ...(isNewerVersion(macVersion.MARKETING_VERSION, mac.appVersion)
+            ? { availableVersion: macVersion.MARKETING_VERSION }
+            : {}),
           model: mac.model ?? null,
           osVersion: mac.osVersion ?? null,
           appVersion: mac.appVersion ?? null,

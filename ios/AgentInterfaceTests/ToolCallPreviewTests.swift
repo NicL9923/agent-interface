@@ -26,9 +26,9 @@ import XCTest
 
   func testEveryConversationReadAsksForPreviews() {
     let store = AppStore(); store.widgetSnapshotURL = nil
-    XCTAssertEqual(store.conversationPath("kitchen helper", query: "turns=20"), "/bots/kitchen%20helper/conversation?turns=20&compactTools=1")
+    XCTAssertEqual(store.conversationPath("kitchen helper", query: "turns=20"), "/bots/kitchen%20helper/conversation?turns=20&compactTools=1&livePreviews=1")
     XCTAssertEqual(NotificationPrefetcher.conversationURL(origin: URL(string: "https://home.example.test")!, botId: "kitchen")?.query,
-                   "turns=20&compactTools=1", "Notification prefetches read previews too")
+                   "turns=20&compactTools=1&livePreviews=1", "Notification prefetches read previews too")
   }
 
   func testOpeningAPreviewReadsItWholeOnceAndNeverAgainThisSession() async throws {
@@ -52,6 +52,18 @@ import XCTest
     // The same call ID in another message is another call.
     _ = await store.openToolCall(preview, messageId: "row-2")
     XCTAssertEqual(reads(server).last, "/api/bots/ranch/tool-calls/call-1?messageId=row-2")
+  }
+
+  func testACallNoSavedMessageHoldsYetIsReadByItsIDAloneAndNotKept() async throws {
+    let server = FakeServer { _ in .init(body: self.wholeBody) }
+    let store = store(server)
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    for row in [Message.liveRowPrefix + "call-1", Message.activityRowPrefix + "call-1"] {
+      let opened = try await store.openToolCall(preview, messageId: row)?.get()
+      XCTAssertNil(opened?.compacted)
+      XCTAssertEqual(store.shownToolCall(preview, messageId: row), preview)
+    }
+    XCTAssertEqual(reads(server), Array(repeating: "/api/bots/ranch/tool-calls/call-1?", count: 2), "No message to name")
   }
 
   func testTwoViewsOpeningTogetherShareOneRead() async throws {

@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import { InvalidInput } from "../shared/errors.js";
 import { httpError } from "./http-error.js";
+import { serverSecretLiterals } from "./server-secrets.js";
 import type { StoreDatabase } from "./store-database.js";
 
 export type SecretScope = { kind: "bot" | "owner" | "household"; id: string };
@@ -41,7 +42,8 @@ export function isReservedSecretName(name: string): boolean {
 }
 
 function extractNestedSecretValues(name: string, rawValue: string): string[] {
-  if (!name.startsWith("login:") && !name.startsWith("mcp:")) return [rawValue];
+  if (!["login:", "mcp:", "provider_key:google:"].some((prefix) => name.startsWith(prefix)))
+    return [rawValue];
   try {
     const parsed = JSON.parse(rawValue) as Record<string, unknown>;
     const values: string[] = [];
@@ -98,16 +100,6 @@ export function resolveSecretWriteScope(
   return { kind: "owner", id: bot.ownerId };
 }
 
-export function redactSecrets(text: string, knownSecretValues: Iterable<string>): string {
-  const values = [...new Set(knownSecretValues)].filter((value) => value.length >= 6);
-  if (!values.length || !text) return text;
-  const pattern = values
-    .sort((a, b) => b.length - a.length)
-    .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-  return text.replace(new RegExp(pattern, "g"), "[REDACTED]");
-}
-
 function associatedData(scope: SecretScope, name: string): Buffer {
   return Buffer.from(JSON.stringify([scope.kind, scope.id, name]));
 }
@@ -125,7 +117,10 @@ export class SecretRepository {
       requireKey = false,
       headnetVault,
     }: {
-      /** High-entropy random key (not a low-entropy passphrase); required in production so backups stay encrypted. */
+      /**
+       * High-entropy random key, not a passphrase. Kept outside the database so a copy of it cannot
+       * open its secrets; without one, a key is generated and stored in the database itself.
+       */
       key?: string;
       /** When true, refuses to fall back to a database-stored key if `key` is unset. */
       requireKey?: boolean;
@@ -155,7 +150,9 @@ export class SecretRepository {
         "WILDBOTS_VAULT_KEY is required so the vault key stays outside the database.",
       );
     if (configured !== undefined && !configured.trim())
-      throw new Error("WILDBOTS_VAULT_KEY must not be empty.");
+      throw new Error(
+        "WILDBOTS_VAULT_KEY must not be empty. On a new install run pnpm run setup to generate it; otherwise restore the original key, or remove the line if the database holds its own.",
+      );
     const saved = read(keyName);
     const key =
       configured === undefined
@@ -413,10 +410,13 @@ export class SecretRepository {
     }
     // A harness may put a tool result in JSON before emitting it as log text.
     const values = [...known].filter((value) => value.length >= 6);
-    return values.flatMap((value) => {
-      const escaped = JSON.stringify(value).slice(1, -1);
-      return escaped === value ? [value] : [value, escaped];
-    });
+    return [
+      ...serverSecretLiterals(),
+      ...values.flatMap((value) => {
+        const escaped = JSON.stringify(value).slice(1, -1);
+        return escaped === value ? [value] : [value, escaped];
+      }),
+    ];
   }
 
   private redactWithRanges(

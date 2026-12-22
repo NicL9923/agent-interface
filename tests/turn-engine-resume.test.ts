@@ -1,0 +1,73 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanupTurnFixtures, turnFixture } from "./turn-engine-fixture.js";
+
+afterEach(cleanupTurnFixtures);
+
+const lost = (session: { fail: (message: string, extra: { resumeFailed: boolean }) => void }) =>
+  session.fail("session not found", { resumeFailed: true });
+const eventually = (check: () => unknown) => vi.waitFor(check, { interval: 5 });
+
+/** A room whose pooled session has already answered once. */
+async function answeredRoom() {
+  const fixture = await turnFixture();
+  const room = await fixture.room();
+  await room.send("Morning?");
+  const pooled = await fixture.driver.session();
+  pooled.complete("Morning.");
+  await eventually(() => expect(room.texts()).toContain("Morning."));
+  await eventually(async () =>
+    expect(
+      await fixture.runtime.groupRequest({ operation: "state", roomId: room.roomId }),
+    ).toMatchObject({ driver_status: { running: false } }),
+  );
+  await room.send("What should we plant?");
+  await fixture.driver.session(0, 2);
+  return { fixture, room, pooled };
+}
+
+describe("a group turn whose session could not be resumed", () => {
+  it("runs again on a fresh session", async () => {
+    const { fixture, room, pooled } = await answeredRoom();
+
+    lost(pooled);
+    const fresh = await fixture.driver.session(1);
+    fresh.complete("Beans.");
+
+    await eventually(() => expect(room.texts().at(-1)).toBe("Beans."));
+    expect(fresh.turns[0]!.text).toBe(pooled.turns[1]!.text);
+    expect(pooled.closed).toBe(true);
+  });
+
+  it("gives up after one fresh session", async () => {
+    const { fixture, room, pooled } = await answeredRoom();
+
+    lost(pooled);
+    lost(await fixture.driver.session(1));
+
+    await eventually(() => expect(room.texts().at(-1)).toMatch(/could not reply/));
+    expect(fixture.driver.opened).toHaveLength(2);
+  });
+
+  it("is not run again after a tool ran", async () => {
+    const { fixture, room, pooled } = await answeredRoom();
+
+    pooled.emit({ type: "tool.started", turnId: pooled.turnId, callId: "1", name: "send_mail" });
+    lost(pooled);
+
+    await eventually(() => expect(room.texts().at(-1)).toMatch(/could not reply/));
+    expect(fixture.driver.opened).toHaveLength(1);
+  });
+});
+
+describe("a routine run whose session could not be resumed", () => {
+  it("runs again on a fresh session", async () => {
+    const fixture = await turnFixture();
+    const routine = await fixture.routine();
+    await routine.run("run-1");
+
+    lost(await fixture.driver.session());
+    (await fixture.driver.session(1)).complete("The brief.");
+
+    await eventually(() => expect(routine.latest()?.status).toBe("completed"));
+  });
+});

@@ -271,6 +271,85 @@ describe("ProviderConnectDialog", () => {
     expect(container.textContent).toContain("Codex CLI could not start device-code login.");
   });
 
+  it("signs in to an assistant account by pasting the code, with no server commands", async () => {
+    const pendingFlow = {
+      flowId: "flow-paste-1234567890abcdef",
+      kind: "paste_code" as const,
+      status: "pending" as const,
+      url: "https://claude.ai/oauth/authorize?state=fixture",
+      message: "Open the link, sign in, then paste the code.",
+      accountId: "acc-new",
+    };
+    vi.mocked(api).mockImplementation(async (path: string) =>
+      path.startsWith("/provider-accounts/flows/")
+        ? (pendingFlow as never)
+        : ({
+            ...overview,
+            signInAccounts: { mine: true, shared: true },
+            methods: overview.methods.map((method) => ({ ...method, accountSignIn: true })),
+          } as never),
+    );
+    vi.mocked(write)
+      .mockResolvedValueOnce({
+        account: { ...overview.accounts[0], id: "acc-new", state: "signed_out" },
+        flow: pendingFlow,
+      })
+      .mockResolvedValueOnce({ ...pendingFlow, message: "Checking the code." });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          harness: "codex",
+          onClose: vi.fn(),
+          onConnected: vi.fn(),
+        }),
+      ),
+    );
+    // The server's own login serves no assistant here, so it is not offered.
+    expect(container.textContent).not.toContain("Use existing Codex sign-in");
+    expect(container.textContent).toContain("Sign in for my assistants");
+    await act(async () =>
+      container.querySelectorAll<HTMLButtonElement>(".provider-method-card").forEach((card) => {
+        if (card.textContent?.includes("Sign in for shared assistants")) card.click();
+      }),
+    );
+    await click("Start sign-in", container);
+    expect(write).toHaveBeenCalledWith(
+      "/provider-accounts",
+      expect.objectContaining({ source: "cli_login", forShared: true }),
+    );
+    expect(vi.mocked(write).mock.calls[0]![1]).not.toHaveProperty("useHostHome");
+    expect(container.querySelector(`a[href="${pendingFlow.url}"]`)).not.toBeNull();
+
+    const input = container.querySelector<HTMLInputElement>(".provider-flow-box input")!;
+    await typeInto(input, "  abc#123 ");
+    await click("Send code", container);
+    expect(write).toHaveBeenLastCalledWith(`/provider-accounts/flows/${pendingFlow.flowId}/code`, {
+      code: "abc#123",
+    });
+    expect(input.value).toBe("");
+    expect(input.disabled).toBe(true);
+  });
+
+  it("says why a subscription cannot be connected when the person has no account", async () => {
+    vi.mocked(api).mockResolvedValue({
+      ...overview,
+      canManageHousehold: false,
+      signInAccounts: { mine: false, shared: false },
+    });
+    await act(async () =>
+      root.render(
+        createElement(ProviderConnectDialog, {
+          harness: "codex",
+          onClose: vi.fn(),
+          onConnected: vi.fn(),
+        }),
+      ),
+    );
+    expect(container.textContent).toContain("Ask whoever runs the server");
+    expect(container.textContent).toContain("OpenAI API key");
+    expect(container.textContent).not.toContain("Start sign-in");
+  });
+
   it("hides isolated CLI sign-in for Antigravity while keeping host sign-in and API key options", async () => {
     vi.mocked(api).mockResolvedValue({
       ...overview,

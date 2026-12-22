@@ -11,6 +11,7 @@ import {
 import { parseCronDeliveryPrefix, stripCronDeliveryPrefix } from "../shared/routine-runs.js";
 import type { Message } from "../shared/types.js";
 import type { redactAgents } from "./bot-access.js";
+import { toolCallFromRow } from "./store-transcripts.js";
 import type { StoreDatabase } from "./store-database.js";
 
 type Redactor = Awaited<ReturnType<typeof redactAgents>>;
@@ -55,7 +56,8 @@ function reply(row: Source): Message | undefined {
   if (row.role !== "assistant" || row.interim || !row.text) return;
   try {
     const origin = row.origin_json === null ? undefined : JSON.parse(row.origin_json);
-    const toolCall = row.tool_call_json === null ? undefined : JSON.parse(row.tool_call_json);
+    const toolCall =
+      row.tool_call_json === null ? undefined : toolCallFromRow(row.tool_call_json, row.text);
     if (row.origin_json !== null && origin?.visibility !== "conversation") return;
     if (row.tool_call_json !== null && typeof toolCall?.name !== "string") return;
     if (

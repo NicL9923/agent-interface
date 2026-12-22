@@ -204,6 +204,14 @@ export function CommandPalette({
         run: () => onView("outputs"),
       },
       {
+        id: "view:lists",
+        group: "Go to",
+        label: "Lists",
+        keywords: ["groceries", "shopping", "household", "shared"],
+        icon: icon("check"),
+        run: () => onView("lists"),
+      },
+      {
         id: "view:find",
         group: "Go to",
         label: "Search & saved",

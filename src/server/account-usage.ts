@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
@@ -158,6 +158,8 @@ export async function installAccountUsageRoutes(
     | {
         now?: () => number;
         providerAccounts?: ProviderAccountsService;
+        /** Lets administrators see the shared assistants' sign-in. */
+        canManageHousehold?: (req: FastifyRequest) => boolean;
         probeNativeUsage?: (
           target: ProviderUsageAccountTarget,
         ) => Promise<ProviderUsageProbeResult>;
@@ -167,6 +169,8 @@ export async function installAccountUsageRoutes(
     typeof nowOrOptions === "function" ? nowOrOptions : (nowOrOptions.now ?? (() => Date.now()));
   const providerAccounts =
     typeof nowOrOptions === "function" ? undefined : nowOrOptions.providerAccounts;
+  const canManageHousehold =
+    typeof nowOrOptions === "function" ? undefined : nowOrOptions.canManageHousehold;
   const probeNative =
     typeof nowOrOptions === "function"
       ? probeNativeAccountUsage
@@ -204,7 +208,7 @@ export async function installAccountUsageRoutes(
     const userId = signedIn(req).id;
     const bots = await visibleBots(runtime, store, userId);
     const visibleIds = new Set(bots.map((bot) => bot.id));
-    const actor = { userId, canManageHousehold: false };
+    const actor = { userId, canManageHousehold: canManageHousehold?.(req) ?? false };
     const overview = await providerAccounts.listOverview(actor, { autoCheck: false });
     const nowIso = new Date(now()).toISOString();
     const cutoff7d = now() - 7 * 86_400_000;

@@ -15,6 +15,7 @@ macOS 14 or later, Swift 6 toolchain (Xcode 16 or later). No third-party package
 | `Sources/WildBotsMac`        | The SwiftUI menu bar app: screens, Keychain, sign-in browser, ScreenCaptureKit, screen lock, sleep assertion, notifications, login item.                                                                                                                    |
 | `Tests/WildBotsMacCoreTests` | XCTest suite, including `SandboxProbeTests`, the adversarial probes that run the real `sandbox-exec`.                                                                                                                                                       |
 | `Sandbox/`                   | Codex's Seatbelt policies, vendored unchanged.                                                                                                                                                                                                              |
+| `version.json`               | App version and build. Raise it with each change here.                                                                                                                                                                                                      |
 | `tools/build-app.sh`         | Builds and signs `build/WildBots.app`.                                                                                                                                                                                                                      |
 | `tools/embed-policies.sh`    | Regenerates the embedded policy constants from `Sandbox/*.sbpl`.                                                                                                                                                                                            |
 
@@ -46,8 +47,7 @@ signature, so they reset on every rebuild. For a build you keep, sign with a Dev
 Application identity:
 
 ```sh
-WILDBOTS_MAC_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
-WILDBOTS_MAC_VERSION=1.0 WILDBOTS_MAC_BUILD=1 tools/build-app.sh
+WILDBOTS_MAC_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" tools/build-app.sh
 ```
 
 The app uses the hardened runtime and is not App Sandboxed: it needs to start `sandbox-exec` and
@@ -73,6 +73,8 @@ Create the `wildbots-notary` profile once with
   write it.
 - Command temporary folders: `$TMPDIR/dev.agentinterface.mac.commands/<uuid>`, one per command,
   deleted when it ends.
+- Exported system root certificates: `~/Library/Caches/dev.agentinterface.mac/ca-roots.pem`,
+  rewritten at each launch.
 
 ## Manual acceptance on the MacBook Pro
 
@@ -86,12 +88,14 @@ Use a Developer ID build so permissions stick, and a staging or local app server
 2. **Folders.** Try to add the home folder, `~/Library`, `/Applications` and `~/.ssh`: each is
    refused with a reason. Add a project folder such as `~/dev/scratch`.
 3. **Grants.** Under Assistants, add a personal assistant (the ones you own are offered after
-   linking; others can be typed by ID). Leave everything off and ask it in a WildBots chat to list
-   the folder: the chat reports `not_allowed`, and Activity shows the request with an **Allow**
+   linking; others can be typed by ID). Before adding it, ask it in a WildBots chat to list the
+   folder: the chat reports `not_allowed`, and Activity shows the request with an **Allow**
    button. Allow files and commands.
 4. **Files and commands.** Ask it to list, read and write a file, and to run `git status` and
    `python3 --version` in the folder. Ask it to `cat ~/.zshrc` and to write outside the folder:
    both fail. Activity shows each action with its command or path and never file contents.
+   Then run `curl -sI https://example.com` and whichever of `node`, `cargo` and `bun` you use:
+   each runs without a certificate warning.
 5. **TCC.** If the folder is in Desktop, Documents or Downloads, macOS asks once for Files and
    Folders access for WildBots; allow it. For screenshots, choose **Allow screen recording…** in
    Options, enable WildBots in System Settings > Privacy & Security > Screen Recording, and quit
@@ -107,9 +111,13 @@ Use a Developer ID build so permissions stick, and a staging or local app server
 9. **Sleep.** Turn on **Keep this Mac awake while plugged in**. On power, `pmset -g assertions`
    lists a PreventUserIdleSystemSleep assertion from WildBots; unplug and it goes away within
    15 seconds. Close the lid without an external display: the Mac sleeps and WildBots shows it
-   offline. Open the lid: it reconnects within seconds.
+   offline at once. Open the lid: it reconnects within seconds.
 10. **Restart.** Turn on **Open at login**, restart and log in: the app reconnects without
     signing in again.
 11. **Revoke.** Revoke the Mac in WildBots Settings > Macs on the iPhone: the app shows that it
     was unlinked, any running command stops, and the Keychain item is gone
     (`security find-generic-password -s dev.agentinterface.mac.link` finds nothing).
+12. **Drive.** Eject and reconnect a shared external drive: its folder recovers within 15 seconds.
+13. **Menu bar.** The icon differs when connected, offline, paused and stopped.
+14. **Damaged journal.** Quit, add junk at the top of `journal.jsonl`, reopen and move it aside.
+15. **Update.** With a newer server version, the menu and Settings > Macs say so.

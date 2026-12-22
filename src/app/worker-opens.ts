@@ -2,7 +2,7 @@ import { useEffect } from "react";
 
 /** What a notification tap can ask an open window to show. */
 export type Destination =
-  | { view: "today" | "outputs" | "find" }
+  | { view: "today" | "outputs" | "find" | "accounts" }
   | { view: "group"; roomId: string }
   | { botId: string; routineId?: string; messageId?: string };
 
@@ -20,7 +20,8 @@ export function destinationOf(value: unknown): Destination | null {
   }
   if (url.origin !== location.origin || url.pathname !== "/") return null;
   const view = url.searchParams.get("view");
-  if (view === "today" || view === "outputs" || view === "find") return { view };
+  if (view === "today" || view === "outputs" || view === "find" || view === "accounts")
+    return { view };
   if (view === "group") {
     const roomId = url.searchParams.get("room");
     return roomId ? { view: "group", roomId } : null;

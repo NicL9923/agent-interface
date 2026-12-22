@@ -1,0 +1,42 @@
+import XCTest
+
+/// Connect Google in Integrations. Debug fixtures stand in for the server and the sign-in window,
+/// so this establishes native behavior and nothing about Google.
+@MainActor final class GoogleFlowTests: XCTestCase {
+  override func setUp() { continueAfterFailure = false }
+
+  private func capture(_ name: String) throws {
+    let screenshot = XCUIScreen.main.screenshot()
+    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
+    }
+  }
+
+  func testConnectingAndDisconnectingGmailAndReadingTheSetupSteps() throws {
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
+    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
+    app.launch()
+    app.openSettingsFromProfileMenu()
+    app.revealInSettings("integrations").tapWhenReady()
+
+    let connect = app.buttons["google.connect.gmail"]
+    XCTAssertTrue(connect.waitForExistence(timeout: 10), app.debugDescription)
+    try capture("ios-google")
+    connect.tapWhenReady()
+    let status = app.staticTexts["google.status.gmail"]
+    XCTAssertTrue(status.wait(until: "label == %@", "Connected as test@localhost.invalid"), app.debugDescription)
+    XCTAssertEqual(app.staticTexts["google.status.calendar"].label, "Not connected")
+    try capture("ios-google-connected")
+    app.buttons["google.disconnect.gmail"].tapWhenReady()
+    XCTAssertTrue(status.wait(until: "label == %@", "Not connected"), app.debugDescription)
+
+    app.buttons["google.setup"].tapWhenReady()
+    XCTAssertTrue(app.staticTexts["google.copyText"].waitForExistence(timeout: 10), app.debugDescription)
+    try capture("ios-google-setup")
+  }
+}

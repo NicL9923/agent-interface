@@ -1,4 +1,5 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { request } from "../client-api";
 import type { DeliverableItem, DeliverableKind } from "../shared/deliverables";
 import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards";
@@ -12,10 +13,11 @@ import { Button } from "./ui/button";
 import { FormMessage } from "./ui/form-message";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
+import { Segmented } from "./ui/segmented";
 
-const FILTERS: { value: "all" | DeliverableKind; label: string }[] = [
-  { value: "all", label: "All outputs" },
-  { value: "view", label: "Interactive views" },
+const FILTERS: { value: "all" | DeliverableKind; label: string; name?: string }[] = [
+  { value: "all", label: "All", name: "All outputs" },
+  { value: "view", label: "Views", name: "Interactive views" },
   { value: "card", label: "Cards & drafts" },
   { value: "file", label: "Files" },
 ];
@@ -34,9 +36,12 @@ function kindLabel(item: DeliverableItem) {
 export function OutputsPanel({
   bootstrap,
   onOpenMessage,
+  backRef,
 }: {
   bootstrap: Bootstrap;
   onOpenMessage: (botId: string, messageId?: string) => void;
+  /** Takes the system Back while an item is open as its own view; false when none is. */
+  backRef?: RefObject<(() => boolean) | null>;
 }) {
   const searchId = useId();
   const [kind, setKind] = useState<"all" | DeliverableKind>(() => {
@@ -104,35 +109,71 @@ export function OutputsPanel({
   const selected = items.find((item) => item.id === selectedId) ?? items[0];
   const filtered = kind !== "all" || Boolean(botId) || Boolean(query.trim());
 
+  // Where the list and preview don't fit side by side, a chosen item opens as its own view. The
+  // container query below decides that, and Back is only displayed there.
+  const [opened, setOpened] = useState(false);
+  const reading = opened && !!selected;
+  const panel = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const listPlace = useRef({ scrollTop: 0, id: "" });
+  const moving = useRef<"item" | "list">(undefined);
+  const open = (id: string) => {
+    listPlace.current = { scrollTop: panel.current?.scrollTop ?? 0, id };
+    moving.current = "item";
+    setSelectedId(id);
+    setOpened(true);
+  };
+  const close = () => {
+    moving.current = "list";
+    setOpened(false);
+  };
+  useImperativeHandle(backRef, () => () => {
+    if (!reading) return false;
+    close();
+    return true;
+  });
+  useLayoutEffect(() => {
+    const step = moving.current;
+    moving.current = undefined;
+    const scroller = panel.current;
+    if (!step || !scroller) return;
+    if (step === "list") {
+      scroller.scrollTop = listPlace.current.scrollTop;
+      scroller
+        .querySelector<HTMLElement>(`[data-output="${CSS.escape(listPlace.current.id)}"]`)
+        ?.focus({ preventScroll: true });
+    } else if (backButton.current && getComputedStyle(backButton.current).display !== "none") {
+      scroller.scrollTop = 0;
+      heading.current?.focus({ preventScroll: true });
+    }
+  }, [opened, selectedId]);
+  const behind = reading ? "@max-[40rem]:hidden" : "";
+
   return (
-    <div className="today-panel outputs-panel min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-12 phone:px-4 phone:pt-5 phone:pb-9">
-      <div className="outputs-content mx-auto grid w-full max-w-[1040px] gap-4">
-        <div className="outputs-toolbar flex flex-wrap items-center justify-between gap-3">
-          <div
-            className="outputs-filter-pills flex flex-wrap gap-1.5"
-            role="tablist"
-            aria-label="Output type"
-          >
-            {FILTERS.map((filter) => (
-              <Button
-                key={filter.value}
-                role="tab"
-                aria-selected={kind === filter.value}
-                className={kind === filter.value ? "primary" : undefined}
-                onClick={() => setKind(filter.value)}
-              >
-                {filter.label}
-              </Button>
-            ))}
+    <div
+      ref={panel}
+      className="today-panel outputs-panel min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-12 phone:px-4 phone:pt-4 phone:pb-9"
+    >
+      <div className="outputs-content @container mx-auto grid w-full max-w-[1040px] gap-4">
+        <div className={`outputs-toolbar flex flex-wrap items-center gap-2 ${behind}`}>
+          <div className="min-w-0 flex-[1_1_17rem]">
+            <Segmented
+              label="Output type"
+              hideLabel
+              value={kind}
+              options={FILTERS}
+              onChange={setKind}
+            />
           </div>
-          <div className="outputs-controls flex flex-wrap items-center gap-2">
+          <div className="outputs-controls flex flex-[1_1_17rem] flex-wrap items-center gap-2 [&>input]:min-w-0 [&>input]:flex-[1_1_7rem] @max-[24rem]:[&>input]:basis-full [&>select]:min-w-0 [&>select]:flex-[1_1_7rem]">
             <label htmlFor={searchId} className="sr-only">
               Search outputs
             </label>
             <Input
               id={searchId}
               type="search"
-              placeholder="Search views, drafts, files…"
+              placeholder="Search outputs"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
             />
@@ -149,11 +190,13 @@ export function OutputsPanel({
               ))}
             </NativeSelect>
             <Button
+              className="min-h-11 min-w-11 flex-none p-0"
               disabled={loading}
               aria-label="Refresh outputs"
+              title="Refresh outputs"
               onClick={() => setRefreshTick((tick) => tick + 1)}
             >
-              <Icon name="refresh" size={16} /> Refresh
+              <Icon name="refresh" size={16} />
             </Button>
           </div>
         </div>
@@ -187,14 +230,18 @@ export function OutputsPanel({
         )}
 
         {items.length > 0 && (
-          <div className="outputs-grid grid items-start gap-4 [grid-template-columns:minmax(220px,300px)_1fr] max-[720px]:grid-cols-1">
-            <ul className="outputs-list m-0 grid list-none gap-1.5 p-0" aria-label="Deliverables">
+          <div className="outputs-grid grid items-start gap-4 [grid-template-columns:minmax(220px,300px)_minmax(0,1fr)] @max-[40rem]:grid-cols-[minmax(0,1fr)]">
+            <ul
+              className={`outputs-list m-0 grid list-none gap-1.5 p-0 ${behind}`}
+              aria-label="Deliverables"
+            >
               {items.map((item) => (
                 <li key={item.id}>
                   <button
                     type="button"
+                    data-output={item.id}
                     className={`outputs-item grid w-full gap-1 rounded-xl border px-3 py-2.5 text-left [&_small]:text-xs [&_small]:text-muted-text [&_strong]:text-[0.9375rem] [&_strong]:[overflow-wrap:anywhere] ${selected?.id === item.id ? "selected border-brand bg-accent-soft" : "border-line bg-raised"}`}
-                    onClick={() => setSelectedId(item.id)}
+                    onClick={() => open(item.id)}
                   >
                     <strong>{item.title}</strong>
                     <small>
@@ -213,15 +260,25 @@ export function OutputsPanel({
 
             {selected && (
               <section
-                className="outputs-preview grid gap-3 rounded-2xl border border-line bg-raised p-4"
+                className={`outputs-preview grid gap-3 rounded-2xl border border-line bg-raised p-4 [overflow-wrap:anywhere] ${reading ? "" : "@max-[40rem]:hidden"}`}
                 aria-label={selected.title}
               >
-                <header className="outputs-preview-header flex items-start justify-between gap-3 [&_h2]:mt-0.5 [&_h2]:mb-0 [&_h2]:text-lg">
+                <Button
+                  ref={backButton}
+                  className="outputs-back hidden min-h-11 items-center gap-1.5 justify-self-start @max-[40rem]:inline-flex"
+                  onClick={close}
+                >
+                  <Icon name="back" size={16} />
+                  Back to list
+                </Button>
+                <header className="outputs-preview-header flex flex-wrap items-start justify-between gap-3 [&_button]:min-h-11 [&_h2]:mt-0.5 [&_h2]:mb-0 [&_h2]:text-lg">
                   <div>
                     <p className="eyebrow">
                       {selected.botName} · {kindLabel(selected)}
                     </p>
-                    <h2>{selected.title}</h2>
+                    <h2 ref={heading} tabIndex={-1}>
+                      {selected.title}
+                    </h2>
                   </div>
                   <Button onClick={() => onOpenMessage(selected.botId, selected.messageId)}>
                     Open in chat

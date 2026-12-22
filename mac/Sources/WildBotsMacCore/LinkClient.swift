@@ -56,6 +56,8 @@ public enum LinkStatus: Equatable, Sendable {
   case connecting
   case linked
   case retrying(at: Date, reason: String)
+  /// macOS announced sleep: the link is closed on purpose until wake.
+  case sleeping
   /// The server refused this Mac in a way retrying cannot fix; reconnecting needs the person.
   case stopped(reason: String)
 }
@@ -88,6 +90,9 @@ public actor LinkClient {
     public var heartbeatTimeout: TimeInterval = 60
     /// Multiplies every backoff delay; tests shrink it.
     public var backoffScale: Double = 1
+    /// How long the Mac may stay awake after announcing sleep before the link reconnects anyway,
+    /// in case the sleep or its wake notification never happens.
+    public var sleepLimit: TimeInterval = 60
     public init() {}
   }
 
@@ -99,6 +104,8 @@ public actor LinkClient {
   private let state: @Sendable () -> MacState
   private let onStatus: @Sendable (LinkStatus) -> Void
   private let onRevoked: @Sendable () -> Void
+  private let onAssistants: @Sendable ([KnownAssistant]) -> Void
+  private let onLatestVersion: @Sendable (String?) -> Void
   private let timing: Timing
 
   private var loop: Task<Void, Never>?
@@ -119,12 +126,15 @@ public actor LinkClient {
   private var wakeRequested = false
   private var sleepToken = 0
   private var revokedByServer = false
+  private var asleep = false
   public private(set) var status: LinkStatus = .unlinked(reason: nil)
 
   public init(
     connector: LinkConnector, credentials: CredentialStore, dispatcher: Dispatcher, journal: InvocationJournal,
     appVersion: String, timing: Timing = Timing(), state: @escaping @Sendable () -> MacState,
-    onStatus: @escaping @Sendable (LinkStatus) -> Void = { _ in }, onRevoked: @escaping @Sendable () -> Void = {}
+    onStatus: @escaping @Sendable (LinkStatus) -> Void = { _ in }, onRevoked: @escaping @Sendable () -> Void = {},
+    onAssistants: @escaping @Sendable ([KnownAssistant]) -> Void = { _ in },
+    onLatestVersion: @escaping @Sendable (String?) -> Void = { _ in }
   ) {
     self.connector = connector
     self.credentials = credentials
@@ -135,12 +145,15 @@ public actor LinkClient {
     self.state = state
     self.onStatus = onStatus
     self.onRevoked = onRevoked
+    self.onAssistants = onAssistants
+    self.onLatestVersion = onLatestVersion
   }
 
   public func start() {
     guard loop == nil else { return }
     failures = 0
     wakeRequested = false
+    asleep = false
     loop = Task { await self.run() }
   }
 
@@ -164,6 +177,8 @@ public actor LinkClient {
   /// heartbeat gives up on it. Actions still running deliver on the new socket; finished results
   /// not yet acknowledged go out after its hello.
   public func nudge() {
+    // A network change while the Mac is going to sleep must not bring the link back.
+    guard !asleep else { return }
     failures = 0
     if socket == nil, let connecting = connectTask {
       restartRequested = true
@@ -185,6 +200,34 @@ public actor LinkClient {
     self.socket = nil
     socketDeviceId = nil
     socket.close(code: 1000)
+  }
+
+  /// macOS is about to sleep: close the link now, so the server answers `mac_offline` at once
+  /// instead of waiting out a silent socket. Running actions finish and report after wake.
+  public func suspendForSleep() {
+    guard loop != nil, !asleep else { return }
+    asleep = true
+    wakeRequested = false
+    generation += 1
+    connectTask?.cancel()
+    connectTask = nil
+    settingUp?.close(code: 1000)
+    settingUp = nil
+    socket?.close(code: 1000)
+    socket = nil
+    socketDeviceId = nil
+    publish(.sleeping)
+    // Cuts a backoff wait short. A wake left pending would instead end the sleep wait at once.
+    wakeUp()
+    wakeRequested = false
+  }
+
+  /// The Mac woke: reconnect at once, replacing whatever socket survived.
+  public func resumeAfterSleep() {
+    guard asleep else { return nudge() }
+    asleep = false
+    failures = 0
+    wakeUp()
   }
 
   /// Tells the server the Mac's state changed (pause, lock, folders, grants).
@@ -213,6 +256,13 @@ public actor LinkClient {
 
   private func run() async {
     while !Task.isCancelled {
+      if asleep {
+        // The suspending clock stands still while the Mac sleeps.
+        await sleep(timing.sleepLimit)
+        if Task.isCancelled { return }
+        asleep = false
+        continue
+      }
       guard let credential = credentials.load(), let url = LinkEndpoint.url(server: credential.server) else {
         publish(.unlinked(reason: nil))
         loop = nil
@@ -222,6 +272,7 @@ public actor LinkClient {
       restartRequested = false
       let code = await session(url: url, credential: credential)
       if Task.isCancelled { return }
+      if asleep { continue }
       let reason: String
       switch code {
       case LinkCloseCode.unsupportedProtocol:
@@ -341,9 +392,11 @@ public actor LinkClient {
       lastActivity = Date()
       let message = LinkCodec.decode(text)
       switch message {
-      case .welcome:
+      case .welcome(_, let latestVersion, let assistants):
         failures = 0
         wakeRequested = false
+        onLatestVersion(latestVersion)
+        if let assistants { onAssistants(assistants) }
         if stateDirty {
           stateDirty = false
           guard await sendCurrentState(on: socket) else { continue }
@@ -373,6 +426,10 @@ public actor LinkClient {
           guard let answer = await dispatcher.handle(message) else { return }
           await self.deliver(id: answer.id, outcome: answer.outcome, deviceId: deviceId)
         }
+      case .assistants(let assistants):
+        onAssistants(assistants)
+      case .accessRequested(let request):
+        dispatcher.recordAccessRequest(request)
       case .ignored:
         continue
       }
@@ -451,7 +508,7 @@ public actor LinkClient {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       wake = continuation
       Task {
-        try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+        try? await Task.sleep(for: .seconds(max(0, seconds)), clock: SuspendingClock())
         self.timerFired(token: token)
       }
     }

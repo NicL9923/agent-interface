@@ -220,7 +220,7 @@ async function serve() {
         } else if (input === "Fail") {
           send({ id, error: { code: -32603, message: "Antigravity quota exceeded" } });
           prompt = undefined;
-        } else if (input === "InlineQuotaError") {
+        } else if (input.endsWith("InlineQuotaError")) {
           send(
             update(
               "agent_message_chunk",

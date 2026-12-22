@@ -141,7 +141,7 @@ import CryptoKit
         let followed = value.conversation
         value.prefetchLikelyChats()
         try await until { server.requestCount("/api/bots/family/conversation") == before + 1 && !value.isPrefetching }
-        XCTAssertEqual(server.conversationQueries.last, "turns=20&compactTools=1", "The same page opening reads")
+        XCTAssertEqual(server.conversationQueries.last, "turns=20&compactTools=1&livePreviews=1", "The same page opening reads")
         XCTAssertEqual(server.requestCount("/api/bots/family/draft"), drafts, "No draft is read or applied")
         XCTAssertEqual(value.selectedBotId, "bot"); XCTAssertEqual(value.conversation, followed)
         XCTAssertEqual(value.draft.text, "Send this"); XCTAssertNil(value.replyAnnouncement)
@@ -765,6 +765,20 @@ import CryptoKit
         api.token = "another-native-session"
         let _: Bootstrap = try await api.get("/bootstrap")
         XCTAssertNil(server.requests.last?.value(forHTTPHeaderField: "If-None-Match"), "A new identity never reuses the previous body")
+    }
+
+    func testAChatReadFromItsFirstMessageOffersTheFirstPagesValidator() async throws {
+        let server = NativeMockServer(), api = client(server); defer { clean(server) }
+        server.serveETags()
+        let opened = "/bots/bot/conversation?turns=20", again = "/bots/bot/conversation?start=message-one"
+        let first: (value: Conversation?, etag: String?) = try await api.changed(opened, since: nil)
+        let unchanged: (value: Conversation?, etag: String?) = try await api.changed(again, since: first.etag, sameBodyAs: opened)
+        XCTAssertEqual(server.requests.last?.value(forHTTPHeaderField: "If-None-Match"), first.etag)
+        XCTAssertNil(unchanged.value, "Nothing to decode or draw again")
+        XCTAssertEqual(server.notModified, 1)
+        // Without a first page named, a path never borrows another's validator.
+        let _: Conversation = try await api.get("/bots/bot/conversation?start=other")
+        XCTAssertNil(server.requests.last?.value(forHTTPHeaderField: "If-None-Match"))
     }
 
     func testAResponseThatArrivesAfterAnIdentityChangeIsNotCached() async throws {

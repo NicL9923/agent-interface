@@ -493,18 +493,71 @@ describe("shared computer", () => {
     expect(container.textContent).not.toContain("You have control");
   });
 
-  it("removes input on lost ownership and prevents taking another household member's lease", async () => {
+  it("removes input on lost ownership and says who took over", async () => {
     const desktop = await connectedDesktop();
     await click("Take over");
     status = { ...status, control: { kind: "human", mine: false, name: "Jordan" } };
     await act(async () => vi.advanceTimersByTimeAsync(3000));
     expect(desktop.viewOnly).toBe(true);
     expect(container.textContent).toContain("Jordan has control");
+    expect(container.textContent).toContain("Jordan took over. You are watching.");
     expect(container.querySelector(".desktop-stage")?.classList.contains("is-controlling")).toBe(
       false,
     );
-    expect(container.textContent).toContain("Take over is available after they hand back.");
-    expect(button("Take over").disabled).toBe(true);
+    status = { ...status, control: { kind: "idle" } };
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(container.textContent).not.toContain("took over");
+  });
+
+  it("takes over from another member only after a second, explicit choice", async () => {
+    status = { ...status, control: { kind: "human", mine: false, name: "Jordan" } };
+    const desktop = await connectedDesktop();
+    const controls = () =>
+      vi.mocked(write).mock.calls.filter(([path]) => path === "/computer/control");
+    await click("Take over");
+    expect(container.textContent).toContain(
+      "Jordan has control. Taking over stops their keyboard and mouse.",
+    );
+    expect(controls()).toEqual([]);
+    await click("Keep watching");
+    expect(container.textContent).not.toContain("Taking over stops");
+    expect(desktop.viewOnly).toBe(true);
+    await click("Take over");
+    await click("Take over anyway");
+    expect(controls()).toEqual([
+      ["/computer/control", { action: "take", viewerId: "viewer-1", override: true }],
+    ]);
+    expect(desktop.viewOnly).toBe(false);
+  });
+
+  it("asks before overriding when someone else took control since the last check", async () => {
+    const desktop = await connectedDesktop();
+    vi.mocked(write).mockImplementationOnce(async () => {
+      status = { ...status, control: { kind: "human", mine: false, name: "Jordan" } };
+      throw new ApiError("Jordan has control of the computer.", 409, "computer_control_held");
+    });
+    await click("Take over");
+    expect(container.textContent).toContain("Jordan has control. Taking over stops");
+    expect(desktop.viewOnly).toBe(true);
+    expect(button("Take over anyway").disabled).toBe(false);
+  });
+
+  it("stops input when the same person moves control to another screen", async () => {
+    const desktop = await connectedDesktop();
+    await click("Take over");
+    status = { ...status, control: { kind: "human", mine: true, viewerId: "viewer-2" } };
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(desktop.viewOnly).toBe(true);
+    expect(container.textContent).toContain("Take over to use it here.");
+    expect(button("Hand back").disabled).toBe(false);
+    expect(container.textContent).not.toContain("took over");
+  });
+
+  it("names the desktop surface for screen readers", async () => {
+    await connectedDesktop();
+    const surface = container.querySelector(".computer-screen")!;
+    expect(surface.getAttribute("role")).toBe("group");
+    expect(surface.getAttribute("aria-label")).toBe("Shared desktop. Watching.");
   });
 
   it("retains the viewer on reopen but resets it after the signed-in identity changes", async () => {

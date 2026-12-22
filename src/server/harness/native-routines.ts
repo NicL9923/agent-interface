@@ -1,14 +1,17 @@
 import type { GroupRoom, RoutineOutput, RoutineResult } from "../../shared/collaboration.js";
 import { NotFound } from "../../shared/errors.js";
 import { excerpt } from "../../shared/event-copy.js";
+import type { UsageSource } from "../../shared/discovery.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import { isSilentAnswer } from "../../shared/main-assistant.js";
 import { formatCronDeliveryPrefix, type RoutineRunStatus } from "../../shared/routine-runs.js";
-import type { FileRef, Routine, RuntimeEvent } from "../../shared/types.js";
+import type { FileRef, Routine, RoutineSaveContext, RuntimeEvent } from "../../shared/types.js";
 import { roomLeaks } from "../collaboration.js";
-import { managedRoutinePrompt } from "../main-assistant.js";
+import { googleServicesFor } from "../google/connections.js";
+import { safeError, type Log } from "../logging.js";
+import { managedRoutineKind, managedRoutinePrompt, managedRunContext } from "../main-assistant.js";
 import { formatRoutineSchedule, parseNativeSchedule } from "../native-routine-schedule.js";
-import { NativeScheduler } from "../scheduler.js";
+import { NativeScheduler, RunSkipped } from "../scheduler.js";
 import {
   assertValidRoutineBody,
   type NativeRoutine,
@@ -18,15 +21,19 @@ import {
 import type { Store } from "../store.js";
 import { filterHarnessEnv } from "./process-spawn.js";
 import { runRoutineScript } from "./routine-script.js";
+import type { WorkAccess } from "./turn-engine.js";
 
 export interface NativeRoutinesServiceOptions {
+  log: Log;
   store: Store;
   runtimeId: string;
   assertOpen: () => void;
   getBot: (id: string) => ManagedBotRecord | undefined;
   requireBot: (id: string) => ManagedBotRecord;
   cwdFor: (bot: ManagedBotRecord) => Promise<string>;
-  effectiveOsUserFor: (bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared">) => string | undefined;
+  effectiveOsUserFor: (
+    bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared" | "ownerId">,
+  ) => string | undefined;
   mergedEnvFor: (
     bot: ManagedBotRecord,
     baseEnv: Record<string, string> | undefined,
@@ -35,23 +42,41 @@ export interface NativeRoutinesServiceOptions {
   redactText: (botId: string, text: string) => string;
   runOneShotPrompt: (
     bot: ManagedBotRecord,
+    source: UsageSource,
     sessionKeyPrefix: string,
     promptText: string,
     signal: AbortSignal,
     modelOverride?: string | null,
     providerOverride?: string | null,
     onArtifacts?: (files: FileRef[]) => void,
+    access?: WorkAccess,
   ) => Promise<string>;
   deliverToGroup: (
     roomId: string,
-    input: { routineId: string; routineName: string; text: string; files?: FileRef[] },
+    input: {
+      routineId: string;
+      routineName: string;
+      text: string;
+      files?: FileRef[];
+      mayAct: boolean;
+    },
   ) => void;
   onDelivered: (botId: string) => void;
 }
 
+/** What a run reads once, as it starts. */
+type RunStart = {
+  meta: ReturnType<Store["nativeRoutines"]["getMeta"]>;
+  rooms: string[];
+};
+
 export interface NativeRoutinesService {
   routines: (botId?: string) => Promise<Routine[]>;
-  saveRoutine: (input: Omit<Routine, "id">, id?: string) => Promise<Routine>;
+  saveRoutine: (
+    input: Omit<Routine, "id">,
+    id?: string,
+    context?: RoutineSaveContext,
+  ) => Promise<Routine>;
   deleteRoutine: (id: string, botId: string) => Promise<void>;
   setRoutineEnabled: (botId: string, routineId: string, enabled: boolean) => Promise<void>;
   stopRoutineRun: (botId: string, routineId: string) => Promise<boolean>;
@@ -75,6 +100,7 @@ function mapRoutineRunStatus(status: NativeRoutineRun["status"]): RoutineRunStat
  * and `NativeScheduler`.
  */
 export function createNativeRoutinesService({
+  log,
   store,
   runtimeId,
   assertOpen,
@@ -88,6 +114,15 @@ export function createNativeRoutinesService({
   deliverToGroup,
   onDelivered,
 }: NativeRoutinesServiceOptions): NativeRoutinesService {
+  /** The script runs on the server, so its routine always says who answers for it. */
+  function scriptOwner(botId: string, authorId: string | undefined): string {
+    const author = authorId ? store.accounts.getUser(authorId) : undefined;
+    if (author) return `Last saved by ${author.name}.`;
+    const bot = store.managedBots.getManagedBot(botId);
+    const owner = bot && !bot.shared ? store.accounts.getUser(bot.ownerId) : undefined;
+    return `${owner ? `${owner.name}'s` : "Shared"} assistant. Who added this script was not recorded.`;
+  }
+
   function toRoutine(routine: NativeRoutine): Routine {
     const roomIds = store.nativeRoutines.getRooms(routine);
     const meta = store.nativeRoutines.getMeta(routine.id);
@@ -106,25 +141,49 @@ export function createNativeRoutinesService({
       quietHours: routine.quietHours,
       missedPolicy: routine.missedPolicy,
       script: routine.scriptCommand,
+      ...(routine.scriptCommand
+        ? { scriptOwner: scriptOwner(routine.botId, meta.scriptAuthorId) }
+        : {}),
       noAgent: routine.scriptCommand !== null && !routine.prompt.trim(),
       roomIds,
       running: routine.lastStatus === "running",
+      allowUnattendedActions: routine.allowUnattendedActions,
       nextRunAt: routine.nextRunAt ? new Date(routine.nextRunAt).toISOString() : undefined,
       lastRunAt: routine.lastRunAt ? new Date(routine.lastRunAt).toISOString() : undefined,
-      lastStatus: routine.lastStatus ? mapRoutineRunStatus(routine.lastStatus) : undefined,
+      lastStatus: routine.lastStatus
+        ? mapRoutineRunStatus(
+            routine.lastStatus === "suppressed" && store.nativeRoutines.lastRunMissed(routine)
+              ? "missed"
+              : routine.lastStatus,
+          )
+        : undefined,
     };
   }
 
   const runArtifacts = new Map<string, FileRef[]>();
+  /** Where each running run posts, decided when it started: what it may read depends on it. */
+  const runRooms = new Map<string, string[]>();
+
+  function failedRoomsOf(runId: string) {
+    const failedRooms = store.nativeRoutines.roomFailures(runId);
+    return failedRooms.length ? { failedRooms } : {};
+  }
 
   async function runRoutinePrompt(
     routine: NativeRoutine,
+    { meta, rooms }: RunStart,
+    runId: string,
     promptText: string,
     signal: AbortSignal,
     onArtifacts?: (files: FileRef[]) => void,
   ): Promise<string> {
     const bot = requireBot(routine.botId);
-    const meta = store.nativeRoutines.getMeta(routine.id);
+    // A group chat reads what it is sent, so those runs never see the owner's Google account.
+    const ownerOnly = bot.shared === false && Boolean(bot.ownerId) && !rooms.length;
+    const markIfReading = () => {
+      if (ownerOnly && googleServicesFor(store, bot.ownerId).length)
+        store.nativeRoutines.markOwnerOnly(runId);
+    };
     const sections: string[] = [];
     if (meta.skills?.length) {
       sections.push(`Use these skills for this routine if applicable: ${meta.skills.join(", ")}.`);
@@ -134,33 +193,63 @@ export function createNativeRoutinesService({
       for (const ref of meta.contextFrom) {
         const targetRoutineId = ref === "self" ? routine.id : ref;
         const latest = store.nativeRoutines.contextOutput(bot.id, targetRoutineId);
-        if (latest) {
-          snippets.push(
-            `Previous run (${ref === "self" ? routine.name : targetRoutineId}):\n${latest.slice(0, 2000)}`,
-          );
-        }
+        if (!latest) continue;
+        // Nor what a run that could see it wrote. Building on that makes this run's output the same.
+        if (latest.ownerOnly && !ownerOnly) continue;
+        if (latest.ownerOnly) store.nativeRoutines.markOwnerOnly(runId);
+        snippets.push(
+          `Previous run (${ref === "self" ? routine.name : targetRoutineId}):\n${latest.text.slice(0, 2000)}`,
+        );
       }
       if (snippets.length) sections.push(snippets.join("\n\n"));
     }
     sections.push(promptText);
-    return runOneShotPrompt(
+    const kind = managedRoutineKind(store, routine);
+    // Before the output is saved, and again after, since the owner may connect Google meanwhile.
+    markIfReading();
+    const output = await runOneShotPrompt(
       bot,
+      kind === "morning-brief" ? "brief" : (kind ?? "routine"),
       `routine-${routine.id}`,
       sections.join("\n\n"),
       signal,
       routine.modelOverride,
       meta.provider ?? null,
       onArtifacts,
+      {
+        // What the run was claimed with, like its prompt. A change applies to the next run.
+        mayAct: routine.allowUnattendedActions,
+        ownerOnly,
+      },
     );
+    markIfReading();
+    return output;
   }
 
   const scheduler = new NativeScheduler(store.nativeRoutines, {
+    log,
     tickIntervalMs: 15_000,
     managedQuietHours: (routine) =>
       store.checkIns.isCheckIn(routine.botId, routine.id) ? { start: "22:00", end: "07:00" } : null,
     executeRun: async (routine, run, signal) => {
       const bot = requireBot(routine.botId);
+      // Read before anything is awaited, so a save during the run cannot change it.
+      const start = {
+        meta: store.nativeRoutines.getMeta(routine.id),
+        rooms: store.nativeRoutines.getRooms(routine),
+      };
+      for (const id of runRooms.keys())
+        if (!store.nativeRoutines.isRunRunning(id)) runRooms.delete(id);
+      runRooms.set(run.id, start.rooms);
       const cwd = await cwdFor(bot);
+      // Run now is a person asking, so only unattended runs stop at the monthly limit. Asked before
+      // the script, which would otherwise act for a reply that never comes. A script on its own
+      // uses no model.
+      const paused =
+        run.trigger !== "manual" &&
+        (!routine.scriptCommand || routine.prompt.trim()) &&
+        store.usage.backgroundPaused(Date.now());
+      if (paused) throw new RunSkipped(paused);
       let scriptOutput = "";
       if (routine.scriptCommand) {
         // The script runs as the assistant's Unix account with only its integration environment.
@@ -175,12 +264,18 @@ export function createNativeRoutinesService({
         scriptOutput = redactText(bot.id, output);
         if (!routine.prompt.trim()) return scriptOutput;
       }
-      const prompt = managedRoutinePrompt(store, routine) ?? routine.prompt;
+      const managed = managedRoutinePrompt(store, routine);
+      const prompt = managed
+        ? `${managed}\n\n${managedRunContext(store, routine, {
+            scheduled: run.trigger !== "manual",
+            now: Date.now(),
+          })}`
+        : routine.prompt;
       const promptText = scriptOutput
         ? `[Script output for routine "${routine.name}"]\n${scriptOutput}\n\n${prompt}`
         : prompt;
       try {
-        return await runRoutinePrompt(routine, promptText, signal, (files) => {
+        return await runRoutinePrompt(routine, start, run.id, promptText, signal, (files) => {
           if (files.length) {
             if (runArtifacts.size > 32) {
               for (const id of runArtifacts.keys()) {
@@ -237,10 +332,20 @@ export function createNativeRoutinesService({
         };
       };
       const sourcePresentation = presentationFor(routine.botId);
-      const roomIds = store.nativeRoutines.getRooms(routine);
+      // Where the run was going when it started, less any chat removed since. One added since
+      // gets the next run.
+      const live = store.nativeRoutines.get(routine.id);
+      const stillChosen = new Set(live ? store.nativeRoutines.getRooms(live) : []);
+      const roomIds = (runRooms.get(run.id) ?? []).filter((id) => stillChosen.has(id));
+      runRooms.delete(run.id);
       for (const roomId of roomIds) {
         const room = store.nativeGroups.getRoom(roomId);
-        if (!room || room.archivedAt !== undefined) continue;
+        const failed = () =>
+          store.nativeRoutines.recordRoomFailure(run.id, roomId, room?.name ?? "a deleted chat");
+        if (!room || room.archivedAt !== undefined) {
+          failed();
+          continue;
+        }
         const groupRoom: GroupRoom = {
           room_id: room.id,
           name: room.name,
@@ -251,36 +356,57 @@ export function createNativeRoutinesService({
             display_name: profile,
           })),
         };
-        if (roomLeaks(sourcePresentation, groupRoom, presentationFor)) continue;
-        deliverToGroup(roomId, {
-          routineId: routine.id,
-          routineName: routine.name,
-          text: visibleText,
-          ...(files?.length ? { files } : {}),
-        });
+        if (roomLeaks(sourcePresentation, groupRoom, presentationFor)) {
+          failed();
+          continue;
+        }
+        // One room that cannot take the post never stops the others: the chat already has the result.
+        try {
+          deliverToGroup(roomId, {
+            routineId: routine.id,
+            mayAct: routine.allowUnattendedActions,
+            routineName: routine.name,
+            text: visibleText,
+            ...(files?.length ? { files } : {}),
+          });
+        } catch (error) {
+          log.warn(
+            { routineId: routine.id, error: safeError(error) },
+            "Could not post a routine result to a group chat",
+          );
+          failed();
+        }
       }
       return true;
     },
     onSettled: (routine, run) => {
       if (run.status === "completed" && !run.delivered) return;
-      if (run.status !== "completed" && run.status !== "failed" && run.status !== "interrupted")
-        return;
-      const body =
+      if (run.status === "running" || run.status === "suppressed") return;
+      const failedRooms = store.nativeRoutines.roomFailures(run.id).length;
+      const said =
         run.status === "completed"
           ? run.outputText
-            ? excerpt(redactText(routine.botId, run.outputText), 240)
-            : undefined
-          : run.error
-            ? redactText(routine.botId, run.error)
-            : undefined;
+          : run.status === "missed"
+            ? run.skipReason
+            : run.error;
+      // The count only: a recipient may not be able to open the room.
+      const body = [
+        failedRooms
+          ? `Couldn't post to ${failedRooms === 1 ? "a group chat" : `${failedRooms} group chats`}.`
+          : "",
+        said ? redactText(routine.botId, said) : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
       const event: RuntimeEvent = {
         id: `${runtimeId}:routine:${run.id}`,
         botId: routine.botId,
         routineId: routine.id,
         runId: run.id,
-        kind: run.status,
+        kind: run.status === "completed" || run.status === "failed" ? run.status : "interrupted",
+        ...(run.status === "missed" && { missed: true }),
         title: routine.name,
-        body,
+        body: body ? excerpt(body, 240) : undefined,
         occurredAt: new Date(run.finishedAt ?? Date.now()).toISOString(),
       };
       store.events.recordEvents([event], store.events.cursor(runtimeId), runtimeId);
@@ -299,12 +425,18 @@ export function createNativeRoutinesService({
         .flatMap(({ id }) => store.nativeRoutines.list(id).map(toRoutine));
     },
 
-    async saveRoutine(input, id) {
+    async saveRoutine(input, id, context) {
       assertOpen();
       const bot = requireBot(input.botId);
       const schedule = parseNativeSchedule(input.schedule);
       const prompt = input.noAgent ? "" : (input.prompt ?? "");
-      const scriptCommand = input.script?.trim() || null;
+      const existing = id === undefined ? undefined : store.nativeRoutines.get(id);
+      if (id !== undefined && existing?.botId !== bot.id) throw new NotFound("Routine not found.");
+      // Omitted means unchanged; null or an empty string removes the script.
+      const scriptCommand =
+        input.script === undefined
+          ? (existing?.scriptCommand ?? null)
+          : input.script?.trim() || null;
       assertValidRoutineBody({
         prompt,
         scriptCommand,
@@ -313,7 +445,7 @@ export function createNativeRoutinesService({
       });
       const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const timestamp = Date.now();
-      if (id === undefined) {
+      if (id === undefined || !existing) {
         const roomIds = [...new Set(input.roomIds ?? [])];
         const created = store.nativeRoutines.create(
           {
@@ -329,6 +461,7 @@ export function createNativeRoutinesService({
             missedPolicy: input.missedPolicy ?? "skip",
             quietHours: input.quietHours ?? null,
             deliverToGroupId: roomIds[0] ?? null,
+            allowUnattendedActions: input.allowUnattendedActions ?? false,
           },
           timestamp,
           {
@@ -337,13 +470,12 @@ export function createNativeRoutinesService({
               provider: input.provider ?? null,
               skills: input.skills,
               contextFrom: input.contextFrom ?? null,
+              scriptAuthorId: context?.scriptAuthorId,
             },
           },
         );
         return toRoutine(created);
       }
-      const existing = store.nativeRoutines.get(id);
-      if (!existing || existing.botId !== bot.id) throw new NotFound("Routine not found.");
       const prevMeta = store.nativeRoutines.getMeta(id);
       const roomIds =
         input.roomIds !== undefined
@@ -371,14 +503,17 @@ export function createNativeRoutinesService({
               : existing.missedPolicy,
           quietHours: input.quietHours !== undefined ? input.quietHours : existing.quietHours,
           deliverToGroupId,
+          allowUnattendedActions: input.allowUnattendedActions,
         },
         timestamp,
         {
           rooms: roomIds,
+          revokeReaders: context?.revokeReaders,
           meta: {
             provider: input.provider !== undefined ? input.provider : prevMeta.provider,
             skills: input.skills !== undefined ? input.skills : prevMeta.skills,
             contextFrom: input.contextFrom !== undefined ? input.contextFrom : prevMeta.contextFrom,
+            scriptAuthorId: context?.scriptAuthorId ?? prevMeta.scriptAuthorId,
           },
         },
       );
@@ -415,13 +550,14 @@ export function createNativeRoutinesService({
         startedAt: new Date(run.startedAt).toISOString(),
         finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
         status: mapRoutineRunStatus(run.status),
-        ...(run.status === "suppressed" && {
+        ...((run.status === "suppressed" || run.status === "missed") && {
           skipReason: run.skipReason ?? "Delivery was suppressed.",
           nextRunAt:
             existing.nextRunAt !== null ? new Date(existing.nextRunAt).toISOString() : undefined,
         }),
         preview: run.outputText ? excerpt(run.outputText) : undefined,
         previewOnly: false,
+        ...failedRoomsOf(run.id),
         error: run.error ?? undefined,
       }));
     },

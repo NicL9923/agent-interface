@@ -75,6 +75,9 @@ export interface CustomMcpInput {
   token?: string;
   scope?: IntegrationScope;
   oauthScopes?: string;
+  /** For a server with no dynamic registration. Household administrators only; never returned. */
+  clientId?: string;
+  clientSecret?: string;
 }
 export type IntegrationOperation =
   | "list"
@@ -94,7 +97,7 @@ export interface IntegrationRequest {
   mcp?: CustomMcpInput;
   scope?: IntegrationScope;
   /** Whether the acting user may modify household-scoped integrations (admin only). */
-  canManageHousehold?: boolean;
+  canManageHousehold: boolean;
   callbackUrl?: string;
   redirectUri?: string;
   /** Forces fresh connection checks instead of reusing recently cached check results. */

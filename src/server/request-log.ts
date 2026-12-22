@@ -44,7 +44,7 @@ export function installRequestLog(
 }
 
 /** What the monitor needs of a Node histogram, so a test can supply the one at the clock's edge. */
-type Histogram = {
+export type EventLoopHistogram = {
   enable(): unknown;
   disable(): unknown;
   reset(): void;
@@ -68,12 +68,12 @@ export class EventLoopMonitor {
       thresholdMs?: number;
       windowMs?: number;
       warnEveryMs?: number;
-      histogram?: Histogram;
+      histogram?: EventLoopHistogram;
     } = {},
   ) {
     this.histogram = options.histogram ?? monitorEventLoopDelay({ resolution: 10 });
   }
-  private histogram: Histogram;
+  private histogram: EventLoopHistogram;
   start() {
     this.histogram.enable();
     this.timer = setInterval(() => this.sample(), this.options.windowMs ?? 10_000);

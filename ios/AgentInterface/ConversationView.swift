@@ -458,6 +458,7 @@ struct ConversationView: View {
   @State var anchorFilled: String?
   /// This assistant's routine runs, placed among the turns by time; see RoutineRuns.swift.
   @State var routineRuns = RoutineRunsFeed()
+  @State var runPlacement = RoutineRunPlacement()
   @State var runUndo = UndoQueue()
   /// Counts taps on the run toast's Undo, for its haptic.
   @State var undoTaps = 0
@@ -470,8 +471,7 @@ struct ConversationView: View {
     guard !routineRuns.runs.isEmpty, let request = routineRunsRequest, request.window == routineRuns.window,
       let conversation = store.conversation else { return [] }
     let hidden = Set((store.currentPreferences?.hiddenRoutineRuns ?? []).filter { $0.botId == bot.id }.map(\.routineId))
-    let shown = RoutineRunRules.shown(routineRuns.runs, conversation: conversation, hidden: hidden)
-    return shown.isEmpty ? [] : RoutineRunRules.place(turnTimes: store.turns.map(\.startedAt), runs: shown)
+    return runPlacement.slots(runs: routineRuns.runs, conversation: conversation, hidden: hidden, turnTimes: store.turns.map(\.startedAt))
   }
   var matches: [FindMatches.Match] {
     FindMatches.merge(loaded: store.transcript?.messages ?? [], query: findQuery,

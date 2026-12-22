@@ -142,6 +142,9 @@ export function MacSettings() {
                     <span className="row-label">{mac.name}</span>
                     {!failed && <small>{macStatus(mac)}</small>}
                     {details && <small>{details}</small>}
+                    {mac.availableVersion && (
+                      <small>Update available: version {mac.availableVersion}</small>
+                    )}
                     {permissions && <small>{permissions}</small>}
                   </span>
                   <Button

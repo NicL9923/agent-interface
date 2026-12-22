@@ -34,6 +34,7 @@ async function setup() {
   await installVaultRoutes(
     app,
     fakeRuntime({ listBots: async () => [botFixture()], vaultRequest }),
+    { canManageHousehold: () => true },
   );
   app.addHook("onClose", async () => store.close());
   return { app, store, vaultRequest, headers: signIn(store, origin, "one") };
@@ -105,6 +106,7 @@ it("uses strict native management contracts and keeps unavailable/errors model b
   expect(s.vaultRequest).toHaveBeenLastCalledWith({
     operation: "add_login",
     profile: "shared",
+    canManageHousehold: true,
     login,
     actor: "one",
   });
@@ -247,6 +249,7 @@ it("validates and forwards named secret add/remove routes without echoing secret
   expect(s.vaultRequest).toHaveBeenLastCalledWith({
     operation: "add_secret",
     profile: "shared",
+    canManageHousehold: true,
     secret: { name: "API_TOKEN", value: canary },
     actor: "one",
   });
@@ -274,6 +277,7 @@ it("validates and forwards named secret add/remove routes without echoing secret
   expect(s.vaultRequest).toHaveBeenLastCalledWith({
     operation: "remove_secret",
     profile: "shared",
+    canManageHousehold: true,
     name: "API_TOKEN",
   });
 
@@ -288,6 +292,7 @@ it("validates and forwards named secret add/remove routes without echoing secret
   expect(s.vaultRequest).toHaveBeenLastCalledWith({
     operation: "remove_secret",
     profile: "shared",
+    canManageHousehold: true,
     name: "API_TOKEN",
     scope: "bot",
     id: "550e8400-e29b-41d4-a716-446655440000",

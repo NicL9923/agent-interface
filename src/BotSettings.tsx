@@ -1,6 +1,7 @@
 import { preparePortrait } from "./portrait-upload";
 import { Dialog, SETTINGS_ROWS_CLASS } from "./components/ui/dialog";
 import { Button } from "./components/ui/button";
+import { CloseButton } from "./components/ui/close-button";
 import { Suspense, useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { stayAlso, useCloseRequest, type SheetClose } from "./app/close-request";
 import type { NativeHarnessKind } from "./shared/harness";
@@ -410,7 +411,7 @@ function LoadedBotSettings({
       setConfirmPersonal(true);
       return;
     }
-    // Sharing your main assistant ends it being main and turns off its check-ins, so that needs a yes too.
+    // Sharing your main assistant ends it being main and turns off its check-ins and morning brief, so that needs a yes too.
     if (
       formDirty &&
       submitted.shared &&
@@ -542,7 +543,7 @@ function LoadedBotSettings({
           .map((selector) => document.querySelector<HTMLElement>(selector))
           .find((control) => control && !control.closest("[inert]")) ?? null
       }
-      className="settings-dialog max-h-[calc(100dvh-30px)] w-[640px] max-w-[calc(100vw-max(15px,env(safe-area-inset-left))-max(15px,env(safe-area-inset-right)))] overflow-clip rounded-[20px] border border-line bg-surface p-0 text-ink shadow-[0_25px_100px_#0004] open:flex open:flex-col backdrop:bg-[#101a1480] backdrop:backdrop-blur-[3px] phone:max-h-[calc(100dvh-max(10px,env(safe-area-inset-top))-max(10px,env(safe-area-inset-bottom)))] phone:max-w-[calc(100vw-max(15px,env(safe-area-inset-left))-max(15px,env(safe-area-inset-right)))] phone:rounded-2xl phone:[&_button]:min-h-[44px] [&>header]:relative [&>header]:z-[1] [&>header]:flex [&>header]:shrink-0 [&>header]:items-center [&>header]:justify-between [&>header]:gap-3 [&>header]:bg-surface [&>header]:px-[26px] [&>header]:pt-6 [&>header]:pb-3.5 phone:[&>header]:p-5 [&>header>.settings-back]:-mr-1 [&>header>div]:min-w-0 [&>header>div]:flex-1 [&>header>div]:[overflow-wrap:anywhere] [&_.catalog-editor+.catalog-editor]:mt-6 [&_.checkbox-label]:min-h-[44px] [&_.settings-section+.settings-section]:mt-7 [&_.settings-section+.settings-section]:border-t [&_.settings-section+.settings-section]:border-line [&_.settings-section+.settings-section]:pt-6 [&_.settings-section>h2]:mt-0 [&_.settings-section>h2]:mb-3 [&_.settings-section>h2]:text-lg [&_h2]:m-0"
+      className="settings-dialog max-h-[calc(100dvh-30px)] w-[640px] max-w-[calc(100vw-max(15px,env(safe-area-inset-left))-max(15px,env(safe-area-inset-right)))] overflow-clip rounded-[20px] border border-line bg-surface p-0 text-ink shadow-[0_25px_100px_#0004] open:flex open:flex-col backdrop:bg-[#101a1480] backdrop:backdrop-blur-[3px] phone:max-h-[calc(100dvh-max(10px,env(safe-area-inset-top))-max(10px,env(safe-area-inset-bottom)))] phone:max-w-[calc(100vw-max(15px,env(safe-area-inset-left))-max(15px,env(safe-area-inset-right)))] phone:rounded-2xl phone:[&_button]:min-h-[44px] [&>header]:relative [&>header]:z-[1] [&>header]:flex [&>header]:shrink-0 [&>header]:items-center [&>header]:gap-3 [&>header]:bg-surface [&>header]:px-[26px] [&>header]:pt-6 [&>header]:pb-3.5 phone:[&>header]:p-5 [&>header>div]:min-w-0 [&>header>div]:flex-1 [&>header>div]:[overflow-wrap:anywhere] [&_.catalog-editor+.catalog-editor]:mt-6 [&_.checkbox-label]:min-h-[44px] [&_.settings-section+.settings-section]:mt-7 [&_.settings-section+.settings-section]:border-t [&_.settings-section+.settings-section]:border-line [&_.settings-section+.settings-section]:pt-6 [&_.settings-section>h2]:mt-0 [&_.settings-section>h2]:mb-3 [&_.settings-section>h2]:text-lg [&_h2]:m-0"
       aria-labelledby="assistant-settings-title"
       onCancel={(event) => {
         if (memorySaving) {
@@ -567,7 +568,8 @@ function LoadedBotSettings({
       }}
     >
       <header>
-        {existing && compactSettings && !atIndex && !loading && (
+        {/* A phone's section goes back to the list, in the place where the list closes. */}
+        {existing && compactSettings && !atIndex && !loading ? (
           <Button
             className="icon-button settings-back"
             aria-label="All settings"
@@ -576,6 +578,12 @@ function LoadedBotSettings({
           >
             <Icon name="back" />
           </Button>
+        ) : (
+          <CloseButton
+            label="Close assistant settings"
+            onClick={requestClose}
+            disabled={memorySaving}
+          />
         )}
         <div>
           <p className="eyebrow">
@@ -588,21 +596,13 @@ function LoadedBotSettings({
           <h2 id="assistant-settings-title" tabIndex={-1}>
             {!existing
               ? step === "look"
-                ? "Name and look"
+                ? "Name and purpose"
                 : "Role and model"
               : compactSettings && !atIndex
                 ? sectionLabel(tab)
                 : savedName}
           </h2>
         </div>
-        <Button
-          className="icon-button"
-          aria-label="Close assistant settings"
-          onClick={requestClose}
-          disabled={memorySaving}
-        >
-          <Icon name="close" />
-        </Button>
       </header>
       {loading ? (
         <div className="settings-content settings-load-state flex min-h-0 flex-1 flex-col items-start gap-4 overflow-auto p-[26px] [scroll-padding-bottom:calc(3rem+44px)] phone:p-5 [&>p]:m-0">
@@ -872,7 +872,9 @@ function LoadedBotSettings({
                 ...(account.harnesses[0] ? { harness: account.harnesses[0] } : {}),
                 credentialId: account.id,
               }));
-              setNotice(`Connected ${account.label}. Save changes to finish.`);
+              setNotice(
+                `Connected ${account.label}. ${existing ? "Save changes" : "Choose Create"} to finish.`,
+              );
               onSaved();
             }}
           />

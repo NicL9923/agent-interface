@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { clearResponseCache } from "../src/client-api";
 import { defaultPreferences, type Bootstrap, type Conversation } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
 import { preferenceServer } from "./helpers/preference-server";
 import { advance, click, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
+import { loadBotMenu } from "../src/app/BotMenu";
 
 // The app runs whole, through the real client API, against a fake server at fetch. A request the
 // test did not configure is recorded and refused, and the test fails on it after it ends.
@@ -73,6 +74,11 @@ const json = (body: unknown) =>
     headers: { "Content-Type": "application/json" },
   });
 
+// The menu code arrives with the page here. bot-menu-ui covers gestures that beat it.
+beforeAll(async () => {
+  await loadBotMenu();
+});
+
 beforeEach(async () => {
   vi.useFakeTimers();
   // Module state outlives a test: each one starts as a fresh page would.
@@ -128,6 +134,7 @@ beforeEach(async () => {
         "GET /bootstrap?roster=lean": signedIn,
         "GET /groups": { supported: false, canSend: false, rooms: [], reason: "Not in this test." },
         "GET /routines": [],
+        "GET /reminders": { you: "one", members: [], reminders: [] },
         "GET /today?pending=1": {
           generatedAt: "2026-11-09T15:00:00Z",
           frontier: "0",
@@ -200,7 +207,9 @@ describe("a notification tapped while the app is open", () => {
 
   it("opens a link to a message at that message, as a search result does", async () => {
     await hear({ type: "OPEN_CHAT", url: "/?bot=ranch&message=ranch-1" });
-    expect(calls).toContain("GET /bots/ranch/conversation?start=ranch-1&compactTools=1");
+    expect(calls).toContain(
+      "GET /bots/ranch/conversation?start=ranch-1&compactTools=1&livePreviews=1",
+    );
   });
 
   it("opens a routine's results over its chat", async () => {

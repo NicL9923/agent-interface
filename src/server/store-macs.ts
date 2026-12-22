@@ -114,6 +114,12 @@ export class MacRepository {
         .run(now, id, userId).changes === 1
     );
   }
+  /** The app version this Mac's latest connection reported. */
+  reported(id: string, appVersion: string) {
+    this.db
+      .prepare("UPDATE mac_devices SET app_version=? WHERE id=? AND revoked_at IS NULL")
+      .run(appVersion, id);
+  }
   seen(id: string, at = Date.now()) {
     this.db
       .prepare("UPDATE mac_devices SET last_seen_at=? WHERE id=? AND revoked_at IS NULL")

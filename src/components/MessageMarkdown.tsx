@@ -128,6 +128,8 @@ interface BlockContext {
   messageId?: string;
   userId?: string;
   unavailable?: boolean;
+  /** A streaming reply draws each list an item at a time, so only the item that grew is drawn again. */
+  itemwise: boolean;
 }
 function PendingCardPlaceholder({ kind }: { kind: "agent-ui" | "wildbots-html" }) {
   const label = kind === "agent-ui" ? "Preparing card…" : "Building interactive view…";
@@ -332,7 +334,9 @@ function CodeBlock({
           {html ? (
             <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
           ) : (
-            <code>{code}</code>
+            // A text node a line while the block grows, so an update lays out its last line alone and a
+            // selection in the lines above stays. The text and its HTML read the same as one node.
+            <code>{finished ? code : code.split(/(?<=\n)/)}</code>
           )}
         </pre>
       </div>
@@ -700,7 +704,10 @@ const MathIsland = memo(function MathIsland({
 function blockNode(block: Block, key: string, context: BlockContext): ReactNode {
   const options: RenderOptions = { breaks: context.breaks };
   if (block.type === "thematicBreak") return <hr key={key} />;
-  if (!needsLive(block)) {
+  const islands = needsLive(block);
+  // Text between the items, as in the static HTML, so copied text keeps one item per line.
+  const between = !islands && context.itemwise && block.type === "list" ? "\n" : null;
+  if (!islands && !between) {
     if (holdsMath(block)) return <MathIsland key={key} block={block} options={options} />;
     return createElement(blockTag(block), {
       key,
@@ -722,7 +729,13 @@ function blockNode(block: Block, key: string, context: BlockContext): ReactNode 
       return createElement(
         blockTag(block),
         { key, ...blockAttributes(block) },
-        block.items.map((item, index) => itemNode(item, block.tight, String(index), context)),
+        block.items.map((item, index) => (
+          // oxlint-disable-next-line react/no-array-index-key -- a parsed tree is immutable and replaced whole, so position is identity
+          <Fragment key={index}>
+            {index ? between : null}
+            {itemNode(item, block.tight, "item", context)}
+          </Fragment>
+        )),
       );
     case "code":
       return <FencedBlock key={key} block={block} context={context} />;
@@ -825,7 +838,69 @@ export function fadeSides(
 }
 
 type TableNode = Extract<Block, { type: "table" }>;
-type TableFormat = "Markdown" | "CSV" | "HTML" | "image";
+const tableFormats = ["Markdown", "CSV", "HTML", "image"] as const;
+type TableFormat = (typeof tableFormats)[number];
+
+/**
+ * One "Copy table" button that opens the formats below it. A native disclosure, which needs no
+ * generated ids, so a streaming reply and its saved copy keep the same markup.
+ */
+function CopyTableMenu({ onChoose }: { onChoose: (format: TableFormat) => void }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  const close = () => {
+    if (menu.current) menu.current.open = false;
+    setOpen(false);
+  };
+  useEffect(() => {
+    if (!open) return;
+    // Below the last message the formats can start out of sight.
+    menu.current?.querySelector("div")?.scrollIntoView?.({ block: "nearest" });
+    const outside = (event: Event) => {
+      if (menu.current?.contains(event.target as Node)) return;
+      menu.current!.open = false;
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [open]);
+  const summary = () => menu.current?.querySelector("summary");
+  return (
+    <details
+      className="markdown-table-copy"
+      ref={menu}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || !menu.current?.open) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+        summary()?.focus();
+      }}
+    >
+      <summary>Copy table</summary>
+      <div>
+        {tableFormats.map((format) => (
+          <button
+            type="button"
+            key={format}
+            onClick={() => {
+              summary()?.focus();
+              close();
+              onChoose(format);
+            }}
+          >
+            Copy as {format}
+          </button>
+        ))}
+      </div>
+    </details>
+  );
+}
 /** Whether this browser can put a PNG on the clipboard. */
 const canCopyImages = () =>
   typeof ClipboardItem !== "undefined" &&
@@ -954,18 +1029,7 @@ function MarkdownTable({ block, options }: { block: TableNode; options: RenderOp
         </div>
       </div>
       <div className="markdown-table-actions">
-        <button type="button" onClick={() => void copy("Markdown")}>
-          Copy as Markdown
-        </button>
-        <button type="button" onClick={() => void copy("CSV")}>
-          Copy as CSV
-        </button>
-        <button type="button" onClick={() => void copy("HTML")}>
-          Copy as HTML
-        </button>
-        <button type="button" onClick={() => void copy("image")}>
-          Copy as image
-        </button>
+        <CopyTableMenu onChoose={(format) => void copy(format)} />
         <span className="markdown-copy-status" role="status">
           {status}
         </span>
@@ -1001,7 +1065,7 @@ class MessageBoundary extends Component<
   { text: string; children: ReactNode },
   { failed: boolean; text: string }
 > {
-  state = { failed: false, text: this.props.text };
+  override state = { failed: false, text: this.props.text };
   static getDerivedStateFromProps(
     props: { text: string },
     state: { failed: boolean; text: string },
@@ -1011,10 +1075,10 @@ class MessageBoundary extends Component<
   static getDerivedStateFromError() {
     return { failed: true };
   }
-  componentDidCatch(error: unknown, info: ErrorInfo) {
+  override componentDidCatch(error: unknown, info: ErrorInfo) {
     reportClientError("render", error, info.componentStack ?? undefined);
   }
-  render() {
+  override render() {
     if (!this.state.failed) return this.props.children;
     return <p className="markdown-fallback">{this.props.text}</p>;
   }
@@ -1034,7 +1098,7 @@ function ParsedReply({
     () => (streaming ? streamingBlocks(props.text) : null),
     [streaming, props.text],
   );
-  const parsed = useParsedBlocks(blocks ?? [props.text], props);
+  const parsed = useParsedBlocks(blocks ?? [props.text], props, streaming);
   return <ReplyPieces parsed={parsed} keyed={!!blocks} bubbles={bubbles} />;
 }
 
@@ -1118,18 +1182,21 @@ function pieceKind(block: Block, tag: string): PieceKind {
  * piece can share a bubble with pieces of other blocks. Prose renders as static HTML islands;
  * code, tables, math, diagrams, cards and first-party images are live React islands.
  */
-export function parseBlock({
-  text,
-  botId,
-  messageId,
-  userId,
-  unavailable,
-  inlineUi = false,
-  live = false,
-  breaks = false,
-  readOnlyCards = false,
-  hideInteractive = false,
-}: MessageMarkdownProps): ReplyPiece[] {
+export function parseBlock(
+  {
+    text,
+    botId,
+    messageId,
+    userId,
+    unavailable,
+    inlineUi = false,
+    live = false,
+    breaks = false,
+    readOnlyCards = false,
+    hideInteractive = false,
+  }: MessageMarkdownProps,
+  itemwise = false,
+): ReplyPiece[] {
   const context: BlockContext = {
     inlineUi,
     live,
@@ -1141,6 +1208,7 @@ export function parseBlock({
     messageId,
     userId,
     unavailable,
+    itemwise,
   };
   const pieces: ReplyPiece[] = [];
   parseMarkdown(text).forEach((block, index) => {
@@ -1188,12 +1256,16 @@ type Parsed = { props: MessageMarkdownProps; pieces: ReplyPiece[] };
  * keeps its very elements while the last one grows, so React skips it, and keeps its nodes and any
  * selection in them, as it did when each block was its own memoized component.
  */
-function useParsedBlocks(texts: string[], props: MessageMarkdownProps): Parsed[] {
+function useParsedBlocks(
+  texts: string[],
+  props: MessageMarkdownProps,
+  itemwise: boolean,
+): Parsed[] {
   const blocks = texts.map((text) => ({ ...props, text }));
   return useCachedMap(
     blocks,
     (old, block) => sameBlock(old.props, block),
-    (block) => ({ props: block, pieces: parseBlock(block) }),
+    (block) => ({ props: block, pieces: parseBlock(block, itemwise) }),
   );
 }
 

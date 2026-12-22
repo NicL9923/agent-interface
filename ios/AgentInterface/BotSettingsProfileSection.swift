@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 // Profile section, creation wizard look step, and avatar/portrait controls for `BotSettingsView`.
 extension BotSettingsView {
-  /// Creation is two short steps in one sheet: name and look, then role and model. Sections that
+  /// Creation is two short steps in one sheet: name and purpose, then role and model. Sections that
   /// need an existing assistant stay hidden until it exists.
   @ViewBuilder var creationContent: some View {
     if let error { ErrorBanner(message: error, dismiss: { self.error = nil }).padding(.horizontal) }
@@ -13,8 +13,14 @@ extension BotSettingsView {
       Section { unavailable(.botConfiguration) }
       if creationStep == .look {
         nameSection
-        avatarPreview
-        avatarControls
+        purposeSection
+        disclosureSection("Change look", open: showLook, identifier: "changeLook") {
+          AvatarView(avatar: avatar, size: 44, name: form.name, forceReducedMotion: true).accessibilityHidden(true)
+        } toggle: { showLook.toggle() }
+        if showLook {
+          avatarPreview
+          avatarControls
+        }
         Section {
           Button { creationStep = .role } label: {
             Text("Next: role and model").frame(maxWidth: .infinity, minHeight: 44)
@@ -38,7 +44,7 @@ extension BotSettingsView {
     Section {
       VStack(alignment: .leading, spacing: 2) {
         Text(creationStep == .look ? "Step 1 of 2" : "Step 2 of 2").font(.subheadline).foregroundStyle(Palette.muted)
-        Text(creationStep == .look ? "Name and look" : "Role and model").font(.title3.bold())
+        Text(creationStep == .look ? "Name and purpose" : "Role and model").font(.title3.bold())
           .accessibilityAddTraits(.isHeader)
       }.accessibilityElement(children: .combine).accessibilityIdentifier("creationStep")
     }.listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
@@ -73,6 +79,33 @@ extension BotSettingsView {
           if value.count > SettingsLimits.name { form.name = String(value.prefix(SettingsLimits.name)) }
         }
     } header: { settingsHeader("Name") }
+  }
+
+  /// Creation asks what the assistant is for in those words; its settings call it the description.
+  var purposeSection: some View {
+    Section {
+      TextField("What is it for?", text: $form.description,
+        prompt: Text("Like planning easy dinners and keeping the shopping list").foregroundColor(Palette.muted), axis: .vertical)
+        .lineLimit(2...4).accessibilityIdentifier("assistantPurpose")
+    } header: { settingsHeader("What is it for?") }
+  }
+
+  /// A row that shows or hides what follows it, for choices most people can leave alone.
+  func disclosureSection(
+    _ title: String, open: Bool, identifier: String, @ViewBuilder leading: () -> some View = { EmptyView() },
+    toggle: @escaping () -> Void
+  ) -> some View {
+    Section {
+      Button(action: toggle) {
+        HStack(spacing: 12) {
+          leading()
+          Text(title).font(.body.weight(.semibold))
+          Spacer(minLength: 8)
+          Image(systemName: open ? "chevron.down" : "chevron.right").font(.footnote.weight(.semibold))
+            .foregroundStyle(Palette.muted).accessibilityHidden(true)
+        }.frame(minHeight: 44).contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityIdentifier(identifier).accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
   }
 
   var descriptionSection: some View {

@@ -1,13 +1,13 @@
-import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { mkdir, mkdtemp, open, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { promisify } from "node:util";
 import type { CredentialSource, NativeHarnessKind } from "../shared/harness.js";
 import type { UsageWindow } from "../shared/account-usage.js";
+import { childEnv, type ChildEnv } from "./child-env.js";
+import { execFileAsync, spawn } from "./child-process.js";
 import { defaultAntigravityProfileDir } from "./harness/antigravity-driver.js";
 import { createClaudeJsonlFramer } from "./harness/claude-driver.js";
 import { resolveLinuxCaBundlePath } from "./harness/driver.js";
@@ -30,9 +30,9 @@ export interface ProviderUsageAccountTarget {
   source: CredentialSource;
   env?: Record<string, string>;
   unsetEnv?: string[];
+  /** The account that holds this sign-in. Its limits are not readable from the server's account. */
+  osUser?: string;
 }
-
-const execFileAsync = promisify(execFile);
 
 const SESSION_MINS = 5 * 60;
 const WEEK_MINS = 7 * 24 * 60;
@@ -124,18 +124,11 @@ function formatCodexPlanName(raw: unknown): string | null {
 }
 
 function buildProbeEnv(
+  driver: NativeHarnessKind,
   overrides?: Record<string, string>,
   unsetEnv?: readonly string[],
-): NodeJS.ProcessEnv {
-  const unset = new Set(unsetEnv ?? []);
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!unset.has(key) && value !== undefined) env[key] = value;
-  }
-  if (overrides) {
-    for (const [key, value] of Object.entries(overrides)) env[key] = value;
-  }
-  return env;
+): ChildEnv {
+  return childEnv({ driver, unset: unsetEnv, values: overrides });
 }
 
 export function parseCodexRateLimitsResponse(raw: unknown): ProviderUsageProbeResult {
@@ -418,7 +411,7 @@ export function parseAntigravityUsageOutput(stdout: string): ProviderUsageProbeR
 }
 
 async function probeCodexUsage(
-  env: NodeJS.ProcessEnv,
+  env: ChildEnv,
   timeoutMs: number,
 ): Promise<ProviderUsageProbeResult> {
   const rpc = openJsonRpcStdio({
@@ -444,19 +437,16 @@ async function probeCodexUsage(
   }
 }
 
-function buildClaudeProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const probeEnv: NodeJS.ProcessEnv = {
-    ...env,
+function buildClaudeProbeEnv(env: ChildEnv): ChildEnv {
+  return env.without("FORCE_CODE_TERMINAL").with({
     ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     CLAUDE_CODE_AUTO_CONNECT_IDE: "0",
     CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL: "1",
-  };
-  delete probeEnv.FORCE_CODE_TERMINAL;
-  return probeEnv;
+  });
 }
 
 async function probeClaudeUsage(
-  env: NodeJS.ProcessEnv,
+  env: ChildEnv,
   timeoutMs: number,
   claudeCommand = "claude",
 ): Promise<ProviderUsageProbeResult> {
@@ -650,27 +640,25 @@ function antigravityQuotaHitResult(
 }
 
 function buildAntigravityUsageEnv(
-  baseEnv: NodeJS.ProcessEnv,
+  overrides: Record<string, string> | undefined,
+  unsetEnv: readonly string[] | undefined,
   usageHome: string | undefined,
-): NodeJS.ProcessEnv {
-  const cleanEnv: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (value === undefined) continue;
-    if (ANTIGRAVITY_STRIPPED_ENV_KEYS.has(key) || key.startsWith("GOOGLE_CLOUD_")) continue;
-    cleanEnv[key] = value;
-  }
-  cleanEnv.SSH_CONNECTION = baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0";
-  cleanEnv.AGY_ACP_FORCE_FILE_STORAGE = "1";
-  cleanEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
-  if (usageHome) {
-    cleanEnv.HOME = usageHome;
-    cleanEnv.USERPROFILE = usageHome;
-  }
-  const caBundle = resolveLinuxCaBundlePath(cleanEnv);
-  if (caBundle) {
-    cleanEnv.SSL_CERT_FILE = caBundle;
-  }
-  return cleanEnv;
+): ChildEnv {
+  const stripped = (key: string) =>
+    ANTIGRAVITY_STRIPPED_ENV_KEYS.has(key) || key.startsWith("GOOGLE_CLOUD_");
+  const env = childEnv({
+    driver: "antigravity",
+    unset: unsetEnv,
+    values: Object.fromEntries(Object.entries(overrides ?? {}).filter(([key]) => !stripped(key))),
+  });
+  const caBundle = resolveLinuxCaBundlePath(env.variables);
+  return env.with({
+    SSH_CONNECTION: env.get("SSH_CONNECTION") || "127.0.0.1 0 127.0.0.1 0",
+    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    ...(usageHome ? { HOME: usageHome, USERPROFILE: usageHome } : {}),
+    ...(caBundle ? { SSL_CERT_FILE: caBundle } : {}),
+  });
 }
 
 /**
@@ -790,7 +778,7 @@ function classifyAntigravityStderr(
 
 async function probeAntigravityUsage(
   profileDir: string,
-  baseEnv: NodeJS.ProcessEnv,
+  signIn: Pick<ProviderUsageAccountTarget, "env" | "unsetEnv">,
   timeoutMs: number,
   options?: { now?: () => number; agyCommand?: string; isolatedProfile?: boolean },
 ): Promise<ProviderUsageProbeResult> {
@@ -802,7 +790,7 @@ async function probeAntigravityUsage(
     staged = undefined;
   }
   try {
-    return await runAntigravityUsageProbe(profileDir, baseEnv, timeoutMs, staged?.home, {
+    return await runAntigravityUsageProbe(profileDir, signIn, timeoutMs, staged?.home, {
       now,
       ...(options?.agyCommand !== undefined ? { agyCommand: options.agyCommand } : {}),
       ...(options?.isolatedProfile !== undefined
@@ -816,7 +804,7 @@ async function probeAntigravityUsage(
 
 async function runAntigravityUsageProbe(
   profileDir: string,
-  baseEnv: NodeJS.ProcessEnv,
+  signIn: Pick<ProviderUsageAccountTarget, "env" | "unsetEnv">,
   timeoutMs: number,
   usageHome: string | undefined,
   options: { now: () => number; agyCommand?: string; isolatedProfile?: boolean },
@@ -832,7 +820,7 @@ async function runAntigravityUsageProbe(
       }
     );
   }
-  const cleanEnv = buildAntigravityUsageEnv(baseEnv, usageHome);
+  const cleanEnv = buildAntigravityUsageEnv(signIn.env, signIn.unsetEnv, usageHome);
   const command = options.agyCommand ?? "agy";
   try {
     const { stdout, stderr } = await execFileAsync(command, ["usage", "--json"], {
@@ -878,12 +866,16 @@ export async function probeNativeAccountUsage(
   const timeoutMs = options?.timeoutMs ?? PROBE_TIMEOUT_MS;
   const now = options?.now ?? Date.now;
 
+  // Never read the server's own login in its place.
+  if (target.osUser && target.source === "cli_login")
+    return { windows: [], unavailableReason: "Limits are not shown for this kind of sign-in." };
+
   if (target.harness === "codex" && target.source === "cli_login") {
-    return probeCodexUsage(buildProbeEnv(target.env, target.unsetEnv), timeoutMs);
+    return probeCodexUsage(buildProbeEnv("codex", target.env, target.unsetEnv), timeoutMs);
   }
   if (target.harness === "claude-code" && target.source === "cli_login") {
     return probeClaudeUsage(
-      buildProbeEnv(target.env, target.unsetEnv),
+      buildProbeEnv("claude-code", target.env, target.unsetEnv),
       timeoutMs,
       options?.claudeCommand,
     );
@@ -892,10 +884,10 @@ export async function probeNativeAccountUsage(
     return probeOpenRouterUsage(target.env.OPENROUTER_API_KEY, timeoutMs, options?.fetchImpl);
   }
   if (target.harness === "antigravity" && target.source === "cli_login") {
-    const baseEnv = buildProbeEnv(target.env, target.unsetEnv);
     const explicitProfileDir = target.env?.GEMINI_HOME?.trim() || undefined;
-    const profileDir = explicitProfileDir || defaultAntigravityProfileDir(baseEnv);
-    return probeAntigravityUsage(profileDir, baseEnv, timeoutMs, {
+    const profileDir =
+      explicitProfileDir || defaultAntigravityProfileDir({ ...process.env, ...target.env });
+    return probeAntigravityUsage(profileDir, target, timeoutMs, {
       now,
       isolatedProfile: Boolean(explicitProfileDir),
       ...(options?.agyCommand !== undefined ? { agyCommand: options.agyCommand } : {}),

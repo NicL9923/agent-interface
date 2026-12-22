@@ -2,9 +2,11 @@
  * Adapted from pingdotgg/t3code, MIT License, Copyright (c) 2026 T3 Tools Inc.
  * See the MIT license notice in codex-driver.ts.
  */
-import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
+import type { SpawnOptionsWithoutStdio } from "node:child_process";
 import { homedir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
+import type { ChildEnv } from "../child-env.js";
+import { spawn } from "../child-process.js";
 import {
   HARNESS_PROCESS_GRACE_MS,
   filterHarnessEnv,
@@ -40,7 +42,7 @@ interface StdioOptions {
   command: string;
   args: readonly string[];
   cwd?: SpawnOptionsWithoutStdio["cwd"];
-  env?: NodeJS.ProcessEnv;
+  env: ChildEnv;
   osUser?: string;
   headlessFileStorage?: boolean;
   requestTimeoutMs?: number;
@@ -181,7 +183,7 @@ export function openJsonRpcStdio(options: StdioOptions) {
       const launched = spawnHarnessProcess(options.command, options.args, {
         cwd: typeof options.cwd === "string" ? options.cwd : process.cwd(),
         osUser: otherUser,
-        env: filterHarnessEnv(options.env),
+        env: filterHarnessEnv(options.env.variables),
         headlessFileStorage: options.headlessFileStorage,
       });
       closeProcess = launched.close;
@@ -605,7 +607,7 @@ interface AcpStdioOptions {
   command: string;
   args: readonly string[];
   cwd?: string;
-  env?: NodeJS.ProcessEnv;
+  env: ChildEnv;
   osUser?: string;
   headlessFileStorage?: boolean;
   requestTimeoutMs?: number;

@@ -44,7 +44,7 @@ export async function runRoutineScript({
       signal.removeEventListener("abort", onAbort);
       return true;
     };
-    const fail = (error: unknown) => {
+    const fail = (error: Error) => {
       if (!settle()) return;
       void close().catch(() => undefined);
       reject(error);

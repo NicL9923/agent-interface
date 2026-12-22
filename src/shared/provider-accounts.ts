@@ -27,6 +27,8 @@ export interface ProviderAccount {
   checkedAt?: string;
   usedBy: number;
   canManage: boolean;
+  /** Under isolation, whose assistants the CLI sign-in was made for. */
+  signInFor?: "mine" | "shared";
 }
 
 export type ProviderUpdateState = "idle" | "running" | "succeeded" | "failed";
@@ -56,6 +58,8 @@ export interface ProviderMethodInfo {
   /** True when the host's default CLI home (~/.codex, ~/.claude, etc.) is already signed in. */
   hostLoginDetected?: boolean;
   hostLoginLabel?: string;
+  /** Under isolation, whether this CLI can sign in to an assistant account from here. */
+  accountSignIn?: boolean;
   /** CLI release check and in-app update capability/status. */
   update?: ProviderUpdateInfo;
 }
@@ -69,6 +73,11 @@ export interface ProviderAccountsOverview {
   accounts: ProviderAccount[];
   methods: ProviderMethodInfo[];
   canManageHousehold: boolean;
+  /**
+   * Present when assistants run as their own Unix accounts: CLI sign-ins are then made in those
+   * accounts. Says which this person can sign in for.
+   */
+  signInAccounts?: { mine: boolean; shared: boolean };
 }
 
 export type ProviderLoginFlow = Pick<
@@ -76,7 +85,7 @@ export type ProviderLoginFlow = Pick<
   "status" | "url" | "userCode" | "message" | "expiresAt"
 > & {
   flowId: string;
-  kind: "device_code" | "host_command" | "connected";
+  kind: "device_code" | "paste_code" | "host_command" | "connected";
   command?: string;
   accountId: string;
 };
@@ -93,6 +102,8 @@ export interface CreateProviderAccountInput {
   envVar?: string;
   /** Reuse the host user's default CLI login (~/.codex, ~/.claude) for `cli_login`. */
   useHostHome?: boolean;
+  /** Under isolation, sign in for shared assistants rather than your own (admin only). */
+  forShared?: boolean;
 }
 
 export interface UpdateProviderAccountInput {

@@ -18,8 +18,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildRemoteScript } from "../scripts/deploy.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const DEPLOY_SCRIPT = join(REPO_ROOT, "scripts", "deploy.ts");
@@ -78,7 +80,22 @@ describe("scripts/deploy.ts", () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
+  /** A `gh` that logs its arguments and answers with GH_CHECK_RUNS, by default one passing run. */
+  function installGh() {
+    makeExecutable(
+      join(binDir, "gh"),
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(logFile)}, "gh " + process.argv.slice(2).join(" ") + "\\n");
+if (process.env.GH_FAILS) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
+const passed = [{ id: 1, status: "completed", conclusion: "success", app: { slug: "github-actions" } }];
+console.log(JSON.stringify({ check_runs: JSON.parse(process.env.GH_CHECK_RUNS || "null") || passed }));
+`,
+    );
+  }
+
   function installFakes(healthBody = '{"ok":true}'): NodeJS.ProcessEnv {
+    installGh();
     makeExecutable(
       join(binDir, "scp"),
       `#!/usr/bin/env node
@@ -209,6 +226,66 @@ fi
       .split("\n")
       .filter((line) => line.startsWith("systemctl --user restart")).length;
 
+  const checkRun = (id: number, conclusion: string | null, slug = "github-actions") => ({
+    id,
+    status: conclusion ? "completed" : "in_progress",
+    conclusion,
+    app: { slug },
+  });
+
+  it.each([
+    ["no run", [], 'has no "Required checks" run on GitHub'],
+    ["a run another app posted", [checkRun(1, "success", "other-app")], 'has no "Required checks"'],
+    ["a run still going", [checkRun(1, null)], '"Required checks" is in_progress'],
+    ["a failed run", [checkRun(1, "failure")], "it ended with failure"],
+    ["a cancelled run", [checkRun(1, "cancelled")], "it ended with cancelled"],
+    [
+      "a failed re-run after a pass",
+      [checkRun(1, "success"), checkRun(2, "failure")],
+      "it ended with failure",
+    ],
+  ])("changes nothing for a commit with %s", (_name, runs, reason) => {
+    const env = { ...installFakes(), GH_CHECK_RUNS: JSON.stringify(runs) };
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(reason);
+    expect(result.stderr).toContain("--allow-unchecked");
+    expect(readlinkSync(join(remoteRoot, "current"))).toBe(prevRelease);
+    expect(existsSync(join(remoteRoot, "staging"))).toBe(false);
+  });
+
+  it("refuses when gh cannot say, and deploys a passing re-run of the exact commit", () => {
+    const env = installFakes();
+    const refused = spawnSync(TSX_BIN, deployArgs(), {
+      env: { ...env, GH_FAILS: "1" },
+      encoding: "utf8",
+    });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("could not be checked with gh: gh: Not Found (HTTP 404)");
+
+    const runs = [checkRun(2, "success"), checkRun(1, "failure")];
+    const result = spawnSync(TSX_BIN, deployArgs(), {
+      env: { ...env, GH_CHECK_RUNS: JSON.stringify(runs) },
+      encoding: "utf8",
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+    expect(readFileSync(logFile, "utf8")).toContain(
+      `gh api --method GET repos/{owner}/{repo}/commits/${sha}/check-runs -f check_name=Required checks`,
+    );
+  });
+
+  it("deploys an unchecked commit only when told to, and says so", () => {
+    const env = { ...installFakes(), GH_CHECK_RUNS: "[]" };
+    const result = spawnSync(TSX_BIN, [...deployArgs(), "--allow-unchecked"], {
+      env,
+      encoding: "utf8",
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toContain("without looking at its GitHub checks");
+    expect(readFileSync(logFile, "utf8")).not.toContain("gh api");
+  });
+
   it("checks the pinned Bun before the swap and leaves no staging file behind", () => {
     const env = installFakes('{"ok":true}');
     const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
@@ -226,6 +303,46 @@ fi
     expect(restartCount()).toBe(0);
     expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
     expect(readdirSync(join(remoteRoot, "staging"))).toEqual([]);
+  });
+
+  it("stops before the swap when an assistant account may not run the incoming Bun", () => {
+    const env = installFakes('{"ok":true}');
+    mkdirSync(join(remoteRoot, "shared"));
+    writeFileSync(
+      join(remoteRoot, "shared", "app.env"),
+      "WILDBOTS_SHARED_OS_USER=wb-shared\nWILDBOTS_MEMBER_OS_USERS=a@example.test=wb-a, b@example.test=wb-b\n",
+    );
+    // Sudo refuses whichever account is named in SUDO_REFUSES, as for a Bun with no rule.
+    makeExecutable(
+      join(binDir, "sudo"),
+      `#!/usr/bin/env bash
+echo "sudo $*" >> ${JSON.stringify(logFile)}
+[ "$3" != "\${SUDO_REFUSES:-}" ]
+`,
+    );
+    const refused = spawnSync(TSX_BIN, deployArgs(), {
+      env: { ...env, SUDO_REFUSES: "wb-b" },
+      encoding: "utf8",
+    });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("cannot run Bun 9.9.9 as wb-b");
+    expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+    expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+    expect(readFileSync(logFile, "utf8")).not.toContain("restart");
+
+    const allowed = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(allowed.status, allowed.stdout + allowed.stderr).toBe(0);
+    const calls = readFileSync(logFile, "utf8");
+    for (const account of ["wb-shared", "wb-a", "wb-b"])
+      expect(calls).toContain(`sudo -n -u ${account} -- ${realpathSync(pinnedBun)} -e 0`);
+  });
+
+  it("asks sudo nothing when assistants have no accounts of their own", () => {
+    const env = installFakes('{"ok":true}');
+    runningWork(0);
+    makeExecutable(join(binDir, "sudo"), "#!/usr/bin/env bash\nexit 1\n");
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it("rolls back automatically when health check fails and reports a rollback that is not healthy", () => {
@@ -398,6 +515,114 @@ process.exit(process.env.FAIL_BACKUP ? 1 : 0);
     expect(readdirSync(join(remoteRoot, "releases")).sort()).toEqual(beforeReleases);
   });
 
+  /** A live database as the previous release left it, with replies and a routine in progress. */
+  function runningWork(running: number) {
+    mkdirSync(join(remoteRoot, "shared"), { recursive: true });
+    const database = join(remoteRoot, "shared", "app.sqlite");
+    const db = new DatabaseSync(database);
+    db.exec("CREATE TABLE bot_queue(status); CREATE TABLE native_routine_runs(status);");
+    // What the backup tool looks for before it takes a file for the household's database.
+    for (const table of ["users", "sessions", "metadata", "managed_bots", "transcript_messages"])
+      db.exec(`CREATE TABLE ${table}(id)`);
+    db.exec("INSERT INTO bot_queue VALUES('completed'),('queued')");
+    for (let i = 0; i < running; i++)
+      db.prepare(`INSERT INTO ${i ? "bot_queue" : "native_routine_runs"} VALUES('running')`).run();
+    db.close();
+    writeFileSync(
+      join(remoteRoot, "shared", "app.env"),
+      `APP_DATABASE=${database}\nAPP_BACKUP_DIR=${join(remoteRoot, "backups")}\n`,
+    );
+    return database;
+  }
+
+  it("warns that the restart interrupts replies in progress, and deploys", () => {
+    const env = installFakes('{"ok":true}');
+    runningWork(2);
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toContain("will interrupt 2 reply or routine run(s)");
+    expect(restartCount()).toBe(1);
+  });
+
+  it("says nothing when no reply is running", () => {
+    const env = installFakes('{"ok":true}');
+    runningWork(0);
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).not.toContain("interrupt");
+  });
+
+  it("waits for replies to finish when asked, then deploys", () => {
+    const env = installFakes('{"ok":true}');
+    const database = runningWork(1);
+    // The wait's first sleep is when the reply finishes.
+    makeExecutable(
+      join(binDir, "sleep"),
+      `#!/usr/bin/env node
+const { DatabaseSync } = require("node:sqlite");
+new DatabaseSync(${JSON.stringify(database)}).exec("DELETE FROM native_routine_runs");
+`,
+    );
+    const result = spawnSync(TSX_BIN, [...deployArgs(), "--wait-for-replies", "60"], {
+      env,
+      encoding: "utf8",
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("Waiting for 1 reply");
+    expect(restartCount()).toBe(1);
+  });
+
+  it("changes nothing when replies outlast the wait", () => {
+    const env = installFakes('{"ok":true}');
+    runningWork(1);
+    const result = spawnSync(TSX_BIN, [...deployArgs(), "--wait-for-replies", "1"], {
+      env,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("nothing was changed");
+    expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+    expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+    expect(existsSync(logFile) && readFileSync(logFile, "utf8")).not.toContain("restart");
+  });
+
+  it("deploys with a warning when it cannot check for replies, unless asked to wait", () => {
+    const env = installFakes('{"ok":true}');
+    writeFileSync(runningWork(0), "not a database");
+    const waiting = spawnSync(TSX_BIN, [...deployArgs(), "--wait-for-replies", "60"], {
+      env,
+      encoding: "utf8",
+    });
+    expect(waiting.status).toBe(1);
+    expect(waiting.stderr).toContain("nothing was changed");
+    expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stderr).toContain("could not check for replies");
+  });
+
+  it("takes the pre-deploy copy with the incoming release's tool, apart from daily history", () => {
+    mkdirSync(join(repo, ".agents", "tools"), { recursive: true });
+    for (const name of ["backup-app.mjs", "backup-lib.mjs"])
+      copyFileSync(join(REPO_ROOT, ".agents", "tools", name), join(repo, ".agents", "tools", name));
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "tools"], { cwd: repo });
+    const env = installFakes('{"ok":true}');
+    runningWork(0);
+    const args = deployArgs().filter((arg) => arg !== "--skip-backup");
+    const result = spawnSync(TSX_BIN, args, { env, encoding: "utf8" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(readdirSync(join(remoteRoot, "backups", "predeploy"))).toHaveLength(1);
+    expect(readdirSync(join(remoteRoot, "backups", "daily"))).toEqual([]);
+  });
+
+  it("rejects a wait that is not a whole number of seconds", () => {
+    const result = spawnSync(TSX_BIN, [DEPLOY_SCRIPT, "--wait-for-replies", "soon"], {
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(2);
+  });
+
   it("removes the failed release directory after rollback restart succeeds", () => {
     const env = { ...installFakes('{"ok":false}'), HEALTH_AFTER_ROLLBACK: "1" };
     makeExecutable(join(binDir, "sleep"), "#!/usr/bin/env bash\nexit 0\n");
@@ -409,7 +634,7 @@ process.exit(process.env.FAIL_BACKUP ? 1 : 0);
     expect(readdirSync(remoteRoot)).not.toContain("current.rollback");
   });
 
-  it("cleans up current.next and the staged release if mv fails before SWAPPED=1", () => {
+  it("cleans up current.next and the staged release if the swap itself fails", () => {
     const env = installFakes('{"ok":true}');
     const realMv = execFileSync("which", ["mv"], { encoding: "utf8" }).trim();
     makeExecutable(
@@ -430,6 +655,169 @@ exec ${JSON.stringify(realMv)} "$@"
     expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
     expect(readdirSync(remoteRoot)).not.toContain("current.next");
     expect(restartCount()).toBe(0);
+  });
+
+  describe("an interrupted remote script", () => {
+    /**
+     * The generated script itself, under fakes that signal it. `hooks` are lines of bash, each run
+     * from inside one of the fake tools. "$SCRIPT" is the script's shell, which leads its own
+     * process group, so `-$SCRIPT` signals everything it started, as closing a session does.
+     */
+    function start(hooks: { health?: string; build?: string; swap?: string; restart?: string }) {
+      const env = installFakes();
+      const current = JSON.stringify(join(remoteRoot, "current"));
+      const previous = JSON.stringify(prevRelease);
+      const realMv = execFileSync("which", ["mv"], { encoding: "utf8" }).trim();
+      const fake = (name: string, body: string) =>
+        makeExecutable(join(binDir, name), `#!/usr/bin/env bash\n${body}\n`);
+      fake("sleep", "exit 0");
+      // Healthy only while the previous release is current, unless a hook answers for the new one.
+      fake(
+        "curl",
+        `if [ ${current} -ef ${previous} ]; then echo '{"ok":true}'; exit 0; fi
+${hooks.health ?? ""}
+echo '{"ok":false}'`,
+      );
+      fake(
+        "systemctl",
+        `echo "systemctl $*" >> ${JSON.stringify(logFile)}
+if [ ${current} -ef ${previous} ]; then
+  :
+  ${hooks.restart ?? ""}
+fi`,
+      );
+      fake("pnpm", `mkdir -p dist/client/assets\n${hooks.build ?? ""}`);
+      fake(
+        "mv",
+        `${JSON.stringify(realMv)} "$@"
+case "$*" in *current.next*)
+  :
+  ${hooks.swap ?? ""}
+;; esac`,
+      );
+      const staging = join(remoteRoot, "staging");
+      mkdirSync(staging);
+      const tarballRemote = join(staging, "release.tar.gz");
+      execFileSync("git", ["archive", "--format=tar.gz", "-o", tarballRemote, "HEAD"], {
+        cwd: repo,
+      });
+      const script = buildRemoteScript({
+        remoteRoot,
+        releaseName: "release-next",
+        tarballRemote,
+        service: "agent-interface.service",
+        healthUrl: "http://127.0.0.1:1/health",
+        skipBackup: true,
+        keepReleases: 5,
+        waitForRepliesSeconds: 0,
+      });
+      const child = spawn("bash", ["--norc", "-c", "export SCRIPT=$$; exec bash -s"], {
+        env: { ...env, HOME: tmp },
+        detached: true,
+      });
+      let output = "";
+      for (const stream of [child.stdout, child.stderr])
+        stream.on("data", (chunk) => (output += chunk));
+      child.stdin.end(script);
+      const done = new Promise<{ status: number | null; output: string }>((resolve) =>
+        child.on("close", (status) => resolve({ status, output })),
+      );
+      return { child, done };
+    }
+    const next = () => join(remoteRoot, "releases", "release-next");
+    const expectRolledBack = () => {
+      expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+      expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+      expect(readdirSync(remoteRoot)).not.toContain("current.rollback");
+      // The new release's one start, and one rollback.
+      expect(restartCount()).toBe(2);
+    };
+
+    it.each([
+      ["TERM", "the script", '"$SCRIPT"'],
+      ["HUP", "the script", '"$SCRIPT"'],
+      ["INT", "the script", '"$SCRIPT"'],
+      ["TERM", "everything it runs", '-- "-$SCRIPT"'],
+      ["HUP", "everything it runs", '-- "-$SCRIPT"'],
+    ])("rolls back once on %s to %s during the health wait", async (signal, _to, target) => {
+      const run = start({ health: `trap '' ${signal}; kill -${signal} ${target}` });
+      const { status, output } = await run.done;
+      expect(output).toContain("rolling back");
+      expect(status, output).toBe(1);
+      expectRolledBack();
+    });
+
+    it("rolls back when the signal arrives as the release goes live", async () => {
+      const run = start({ swap: 'kill -TERM "$SCRIPT"' });
+      const { status, output } = await run.done;
+      expect(status, output).toBe(1);
+      expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+      expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+      expect(restartCount()).toBe(1);
+    });
+
+    it("finishes the rollback when a second signal arrives during it", async () => {
+      const run = start({
+        health: 'kill -TERM "$SCRIPT"',
+        restart: 'trap "" HUP INT TERM; kill -HUP "$SCRIPT"; kill -TERM "$SCRIPT"',
+      });
+      const { status, output } = await run.done;
+      expect(status, output).toBe(1);
+      expectRolledBack();
+    });
+
+    it("changes nothing when interrupted before the release goes live", async () => {
+      const run = start({ build: 'kill -TERM "$SCRIPT"' });
+      const { status, output } = await run.done;
+      expect(status, output).toBe(143);
+      expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+      expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+      expect(existsSync(logFile)).toBe(false);
+    });
+
+    it("keeps a release that passed its health check, whatever arrives afterwards", async () => {
+      // The pruning step is the first thing after the check.
+      makeExecutable(
+        join(binDir, "node"),
+        `#!/usr/bin/env bash
+if [ "$1" = - ]; then kill -TERM "$SCRIPT"; fi
+exec ${JSON.stringify(process.execPath)} "$@"
+`,
+      );
+      const run = start({ health: `echo '{"ok":true}'; exit 0` });
+      const { status, output } = await run.done;
+      expect(output).toContain("Health check passed");
+      expect(status, output).toBe(143);
+      expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(next()));
+      expect(restartCount()).toBe(1);
+    });
+
+    /** A lost SSH session sends no signal to the remote script: its next write fails. */
+    async function loseConnection(healthy: boolean) {
+      const waiting = join(tmp, "waiting");
+      const resume = join(tmp, "resume");
+      execFileSync("mkfifo", [resume]);
+      const run = start({
+        health: `if [ ! -e ${JSON.stringify(waiting)} ]; then touch ${JSON.stringify(waiting)}; read -r _ < ${JSON.stringify(resume)}; fi
+${healthy ? `echo '{"ok":true}'; exit 0` : ""}`,
+      });
+      await vi.waitFor(() => expect(existsSync(waiting)).toBe(true), { timeout: 10_000 });
+      run.child.stdout.destroy();
+      run.child.stderr.destroy();
+      writeFileSync(resume, "go\n");
+      await run.done;
+    }
+
+    it("still rolls back an unhealthy release after the connection is lost", async () => {
+      await loseConnection(false);
+      expectRolledBack();
+    });
+
+    it("keeps a healthy release after the connection is lost", async () => {
+      await loseConnection(true);
+      expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(next()));
+      expect(restartCount()).toBe(1);
+    });
   });
 
   it("ignores broken symlinks and non-directories while pruning old releases", () => {

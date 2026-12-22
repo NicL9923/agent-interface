@@ -94,6 +94,24 @@ import SwiftUI
     XCTAssertTrue(ExplicitLoginRequest(label: "KVM", purpose: "Why", profile: "patch").answerable(by: "two"))
     XCTAssertNil(try JSONDecoder().decode(SecureRequest.self, from: Data(#"{"epoch":"e","sessionId":"s","method":"vault.save_login","origin":"https://a.test","site":"a.test"}"#.utf8)).explicit)
   }
+  func testCodeRequestKeepsTheServerHostApartFromTheAssistantsWordsAndBelongsToItsRequester() throws {
+    let json = #"{"epoch":"e","sessionId":"s","method":"vault.code","origin":"https://login.bank.test","site":"login.bank.test","description":"Grocery pickup","requestedBy":{"id":"one","name":"One"}}"#
+    let code = try JSONDecoder().decode(SecureRequest.self, from: Data(json.utf8))
+    XCTAssertEqual(code.site, "login.bank.test"); XCTAssertEqual(code.description, "Grocery pickup")
+    XCTAssertEqual(code.requester?.name, "One")
+    XCTAssertTrue(code.answerable(by: "one")); XCTAssertFalse(code.answerable(by: "two"))
+    let older = try JSONDecoder().decode(SecureRequest.self, from: Data(#"{"epoch":"e","sessionId":"s","method":"vault.code","site":"Grocer"}"#.utf8))
+    XCTAssertNil(older.requester); XCTAssertTrue(older.answerable(by: "anyone"))
+  }
+  func testSecretRequestBelongsToTheMemberWhoseTaskAskedForIt() throws {
+    let json = #"{"epoch":"e","sessionId":"s","method":"secret","envVar":"WEATHER_KEY","prompt":"Weather API key","requestedBy":{"id":"one","name":"One"}}"#
+    let secret = try JSONDecoder().decode(SecureRequest.self, from: Data(json.utf8))
+    XCTAssertEqual(secret.requester?.name, "One")
+    XCTAssertTrue(secret.answerable(by: "one")); XCTAssertFalse(secret.answerable(by: "two"))
+    XCTAssertEqual(secret.waitingNotice, "Waiting for One. Only they can enter or cancel this secret.")
+    let older = try JSONDecoder().decode(SecureRequest.self, from: Data(#"{"epoch":"e","sessionId":"s","method":"secret","envVar":"WEATHER_KEY","prompt":"Weather API key"}"#.utf8))
+    XCTAssertNil(older.requester); XCTAssertTrue(older.answerable(by: "anyone"))
+  }
   func testCancellationOmitsAllEnteredCredentialFields() async throws {
     let client = api(); _ = try await client.answerSecureRequest(botId: "bot", requestId: "request", answer: SecureRequestAnswer(request: request(), identifier: "fixture-parent", value: "fixture-password", cancel: true))
     let payload = try body(); XCTAssertEqual(Set(payload.keys), ["epoch", "sessionId", "method", "cancel"]); XCTAssertEqual(payload["cancel"] as? Bool, true)

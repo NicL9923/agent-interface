@@ -20,6 +20,7 @@
         "script": null,
         "noAgent": false,
         "running": false,
+        "allowUnattendedActions": true,
         "nextRunAt": "2026-10-02T12:00:00.000Z",
         "lastRunAt": "2026-10-01T12:00:00.000Z",
         "lastStatus": "succeeded"
@@ -124,8 +125,8 @@
       {
         "id": "harness:routine:00000000-0000-4000-8000-000000000002",
         "botId": "household",
-        "runId": "00000000-0000-4000-8000-000000000002",
         "routineId": "00000000-0000-4000-8000-000000000001",
+        "runId": "00000000-0000-4000-8000-000000000002",
         "kind": "completed",
         "title": "Morning brief",
         "body": "Five dinners and a grocery list.",

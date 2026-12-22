@@ -1,35 +1,24 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { asciiBundle } from "./ascii-bundle.mjs";
+import { ensurePinnedBun } from "./pinned-bun.mjs";
 
 const root = new URL("../", import.meta.url);
 const outdir = new URL("dist/server/", root);
-const pin = readFileSync(new URL(".bun-version", root), "utf8").trim();
 
-const probe = spawnSync("bun", ["--version"], {
-  cwd: root,
-  encoding: "utf8",
-  timeout: 5000,
-});
-if (probe.error?.code === "ENOENT") {
-  console.error(`Bun is missing from PATH. Install Bun ${pin} and add its directory to PATH.`);
-  process.exit(1);
-}
-if (probe.error) throw probe.error;
-if (probe.status !== 0) {
-  if (probe.stderr) process.stderr.write(probe.stderr);
-  process.exit(probe.status ?? 1);
-}
-const actual = probe.stdout.trim();
-if (actual !== pin) {
-  console.error(`Expected Bun ${pin} (from .bun-version), found ${actual}.`);
+let bun;
+try {
+  bun = await ensurePinnedBun({ root: fileURLToPath(root) });
+} catch (error) {
+  console.error(error.message);
   process.exit(1);
 }
 
 rmSync(outdir, { recursive: true, force: true });
 
 const build = spawnSync(
-  "bun",
+  bun,
   [
     "build",
     "src/server/index.ts",
@@ -47,10 +36,6 @@ const build = spawnSync(
   { cwd: root, stdio: "inherit" },
 );
 
-if (build.error?.code === "ENOENT") {
-  console.error(`Bun is missing from PATH. Install Bun ${pin} and add its directory to PATH.`);
-  process.exit(1);
-}
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status ?? 1);
 

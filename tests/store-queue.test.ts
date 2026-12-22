@@ -360,6 +360,7 @@ async function setup(capabilities?: Runtime["capabilities"]) {
   const runtime = fakeRuntime({
     listBots: async () => bots,
     capabilities: capabilities ?? (async () => capabilitiesFixture({ chat: { supported: true } })),
+    sendQueued: async () => {},
   });
   await app.register(cookie);
   await installAuth(app, store, loadConfig({ APP_ORIGIN: origin, LOCAL_DEV_AUTH: "true" }));

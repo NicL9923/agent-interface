@@ -92,6 +92,28 @@ import XCTest
     XCTAssertEqual(try status(#"{"available":true,"target":"x@y","confirmationRequired":true}"#).terminal,
       ComputerStatus.Terminal(available: true, target: "x@y", confirmationRequired: true))
   }
+  @MainActor func testARefusedSaveConfirmsThePersonAndRunsOnceMore() async throws {
+    let refused = APIError(message: "Confirm it's you", status: 401, code: "reauthentication_required")
+    var confirmations = 0, attempts = 0
+    let value = try await TerminalLink.retrying(confirm: { confirmations += 1 }) { () -> String in
+      attempts += 1
+      if attempts == 1 { throw refused }
+      return "saved"
+    }
+    XCTAssertEqual(value, "saved")
+    XCTAssertEqual([confirmations, attempts], [1, 2])
+
+    attempts = 0; confirmations = 0
+    let closed = ASWebAuthenticationSessionError(.canceledLogin)
+    for (failure, confirm) in [(refused, { throw closed }), (APIError(message: "No", status: 403, code: nil), { confirmations += 1 })] as [(APIError, () async throws -> Void)] {
+      do {
+        _ = try await TerminalLink.retrying(confirm: confirm) { () -> String in attempts += 1; throw failure }
+        XCTFail("The refusal should reach the screen")
+      } catch { XCTAssertEqual((error as? APIError)?.status, failure.status) }
+    }
+    XCTAssertEqual(attempts, 2, "Neither a closed sign-in nor another refusal runs the work again")
+    XCTAssertEqual(confirmations, 0, "Only a lapsed confirmation asks")
+  }
   func testOnlyAReauthenticationRefusalSendsThePersonToConfirm() {
     func failure(_ status: Int, _ code: String?) -> APIError { APIError(message: "m", status: status, code: code) }
     XCTAssertTrue(TerminalLink.needsConfirmation(failure(401, "reauthentication_required")))

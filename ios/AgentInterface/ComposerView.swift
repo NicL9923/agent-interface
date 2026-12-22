@@ -33,6 +33,8 @@ struct ComposerView: View {
   private var stopping: Bool { stopsInFlight.contains(bot.id) }
   @State private var dropTargeted = false
   @State private var recall = PromptRecall()
+  /// Undo for a queued message cancelled here. It lives outside the queue, which closes when empty.
+  @State private var queueUndo = UndoQueue()
   /// A short line after a long paste became an attachment.
   @State private var pasteNotice: String?
 
@@ -40,7 +42,12 @@ struct ComposerView: View {
     VStack(alignment: .leading, spacing: 8) {
       StatusDock(botId: bot.id, discardConfirm: $discardConfirm)
       TalkPanel(talk: talk, name: bot.name)
-      MessageQueuePanel(bot: bot) { focused = true }
+      if let toast = queueUndo.current {
+        TranscriptUndoToast(toast: toast, queue: $queueUndo) { change in
+          Task { if let failure = await store.undo(change) { pasteNotice = failure } }
+        }.frame(maxWidth: .infinity)
+      }
+      MessageQueuePanel(bot: bot, cancelled: { queueUndo.show($0) }) { focused = true }
       if store.selectedBotId == bot.id, store.draftReady, let other = store.draft.otherDraft, !store.sendingDraft {
         DraftChoice(botId: bot.id, scope: store.scope)
           .id("\(store.key(.draft, bot.id) ?? ""):\(other.revision ?? 0)")
@@ -60,7 +67,7 @@ struct ComposerView: View {
         scanDocument: $scanDocument, photos: $photos, discardConfirm: $discardConfirm))
       .onAppear { configureVoice(); configureTalk() }
       // Talk belongs to one assistant and one sign-in: another one ends it.
-      .onChange(of: bot.id) { _, _ in talk.end(); talk.dismiss(); configureTalk() }
+      .onChange(of: bot.id) { _, _ in talk.end(); talk.dismiss(); configureTalk(); queueUndo.clear() }
       .onChange(of: store.scope) { _, _ in talk.end(); talk.dismiss(); configureTalk() }
       // Each sign-in has its own client; the one Talk was given ends with the last sign-in.
       .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureTalk() }

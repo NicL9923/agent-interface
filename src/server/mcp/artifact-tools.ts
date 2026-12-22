@@ -45,7 +45,7 @@ const definitions: readonly McpToolDefinition[] = [
   {
     name: "file_share",
     description:
-      "Share a file with the user as a downloadable WildBots artifact. Provide either a workspace file 'path' (for any binary or large file you wrote in your workspace) or UTF-8 text 'content' together with 'name'. Returns a signed file reference with a '/api/files/...' url you can link in Markdown, and adds the file to the conversation's Artifacts panel and reply chips.",
+      "Share a file with the user as a downloadable WildBots artifact. Provide either a workspace file 'path' (for any binary or large file you wrote in your workspace) or UTF-8 text 'content' together with 'name'. Returns a signed file reference with a '/api/files/...' url you can link in Markdown, and adds the file to the conversation's Outputs panel and reply chips.",
     inputSchema: {
       type: "object",
       properties: {
@@ -108,10 +108,11 @@ function validateDisplayName(raw: unknown): string {
 
 function validateMime(raw: unknown, fallbackName: string): string {
   if (raw === undefined) return inferArtifactMime(fallbackName);
-  if (typeof raw !== "string") throw new InvalidInput("Provide a valid MIME type.");
+  const expected = `Provide a valid MIME type such as text/markdown, at most ${MAX_MIME_LENGTH} characters.`;
+  if (typeof raw !== "string") throw new InvalidInput(expected);
   const normalized = normalizeMime(raw);
   if (!normalized || normalized.length > MAX_MIME_LENGTH || !MIME_TYPE_PATTERN.test(normalized)) {
-    throw new InvalidInput("Provide a valid MIME type.");
+    throw new InvalidInput(expected);
   }
   return normalized;
 }

@@ -7,6 +7,8 @@ import { allowedIdentity, loopback } from "./config.js";
 import type { Store } from "./store.js";
 import type { User } from "../shared/types.js";
 import { installNativeAuth } from "./native-auth.js";
+import { deviceName } from "./device-name.js";
+import { authCredentialBody, GOOGLE_FLOW_COOKIE, localDevUser, secureCookie } from "./sign-in.js";
 import { isApiRequest, routePattern } from "./route-path.js";
 import { timingSafeEqualText } from "./timing-safe.js";
 import { SESSION_MAX_AGE_MS } from "../shared/session.js";
@@ -14,14 +16,6 @@ import { SESSION_MAX_AGE_MS } from "../shared/session.js";
 // credential on this code alone, never on a bare 401.
 const signInRequired = { error: "Sign in required", code: "session_expired" };
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-export const secureCookie = (config: Pick<Config, "production" | "origin">) =>
-  config.production || new URL(config.origin).protocol === "https:";
-export const localDevUser = (member: "one" | "two"): User => ({
-  id: `local-${member}`,
-  email: `${member}@localhost.invalid`,
-  name: member === "one" ? "Local member one" : "Local member two",
-});
-export const authCredentialBody = z.string().min(1).max(20000);
 declare module "fastify" {
   interface FastifyRequest {
     user: User | null;
@@ -92,6 +86,7 @@ export async function installAuth(
       }
       req.user = user;
       req.nativeSessionHash = sessionHash;
+      store.accounts.sessionUsed(sessionHash, deviceName(req, "ios"));
     }
     const cookie = req.cookies.session;
     if (!authorization && cookie) {
@@ -102,6 +97,7 @@ export async function installAuth(
         if (allowed) {
           req.user = user!;
           req.csrfToken = session.csrf;
+          store.accounts.sessionUsed(hash(cookie), deviceName(req, "web"));
         } else store.accounts.deleteSession(hash(cookie));
       }
     }
@@ -135,6 +131,7 @@ export async function installAuth(
     const value = randomBytes(32).toString("hex"),
       csrf = randomBytes(32).toString("hex");
     store.accounts.session(hash(value), user.id, csrf, Date.now() + SESSION_MAX_AGE_MS);
+    store.accounts.sessionUsed(hash(value), deviceName(reply.request, "web"));
     if (confirmedAt) store.accounts.confirmSession(hash(value), confirmedAt);
     reply.setCookie("session", value, {
       httpOnly: true,
@@ -143,6 +140,8 @@ export async function installAuth(
       path: "/",
       maxAge: SESSION_MAX_AGE_MS / 1000,
     });
+    // Another member may be at this browser now.
+    reply.clearCookie(GOOGLE_FLOW_COOKIE.name, { path: GOOGLE_FLOW_COOKIE.path });
     return { user, csrfToken: csrf };
   };
   await installNativeAuth(app, store, config, googleIdentity);
@@ -229,15 +228,12 @@ export async function installAuth(
   });
   app.post("/api/auth/logout", async (req, reply) => {
     if (req.nativeSessionHash) {
-      store.devices.endSessionActivity(req.nativeSessionHash);
       store.accounts.deleteNativeSession(req.nativeSessionHash);
       return { ok: true };
     }
-    if (req.cookies.session) {
-      store.devices.endSessionActivity(hash(req.cookies.session));
-      store.accounts.deleteSession(hash(req.cookies.session));
-    }
+    if (req.cookies.session) store.accounts.deleteSession(hash(req.cookies.session));
     reply.clearCookie("session", { path: "/" });
+    reply.clearCookie(GOOGLE_FLOW_COOKIE.name, { path: GOOGLE_FLOW_COOKIE.path });
     return { ok: true };
   });
 }

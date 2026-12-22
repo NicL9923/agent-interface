@@ -167,26 +167,6 @@ final class SettingsParityTests: XCTestCase {
     let unknown = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "Not/AZone", nextRuns: [], kind: "cron")
     XCTAssertEqual(unknown.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 1:00:00\u{202F}PM UTC")
   }
-  func testLegacyRoutineToolsetsHideWhenNilAndStayClearableWhenPresent() throws {
-    var routine = Routine.empty(botId: "ranch")
-    XCTAssertNil(routine.enabledToolsets)
-    XCTAssertFalse(RoutineToolsets.shouldShowLegacyToolsets(nil))
-    XCTAssertFalse(RoutineToolsets.shouldShowLegacyToolsets(for: routine))
-    XCTAssertEqual(RoutineToolsets.savedIDs(nil), [])
-
-    routine.enabledToolsets = ["web", "files", "web"]
-    XCTAssertTrue(RoutineToolsets.shouldShowLegacyToolsets(for: routine))
-    XCTAssertEqual(RoutineToolsets.savedIDs(routine.enabledToolsets), ["web", "files"])
-
-    routine.enabledToolsets = []
-    XCTAssertTrue(RoutineToolsets.shouldShowLegacyToolsets(for: routine), "Legacy zero-tool overrides stay visible so they can be cleared")
-
-    routine.enabledToolsets = nil
-    XCTAssertFalse(RoutineToolsets.shouldShowLegacyToolsets(for: routine))
-    let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(routine)) as? [String: Any]
-    XCTAssertTrue(encoded?["enabledToolsets"] is NSNull, "Clearing legacy toolsets encodes explicit null so the server drops the override")
-  }
-
   // MARK: Computer
 
   func testComputerRowDescribesAvailabilityAndWhoHasControl() throws {
@@ -216,6 +196,12 @@ final class SettingsParityTests: XCTestCase {
     let off = try list(#"{"available":false,"reason":"Mac links are not configured."}"#)
     XCTAssertFalse(off.available)
     XCTAssertNil(off.devices)
+  }
+
+  func testAMacWithANewerVersionToInstallSaysSoAndACurrentOneDoesNot() throws {
+    let list = try JSONDecoder().decode(MacDeviceList.self, from: Data(#"{"available":true,"devices":[{"id":"a","name":"Old","online":false,"appVersion":"1.0","availableVersion":"1.1"},{"id":"b","name":"Current","online":false,"appVersion":"1.1"}]}"#.utf8))
+    XCTAssertEqual(list.devices?.first?.updateLine, "Update available: version 1.1")
+    XCTAssertNil(list.devices?.last?.updateLine)
   }
 
   @MainActor func testMacLoadDistinguishesUnavailableFromFailedAndDatesLastKnownDevices() async {

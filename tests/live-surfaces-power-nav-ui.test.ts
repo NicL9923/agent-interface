@@ -429,7 +429,7 @@ describe("power-user keyboard shortcuts", () => {
     );
     expect(labels).toContain("Focus the message box");
     expect(labels).toContain("Jump to the latest message");
-    expect(labels).toContain("Open artifacts for this assistant");
+    expect(labels).toContain("Open outputs for this assistant");
     expect(labels).toContain("Scroll to the previous turn");
     expect(labels).toContain("Scroll to the next turn");
   });

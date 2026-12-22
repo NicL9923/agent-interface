@@ -2,10 +2,13 @@ import SwiftUI
 
 /// A routine run's normalized status. Older servers omit it, and a newer word reads as unknown.
 enum RoutineRunStatus: String, Equatable, Hashable {
-  // stopped was cancelled on request and missed never ran (only the retired runtime reported it):
+  // stopped was cancelled on request and missed never ran while the server was off:
   // neither succeeded nor failed.
   case succeeded, failed, running, stopped, missed, skipped, unknown
 }
+
+/// A group chat a run could not post to. One the viewer can't open has no ID.
+struct FailedRoom: Decodable, Equatable, Hashable { var id: String; var name: String }
 
 /// One run of an assistant's routine, as `GET /bots/:botId/routine-runs` lists it.
 struct RoutineRun: Decodable, Identifiable, Equatable, Hashable {
@@ -21,13 +24,16 @@ struct RoutineRun: Decodable, Identifiable, Equatable, Hashable {
   var error: String?
   var preview: String?
   var previewOnly: Bool
+  var failedRooms: [FailedRoom]
   /// Result IDs are unique within a routine, so the card's identity names both.
   var key: String { "run:\(routineId):\(id)" }
-  private enum CodingKeys: String, CodingKey { case id, routineId, routineName, startedAt, finishedAt, status, skipReason, nextRunAt, deliveryFailed, error, preview, previewOnly }
+  private enum CodingKeys: String, CodingKey { case id, routineId, routineName, startedAt, finishedAt, status, skipReason, nextRunAt, deliveryFailed, error, preview, previewOnly, failedRooms }
   init(id: String, routineId: String, routineName: String, startedAt: String? = nil, finishedAt: String? = nil, status: RoutineRunStatus = .unknown,
-    deliveryFailed: Bool = false, error: String? = nil, preview: String? = nil, previewOnly: Bool = false) {
+    skipReason: String? = nil, deliveryFailed: Bool = false, error: String? = nil, preview: String? = nil, previewOnly: Bool = false,
+    failedRooms: [FailedRoom] = []) {
     self.id = id; self.routineId = routineId; self.routineName = routineName; self.startedAt = startedAt; self.finishedAt = finishedAt
-    self.status = status; self.deliveryFailed = deliveryFailed; self.error = error; self.preview = preview; self.previewOnly = previewOnly
+    self.status = status; self.skipReason = skipReason; self.deliveryFailed = deliveryFailed; self.error = error
+    self.preview = preview; self.previewOnly = previewOnly; self.failedRooms = failedRooms
   }
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,6 +49,7 @@ struct RoutineRun: Decodable, Identifiable, Equatable, Hashable {
     error = try container.decodeIfPresent(String.self, forKey: .error)
     preview = try container.decodeIfPresent(String.self, forKey: .preview)
     previewOnly = try container.decodeIfPresent(Bool.self, forKey: .previewOnly) ?? false
+    failedRooms = try container.decodeIfPresent([FailedRoom].self, forKey: .failedRooms) ?? []
   }
 }
 struct RoutineRunPage: Decodable { var runs: [RoutineRun]; var unavailable: [String]? }
@@ -52,14 +59,26 @@ struct HiddenRoutineRun: Codable, Equatable, Hashable { var botId: String; var r
 /// The web's src/shared/routine-runs.ts rules: window, delivered runs, placement among turns, words.
 enum RoutineRunRules {
   static func preview(_ run: RoutineRun) -> String? {
-    let raw = run.status == .skipped ? run.skipReason : run.status == .failed ? run.error ?? run.preview : run.preview
+    let raw = didNotRun(run) ? run.skipReason : run.status == .failed ? run.error ?? run.preview
+      : failedRoomsText(run.failedRooms) ?? run.preview
     guard let raw else { return nil }
     let words = PlainTextTitle.preview(raw)
     return words.isEmpty ? nil : words
   }
+  static func didNotRun(_ run: RoutineRun) -> Bool { run.status == .skipped || run.status == .missed }
+  /// What a run says about group chats it could not post to.
+  static func failedRoomsText(_ rooms: [FailedRoom]?) -> String? {
+    guard let rooms, !rooms.isEmpty else { return nil }
+    return "Couldn't post to \(rooms.map(\.name).joined(separator: ", "))."
+  }
+  /// It ran, but not everything it posts arrived.
+  static func partlyDelivered(_ run: RoutineRun) -> Bool {
+    run.status == .succeeded && (run.deliveryFailed || !run.failedRooms.isEmpty)
+  }
   static func time(_ run: RoutineRun) -> Date? { (run.startedAt ?? run.finishedAt).flatMap(ServerDate.parse) }
   static func label(_ run: RoutineRun) -> String {
     if run.status == .succeeded && run.deliveryFailed { return "Finished, not delivered" }
+    if run.status == .succeeded && !run.failedRooms.isEmpty { return "Finished, group post failed" }
     switch run.status {
     case .succeeded: return "Succeeded"
     case .failed: return "Failed"
@@ -72,16 +91,16 @@ enum RoutineRunRules {
   }
   /// Whether the status word shows beside the name, because the run needs a look.
   static func flagged(_ run: RoutineRun) -> Bool {
-    run.status == .skipped || run.status == .failed || run.status == .running || run.status == .succeeded && run.deliveryFailed
+    didNotRun(run) || run.status == .failed || run.status == .running || partlyDelivered(run)
   }
   /// The app's status colors, each 3:1 or better against the card in both themes.
   static func color(_ run: RoutineRun) -> Color {
-    if run.status == .succeeded && run.deliveryFailed { return Palette.attention }
+    if partlyDelivered(run) { return Palette.attention }
     switch run.status {
     case .succeeded: return Palette.accent
     case .failed: return Palette.danger
-    case .running: return Palette.attention
-    case .skipped, .stopped, .missed, .unknown: return Palette.muted
+    case .running, .missed: return Palette.attention
+    case .skipped, .stopped, .unknown: return Palette.muted
     }
   }
   static func hidden(_ preferences: Preferences?, botId: String, routineId: String) -> Bool {
@@ -180,7 +199,8 @@ enum RoutineRunRules {
       }
       if let best { claimed.insert(best.key) }
     }
-    return claimed
+    // The chat has the message, but only the run says which group chats missed it.
+    return claimed.subtracting(runs.filter { !$0.failedRooms.isEmpty }.map(\.key))
   }
   /// `slots[i]` precede turn `i`; the last slot follows the last turn. An undated turn keeps the previous time.
   static func place(turnTimes: [String?], runs: [RoutineRun]) -> [[RoutineRun]] {
@@ -208,6 +228,39 @@ enum RoutineRunRules {
   }
   static let poll: Duration = .seconds(60)
   static let runningPoll: Duration = .seconds(15)
+}
+
+/// Where routine runs sit among the turns. Placing them parses dates and matches delivery messages, so
+/// it is done again only when a run, a hidden routine, a turn's start or a saved message changes, not for
+/// each piece of a streamed reply.
+@MainActor final class RoutineRunPlacement {
+  private struct Saved: Equatable { var id: String; var createdAt: String?; var origin: MessageOrigin?; var text: String }
+  private struct Inputs: Equatable {
+    var runs: [RoutineRun]
+    var hidden: Set<String>
+    var complete: Bool
+    var turnTimes: [String?]
+    var messages: [Saved]
+  }
+  private var inputs: Inputs?
+  private var slots: [[RoutineRun]] = []
+  /// How many times the runs were placed.
+  private(set) var placements = 0
+
+  /// `RoutineRunRules.place` of the runs `RoutineRunRules.shown` allows; empty when none show.
+  func slots(runs: [RoutineRun], conversation: Conversation, hidden: Set<String>, turnTimes: [String?]) -> [[RoutineRun]] {
+    // A reply still arriving grows its text, which names no delivery.
+    let next = Inputs(runs: runs, hidden: hidden, complete: (conversation.earlier ?? 0) == 0, turnTimes: turnTimes,
+      messages: conversation.messages.map {
+        Saved(id: $0.id, createdAt: $0.createdAt, origin: $0.origin, text: $0.id.hasSuffix("-inflight") ? "" : $0.text)
+      })
+    if next == inputs { return slots }
+    inputs = next
+    placements += 1
+    let shown = RoutineRunRules.shown(runs, conversation: conversation, hidden: hidden)
+    slots = shown.isEmpty ? [] : RoutineRunRules.place(turnTimes: turnTimes, runs: shown)
+    return slots
+  }
 }
 
 extension ConversationTurn {
@@ -285,7 +338,10 @@ struct RoutineRunCard: View, Equatable {
         if let started = run.startedAt { Text("Started \(When.format(started, inline: true))") }
       }.font(.caption).foregroundStyle(Palette.messageMetadata)
         .accessibilityElement(children: .combine).accessibilityIdentifier("routineRunStatus")
-      if run.status == .skipped {
+      if let rooms = RoutineRunRules.failedRoomsText(run.failedRooms) {
+        Text(rooms).font(.footnote).accessibilityIdentifier("routineRunFailedRooms")
+      }
+      if RoutineRunRules.didNotRun(run) {
         if let reason = run.skipReason { Text(reason).font(.footnote) }
         if let next = run.nextRunAt { Text("Next run \(When.format(next, inline: true, relative: false))").font(.footnote).accessibilityIdentifier("routineRunNext") }
       }
@@ -342,7 +398,7 @@ private struct RunDot: View {
   var body: some View {
     let color = RoutineRunRules.color(run)
     Group {
-      if run.status == .succeeded && !run.deliveryFailed {
+      if run.status == .succeeded && !RoutineRunRules.partlyDelivered(run) {
         Image(systemName: "checkmark").font(.system(size: size + 2, weight: .bold)).foregroundStyle(color)
       } else if run.status == .unknown || run.status == .running { Circle().strokeBorder(color, lineWidth: 2) }
       else { Circle().fill(color) }

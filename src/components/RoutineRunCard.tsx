@@ -3,7 +3,7 @@ import { request } from "../client-api";
 import { cn } from "../lib/utils";
 import { markdownPlain } from "../shared/plain-text";
 import { routeUrl } from "../shared/api";
-import { runStatusLabel, runTone, type RoutineRun } from "../shared/routine-runs";
+import { failedRoomsText, runStatusLabel, runTone, type RoutineRun } from "../shared/routine-runs";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { Icon } from "./Icon";
@@ -13,14 +13,16 @@ import { When } from "./When";
 /** Whether the status word shows beside the name, because the run needs a look. */
 const flagged = (run: RoutineRun) =>
   run.status === "skipped" ||
+  run.status === "missed" ||
   run.status === "failed" ||
   run.status === "running" ||
-  (run.status === "succeeded" && !!run.deliveryFailed);
+  runTone(run) === "warning";
 
 const toneColor: Record<string, string> = {
   succeeded: "[--run-color:var(--accent)]",
   failed: "[--run-color:var(--danger)]",
   warning: "[--run-color:var(--attention)]",
+  missed: "[--run-color:var(--attention)]",
   running: "[--run-color:var(--attention)]",
 };
 
@@ -56,12 +58,14 @@ export const RoutineRunCard = memo(function RoutineRunCard({
     },
   );
   const save = useAction();
+  const didNotRun = run.status === "skipped" || run.status === "missed";
+  const roomsFailed = failedRoomsText(run);
   const rawPreview = (
-    run.status === "skipped"
+    didNotRun
       ? run.skipReason
       : run.status === "failed"
         ? run.error || run.preview
-        : run.preview
+        : roomsFailed || run.preview
   )?.trim();
   const preview = rawPreview && markdownPlain(rawPreview);
   const dotClass = cn(
@@ -157,7 +161,12 @@ export const RoutineRunCard = memo(function RoutineRunCard({
               </div>
             )}
           </dl>
-          {run.status === "skipped" && (
+          {roomsFailed && (
+            <p className="routine-run-note m-0 text-[0.8125rem] text-muted-text [overflow-wrap:anywhere]">
+              {roomsFailed}
+            </p>
+          )}
+          {didNotRun && (
             <p className="routine-run-note text-sm text-muted-text">
               {run.skipReason}{" "}
               {run.nextRunAt && (

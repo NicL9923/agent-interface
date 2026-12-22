@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { StoreDatabase } from "./store-database.js";
 
 export interface PersistedHarnessSession {
@@ -21,6 +22,14 @@ export interface SessionCheckpointSummary {
   throughSeq: number;
   summaryMarkdown: string;
   updatedAt: number;
+}
+
+export interface MaintenanceCursors {
+  learnedSeq: number;
+  checkpointSeq: number;
+  /** Answers in a row that could not be read. */
+  learningFailures: number;
+  checkpointFailures: number;
 }
 
 type PersistedSessionRow = {
@@ -70,6 +79,9 @@ function parseRunIds(text: string | null | undefined): string[] {
     return [];
   }
 }
+
+const summaryKey = (botId: string) => `summary-checked:${botId}`;
+const summaryHash = (markdown: string) => createHash("sha256").update(markdown).digest("hex");
 
 function toSummary(row: SummaryRow): SessionCheckpointSummary {
   return {
@@ -179,6 +191,27 @@ export class SessionStateRepository {
     return row ? toSummary(row) : undefined;
   }
 
+  /**
+   * Saved summaries no one has vouched for: those an earlier release wrote, which may hold private
+   * words. A new one is made only from what everyone who sees the assistant may read.
+   */
+  uncheckedSummaries(): string[] {
+    const rows = this.db.prepare("SELECT * FROM bot_session_summaries").all() as SummaryRow[];
+    const checked = this.db.prepare("SELECT value FROM metadata WHERE key=?");
+    return rows.map(toSummary).flatMap(({ botId, summaryMarkdown }) => {
+      const row = checked.get(summaryKey(botId)) as { value: string } | undefined;
+      return row?.value === summaryHash(summaryMarkdown) ? [] : [botId];
+    });
+  }
+
+  markSummaryChecked({ botId, summaryMarkdown }: SessionCheckpointSummary): void {
+    this.db
+      .prepare(
+        "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(summaryKey(botId), summaryHash(summaryMarkdown));
+  }
+
   saveSummary(
     botId: string,
     throughSeq: number,
@@ -196,14 +229,55 @@ export class SessionStateRepository {
           updated_at=excluded.updated_at`,
       )
       .run(botId, throughSeq, trimmed, updatedAt);
-    return { botId, throughSeq, summaryMarkdown: trimmed, updatedAt };
+    const saved = { botId, throughSeq, summaryMarkdown: trimmed, updatedAt };
+    this.markSummaryChecked(saved);
+    return saved;
+  }
+
+  /** Forgets a checkpoint and has the next review start again no earlier than `fromSeq`. */
+  discardSummary(botId: string, fromSeq: number): void {
+    this.database.transaction(() => {
+      this.clearSummary(botId);
+      this.db
+        .prepare(
+          "UPDATE bot_maintenance_cursors SET checkpoint_seq=min(checkpoint_seq,?) WHERE bot_id=?",
+        )
+        .run(fromSeq, botId);
+    });
   }
 
   clearSummary(botId: string): void {
     this.db.prepare("DELETE FROM bot_session_summaries WHERE bot_id=?").run(botId);
   }
 
+  maintenanceCursors(botId: string): MaintenanceCursors | undefined {
+    return this.db
+      .prepare(
+        `SELECT learned_seq AS learnedSeq, checkpoint_seq AS checkpointSeq,
+          learning_failures AS learningFailures, checkpoint_failures AS checkpointFailures
+        FROM bot_maintenance_cursors WHERE bot_id=?`,
+      )
+      .get(botId) as MaintenanceCursors | undefined;
+  }
+
+  saveMaintenanceCursors(botId: string, cursors: MaintenanceCursors): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO bot_maintenance_cursors(
+          bot_id, learned_seq, checkpoint_seq, learning_failures, checkpoint_failures
+        ) VALUES(?,?,?,?,?)`,
+      )
+      .run(
+        botId,
+        cursors.learnedSeq,
+        cursors.checkpointSeq,
+        cursors.learningFailures,
+        cursors.checkpointFailures,
+      );
+  }
+
   forgetBot(botId: string): void {
+    this.db.prepare("DELETE FROM bot_maintenance_cursors WHERE bot_id=?").run(botId);
     this.db.prepare("DELETE FROM bot_harness_sessions WHERE bot_id=?").run(botId);
     this.db.prepare("DELETE FROM bot_session_summaries WHERE bot_id=?").run(botId);
   }

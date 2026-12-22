@@ -188,8 +188,8 @@ import XCTest
       interrupted: true, decisions: 1, holdsText: false), [.connection, .notAdmitted(DockItem.notAdmittedMessage), .interruptionReview, .decisions(1)])
   }
   func testDecisionsLabelCountsInWords() {
-    XCTAssertEqual(DockItem.decisionsLabel(1), "1 decision waiting")
-    XCTAssertEqual(DockItem.decisionsLabel(3), "3 decisions waiting")
+    XCTAssertEqual(DockItem.decisionsLabel(1), "1 thing needs you")
+    XCTAssertEqual(DockItem.decisionsLabel(3), "3 things need you")
   }
 
   // MARK: Undo
@@ -224,6 +224,165 @@ import XCTest
     await store.undo(.move(botId: "ranch", from: "yard"))
     XCTAssertEqual(store.homeSectionId(of: "ranch"), "yard")
     XCTAssertEqual(store.homeSectionName("yard"), "Yard")
+  }
+
+  private func undoStore(_ server: FakeServer) throws -> AppStore {
+    let store = AppStore(); store.api = server.api()
+    let json = ##"{"user":{"id":"undo-\##(UUID().uuidString)","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[],"capabilities":{},"connection":{"connected":true},"csrfToken":null}"##
+    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
+    return store
+  }
+  private func task(_ status: String, revision: Int?) throws -> TodayNativeTask {
+    let number = revision.map { ",\"revision\":\($0)" } ?? ""
+    return try JSONDecoder().decode(TodayNativeTask.self, from: Data(##"{"id":"t","botId":"b","title":"Fix the gate","status":"\##(status)"\##(number)}"##.utf8))
+  }
+  private func changes(_ server: FakeServer) throws -> [NSDictionary] {
+    try zip(server.requests, server.bodies).filter { $0.0.httpMethod == "PATCH" }.map {
+      try XCTUnwrap(JSONSerialization.jsonObject(with: $0.1) as? NSDictionary)
+    }
+  }
+
+  func testUndoingMarkDoneReopensAndPutsTheEarlierStatusBack() async throws {
+    let server = FakeServer()
+    server.reply = .init(body: ##"{"task":{"id":"t","botId":"b","title":"Fix the gate","status":"working","revision":8}}"##)
+    let store = try undoStore(server)
+    let toast = try XCTUnwrap(UndoToast.markedDone(try task("needs_input", revision: 6), done: try task("done", revision: 7)))
+    XCTAssertEqual(toast.message, "Marked done: Fix the gate")
+    let failure = await store.undo(toast.change)
+    XCTAssertNil(failure)
+    XCTAssertEqual(try changes(server), [["revision": 7, "reopen": true], ["revision": 8, "status": "needs_input"]])
+    XCTAssertNil(UndoToast.markedDone(try task("working", revision: 1), done: try task("done", revision: nil)))
+  }
+  func testUndoLeavesATaskSomeoneElseChangedAloneAndSaysSo() async throws {
+    let server = FakeServer()
+    server.reply = .init(status: 409, body: ##"{"error":"This task changed. Review the latest version."}"##)
+    let failure = await (try undoStore(server)).undo(.markedDone(path: "/tasks/t", revision: 7, status: "needs_input"))
+    XCTAssertEqual(failure, "Couldn’t undo. This task changed. Review the latest version.")
+    XCTAssertEqual(try changes(server).count, 1)
+  }
+  func testUndoingARemovedSavedItemSavesItAgainOrSaysTheOriginalIsGone() async throws {
+    let item = SavedItem(id: "s", botId: "b", kind: "session", sessionId: "chat", messageId: "m", offset: 200, title: "Soup recipe", createdAt: "2026-12-01T00:00:00Z")
+    let server = FakeServer()
+    server.reply = .init(body: ##"{"id":"s2","botId":"b","kind":"session","title":"Soup recipe","createdAt":"2026-12-01T00:00:00Z"}"##)
+    let store = try undoStore(server)
+    let saved = await store.undo(.removedSaved(item))
+    XCTAssertNil(saved)
+    XCTAssertEqual(server.lastRequest?.url?.path, "/api/saved")
+    XCTAssertEqual(try server.lastJSON() as NSDictionary,
+      ["botId": "b", "kind": "session", "sessionId": "chat", "messageId": "m", "title": "Soup recipe"],
+      "The server finds the message again, so a stale page number is not sent")
+    server.reply = .init(status: 404, body: ##"{"error":"The saved reply is no longer in this history page."}"##)
+    let failure = await store.undo(.removedSaved(item))
+    XCTAssertEqual(failure, "Couldn’t restore “Soup recipe”. The saved reply is no longer in this history page.")
+  }
+
+  // MARK: Errors, links and the brief time
+  func testAnErrorBannerOutsideAChatIsSaidOncePerMessage() async throws {
+    let store = AppStore()
+    var said: [String] = []
+    store.announce = { said.append($0) }
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let host = UIHostingController(rootView: ErrorBanner(message: "Couldn’t save the task.").appStore(store))
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true }
+    try await until { said == ["Couldn’t save the task."] }
+    host.rootView = ErrorBanner(message: "The task changed.").appStore(store)
+    try await until { said == ["Couldn’t save the task.", "The task changed."] }
+  }
+  func testReplyLinksCallAfterAskingOpenAppPagesAndLeaveTheRestToTheSystem() throws {
+    let origin = try XCTUnwrap(URL(string: "https://home.example.test"))
+    func link(_ value: String) throws -> ReplyLink { ReplyLink.of(try XCTUnwrap(URL(string: value)), origin: origin) }
+    XCTAssertEqual(try link("tel:+1-555-0100"), .call(number: "+1-555-0100"))
+    XCTAssertEqual(try link("tel:%2B1%20555%200100"), .call(number: "+1 555 0100"))
+    XCTAssertEqual(try link("/?view=today"), .inApp("/?view=today"))
+    XCTAssertEqual(try link("?bot=ranch&routine=r1"), .inApp("/?bot=ranch&routine=r1"))
+    XCTAssertEqual(try link("https://home.example.test/?view=outputs"), .inApp("/?view=outputs"))
+    XCTAssertEqual(try link("https://elsewhere.example.test/?view=today"), .system)
+    XCTAssertEqual(try link("https://home.example.test/help"), .system)
+    XCTAssertEqual(try link("mailto:a@example.test"), .system)
+    XCTAssertEqual(try link("/home/assistant/notes.md"), .none)
+    XCTAssertEqual(try link("#heading"), .none, "No heading has an address on either client")
+    XCTAssertEqual(try link("javascript:alert(1)"), .none)
+  }
+  func testReferenceLinksAndFootnotesResolveAcrossTheReply() {
+    XCTAssertEqual(
+      MarkdownReferences.resolve("Call [the plumber][1] or [Ann][].\n\n[1]: tel:5550100\n[ann]: <https://example.test/a b> \"Ann\""),
+      "Call [the plumber](<tel:5550100>) or [Ann](<https://example.test/a b>).\n\n\n")
+    XCTAssertEqual(
+      MarkdownReferences.resolve("Water early[^b] and often[^a].\n\n[^a]: Twice a week.\n[^b]: Before nine,\n    says [the almanac][al].\n[^unused]: Never shown.\n\n[al]: https://example.test"),
+      "Water early¹ and often².\n\n---\n\n1. Before nine,\n   says [the almanac](<https://example.test>).\n2. Twice a week.")
+    let code = "Use `[x][1]`.\n\n```\n[x][1]\n[1]: not a definition\n```"
+    XCTAssertEqual(MarkdownReferences.resolve(code), code)
+    XCTAssertEqual(MarkdownReferences.resolve("[1]: https://example.test\n[inline](https://kept.test) and [other]"),
+      "\n[inline](https://kept.test) and [other]")
+    let indented = "Uses [x][1].\n\n    let x = arr[1]\n\n    let y = arr[1]\n\n[1]: https://example.test"
+    XCTAssertEqual(MarkdownReferences.resolve(indented),
+      "Uses [x](<https://example.test>).\n\n    let x = arr[1]\n\n    let y = arr[1]\n\n", "Indented code stays as written")
+    XCTAssertEqual(MarkdownReferences.resolve("- Call\n\n    [Ann][1]\n\n[1]: tel:5550100"),
+      "- Call\n\n    [Ann](<tel:5550100>)\n\n", "Inside a list the same indent continues the item")
+    XCTAssertEqual(MarkdownReferences.resolve("See [1].\n\n## Sources\n[1]: https://example.test"),
+      "See [1](<https://example.test>).\n\n## Sources\n", "A definition may follow a heading at once")
+    // Code stays as written after a list has ended, whatever ended it, and four spaces past an item's own text.
+    let link = "[1]: https://example.test"
+    for (source, resolved) in [
+      ("- Step 1\n\n\(link)\n\n    let x = arr[1]", "- Step 1\n\n\n\n    let x = arr[1]"),
+      ("- Step 1\n\n```\nfoo\n```\n\n    let x = arr[1]\n\n\(link)", "- Step 1\n\n```\nfoo\n```\n\n    let x = arr[1]\n\n"),
+      ("See [1].\n\n- - -\n\n    let x = arr[1]\n\n\(link)", "See [1](<https://example.test>).\n\n- - -\n\n    let x = arr[1]\n\n"),
+      ("- Item\n\n        let x = arr[1]\n\n\(link)", "- Item\n\n        let x = arr[1]\n\n"),
+      ("- One\n  - Two\n\n      More on [1]\n\n\(link)", "- One\n  - Two\n\n      More on [1](<https://example.test>)\n\n"),
+      ("1. One\nstill one\n\n    More on [1]\n\n\(link)", "1. One\nstill one\n\n    More on [1](<https://example.test>)\n\n"),
+    ] { XCTAssertEqual(MarkdownReferences.resolve(source), resolved, source) }
+    let plain = "Reading [1]: no definition here."
+    XCTAssertEqual(MarkdownReferences.resolve(plain), plain)
+    guard case .paragraph(let text) = Markdown.parse("See [the guide][g].\n\n[g]: https://example.test/g").first else {
+      return XCTFail("Expected one paragraph")
+    }
+    XCTAssertEqual(Markdown.attributed(text).runs.compactMap(\.link), [URL(string: "https://example.test/g")])
+  }
+  func testAPickedTimeIsSavedOnceAfterItRestsOrWhenTheScreenCloses() async throws {
+    let picked = PickedTime()
+    var sent: [String] = []
+    picked.choose("07:00", after: .seconds(60)) { sent.append($0) }
+    picked.choose("07:30", after: .seconds(60)) { sent.append($0) }
+    XCTAssertEqual(picked.value, "07:30", "The wheel shows the choice before it is saved")
+    XCTAssertEqual(sent, [])
+    await picked.flush()?.value
+    XCTAssertEqual(sent, ["07:30"])
+    XCTAssertNil(picked.value)
+    await picked.flush()?.value
+    XCTAssertEqual(sent, ["07:30"], "Closing again sends nothing more")
+    picked.choose("08:15", after: .milliseconds(20)) { sent.append($0) }
+    try await until { sent == ["07:30", "08:15"] }
+    picked.choose("09:00", after: .seconds(60)) { sent.append($0) }
+    let unsent = await picked.take()
+    XCTAssertEqual(unsent, "09:00", "Turning the brief off carries the time not yet sent")
+    XCTAssertNil(picked.value)
+    await picked.flush()?.value
+    XCTAssertEqual(sent, ["07:30", "08:15"], "It is not sent a second time on its own")
+  }
+  /// The later of two saves at once could be the older one, turning a brief back on.
+  func testAnotherChangeWaitsForAPickedTimeAlreadyOnItsWay() async throws {
+    let picked = PickedTime()
+    var order: [String] = []
+    var answer: CheckedContinuation<Void, Never>?
+    picked.choose("08:15", after: .seconds(60)) { time in
+      await withCheckedContinuation { answer = $0 }
+      order.append(time)
+    }
+    picked.flush()
+    let change = Task {
+      let unsent = await picked.take()
+      order.append("off")
+      return unsent
+    }
+    try await until { answer != nil }
+    XCTAssertEqual(order, [], "The change waits while the time is still being saved")
+    answer?.resume()
+    let unsent = await change.value
+    XCTAssertNil(unsent)
+    XCTAssertEqual(order, ["08:15", "off"])
   }
 
   // MARK: Group chats
@@ -349,7 +508,12 @@ import XCTest
     XCTAssertFalse(DesktopLink.controlling(nil))
     XCTAssertTrue(DesktopLink.canTake(try status(#"{"kind":"bot","name":"Ranch"}"#)), "Taking over from an assistant pauses it")
     XCTAssertTrue(DesktopLink.canTake(try status(#"{"kind":"idle"}"#)))
-    XCTAssertFalse(DesktopLink.canTake(try status(#"{"kind":"human","mine":false,"name":"Kim"}"#)))
+    XCTAssertEqual(DesktopLink.heldBy(try status(#"{"kind":"human","mine":false,"name":"Kim"}"#)), "Kim",
+      "Another member's desktop is only taken after asking")
+    XCTAssertNil(DesktopLink.heldBy(try status(#"{"kind":"human","mine":true}"#)))
+    XCTAssertNil(DesktopLink.heldBy(try status(#"{"kind":"bot","name":"Ranch"}"#)))
+    XCTAssertFalse(DesktopLink.controlling(try status(#"{"kind":"human","mine":true,"viewerId":"b"}"#), viewerId: "a"))
+    XCTAssertTrue(DesktopLink.controlling(try status(#"{"kind":"human","mine":true,"viewerId":"a"}"#), viewerId: "a"))
     XCTAssertFalse(DesktopLink.canTake(try status(#"{"kind":"idle"}"#, available: false)))
   }
   func testViewerNavigatesOnlyToTheServersViewerPage() {
@@ -402,7 +566,7 @@ import XCTest
     let bots = try [bot("alpha"), bot("kitchen"), bot("ranch")]
     let rooms = [room("quiet", "Quiet room"), room("supper", "Supper planning", at: "2026-10-31T10:00:00Z")]
     let all = QuickSwitch.entries(query: "", bots: bots, pinned: ["ranch", "kitchen"], rooms: rooms)
-    XCTAssertEqual(all.map(\.target), [.bot("ranch"), .bot("kitchen"), .bot("alpha"), .room("supper"), .room("quiet"), .today, .search, .outputs, .usage, .settings])
+    XCTAssertEqual(all.map(\.target), [.bot("ranch"), .bot("kitchen"), .bot("alpha"), .room("supper"), .room("quiet"), .today, .search, .outputs, .lists, .usage, .settings])
     XCTAssertEqual(QuickSwitch.entries(query: "kit", bots: bots, pinned: []).map(\.target), [.bot("kitchen")])
     XCTAssertEqual(QuickSwitch.entries(query: "supper", bots: bots, pinned: [], rooms: rooms).map(\.target), [.room("supper")])
     XCTAssertEqual(QuickSwitch.entries(query: "settings", bots: bots, pinned: []).map(\.target), [.settings])

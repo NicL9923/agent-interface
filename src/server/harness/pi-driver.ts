@@ -9,14 +9,16 @@
  * Protocol reference: Pi's docs/rpc.md (strict LF-delimited JSONL; responses carry the request
  * `id`, events never do; extension dialogs block until an `extension_ui_response`).
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type { ModelProvider, ReasoningLevel } from "../../shared/types.js";
-import { checkVendorKey, launchEnvironment, normalizeModelImageMime } from "./driver.js";
+import { childEnv, type ChildEnv, INHERITED_ENVIRONMENT } from "../child-env.js";
+import { spawn } from "../child-process.js";
+import { checkVendorKey, deliverHarnessEvent, normalizeModelImageMime } from "./driver.js";
 import type {
   HarnessAuthContext,
   HarnessDriver,
@@ -261,7 +263,7 @@ interface PiRpcProcessOptions {
   command: string;
   args: string[];
   cwd: string;
-  env: NodeJS.ProcessEnv;
+  env: ChildEnv;
   trustedInternalEnv?: Record<string, string>;
   osUser?: string;
   requestTimeoutMs: number;
@@ -285,7 +287,7 @@ class PiRpcProcess {
       const launched = spawnHarnessProcess(options.command, options.args, {
         cwd: options.cwd,
         osUser: otherUser,
-        env: filterHarnessEnv(options.env),
+        env: filterHarnessEnv(options.env.variables),
         trustedInternalEnv: options.trustedInternalEnv,
       });
       this.child = launched.child;
@@ -553,9 +555,14 @@ function httpClient(spec: ServerSpec): Client {
   };
 }
 
+const INHERITED = new RegExp(${JSON.stringify(INHERITED_ENVIRONMENT.source)});
+
 function stdioClient(spec: ServerSpec): Client {
   const child = spawn(spec.command!, spec.args ?? [], {
-    env: { ...process.env, ...(spec.env ?? {}) },
+    env: {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => INHERITED.test(key))),
+      ...(spec.env ?? {}),
+    },
     stdio: ["pipe", "pipe", "ignore"],
   });
   let nextId = 1;
@@ -726,6 +733,8 @@ interface ActiveTurn {
   /** Deltas of the assistant message currently streaming. */
   streaming: string;
   inputTokens: number;
+  cachedInputTokens: number;
+  costUsd?: number;
   outputTokens: number;
   contextTokens: number | undefined;
   sawUsage: boolean;
@@ -737,7 +746,7 @@ interface PiSessionInit {
   spec: HarnessSessionSpec;
   command: string;
   args: string[];
-  env: NodeJS.ProcessEnv;
+  env: ChildEnv;
   trustedInternalEnv?: Record<string, string>;
   tempDir: string | undefined;
   requestTimeoutMs: number;
@@ -808,16 +817,8 @@ class PiHarnessSession implements HarnessSession {
     this.listeners.add(listener);
     const backlog = this.backlog;
     this.backlog = undefined;
-    for (const event of backlog ?? []) this.deliver(listener, event);
+    for (const event of backlog ?? []) deliverHarnessEvent(listener, event);
     return () => this.listeners.delete(listener);
-  }
-
-  private deliver(listener: (event: HarnessEvent) => void, event: HarnessEvent): void {
-    try {
-      listener(event);
-    } catch {
-      // A failing listener must not break the protocol pump or other listeners.
-    }
   }
 
   private emit(event: HarnessEvent): void {
@@ -825,7 +826,7 @@ class PiHarnessSession implements HarnessSession {
       this.backlog.push(event);
       return;
     }
-    for (const listener of this.listeners) this.deliver(listener, event);
+    for (const listener of this.listeners) deliverHarnessEvent(listener, event);
   }
 
   async startTurn(input: HarnessTurnInput): Promise<void> {
@@ -843,6 +844,7 @@ class PiHarnessSession implements HarnessSession {
       text: "",
       streaming: "",
       inputTokens: 0,
+      cachedInputTokens: 0,
       outputTokens: 0,
       contextTokens: undefined,
       sawUsage: false,
@@ -930,8 +932,16 @@ class PiHarnessSession implements HarnessSession {
       this.handleUiRequest(record);
       return;
     }
+    // An aborted or failed compaction has no result. Older Pi releases prefix it with "auto_".
+    if (
+      (type === "compaction_end" || type === "auto_compaction_end") &&
+      isRecord(record["result"])
+    ) {
+      this.emit({ type: "context.compacted", ...(this.turn && { turnId: this.turn.turnId }) });
+      return;
+    }
     const turn = this.turn;
-    if (turn === undefined) return; // Activity outside a WildBots turn (for example compaction).
+    if (turn === undefined) return; // Other activity outside a WildBots turn.
     switch (type) {
       case "agent_start":
       case "turn_start":
@@ -986,7 +996,10 @@ class PiHarnessSession implements HarnessSession {
       case "agent_end":
         this.finishTurn(turn);
         return;
+      case undefined:
       default:
+        // Tool output still arriving and other progress with nothing to show.
+        this.emit({ type: "activity", turnId: turn.turnId });
         return;
     }
   }
@@ -1003,7 +1016,10 @@ class PiHarnessSession implements HarnessSession {
       const cacheWrite = recordNumber(usage, "cacheWrite") ?? 0;
       const output = recordNumber(usage, "output") ?? 0;
       // Pi's input and cache counters are disjoint, so the prompt size is their sum.
-      turn.inputTokens += input + cacheRead + cacheWrite;
+      turn.inputTokens += input + cacheWrite;
+      turn.cachedInputTokens += cacheRead;
+      const cost = recordNumber(recordField(usage, "cost"), "total");
+      if (cost !== undefined) turn.costUsd = (turn.costUsd ?? 0) + cost;
       turn.outputTokens += output;
       turn.contextTokens =
         recordNumber(usage, "totalTokens") ?? input + cacheRead + cacheWrite + output;
@@ -1031,7 +1047,9 @@ class PiHarnessSession implements HarnessSession {
         type: "usage.reported",
         turnId: turn.turnId,
         inputTokens: turn.inputTokens,
+        cachedInputTokens: turn.cachedInputTokens,
         outputTokens: turn.outputTokens,
+        ...(turn.costUsd ? { cost: { usd: turn.costUsd } } : {}),
         ...optional("contextTokens", turn.contextTokens),
         ...optional("contextWindow", this.contextWindow),
       });
@@ -1098,6 +1116,13 @@ class PiHarnessSession implements HarnessSession {
       prompt,
       questions: [question],
     });
+    // Pi answers a timed dialog itself and sends nothing to say so.
+    const timeout = record["timeout"];
+    if (typeof timeout === "number" && timeout > 0)
+      setTimeout(() => {
+        if (this.questions.delete(id))
+          this.emit({ type: "question.dropped", turnId: turn.turnId, requestId: id });
+      }, timeout).unref();
   }
 }
 
@@ -1153,7 +1178,7 @@ export type RunOnceResult =
 export function runOnce(
   command: string,
   args: string[],
-  env: NodeJS.ProcessEnv,
+  env: ChildEnv,
   timeoutMs: number,
   maxBytes = DEFAULT_RUN_ONCE_MAX_BYTES,
 ): Promise<RunOnceResult> {
@@ -1226,7 +1251,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
   const probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const terminationGraceMs = options.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
-  const baseEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...options.env });
+  const baseEnv = () => childEnv({ driver: "pi", configured: options.env });
   const sessions = new Set<PiHarnessSession>();
   const modelCache = createModelCache<ModelProvider[]>({
     ttlMs: options.modelCacheTtlMs,
@@ -1273,7 +1298,12 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
         command,
         args: [...prefixArgs, "--mode", "rpc", "--no-session", "--no-extensions", "--offline"],
         cwd: os.homedir(),
-        env: launchEnvironment(baseEnv(), ctx?.env, ctx?.unsetEnv),
+        env: childEnv({
+          driver: "pi",
+          configured: options.env,
+          unset: ctx?.unsetEnv,
+          values: ctx?.env,
+        }),
         requestTimeoutMs,
         onRecord: () => undefined,
         onExit: () => undefined,
@@ -1306,7 +1336,8 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
       );
     }
     const mcpServers = spec.mcpServers ?? [];
-    const needsBridge = mcpServers.length > 0 || !spec.fullPermissions;
+    // With no tools there is nothing for the MCP and approval bridge to do.
+    const needsBridge = !spec.noTools && (mcpServers.length > 0 || !spec.fullPermissions);
     const needsTemp = needsBridge || (spec.systemPrompt?.length ?? 0) > 0;
     const tempDir = needsTemp
       ? otherUser
@@ -1315,19 +1346,23 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
       : undefined;
     const fileMode = 0o600;
     const args = [...prefixArgs, "--mode", "rpc"];
+    if (spec.noTools) args.push("--no-tools", "--no-extensions", "--no-skills");
     if (spec.resumeSessionId !== undefined) args.push("--session", spec.resumeSessionId);
     if (spec.provider !== undefined) args.push("--provider", spec.provider);
     if (spec.model.length > 0) args.push("--model", spec.model);
     const thinking = piThinkingLevel(spec.reasoning);
     if (thinking !== undefined) args.push("--thinking", thinking);
     // Cross-user spawns must never inherit ambient server environment variables.
-    const env: NodeJS.ProcessEnv = otherUser
-      ? { ...spec.env }
-      : launchEnvironment(baseEnv(), spec.env, spec.unsetEnv);
+    let env = otherUser
+      ? childEnv({ inherit: "nothing", values: spec.env })
+      : childEnv({
+          driver: "pi",
+          configured: options.env,
+          // Bridge settings left in the driver's options belong to some other session.
+          unset: [...(spec.unsetEnv ?? []), PI_MCP_CONFIG_ENV, PI_APPROVAL_ENV],
+          values: spec.env,
+        });
     const trustedInternalEnv: Record<string, string> = {};
-    // Inherited bridge settings belong to some other session.
-    delete env[PI_MCP_CONFIG_ENV];
-    delete env[PI_APPROVAL_ENV];
     try {
       const stagedFiles: string[] = [];
       if (tempDir !== undefined && spec.systemPrompt) {
@@ -1345,14 +1380,14 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
         args.push("--extension", extensionPath);
         if (!spec.fullPermissions) {
           if (otherUser) trustedInternalEnv[PI_APPROVAL_ENV] = "required";
-          else env[PI_APPROVAL_ENV] = "required";
+          else env = env.with({ [PI_APPROVAL_ENV]: "required" });
         }
         if (mcpServers.length > 0) {
           const configPath = path.join(tempDir, "mcp-servers.json");
           await writeFile(configPath, JSON.stringify({ servers: mcpServers }), { mode: fileMode });
           stagedFiles.push(configPath);
           if (otherUser) trustedInternalEnv[PI_MCP_CONFIG_ENV] = configPath;
-          else env[PI_MCP_CONFIG_ENV] = configPath;
+          else env = env.with({ [PI_MCP_CONFIG_ENV]: configPath });
         }
       }
       if (otherUser) {

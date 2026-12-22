@@ -13,10 +13,12 @@
       "timezone": "America/Chicago",
       "quietHours": null,
       "missedPolicy": "skip",
-      "script": null,
+      "script": "water.sh",
+      "scriptOwner": "Last saved by Local member one.",
       "noAgent": false,
       "roomIds": [],
       "running": false,
+      "allowUnattendedActions": false,
       "recipientIds": ["local-one"]
     },
     {
@@ -37,6 +39,7 @@
       "script": null,
       "noAgent": false,
       "running": false,
+      "allowUnattendedActions": true,
       "nextRunAt": "2026-10-02T12:00:00.000Z",
       "recipientIds": ["local-one", "local-two"],
       "roomIds": ["room-dinner"]

@@ -32,6 +32,10 @@ export function isValidIanaTimezone(value: unknown): value is string {
   }
 }
 
+/** What sharing a main assistant switches off, as words for the warning, or "" for nothing. */
+export const sharingTurnsOff = (on: { checkIns: boolean; morningBrief: boolean }): string =>
+  [on.checkIns && "check-ins", on.morningBrief && "morning brief"].filter(Boolean).join(" and ");
+
 /** Whether a routine is server-managed (Check-ins or Morning brief) and cannot be edited directly. */
 export const isManagedRoutine = (routine: Pick<Routine, "managed"> | undefined): boolean =>
   routine?.managed !== undefined;
@@ -56,6 +60,15 @@ export const mainEligible = (
   bot: { shared?: boolean; ownerId?: string } | undefined,
   userId: string,
 ) => !!bot && bot.shared === false && bot.ownerId === userId;
+
+/**
+ * Whether it can be chosen as the main assistant. A topic channel belongs to a main assistant, so it
+ * is left out, though one already chosen keeps working.
+ */
+export const mainCandidate = (
+  bot: { shared?: boolean; ownerId?: string; topicChannel?: boolean } | undefined,
+  userId: string,
+) => mainEligible(bot, userId) && !bot?.topicChannel;
 
 /** Why an assistant cannot be this member's main one, in words for the picker, or undefined when it can. */
 export function mainIneligibleReason(

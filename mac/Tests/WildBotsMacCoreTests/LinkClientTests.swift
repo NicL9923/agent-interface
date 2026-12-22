@@ -169,6 +169,16 @@ final class MemoryCredentials: CredentialStore, @unchecked Sendable {
   func delete() { lock.withLock { value = nil } }
 }
 
+final class Notices: @unchecked Sendable {
+  private let lock = NSLock()
+  private var _lists: [[KnownAssistant]] = []
+  private var _versions: [String?] = []
+  func listed(_ list: [KnownAssistant]) { lock.withLock { _lists.append(list) } }
+  func version(_ version: String?) { lock.withLock { _versions.append(version) } }
+  var lists: [[KnownAssistant]] { lock.withLock { _lists } }
+  var versions: [String?] { lock.withLock { _versions } }
+}
+
 final class StatusLog: @unchecked Sendable {
   private let lock = NSLock()
   private var items: [LinkStatus] = []
@@ -196,14 +206,14 @@ final class LinkClientTests: XCTestCase {
   func client(
     _ connector: LinkConnector, timing: LinkClient.Timing? = nil, screenshots: HeldScreenshots? = nil,
     abilities: Set<Ability> = [.filesRead, .screenshot], onSnapshot: @escaping @Sendable () -> Void = {},
-    dispatcherRef: LateDispatcher? = nil
+    dispatcherRef: LateDispatcher? = nil, notices: Notices = Notices(), activity: ActivityLog? = nil
   ) throws -> LinkClient {
     var policy = PolicyDocument()
     policy.folders = [FolderGrant(name: "dev", path: box.granted)]
     policy.grants = [Grant(assistantId: "patch", assistantName: "Patch", abilities: abilities)]
     let snapshot = LiveSnapshot(policy: policy, folders: [try box.folder()], screenPermission: .granted)
     let dispatcher = Dispatcher(
-      journal: journal, activity: ActivityLog(url: URL(fileURLWithPath: box.appData + "/activity.jsonl")),
+      journal: journal, activity: activity ?? ActivityLog(url: URL(fileURLWithPath: box.appData + "/activity.jsonl")),
       environment: box.environment, screenshots: screenshots,
       snapshot: {
         onSnapshot()
@@ -216,7 +226,85 @@ final class LinkClientTests: XCTestCase {
     return LinkClient(
       connector: connector, credentials: credentials, dispatcher: dispatcher, journal: journal, appVersion: "1.0",
       timing: timing ?? defaults, state: { snapshot.macState }, onStatus: { statuses.record($0) },
-      onRevoked: { statuses.revoke() })
+      onRevoked: { statuses.revoke() }, onAssistants: { notices.listed($0) }, onLatestVersion: { notices.version($0) })
+  }
+
+  func testPassesOnTheAssistantsAndLatestVersionTheServerNames() async throws {
+    let connector = FakeConnector()
+    let notices = Notices()
+    let link = try client(connector, notices: notices)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    let socket = connector.sockets[0]
+    socket.push(#"{"type":"welcome","protocol":1,"latestVersion":"1.1","assistants":[{"id":"patch","name":"Patch"}]}"#)
+    socket.push(#"{"type":"assistants","assistants":[{"id":"patch","name":"Patch"},{"id":"kit","name":"Kit"}]}"#)
+    try await waitUntil { notices.lists.count == 2 }
+    XCTAssertEqual(notices.lists.map { $0.map(\.id) }, [["patch"], ["patch", "kit"]])
+    XCTAssertEqual(notices.versions, ["1.1"])
+    // An older server's welcome says nothing, which leaves the list as it is.
+    socket.serverClose(1006)
+    try await waitUntil { connector.sockets.count == 2 }
+    connector.sockets[1].push(#"{"type":"welcome","protocol":1}"#)
+    try await waitUntil { notices.versions.count == 2 }
+    XCTAssertEqual(notices.versions, ["1.1", nil])
+    XCTAssertEqual(notices.lists.count, 2)
+    await link.stop()
+  }
+
+  func testAnAccessRequestShowsOneAllowableEntryAndRunsNothing() async throws {
+    let connector = FakeConnector()
+    let activity = ActivityLog(url: URL(fileURLWithPath: box.appData + "/activity.jsonl"))
+    let link = try client(connector, abilities: [.filesRead], activity: activity)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    let socket = connector.sockets[0]
+    socket.push(#"{"type":"welcome","protocol":1}"#)
+    let request = #"{"type":"access_requested","assistantId":"patch","assistantName":"Patch","action":"run","scheduled":false}"#
+    socket.push(request)
+    socket.push(request)
+    // Already allowed, so there is nothing to ask.
+    socket.push(#"{"type":"access_requested","assistantId":"patch","action":"read_file","scheduled":false}"#)
+    socket.push(#"{"type":"access_requested","assistantId":"kit","action":"screenshot","scheduled":false}"#)
+    try await waitUntil { activity.entries.count == 2 }
+    XCTAssertEqual(activity.entries.map(\.allowSuggestion), [.screenshot, .run])
+    XCTAssertEqual(activity.entries.map(\.assistantId), ["kit", "patch"])
+    XCTAssertEqual(socket.sent.count, 1, "only hello: a request for access is not answered")
+    XCTAssertEqual(journal.unacknowledged().count, 0)
+    // It survives a restart of the app.
+    let reread = ActivityLog(url: URL(fileURLWithPath: box.appData + "/activity.jsonl"))
+    XCTAssertEqual(reread.entries.map(\.allowSuggestion), [.screenshot, .run])
+    await link.stop()
+  }
+
+  func testSleepClosesTheLinkAndOnlyWakingReconnects() async throws {
+    let connector = FakeConnector()
+    let link = try client(connector)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 && connector.sockets[0].sent.count == 1 }
+    connector.sockets[0].push(#"{"type":"welcome","protocol":1}"#)
+    try await waitUntil { self.statuses.last == .linked }
+    await link.suspendForSleep()
+    XCTAssertEqual(connector.sockets[0].closedByClient, 1000, "closed before suspend returns")
+    await link.nudge()
+    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertEqual(connector.sockets.count, 1, "a network change must not reconnect a sleeping Mac")
+    XCTAssertEqual(statuses.last, .sleeping)
+    await link.resumeAfterSleep()
+    try await waitUntil { connector.sockets.count == 2 }
+    await link.stop()
+  }
+
+  func testALinkSuspendedForASleepThatNeverCameReconnects() async throws {
+    let connector = FakeConnector()
+    var timing = LinkClient.Timing()
+    timing.backoffScale = 0.001
+    timing.sleepLimit = 0.05
+    let link = try client(connector, timing: timing)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    await link.suspendForSleep()
+    try await waitUntil { connector.sockets.count == 2 }
+    await link.stop()
   }
 
   func types(_ socket: FakeSocket) -> [String] { socket.sent.compactMap { $0["type"]?.stringValue } }

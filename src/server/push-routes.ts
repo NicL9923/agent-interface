@@ -11,6 +11,7 @@ import type { LiveActivities } from "./live-activity.js";
 import { MAX_PUSH_ENDPOINT_LENGTH, validatePushEndpointUrl } from "./notifications.js";
 import { apnsToken, id } from "./schemas.js";
 import type { Store } from "./store.js";
+import { isValidIanaTimezone } from "../shared/main-assistant.js";
 
 /** Web Push subscriptions, native APNs devices and the aggregate Live Activity, with their test pushes. */
 export function installPushRoutes(
@@ -54,6 +55,8 @@ export function installPushRoutes(
         registered = store.notifications.hasSubscription(userId, endpoint);
       if (registered && deviceId)
         store.notifications.attachSubscriptionDevice(userId, endpoint, deviceId);
+      // Browsers check on every visit, which claims the subscription for the sign-in using it now.
+      if (registered) store.accounts.bindSubscription(userId, endpoint, sessionHash(req));
       return { registered };
     },
   );
@@ -70,6 +73,8 @@ export function installPushRoutes(
         .min(0)
         .max(deviceIdleMs - 1)
         .optional(),
+      // The device's own zone, for showing this member times. An unknown one is ignored, not refused.
+      timezone: z.string().max(100).optional(),
     })
     .strict();
   apiRoute(app, "PUT /devices/activity", { body: activity }, async (req, body) => {
@@ -81,6 +86,8 @@ export function installPushRoutes(
       body.state,
       body.idleMs ?? 0,
     );
+    if (body.timezone && isValidIanaTimezone(body.timezone))
+      store.reminders.setTimezone(signedIn(req).id, body.timezone);
     return { ok: true };
   });
   // END device activity
@@ -102,7 +109,9 @@ export function installPushRoutes(
     "POST /push/subscriptions",
     { ...webPush, body: subscription },
     async (req, { deviceId, ...input }) => {
-      store.notifications.subscribe(signedIn(req).id, input, deviceId);
+      const userId = signedIn(req).id;
+      store.notifications.subscribe(userId, input, deviceId);
+      store.accounts.bindSubscription(userId, input.endpoint, sessionHash(req));
       return { ok: true };
     },
   );

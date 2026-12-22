@@ -1,123 +1,146 @@
-import { useRef, useState } from "react";
-import type { ReactElement } from "react";
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuRadioGroup,
-  ContextMenuRadioItem,
-  ContextMenuSeparator,
-  ContextMenuSubmenu,
-  ContextMenuSubmenuContent,
-  ContextMenuSubmenuTrigger,
-  ContextMenuTrigger,
-} from "../components/ui/context-menu";
-import { Icon } from "../components/Icon";
-import type { Bot, Preferences } from "../shared/types";
-import { sectionOf } from "./preferences-editing";
+import { cloneElement, useEffect, useState } from "react";
+import type { ComponentProps, DOMAttributes, ReactElement } from "react";
+import type { BotMenuPopup, BotMenuPopupProps } from "./BotMenuPopup";
 
-export type BotMenuProps = {
-  bot: Bot;
-  preferences: Preferences;
-  onPin: () => void;
-  onSettings: () => void;
-  onMove: (sectionId: string | null) => void;
-  onNewSection: () => void;
+/*
+ * The popup library stays out of the startup bundle. The row is the same element throughout and
+ * catches the right click, menu key and long press itself. The menu is a sibling that opens at
+ * that point once its code is here, which is normally soon after the page first goes idle.
+ */
+let loading: Promise<typeof BotMenuPopup> | undefined;
+/** Fetches the menu code once. A failed fetch is tried again by the next gesture. */
+export function loadBotMenu() {
+  return (loading ??= import("./BotMenuPopup").then(
+    (module) => module.BotMenuPopup,
+    (error: unknown) => {
+      loading = undefined;
+      throw error;
+    },
+  ));
+}
+
+/** Counts gestures across rows, so rows pressed while the code loads open one menu, the latest. */
+let gestures = 0;
+
+const LONG_PRESS_MS = 500;
+const MOVE_TOLERANCE = 10;
+
+function preloadWhenIdle() {
+  const run = () => {
+    // A request made offline can only fail, and WebKit reports that failure as an uncaught error.
+    if (!navigator.onLine) window.addEventListener("online", run, { once: true });
+    else loadBotMenu().catch(() => {});
+  };
+  const idle = typeof requestIdleCallback === "function";
+  const id = idle ? requestIdleCallback(run, { timeout: 5000 }) : window.setTimeout(run, 2000);
+  return () => {
+    if (idle) cancelIdleCallback(id);
+    else clearTimeout(id);
+    window.removeEventListener("online", run);
+  };
+}
+
+/** What a row hears. A plain closure, so a press in progress survives the row drawing again. */
+function rowGestures(open: (row: HTMLElement, x: number, y: number) => void) {
+  let press: { x: number; y: number; timer: number } | undefined;
+  let touching = false;
+  // The lift that ends a long press must not also select the row.
+  let openedByTouch = false;
+  const cancelPress = () => {
+    clearTimeout(press?.timer);
+    press = undefined;
+  };
+  const openFromTouch = (row: HTMLElement, x: number, y: number) => {
+    cancelPress();
+    // Android also sends a context menu event for a long press the timer may have answered.
+    if (openedByTouch) return;
+    openedByTouch = true;
+    open(row, x, y);
+  };
+  const lift = () => {
+    touching = false;
+    cancelPress();
+  };
+  const handlers: DOMAttributes<HTMLElement> = {
+    // The browser's own menu must never win, even while this one is still loading.
+    onContextMenu: (event) => {
+      event.preventDefault();
+      const { currentTarget, clientX, clientY } = event;
+      if (touching) openFromTouch(currentTarget, clientX, clientY);
+      else open(currentTarget, clientX, clientY);
+    },
+    onKeyDown: (event) => {
+      if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+      event.preventDefault();
+      open(event.currentTarget, 0, 0);
+    },
+    onTouchStart: (event) => {
+      event.stopPropagation();
+      cancelPress();
+      touching = true;
+      openedByTouch = false;
+      loadBotMenu().catch(() => {});
+      if (event.touches.length !== 1) return;
+      const { clientX: x, clientY: y } = event.touches[0];
+      const row = event.currentTarget;
+      press = { x, y, timer: window.setTimeout(() => openFromTouch(row, x, y), LONG_PRESS_MS) };
+    },
+    onTouchMove: (event) => {
+      const touch = event.touches[0];
+      if (
+        press &&
+        (event.touches.length !== 1 ||
+          Math.abs(touch.clientX - press.x) > MOVE_TOLERANCE ||
+          Math.abs(touch.clientY - press.y) > MOVE_TOLERANCE)
+      )
+        cancelPress();
+    },
+    onTouchEnd: lift,
+    onTouchCancel: lift,
+    onClickCapture: (event) => {
+      if (!openedByTouch) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openedByTouch = false;
+    },
+  };
+  return { handlers, cancelPress };
+}
+
+export type BotMenuProps = Omit<BotMenuPopupProps, "request"> & {
+  /** The assistant's row, a button. */
   children: ReactElement;
 };
 
-const BOT_MENU_CLASS =
-  "bot-menu z-20 min-w-[200px] rounded-[14px] border border-line bg-raised p-1.5 focus-visible:outline-2 focus-visible:outline-brand focus-visible:outline-offset-2 [&_[data-highlighted]]:bg-accent-soft [&_[data-highlighted]]:text-brand [&_[data-popup-open]]:bg-accent-soft [&_[data-popup-open]]:text-brand [&_[data-slot='menu-separator']]:mx-2 [&_[data-slot='menu-separator']]:my-1.5 [&_[data-slot='menu-separator']]:h-px [&_[data-slot='menu-separator']]:bg-line [&_.menu-check]:inline-grid [&_.menu-check]:w-4 [&_.menu-check]:place-items-center [&_.menu-check]:font-[650] [&_.menu-check]:text-brand [&_button]:flex [&_button]:min-h-[44px] [&_button]:w-full [&_button]:items-center [&_button]:gap-2.5 [&_button]:rounded-[10px] [&_button]:border-0 [&_button]:px-3 [&_button]:py-2.5 [&_button]:text-left [&_button]:text-sm";
+export function BotMenu({ children, ...menu }: BotMenuProps) {
+  const [shown, setShown] = useState<{
+    Popup: typeof BotMenuPopup;
+    request: BotMenuPopupProps["request"];
+    gesture: number;
+  }>();
+  const [{ handlers, cancelPress }] = useState(() =>
+    rowGestures((row, x, y) => {
+      const gesture = ++gestures;
+      loadBotMenu().then(
+        (Popup) => {
+          if (gesture === gestures && row.isConnected)
+            setShown({ Popup, request: { row, x, y }, gesture });
+        },
+        () => {},
+      );
+    }),
+  );
+  useEffect(preloadWhenIdle, []);
+  useEffect(() => cancelPress, [cancelPress]);
 
-/** The assistant's context menu, rendered directly with Base UI ContextMenu. */
-export function BotMenu({
-  bot,
-  preferences,
-  onPin,
-  onSettings,
-  onMove,
-  onNewSection,
-  children,
-}: BotMenuProps) {
-  const pinned = preferences.favorites.includes(bot.id);
-  const current = sectionOf(preferences, bot.id)?.id ?? "";
-  const trigger = useRef<HTMLDivElement>(null);
-  const [keyboardAnchor, setKeyboardAnchor] = useState(false);
-  const suppressTouchClick = useRef(false);
-
+  const row = children as ReactElement<ComponentProps<"button">>;
   return (
-    <ContextMenu
-      onOpenChange={(open, details) => {
-        if (open && details.event.type.startsWith("touch")) suppressTouchClick.current = true;
-      }}
-    >
-      <ContextMenuTrigger
-        ref={trigger}
-        render={children}
-        onContextMenu={(event) => setKeyboardAnchor(!event.clientX && !event.clientY)}
-        // Browsers may report the menu key without coordinates; anchor that menu to its row.
-        onKeyDown={(event) => {
-          if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-          event.preventDefault();
-          event.currentTarget.dispatchEvent(
-            new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-          );
-        }}
-        onTouchStart={() => {
-          suppressTouchClick.current = false;
-          setKeyboardAnchor(false);
-        }}
-        onClickCapture={(event) => {
-          if (!suppressTouchClick.current) return;
-          event.preventDefault();
-          event.stopPropagation();
-          suppressTouchClick.current = false;
-        }}
-      />
-      <ContextMenuContent
-        className={BOT_MENU_CLASS}
-        aria-label={bot.name}
-        finalFocus={trigger}
-        positionerProps={{ collisionPadding: 12, ...(keyboardAnchor ? { anchor: trigger } : {}) }}
-      >
-        {preferences.mainBotId !== bot.id && (
-          <>
-            <ContextMenuItem onClick={onPin}>
-              <Icon name="pin" size={16} />
-              {pinned ? "Unpin" : "Pin to top"}
-            </ContextMenuItem>
-            <ContextMenuSubmenu>
-              <ContextMenuSubmenuTrigger>
-                <Icon name="folder" size={16} />
-                Move to section
-                <Icon name="chevron" size={14} className="bot-menu-more ml-auto text-muted-text" />
-              </ContextMenuSubmenuTrigger>
-              <ContextMenuSubmenuContent className={BOT_MENU_CLASS} aria-label="Home section">
-                <ContextMenuRadioGroup
-                  value={current}
-                  onValueChange={(value) => onMove(value ? String(value) : null)}
-                >
-                  <ContextMenuRadioItem value="">None</ContextMenuRadioItem>
-                  {preferences.sections.map((section) => (
-                    <ContextMenuRadioItem key={section.id} value={section.id}>
-                      {section.name}
-                    </ContextMenuRadioItem>
-                  ))}
-                </ContextMenuRadioGroup>
-                <ContextMenuSeparator />
-                <ContextMenuItem onClick={onNewSection}>
-                  <Icon name="plus" size={16} />
-                  New section…
-                </ContextMenuItem>
-              </ContextMenuSubmenuContent>
-            </ContextMenuSubmenu>
-          </>
-        )}
-        <ContextMenuItem onClick={onSettings}>
-          <Icon name="gear" size={16} />
-          Assistant settings
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+    <>
+      {cloneElement(row, {
+        ...handlers,
+        style: { WebkitTouchCallout: "none", ...row.props.style },
+      })}
+      {shown && <shown.Popup key={shown.gesture} {...menu} request={shown.request} />}
+    </>
   );
 }

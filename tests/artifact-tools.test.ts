@@ -225,6 +225,7 @@ describe("file_share MCP tool", () => {
     const mcp = await createWildbotsMcpServer({
       store,
       secrets: store.secrets,
+      turnRunning: () => true,
       extraToolProviders: [provider],
     });
     cleanups.push(() => mcp.close());
@@ -485,7 +486,7 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
     const driver = new InteractiveDriver();
     driver.onTurnStart = async ({ spec, session, input }) => {
       // Prompt instructs the assistant how to share and link files.
-      expect(spec.systemPrompt).toContain("# Files & artifacts");
+      expect(spec.systemPrompt).toContain("# Files and outputs");
       expect(spec.systemPrompt).toContain("file_share");
       expect(spec.systemPrompt).toContain("/api/files/...");
 

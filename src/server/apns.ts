@@ -81,6 +81,7 @@ export function apnsPayload(payload: string) {
     botId?: string;
     account?: string;
     badge?: number;
+    timeSensitive?: boolean;
   };
   // Keep standard APNs payload under 4KB even when a completion is long.
   // Never truncate a deep link into a different bot ID. Oversized runtime links are omitted.
@@ -109,6 +110,7 @@ export function apnsPayload(payload: string) {
       aps: {
         alert,
         sound: "default",
+        ...(value.timeSensitive ? { "interruption-level": "time-sensitive" } : {}),
         ...(focus ? criteria : {}),
         ...(count(value.badge) ? { badge: value.badge } : {}),
         ...(thread && botId ? { "thread-id": botId } : {}),
@@ -188,7 +190,7 @@ export function createApnsSender(
   let cachedToken = "",
     issuedAt = 0,
     session: ClientHttp2Session | undefined;
-  const pendingBySession = new Map<ClientHttp2Session, Set<(error: unknown) => void>>();
+  const pendingBySession = new Map<ClientHttp2Session, Set<(error: Error) => void>>();
   const origin =
     options?.origin ??
     (config.environment === "sandbox"
@@ -197,7 +199,7 @@ export function createApnsSender(
   const requestTimeoutMs = options?.requestTimeoutMs ?? 15_000;
   const idleTimeoutMs = options?.idleTimeoutMs ?? 60_000;
   const pingTimeoutMs = options?.pingTimeoutMs ?? Math.min(requestTimeoutMs, 5_000);
-  const resetSession = (target: ClientHttp2Session, error?: unknown) => {
+  const resetSession = (target: ClientHttp2Session, error?: Error) => {
     if (session === target) session = undefined;
     const waiters = pendingBySession.get(target);
     pendingBySession.delete(target);
@@ -275,8 +277,8 @@ export function createApnsSender(
       let settled = false;
       let statusCode = 0;
       let responseBody = "";
-      const fail = (error: unknown) => done(error);
-      const done = (error?: unknown, result?: { statusCode: number; reason?: string }) => {
+      const fail = (error: Error) => done(error);
+      const done = (error?: Error, result?: { statusCode: number; reason?: string }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);

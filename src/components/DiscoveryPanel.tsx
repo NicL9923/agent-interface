@@ -25,6 +25,7 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { isActivityMessage, isBotHandoffTool, messageOrigin } from "../shared/message-origin";
 import { excerpt, withoutBotTag } from "../shared/event-copy";
 import { Icon } from "./Icon";
+import { useConfirmedAction } from "./ConfirmIdentity";
 import {
   HISTORY_PAGE_SIZE,
   routineResultLabel,
@@ -32,6 +33,7 @@ import {
   SEARCH_MIN_CHARS,
   SEARCH_QUERY_LIMIT,
 } from "../shared/discovery";
+import { BackgroundLimitControl, UsageBySource } from "./UsageBreakdown";
 import { When } from "./When";
 import { cn } from "../lib/utils";
 type HistorySave = Extract<SaveItem, { kind: "session" }>;
@@ -40,20 +42,26 @@ export function DiscoveryPanel({
   bootstrap,
   search,
   tabRequest,
+  onTabChange,
   onRoutine,
   onOpenMessage,
   onOpenBotDetails,
   onEditBotRoutines,
+  notify,
 }: {
   bootstrap: Bootstrap;
   /** Words to search for at once, as from the command palette. A new id searches again. */
   search?: { text: string; id: number };
   tabRequest?: { tab: "search" | "saved" | "automations"; id: number };
+  /** Says which of its pages is showing, which the header and home name. */
+  onTabChange?: (tab: "search" | "saved" | "automations") => void;
   onRoutine: (botId: string, routineId: string, resultId?: string) => void;
   /** Opens the live conversation at a message, for hits in an assistant's current session. */
   onOpenMessage?: (botId: string, messageId: string) => void;
   onOpenBotDetails?: (botId: string) => void;
   onEditBotRoutines?: (bot: Bot) => void;
+  /** Shows the app's short notice, with Undo when there is something to take back. */
+  notify?: (message: string, undo?: () => void) => void;
 }) {
   const [tab, setTab] = useState<"search" | "saved" | "automations">(() => {
     const params = new URLSearchParams(location.search);
@@ -89,6 +97,10 @@ export function DiscoveryPanel({
     "Saved conversation";
   const [savedMessage, setSavedMessage] = useState<string | undefined>();
   const { busy, error, notice, run, setNotice, reset } = useAction();
+  const identity = useConfirmedAction<ActionContext>(
+    run,
+    "This routine runs a script on the WildBots host. Sign in again to turn it on. This lasts 2 hours.",
+  );
   const changeTab = useStableCallback((next: typeof tab) => {
     reset();
     openingHistory.current = false;
@@ -96,6 +108,9 @@ export function DiscoveryPanel({
     setPage(null);
     setTab(next);
   });
+  useEffect(() => {
+    onTabChange?.(tab);
+  }, [tab, onTabChange]);
   useEffect(() => {
     const url = new URL(location.href);
     if (url.searchParams.get("view") !== "find") return;
@@ -326,6 +341,40 @@ export function DiscoveryPanel({
     returning.current = true;
     setPage(null);
   };
+  /** Saves a removed item again, back where it was in the list. */
+  async function restoreSaved(item: SavedItem, index: number) {
+    const { botId, title } = item;
+    try {
+      const restored = await request("POST /saved", {
+        body:
+          item.kind === "session"
+            ? {
+                kind: "session",
+                botId,
+                title,
+                sessionId: item.sessionId!,
+                messageId: item.messageId,
+                offset: item.messageId ? undefined : item.offset,
+              }
+            : {
+                kind: "routine",
+                botId,
+                title,
+                routineId: item.routineId!,
+                resultId: item.resultId!,
+              },
+      });
+      setSaved((rows) =>
+        rows.filter((row) => row.id !== restored.id).toSpliced(index, 0, restored),
+      );
+      if (item.kind === "session")
+        setPinned((previous) =>
+          new Set(previous).add(pinKey(botId, item.sessionId!, item.messageId)),
+        );
+    } catch (err) {
+      notify?.(`Couldn't restore ${title}. ${err instanceof Error ? err.message : "Try again."}`);
+    }
+  }
   /** Saves a conversation, or a reply titled from `reply`, its Markdown. */
   async function pin(item: HistorySave, reply?: string) {
     const key = pinKey(item.botId, item.sessionId!, item.messageId);
@@ -403,14 +452,14 @@ export function DiscoveryPanel({
       className="discovery-panel @container [overflow-wrap:anywhere] mx-auto min-h-0 flex-1 box-border w-full max-w-[960px] overflow-y-auto [--discovery-padding:24px] [padding:var(--discovery-padding)_clamp(16px,5vw,64px)] max-[600px]:[--discovery-padding:16px] max-[600px]:p-[var(--discovery-padding)] [&_.history-heading_h2]:mt-[18px] [&_.history-heading_h2]:mb-1.5 [&_.history-heading_h2]:text-lg [&_h2]:m-0 [&_h2]:mb-1 [&_h2]:text-[0.9375rem] [&_button:not(.today-row)]:px-3 [&_button:not(.today-row)]:py-[7px] [&_button:not(.today-row)]:text-[0.8125rem] max-[600px]:[&_button:not(.today-row)]:min-h-[44px] [&_.today-row-copy_small]:text-[0.8125rem] [&_.today-row-copy_small]:leading-normal"
     >
       <nav
-        className="view-tabs mb-[18px] flex flex-col gap-0.5 @min-[22rem]:inline-flex @min-[22rem]:flex-row rounded-[11px] border border-line bg-rail p-[3px]"
+        className="view-tabs mb-[18px] flex flex-col gap-0.5 @min-[17.5rem]:flex-row @min-[17.5rem]:flex-wrap @min-[30rem]:inline-flex rounded-[11px] border border-line bg-rail p-[3px]"
         aria-label="Search, saved items and automations"
       >
         {(["search", "saved", "automations"] as const).map((value) => (
           <button
             key={value}
             ref={tab === value ? activeTab : undefined}
-            className="min-w-0 whitespace-normal rounded-lg border-0 px-3.5 py-1.5 text-muted-text aria-pressed:bg-raised aria-pressed:text-ink aria-pressed:shadow-[0_1px_3px_#0000001a] max-[600px]:flex-1"
+            className="flex-auto rounded-lg border-0 px-3.5 py-1.5 whitespace-nowrap text-muted-text [overflow-wrap:normal] aria-pressed:bg-raised aria-pressed:text-ink aria-pressed:shadow-[0_1px_3px_#0000001a]"
             aria-pressed={tab === value}
             onClick={() => changeTab(value)}
           >
@@ -715,6 +764,10 @@ export function DiscoveryPanel({
                     onClick={() =>
                       void run(async ({ current }) => {
                         await request("DELETE /saved/:id", { params: { id: item.id } });
+                        notify?.(
+                          `Removed ${item.title}`,
+                          () => void restoreSaved(item, saved.indexOf(item)),
+                        );
                         if (!current()) return;
                         setSaved(saved.filter((row) => row.id !== item.id));
                         if (item.kind === "session" && item.sessionId)
@@ -855,7 +908,7 @@ export function DiscoveryPanel({
                         <button
                           disabled={busy}
                           onClick={() =>
-                            void run(async (context) => {
+                            void identity.perform(async (context) => {
                               await request("PATCH /routines/:id/state", {
                                 params: { id: row.id },
                                 body: { enabled: !row.enabled },
@@ -902,10 +955,23 @@ export function DiscoveryPanel({
                 </NativeSelect>
               </div>
               <p className="muted discovery-hint mt-2 mb-3">
-                Recorded main-session usage. Estimates and provider invoices may differ. Auxiliary
-                calls are not included.
+                Recorded usage, including background work. Estimates and provider invoices may
+                differ. Cached input is usually billed at a lower rate.
               </p>
               <Usage days={usageDays} rows={overview?.usage || []} name={name} />
+              <UsageBySource rows={overview?.usage || []} />
+              {overview?.backgroundLimit && (
+                <BackgroundLimitControl
+                  limit={overview.backgroundLimit}
+                  busy={busy}
+                  onChange={(monthlyTokens) =>
+                    void run(async (context) => {
+                      await request("PUT /usage/background-limit", { body: { monthlyTokens } });
+                      await loadOverview(context);
+                    })
+                  }
+                />
+              )}
               {!!overview?.unavailableBots.length && (
                 <p role="status">
                   Usage unavailable for {overview.unavailableBots.length} assistant(s).
@@ -915,6 +981,7 @@ export function DiscoveryPanel({
           )}
         </>
       )}
+      {identity.prompt}
     </div>
   );
 }
@@ -934,7 +1001,7 @@ function Usage({
     <>
       <div className="usage-table-wrapper overflow-x-auto max-[600px]:hidden">
         <table className="usage-table w-full border-collapse text-sm tabular-nums [&_td]:border-b [&_td]:border-line [&_td]:px-2.5 [&_td]:py-3 [&_td]:text-left [&_td]:align-top [&_th]:border-b [&_th]:border-line [&_th]:px-2.5 [&_th]:py-3 [&_th]:text-left [&_th]:align-top [&_thead_th]:text-[0.8125rem] [&_thead_th]:font-medium [&_thead_th]:text-muted-text [&_tbody_th]:font-semibold">
-          <caption className="sr-only">Recorded main-session usage over {days} days</caption>
+          <caption className="sr-only">Recorded usage over {days} days</caption>
           <thead>
             <tr>
               <th scope="col">Assistant</th>
@@ -952,6 +1019,12 @@ function Usage({
                 <td>
                   {row.inputTokens.toLocaleString()} input
                   <br />
+                  {!!row.cachedInputTokens && (
+                    <>
+                      {row.cachedInputTokens.toLocaleString()} cached
+                      <br />
+                    </>
+                  )}
                   {row.outputTokens.toLocaleString()} output
                 </td>
                 <td>{reported(row)}</td>
@@ -970,6 +1043,7 @@ function Usage({
             <strong>{name(row.botId)}</strong>
             <p>
               {row.sessions} sessions · {row.inputTokens.toLocaleString()} input /{" "}
+              {!!row.cachedInputTokens && `${row.cachedInputTokens.toLocaleString()} cached / `}
               {row.outputTokens.toLocaleString()} output tokens
             </p>
             <p>

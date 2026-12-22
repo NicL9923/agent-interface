@@ -141,6 +141,109 @@ import XCTest
     XCTAssertEqual(store.bootstrap?.preferences.mainBotId, "sage")
   }
 
+  private func switching(_ server: FakeServer, bots: String, channels: String = "[]") throws -> AppStore {
+    let store = AppStore(); store.api = server.api()
+    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(##"""
+      {"user":{"id":"switch-\##(UUID().uuidString)","name":"Mom","email":"m@example.test"},"household":[],
+       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[],"mainBotId":"sage",
+         "checkIns":{"enabled":true,"everyHours":3,"timezone":"America/Denver"},
+         "morningBrief":{"enabled":true,"timeOfDay":"06:45","timezone":"America/Denver"}},
+       "channels":\##(channels),"bots":[\##(bots)],"capabilities":{},"connection":{"connected":true},"csrfToken":null}
+      """##.utf8))
+    return store
+  }
+  private let household = ##"""
+    {"id":"sage","name":"Sage","model":"m","shared":false,"ownerId":"mom","activity":"idle"},
+    {"id":"rue","name":"Rue","model":"m","shared":false,"ownerId":"mom","activity":"idle"},
+    {"id":"kitchen","name":"#Kitchen","model":"m","shared":false,"ownerId":"mom","activity":"idle","topicChannel":true}
+    """##
+  private let channel = ##"[{"botId":"kitchen","parentBotId":"sage","ownerId":"mom","topic":"Kitchen","name":"#Kitchen","description":"","createdAt":"2026-12-01T00:00:00Z"}]"##
+  nonisolated private static func preferences(_ main: String, _ extra: String = "") -> String {
+    #"{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[],"mainBotId":"\#(main)"\#(extra)}"#
+  }
+
+  func testATopicChannelCannotBeChosenAsTheMainAssistant() throws {
+    var sage = try bot("sage"); sage.topicChannel = true
+    XCTAssertTrue(MainAssistant.eligible(sage, userId: "mom"), "One already chosen keeps working")
+    XCTAssertFalse(MainAssistant.candidate(sage, userId: "mom"))
+    XCTAssertTrue(MainAssistant.candidate(try bot("rue"), userId: "mom"))
+  }
+
+  /// The same consequences the web lists: check-ins, the morning brief and the channels that move.
+  func testChangingTheMainAssistantNamesWhatTurnsOffAndNothingElseAsks() throws {
+    let store = try switching(FakeServer(), bots: household, channels: channel)
+    let effects = try XCTUnwrap(store.mainChangeEffects("rue"))
+    XCTAssertEqual(effects.title, "Make Rue your main assistant?")
+    XCTAssertEqual(effects.confirmLabel, "Switch")
+    XCTAssertEqual(effects.channels, ["#Kitchen"])
+    XCTAssertEqual(effects.checkIns?.everyHours, 3)
+    XCTAssertEqual(effects.morningBrief?.timeOfDay, "06:45")
+    let cleared = try XCTUnwrap(store.mainChangeEffects(nil))
+    XCTAssertEqual(cleared.title, "Stop using Sage as your main assistant?")
+    XCTAssertEqual(cleared.confirmLabel, "Stop using")
+    XCTAssertNil(store.mainChangeEffects("sage"), "Choosing the current one changes nothing")
+    store.bootstrap?.preferences.checkIns?.enabled = false
+    store.bootstrap?.preferences.morningBrief = nil
+    XCTAssertNotNil(store.mainChangeEffects("rue"), "Channels still move")
+    store.bootstrap?.channels = []
+    XCTAssertNil(store.mainChangeEffects("rue"))
+    XCTAssertNil(store.mainChangeEffects(nil))
+  }
+
+  /// The server turns both off for a new main assistant, so the kept ones are saved again as they were,
+  /// with their own timezone and not this device's.
+  func testSwitchingTurnsBackOnOnlyWhatThePersonKept() async throws {
+    let server = FakeServer { _ in .init(body: Self.preferences("rue")) }
+    let store = try switching(server, bots: household)
+    let effects = try XCTUnwrap(store.mainChangeEffects("rue"))
+    try await store.setMainAssistant("rue", effects: effects, keep: MainKeep(checkIns: false, morningBrief: true))
+    XCTAssertEqual(server.requests.map { $0.url?.path }, ["/api/preferences/main", "/api/preferences/morning-brief"])
+    let brief = try server.lastJSON()
+    XCTAssertEqual(brief["timeOfDay"] as? String, "06:45")
+    XCTAssertEqual(brief["timezone"] as? String, "America/Denver")
+    XCTAssertEqual(brief["enabled"] as? Bool, true)
+  }
+
+  /// Permission to act alone was given to the previous assistant, so the new one has to be given its own.
+  func testSwitchingNeverHandsOverPermissionToActAlone() async throws {
+    let server = FakeServer { _ in .init(body: Self.preferences("rue")) }
+    let store = try switching(server, bots: household)
+    store.bootstrap?.preferences.checkIns?.allowUnattendedActions = true
+    store.bootstrap?.preferences.morningBrief?.allowUnattendedActions = true
+    let effects = try XCTUnwrap(store.mainChangeEffects("rue"))
+    try await store.setMainAssistant("rue", effects: effects, keep: MainKeep(checkIns: true, morningBrief: false))
+    XCTAssertNil(try server.lastJSON()["allowUnattendedActions"])
+    try await store.setMainAssistant("rue", effects: effects, keep: MainKeep(checkIns: false, morningBrief: true))
+    XCTAssertNil(try server.lastJSON()["allowUnattendedActions"])
+  }
+
+  func testASwitchWhoseKeptFeaturesFailSaysWhichToTurnOnAgain() async throws {
+    let server = FakeServer { request in
+      request.url?.path == "/api/preferences/main" ? .init(body: Self.preferences("rue")) : .init(status: 503, body: #"{"error":"Busy"}"#)
+    }
+    let store = try switching(server, bots: household)
+    let effects = try XCTUnwrap(store.mainChangeEffects("rue"))
+    do { try await store.setMainAssistant("rue", effects: effects); XCTFail("Expected a failure") } catch {
+      XCTAssertEqual(error.localizedDescription,
+        "Rue is now your main assistant, but check-ins and the morning brief didn't turn back on. Turn them on from Rue's details.")
+    }
+    XCTAssertEqual(store.bootstrap?.preferences.mainBotId, "rue")
+  }
+
+  func testARefusedTopicChannelReadsTheRosterAgain() async throws {
+    let server = FakeServer { request in
+      request.url?.path == "/api/preferences/main"
+        ? .init(status: 409, body: #"{"error":"Rue is a topic channel, so it can't be your main assistant. Choose an assistant instead.","code":"main_topic_channel"}"#)
+        : .init(status: 500, body: "{}")
+    }
+    let store = try switching(server, bots: household)
+    do { try await store.setMainAssistant("rue"); XCTFail("Expected a refusal") } catch {
+      XCTAssertTrue(error.localizedDescription.contains("topic channel"), error.localizedDescription)
+    }
+    XCTAssertTrue(server.requests.contains { $0.url?.path == "/api/bootstrap" })
+    XCTAssertEqual(store.bootstrap?.preferences.mainBotId, "sage")
+  }
+
   func testTheSwitcherLeadsWithTheMainAssistantAndAsksItWithTypedWords() throws {
     let bots = try [bot("alpha", shared: true, owner: nil), bot("sage"), bot("ranch", shared: true, owner: nil)]
     XCTAssertEqual(QuickSwitch.entries(query: "", bots: bots, pinned: ["ranch"], main: "sage").prefix(3).map(\.target), [.bot("sage"), .bot("ranch"), .bot("alpha")])

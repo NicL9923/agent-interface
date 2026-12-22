@@ -171,7 +171,7 @@ final class HoldingServer: FakeHost, @unchecked Sendable {
     try await until { server.requests.count == 1 }
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/devices/activity")
     XCTAssertEqual(server.lastRequest?.httpMethod, "PUT")
-    XCTAssertEqual(try server.lastJSON() as NSDictionary, ["deviceId": NotificationController.shared.deviceId, "state": "active", "idleMs": 15_000] as NSDictionary)
+    XCTAssertEqual(try server.lastJSON() as NSDictionary, ["deviceId": NotificationController.shared.deviceId, "state": "active", "idleMs": 15_000, "timezone": TimeZone.current.identifier] as NSDictionary)
     activity.backgrounded()
     try await until { server.requests.count == 2 }
     XCTAssertEqual(try server.lastJSON()["state"] as? String, "inactive")

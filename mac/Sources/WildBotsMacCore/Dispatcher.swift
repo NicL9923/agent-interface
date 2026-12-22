@@ -10,13 +10,18 @@ public struct HostEnvironment: Sendable, Equatable {
   public var tempRoot: String
   public var developerDir: String?
   public var userName: String
+  public var certificates: CertificateBundle?
 
-  public init(home: String, appDataDir: String, tempRoot: String, developerDir: String?, userName: String = NSUserName()) {
+  public init(
+    home: String, appDataDir: String, tempRoot: String, developerDir: String?, userName: String = NSUserName(),
+    certificates: CertificateBundle? = nil
+  ) {
     self.home = home
     self.appDataDir = appDataDir
     self.tempRoot = tempRoot
     self.developerDir = developerDir
     self.userName = userName
+    self.certificates = certificates
   }
 
   /// The real locations for the signed-in user. Creates the app's folders with owner-only access.
@@ -29,7 +34,14 @@ public struct HostEnvironment: Sendable, Equatable {
     chmod(temp, 0o700)
     let canonicalTemp = canonical(temp)
     sweepTempRoot(canonicalTemp)
-    return HostEnvironment(home: home, appDataDir: canonical(support), tempRoot: canonicalTemp, developerDir: detectDeveloperDir())
+    // In the caches, not the app's data folder: commands read this one file.
+    let caches = home + "/Library/Caches/" + ProtectedPaths.appSupportName
+    try FileManager.default.createDirectory(atPath: caches, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let certificates = CertificateBundle(path: canonical(caches) + "/ca-roots.pem")
+    certificates.export()
+    return HostEnvironment(
+      home: home, appDataDir: canonical(support), tempRoot: canonicalTemp, developerDir: detectDeveloperDir(),
+      certificates: certificates)
   }
 
   /// Removes leftover per-command temporary folders from previous runs.
@@ -59,18 +71,20 @@ public struct HostEnvironment: Sendable, Equatable {
   }
 
   /// A clean environment: nothing of the app's own environment reaches a command.
-  public func commandEnvironment(tempDir: String) -> [String: String] {
+  public func commandEnvironment(tempDir: String, certificateBundle: String? = nil) -> [String: String] {
     var path: [String] = []
     if let developerDir { path.append(developerDir + "/usr/bin") }
-    path += [
-      home + "/.local/bin", home + "/.cargo/bin", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin",
-      "/bin", "/usr/sbin", "/sbin",
-    ]
-    return [
+    path += ToolFolders.pathEntries(home: home)
+    path += ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    var variables = [
       "HOME": home, "USER": userName, "LOGNAME": userName, "SHELL": "/bin/zsh", "PATH": path.joined(separator: ":"),
       "TMPDIR": tempDir + "/", "LANG": "en_US.UTF-8", "TERM": "dumb", "PAGER": "cat", "GIT_PAGER": "cat",
       "GIT_TERMINAL_PROMPT": "0", "XDG_CACHE_HOME": tempDir + "/cache", "npm_config_cache": tempDir + "/npm-cache",
     ]
+    if let certificateBundle {
+      for name in CertificateBundle.variables { variables[name] = certificateBundle }
+    }
+    return variables
   }
 }
 
@@ -318,6 +332,15 @@ public final class Dispatcher: @unchecked Sendable {
     }
   }
 
+  /// An assistant the server refused for want of a grant. Nothing ran and nothing is journaled;
+  /// the Activity list offers to allow it.
+  public func recordAccessRequest(_ request: AccessRequest) {
+    guard snapshot().policy.grant(for: request.assistantId)?.abilities.contains(request.ability) != true,
+      activity.append(accessRequest: request), let entry = activity.entries.first
+    else { return }
+    onEvent(.recorded(entry))
+  }
+
   /// Journals the ID before anything else happens. Returns the answer when the ID is not new.
   private func begin(id: String, fingerprint: String) -> ActionOutcome? {
     let lookup: InvocationJournal.Lookup
@@ -485,12 +508,14 @@ public final class Dispatcher: @unchecked Sendable {
       throw ActionError(.failed, "The command's temporary folder could not be created.")
     }
     defer { try? FileManager.default.removeItem(atPath: tempDir) }
+    let bundle = environment.certificates?.available()
     let policy = SandboxPolicy.build(
       SandboxConfig(
         home: environment.home, grantedFolders: snapshot.folders.map(\.path), tempDir: tempDir,
-        appDataDir: environment.appDataDir, developerDir: environment.developerDir))
+        appDataDir: environment.appDataDir, developerDir: environment.developerDir, certificateBundle: bundle))
     let output = try runner.run(
-      command: command, cwd: resolved.absolute, policy: policy, environment: environment.commandEnvironment(tempDir: tempDir),
+      command: command, cwd: resolved.absolute, policy: policy,
+      environment: environment.commandEnvironment(tempDir: tempDir, certificateBundle: bundle),
       timeout: TimeInterval(timeout), cancel: cancel, cwdDescriptor: cwdFd,
       policyTemplate: policy.replacingOccurrences(of: tempDir, with: "<command-temp>"))
     if output.cancelled {

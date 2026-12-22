@@ -1,8 +1,9 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["unicorn", "oxc", "typescript", "react"],
+  "plugins": ["unicorn", "oxc", "typescript", "react", "import"],
   "options": {
-    "typeAware": true
+    "typeAware": true,
+    "reportUnusedDisableDirectives": "error"
   },
   "ignorePatterns": ["dist/**", "ios/AgentInterface*/**", "public/**", "build/**"],
   "rules": {
@@ -27,6 +28,10 @@
     "unicorn/no-new-array": "off",
     "typescript/no-floating-promises": "error",
     "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/only-throw-error": "error",
+    "typescript/prefer-promise-reject-errors": "error",
+    "import/no-cycle": "error",
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
     "react/jsx-no-constructed-context-values": "error",
@@ -45,6 +50,12 @@
   },
   "overrides": [
     {
+      "files": ["src/server/harness/**"],
+      "rules": {
+        "typescript/switch-exhaustiveness-check": "error"
+      }
+    },
+    {
       "files": [
         "src/app/render-cache.ts",
         "src/app/reply-keys.ts",
@@ -57,7 +68,7 @@
     },
     {
       "files": ["tests/**"],
-      "plugins": ["unicorn", "oxc", "typescript", "react", "vitest"],
+      "plugins": ["unicorn", "oxc", "typescript", "react", "import", "vitest"],
       "rules": {
         "react/jsx-no-constructed-context-values": "off",
         "react/no-array-index-key": "off",
@@ -69,6 +80,30 @@
         "vitest/no-identical-title": "error",
         "vitest/valid-expect-in-promise": "error",
         "vitest/require-to-throw-message": "error"
+      }
+    },
+    {
+      "files": ["src/server/**"],
+      "excludeFiles": ["src/server/child-process.ts", "src/server/terminal-host.ts"],
+      "rules": {
+        "no-console": "error",
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:child_process",
+                "allowTypeImports": true,
+                "message": "Start children with ./child-process.js. It requires an environment built by childEnv, so none inherits the server's keys."
+              },
+              {
+                "name": "child_process",
+                "allowTypeImports": true,
+                "message": "Start children with ./child-process.js. It requires an environment built by childEnv, so none inherits the server's keys."
+              }
+            ]
+          }
+        ]
       }
     },
     {

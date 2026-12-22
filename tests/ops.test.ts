@@ -1,14 +1,16 @@
 import { capabilitiesFixture } from "./helpers/runtime-fixtures.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { createServer, Socket, type AddressInfo } from "node:net";
-import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as webpush from "web-push";
 import { createApp } from "../src/server/app.js";
+import { Store } from "../src/server/store.js";
+import type { EventLoopHistogram } from "../src/server/request-log.js";
 import type { Terminals } from "../src/server/computer.js";
 import { loadConfig, type Config } from "../src/server/config.js";
 import {
@@ -86,6 +88,7 @@ async function setup(
     metadataProbe?: MetadataProbe;
     statfs?: StatFs;
     terminals?: Terminals;
+    eventLoopHistogram?: EventLoopHistogram;
   } = {},
 ) {
   const config = loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:", ...env });
@@ -101,6 +104,7 @@ async function setup(
     metadataProbe: options.metadataProbe,
     statfs: options.statfs ?? freeSpace(() => 100 * GiB),
     terminals: options.terminals,
+    eventLoopHistogram: options.eventLoopHistogram,
   });
   apps.push(result.app);
   return result;
@@ -127,16 +131,26 @@ describe("health", () => {
       checks: {
         database: { status: "ok", detail: "Responding" },
         worker: { status: "ok", detail: "Starting" },
-        push: { status: "unconfigured", detail: expect.any(String) },
+        apns: { status: "unconfigured", detail: "APNs is not configured" },
+        webPush: { status: "unconfigured", detail: "Web Push is not configured" },
         backup: { status: "unconfigured", detail: "APP_BACKUP_DIR is not set" },
+        offhostBackup: { status: "unconfigured", detail: "OFFHOST_BACKUP_DESTINATION is not set" },
         disk: {
           status: "ok",
           detail: `100 GB free at ${process.cwd()}; minimum 5 GB`,
         },
         metadataFloor: { status: "unconfigured", detail: "Checked only in production" },
+        isolation: {
+          status: "ok",
+          detail: "Separate accounts are not needed for one household member",
+        },
         terminal: {
           status: "unconfigured",
           detail: "COMPUTER_TERMINAL_ENABLED is not enabled",
+        },
+        browserSandbox: {
+          status: "unconfigured",
+          detail: "COMPUTER_DESKTOP_ENABLED is not enabled",
         },
       },
       eventLoopP99Ms: null,
@@ -153,18 +167,19 @@ describe("health", () => {
   });
 
   it("shows the event loop's last p99 to direct loopback callers only", async () => {
-    const { app, eventLoop } = await setup();
-    eventLoop.start();
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      for (const end = performance.now() + 120; performance.now() < end;);
-      await new Promise((resolve) => setTimeout(resolve, 30));
-      eventLoop.sample();
-    } finally {
-      eventLoop.stop();
-    }
+    // Node's histogram is the edge of the clock: this one holds a window whose p99 was 80 ms.
+    const eventLoopHistogram: EventLoopHistogram = {
+      enable: () => true,
+      disable: () => true,
+      reset: () => {},
+      percentile: () => 80e6,
+      max: 90e6,
+      count: 1,
+    };
+    const { app, eventLoop } = await setup({}, { eventLoopHistogram });
+    eventLoop.sample();
     const direct = (await app.inject("/api/health/ready")).json();
-    expect(direct.eventLoopP99Ms).toBeGreaterThan(50);
+    expect(direct.eventLoopP99Ms).toBe(80);
     for (const request of [
       { headers: { "x-forwarded-for": "203.0.113.9" } },
       { remoteAddress: "203.0.113.9" },
@@ -199,27 +214,35 @@ describe("health", () => {
     expect(response.json().checks.database).toEqual({ status: "fail", detail: "disk I/O error" });
   });
 
-  it("warns about push failures without failing readiness", async () => {
+  it("reports APNs and Web Push apart, so one working cannot hide the other's outage", async () => {
     const keys = webpush.generateVAPIDKeys();
+    const apnsKey = join(temporary(), "apns.p8");
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    writeFileSync(apnsKey, privateKey.export({ type: "pkcs8", format: "pem" }));
     const { app, worker } = await setup({
       VAPID_PUBLIC_KEY: keys.publicKey,
       VAPID_PRIVATE_KEY: keys.privateKey,
       VAPID_SUBJECT: "mailto:one@example.test",
+      APNS_TEAM_ID: "ABCDE12345",
+      APNS_KEY_ID: "ABCDE12345",
+      APNS_TOPIC: "com.example.wildbots",
+      APNS_PRIVATE_KEY_FILE: apnsKey,
+      APNS_ENVIRONMENT: "sandbox",
     });
-    expect((await app.inject("/api/health/ready")).json().checks.push).toEqual({
-      status: "ok",
-      detail: "No deliveries since start",
-    });
-    worker.push.success(Date.now() - 2 * minute);
-    worker.push.failure("Web Push 503: unavailable");
+    const checks = async () => (await app.inject("/api/health/ready")).json().checks;
+    const quiet = { status: "ok", detail: "No deliveries since start" };
+    expect(await checks()).toMatchObject({ apns: quiet, webPush: quiet });
+    worker.apns.failure("APNs 403: InvalidProviderToken", Date.now() - 2 * minute);
+    worker.webPush.success();
     const response = await app.inject("/api/health/ready");
     expect(response.statusCode).toBe(200);
-    expect(response.json().checks.push).toEqual({
+    expect(response.json().checks.apns).toEqual({
       status: "warn",
-      detail: "Last delivery failed 0 s ago: Web Push 503: unavailable",
+      detail: "Last delivery failed 2 min ago: APNs 403: InvalidProviderToken",
     });
-    worker.push.success();
-    expect((await app.inject("/api/health/ready")).json().checks.push.status).toBe("ok");
+    expect(response.json().checks.webPush.status).toBe("ok");
+    worker.apns.success();
+    expect((await checks()).apns.status).toBe("ok");
   });
 
   it("warns and alerts administrators when the system terminal supervisor is down, without failing readiness", async () => {
@@ -299,31 +322,80 @@ describe("health", () => {
     const directory = temporary(),
       backups = join(directory, "backups");
     const source = join(directory, "app.sqlite");
-    const db = new DatabaseSync(source);
-    db.exec("PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES(1);");
-    db.close();
+    new Store(source).close();
     const { app } = await setup({ APP_BACKUP_DIR: backups });
     const backup = async () => (await app.inject("/api/health/ready")).json().checks.backup;
     expect((await backup()).status).toBe("warn");
     const leftover =
       "agent-interface-2026-01-01T00-00-00.000Z-12345678-1234-1234-1234-123456789abc.sqlite.partial";
-    execFileSync(process.execPath, [".agents/tools/backup-app.mjs", source, backups]);
-    expect(await backup()).toEqual({ status: "ok", detail: "Newest backup is 0 s old" });
-    const [completed] = readdirSync(backups);
-    expect(readdirSync(backups)).toEqual([completed]);
+    const tool = (set = "") =>
+      execFileSync(process.execPath, [".agents/tools/backup-app.mjs", source, backups], {
+        env: { ...process.env, WILDBOTS_BACKUP_SET: set },
+      });
+    const daily = join(backups, "daily");
+    // A deploy's copy says nothing about whether the daily timer is alive.
+    tool("predeploy");
+    expect(await backup()).toEqual({ status: "warn", detail: "No completed daily backups" });
+    tool();
+    expect(await backup()).toEqual({ status: "ok", detail: "Newest daily backup is 0 s old" });
+    const [completed] = readdirSync(daily);
     // A stale partial from an older run never counts and is cleaned up by the next run.
     const stale = new Date(Date.now() - 2 * hour);
     for (const suffix of ["", "-shm", "-wal"]) {
-      writeFileSync(join(backups, leftover + suffix), "");
-      utimesSync(join(backups, leftover + suffix), stale, stale);
+      writeFileSync(join(daily, leftover + suffix), "");
+      utimesSync(join(daily, leftover + suffix), stale, stale);
     }
     const old = new Date(Date.now() - 37 * hour);
-    utimesSync(join(backups, completed), old, old);
-    expect(await backup()).toEqual({ status: "warn", detail: "Newest backup is 37 h old" });
+    utimesSync(join(daily, completed), old, old);
+    expect(await backup()).toEqual({ status: "warn", detail: "Newest daily backup is 37 h old" });
     expect((await app.inject("/api/health/ready")).statusCode).toBe(200);
-    execFileSync(process.execPath, [".agents/tools/backup-app.mjs", source, backups]);
-    expect(readdirSync(backups).filter((file) => file.includes(".partial"))).toEqual([]);
+    // An uncompressed copy written by the previous release's tool still counts.
+    const legacy = leftover.replace(".partial", "");
+    writeFileSync(join(backups, legacy), "");
     expect((await backup()).status).toBe("ok");
+    utimesSync(join(backups, legacy), old, old);
+    tool();
+    expect(readdirSync(daily).filter((file) => file.includes(".partial"))).toEqual([]);
+    expect((await backup()).status).toBe("ok");
+  });
+
+  it("warns when the off-host backup is missing, old or incomplete, only when configured", async () => {
+    const backups = temporary();
+    const { app } = await setup({
+      APP_BACKUP_DIR: backups,
+      OFFHOST_BACKUP_DESTINATION: "home-nas:backups",
+    });
+    const offhost = async () => (await app.inject("/api/health/ready")).json().checks.offhostBackup;
+    expect(await offhost()).toEqual({
+      status: "warn",
+      detail: "No off-host backup has completed",
+    });
+    const record = (age: number, skippedFiles = 0) =>
+      writeFileSync(
+        join(backups, "offhost-status.json"),
+        JSON.stringify({
+          lastSuccessAt: new Date(Date.now() - age).toISOString(),
+          skippedFiles,
+        }),
+      );
+    record(2 * hour);
+    expect(await offhost()).toEqual({
+      status: "ok",
+      detail: "Newest off-host backup is 2 h old",
+    });
+    record(37 * hour);
+    expect(await offhost()).toEqual({
+      status: "warn",
+      detail: "Newest off-host backup is 37 h old",
+    });
+    record(2 * hour, 3);
+    expect(await offhost()).toEqual({
+      status: "warn",
+      detail: "Newest off-host backup is 2 h old and left out 3 unreadable file(s)",
+    });
+    writeFileSync(join(backups, "offhost-status.json"), "{");
+    expect((await offhost()).status).toBe("fail");
+    expect((await app.inject("/api/health/ready")).statusCode).toBe(200);
   });
 
   describe("free disk space", () => {

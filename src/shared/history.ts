@@ -26,10 +26,16 @@ const fileIds = (messages: Message[]) =>
 /**
  * A window's share of the conversation's signed file references: all but those
  * only the `earlier` messages before it carry, which the client fetches on demand.
+ * `unread` names files of earlier messages that `messages` does not include.
  */
-export function windowFiles(messages: Message[], earlier: number, files: FileRef[]) {
+export function windowFiles(
+  messages: Message[],
+  earlier: number,
+  files: FileRef[],
+  unread: Iterable<string> = [],
+) {
   const shown = fileIds(messages.slice(earlier)),
-    before = fileIds(messages.slice(0, earlier));
+    before = new Set([...unread, ...fileIds(messages.slice(0, earlier))]);
   for (const id of shown) before.delete(id);
   return { files: files.filter((file) => !before.has(file.id)), earlierFiles: before.size };
 }

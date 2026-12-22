@@ -16,9 +16,21 @@ import type {
   IntegrationFlow,
   IntegrationScope,
 } from "../shared/integrations";
+import { GoogleCard } from "./GoogleCard";
 import { Icon } from "./Icon";
 import { When } from "./When";
 import { cn } from "../lib/utils";
+
+const EMPTY_MCP = {
+  name: "",
+  url: "",
+  auth: "none" as const,
+  token: "",
+  scope: "bot" as const,
+  oauthScopes: "",
+  clientId: "",
+  clientSecret: "",
+};
 
 function connectionAudience(scope: IntegrationScope | undefined, name: string) {
   if (scope === "household") return "Household vault. Available to all assistants.";
@@ -141,7 +153,9 @@ function IntegrationListInner({
     token: string;
     scope: IntegrationScope;
     oauthScopes: string;
-  }>({ name: "", url: "", auth: "none", token: "", scope: "bot", oauthScopes: "" });
+    clientId: string;
+    clientSecret: string;
+  }>(EMPTY_MCP);
   const selectedBot = bots.find((bot) => bot.id === profile);
   const assistantName = selectedBot?.name ?? "this assistant";
   const allowOwnerScope = selectedBot?.shared === false;
@@ -736,18 +750,14 @@ function IntegrationListInner({
                         token: mcp.auth === "bearer" ? mcp.token : undefined,
                         ...(mcp.scope !== "bot" ? { scope: mcp.scope } : {}),
                         ...(mcp.auth === "oauth" && oauthScopes ? { oauthScopes } : {}),
+                        ...(mcp.auth === "oauth" && mcp.clientId.trim()
+                          ? { clientId: mcp.clientId, clientSecret: mcp.clientSecret || undefined }
+                          : {}),
                       },
                     });
                     if (!current()) return;
                     if ("kind" in next) acceptFlow(next, mcp.name);
-                    setMcp({
-                      name: "",
-                      url: "",
-                      auth: "none",
-                      token: "",
-                      scope: "bot",
-                      oauthScopes: "",
-                    });
+                    setMcp(EMPTY_MCP);
                     setCustom(false);
                     await refresh();
                   },
@@ -830,6 +840,35 @@ function IntegrationListInner({
                   />
                 </label>
               )}
+              {mcp.auth === "oauth" && canManageHousehold && (
+                <fieldset>
+                  <legend>Client created in advance (optional)</legend>
+                  <p className="muted">
+                    Only for a server that can't register WildBots itself. Its redirect address is{" "}
+                    <code className="[overflow-wrap:anywhere]">
+                      {window.location.origin}/integrations/mcp/callback
+                    </code>
+                  </p>
+                  <label>
+                    Client ID
+                    <Input
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={mcp.clientId}
+                      onChange={(e) => setMcp({ ...mcp, clientId: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    Client secret
+                    <Input
+                      type="password"
+                      autoComplete="off"
+                      value={mcp.clientSecret}
+                      onChange={(e) => setMcp({ ...mcp, clientSecret: e.target.value })}
+                    />
+                  </label>
+                </fieldset>
+              )}
               <p role="status">{connectionAudience(mcp.scope, assistantName)}</p>
               <Button type="submit" className="primary" disabled={busy || !canWrite(mcp.scope)}>
                 Add connection
@@ -889,6 +928,7 @@ export function IntegrationsDialog({
           Household connections can be configured once and enabled per assistant in assistant
           settings.
         </p>
+        <GoogleCard />
         {bots.length > 1 && (
           <label className="settings-row">
             <span className="row-label">Assistant</span>

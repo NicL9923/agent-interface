@@ -61,7 +61,7 @@ struct AuthenticatedImage: View {
     let key = cacheKey(path, scope: store.scope, maxPixelSize: maxPixelSize) as NSString
     while let api = store.api {
       do {
-        let image = try await loads.image(key, client: ObjectIdentifier(api), maxPixelSize: maxPixelSize) { try await api.data(path: path) }
+        let image = try await loads.image(key, client: ObjectIdentifier(api), maxPixelSize: maxPixelSize) { try await api.file(path) }
         // Decoding runs off the main actor, so the account can change after the download has ended.
         guard cacheKey(path, scope: store.scope, maxPixelSize: maxPixelSize) == key as String else { throw CancellationError() }
         if let image { remember(image, for: key as String) }
@@ -467,20 +467,63 @@ extension View {
   /// Opens a reply's links: a managed file in the app's preview, web and mail links in the system.
   func markdownLinks() -> some View { modifier(MarkdownLinks()) }
 }
+/// Where tapping a reply's link goes.
+enum ReplyLink: Equatable {
+  /// A file the server manages; nil when the address names none.
+  case file(String?)
+  case call(number: String)
+  /// A page of this app, as a path with its query.
+  case inApp(String)
+  case system
+  case none
+
+  static func of(_ url: URL, origin: URL?) -> ReplyLink {
+    let scheme = url.scheme?.lowercased() ?? ""
+    let relative = url.scheme == nil && url.host == nil
+    let home = origin.map { url.host == $0.host && url.scheme == $0.scheme && url.port == $0.port } ?? false
+    if url.path.hasPrefix("/api/files/"), origin != nil, url.host == nil || home {
+      return .file(Markdown.managedFileId(url))
+    }
+    if scheme == "tel" {
+      let number = String(url.absoluteString.dropFirst(4))
+      let shown = number.removingPercentEncoding ?? number
+      return shown.isEmpty ? .none : .call(number: shown)
+    }
+    // As the web writes its own pages: `/?view=today`, `?bot=ranch`.
+    if (relative || home) && (url.path == "/" || url.path.isEmpty),
+      let query = URLComponents(url: url, resolvingAgainstBaseURL: true)?.percentEncodedQuery, !query.isEmpty
+    {
+      return .inApp("/?" + query)
+    }
+    return ["http", "https", "mailto"].contains(scheme) ? .system : .none
+  }
+}
+
 private struct MarkdownLinks: ViewModifier {
   @Environment(AppStore.self) private var store: AppStore?
-  func body(content: Content) -> some View { content.environment(\.openURL, OpenURLAction(handler: open)) }
+  @Environment(\.openURL) private var openSystem
+  /// The number a reply asked to call, shown before anything dials.
+  @State private var calling: (url: URL, number: String)?
+  func body(content: Content) -> some View {
+    content.environment(\.openURL, OpenURLAction(handler: open))
+      .alert("Call \(calling?.number ?? "")?", isPresented: Binding(get: { calling != nil }, set: { if !$0 { calling = nil } })) {
+        Button("Call") { if let url = calling?.url { openSystem(url) } }
+        Button("Cancel", role: .cancel) {}
+      }
+  }
   private func open(_ url: URL) -> OpenURLAction.Result {
-    if url.path.hasPrefix("/api/files/"), let store, let origin = store.api?.baseURL,
-      url.host == nil || url.host == origin.host && url.scheme == origin.scheme && url.port == origin.port
-    {
-      guard let id = Markdown.managedFileId(url) else { return .discarded }
+    switch ReplyLink.of(url, origin: store?.api?.baseURL) {
+    case .file(let id):
+      guard let store, let id else { return .discarded }
       store.open(
         store.conversation?.files.first { $0.id == id }
           ?? FileRef(id: id, name: "Download", mime: "application/octet-stream"))
-      return .handled
+    case .call(let number): calling = (url, number)
+    case .inApp(let path): Task { await NotificationController.shared.handle(.open(path)) }
+    case .system: return .systemAction
+    case .none: return .discarded
     }
-    return ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+    return .handled
   }
 }
 /// A run of blocks. Quotes and list items nest it, so it is type-erased where it recurses.

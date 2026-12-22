@@ -1,3 +1,4 @@
+import type { SignedInDevice } from "./sessions.js";
 import type { AutomationOverview, HistoryPage, SavedItem, SearchHit } from "./discovery.js";
 import type { AccountUsageOverview } from "./account-usage.js";
 import type {
@@ -25,6 +26,7 @@ import type {
   IntegrationFlow,
   IntegrationScope,
 } from "./integrations.js";
+import type { GoogleStatus } from "./google.js";
 import type { LegacyMascotAvatar } from "./avatar-legacy.js";
 import type {
   AddVaultLogin,
@@ -36,6 +38,14 @@ import type {
   VaultResponse,
 } from "./vault.js";
 import type { RoutineRunPage } from "./routine-runs.js";
+import type { CreateReminderInput, Reminder, ReminderList } from "./reminders.js";
+import type {
+  AddedListItems,
+  AddListItemsInput,
+  ClearedList,
+  ListResponse,
+  ListsResponse,
+} from "./lists.js";
 import type { LinkedMacs } from "./mac.js";
 import type { ReplyCardState } from "./reply-cards.js";
 import { MERGE_PATCH } from "./merge-patch.js";
@@ -255,13 +265,13 @@ export type RoutineSave = Pick<Routine, "botId" | "name" | "prompt" | "schedule"
       | "skills"
       | "model"
       | "provider"
-      | "enabledToolsets"
       | "script"
       | "noAgent"
       | "contextFrom"
       | "timezone"
       | "quietHours"
       | "missedPolicy"
+      | "allowUnattendedActions"
     >
   >;
 type MemorySave = { revision: string; entries: { id?: string; text: string }[] };
@@ -300,6 +310,7 @@ export interface ApiRoutes {
   "POST /saved": { body: SaveItem; response: SavedItem };
   "DELETE /saved/:id": { response: Ok };
   "GET /automations": { query: { days?: number }; response: AutomationOverview };
+  "PUT /usage/background-limit": { body: { monthlyTokens: number | null }; response: Ok };
   "GET /usage/accounts": { query: { refresh?: "1" }; response: AccountUsageOverview };
   "GET /bots/:id/memory": { response: ProfileMemory };
   "PUT /bots/:id/memory/:target": { body: MemorySave; response: ProfileMemory };
@@ -370,6 +381,10 @@ export interface ApiRoutes {
   "POST /provider-accounts/providers/:harness/update": { response: ProviderUpdateResult };
   "GET /provider-accounts/flows/:flowId": { response: ProviderLoginFlow };
   "DELETE /provider-accounts/flows/:flowId": { response: ProviderLoginFlow };
+  "POST /provider-accounts/flows/:flowId/code": {
+    body: { code: string };
+    response: ProviderLoginFlow;
+  };
   "POST /client-errors": { body: ClientErrorReport; response: Ok };
 
   "GET /bots": { query: { roster?: "lean" }; response: Bot[] };
@@ -397,9 +412,18 @@ export interface ApiRoutes {
   "PUT /bots/:id/skills": { body: { ids: string[] }; response: Ok };
 
   /** `before` asks for the `turns` turns before a message the client holds, and only those: see `ConversationPage.before`. */
-  /** `compactTools` asks for previews of settled tool calls' long fields: see `ToolCall.compacted`. */
+  /**
+   * `compactTools` asks for previews of settled tool calls' long fields: see `ToolCall.compacted`. With
+   * `livePreviews`, the running turn's `toolCalls` are previewed too.
+   */
   "GET /bots/:id/conversation": {
-    query: { start?: string; turns?: number; before?: string; compactTools?: "1" };
+    query: {
+      start?: string;
+      turns?: number;
+      before?: string;
+      compactTools?: "1";
+      livePreviews?: "1";
+    };
     response: ConversationPage;
   };
   /** One saved tool call whole, as a conversation read would show it. `messageId` names the message holding it. */
@@ -444,13 +468,16 @@ export interface ApiRoutes {
   /** Multipart: the client sends it through uploadFile. */
   "POST /bots/:id/uploads": { response: FileRef };
 
+  "GET /sessions": { response: { sessions: SignedInDevice[] } };
+  "DELETE /sessions/:id": { response: Ok };
+  "POST /sessions/sign-out-others": { response: { signedOut: number } };
   "POST /push/subscriptions/status": {
     body: { endpoint: string; deviceId?: string };
     response: { registered: boolean };
   };
   "POST /push/subscriptions": { body: WebPushSubscription & { deviceId?: string }; response: Ok };
   "PUT /devices/activity": {
-    body: { deviceId: string; state: "active" | "inactive"; idleMs?: number };
+    body: { deviceId: string; state: "active" | "inactive"; idleMs?: number; timezone?: string };
     response: Ok;
   };
   "DELETE /push/subscriptions": { body: { endpoint: string }; response: Ok };
@@ -485,7 +512,7 @@ export interface ApiRoutes {
   "GET /computer": { response: ComputerStatus };
   "POST /computer/desktop": { body: { viewerId?: string }; response: ComputerStreamTicket };
   "POST /computer/control": {
-    body: { action: "take" | "release"; viewerId: string };
+    body: { action: "take" | "release"; viewerId: string; override?: boolean };
     response: ComputerStatus;
   };
   "POST /computer/terminal": { body: Record<string, never>; response: ComputerStreamTicket };
@@ -494,6 +521,16 @@ export interface ApiRoutes {
     body: { decision: "decline"; epoch: string; sessionId: string };
     response: ComputerHandoffResult;
   };
+
+  "GET /google": { query: { refresh?: "1" }; response: GoogleStatus };
+  "PUT /google/client": {
+    body: { clientId: string; clientSecret: string };
+    response: GoogleStatus;
+  };
+  "DELETE /google/client": { response: GoogleStatus };
+  "POST /google/:service/connect": { response: { url: string } };
+  "POST /google/:service/disconnect": { response: GoogleStatus };
+  "POST /google/finish": { body: { flowId: string; key: string }; response: GoogleStatus };
 
   "GET /integrations": {
     query: { profile: string; refresh?: "1" };
@@ -582,6 +619,21 @@ export interface ApiRoutes {
   };
 
   "PUT /preferences/morning-brief": { body: MorningBriefSettings; response: Preferences };
+  "GET /lists": { response: ListsResponse };
+  "POST /lists": { body: { name: string }; response: ListResponse };
+  "DELETE /lists/:id": { response: Ok };
+  "POST /lists/:id/restore": { response: ListResponse };
+  "POST /lists/:id/items": { body: AddListItemsInput; response: AddedListItems };
+  "PATCH /lists/:id/items/:itemId": { body: { checked: boolean }; response: ListResponse };
+  "DELETE /lists/:id/items/:itemId": { response: ListResponse };
+  "POST /lists/:id/clear": { response: ClearedList };
+  "POST /lists/:id/items/restore": { body: { ids: string[] }; response: ListResponse };
+  "GET /reminders": { response: ReminderList };
+  "POST /reminders": { body: CreateReminderInput; response: { reminder: Reminder } };
+  "POST /reminders/:id/snooze": { body: { at: string }; response: { reminder: Reminder } };
+  "POST /reminders/:id/done": { response: { reminder: Reminder } };
+  "POST /reminders/:id/cancel": { response: { reminder: Reminder } };
+  "POST /reminders/:id/restore": { response: { reminder: Reminder } };
   "GET /tasks": {
     query: { botId?: string; status?: TaskStatus | "open"; offset?: number };
     response: TaskListResponse;

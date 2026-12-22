@@ -1,9 +1,17 @@
 import { LogController, type FastifyBaseLogger } from "fastify";
 import type { LogLevel } from "./config.js";
+import { serverSecretLiterals } from "./server-secrets.js";
 
 export type Log = Pick<FastifyBaseLogger, "info" | "warn" | "error">;
 export const quietLog: Log = { info() {}, warn() {}, error() {} };
 const reminderInterval = 10 * 60_000;
+
+function withoutServerSecrets(line: string): string {
+  // Longest first, so a value that contains another is replaced whole.
+  return serverSecretLiterals()
+    .sort((a, b) => b.length - a.length)
+    .reduce((text, secret) => text.replaceAll(secret, "[REDACTED]"), line);
+}
 
 // Clients poll every 1.5 s, so per-request logs would flood journald. Query strings can
 // carry one-time tickets, so a logged request keeps only its method and path.
@@ -12,6 +20,8 @@ export function loggerOptions(level: LogLevel, stream?: { write(line: string): v
     logger: {
       level,
       ...(stream ? { stream } : {}),
+      // Path redaction below covers known fields. This covers a secret quoted in any text.
+      hooks: { streamWrite: withoutServerSecrets },
       redact: [
         "ticket",
         "*.ticket",

@@ -15,6 +15,33 @@ import type { SecretRepository } from "./store-secrets.js";
 export interface CredentialEnv {
   env?: Record<string, string>;
   unset: string[];
+  /** The account that holds this CLI sign-in; the CLI can only use it when run there. */
+  osUser?: string;
+}
+
+/**
+ * The accounts CLI sign-ins can be kept in, when assistants run as accounts other than the
+ * server's. Undefined on an install without isolation, where sign-ins stay with the server.
+ */
+export function loginAccounts(harness: {
+  sharedOsUser?: string;
+  memberOsUsers?: Readonly<Record<string, string>>;
+}) {
+  const members = harness.memberOsUsers ?? {};
+  if (!harness.sharedOsUser && !Object.keys(members).length) return undefined;
+  return { shared: harness.sharedOsUser, members };
+}
+
+export type LoginAccounts = NonNullable<ReturnType<typeof loginAccounts>>;
+
+/**
+ * The account that holds a CLI sign-in while assistants run apart from the server: the one it was
+ * made in from here, or the one a sign-in from before provider accounts names. None means it was
+ * kept by the server, where no assistant can reach it, so it reads as signed out. What Settings
+ * shows and what an assistant may launch with both come from here.
+ */
+export function loginAccountOf(credential: CredentialRecord, keptIn: string | undefined) {
+  return keptIn ?? (credential.source === undefined ? credential.osUser : undefined);
 }
 
 /** Variables that would bill an API account or redirect traffic instead of the signed-in subscription. */
@@ -113,12 +140,17 @@ export function resolveCredentialEnv(
   deps: {
     authRoot: string;
     secrets: Pick<SecretRepository, "listScopeSecrets">;
+    /** Given only under isolation, so turning isolation off returns every sign-in to the server. */
+    loginAccount?: (credentialId: string) => string | undefined;
   },
 ): CredentialEnv {
   const source = credentialSourceOf(credential);
   if (source === "cli_login") {
     const unset = [...(BILLING_FLIP_ENVIRONMENT[harness] ?? [])];
     const home = ISOLATED_HOME_VARIABLE[harness];
+    const account = deps.loginAccount?.(credential.id);
+    // The account's own default home: no variable may point the CLI back at the server's.
+    if (account) return { unset: home ? [...unset, home] : unset, osUser: account };
     if (!home || !usesIsolatedHome(credential, harness)) return { unset };
     return {
       env: { [home]: isolatedAuthHome(deps.authRoot, credential.id, harness) },

@@ -2,10 +2,21 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { agentEnvelope } from "../shared/collaboration.js";
 import { assistantNotFoundMessage } from "../shared/errors.js";
 import { handoffTarget, isBotHandoffTool } from "../shared/message-origin.js";
-import type { Bot, Message, Runtime, ToolCall } from "../shared/types.js";
+import type { ActionConfirmation } from "../shared/confirmations.js";
+import type {
+  AttentionRequest,
+  Bot,
+  Message,
+  MessageOrigin,
+  Runtime,
+  RuntimeEvent,
+  ToolCall,
+} from "../shared/types.js";
 import { routePattern } from "./route-path.js";
 import { httpError } from "./http-error.js";
 import type { Store } from "./store.js";
+import type { StoredConfirmation } from "./store-confirmations.js";
+import { PRIVATE_MESSAGE_TEXT, withheld } from "./turn-privacy.js";
 declare module "fastify" {
   interface FastifyRequest {
     privacyVersion?: number;
@@ -171,23 +182,20 @@ export class Roster {
   }
 }
 
-const hiddenText = "Message from another member's assistant: This message is private.";
 /**
- * Removes another member's private assistant from agent exchanges inside an assistant this
+ * What one person may read of what assistants say and do, by the rule in `turn-privacy.ts`. Every
+ * read of messages, live tool calls, requests, approvals, events and queued text goes through this.
+ * Another member's private assistant is also removed from agent exchanges inside an assistant this
  * person can see: incoming envelopes and message_agent handoffs keep their place, not their content.
  */
 export async function redactAgents(store: Store, roster: Roster, userId: string) {
-  const hidden = store.presentations
-    .privateBots()
-    .filter((bot) => bot.ownerId !== userId)
-    .map((bot) => bot.botId);
-  if (!hidden.length)
-    return {
-      message: <T extends Message>(message: T) => message,
-      call: (call: ToolCall) => call,
-      text: (text: string) => text,
-    };
-  const names = await roster.names();
+  const owners = new Map(
+    store.presentations.privateBots().map((bot) => [bot.botId, bot.ownerId] as const),
+  );
+  const ownerOf = (botId: string) => owners.get(botId);
+  const mayNotRead = (origin: MessageOrigin | undefined) => withheld(origin, ownerOf, userId);
+  const hidden = [...owners].filter(([, owner]) => owner !== userId).map(([botId]) => botId);
+  const names = hidden.length ? await roster.names() : new Map<string, Set<string>>();
   const handles = new Set(hidden),
     labels = new Set(
       hidden.flatMap((id) => [id, ...(names.get(id) ?? [])]).map((name) => name.toLowerCase()),
@@ -208,7 +216,8 @@ export async function redactAgents(store: Store, roster: Roster, userId: string)
   const mentions = (value?: string) =>
     !!value &&
     ([...handles].some((id) => value.includes(id)) || words.some((word) => word.test(value)));
-  const handoff = (name?: string) => !!name?.split(",").some((part) => isBotHandoffTool(part));
+  const handoff = (name?: string) =>
+    !!hidden.length && !!name?.split(",").some((part) => isBotHandoffTool(part));
   const hides = (call: ToolCall) => {
     if (mentions(call.arguments) || mentions(call.result) || mentions(call.error)) return true;
     if (!handoff(call.name)) return false;
@@ -216,52 +225,84 @@ export async function redactAgents(store: Store, roster: Roster, userId: string)
     return !target || named(target);
   };
   const call = (call: ToolCall): ToolCall =>
-    hides(call)
+    mayNotRead(call.origin) || hides(call)
       ? {
           ...call,
           arguments: JSON.stringify({ target: "another member's assistant" }),
           result: undefined,
           error: undefined,
+          origin: undefined,
         }
       : call;
+  const message = <T extends Message>(message: T): T => {
+    const envelope = agentEnvelope(message);
+    const originHidden =
+      message.origin &&
+      (mayNotRead(message.origin) ||
+        named(message.origin.handle) ||
+        named(message.origin.name) ||
+        mentions(message.origin.title));
+    if (originHidden || (envelope && (named(envelope.handle) || named(envelope.name))))
+      return {
+        ...message,
+        text: PRIVATE_MESSAGE_TEXT,
+        origin: { kind: "agent", visibility: "activity" },
+        files: undefined,
+        reasoning: undefined,
+        toolCall: undefined,
+      };
+    if (
+      message.toolCall
+        ? hides(message.toolCall) || (message.role === "tool" && mentions(message.text))
+        : handoff(message.toolName) || (message.role === "tool" && mentions(message.text))
+    )
+      return {
+        ...message,
+        text: "",
+        origin: message.origin
+          ? { kind: message.origin.kind, visibility: message.origin.visibility }
+          : undefined,
+        files: undefined,
+        reasoning: undefined,
+        ...(message.toolCall ? { toolCall: call(message.toolCall) } : {}),
+      };
+    return message;
+  };
+  /** Whether this person reads the message as it was saved. */
+  const shows = (saved: Message) => message(saved) === saved;
+  const hiddenRun = (botId: string, runId: string | undefined) =>
+    !!runId && mayNotRead(store.transcripts.runOrigin(botId, runId));
   return {
-    message: <T extends Message>(message: T): T => {
-      const envelope = agentEnvelope(message);
-      const originHidden =
-        message.origin &&
-        (named(message.origin.handle) ||
-          named(message.origin.name) ||
-          mentions(message.origin.title));
-      if (originHidden || (envelope && (named(envelope.handle) || named(envelope.name))))
-        return {
-          ...message,
-          text: hiddenText,
-          origin: { kind: "agent", visibility: "activity" },
-          files: undefined,
-          reasoning: undefined,
-          toolCall: undefined,
-        };
-      if (
-        message.toolCall
-          ? hides(message.toolCall) || (message.role === "tool" && mentions(message.text))
-          : handoff(message.toolName) || (message.role === "tool" && mentions(message.text))
-      )
-        return {
-          ...message,
-          text: "",
-          origin: message.origin
-            ? { kind: message.origin.kind, visibility: message.origin.visibility }
-            : undefined,
-          files: undefined,
-          reasoning: undefined,
-          ...(message.toolCall ? { toolCall: call(message.toolCall) } : {}),
-        };
-      return message;
+    /** Equal keys redact alike, so what one read worked out can serve the next. */
+    key: JSON.stringify([
+      userId,
+      store.presentations.privacyVersion,
+      [...handles].sort(),
+      [...labels].sort(),
+    ]),
+    message,
+    shows,
+    /** Whether a saved message, by its sequence number, may match this person's search. */
+    readable: (botId: string, seq: number) => {
+      const saved = store.transcripts.listRange(botId, seq, seq + 1)[0];
+      return !!saved && shows(saved);
     },
-    // Calls still running are listed beside the messages.
+    /** Calls still running are listed beside the messages. */
     call,
+    /** The questions and requests a turn is waiting on. */
+    attention: (requests: AttentionRequest[] | undefined) =>
+      requests
+        ?.filter((request) => !mayNotRead(request.origin))
+        .map(({ origin: _, ...request }): AttentionRequest => request),
+    confirmations: (items: StoredConfirmation[]) =>
+      items
+        .filter((item) => !mayNotRead(item.origin))
+        .map(({ origin: _, ...item }): ActionConfirmation => item),
+    /** A finished run's event keeps its place without what was said. */
+    event: <T extends Pick<RuntimeEvent, "botId" | "runId" | "body">>(event: T): T =>
+      hiddenRun(event.botId, event.runId) ? { ...event, body: undefined } : event,
     // Search snippets and previews are fragments, so any mention of a hidden handle or name hides them.
-    text: (text: string) => (mentions(text) ? hiddenText : text),
+    text: (text: string) => (mentions(text) ? PRIVATE_MESSAGE_TEXT : text),
   };
 }
 
@@ -296,6 +337,9 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "POST /api/auth/native/exchange": "none",
   "POST /api/auth/native/renew": "none",
   "POST /api/auth/native/confirm": "none",
+  "GET /api/sessions": "none",
+  "DELETE /api/sessions/:id": "none",
+  "POST /api/sessions/sign-out-others": "none",
   "POST /api/csp-report": "none",
   "POST /api/client-errors": "none",
   "GET /api/health": "none",
@@ -310,6 +354,23 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "PUT /api/preferences/main": "body",
   "PUT /api/preferences/check-ins": "none",
   "PUT /api/preferences/morning-brief": "none",
+  // Reminders name people, never an assistant; each is seen by its recipient and creator only.
+  "GET /api/reminders": "none",
+  "POST /api/reminders": "none",
+  "POST /api/reminders/:id/snooze": "none",
+  "POST /api/reminders/:id/done": "none",
+  "POST /api/reminders/:id/cancel": "none",
+  "POST /api/reminders/:id/restore": "none",
+  // Lists are household-wide. Each response names only assistants this person sees.
+  "GET /api/lists": "list",
+  "POST /api/lists": "list",
+  "DELETE /api/lists/:id": "none",
+  "POST /api/lists/:id/restore": "list",
+  "POST /api/lists/:id/items": "list",
+  "PATCH /api/lists/:id/items/:itemId": "list",
+  "DELETE /api/lists/:id/items/:itemId": "list",
+  "POST /api/lists/:id/clear": "list",
+  "POST /api/lists/:id/items/restore": "list",
   "GET /api/tasks": "query",
   "POST /api/tasks": "body",
   "PATCH /api/tasks/:id": "list",
@@ -322,6 +383,13 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "POST /api/bots": "none",
   "GET /api/models": "query",
   // Model provider accounts name a person's or the household's sign-ins, never an assistant.
+  // A member's own Google connection and the household's Google client name no assistant.
+  "GET /api/google": "none",
+  "PUT /api/google/client": "none",
+  "DELETE /api/google/client": "none",
+  "POST /api/google/:service/connect": "none",
+  "POST /api/google/:service/disconnect": "none",
+  "POST /api/google/finish": "none",
   "GET /api/provider-accounts": "none",
   "POST /api/provider-accounts": "none",
   "PATCH /api/provider-accounts/:id": "none",
@@ -332,6 +400,7 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "POST /api/provider-accounts/providers/:harness/update": "none",
   "GET /api/provider-accounts/flows/:flowId": "none",
   "DELETE /api/provider-accounts/flows/:flowId": "none",
+  "POST /api/provider-accounts/flows/:flowId/code": "none",
   "GET /api/submissions/:id": "none",
   "GET /api/files/:id": "file",
   "GET /api/today": "list",
@@ -345,6 +414,8 @@ export const assistantRoutes: Readonly<Record<string, BotScope>> = {
   "GET /api/automations": "list",
   // Accounts come only from assistants this person sees, and so do the names listed under each one.
   "GET /api/usage/accounts": "list",
+  // A household-wide setting; the route itself requires a household admin.
+  "PUT /api/usage/background-limit": "none",
   "GET /api/routines": "list",
   "POST /api/routines": "body",
   "PUT /api/routines/:id": "routine and body",

@@ -80,17 +80,6 @@ export async function runPromiseWithSignal<A, E>(
   return toPromise(effect, onInterrupt ?? (() => defaultAbortError(signal)), { signal });
 }
 
-/**
- * Runs a scoped Effect, guaranteeing every `Effect.acquireRelease` and `Effect.addFinalizer`
- * registered inside it executes in reverse acquisition order on completion, failure, or abort.
- */
-export function runScoped<A, E>(
-  effect: Effect.Effect<A, E, Scope.Scope>,
-  options?: { signal?: AbortSignal; onInterrupt?: () => Error },
-): Promise<A> {
-  return runPromiseWithSignal(Effect.scoped(effect), options?.signal, options?.onInterrupt);
-}
-
 export interface ForkPeriodicOptions {
   /** Whether to run `work` immediately before waiting the first interval. Defaults to `true`. */
   immediate?: boolean;
@@ -143,49 +132,6 @@ export function withTimeout<A, E, R>(
 ): Effect.Effect<Option.Option<A>, E, R> {
   const timed = Effect.timeoutOption(effect, duration);
   return options?.unref === false ? timed : withUnrefClock(timed);
-}
-
-export interface RetryBackoffOptions<E> {
-  /** Maximum number of retry attempts after the initial try. Defaults to `3`. */
-  times?: number;
-  /** Initial backoff delay. Defaults to `"200 millis"`. */
-  base?: Duration.Input;
-  /** Exponential multiplier per attempt. Defaults to `2`. */
-  factor?: number;
-  /** Maximum delay between retries. Defaults to `"30 seconds"`. */
-  cap?: Duration.Input;
-  /** Optional predicate to stop retrying immediately on non-transient errors. */
-  while?: (error: E) => boolean;
-  /** Use unref'd timers for backoff sleeps. Defaults to `true`. */
-  unref?: boolean;
-}
-
-/**
- * Retries a failing Effect with capped exponential backoff using `Effect.retry`,
- * `Schedule.exponential`, and `Schedule.modifyDelay`.
- */
-export function retryBackoff<A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  options: RetryBackoffOptions<E> = {},
-): Effect.Effect<A, E, R> {
-  const {
-    times = 3,
-    base = "200 millis",
-    factor = 2,
-    cap = "30 seconds",
-    while: shouldRetry,
-    unref = true,
-  } = options;
-  const capDuration = Duration.fromInputUnsafe(cap);
-  const schedule = Schedule.exponential(base, factor).pipe(
-    Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, capDuration))),
-  );
-  const retried = Effect.retry(effect, {
-    schedule,
-    times,
-    ...(shouldRetry ? { while: shouldRetry } : {}),
-  });
-  return unref ? withUnrefClock(retried) : retried;
 }
 
 export interface ManagedScope {
@@ -275,9 +221,6 @@ export function makeManagedScope(
     },
   };
 }
-
-export const cappedBackoff = (failures: number, base = 1000, cap = 30000): number =>
-  Math.min(cap, base * 2 ** Math.min(Math.max(0, failures - 1), 30));
 
 export interface Jobs<K extends string> {
   run(key: K, work: Effect.Effect<void, unknown>, rerun?: () => boolean): Promise<void>;

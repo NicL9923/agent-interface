@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Conflict, InvalidInput, NotFound, submissionConflictMessage } from "../shared/errors.js";
 import type { QueueItem, QueueItemPriority, QueueListRequest } from "../shared/queue.js";
 import type { StoreDatabase } from "./store-database.js";
+import { provenanceTag } from "./turn-privacy.js";
 
 export type EnqueueInput = Pick<
   QueueItem,
@@ -159,7 +160,7 @@ export class QueueRepository {
     }));
   }
 
-  private item(botId: string, itemId: string): QueueItem {
+  get(botId: string, itemId: string): QueueItem {
     const row = this.db
       .prepare(`SELECT ${columns} FROM bot_queue WHERE bot_id=? AND id=?`)
       .get(botId, itemId) as QueueRow | undefined;
@@ -181,7 +182,7 @@ export class QueueRepository {
     { allowHousehold = false } = {},
   ): QueueItem {
     return this.database.transaction(() => {
-      const item = this.item(botId, itemId);
+      const item = this.get(botId, itemId);
       if (item.senderId !== userId && !allowHousehold) throw missingItem();
       this.requireQueued(item);
       if (!text.trim() && !item.files.length) throw new InvalidInput("Message cannot be empty");
@@ -197,10 +198,10 @@ export class QueueRepository {
 
   reorder(botId: string, itemId: string, beforeItemId: string | null): QueueItem {
     return this.database.transaction(() => {
-      const item = this.requireQueued(this.item(botId, itemId));
+      const item = this.requireQueued(this.get(botId, itemId));
       if (beforeItemId === itemId) return item;
       const target =
-        beforeItemId === null ? undefined : this.requireQueued(this.item(botId, beforeItemId));
+        beforeItemId === null ? undefined : this.requireQueued(this.get(botId, beforeItemId));
       // A move across the priority boundary takes the destination's priority so every drop has its requested position.
       return this.move(item, target?.id ?? null, priorityValue(target?.priority));
     });
@@ -208,7 +209,7 @@ export class QueueRepository {
 
   promoteToSendNow(botId: string, itemId: string): QueueItem {
     return this.database.transaction(() => {
-      const item = this.requireQueued(this.item(botId, itemId));
+      const item = this.requireQueued(this.get(botId, itemId));
       const first = this.db
         .prepare(`SELECT id FROM bot_queue WHERE bot_id=? AND status='queued' AND id<>?
         ORDER BY ${order} LIMIT 1`)
@@ -248,14 +249,24 @@ export class QueueRepository {
     if (!changed) return item;
     this.bumpVersion(item.botId);
     this.notify(item.botId);
-    return this.item(item.botId, item.id);
+    return this.get(item.botId, item.id);
   }
 
   cancel(botId: string, itemId: string): QueueItem {
     return this.database.transaction(() => {
-      this.requireQueued(this.item(botId, itemId));
+      this.requireQueued(this.get(botId, itemId));
       return this.settle(botId, itemId, "cancelled");
     });
+  }
+
+  /** The message `claimNext` would take, unless the queue is empty or a turn already holds it. */
+  nextToClaim(botId: string): QueueItem | undefined {
+    const row = this.db
+      .prepare(`SELECT ${columns} FROM bot_queue WHERE bot_id=? AND status='queued'
+        AND NOT EXISTS(SELECT 1 FROM bot_queue WHERE bot_id=? AND status='running')
+        ORDER BY ${order} LIMIT 1`)
+      .get(botId, botId) as QueueRow | undefined;
+    return row && queueItem(row);
   }
 
   claimNext(botId: string, runId: string): QueueItem | undefined {
@@ -289,7 +300,7 @@ export class QueueRepository {
     error?: string,
   ): QueueItem {
     return this.database.transaction(() => {
-      const item = this.item(botId, itemId);
+      const item = this.get(botId, itemId);
       if (item.status === status) return item;
       if (item.status !== "running")
         throw new Conflict("This message is no longer running.", "queue_item_not_running");
@@ -341,13 +352,27 @@ export class QueueRepository {
   }
 
   latestSettlement(botId: string): QueueSettlement | undefined {
+    return this.recentSettlements(botId, 1)[0];
+  }
+
+  /** The turns that ended most recently, newest first. */
+  recentSettlements(botId: string, limit: number): QueueSettlement[] {
     return this.db
       .prepare(
         `SELECT run_id AS runId, status, settled_at AS at FROM bot_queue
          WHERE bot_id=? AND status IN ('completed','interrupted')
-         ORDER BY settled_at DESC, rowid DESC LIMIT 1`,
+         ORDER BY settled_at DESC, rowid DESC LIMIT ?`,
       )
-      .get(botId) as QueueSettlement | undefined;
+      .all(botId, limit) as QueueSettlement[];
+  }
+
+  /** Records, on a private assistant's hand-offs still queued elsewhere, whose they are. */
+  keepPrivate(botId: string, ownerId: string) {
+    this.db
+      .prepare(
+        "UPDATE bot_queue SET request_id=request_id||? WHERE sender_id=? AND instr(request_id,':from.')=0",
+      )
+      .run(`:${provenanceTag({ privateTo: [ownerId] })}`.slice(0, -1), `bot:${botId}`);
   }
 
   forgetBot(botId: string) {

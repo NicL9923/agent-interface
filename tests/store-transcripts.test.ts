@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, schemaVersion } from "../src/server/store.js";
 import { readConversationHistory } from "../src/server/harness/conversation-history.js";
-import type { TranscriptMessageInput } from "../src/server/store-transcripts.js";
+import { toolCallColumn, type TranscriptMessageInput } from "../src/server/store-transcripts.js";
 import type { Message } from "../src/shared/types.js";
 
 const stores: Store[] = [];
@@ -144,14 +144,14 @@ describe("transcript repository", () => {
     for (const window of [{ start: "missing", turns: 0 }, { before: "missing" }]) {
       const page = read(window);
       expect(ids(page.messages)).toEqual(ids(rows).filter((id) => id !== "removed"));
-      expect(page.window).toEqual({ earlier: 0, context: [] });
+      expect(page.window).toEqual({ earlier: 0, beforeSeq: 0, context: [] });
     }
     store.db.exec(
       "UPDATE transcript_messages SET origin_json='broken' WHERE message_id='old-reply'",
     );
     const page = read({ before: "next", turns: 1 });
     expect(ids(page.messages)).toEqual(["prompt", "steer", "reply"]);
-    expect(page.window).toEqual({ earlier: 3, context: [], before: "next" });
+    expect(page.window).toEqual({ earlier: 3, beforeSeq: 4, context: [], before: "next" });
   });
 
   it("keeps sequence and update time on retry, changes payload in place and counts each new ID once", () => {
@@ -305,15 +305,16 @@ describe("transcript repository", () => {
     );
 
     const hits = transcripts.search([bot, otherBot, bot], "pasture", { limit: 10 });
+    // What was said sorts before tool output, newest first within each.
     expect(hits.map(({ botId, messageId, snippet }) => ({ botId, messageId, snippet }))).toEqual([
-      { botId: otherBot, messageId: "tool", snippet: "[pasture]_lookup" },
       { botId: otherBot, messageId: "reason", snippet: "Inspect the [pasture] first." },
       { botId: bot, messageId: "same", snippet: "Find the [pasture]." },
+      { botId: otherBot, messageId: "tool", snippet: "[pasture]_lookup" },
     ]);
     expect(transcripts.search([bot, otherBot], "pasture", { limit: 1, offset: 1 })).toEqual([
       hits[1],
     ]);
-    expect(transcripts.search([bot], "pasture", { limit: 1 })).toEqual([hits[2]]);
+    expect(transcripts.search([bot], "pasture", { limit: 1 })).toEqual([hits[1]]);
     expect(transcripts.search([bot], "coordinates", { limit: 1 })).toEqual([]);
     expect(transcripts.search([], "pasture", { limit: 10 })).toEqual([]);
     expect(transcripts.search(["private') OR 1=1 --"], "pasture", { limit: 10 })).toEqual([]);
@@ -557,4 +558,28 @@ it("backfills filenames on upgrade and maintains the index for older writers", (
     .run("old");
   expect(upgraded.transcripts.search([bot], "delivery", { limit: 1 })).toEqual([]);
   checkIndex(upgraded);
+});
+
+it("reads a tool result stored once or twice, and writes both copies until the reader has shipped", () => {
+  const store = open();
+  const call = { id: "c", name: "terminal", status: "completed" as const, result: "the output" };
+  const row = message("tool", { role: "tool", text: "the output", toolCall: call });
+  store.transcripts.appendMessages(bot, [row], runtime);
+  const stored = () =>
+    store.db.prepare("SELECT tool_call_json AS json FROM transcript_messages").get() as {
+      json: string;
+    };
+  // The previous release reads the result only from the call itself.
+  expect(JSON.parse(stored().json)).toEqual(call);
+
+  store.db
+    .prepare("UPDATE transcript_messages SET tool_call_json=?")
+    .run(toolCallColumn(row, true));
+  expect(stored().json).not.toContain("the output");
+  expect(store.transcripts.listPage(bot, { limit: 1 }).messages[0]!.toolCall).toEqual(call);
+  expect(store.transcripts.toolCallMessage(bot, "c")?.toolCall).toEqual(call);
+  // A result that differs from the row's text, such as a failure's, keeps its own copy.
+  const failed = { ...call, result: "partial" };
+  expect(JSON.parse(toolCallColumn({ ...row, toolCall: failed }, true)!)).toEqual(failed);
+  expect(toolCallColumn(message("plain"), true)).toBeNull();
 });

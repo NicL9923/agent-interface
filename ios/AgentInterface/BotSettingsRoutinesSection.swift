@@ -108,6 +108,15 @@ extension BotSettingsView {
               }
             }
             if let rooms = RoutineRooms.names(routine.roomIds, catalog: store.groupCatalog) { LabeledContent("Posts in") { Text(rooms).foregroundStyle(Palette.muted) } }
+            if let script = routine.script, !script.isEmpty {
+              VStack(alignment: .leading, spacing: 2) {
+                Text("Runs script").font(.subheadline)
+                Text(script).font(.subheadline.monospaced())
+                if let owner = routine.scriptOwner { Text(owner).font(.footnote).foregroundStyle(Palette.muted) }
+              }
+              .accessibilityElement(children: .combine)
+              .accessibilityIdentifier("routine.script.\(routine.id)")
+            }
             Text(routine.prompt).font(.body).lineLimit(6)
             RoutineEnhancements(routine: routine, disabled: !store.supports(.routines), onRun: loadRoutines)
             Button(routine.enabled ? "Pause" : "Resume") {
@@ -118,8 +127,9 @@ extension BotSettingsView {
                 next.enabled.toggle()
                 // Pausing leaves where it posts alone.
                 next.roomIds = nil
-                let _: Routine = try await api.write(
-                  "/routines/\(APIClient.component(routine.id))", next, method: "PUT")
+                let _: Routine = try await store.confirmingIfAsked {
+                  try await api.write("/routines/\(APIClient.component(routine.id))", next, method: "PUT")
+                }
                 guard store.scope == startedScope, store.api === api else { return }
                 await loadRoutines()
               }
@@ -190,6 +200,18 @@ struct RoutineEditor: View {
           scheduleFields
           Toggle("Run on schedule", isOn: $routine.enabled)
           RoutineSchedulePreview(request: RoutineScheduleRequest(routine), enabled: routine.enabled, loader: preview)
+        }
+        Section {
+          Toggle(
+            UnattendedCopy.label,
+            isOn: Binding(
+              get: { routine.allowUnattendedActions == true },
+              set: { routine.allowUnattendedActions = $0 })
+          ).accessibilityIdentifier("routine.unattended")
+        } footer: {
+          Text(
+            "\(UnattendedCopy.help) For a shared assistant, only a household administrator can turn this on, and changes by anyone else turn it off."
+          )
         }
         // Simple presentation keeps saved overrides on the routine and sends them back unchanged.
         if store.bootstrap?.preferences.presentation == "advanced" { Section { RoutineAdvancedFields(routine: $routine) } }
@@ -335,9 +357,11 @@ struct RoutineEditor: View {
     Task {
       defer { busy = false }
       do {
-        let _: Routine = try await api.write(
-          routine.id.isEmpty ? "/routines" : "/routines/\(APIClient.component(routine.id))",
-          value, method: routine.id.isEmpty ? "POST" : "PUT")
+        let _: Routine = try await store.confirmingIfAsked {
+          try await api.write(
+            routine.id.isEmpty ? "/routines" : "/routines/\(APIClient.component(routine.id))",
+            value, method: routine.id.isEmpty ? "POST" : "PUT")
+        }
         guard store.scope == startedScope, store.api === api else { return }
         onSaved()
         dismiss()
@@ -364,22 +388,6 @@ enum RoutineRooms {
   static func names(_ roomIds: [String]?, catalog: GroupCatalog?) -> String? {
     let names = (roomIds ?? []).compactMap { id in catalog?.rooms.first { $0.id == id }?.name }
     return names.isEmpty ? nil : names.joined(separator: ", ")
-  }
-}
-
-/// Legacy routine toolset override rules. Native routines leave `enabledToolsets` nil,
-/// so the editor hides the section unless a legacy saved override exists to inspect or clear.
-enum RoutineToolsets {
-  static func shouldShowLegacyToolsets(_ enabledToolsets: [String]?) -> Bool {
-    enabledToolsets != nil
-  }
-  static func shouldShowLegacyToolsets(for routine: Routine) -> Bool {
-    shouldShowLegacyToolsets(routine.enabledToolsets)
-  }
-  /// Distinct saved toolset IDs in their original order, so legacy rows never duplicate IDs in `ForEach`.
-  static func savedIDs(_ enabledToolsets: [String]?) -> [String] {
-    var seen: Set<String> = []
-    return (enabledToolsets ?? []).filter { seen.insert($0).inserted }
   }
 }
 
@@ -410,7 +418,7 @@ private struct RoutineAdvancedFields: View {
       TextField("Profile script, e.g. reports/morning.py", text: Binding(
         get: { routine.script ?? "" }, set: { routine.script = $0.isEmpty ? nil : $0 }))
         .textInputAutocapitalization(.never).autocorrectionDisabled()
-      Text("Use an existing file in this assistant's scripts directory. With a model, its output becomes context. This option skips the model for script execution. Delivery to WildBots Bot Chat starts a separate model turn. Shell commands are not supported.")
+      Text("Use an existing file in this assistant's scripts directory. With a model, its output becomes context. This option skips the model for script execution. Delivery to WildBots Bot Chat starts a separate model turn. Shell commands are not supported. Only a household administrator can save or turn on a routine with a script.")
         .font(.caption).foregroundStyle(.secondary)
       if routine.noAgent == true && (routine.script ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         Text("Script-only routines require a profile script.").foregroundStyle(Palette.danger)
@@ -502,21 +510,6 @@ private struct RoutineAdvancedFields: View {
       Toggle(choiceName(skills, id: id), isOn: Binding(
         get: { routine.skills?.contains(id) == true },
         set: { routine.skills = toggled(routine.skills ?? [], id: id, selected: $0) }))
-    }
-    if RoutineToolsets.shouldShowLegacyToolsets(for: routine), let selected = routine.enabledToolsets {
-      Text("Legacy toolset override").font(.headline)
-      let saved = RoutineToolsets.savedIDs(selected)
-      if saved.isEmpty {
-        Text("This routine has a saved empty legacy toolset override.")
-          .font(.caption).foregroundStyle(.secondary)
-      } else {
-        ForEach(saved, id: \.self) { id in
-          Text("\(id) (saved legacy override)")
-            .font(.subheadline).foregroundStyle(.secondary)
-        }
-      }
-      Button("Clear toolset override") { routine.enabledToolsets = nil }
-        .accessibilityIdentifier("routine.useProfileTools")
     }
     Text("Context from previous runs").font(.headline)
     Toggle("Include this routine's previous result", isOn: contextBinding("self"))

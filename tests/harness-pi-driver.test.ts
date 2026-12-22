@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { childEnv } from "../src/server/child-env.js";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -290,7 +291,8 @@ describe("turns", () => {
     expect(await waitFor("usage.reported")).toEqual({
       type: "usage.reported",
       turnId: "t1",
-      inputTokens: 135,
+      inputTokens: 105,
+      cachedInputTokens: 30,
       outputTokens: 20,
       contextTokens: 155,
       contextWindow: 200_000,
@@ -445,6 +447,18 @@ describe("extension dialogs", () => {
     expect((await waitFor("turn.completed")).text).toBe('{"cancelled":true}');
   });
 
+  it("reports a timed dialog that Pi has answered itself", async () => {
+    const { session, waitFor } = await openRecorded(driver());
+    await session.startTurn({ turnId: "t1", text: "expiring" });
+    const asked = await waitFor("question.asked");
+    expect(await waitFor("question.dropped")).toEqual({
+      type: "question.dropped",
+      turnId: "t1",
+      requestId: asked.requestId,
+    });
+    await waitFor("turn.completed");
+  });
+
   it("auto-confirms with full permissions without asking", async () => {
     const { session, events, waitFor } = await openRecorded(
       driver(),
@@ -453,6 +467,20 @@ describe("extension dialogs", () => {
     await session.startTurn({ turnId: "t1", text: "confirm it" });
     expect((await waitFor("turn.completed")).text).toBe('{"confirmed":true}');
     expect(events.some((e) => e.type === "question.asked")).toBe(false);
+  });
+});
+
+describe("compaction", () => {
+  it.each([
+    ["during a turn", "compact", [{ type: "context.compacted", turnId: "t1" }]],
+    ["between turns", "compact-later", [{ type: "context.compacted" }]],
+    ["that failed", "compact-broken", []],
+  ])("reports a compaction %s", async (_when, text, expected) => {
+    const { session, events, waitFor } = await openRecorded(driver());
+    await session.startTurn({ turnId: "t1", text });
+    await waitFor("turn.completed");
+    if (expected.length) await waitFor("context.compacted");
+    expect(events.filter((event) => event.type === "context.compacted")).toEqual(expected);
   });
 });
 
@@ -537,7 +565,7 @@ describe("bridge extension and cleanup", () => {
       enabledMcpServers: ["wildbots"],
     });
     secrets.setSecret({ kind: "bot", id: "pi-bot" }, "api_token", "pi-e2e-secret", "alice");
-    const mcp = await createWildbotsMcpServer({ store, secrets });
+    const mcp = await createWildbotsMcpServer({ store, secrets, turnRunning: () => true });
     const sessionSpec = mcp.createSessionSpec({
       botId: "pi-bot",
       ownerId: "alice",
@@ -749,7 +777,7 @@ describe("listModels caching and runOnce bounds", () => {
     const ok = await runOnce(
       process.execPath,
       ["-e", 'process.stdout.write("héllo 🤠"); process.stderr.write("warn");'],
-      process.env,
+      childEnv(),
       2_000,
       64,
     );
@@ -759,7 +787,7 @@ describe("listModels caching and runOnce bounds", () => {
     const stdoutOverflow = await runOnce(
       process.execPath,
       ["-e", 'process.stdout.write("a".repeat(200));'],
-      process.env,
+      childEnv(),
       2_000,
       64,
     );
@@ -773,7 +801,7 @@ describe("listModels caching and runOnce bounds", () => {
     const stderrOverflow = await runOnce(
       process.execPath,
       ["-e", 'process.stderr.write("e".repeat(200));'],
-      process.env,
+      childEnv(),
       2_000,
       64,
     );

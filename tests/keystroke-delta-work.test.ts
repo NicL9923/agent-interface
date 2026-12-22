@@ -229,6 +229,9 @@ describe("work per keystroke in the open chat", () => {
     await open();
     expect(headerAvatars.renders).toBeGreaterThan(0);
     const header = headerAvatars.renders;
+    // Opening ends with a read that brings nothing new. React bails out of setting what is already there
+    // on its next render, so one keystroke goes by before counting.
+    await typeInto(composer(), "n");
     commits = 0;
     for (const text of keys) await typeInto(composer(), text);
     expect(composer().value).toBe("gate?");

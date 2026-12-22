@@ -2,6 +2,12 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearResponseCache, setCsrf } from "../src/client-api";
+import {
+  chatStream,
+  LIVE_POLL_MS,
+  reportStream,
+  resetStreamHealth,
+} from "../src/app/stream-health";
 import { QUEUE_EVENT } from "../src/app/use-conversation";
 import { Composer, useStopResponse } from "../src/app/Composer";
 import type { Draft } from "../src/app/storage";
@@ -85,6 +91,7 @@ beforeEach(() => {
   mount = mountRoot();
 });
 afterEach(() => {
+  resetStreamHealth();
   expect(unexpected).toEqual([]);
 });
 
@@ -128,6 +135,27 @@ describe("when it shows", () => {
     await advance(QUEUE_POLL_MS);
     expect(texts()).toEqual(["Check the north fence"]);
     expect(mount.container.querySelector("h2")?.textContent).toContain("1 message queued");
+  });
+
+  it("leaves the queue to the stream's notices while it is live, and polls again when it drops", async () => {
+    await render({ active: true });
+    await advance(0);
+    queue = [item("z", "Queued before the stream was listening")];
+    await act(async () => reportStream(chatStream("ranch"), true));
+    await advance(0);
+    // A notice sent before the stream connected is lost, so connecting reads.
+    expect(texts()).toEqual(["Queued before the stream was listening"]);
+    const connected = reads();
+    await advance(LIVE_POLL_MS - 1);
+    expect(reads()).toBe(connected);
+    // The safety poll, for a notice that never came.
+    await advance(1);
+    expect(reads()).toBe(connected + 1);
+    await act(async () => reportStream(chatStream("ranch"), false));
+    await advance(0);
+    const dropped = reads();
+    await advance(QUEUE_POLL_MS);
+    expect(reads()).toBe(dropped + 1);
   });
 
   it("reloads immediately on wildbots:queue events for its own assistant without waiting for the poll", async () => {
@@ -370,6 +398,34 @@ describe("changes", () => {
     expect(mount.container.querySelector(".queue-panel")).toBeNull();
   });
 
+  it("offers no change to another member's private message, and clears around it", async () => {
+    queue = [item("a"), { ...item("b", "This message is private."), restricted: true }, item("c")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    for (const label of [
+      "Edit queued message 2",
+      "Move queued message 2 up",
+      "Move queued message 2 down",
+      "Send queued message 2 now",
+      "Cancel queued message 2",
+    ])
+      expect(labelled(label)).toBeNull();
+    expect(labelled("Cancel queued message 3")).not.toBeNull();
+
+    await act(async () => button("Clear all").click());
+    routes["DELETE /api/bots/ranch/queue/c"] = () => ({ body: { items: queue.slice(0, 2) } });
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({ body: { items: queue.slice(1, 2) } });
+    await act(async () => button("Confirm clear (2)").click());
+    expect(calls.slice(-2).map((entry) => entry.call)).toEqual([
+      "DELETE /api/bots/ranch/queue/c",
+      "DELETE /api/bots/ranch/queue/a",
+    ]);
+    expect(mount.container.textContent).toContain("Cleared 2 queued messages.");
+    expect(mount.container.textContent).not.toContain("Cleared all");
+  });
+
   it("hides Clear all when only one message is queued", async () => {
     queue = [item("a")];
     await act(async () => {
@@ -377,6 +433,57 @@ describe("changes", () => {
     });
     await advance(0);
     expect(mount.container.querySelector(".queue-clear-all")).toBeNull();
+  });
+});
+
+describe("a paused queue", () => {
+  const paused = (reason: "failures" | "interrupted") => {
+    routes["GET /api/bots/ranch/queue"] = () => ({ body: { items: queue, paused: reason } });
+  };
+
+  it.each([
+    ["failures", "Paused because the last two replies failed."],
+    ["interrupted", "Paused because the last reply was interrupted."],
+  ] as const)("says why after %s and resumes from the first message", async (reason, words) => {
+    paused(reason);
+    await render();
+    await advance(0);
+    expect(mount.container.querySelector(".queue-paused")?.textContent).toContain(words);
+    expect(mount.container.textContent).not.toContain("sends after the current reply");
+    routes["POST /api/bots/ranch/queue/a/send-now"] = () => ({
+      body: { items: [item("b"), item("c")] },
+    });
+    await act(async () => button("Resume queue").click());
+    expect(calls.at(-1)?.call).toBe("POST /api/bots/ranch/queue/a/send-now");
+    expect(mount.container.querySelector(".queue-paused")).toBeNull();
+  });
+
+  it("resumes from the first message this person may send", async () => {
+    queue = [{ ...item("a"), restricted: true }, item("b")];
+    paused("failures");
+    await render();
+    await advance(0);
+    routes["POST /api/bots/ranch/queue/b/send-now"] = () => ({ body: { items: [item("a")] } });
+    await act(async () => button("Resume queue").click());
+    expect(calls.at(-1)?.call).toBe("POST /api/bots/ranch/queue/b/send-now");
+  });
+
+  it("offers Send now for the message already first in line while the assistant is idle", async () => {
+    queue = [{ ...item("a"), priority: "send_now" }];
+    await render();
+    await advance(0);
+    expect(labelled("Send queued message 1 now").disabled).toBe(false);
+    expect(labelled("Send queued message 1 now").textContent).toBe("Send now");
+  });
+
+  it("only reorders while a reply runs", async () => {
+    queue = [{ ...item("a"), priority: "send_now" }, item("b")];
+    await render({ active: true });
+    await advance(0);
+    expect(labelled("Send queued message 1 now").disabled).toBe(true);
+    expect(labelled("Send queued message 1 now").textContent).toBe("Next up");
+    expect(labelled("Send queued message 2 now").textContent).toBe("Send next");
+    expect(mount.container.textContent).toContain("sends after the current reply");
   });
 });
 

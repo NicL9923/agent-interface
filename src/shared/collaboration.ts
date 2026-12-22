@@ -14,6 +14,13 @@ export interface RoutineResult {
   /** The run finished but its output could not be delivered. */
   deliveryFailed?: boolean;
   error?: string;
+  /** Group chats the run could not post to. The rest of its delivery succeeded. */
+  failedRooms?: FailedRoom[];
+}
+/** `id` is empty, and the name generic, for a room this viewer cannot open. */
+export interface FailedRoom {
+  id: string;
+  name: string;
 }
 export interface RoutineOutput {
   messages: Message[];

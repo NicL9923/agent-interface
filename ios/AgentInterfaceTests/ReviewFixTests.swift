@@ -199,6 +199,59 @@ import XCTest
     XCTAssertEqual(releases(host), ["viewer-1"])
   }
 
+  func testTakingTheDesktopFromAnotherMemberNeedsAnExplicitChoice() async throws {
+    let kim = #"{"available":true,"control":{"kind":"human","mine":false,"name":"Kim"}}"#
+    let mine = #"{"available":true,"control":{"kind":"human","mine":true,"viewerId":"viewer-1"}}"#
+    let host = HoldingHost(answer: { request, body in
+      guard request.url?.path == "/api/computer/control" else { return .init(body: kim) }
+      let sent = body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+      if sent?["override"] as? Bool == true { return .init(body: mine) }
+      return .init(status: 409, body: #"{"error":"Kim has control of the computer.","code":"computer_control_held"}"#)
+    })
+    let value = try store(host)
+    let control = DesktopControl()
+    control.opened(value, viewerId: "viewer-1")
+
+    await control.take(value)
+    XCTAssertFalse(control.held)
+    XCTAssertEqual(control.confirming, "Kim", "The refusal asks, naming who has it")
+    XCTAssertNil(control.error)
+    XCTAssertNil(host.bodies(path: "/api/computer/control").first?["override"], "A plain take never overrides")
+
+    await control.take(value, override: true)
+    XCTAssertTrue(control.held)
+    XCTAssertNil(control.confirming)
+  }
+
+  func testLosingControlToAnotherMemberSaysWhoTookIt() async throws {
+    let desktop = Desktop()
+    let host = desktopHost(desktop) { _, _ in false }
+    let value = try store(host)
+    let control = DesktopControl()
+    control.opened(value, viewerId: "viewer-1")
+    await control.take(value)
+    control.statusChanged(try status(#"{"available":true,"control":{"kind":"human","mine":false,"name":"Kim"}}"#))
+    XCTAssertFalse(control.held)
+    XCTAssertFalse(control.input)
+    XCTAssertEqual(control.displacedBy, "Kim")
+    control.statusChanged(try status(#"{"available":true,"control":{"kind":"idle"}}"#))
+    XCTAssertNil(control.displacedBy, "Nothing to say once they let it go")
+  }
+
+  func testControlMovedToAnotherOfMyScreensStaysThereWhenThisOneCloses() async throws {
+    let desktop = Desktop()
+    let host = desktopHost(desktop) { _, _ in false }
+    let value = try store(host)
+    let control = DesktopControl()
+    control.opened(value, viewerId: "viewer-1")
+    await control.take(value)
+    control.statusChanged(try status(#"{"available":true,"control":{"kind":"human","mine":true,"viewerId":"viewer-2"}}"#))
+    XCTAssertFalse(control.held, "Only the screen with control has input")
+    XCTAssertNil(control.displacedBy)
+    await control.leave(value)
+    XCTAssertEqual(releases(host), [], "Leaving must not take it from the other screen")
+  }
+
   func testAScreenThatOnlyWatchedLeavesAnotherScreensControlAlone() async throws {
     // The person took control in Safari; their viewer identity is the same on every screen.
     let desktop = Desktop()
@@ -347,7 +400,7 @@ import XCTest
     XCTAssertEqual(value.focusedMessage?.messageId, "m2", "The obsolete selection never takes the focus back")
     XCTAssertEqual(value.conversation?.messages.first?.id, "m2")
     await value.refreshConversation()
-    XCTAssertEqual(lastStart(host), "start=m2&compactTools=1", "Polls keep the newer window")
+    XCTAssertEqual(lastStart(host), "start=m2&compactTools=1&livePreviews=1", "Polls keep the newer window")
   }
 
   func testAnOpenAtObsoletedByLeavingAndReturningNeverRefocuses() async throws {
@@ -371,7 +424,7 @@ import XCTest
     await value.refreshConversation()
     XCTAssertGreaterThan(host.requests.count, reads)
     XCTAssertNotEqual(value.conversationRefreshedAt, before, "The poll answered and applied")
-    XCTAssertEqual(lastStart(host), "start=m3&compactTools=1")
+    XCTAssertEqual(lastStart(host), "start=m3&compactTools=1&livePreviews=1")
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m3", "m4", "m5", "m6"], "m4 stays loaded after the next poll")
   }
 
@@ -387,7 +440,7 @@ import XCTest
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m5", "m6"], "The older window never lands")
     XCTAssertEqual(value.focusedMessage?.messageId, "m5")
     await value.refreshConversation()
-    XCTAssertNotEqual(lastStart(host), "start=m3&compactTools=1", "Polls keep the window that is loaded")
+    XCTAssertNotEqual(lastStart(host), "start=m3&compactTools=1&livePreviews=1", "Polls keep the window that is loaded")
     XCTAssertEqual(value.conversation?.messages.first?.id, "m5")
   }
 
@@ -402,7 +455,7 @@ import XCTest
     XCTAssertNil(value.focusedMessage)
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m5", "m6"], "The window it asked for is dropped")
     await value.refreshConversation()
-    XCTAssertNotEqual(lastStart(host), "start=m3&compactTools=1")
+    XCTAssertNotEqual(lastStart(host), "start=m3&compactTools=1&livePreviews=1")
     XCTAssertEqual(value.conversation?.messages.first?.id, "m5")
   }
 

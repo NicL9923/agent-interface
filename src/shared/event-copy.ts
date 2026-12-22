@@ -46,13 +46,17 @@ export function excerpt(text: string | undefined, limit = 180) {
 export const withoutBotTag = (title: string) => title.replace(/^\[bot:[^\]\s]+\]\s*/, "");
 
 /** What happened, in one line: the reply, the decision needed, or why it stopped. */
-export function eventHeadline(event: Pick<RuntimeEvent, "kind" | "title" | "body" | "routineId">) {
+export function eventHeadline(
+  event: Pick<RuntimeEvent, "kind" | "title" | "body" | "routineId" | "missed">,
+) {
   // Approval details can include commands and credentials, even in a custom title; they stay in the signed-in chat.
   if (event.kind === "approval") return "Needs your approval to continue.";
   const body = excerpt(event.body);
   if (!generic(event)) {
     const title = excerpt(withoutBotTag(event.title), 80);
-    // A routine's name alone reads as success, so a failed or stopped run says so.
+    // A routine's name alone reads as success, so a failed, stopped or missed run says so.
+    if (event.routineId && event.missed)
+      return body ? `${title} didn't run: ${body}` : `${title} didn't run.`;
     if (event.routineId && event.kind === "failed")
       return body
         ? `${title} couldn't finish: ${body}`
@@ -75,7 +79,7 @@ export function eventHeadline(event: Pick<RuntimeEvent, "kind" | "title" | "body
 
 /** Notification copy: a short title naming the assistant, and a specific body. */
 export function notificationCopy(
-  event: Pick<RuntimeEvent, "kind" | "title" | "body" | "routineId">,
+  event: Pick<RuntimeEvent, "kind" | "title" | "body" | "routineId" | "missed">,
   botName?: string,
 ) {
   return { title: botName || fallbackName(event), body: eventHeadline(event) };

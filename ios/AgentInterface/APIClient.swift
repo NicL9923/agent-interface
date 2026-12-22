@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UIKit
 import OSLog
 import Security
 
@@ -100,6 +101,14 @@ extension Data {
   }
 }
 
+/// The most one request may take in all. A connection that stops moving ends far sooner, at the
+/// request's own idle limit: 20 seconds for a read and 60 for a write.
+struct RequestLimits: Sendable {
+  var api: TimeInterval = 60
+  /// Uploads and file downloads. At this length a 100 MB file arrives at a quarter of a megabit a second.
+  var file: TimeInterval = 60 * 60
+}
+
 @MainActor final class APIClient {
   nonisolated private static let log = Logger(subsystem: "dev.agentinterface.ios", category: "api")
   /// Paths kept for conditional GETs. Polling uses a handful; the bound covers browsing.
@@ -170,12 +179,13 @@ extension Data {
   /// was still waiting for ends as `CancellationError`, so work started under one account can neither
   /// write as the next one nor change that account's state with an old answer.
   private(set) var retired = false
-  private static func makeSession(baseURL: URL, cookieStorage: HTTPCookieStorage?) -> URLSession {
+  let limits: RequestLimits
+  private static func makeSession(baseURL: URL, cookieStorage: HTTPCookieStorage?, limit: TimeInterval) -> URLSession {
     let config = URLSessionConfiguration.ephemeral
     config.urlCache = nil
     config.requestCachePolicy = .reloadIgnoringLocalCacheData
     config.timeoutIntervalForRequest = 20
-    config.timeoutIntervalForResource = 60
+    config.timeoutIntervalForResource = limit
     config.httpCookieStorage = cookieStorage
     return URLSession(
       configuration: config, delegate: APISessionDelegate(origin: baseURL),
@@ -193,8 +203,9 @@ extension Data {
       configuration: config, delegate: APISessionDelegate(origin: baseURL),
       delegateQueue: nil)
   }
-  init(baseURL: URL, session: URLSession? = nil) {
+  init(baseURL: URL, session: URLSession? = nil, limits: RequestLimits = RequestLimits()) {
     self.baseURL = baseURL
+    self.limits = limits
     if let session {
       self.session = session
       self.cookieStorage = session.configuration.httpCookieStorage
@@ -203,7 +214,7 @@ extension Data {
     } else {
       let cookies = HTTPCookieStorage()
       self.cookieStorage = cookies
-      self.session = Self.makeSession(baseURL: baseURL, cookieStorage: cookies)
+      self.session = Self.makeSession(baseURL: baseURL, cookieStorage: cookies, limit: limits.api)
       injectedSession = false
       ownsSession = true
     }
@@ -214,6 +225,7 @@ extension Data {
   /// `token` and nothing cached. The store retires this one as it installs that one.
   private init(succeeding previous: APIClient, token: String?) {
     baseURL = previous.baseURL
+    limits = previous.limits
     session = previous.session
     cookieStorage = previous.cookieStorage
     injectedSession = previous.injectedSession
@@ -222,6 +234,9 @@ extension Data {
     _streamSession = previous._streamSession
     ownsStreamSession = previous.ownsStreamSession
     previous.ownsStreamSession = false
+    _fileSession = previous._fileSession
+    ownsFileSession = previous.ownsFileSession
+    previous.ownsFileSession = false
     sessionGeneration = previous.sessionGeneration
     sessionFactory = previous.sessionFactory
     streamConnectTimeout = previous.streamConnectTimeout
@@ -247,7 +262,7 @@ extension Data {
       ownsSession = true
     } else if !injectedSession {
       let previous = session
-      session = Self.makeSession(baseURL: baseURL, cookieStorage: cookieStorage)
+      session = Self.makeSession(baseURL: baseURL, cookieStorage: cookieStorage, limit: limits.api)
       if ownsSession { previous.finishTasksAndInvalidate() }
       ownsSession = true
     }
@@ -262,6 +277,10 @@ extension Data {
       _streamSession = nil
       ownsStreamSession = false
     }
+    // A transfer under way finishes on its old connection; the next one opens a new one.
+    if ownsFileSession { _fileSession?.finishTasksAndInvalidate() }
+    _fileSession = nil
+    ownsFileSession = false
   }
   /// Ends this client's sign-in on this device: it forgets the token and stops checking routes, and
   /// every request through it from now on, or still waiting for its answer, ends as cancelled.
@@ -277,6 +296,11 @@ extension Data {
       _streamSession?.invalidateAndCancel()
       _streamSession = nil
       ownsStreamSession = false
+    }
+    if ownsFileSession {
+      _fileSession?.invalidateAndCancel()
+      _fileSession = nil
+      ownsFileSession = false
     }
     if ownsSession {
       session.invalidateAndCancel()
@@ -334,15 +358,37 @@ extension Data {
       if let gone = validated.removeValue(forKey: validatedOrder.removeFirst()) { validatedBytes -= gone.data.count }
     }
   }
+  /// Uploads and file downloads go on their own session, with a limit long enough for a large file on
+  /// a slow connection. The API's short limit would cut one off while it was still moving.
+  private var ownsFileSession = false
+  private var _fileSession: URLSession?
+  var fileSession: URLSession {
+    // A supplied session carries every request.
+    if injectedSession && sessionFactory == nil { return session }
+    if let existing = _fileSession { return existing }
+    let created = sessionFactory?() ?? Self.makeSession(baseURL: baseURL, cookieStorage: cookieStorage, limit: limits.file)
+    _fileSession = created
+    ownsFileSession = true
+    return created
+  }
+  /// A file's bytes, such as an attachment, a picture or a recording.
+  func file(_ path: String, authenticated: Bool = true) async throws -> Data {
+    try await live {
+      try await exchange(
+        path: path, method: "GET", body: nil, contentType: nil, authenticated: authenticated,
+        conditional: true, transfersFile: true).data
+    }
+  }
+  /// One API call. `method` has no default, so a file is read with `file(_:)` and its longer limit.
   func data(
-    path: String, method: String = "GET", body: Data? = nil, contentType: String? = nil,
-    authenticated: Bool = true, primaryOriginOnly: Bool = false
+    path: String, method: String, body: Data? = nil, contentType: String? = nil,
+    authenticated: Bool = true, primaryOriginOnly: Bool = false, transfersFile: Bool = false
   ) async throws -> Data {
     try await live {
       try await exchange(
         path: path, method: method, body: body, contentType: contentType,
         authenticated: authenticated, conditional: method == "GET",
-        primaryOriginOnly: primaryOriginOnly).data
+        primaryOriginOnly: primaryOriginOnly, transfersFile: transfersFile).data
     }
   }
   private func request(path: String, method: String, contentType: String?, authenticated: Bool, route: DirectRoute? = nil) throws -> URLRequest {
@@ -363,7 +409,13 @@ extension Data {
     }
     if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
     request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+    // Names this device in the person's list of signed-in devices.
+    request.setValue(Self.deviceKind, forHTTPHeaderField: "X-WildBots-Device")
     return request
+  }
+  private static var deviceKind: String {
+    if ProcessInfo.processInfo.isiOSAppOnMac { return "Mac" }
+    return UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
   }
   /// Only a write has a draft and a sent message to reassure about; a read just needs another try,
   /// as the web's client says it.
@@ -390,7 +442,7 @@ extension Data {
   /// The body with its ETag: a 304 answers with the validated body and its tag.
   private func exchange(
     path: String, method: String, body: Data?, contentType: String?, authenticated: Bool,
-    conditional: Bool, primaryOriginOnly: Bool = false
+    conditional: Bool, primaryOriginOnly: Bool = false, transfersFile: Bool = false, sameBodyAs: String? = nil
   ) async throws -> (data: Data, etag: String?) {
     // Signed-out requests, such as sign-in, and primary-origin-only reads (such as route/pin
     // discovery) stay on the primary origin; a direct route refuses signed-out calls and cannot
@@ -401,17 +453,19 @@ extension Data {
     let pinning = route.map { DirectTaskDelegate(pin: $0.certificateSha256) }
     var request = try self.request(path: path, method: method, contentType: contentType, authenticated: authenticated, route: route)
     request.httpBody = body
-    let sent = conditional ? validated[path] : nil
+    // The entry whose validator goes out, which is the only body a 304 may answer with.
+    let source = validated[path] != nil ? path : sameBodyAs ?? path
+    let sent = conditional ? validated[source] : nil
     let generation = validatedGeneration
     let seq = nextReadSequence()
     if let sent { request.setValue(sent.etag, forHTTPHeaderField: "If-None-Match") }
     let (data, response): (Data, URLResponse)
-    do { (data, response) = try await session.data(for: request, delegate: pinning) } catch {
+    do { (data, response) = try await (transfersFile ? fileSession : session).data(for: request, delegate: pinning) } catch {
       if let route, token == sentToken, directRouteFailed(route, error: error, unsent: pinning?.refused == true, method: method) {
         return try await exchange(
           path: path, method: method, body: body, contentType: contentType,
           authenticated: authenticated, conditional: conditional,
-          primaryOriginOnly: primaryOriginOnly)
+          primaryOriginOnly: primaryOriginOnly, transfersFile: transfersFile, sameBodyAs: sameBodyAs)
       }
       throw Self.unreachable(error, read: method == "GET")
     }
@@ -425,19 +479,19 @@ extension Data {
       return try await exchange(
         path: path, method: method, body: body, contentType: contentType,
         authenticated: authenticated, conditional: conditional,
-        primaryOriginOnly: primaryOriginOnly)
+        primaryOriginOnly: primaryOriginOnly, transfersFile: transfersFile, sameBodyAs: sameBodyAs)
     }
     if response.statusCode == 304, conditional {
       // Reuse the body only if it is still the one this request validated. A sign-out or
       // identity change while the request was in flight clears it; then ask again in full.
-      if let sent, let current = validated[path], current.etag == sent.etag {
+      if let sent, let current = validated[source], current.etag == sent.etag {
         remember(path, etag: current.etag, data: current.data, started: seq)
         return (current.data, current.etag)
       }
       return try await exchange(
         path: path, method: method, body: body, contentType: contentType,
         authenticated: authenticated, conditional: false,
-        primaryOriginOnly: primaryOriginOnly)
+        primaryOriginOnly: primaryOriginOnly, transfersFile: transfersFile)
     }
     guard (200..<300).contains(response.statusCode) else {
       let failure = Self.failure(response.statusCode, data)
@@ -446,7 +500,7 @@ extension Data {
         return try await exchange(
           path: path, method: method, body: body, contentType: contentType,
           authenticated: authenticated, conditional: false,
-          primaryOriginOnly: primaryOriginOnly)
+          primaryOriginOnly: primaryOriginOnly, transfersFile: transfersFile)
       }
       if authenticated, failure.isSessionExpired, path != "/api/auth/logout" {
         onSessionExpired?(failure, self, sentToken)
@@ -572,23 +626,30 @@ extension Data {
   }
   func get<T: Decodable & SendableMetatype>(_ path: String, primaryOriginOnly: Bool = false) async throws -> T {
     try await live {
-      let body = try await data(path: "/api" + path, primaryOriginOnly: primaryOriginOnly)
+      let body = try await data(path: "/api" + path, method: "GET", primaryOriginOnly: primaryOriginOnly)
       return try await Self.decoded(body, from: "/api" + path)
     }
   }
   /// A poll read that skips decoding when the response is the body the caller last applied, named
   /// by its ETag, whether it came back as a 304 or in full. The value is nil then; otherwise it
   /// comes with the ETag to pass next time. A server without ETags always decodes.
-  func changed<T: Decodable & SendableMetatype>(_ path: String, since applied: String?) async throws -> (value: T?, etag: String?) {
+  ///
+  /// `sameBodyAs` names another path that may hold this read's body, such as a chat page asked for two
+  /// ways. A path with no body of its own yet offers that one's validator, and takes its body if the
+  /// server says nothing differs.
+  func changed<T: Decodable & SendableMetatype>(
+    _ path: String, since applied: String?, sameBodyAs other: String? = nil
+  ) async throws -> (value: T?, etag: String?) {
     try await live {
       let response = try await exchange(
-        path: "/api" + path, method: "GET", body: nil, contentType: nil, authenticated: true, conditional: true)
+        path: "/api" + path, method: "GET", body: nil, contentType: nil, authenticated: true, conditional: true,
+        sameBodyAs: other.map { "/api" + $0 })
       if let applied, response.etag == applied { return (nil, applied) }
       return (try await Self.decoded(response.data, from: "/api" + path), response.etag)
     }
   }
   func publicGet<T: Decodable & SendableMetatype>(_ path: String) async throws -> T {
-    try await live { try await Self.decoded(await data(path: "/api" + path, authenticated: false), from: "/api" + path) }
+    try await live { try await Self.decoded(await data(path: "/api" + path, method: "GET", authenticated: false), from: "/api" + path) }
   }
   func publicWrite<T: Decodable & SendableMetatype, V: Encodable>(_ path: String, _ value: V) async throws -> T {
     try await live {
@@ -699,7 +760,7 @@ extension Data {
     #endif
     let (result, response): (Data, URLResponse)
     do {
-      (result, response) = try await session.upload(
+      (result, response) = try await fileSession.upload(
         for: request, from: body, delegate: taskDelegate)
     } catch {
       if let route, token == sentToken, directRouteFailed(route, error: error, unsent: pinning?.refused == true, method: "POST") {

@@ -8,6 +8,7 @@ import type { TranscriptRepository } from "./store-transcripts.js";
 import type { MemorySkillsRepository } from "./store-memory.js";
 import type { NativeRoutineRepository } from "./store-native-routines.js";
 import type { ConfirmationRepository } from "./store-confirmations.js";
+import { forgetTurnUsage } from "./store-usage.js";
 
 /** Removals that span every area: a deleted assistant's records, and rows past their retention. */
 export class RetentionRepository {
@@ -31,6 +32,15 @@ export class RetentionRepository {
   forgetBot(botId: string) {
     let notifyConfirmations: (() => void) | undefined;
     this.database.transaction(() => {
+      const owner = (
+        this.db
+          .prepare("SELECT owner_id AS ownerId FROM bot_presentation WHERE bot_id=? AND shared=0")
+          .get(botId) as { ownerId: string | null } | undefined
+      )?.ownerId;
+      if (owner) {
+        this.transcripts.keepPrivate(botId, owner);
+        this.queue.keepPrivate(botId, owner);
+      }
       this.transcripts.forgetBot(botId);
       this.memory?.forgetBot(botId);
       this.nativeRoutines?.forgetBot(botId);
@@ -82,11 +92,22 @@ export class RetentionRepository {
         "native_trial_receipts",
         "push_action_tokens",
         "native_tasks",
-        "turn_usage",
         "bot_harness_sessions",
         "bot_session_summaries",
+        "bot_maintenance_cursors",
+        "usage_cost_sessions",
       ])
         this.db.prepare(`DELETE FROM ${table} WHERE bot_id=?`).run(botId);
+      forgetTurnUsage(this.db, botId);
+      // A reminder belongs to the people it names, so it outlives the assistant that set it.
+      this.db.prepare("UPDATE reminders SET bot_id=NULL WHERE bot_id=?").run(botId);
+      // List items stay. Nulled so a later assistant reusing this ID is never credited with them.
+      this.db
+        .prepare("UPDATE household_list_items SET added_bot_id=NULL WHERE added_bot_id=?")
+        .run(botId);
+      this.db
+        .prepare("UPDATE household_list_items SET checked_bot_id=NULL WHERE checked_bot_id=?")
+        .run(botId);
       this.db
         .prepare("DELETE FROM bot_channels WHERE bot_id=? OR parent_bot_id=?")
         .run(botId, botId);
@@ -147,6 +168,16 @@ export class RetentionRepository {
           "DELETE FROM push_subscription_devices WHERE NOT EXISTS(SELECT 1 FROM subscriptions s WHERE s.endpoint=push_subscription_devices.endpoint)",
         )
         .run();
+      // Sign-ins that expired leave their names and push claims behind.
+      this.db
+        .prepare(`DELETE FROM session_details WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.hash=session_details.hash)
+        AND NOT EXISTS(SELECT 1 FROM native_sessions n WHERE n.hash=session_details.hash)`)
+        .run();
+      this.db
+        .prepare(
+          "DELETE FROM web_push_sessions WHERE NOT EXISTS(SELECT 1 FROM subscriptions s WHERE s.endpoint=web_push_sessions.endpoint)",
+        )
+        .run();
       this.db.prepare("DELETE FROM push_action_tokens WHERE expires<=?").run(now);
       // Pending decisions look back a day.
       this.db
@@ -203,6 +234,18 @@ export class RetentionRepository {
         .prepare("DELETE FROM action_confirmations WHERE status<>'pending' AND decided_at<?")
         .run(historyCutoff);
       this.db.prepare("DELETE FROM turn_usage WHERE recorded_at<?").run(usageCutoff);
+      // Finished, cancelled and long-fired reminders age out. Upcoming ones stay, however old.
+      this.db
+        .prepare(
+          "DELETE FROM reminders WHERE updated_at<? AND (done_at IS NOT NULL OR cancelled_at IS NOT NULL OR fired_at<?)",
+        )
+        .run(historyCutoff, historyCutoff);
+      // Long-checked and long-removed list items and deleted lists age out. Unchecked items stay.
+      this.db
+        .prepare("DELETE FROM household_list_items WHERE removed_at<? OR checked_at<?")
+        .run(historyCutoff, historyCutoff);
+      this.db.prepare("DELETE FROM household_lists WHERE deleted_at<?").run(historyCutoff);
+      this.db.prepare("DELETE FROM usage_cost_sessions WHERE updated_at<?").run(usageCutoff);
       // A send's idempotency record keeps its message ID; once that message has aged out or was
       // deleted, a retry of the same request could not be matched to it anyway.
       this.db
@@ -211,10 +254,17 @@ export class RetentionRepository {
            AND NOT EXISTS(SELECT 1 FROM native_group_messages m WHERE m.id=metadata.value AND m.created_at>=?)`,
         )
         .run(historyCutoff);
+      // Each list is built once, not once per participant. A single NULL in it would make NOT IN
+      // remove nothing, so both sides leave out rows without a run.
       this.db
         .prepare(
-          `DELETE FROM participants WHERE NOT EXISTS(SELECT 1 FROM submissions s WHERE json_extract(s.receipt,'$.runId')=participants.run_id)
-           AND NOT EXISTS(SELECT 1 FROM notification_events e WHERE json_extract(e.value,'$.runId')=participants.run_id)`,
+          `DELETE FROM participants WHERE run_id NOT IN (
+             SELECT json_extract(receipt,'$.runId') FROM submissions
+             WHERE json_extract(receipt,'$.runId') IS NOT NULL
+             UNION
+             SELECT json_extract(value,'$.runId') FROM notification_events
+             WHERE json_extract(value,'$.runId') IS NOT NULL
+           )`,
         )
         .run();
       this.db.prepare(`DELETE FROM delivered WHERE outbox_id IN (${stale})`).run(cutoff);

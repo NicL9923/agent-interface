@@ -167,7 +167,12 @@ struct TaskEditor: View {
     if form.mode == .followUp { return form.task?.revision != nil }
     if form.replying { return !trimmedNotes.isEmpty && trimmedNotes.utf16.count <= 4000 }
     return !trimmedTitle.isEmpty && trimmedTitle.utf16.count <= 200 && trimmedNotes.utf16.count <= 10000
-      && (form.task != nil || store.bootstrap?.bots.contains { $0.id == assistant } == true)
+      && (form.task != nil || assigned != nil)
+  }
+  /// Who gets a new task: the choice while that assistant is still here, or else who a new form would name.
+  private var assigned: Bot? {
+    let bots = store.bootstrap?.bots ?? []
+    return bots.first { $0.id == assistant } ?? store.mainAssistant ?? bots.first
   }
   var body: some View {
     NavigationStack {
@@ -178,7 +183,7 @@ struct TaskEditor: View {
           Section(task.title) {
             DatePicker("Follow up", selection: $followUp, displayedComponents: [.date, .hourAndMinute])
               .accessibilityIdentifier("taskFollowUpDate")
-            Text("Appears as due in Today \(When.format(followUp, relative: false)). \(TaskReminder.hint(at: followUp, preferences: store.bootstrap?.preferences)) For an alert at a specific time, set a separate alarm.")
+            Text("Appears as due in Today \(When.format(followUp, relative: false)). \(TaskReminder.hint(at: followUp, preferences: store.bootstrap?.preferences)) For an alert at a specific time, add a reminder.")
               .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("taskFollowUpHint")
             if task.followUpAt != nil {
               Button("Clear follow-up") { Task { await save(clear: true) } }
@@ -195,7 +200,7 @@ struct TaskEditor: View {
           }
         } else {
           if form.task == nil {
-            Picker("Assign assistant", selection: $assistant) {
+            Picker("Assign assistant", selection: Binding(get: { assigned?.id ?? "" }, set: { assistant = $0 })) {
               ForEach(store.bootstrap?.bots ?? [], id: \.id) { bot in Text(bot.name).tag(bot.id) }
             }
           }
@@ -204,7 +209,7 @@ struct TaskEditor: View {
             TextField("Notes (optional)", text: $notes, axis: .vertical).lineLimit(2...10)
             if form.task != nil {
               Text("Edits update the task only. Send new instructions in chat.").font(.footnote).foregroundStyle(.secondary)
-            } else if let bot = store.bootstrap?.bots.first(where: { $0.id == assistant }) {
+            } else if let bot = assigned {
               Text("Sends the task and notes in chat. \(BotProfileView.audience(bot)).").font(.footnote).foregroundStyle(.secondary)
               Button("Assign to \(bot.name)") { Task { await save() } }
                 .disabled(!valid || busy).accessibilityIdentifier("saveTrackedTask")
@@ -234,6 +239,7 @@ struct TaskEditor: View {
   private func save(clear: Bool = false) async {
     guard !busy, valid, form.task == nil || form.task?.revision != nil else { return }
     error = nil
+    let botId = assigned?.id ?? ""
     let result: TrackedTaskResponse? = await store.run(busy: $busy, error: $error) { context in
       if let task = form.task, let revision = task.revision {
         if form.mode == .followUp {
@@ -245,7 +251,7 @@ struct TaskEditor: View {
         return try await context.api.write(task.path, change, method: "PATCH")
       }
       struct NewTask: Encodable { var botId: String; var title: String; var notes: String; let notify = true }
-      return try await context.api.write("/tasks", NewTask(botId: assistant, title: trimmedTitle, notes: trimmedNotes))
+      return try await context.api.write("/tasks", NewTask(botId: botId, title: trimmedTitle, notes: trimmedNotes))
     }
     guard result != nil else { return }
     dismiss()
@@ -254,13 +260,17 @@ struct TaskEditor: View {
 }
 
 struct TodayTasks: View {
+  /// Where these rows sit: inside "Needs you", under "Follow-ups due", or with the other open tasks.
+  enum Placement { case needsYou, followUps, other }
   var agenda: TodayAgenda
-  var priority: Bool
+  var group: Placement
   var checkedAt: Date?
   var open: (TodayNativeTask) -> Void
   var refresh: () async -> Void
   var more: () async -> Void
   var loading: Bool
+  /// Offers Undo for a task just marked done, from the screen that outlives the task's row.
+  var markedDone: (UndoToast) -> Void
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -274,14 +284,20 @@ struct TodayTasks: View {
   @State private var completedError: String?
 
   var body: some View {
-    if priority {
-      if !agenda.due.isEmpty || !agenda.decisions.isEmpty {
-        Section("Next actions") {
-          ForEach(agenda.due) { task in row(task, due: true).id(TodayAgenda.Destination.task(task.id)) }
-          ForEach(agenda.decisions) { task in row(task).id(TodayAgenda.Destination.task(task.id)) }
-        }.listRowBackground(Palette.raised(scheme))
+    switch group {
+    case .needsYou:
+      // Rows only: they belong to the "Needs you" section around them.
+      ForEach(agenda.decisionTasks) { task in
+        row(task, due: agenda.dueIDs.contains(task.id)).id(TodayAgenda.Destination.task(task.id))
       }
-    } else {
+    case .followUps:
+      if !agenda.followUps.isEmpty {
+        Section {
+          ForEach(agenda.followUps) { task in row(task, due: true).id(TodayAgenda.Destination.task(task.id)) }
+            .listRowBackground(Palette.raised(scheme))
+        } header: { heading("Follow-ups due \(agenda.followUpCount)") }
+      }
+    case .other:
       Section {
         if store.bootstrap?.bots.isEmpty == false {
           Button { form = TaskForm() } label: {
@@ -296,7 +312,9 @@ struct TodayTasks: View {
             .disabled(loading).id(TodayAgenda.Destination.more)
         }
       } header: {
-        if !agenda.remaining.isEmpty { Text("Open tasks") }
+        if !agenda.remaining.isEmpty || agenda.openCount == 0 {
+          heading(agenda.decisionTasks.isEmpty && agenda.followUps.isEmpty ? "Tasks" : "Other open tasks")
+        }
       }.listRowBackground(Palette.raised(scheme))
       Section {
         let count = agenda.completedCount.map { " (\($0))" } ?? ""
@@ -323,6 +341,10 @@ struct TodayTasks: View {
       }
       .listRowBackground(Palette.raised(scheme))
     }
+  }
+
+  private func heading(_ title: String) -> some View {
+    Text(title).font(.headline).textCase(nil).foregroundStyle(.primary).accessibilityAddTraits(.isHeader)
   }
 
   private struct CompletedRead: Equatable { let visible: Bool; let checkedAt: Date?; let pages: Int }
@@ -416,18 +438,25 @@ struct TodayTasks: View {
     errors[task.id] = nil
     Task {
       defer { busy.remove(task.id) }
-      let ok: Void? = await store.run(error: $errors[task.id]) { context in
+      // The outer value is missing when the save failed or its account has gone; the inner one when there is nothing to undo.
+      let saved: UndoToast?? = await store.run(error: $errors[task.id]) { context in
         let change: TaskChange
         switch action {
-        case .delete: return try await context.api.delete(task.path + "?revision=\(revision)")
+        case .delete:
+          try await context.api.delete(task.path + "?revision=\(revision)")
+          return nil
         case .complete: change = TaskChange(revision: revision, status: "done")
         case .retry: change = TaskChange(revision: revision, retryDelivery: true)
         case .reopen: change = TaskChange(revision: revision, reopen: true)
         case .resume: change = TaskChange(revision: revision, resume: true)
         }
-        let _: TrackedTaskResponse = try await context.api.write(task.path, change, method: "PATCH")
+        let response: TrackedTaskResponse = try await context.api.write(task.path, change, method: "PATCH")
+        return action == .complete ? UndoToast.markedDone(task, done: response.task) : nil
       }
-      if ok != nil { store.buzz(.decided) }
+      if let saved {
+        store.buzz(.decided)
+        if let toast = saved { markedDone(toast) }
+      }
       await refresh()
     }
   }

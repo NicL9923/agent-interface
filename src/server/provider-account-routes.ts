@@ -38,8 +38,11 @@ const createBody = z
     apiKey: apiKey.optional(),
     envVar: z.string().trim().min(1).max(128).regex(ENV_VAR_NAME_PATTERN).optional(),
     useHostHome: z.boolean().optional(),
+    forShared: z.boolean().optional(),
   })
   .strict();
+// Write-only, like a key: the code goes to the waiting CLI and nowhere else.
+const codeBody = z.object({ code: z.string().max(4096) }).strict();
 const updateBody = z.object({ label: label.optional(), apiKey: apiKey.optional() }).strict();
 
 /**
@@ -96,6 +99,13 @@ export function installProviderAccountRoutes(
   });
   apiRoute(app, "GET /provider-accounts/flows/:flowId", {}, async (req) =>
     service().getFlow(actor(req), flowId.parse(req.params).flowId),
+  );
+  apiRoute(
+    app,
+    "POST /provider-accounts/flows/:flowId/code",
+    { body: codeBody },
+    async (req, body) =>
+      service().submitCode(actor(req), flowId.parse(req.params).flowId, body.code),
   );
   apiRoute(app, "DELETE /provider-accounts/flows/:flowId", {}, async (req) =>
     service().cancelFlow(actor(req), flowId.parse(req.params).flowId),

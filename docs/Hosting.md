@@ -19,7 +19,7 @@ Everything lives under `APP_BASE` (`/home/nicolas/.local/share/agent-interface` 
 | `current`                | Symlink to the live release; deploys and rollbacks swap it atomically.                     |
 | `shared/app.env`         | Private service environment (`APP_DATABASE`, `APP_BACKUP_DIR`, `MAC_LINK_KEY`, and so on). |
 | `runtime/bun-vX.Y.Z/bun` | Pinned Bun binaries, one directory per version.                                            |
-| `backups/`               | Online SQLite backups from `.agents/tools/backup-app.mjs`.                                 |
+| `backups/`               | Daily, weekly and pre-deploy database copies; see [Backups](Backups.md).                   |
 | `staging/`               | Mode `0700` upload directory for deploy archives, emptied on exit.                         |
 
 The app listens on loopback and sends its own `Content-Security-Policy`, `Permissions-Policy`,
@@ -32,16 +32,17 @@ See [Shared computer](SharedComputer.md) for desktop/browser and terminal superv
 
 ## The pinned Bun
 
-Production runs the Bun version pinned in [`.bun-version`](../.bun-version). CI,
-`scripts/deploy.ts`, and `scripts/bun-service-check.mjs` all read that file. When bumping the
-pin, also add the linux-x64 archive SHA-256 to `.github/bun-checksums.json`.
+Production runs the Bun version pinned in [`.bun-version`](../.bun-version). A new pin needs
+per-platform SHA-256s in `.github/bun-checksums.json`.
 
 To install a new Bun version on the host:
 
 1. Download the host-architecture archive from
    [Bun releases](https://github.com/oven-sh/bun/releases), verify its checksum, and place the
    binary at `APP_BASE/runtime/bun-vX.Y.Z/bun` (keep one directory per version).
-2. Deploy. `scripts/deploy.ts` builds with `runtime/bun-v$(cat .bun-version)/bun`, stops before
+2. With [separate assistant accounts](#separate-assistant-accounts), run the isolation tool's
+   `apply` now.
+3. Deploy. `scripts/deploy.ts` builds with `runtime/bun-v$(cat .bun-version)/bun`, stops before
    swapping if the binary is missing, and runs the service check before switching `current`.
 
 Manual service check (refuses a mismatched Bun version or missing server bundle):
@@ -57,7 +58,10 @@ cd "$APP_BASE/current" &&
 pnpm exec tsx scripts/deploy.ts --host HOST --ref COMMIT
 ```
 
-`--dry-run` resolves the commit and prints the plan. The script archives the commit with
+Deploys need a passing `Required checks` run, or `--allow-unchecked`. `--dry-run` prints the
+plan. The restart interrupts replies in progress;
+the script warns, and `--wait-for-replies SECONDS` holds the swap until none are running or gives
+up without changing anything. The script archives the commit with
 `git archive`, uploads it into `staging/` (`0700`), and runs under `flock` on
 `APP_BASE/deploy.lock` so concurrent deploys exit 1 without changing anything. Each release
 directory has a random suffix:
@@ -66,9 +70,10 @@ directory has a random suffix:
    `pnpm run build:server:bun`.
 2. Run `scripts/bun-service-check.mjs`; failures abort and remove the new release before swapping.
 3. Write `dist/previous-release.json` (see [Pages open across a deploy](#pages-open-across-a-deploy))
-   and, unless `--skip-backup`, run a pre-deploy SQLite backup.
-4. Swap `current` atomically and restart `agent-interface.service` (rolls back on failure).
-5. Poll `/api/health/ready` for up to 30 seconds; roll back unless it reports `"ok":true`.
+   and, unless `--skip-backup`, file a database copy in the `predeploy/` backup set.
+4. Swap `current` atomically and restart `agent-interface.service`.
+5. Poll `/api/health/ready` for up to 30 seconds. Ending before `"ok":true`, even by signal or
+   lost SSH, rolls back.
 6. Prune old releases, always keeping the live release, the previous release, and the newest
    `--keep-releases` (minimum 2).
 
@@ -124,7 +129,8 @@ Core `shared/app.env` settings:
 | `APP_BACKUP_DIR`                | Directory written by the backup timer so readiness checks the newest backup.     |
 | `MAC_LINK_KEY`                  | Enables Mac links; see [WildBots for Mac](MacLink.md#server-setup).              |
 
-Install harness CLIs on the service `PATH`.
+Install harness CLIs on the service `PATH`, or system-wide with
+[separate assistant accounts](#separate-assistant-accounts).
 
 On `SIGINT`/`SIGTERM`, the listener stops accepting connections, drains active responses for 25
 seconds (closing finished connections), then logs remaining connections and destroys stuck TCP
@@ -152,8 +158,8 @@ directory with `immutable` cache headers (regular files directly inside that dir
 symlinks resolving outside are refused; everything else gets an uncached 404). Missing, pruned,
 or malformed files simply disable grace (malformed files log a warning).
 
-The app does not compress responses (`@fastify/compress` is not installed). Enable Caddy's
-`encode` directive for production bundle compression and verify with
+The app gzips larger API JSON and text, but not the web client's files. Enable Caddy's
+`encode` directive for bundle compression and verify with
 `curl -sI -H 'Accept-Encoding: gzip, br' https://APP_ORIGIN/assets/NAME.js`.
 `src/server/event-stream.ts` sends `Content-Encoding: identity` on SSE streams so Caddy leaves
 them uncompressed.
@@ -233,10 +239,31 @@ Because the floor matches `meta skuid` on the host output hook, it does not cove
 - Relays running as root or another account that accept connections from the service account
   (such as an open loopback forward proxy). Caddy runs as a reverse proxy to fixed upstreams.
 - Containers with their own network namespace (forward hook).
-- Root processes, other Unix accounts, or commands run through `sudo`.
+- Root processes, commands run through `sudo`, or other Unix accounts outside the
+  `wildbots-agents` group (see [separate assistant accounts](#separate-assistant-accounts)).
 
 Review non-service listeners after installing:
 `sudo ss -ltnup | grep -v 'users:(("<service user>"'`.
+
+## Browser sandbox
+
+The shared browser (`COMPUTER_DESKTOP_ENABLED=true`) needs TigerVNC 1.12 or newer, and Chrome runs
+inside its sandbox. Ubuntu 23.10 and newer block the user namespaces the sandbox needs unless an
+AppArmor profile names the browser. The Google Chrome package ships one. An unpacked browser, such as
+Playwright's, needs its own:
+
+```sh
+sudo node .agents/tools/chrome-sandbox-profile.mjs install --binary /path/to/chrome-linux64/chrome
+sudo node .agents/tools/chrome-sandbox-profile.mjs check --binary /path/to/chrome-linux64/chrome --user SERVICE_USER
+```
+
+Pass the browser binary that `COMPUTER_CHROME_BIN` names, not a launcher script, and run `install`
+again after a browser update changes its path. Whoever can replace that file gets the same
+permission, so a root-owned install is safer. `remove` undoes it.
+
+While the sandbox is blocked the browser stays off, the Computer panel says so, and readiness reports
+`browserSandbox`. `COMPUTER_CHROME_SANDBOX=false` runs it unsandboxed instead, reported as degraded:
+a page that exploits the browser then acts as the service account.
 
 ## Google setup
 
@@ -244,30 +271,30 @@ Add the app's HTTPS origin to the Google web client's authorized JavaScript orig
 app uses the Google Identity Services callback, no Google redirect URI is needed. The server
 verifies Google ID tokens against `GOOGLE_CLIENT_ID` and enforces `HOUSEHOLD_EMAILS`; production
 configuration refuses local development identities.
+[Connect Google](Integrations.md#google-calendar-and-gmail) uses a separate client, entered in the
+app.
 
 ## Application backups
 
-`.agents/tools/backup-app.mjs` takes an integrity-checked online SQLite backup (including WAL),
-retains the latest 14 copies, and cleans temporary `.partial` (`-shm`/`-wal`) files and stale
-partials older than an hour. Point `APP_BACKUP_DIR` at `APP_BASE/backups/` so readiness can see
-them. Same-host backups protect against application mistakes, not host loss.
-
-The database `metadata` table holds the file-link signing keys (`file_key_current`,
-`file_key:<id>`), so restoring a backup keeps existing file links working; recreating an empty
-database generates a new key and older links return 404.
+[Backups](Backups.md) covers the daily, weekly and pre-deploy database sets, the encrypted
+off-host copy, the restore drill, the timers and the outage alerts that run outside the app.
 
 ## Logs and health
 
 The server writes JSON lines to stdout (journald). Stream with
-`journalctl -u <app service> -f -o cat`; filter warnings/errors with
-`journalctl -u <app service> -o cat | jq -c 'select(.level >= 40)'`. `LOG_LEVEL` defaults to
-`info`. Successful fast requests are not logged; requests returning 400+ or taking over 1 second
+`journalctl --user -u agent-interface.service -f -o cat`; filter warnings and errors, skipping
+lines that are not JSON, with
+`journalctl --user -u agent-interface.service -o cat | jq -Rc 'fromjson? | select(.level? >= 40)'`.
+`LOG_LEVEL` defaults to `info`. Successful fast requests are not logged; requests returning 400+ or taking over 1 second
 log method, route pattern (never raw URL/query), status, `durationMs`, and `reqId` with auth,
 cookie, CSRF, and ticket values redacted.
 
 Key log messages:
 
 - `Request failed` / `Request failure repeated`: thrown 5xx (repeats summarized every 10 min).
+- `Turn failed`: one per failed reply, with `botId`, `runId`, `driver`, `model`, `stage` and the
+  redacted provider `reason`. A failed reply shows its `reference`:
+  `journalctl --user -u agent-interface.service -o cat | grep <reference>`.
 - `Request answered with an error status`: 4xx/5xx responses (repeats summarized every 10 min by
   method, route, status).
 - `Slow request`: >1 s responses (excludes SSE streams `/api/events`, `/api/bots/:id/events`, and
@@ -294,11 +321,17 @@ Key log messages:
 
 Warning-only checks (never fail readiness):
 
-- `push`: latest delivery failure is newer than latest success and <24 h old.
-- `backup`: newest backup in `APP_BACKUP_DIR` is >36 h old or absent (`unconfigured` if unset).
+- `apns`, `webPush`: that channel's latest delivery failure is newer than its latest success and
+  <24 h old.
+- `backup`: newest daily backup in `APP_BACKUP_DIR` is >36 h old or absent (`unconfigured` if
+  unset).
+- `offhostBackup`: the last off-host copy is >36 h old, absent, or left out files (`unconfigured`
+  unless `OFFHOST_BACKUP_DESTINATION` is set).
 - `disk`: <5 GB free on the `APP_DATABASE` filesystem.
 - `terminal`: `COMPUTER_TERMINAL_ENABLED=true` and the terminal supervisor tmux socket is
   unreachable (`unconfigured` when disabled).
+- `browserSandbox`: the shared browser cannot start [sandboxed](#browser-sandbox) (`fail`), or the
+  sandbox is turned off (`warn`). Cached 5 min; checked only in production.
 
 Proxied requests through Caddy see only `ok`. Direct loopback requests without forwarding headers
 include check details and `eventLoopP99Ms`:
@@ -335,7 +368,8 @@ and redacted by `redactForBot()` before transcripts or tool output are persisted
 
 Custom HTTP MCP servers using **Sign in with browser** use standard MCP OAuth 2.0
 (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, RFC 7591
-dynamic client registration, PKCE S256) with callback URL:
+dynamic client registration or a [client created in advance](Integrations.md#remote-mcp-presets),
+PKCE S256) with callback URL:
 
 ```text
 ${APP_ORIGIN}/integrations/mcp/callback
@@ -345,57 +379,89 @@ No extra Caddy rule is needed. Access and refresh tokens are encrypted in `bot_s
 `owner`, or `household` scope), redacted from transcripts, and refreshed automatically before
 harness sessions.
 
-### Per-owner & shared Unix user isolation (opt-in)
+### Separate assistant accounts
 
-By default all native harness sessions run as the WildBots service user
-(`WILDBOTS_USER_ISOLATION=false`, `WILDBOTS_SHARED_OS_USER` unset). To isolate shared assistants
-or per-owner subscription logins under dedicated Unix accounts (such as `wildbots-shared`):
+With more than one household member, run assistants under separate Unix accounts: one for shared
+assistants and one per member. Otherwise any member's assistant can open another member's files
+and the app's database. The `isolation` readiness check reports:
 
-1. **Create the unprivileged account** with its own home directory and no password:
+| Status | Meaning                                                                                          |
+| ------ | ------------------------------------------------------------------------------------------------ |
+| `ok`   | Accounts work, or there is one household member.                                                 |
+| `warn` | Off with more than one member, or an assistant saved under a privileged account. Degraded.       |
+| `fail` | On but broken: a missing account, sudo rule or `acl`, or a readable database. Deploys roll back. |
 
-   ```sh
-   sudo useradd --create-home --shell /bin/bash --comment "WildBots shared assistants" wildbots-shared
-   sudo chmod 700 /home/wildbots-shared
-   ```
+On, but with an assistant that would still run as the app's account, or a configured account that
+is root, a system account or in a group such as `sudo` or `docker`, stops the server at startup,
+and the log names what is wrong.
 
-2. **Expose harness CLIs** (`agy`, `codex`, `claude`, `pi`, `grok`) in `/usr/local/bin` or
-   `/home/wildbots-shared/.local/bin` (`PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin`).
+[`user-isolation.mjs`](../.agents/tools/user-isolation.mjs) sets up Ubuntu 24.04, including the
+[metadata egress floor](#metadata-egress-floor) for every account. `plan` changes nothing, `apply`
+is safe to repeat, and `check` tries each account.
 
-3. **Grant narrow passwordless `sudo`** so only the service user (`wildbots`) can invoke
-   `process.execPath` (the pinned Bun binary `APP_BASE/runtime/bun-vX.Y.Z/bun` in production, or
-   Node in dev; see `src/server/harness/process-spawn.ts`) as `wildbots-shared` and any per-owner
-   Unix accounts, preserving only explicit session variables:
-
-   ```sudoers
-   # /etc/sudoers.d/wildbots-harness
-   Defaults:wildbots !requiretty
-   wildbots ALL=(wildbots-shared) NOPASSWD: SETENV: APP_BASE/runtime/bun-vX.Y.Z/bun
-   ```
-
-   Install `setfacl` (`acl` package) so `HarnessRuntime.cwdFor()` grants per-workspace `--x`
-   traversal and `rwx` workspace ACLs exclusively to each bot's `ownerOsUser`.
-
-4. **Configure credentials:**
-   - **API keys:** passed per session via `spawnHarnessProcess` (non-reserved env) with no files
-     in the child home directory.
-   - **Subscription logins** (Antigravity, Codex, Claude): sign in once as that user
-     (`sudo -iu wildbots-shared agy auth login` or `codex login`) and register with
-     `os_user = 'wildbots-shared'`. The Antigravity driver sets a loopback `SSH_CONNECTION` so
-     `agy` stores tokens in `/home/wildbots-shared/.gemini` instead of gnome-keyring and writes
-     `acp.log` inside the bot's ACL-scoped workspace.
-   - **WildBots MCP:** listens on `127.0.0.1` with per-session bearer tokens, requiring no socket
-     permissions across users.
-
-5. **Extend the metadata egress floor:** `.agents/tools/metadata-egress-floor.mjs` covers a
-   single `--user`/`--uid` today, so add matching nftables rules for `wildbots-shared` and every
-   per-owner Unix account to block `169.254.169.254` and `fe80::a9fe:a9fe`.
-
-6. **Enable in `shared/app.env`** and restart:
+1. Deploy first. Nothing changes until `app.env` names the accounts.
+2. Install Node 24 or newer and the CLIs system-wide, since the accounts cannot reach the service
+   user's home or `APP_BASE/runtime`. Ubuntu's `nodejs` package is too old.
 
    ```sh
-   WILDBOTS_USER_ISOLATION=true
-   WILDBOTS_SHARED_OS_USER=wildbots-shared
+   sudo npm install -g --allow-scripts=@anthropic-ai/claude-code \
+     @anthropic-ai/claude-code @openai/codex @earendil-works/pi-coding-agent
    ```
+
+   Claude does not start without its install script, which npm 12 blocks. Put the Antigravity
+   `agy` binary in `/usr/local/bin`. The in-app CLI updater does not update these copies; rerun
+   the command above.
+
+3. As the service user, copy the tools somewhere only root can change, then set up:
+
+   ```sh
+   APP_BASE=$HOME/.local/share/agent-interface
+   sudo install -D -m 644 -t /usr/local/lib/agent-interface \
+     $APP_BASE/current/.agents/tools/user-isolation.mjs \
+     $APP_BASE/current/.agents/tools/assistant-account.mjs \
+     $APP_BASE/current/.agents/tools/metadata-egress-floor.mjs
+   ISOLATE() {
+     sudo node /usr/local/lib/agent-interface/user-isolation.mjs "$1" \
+       --service "$USER" --app-base "$APP_BASE" \
+       --member FIRST_EMAIL=wb-first --member SECOND_EMAIL=wb-second
+   }
+   ISOLATE plan
+   ISOLATE apply
+   ISOLATE check
+   ```
+
+   Give every member a `--member`. Fix anything `check` lists under `problems` before going on.
+
+   `apply` copies each assistant's earlier files once, to the account it runs as now. If it is
+   interrupted, or `check` says files are not all copied, stop the app and run it again. It only
+   adds what is missing and never replaces a file already in the assistant's folder.
+
+4. Add the two lines `plan` printed to `shared/app.env`, restart, and verify:
+
+   ```sh
+   # WILDBOTS_SHARED_OS_USER=wildbots-shared
+   # WILDBOTS_MEMBER_OS_USERS=FIRST_EMAIL=wb-first,SECOND_EMAIL=wb-second
+   systemctl --user restart agent-interface.service
+   curl -s http://127.0.0.1:3000/api/health/ready   # "isolation":{"status":"ok",...}
+   ISOLATE check
+   ```
+
+5. Sign in again. Stored and environment API keys keep working. CLI sign-ins held by the server do
+   not move, because a copied refresh token goes stale once either side renews it. In
+   Settings > Model accounts, each person signs in for their own assistants, and an administrator
+   signs in for the shared ones. No shell is needed. Grok has no sign-in here; use an API key.
+
+A new member needs `apply` with their `--member`, then the new `app.env` entry and a restart.
+
+**New Bun version:** place the binary under `runtime/`, run `ISOLATE apply`, then deploy. The sudo
+rule keeps the old paths too, so the live release and rollbacks keep working. The deploy stops
+before swapping if an account may not run the incoming Bun.
+
+**Back out:** remove the two lines (and `WILDBOTS_USER_ISOLATION` if set), restart, then
+`ISOLATE remove`. It removes the sudo rule, access rules and group membership and restores file
+modes. Accounts, their homes and the copied workspaces stay, and a later `apply` does not copy again. The old server sign-ins work again.
+Files made while isolation was on are in `workspaces/<assistant>/owner-<account>/`; copy the ones
+to keep into `server/` beside it with `cp -a -u`.
 
 ## Native distribution
 

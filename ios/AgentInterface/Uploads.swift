@@ -97,12 +97,10 @@ enum PortraitUpload {
 /// A picked image on disk made ready to upload without ever being read into memory whole: a 48 MP
 /// photo is tens of megabytes as `Data` and several times that decoded. Formats the server takes
 /// move into place as they are; others, such as HEIC, are decoded from the file by ImageIO straight
-/// into a bounded thumbnail and written out as PNG, the same result as `ShareImage.prepare`.
+/// into a bounded thumbnail and written out, by the same rule as `ShareImage.prepare`.
 enum UploadImageFile {
   /// The longest side a converted image keeps, as the share extension's conversion.
-  static let maxPixelSize = 4096
-  /// Upload formats kept as they are, with the extension each is named with.
-  static let kept: [UTType: String] = [.png: "png", .jpeg: "jpg", .webP: "webp", .gif: "gif"]
+  static let maxPixelSize = ShareImage.maxPixelSize
 
   /// Moves or converts the image at `source` into `directory`, named by `name` from its extension.
   /// Throws `fileReadTooLarge` for an image over the upload limit and `fileReadCorruptFile` for a
@@ -113,26 +111,17 @@ enum UploadImageFile {
     guard let image = CGImageSourceCreateWithURL(source as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
       let identifier = CGImageSourceGetType(image), let type = UTType(identifier as String)
     else { throw CocoaError(.fileReadCorruptFile) }
-    if let ext = kept[type] {
+    if let ext = ShareImage.kept[type] {
       let named = name(ext), target = directory.appendingPathComponent(named)
       do { try FileManager.default.moveItem(at: source, to: target) } catch { try FileManager.default.copyItem(at: source, to: target) }
       return (target, named, size)
     }
-    let options: [CFString: Any] = [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
-      kCGImageSourceShouldCacheImmediately: false,
-    ]
-    guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, 0, options as CFDictionary) else {
-      throw CocoaError(.fileReadCorruptFile)
-    }
-    let named = name("png"), target = directory.appendingPathComponent(named)
-    guard let destination = CGImageDestinationCreateWithURL(target as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+    let converted = try ShareImage.converted(image)
+    let named = name(converted.ext), target = directory.appendingPathComponent(named)
+    guard let destination = CGImageDestinationCreateWithURL(target as CFURL, converted.type.identifier as CFString, 1, nil) else {
       throw CocoaError(.fileWriteUnknown)
     }
-    CGImageDestinationAddImage(destination, thumbnail, nil)
-    guard CGImageDestinationFinalize(destination) else {
+    guard ShareImage.write(converted, to: destination) else {
       try? FileManager.default.removeItem(at: target)
       throw CocoaError(.fileWriteUnknown)
     }

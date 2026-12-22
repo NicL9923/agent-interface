@@ -1,9 +1,16 @@
 import { excerpt } from "../shared/event-copy.js";
 import { isActivityMessage } from "../shared/message-origin.js";
 import { markdownPlain } from "../shared/plain-text.js";
-import type { FileRef, Message } from "../shared/types.js";
+import type { FileRef, Message, ToolCall, MessageOrigin } from "../shared/types.js";
+import { type PrivateOwner, privateOwners, readOrigin, recallable } from "./turn-privacy.js";
 import type { StoreDatabase } from "./store-database.js";
 import type { ReviewRepository } from "./store-reviews.js";
+import {
+  searchTranscriptRows,
+  TranscriptSearchBackfill,
+  type TranscriptSearchHit,
+  type TranscriptSearchOptions,
+} from "./transcript-search.js";
 
 export type TranscriptMessageInput = Message & { sourceRowId?: string };
 export type TranscriptMessage = TranscriptMessageInput & {
@@ -11,19 +18,15 @@ export type TranscriptMessage = TranscriptMessageInput & {
   updatedAt: number;
   sourceRuntime: string;
 };
+declare const clearedForPrompt: unique symbol;
+/** A saved message cleared for the readers of what a model is writing. Only `forPrompt` makes one. */
+export type PromptMessage = TranscriptMessage & { readonly [clearedForPrompt]: true };
+export type PromptHistory = ReturnType<TranscriptRepository["forPrompt"]>;
 export type TranscriptPage = {
   messages: TranscriptMessage[];
   hasMore: boolean;
   oldestSeq: number | null;
   newestSeq: number | null;
-};
-export type TranscriptSearchHit = {
-  botId: string;
-  messageId: string;
-  seq: number;
-  role: Message["role"];
-  createdAt: string | null;
-  snippet: string;
 };
 export type TranscriptSyncState = {
   botId: string;
@@ -55,7 +58,29 @@ type MessageRow = {
   source_row_id: string | null;
 };
 
-function messageFromRow(row: MessageRow): TranscriptMessage {
+// A tool row's `text` is its call's result, so `tool_call_json` need not repeat it. The release
+// before this reader cannot restore it, so rows keep both copies until no rollback reaches that
+// release. 2026-12-22: turn on once the release that added this reader is the previous one.
+const STORE_RESULT_ONCE = false;
+
+/** `tool_call_json` for a message. With `once`, a result that repeats the text is left to `text`. */
+export function toolCallColumn(
+  { toolCall, text }: Pick<Message, "toolCall" | "text">,
+  once: boolean = STORE_RESULT_ONCE,
+): string | null {
+  if (!toolCall) return null;
+  if (!once || !text || toolCall.result !== text) return JSON.stringify(toolCall);
+  const { result: _result, ...call } = toolCall;
+  return JSON.stringify({ ...call, resultInText: true });
+}
+
+/** The call a row holds, in either shape. */
+export function toolCallFromRow(json: string, text: string): ToolCall {
+  const { resultInText, ...call } = JSON.parse(json) as ToolCall & { resultInText?: true };
+  return resultInText ? { ...call, result: text } : call;
+}
+
+function messageFromRow(row: MessageRow, owner: string | undefined): TranscriptMessage {
   return {
     id: row.message_id,
     role: row.role,
@@ -66,10 +91,12 @@ function messageFromRow(row: MessageRow): TranscriptMessage {
     ...(row.run_id === null ? {} : { runId: row.run_id }),
     ...(row.reasoning === null ? {} : { reasoning: row.reasoning }),
     ...(row.tool_name === null ? {} : { toolName: row.tool_name }),
-    ...(row.tool_call_json === null ? {} : { toolCall: JSON.parse(row.tool_call_json) }),
+    ...(row.tool_call_json === null
+      ? {}
+      : { toolCall: toolCallFromRow(row.tool_call_json, row.text) }),
     ...(row.files_json === null ? {} : { files: JSON.parse(row.files_json) }),
     ...(row.sender_id === null ? {} : { sender: { id: row.sender_id, name: row.sender_name! } }),
-    ...(row.origin_json === null ? {} : { origin: JSON.parse(row.origin_json) }),
+    ...(row.origin_json === null ? {} : { origin: readOrigin(row.origin_json, owner) }),
     ...(row.steered === null ? {} : { steered: Boolean(row.steered) }),
     ...(row.interim === null ? {} : { interim: Boolean(row.interim) }),
     ...(row.created_at === null ? {} : { createdAt: row.created_at }),
@@ -77,19 +104,85 @@ function messageFromRow(row: MessageRow): TranscriptMessage {
   };
 }
 
+/**
+ * Counts, per assistant, the changes to saved messages that carry files. Temporary, so it lives with this
+ * connection and leaves the database as it was, and triggers, so no write can forget to count itself.
+ */
+const fileRevisionSchema = `
+  CREATE TEMP TABLE IF NOT EXISTS transcript_file_revisions(bot_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+  ${[
+    ["insert", "new", "new.files_json IS NOT NULL"],
+    ["update", "new", "new.files_json IS NOT NULL OR old.files_json IS NOT NULL"],
+    ["delete", "old", "old.files_json IS NOT NULL"],
+  ]
+    .map(
+      ([event, row, when]) => `
+  CREATE TEMP TRIGGER IF NOT EXISTS transcript_file_revision_${event}
+  AFTER ${event.toUpperCase()} ON main.transcript_messages WHEN ${when} BEGIN
+    INSERT INTO transcript_file_revisions VALUES(${row}.bot_id,1)
+    ON CONFLICT(bot_id) DO UPDATE SET revision=revision+1;
+  END;`,
+    )
+    .join("")}
+`;
+
 /** One canonical ordering per bot. Append and snapshot inputs are oldest first. */
+/** A finished message with something in it: not a passing note between tool calls. */
+const SETTLED_TEXT = "interim IS NOT 1 AND trim(text, char(32,9,10,13))<>''";
+
 export class TranscriptRepository {
   private readonly previewCache = new Map<
     string,
     { messageId: string; text: string; at?: string } | undefined
   >();
 
+  readonly searchIndex: TranscriptSearchBackfill;
+
   constructor(
     private readonly database: StoreDatabase,
     private readonly reviews: ReviewRepository,
-  ) {}
+    private readonly privateOwner: PrivateOwner,
+  ) {
+    this.searchIndex = new TranscriptSearchBackfill(database);
+    database.db.exec(fileRevisionSchema);
+  }
+  private messages(botId: string, rows: MessageRow[]) {
+    const owner = this.privateOwner(botId);
+    return rows.map((row) => messageFromRow(row, owner));
+  }
   private get db() {
     return this.database.db;
+  }
+
+  /**
+   * Earlier messages as the readers of one turn may see them. Whatever puts history into a prompt
+   * takes this, so a raw row cannot reach a model by omission. With no turn, only what everyone who
+   * sees the assistant may read.
+   */
+  forPrompt(botId: string, turn?: MessageOrigin) {
+    const readable = (messages: readonly TranscriptMessage[]) =>
+      messages.filter((message) =>
+        recallable(message, botId, turn, this.privateOwner),
+      ) as PromptMessage[];
+    return {
+      readable,
+      recent: (options: { limit: number; beforeSeq?: number }) =>
+        readable(this.listPage(botId, options).messages),
+      since: (sinceMs: number, limit: number) =>
+        readable(this.listConversationSince(botId, sinceMs, limit)),
+    };
+  }
+
+  /**
+   * Whose private words a session opened for this turn may hold. A turn with another answer needs
+   * another session, since the provider remembers what a session was told.
+   */
+  promptAudience(botId: string, turn?: MessageOrigin) {
+    const owner = this.privateOwner(botId);
+    const others = privateOwners(turn, this.privateOwner)
+      .filter((id) => id !== owner)
+      .sort();
+    return { owner: owner ?? null, others };
   }
 
   getMessageFiles(botId: string, messageId: string): FileRef[] | undefined {
@@ -194,7 +287,7 @@ export class TranscriptRepository {
     return {
       offset,
       hasMore: rows.length > limit,
-      messages: rows.slice(0, limit).map(messageFromRow),
+      messages: this.messages(botId, rows.slice(0, limit)),
       ...(seq !== undefined ? { targetMessageId: messageId } : {}),
     };
   }
@@ -218,7 +311,7 @@ export class TranscriptRepository {
       ) as MessageRow[];
     const hasMore = rows.length > limit;
     if (hasMore) rows.pop();
-    const messages = rows.reverse().map(messageFromRow);
+    const messages = this.messages(botId, rows.reverse());
     return {
       messages,
       hasMore,
@@ -248,8 +341,35 @@ export class TranscriptRepository {
             .prepare("SELECT * FROM transcript_messages WHERE bot_id=? AND message_id=?")
             .get(botId, messageId)
     ) as MessageRow | undefined;
-    const message = row && messageFromRow(row);
+    const message = row && this.messages(botId, [row])[0];
     return message?.toolCall?.id === callId ? message : undefined;
+  }
+
+  /** The hand-off a run answered, if it answered one. */
+  runOrigin(botId: string, runId: string): MessageOrigin | undefined {
+    const rows = this.db
+      .prepare(
+        "SELECT origin_json FROM transcript_messages WHERE bot_id=? AND run_id=? AND origin_json IS NOT NULL",
+      )
+      .all(botId, runId) as { origin_json: string }[];
+    const owner = this.privateOwner(botId);
+    return rows
+      .map((row) => readOrigin(row.origin_json, owner))
+      .find((origin) => origin.kind === "agent");
+  }
+
+  /**
+   * Records, on what a private assistant sent to other chats before it is deleted, whose it was,
+   * so it stays theirs once nothing else says so.
+   */
+  keepPrivate(botId: string, ownerId: string) {
+    this.db
+      .prepare(
+        `UPDATE transcript_messages SET origin_json=json_set(origin_json,'$.privateTo',json_array(?))
+         WHERE CASE WHEN json_valid(origin_json) THEN json_extract(origin_json,'$.handle')=?
+         AND json_extract(origin_json,'$.privateTo') IS NULL END`,
+      )
+      .run(ownerId, botId);
   }
 
   messageSeq(botId: string, messageId: string): number | undefined {
@@ -275,7 +395,58 @@ export class TranscriptRepository {
     const rows = this.db
       .prepare("SELECT * FROM transcript_messages WHERE bot_id=? AND seq>=? AND seq<? ORDER BY seq")
       .all(botId, minSeq, beforeSeq) as MessageRow[];
-    return rows.map(messageFromRow);
+    return this.messages(botId, rows);
+  }
+
+  /** The messages a background review reads after `afterSeq`, oldest first. */
+  listAfter(
+    botId: string,
+    afterSeq: number,
+    { limit, upToSeq = Number.MAX_SAFE_INTEGER }: { limit: number; upToSeq?: number },
+  ): TranscriptMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM transcript_messages WHERE bot_id=? AND seq>? AND seq<=?
+          AND role IN ('user','assistant','tool') AND ${SETTLED_TEXT}
+        ORDER BY seq LIMIT ?`,
+      )
+      .all(botId, afterSeq, upToSeq, limit) as MessageRow[];
+    return this.messages(botId, rows);
+  }
+
+  /** Counts what people and the assistant said after `afterSeq`; tool rows are not counted. */
+  countConversationAfter(botId: string, afterSeq: number): number {
+    const row = this.db
+      .prepare(
+        `SELECT count(*) AS count FROM transcript_messages WHERE bot_id=? AND seq>?
+          AND role IN ('user','assistant') AND ${SETTLED_TEXT}`,
+      )
+      .get(botId, afterSeq) as { count: number };
+    return row.count;
+  }
+
+  /** The sequence after which exactly the newest `count` conversational messages remain, or 0. */
+  seqBeforeNewest(botId: string, count: number): number {
+    const row = this.db
+      .prepare(
+        `SELECT seq FROM transcript_messages WHERE bot_id=?
+          AND role IN ('user','assistant') AND ${SETTLED_TEXT}
+        ORDER BY seq DESC LIMIT 1 OFFSET ?`,
+      )
+      .get(botId, count) as { seq: number } | undefined;
+    return row?.seq ?? 0;
+  }
+
+  /** What people and the assistant said, as written after `sinceMs`: the newest `limit`, oldest first. */
+  listConversationSince(botId: string, sinceMs: number, limit: number): TranscriptMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM transcript_messages WHERE bot_id=? AND updated_at>?
+          AND role IN ('user','assistant') AND ${SETTLED_TEXT}
+        ORDER BY seq DESC LIMIT ?`,
+      )
+      .all(botId, sinceMs, limit) as MessageRow[];
+    return this.messages(botId, rows.reverse());
   }
 
   /** Counts messages for `botId` strictly before `beforeSeq`. */
@@ -293,7 +464,15 @@ export class TranscriptRepository {
         "SELECT * FROM transcript_messages WHERE bot_id=? AND seq<? AND files_json IS NOT NULL ORDER BY seq",
       )
       .all(botId, beforeSeq) as MessageRow[];
-    return rows.map(messageFromRow).filter((message) => Boolean(message.files?.length));
+    return this.messages(botId, rows).filter((message) => Boolean(message.files?.length));
+  }
+
+  /** Rises whenever what `listFilesBeforeSeq` reads for `botId` may have changed. */
+  filesRevision(botId: string): number {
+    const row = this.db
+      .prepare("SELECT revision FROM transcript_file_revisions WHERE bot_id=?")
+      .get(botId) as { revision: number } | undefined;
+    return row?.revision ?? 0;
   }
 
   /** Finds the earliest sequence strictly between `afterSeq` and `beforeSeq` written outside `runId`. */
@@ -345,60 +524,20 @@ export class TranscriptRepository {
         ORDER BY seq ASC LIMIT ?`,
       )
       .all(botId, minSeq, maxSeq, before + after + 1) as MessageRow[];
-    return rows.map(messageFromRow);
+    return this.messages(botId, rows);
   }
 
   /** Search only the bot IDs the caller is authorized to read. Snippets are plain text. */
   search(
     botIds: readonly string[],
     query: string,
-    {
-      limit,
-      offset = 0,
-      highlight = true,
-      chronological = false,
-      before,
-    }: {
-      limit: number;
-      offset?: number;
-      highlight?: boolean;
-      chronological?: boolean;
-      before?: { time: string; bot: string; seq: number };
-    },
+    options: TranscriptSearchOptions,
   ): TranscriptSearchHit[] {
+    const { limit, offset = 0 } = options;
     if (!Number.isSafeInteger(limit) || limit < 1)
       throw new RangeError("Invalid transcript limit.");
     if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError("Invalid search offset.");
-    // Quote each word to make operators, column selectors and wildcard syntax literal.
-    const words = query.match(/[\p{L}\p{N}\p{Co}][\p{L}\p{N}\p{Co}\p{M}]*/gu);
-    if (!botIds.length || !words) return [];
-    const match = words.map((word) => `"${word}"`).join(" ");
-    // App search breaks UTC ties by assistant, then by its local sequence. The
-    // recall tool keeps its original insertion order and offset contract.
-    // SQLite rounds sub-millisecond fractions. Truncate them like Date.parse in
-    // the route's cursor, preserving the offset for conversion to UTC.
-    const time = `coalesce(strftime('%Y-%m-%dT%H:%M:%fZ',
-      CASE WHEN substr(m.created_at,20,5) GLOB '.[0-9][0-9][0-9][0-9]'
-        THEN substr(m.created_at,1,23)||ltrim(substr(m.created_at,24),'0123456789')
-        ELSE m.created_at END),'')`;
-    return this.db
-      .prepare(
-        `SELECT m.bot_id AS botId, m.message_id AS messageId, m.seq, m.role, m.created_at AS createdAt,
-          snippet(transcript_fts, -1, ?, ?, '…', 24) AS snippet
-        FROM transcript_fts JOIN transcript_messages m ON m.row_id=transcript_fts.rowid
-        WHERE transcript_fts MATCH ? AND m.bot_id IN (SELECT value FROM json_each(?))
-        ${before ? `AND (${time},m.bot_id,m.seq)<(?,?,?)` : ""}
-        ORDER BY ${chronological ? `${time} DESC, m.bot_id DESC, m.seq` : "m.row_id"} DESC LIMIT ? OFFSET ?`,
-      )
-      .all(
-        highlight ? "[" : "",
-        highlight ? "]" : "",
-        match,
-        JSON.stringify(botIds),
-        ...(before ? [before.time, before.bot, before.seq] : []),
-        limit,
-        offset,
-      ) as TranscriptSearchHit[];
+    return searchTranscriptRows(this.database, botIds, query, options);
   }
 
   /** Counts distinct non-interim assistant turns for `botIds` updated at or after `sinceMs`. */
@@ -431,7 +570,7 @@ export class TranscriptRepository {
       .iterate(botId) as IterableIterator<MessageRow>;
     let preview: { messageId: string; text: string; at?: string } | undefined;
     for (const row of rows) {
-      const message = messageFromRow(row);
+      const message = messageFromRow(row, this.privateOwner(botId));
       if (isActivityMessage(message) || !message.text.trim()) continue;
       const text = excerpt(markdownPlain(message.text), 160);
       if (text) {
@@ -542,7 +681,7 @@ export class TranscriptRepository {
         message.text,
         message.reasoning ?? null,
         message.toolName ?? null,
-        JSON.stringify(message.toolCall) ?? null,
+        toolCallColumn(message),
         JSON.stringify(message.files) ?? null,
         message.sender?.id ?? null,
         message.sender?.name ?? null,

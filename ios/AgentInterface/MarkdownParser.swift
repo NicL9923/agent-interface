@@ -42,7 +42,7 @@ enum Markdown {
   static let maxNesting = 100
 
   static func parse(_ source: String, softBreaks: Bool = false) -> [MarkdownBlock] {
-    blocks(normalizedLines(source)[...], softBreaks: softBreaks)
+    blocks(normalizedLines(MarkdownReferences.resolve(unifiedNewlines(source)))[...], softBreaks: softBreaks)
   }
   static func normalizedLines(_ source: String) -> [String] {
     unifiedNewlines(source).components(separatedBy: "\n").map(expandTabs)

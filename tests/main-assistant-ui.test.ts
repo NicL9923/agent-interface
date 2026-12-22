@@ -9,7 +9,7 @@ import { MainAssistantPicker } from "../src/app/MainAssistantPicker";
 import { CommandPalette } from "../src/app/CommandPalette";
 import { PreferencesDialog } from "../src/app/PreferencesDialog";
 import { AgentExchange, ExchangeBots, OPEN_CHAT_EVENT } from "../src/components/AgentExchange";
-import { chooseMain, saveCheckIns } from "../src/app/main-assistant";
+import { saveCheckIns } from "../src/app/main-assistant";
 import { pinnedBots } from "../src/shared/main-assistant";
 import {
   defaultPreferences,
@@ -78,6 +78,7 @@ beforeEach(() => {
         mainBotId: (body as { botId: string | null }).botId ?? undefined,
       };
     if (path === "/preferences/check-ins") return { ...boot.preferences, checkIns: body };
+    if (path === "/preferences/morning-brief") return { ...boot.preferences, morningBrief: body };
     throw new Error(`Unexpected write ${path}`);
   });
 });
@@ -185,7 +186,7 @@ it("renders the main assistant alone in the pinned grid and restores prior favor
   ).toEqual(["ranch", "sage", "notes"]);
 });
 
-it("places main quick actions and flush Channels section between the pinned grid and household links", async () => {
+it("places the household pages above the pinned grid, then main actions and a flush Channels section", async () => {
   const trip: Bot = {
     id: "trip",
     name: "#Trip",
@@ -226,9 +227,8 @@ it("places main quick actions and flush Channels section between the pinned grid
   expect(
     actions.compareDocumentPosition(channelsSection) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
-  expect(
-    channelsSection.compareDocumentPosition(links) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
+  // The household pages keep one place at the top, however many pins and channels there are.
+  expect(links.compareDocumentPosition(pinned) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(channelsSection.querySelector("h2")?.textContent).toBe("Channels");
   expect(channelsList.className).not.toContain("border-l");
   expect(channelsList.className).not.toContain("ml-3");
@@ -310,7 +310,7 @@ it("picks only the member's own personal assistants and explains the others", as
       createElement(MainAssistantPicker, {
         onCreate: vi.fn(),
         boot,
-        onChoose: (id: string | null) => chooseMain(id, vi.fn()),
+        applyPreferences: vi.fn(),
         onMakePersonal,
         onClose,
       }),
@@ -351,7 +351,7 @@ it("says why choosing failed and stays open", async () => {
       createElement(MainAssistantPicker, {
         onCreate: vi.fn(),
         boot,
-        onChoose: (id: string | null) => chooseMain(id, vi.fn()),
+        applyPreferences: vi.fn(),
         onMakePersonal: vi.fn(),
         onClose,
       }),
@@ -381,7 +381,7 @@ describe("in the main assistant's details", () => {
           onSettings: vi.fn(),
           onFind: vi.fn(),
           onClose: vi.fn(),
-          onMain: (id) => chooseMain(id, apply),
+          applyPreferences: apply,
           onCheckIns: (change) => saveCheckIns(current.preferences.checkIns, change, apply),
         }),
       ),
@@ -419,6 +419,33 @@ describe("in the main assistant's details", () => {
     expect(write).toHaveBeenLastCalledWith("/preferences/main", { botId: null }, "PUT");
     await details({}, ranch);
     expect(buttons().some((item) => item.textContent === "Make main")).toBe(false);
+  });
+  it("asks before clearing turns anything off", async () => {
+    await details({
+      mainBotId: "sage",
+      checkIns: { enabled: true, everyHours: 2, timezone: "America/Chicago" },
+    });
+    await act(async () => button("Main").click());
+    expect(write).not.toHaveBeenCalled();
+    const asked = () => container.querySelector(".main-change")!;
+    expect(asked().textContent).toContain("Stop using Sage as your main assistant?");
+    expect(asked().textContent).toContain("Check-ins from Sage");
+    expect(asked().textContent).not.toContain("morning brief");
+    expect(asked().querySelector('input[type="checkbox"]')).toBeNull();
+    await act(async () => button("Cancel").click());
+    expect(write).not.toHaveBeenCalled();
+    expect(container.querySelector(".main-change")).toBeNull();
+    await act(async () => button("Main").click());
+    await act(async () => button("Stop using").click());
+    expect(vi.mocked(write).mock.calls).toEqual([["/preferences/main", { botId: null }, "PUT"]]);
+  });
+  it("doesn't offer a topic channel, and lets a channel that is already main stop", async () => {
+    const trip: Bot = { ...notes, id: "trip", name: "#Trip", topicChannel: true };
+    await details({}, trip);
+    expect(buttons().some((item) => item.textContent === "Make main")).toBe(false);
+    await details({ mainBotId: "trip" }, trip);
+    await act(async () => button("Main").click());
+    expect(write).toHaveBeenLastCalledWith("/preferences/main", { botId: null }, "PUT");
   });
   it("turns check-ins on, off by default, with the device's timezone, and changes how often", async () => {
     await details({ mainBotId: "sage" });
@@ -553,5 +580,134 @@ describe("a handoff in the transcript", () => {
       await render(handoff(target));
       expect(buttons().some((item) => item.textContent?.startsWith("Open "))).toBe(false);
     }
+  });
+});
+
+describe("switching main assistant", () => {
+  const trip: Bot = { ...notes, id: "trip", name: "#Trip", topicChannel: true };
+  const checkIns = { enabled: true, everyHours: 3, timezone: "America/Chicago" };
+  const morningBrief = { enabled: true, timeOfDay: "07:30", timezone: "America/Denver" };
+  const picker = async (preferences: Partial<Preferences> = {}) => {
+    boot = {
+      ...boot,
+      bots: [ranch, notes, trip, sage],
+      channels: [
+        {
+          botId: "trip",
+          parentBotId: "sage",
+          ownerId: "mom",
+          topic: "Trip",
+          name: "#Trip",
+          description: "",
+          createdAt: "2026-12-01T12:00:00Z",
+        },
+      ],
+      preferences: {
+        ...boot.preferences,
+        mainBotId: "sage",
+        checkIns,
+        morningBrief,
+        ...preferences,
+      },
+    };
+    const props = { applyPreferences: vi.fn(), onClose: vi.fn() };
+    await act(async () =>
+      root.render(
+        createElement(MainAssistantPicker, {
+          onCreate: vi.fn(),
+          boot,
+          onMakePersonal: vi.fn(),
+          ...props,
+        }),
+      ),
+    );
+    return props;
+  };
+  const confirmation = () => container.querySelector(".main-change");
+  const writes = () => vi.mocked(write).mock.calls.map(([path, body]) => [path, body]);
+  const boxes = () => [...confirmation()!.querySelectorAll<HTMLInputElement>("input")];
+
+  it("marks the current one and leaves topic channels out", async () => {
+    await picker();
+    const rows = [...container.querySelectorAll('[aria-label="Your personal assistants"] > li')];
+    expect(rows.map((row) => row.querySelector("strong")!.textContent)).toEqual(["Sage", "Notes"]);
+    expect(rows[0].textContent).toContain("Current");
+    expect(rows[0].querySelector("button")).toBeNull();
+    expect(rows[1].querySelector("button")!.textContent).toBe("Make main");
+    expect(container.textContent).not.toContain("#Trip");
+  });
+
+  it("says what turns off, and keeps check-ins and the brief on by default", async () => {
+    const props = await picker();
+    await act(async () => button("Make main").click());
+    expect(write).not.toHaveBeenCalled();
+    const text = confirmation()!.textContent!;
+    expect(text).toContain("Make Notes your main assistant?");
+    expect(text).toContain("Check-ins from Sage");
+    expect(text).toContain("Sage's morning brief at 7:30 AM");
+    expect(text).toContain("Sage's channels move from Channels to your list of assistants: #Trip.");
+    expect(boxes().map((box) => [box.parentElement!.textContent, box.checked])).toEqual([
+      ["Keep check-ins on with Notes", true],
+      ["Keep the morning brief on with Notes", true],
+    ]);
+    await act(async () => button("Switch").click());
+    expect(writes()).toEqual([
+      ["/preferences/main", { botId: "notes" }],
+      ["/preferences/check-ins", checkIns],
+      ["/preferences/morning-brief", morningBrief],
+    ]);
+    expect(props.applyPreferences).toHaveBeenCalledTimes(3);
+    expect(props.onClose).toHaveBeenCalled();
+  });
+
+  it("leaves off what was unticked", async () => {
+    await picker();
+    await act(async () => button("Make main").click());
+    await act(async () => boxes()[0].click());
+    await act(async () => button("Switch").click());
+    expect(writes()).toEqual([
+      ["/preferences/main", { botId: "notes" }],
+      ["/preferences/morning-brief", morningBrief],
+    ]);
+  });
+
+  it("changes nothing on Cancel or Escape and stays on the picker", async () => {
+    const props = await picker();
+    await act(async () => button("Make main").click());
+    await act(async () => button("Cancel").click());
+    expect(confirmation()).toBeNull();
+    await act(async () => button("Make main").click());
+    await act(async () => {
+      confirmation()!.dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
+    expect(confirmation()).toBeNull();
+    expect(write).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(button("Make main").disabled).toBe(false);
+  });
+
+  it("asks nothing when there is nothing to turn off", async () => {
+    await picker({ checkIns: undefined, morningBrief: { ...morningBrief, enabled: false } });
+    boot.channels = [];
+    await picker({ checkIns: undefined, morningBrief: undefined, mainBotId: undefined });
+    await act(async () => container.querySelector<HTMLButtonElement>("li button")!.click());
+    expect(confirmation()).toBeNull();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("says so when the switch saved but a routine didn't come back on", async () => {
+    const props = await picker();
+    const answer = vi.mocked(write).getMockImplementation()!;
+    vi.mocked(write).mockImplementation(async (path: string, body?: unknown) => {
+      if (path === "/preferences/check-ins") throw new ApiError("Couldn't set up check-ins.", 502);
+      return answer(path, body);
+    });
+    await act(async () => button("Make main").click());
+    await act(async () => button("Switch").click());
+    expect(container.textContent).toContain(
+      "Notes is now your main assistant, but check-ins didn't turn back on. Turn that on from Notes's details.",
+    );
+    expect(writes().map(([path]) => path)).toContain("/preferences/morning-brief");
+    expect(props.onClose).not.toHaveBeenCalled();
   });
 });

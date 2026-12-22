@@ -7,7 +7,15 @@ export const HISTORY_PAGE_SIZE = 100;
 export const SEARCH_DEBOUNCE_MS = 300;
 export const SEARCH_MIN_CHARS = 2;
 
+/**
+ * Where a hit sorts and the newest row its search could see, which the next page continues from.
+ * The server's own: never sent to a client.
+ */
+export type SearchOrder = { rank: number; upTo?: number };
+export type SearchCursor = SearchOrder & { time: string; seq: number };
+
 export interface SearchHit {
+  order?: SearchOrder;
   botId: string;
   botName: string;
   sessionId: string;
@@ -40,12 +48,55 @@ export interface SavedItem {
   title: string;
   createdAt: string;
 }
+/** What started a model turn. Every metered turn records one. */
+export const USAGE_SOURCES = [
+  "chat",
+  "group",
+  "routine",
+  "check-in",
+  "brief",
+  "learning",
+  "handoff",
+] as const;
+export type UsageSource = (typeof USAGE_SOURCES)[number];
+/** The sources nobody is waiting on. The monthly limit pauses these and nothing else. */
+export const BACKGROUND_SOURCES = [
+  "routine",
+  "check-in",
+  "brief",
+  "learning",
+] as const satisfies readonly UsageSource[];
+
+export interface SourceUsage {
+  source: UsageSource;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  turns: number;
+  /** The provider's estimate for the turns that gave one. */
+  estimatedCost: number | null;
+}
+
+export interface BackgroundLimit {
+  /** Fresh input plus output tokens a calendar month. Null is off, the default. */
+  monthlyTokens: number | null;
+  usedTokens: number;
+  /** Why background work is paused now. */
+  paused?: string;
+  canChange: boolean;
+}
+
 export interface UsageSummary {
   botId: string;
   days: number;
   sessions: number;
+  /** Input not read from the provider's cache. */
   inputTokens: number;
+  /** Input read from the provider's cache. Absent on older servers. */
+  cachedInputTokens?: number;
   outputTokens: number;
+  /** Absent on older servers. */
+  bySource?: SourceUsage[];
   actualCost: number | null;
   estimatedCost: number | null;
   partial: boolean;
@@ -57,6 +108,8 @@ export interface AutomationOverview {
   routines: Routine[];
   usage: UsageSummary[];
   unavailableBots: string[];
+  /** Absent on older servers. */
+  backgroundLimit?: BackgroundLimit;
 }
 export function receipt(call: ToolCall) {
   let result: unknown = call.result;

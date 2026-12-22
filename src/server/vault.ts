@@ -10,6 +10,7 @@ import type {
   SecureRequestAnswer,
   VaultRequest,
 } from "../shared/vault.js";
+import { secureRequester } from "../shared/vault.js";
 import { httpError } from "./http-error.js";
 const itemScope = z.enum(["bot", "owner", "household"]);
 const method = z.enum(["vault.save_login", "vault.code", "secret"]);
@@ -91,10 +92,8 @@ const secretInput = z
 export async function installVaultRoutes(
   app: FastifyInstance,
   runtime: Runtime,
-  options: { canManageHousehold?: (req: FastifyRequest) => boolean } = {},
+  { canManageHousehold }: { canManageHousehold: (req: FastifyRequest) => boolean },
 ) {
-  const canManageHousehold = (req: FastifyRequest) =>
-    options.canManageHousehold ? options.canManageHousehold(req) : true;
   const assertHouseholdWrite = (req: FastifyRequest, requested?: "bot" | "owner" | "household") => {
     if (requested === "household" && !canManageHousehold(req)) {
       throw httpError(
@@ -142,7 +141,7 @@ export async function installVaultRoutes(
       request(signedIn(req).id, {
         operation: "overview",
         profile: botId(req),
-        ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+        canManageHousehold: canManageHousehold(req),
       }) as Promise<ProfileVault>,
   );
   apiRoute(app, "POST /bots/:id/vault/logins", { body: login }, (req, body) => {
@@ -152,7 +151,7 @@ export async function installVaultRoutes(
       profile: botId(req),
       login: body,
       actor: signedIn(req).id,
-      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+      canManageHousehold: canManageHousehold(req),
     });
   });
   apiRoute(app, "PATCH /bots/:id/vault/logins/:itemId", { body: loginUpdate }, (req, body) => {
@@ -163,7 +162,7 @@ export async function installVaultRoutes(
       itemId: z.object({ itemId: id }).passthrough().parse(req.params).itemId,
       login: body,
       actor: signedIn(req).id,
-      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+      canManageHousehold: canManageHousehold(req),
     });
   });
   apiRoute(app, "DELETE /bots/:id/vault/logins/:itemId", {}, (req) => {
@@ -178,7 +177,7 @@ export async function installVaultRoutes(
       profile: params.id,
       itemId: params.itemId,
       ...(query.scope ? { scope: query.scope } : {}),
-      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+      canManageHousehold: canManageHousehold(req),
     });
   });
   apiRoute(app, "POST /bots/:id/vault/secrets", { body: secretInput }, (req, body) => {
@@ -188,7 +187,7 @@ export async function installVaultRoutes(
       profile: botId(req),
       secret: body,
       actor: signedIn(req).id,
-      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+      canManageHousehold: canManageHousehold(req),
     });
   });
   apiRoute(app, "DELETE /bots/:id/vault/secrets/:name", {}, (req) => {
@@ -204,7 +203,7 @@ export async function installVaultRoutes(
       name: params.name,
       ...(query.id ? { id: query.id } : {}),
       ...(query.scope ? { scope: query.scope } : {}),
-      ...(options.canManageHousehold ? { canManageHousehold: canManageHousehold(req) } : {}),
+      canManageHousehold: canManageHousehold(req),
     });
   });
   apiRoute(app, "POST /bots/:id/secure-requests/:requestId", { body: answer }, (req, body) => {
@@ -220,22 +219,25 @@ export async function installVaultRoutes(
     }) as Promise<{ status: "ok" | "expired" }>;
   });
 }
-/** Names the member who owns each login requested by address, for its card. An unknown member stays unnamed. */
+/** Names the member who owns each request, for its card. An unknown member stays unnamed. */
 export function nameRequesters<T extends { secure?: SecureRequest }>(
   attention: T[] | undefined,
   name: (id: string) => string | undefined,
 ) {
   return attention?.map((item) => {
     const secure = item.secure;
-    if (secure?.method !== "vault.save_login" || !secure.explicit?.requestedBy) return item;
-    const id = secure.explicit.requestedBy.id,
-      known = name(id);
+    const requester = secureRequester(secure);
+    if (!secure || !requester) return item;
+    const known = name(requester.id);
+    const requestedBy = { id: requester.id, ...(known ? { name: known } : {}) };
     return {
       ...item,
-      secure: {
-        ...secure,
-        explicit: { ...secure.explicit, requestedBy: { id, ...(known ? { name: known } : {}) } },
-      },
+      secure:
+        secure.method !== "vault.save_login"
+          ? { ...secure, requestedBy }
+          : secure.explicit
+            ? { ...secure, explicit: { ...secure.explicit, requestedBy } }
+            : secure,
     };
   });
 }

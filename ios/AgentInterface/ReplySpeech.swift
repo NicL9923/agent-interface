@@ -81,7 +81,7 @@ import SwiftUI
           throw APIError(message: "The app returned an invalid audio link.", status: 0)
         }
         let data: Data
-        do { data = try await api.data(path: playback.url) } catch let problem as APIError where problem.code != "CONNECTION_UNAVAILABLE" {
+        do { data = try await api.file(playback.url) } catch let problem as APIError where problem.code != "CONNECTION_UNAVAILABLE" {
           throw APIError(message: "This audio reply expired. Select Listen to reply to prepare it again.", status: problem.status)
         }
         guard generation == run else { return }

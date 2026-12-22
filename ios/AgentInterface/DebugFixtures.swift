@@ -69,7 +69,7 @@
     static func configure(_ store: AppStore) async -> Bool {
       let environment = ProcessInfo.processInfo.environment
       if environment["AGENT_INTERFACE_UI_RESET"] == "1" {
-        UserDefaults.standard.removeObject(forKey: DeviceDefaults.host)
+        store.serverAddress.clear()
         store.host = ""
       }
       guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1" else { return false }
@@ -121,9 +121,15 @@
         // "suggest" leaves it unchosen so home suggests one.
         if let main = environment["AGENT_INTERFACE_UI_MAIN"] {
           FixtureProtocol.routines = []
-          if main == "1" {
+          // "switch" is "1" with the morning brief on and a second personal assistant to switch to.
+          if main == "switch" {
+            FixtureProtocol.preferences["morningBrief"] = ["enabled": true, "timeOfDay": "07:30", "timezone": "America/Chicago"]
+            FixtureProtocol.createdBots = [["id": "helper", "name": "Errand helper", "model": "configured-model",
+              "shared": false, "ownerId": "native-test", "activity": "idle"]]
+          }
+          if main == "1" || main == "switch" {
             FixtureProtocol.preferences["mainBotId"] = "personal"
-            FixtureProtocol.preferences["checkIns"] = ["enabled": true, "everyHours": 2, "timezone": "America/Chicago"]
+            FixtureProtocol.preferences["checkIns"] = ["enabled": true, "everyHours": 2, "timezone": "America/Chicago", "allowUnattendedActions": false]
             FixtureProtocol.routines = [["id": "checkin", "botId": "personal", "name": "Check-ins", "prompt": "[WildBots check-in for member native-test]",
               "schedule": "every 120m", "enabled": true, "recipientIds": ["native-test"], "managed": "check-in"]]
             FixtureProtocol.messages = [
@@ -135,6 +141,13 @@
                 "origin": ["kind": "scheduled", "visibility": "conversation", "title": "Check-ins"], "createdAt": "2026-11-08T16:00:00Z"],
             ]
           }
+        }
+        // Assistants stopped for three different reasons, two of them pinned, for home.
+        if environment["AGENT_INTERFACE_UI_STOPPED"] == "1" {
+          FixtureProtocol.createdBots = [("bank", "Bank helper", "blocked"), ("garden", "Garden planner", "waiting"), ("cook", "Trail cook", "failed")].map { id, name, activity in
+            ["id": id, "name": name, "model": "configured-model", "shared": true, "activity": activity]
+          }
+          FixtureProtocol.preferences["favorites"] = ["bank", "garden"]
         }
         if environment["AGENT_INTERFACE_UI_OUTPUTS_RETRY"] == "1" {
           FixtureProtocol.messages = [
@@ -416,7 +429,10 @@
     nonisolated(unsafe) static var groupNoticeRoomMade = false
     nonisolated(unsafe) static var groupCatalogReads = 0
     /// Who has the shared desktop: an assistant until this person takes over.
-    nonisolated(unsafe) static var computerControl: [String: Any] = ["kind": "bot", "name": "Ranch hand"]
+    /// AGENT_INTERFACE_UI_COMPUTER_HELD: another household member has it instead.
+    nonisolated(unsafe) static var computerControl: [String: Any] =
+      ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_COMPUTER_HELD"] == "1"
+      ? ["kind": "human", "name": "Kim", "mine": false] : ["kind": "bot", "name": "Ranch hand"]
     nonisolated(unsafe) static var desktopTickets = 0
     /// The system terminal: this session's sign-in is confirmed once /api/auth/native/confirm ran,
     /// and the shell has ended after /api/computer/terminal/end until the next ticket.
@@ -490,11 +506,40 @@
     nonisolated(unsafe) static var cardState: [String: Any] = ["checkedIds": [], "notes": [:]]
     nonisolated(unsafe) static var integrationChecked = false
     nonisolated(unsafe) static var integrationDisconnected = false
+    nonisolated(unsafe) static var googleConnected: Set<String> = []
+    nonisolated(unsafe) static var googlePending: String?
+    static func googleStatus(_ message: String? = nil) -> [String: Any] {
+      var status: [String: Any] = ["configured": true, "hasPersonalAssistant": true,
+        "setup": ["clientId": "fixture.apps.googleusercontent.com", "redirectUri": "https://home.example.test/google/callback",
+          "steps": [["title": "Make the sign-in client", "detail": "Choose Web application and add this redirect address.",
+            "copy": ["label": "Copy redirect address", "text": "https://home.example.test/google/callback"]]]],
+        "services": [["calendar", "Google Calendar"], ["gmail", "Gmail"]].map { pair -> [String: Any] in
+          var item: [String: Any] = ["service": pair[0], "name": pair[1], "access": "Reads only. It can't change anything.",
+            "status": googleConnected.contains(pair[0]) ? "connected" : "not_connected"]
+          if googleConnected.contains(pair[0]) { item["account"] = "test@localhost.invalid" }
+          return item
+        }]
+      status["message"] = message
+      return status
+    }
     nonisolated(unsafe) static var avatar: [String: Any] = [
       "mode": "geometric", "shape": "blob", "color": "#1084FE", "eyes": "oval", "accessory": "none",
     ]
     /// Assistants made through New assistant, and how many of their avatar saves should fail.
     nonisolated(unsafe) static var createdBots: [[String: Any]] = []
+    static var stoppedChats: [String: [String: Any]] {
+      func chat(_ id: String, state: String, detail: String? = nil, attention: [[String: Any]] = []) -> [String: Any] {
+        var activity: [String: Any] = ["state": state]
+        activity["detail"] = detail
+        return ["botId": id, "messages": [], "files": [], "activity": activity, "attention": attention]
+      }
+      return [
+        "bank": chat("bank", state: "blocked", attention: [["id": "sign-in", "kind": "secure", "title": "Sign in to your bank", "detail": ""]]),
+        "garden": chat("garden", state: "waiting", attention: [["id": "beds", "kind": "clarify", "title": "Question", "detail": "",
+          "questions": [["id": "1", "prompt": "Which beds should get compost?"]]]]),
+        "cook": chat("cook", state: "failed", detail: "The sign-in for this assistant ran out."),
+      ]
+    }
     nonisolated(unsafe) static var channels: [[String: Any]] = []
     nonisolated(unsafe) static var failedOutputsOnce = false
     nonisolated(unsafe) static var settingsOverrides: [String: [String: Any]] = [:]
@@ -811,7 +856,7 @@
       } else if path == "/api/usage/accounts" {
         object = Self.usageOverview
       } else if path == "/api/automations" {
-        object = ["routines":[["id":"routine-1","botId":"ranch","name":"Morning report","prompt":"Report","schedule":"0 7 * * *","enabled":true,"recipientIds":["fixture-user"],"nextRunAt":"2026-10-03T12:00:00Z","lastStatus":"delivery_failed","lastDeliveryError":"Fixture: notification destination unavailable"]],"usage":[["botId":"ranch","sessions":4,"inputTokens":1200,"outputTokens":400,"actualCost":NSNull(),"estimatedCost":0.02,"partial":true]],"unavailableBots":[]]
+        object = ["routines":[["id":"routine-1","botId":"ranch","name":"Morning report","prompt":"Report","schedule":"0 7 * * *","enabled":true,"recipientIds":["fixture-user"],"nextRunAt":"2026-10-03T12:00:00Z","lastStatus":"delivery_failed","lastDeliveryError":"Fixture: notification destination unavailable"]],"usage":[["botId":"ranch","sessions":4,"inputTokens":1200,"cachedInputTokens":8400,"outputTokens":400,"actualCost":NSNull(),"estimatedCost":0.02,"partial":true,"bySource":[["source":"chat","inputTokens":900,"cachedInputTokens":8000,"outputTokens":300,"turns":3],["source":"learning","inputTokens":300,"cachedInputTokens":400,"outputTokens":100,"turns":1]]]],"unavailableBots":[],"backgroundLimit":["monthlyTokens":5000000,"usedTokens":1200,"canChange":true]]
       } else if path == "/api/bootstrap" {
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_LIVE_ACTIVITY"] == "1" {
           Self.preferences["presentation"] = "advanced"
@@ -906,6 +951,13 @@
       } else if Self.testingDecisions && path == "/api/bots/ranch/conversation" {
         object = ["botId": "ranch", "messages": [], "activity": ["state": "blocked"], "files": [],
           "attention": [], "draft": Self.draft, "confirmations": Self.confirmations]
+      } else if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_STOPPED"] == "1",
+        let stopped = Self.stoppedChats[path.components(separatedBy: "/").dropLast().last ?? ""], path.hasSuffix("/conversation") {
+        object = stopped
+      } else if path.hasSuffix("/conversation"), Self.createdBots.contains(where: { path == "/api/bots/\($0["id"] as? String ?? "")/conversation" }) {
+        // A newly made assistant has no messages yet.
+        object = ["botId": path.components(separatedBy: "/")[3], "messages": [], "activity": ["state": "idle"],
+          "approvals": [], "files": [], "attention": [], "draft": Self.draft, "readPosition": Self.readPosition]
       } else if path.hasSuffix("/conversation") {
         if let delay = Self.conversationDelay, Self.delayedReads.remove(ObjectIdentifier(self)) == nil {
           // Each read is answered after the delay, and a read of a chat not on screen yet, as Home's
@@ -1018,7 +1070,7 @@
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_VAULT"] == "1" {
           let requests: [[String: Any]] = [
             ["method": "vault.save_login", "origin": "https://school.example.test", "site": "Fixture school portal"],
-            ["method": "vault.code", "site": "Fixture school portal", "hint": "Enter the fixture verification code."],
+            ["method": "vault.code", "origin": "https://school.example.test", "site": "school.example.test", "hint": "Enter the fixture verification code."],
             ["method": "secret", "envVar": "FIXTURE_API_TOKEN", "prompt": "Enter an explicit fixture token."]
           ]
           var attention: [[String: Any]] = []
@@ -1122,6 +1174,11 @@
         object = ["ok": true]
       } else if path == "/api/tasks", method == "GET", request.url?.query == "status=done" {
         object = ["tasks": Self.trackedTasks.filter { $0["status"] as? String == "done" }]
+      } else if path == "/api/lists", method == "GET" {
+        let item: [String: Any] = ["id": "fixture-milk", "text": "Milk", "addedBy": ["person": "Fixture"], "addedAt": "2026-10-01T12:00:00.000Z"]
+        object = ["lists": [["id": "fixture-groceries", "name": "Groceries", "items": [item]]]]
+      } else if path == "/api/reminders", method == "GET" {
+        object = ["you": "fixture@example.com", "members": [[String: Any]](), "reminders": [[String: Any]]()]
       } else if path == "/api/today", ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_TODAY_REVIEW"] == "1" {
         object = Self.reviewOverview()
       } else if path == "/api/today/reviewed", method == "PUT" {
@@ -1194,6 +1251,17 @@
         let weekly = body["schedule"] as? String == "0 16 * * 0"
         let dates = weekly ? ["2026-10-25T21:00:00Z", "2026-11-01T22:00:00Z"] : ["2026-10-02T12:00:00Z", "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"]
         object = ["botId": body["botId"] ?? "ranch", "schedule": body["schedule"] ?? "0 7 * * *", "timezone": body["timezone"] ?? "America/Chicago", "nextRuns": dates, "kind": "cron"]
+      } else if path == "/api/google" {
+        object = Self.googleStatus()
+      } else if path.hasPrefix("/api/google/") && path.hasSuffix("/connect") {
+        Self.googlePending = path.split(separator: "/").dropLast().last.map(String.init)
+        object = ["url": "https://accounts.google.com/o/oauth2/v2/auth?state=fixture"]
+      } else if path == "/api/google/finish", method == "POST" {
+        if let service = Self.googlePending { Self.googleConnected.insert(service) }
+        object = Self.googleStatus("Connected.")
+      } else if path.hasPrefix("/api/google/") && path.hasSuffix("/disconnect") {
+        if let service = path.split(separator: "/").dropLast().last { Self.googleConnected.remove(String(service)) }
+        object = Self.googleStatus("Disconnected.")
       } else if path == "/api/integrations" {
         object = ["profile": "ranch", "canManage": true, "connections": [
           ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
@@ -1351,12 +1419,22 @@
         }) {
           status = 409; object = ["error": "That assistant can't be your main assistant. Shared with the household.", "code": "main_not_personal"]
         } else {
-          if Self.preferences["mainBotId"] as? String != botId { Self.preferences["checkIns"] = nil }
+          if Self.preferences["mainBotId"] as? String != botId {
+            Self.preferences["checkIns"] = nil
+            Self.preferences["morningBrief"] = nil
+          }
           Self.preferences["mainBotId"] = botId
           object = Self.preferences
         }
       } else if path == "/api/preferences/check-ins" {
-        Self.preferences["checkIns"] = body
+        // The server keeps the allowance when a save leaves it out, and starts it off.
+        var saved = body
+        saved["allowUnattendedActions"] = body["allowUnattendedActions"]
+          ?? (Self.preferences["checkIns"] as? [String: Any])?["allowUnattendedActions"] ?? false
+        Self.preferences["checkIns"] = saved
+        object = Self.preferences
+      } else if path == "/api/preferences/morning-brief" {
+        Self.preferences["morningBrief"] = body
         object = Self.preferences
       } else if path == "/api/preferences/models" {
         if Self.designFixture?["screen"] as? String == "models" { print("DESIGN_FAVORITES_PUT \(body)") }
@@ -1385,7 +1463,7 @@
           if method == "PATCH" {
             // RFC 7396 merge-patch matching `PATCH /api/preferences`: omitted keys keep their saved
             // values, explicit JSON `null` removes nullable keys, and server-owned keys stay intact.
-            let protectedKeys: Set<String> = ["modelFavorites", "mainBotId", "checkIns"]
+            let protectedKeys: Set<String> = ["modelFavorites", "mainBotId", "checkIns", "morningBrief"]
             for (key, value) in body where !protectedKeys.contains(key) {
               if value is NSNull {
                 Self.preferences.removeValue(forKey: key)
@@ -1500,6 +1578,11 @@
         bot.removeValue(forKey: "confirmModel")
         Self.createdBots.append(bot)
         object = bot
+      } else if path == "/api/sessions" {
+        object = ["sessions": [
+          ["id": String(repeating: "a", count: 32), "name": "WildBots on iPhone", "kind": "ios", "current": true],
+          ["id": String(repeating: "b", count: 32), "name": "Chrome on Windows", "kind": "web", "lastUsedAt": "2026-10-01T09:15:00.000Z", "current": false],
+        ]]
       } else if path == "/api/mac/devices" {
         if ProcessInfo.processInfo.environment["AGENT_INTERFACE_UI_MAC_RETRY"] == "1" {
           if Self.designFailures.insert("mac-list").inserted {

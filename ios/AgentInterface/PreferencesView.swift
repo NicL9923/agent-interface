@@ -83,6 +83,8 @@ private struct SignOutSheet: View {
 struct PreferencesView: View {
   var close: (() -> Void)? = nil
   @Environment(AppStore.self) private var store
+  /// The icon column grows with the text, so a large glyph never covers its row's words.
+  @ScaledMetric private var settingsIconWidth: CGFloat = 24
   @Environment(\.dismiss) private var dismiss
   @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -124,24 +126,26 @@ struct PreferencesView: View {
             .accessibilityIdentifier("signedInAccount")
           }.padding(.vertical, 8)
         }
+        if let error = store.error {
+          Section {
+            ErrorBanner(message: error, dismiss: { store.dismissError() })
+          }
+        }
+        if saveFailed { Section { Button("Retry saving settings") { enqueueSave() } } }
+        if let notice = store.preferencesNotice {
+          Section { NoticeBanner(message: notice) { store.preferencesNotice = nil }.accessibilityIdentifier("preferencesNotice") }
+        }
         Section {
-          // The desktop opens in the app; its screen has the terminal button. The terminal runs without
-          // the desktop, so the row stays open while either works.
-          NavigationLink { ComputerView() } label: {
-            settingsRow("Computer", icon: "desktopcomputer", detail: store.computerStatus?.detail ?? "Shared desktop and terminal")
-          }.disabled(store.computerStatus.map { !$0.available && $0.terminal?.available != true } ?? false)
-            .accessibilityIdentifier("sharedComputer")
-            .contextMenu {
-              if UIDevice.current.userInterfaceIdiom == .pad {
-                Button("Open in new window", systemImage: "macwindow.badge.plus") {
-                  openWindow(id: WindowID.computer, value: ComputerWindowRequest(take: false))
-                }
-              }
-            }
-          NavigationLink { IntegrationsView() } label: {
-            settingsRow("Integrations & MCP", icon: "puzzlepiece.extension", detail: "Custom MCP servers, OAuth, and API keys")
-          }.accessibilityIdentifier("integrations")
-          if macScope == store.scope {
+          Button { choosingMain = true } label: {
+            HStack {
+              settingsRow("Main assistant", icon: "star", detail: store.mainAssistant?.name ?? "Choose a personal assistant for check-ins and morning brief")
+              Spacer()
+              Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }.contentShape(Rectangle())
+          }.buttonStyle(.plain).accessibilityIdentifier("mainAssistantSettings")
+        }.disabled(store.sessionExpired)
+        if macScope == store.scope && (macs.list != nil || macs.failed) {
+          Section {
             if let list = macs.list {
               NavigationLink { MacsView(state: macs) } label: {
                 settingsRow("Macs", icon: "laptopcomputer", detail: macs.failed ? "Couldn’t load Macs" : list.summary)
@@ -154,23 +158,6 @@ struct PreferencesView: View {
               }
             }
           }
-          NavigationLink { ProviderAccountsView() } label: {
-            settingsRow("Model accounts", icon: "cpu", detail: "Codex, Claude Code, and API keys")
-          }.accessibilityIdentifier("modelAccounts")
-        // Polls only while the app is in front; returning starts again with a fresh read.
-        }.task(id: scenePhase == .active) { if scenePhase == .active { await watchComputer() } }
-          .task(id: store.scope) {
-            if macScope != store.scope { macs = MacSettingsState(); macScope = store.scope }
-            await macs.load(store)
-          }
-        if let error = store.error {
-          Section {
-            ErrorBanner(message: error, dismiss: { store.dismissError() })
-          }
-        }
-        if saveFailed { Section { Button("Retry saving settings") { enqueueSave() } } }
-        if let notice = store.preferencesNotice {
-          Section { NoticeBanner(message: notice) { store.preferencesNotice = nil }.accessibilityIdentifier("preferencesNotice") }
         }
         Section("Display") {
           adaptivePicker("Appearance", selection: edited().theme) {
@@ -193,15 +180,6 @@ struct PreferencesView: View {
             Text("Today").tag("today"); Text("Assistant").tag("assistant")
           }
           defaultPicker
-        }.disabled(store.sessionExpired)
-        Section {
-          Button { choosingMain = true } label: {
-            HStack {
-              settingsRow("Main assistant", icon: "star", detail: store.mainAssistant?.name ?? "Choose a personal assistant for check-ins and morning brief")
-              Spacer()
-              Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }.contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityIdentifier("mainAssistantSettings")
         }.disabled(store.sessionExpired)
         Section {
           DeviceNotificationSettings().id("captureNotifications")
@@ -244,6 +222,9 @@ struct PreferencesView: View {
           }.disabled(store.sessionExpired)
         }
         Section {
+          NavigationLink { SignedInDevicesView() } label: {
+            settingsRow("Signed-in devices", icon: "laptopcomputer.and.iphone", detail: "Sign out a lost or old phone or computer")
+          }.accessibilityIdentifier("signedInDevices")
           SettingsSwitchRow(title: "Require \(biometricGate.biometryLabel)",
             detail: "Protects Passwords & logins. Every external action approval in Today and chat requires a fresh check. You can decline without unlocking.",
             isOn: Binding(get: { biometricGate.isEnabled(for: store.scope) }, set: { next in toggleBiometricLock(next) }),
@@ -257,7 +238,7 @@ struct PreferencesView: View {
             identifier: "shortcutSendToggle", disabled: store.scope == nil)
           if criticalAlarms.isSupported {
             SettingsSwitchRow(title: "Critical alert alarms",
-              detail: "Allow AlarmKit escalation for routines or waiting alerts you explicitly mark as alarm-worthy.",
+              detail: "Play an alarm, even in Silent mode, for routines or waiting alerts you choose.",
               isOn: Binding(get: { criticalAlarms.isEnabled(for: store.scope) }, set: { next in toggleCriticalAlarms(next) }),
               identifier: "criticalAlarmsToggle", disabled: securityBusy || store.scope == nil)
           }
@@ -265,9 +246,33 @@ struct PreferencesView: View {
             Text(securityError).font(.footnote).foregroundStyle(Palette.danger)
               .accessibilityIdentifier("securityError")
           }
+          NavigationLink { VaultView() } label: {
+            settingsRow("Passwords & logins", icon: "key", detail: "Logins your assistants can ask to use")
+          }.accessibilityIdentifier("passwordsAndLogins")
         } header: { Text("Security & automation") } footer: {
-          Text("Stored per account on this device. Shared iPads relock automatically when you leave the app or switch accounts.")
+          Text("Switches here are stored per account on this device. Shared iPads relock automatically when you leave the app or switch accounts.")
         }.disabled(store.sessionExpired)
+        Section {
+          // The desktop opens in the app; its screen has the terminal button. The terminal runs without
+          // the desktop, so the row stays open while either works.
+          NavigationLink { ComputerView() } label: {
+            settingsRow("Computer", icon: "desktopcomputer", detail: store.computerStatus?.detail ?? "Shared desktop and terminal")
+          }.disabled(store.computerStatus.map { !$0.available && $0.terminal?.available != true } ?? false)
+            .accessibilityIdentifier("sharedComputer")
+            .contextMenu {
+              if UIDevice.current.userInterfaceIdiom == .pad {
+                Button("Open in new window", systemImage: "macwindow.badge.plus") {
+                  openWindow(id: WindowID.computer, value: ComputerWindowRequest(take: false))
+                }
+              }
+            }
+          NavigationLink { IntegrationsView() } label: {
+            settingsRow("Integrations & MCP", icon: "puzzlepiece.extension", detail: "Custom MCP servers, OAuth, and API keys")
+          }.accessibilityIdentifier("integrations")
+          NavigationLink { ProviderAccountsView() } label: {
+            settingsRow("Model accounts", icon: "cpu", detail: "Codex, Claude Code, and API keys")
+          }.accessibilityIdentifier("modelAccounts")
+        } header: { Text("Advanced") }
         Section {
           if store.sessionExpired { Button("Sign in again") { Task { await store.signIn() } } }
           Button("Sign out", role: .destructive) { signOutConfirm = true }
@@ -284,6 +289,12 @@ struct PreferencesView: View {
         }.listRowBackground(Color.clear)
         }.listRowBackground(Palette.raised(scheme))
       }.listSectionSpacing(18).contentMargins(.top, 12, for: .scrollContent)
+        // Polls only while the app is in front; returning starts again with a fresh read.
+        .task(id: scenePhase == .active) { if scenePhase == .active { await watchComputer() } }
+        .task(id: store.scope) {
+          if macScope != store.scope { macs = MacSettingsState(); macScope = store.scope }
+          await macs.load(store)
+        }
         .householdListBackground().navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         #if DEBUG
         .navigationDestination(isPresented: $captureComputerOpen) { ComputerView() }
@@ -335,7 +346,7 @@ struct PreferencesView: View {
   }
   private func settingsRow(_ title: String, icon: String, detail: String, status: Color? = nil) -> some View {
     HStack(spacing: 12) {
-      Image(systemName: icon).foregroundStyle(Palette.accent).frame(width: 24)
+      Image(systemName: icon).foregroundStyle(Palette.accent).frame(width: settingsIconWidth)
         .overlay(alignment: .topTrailing) {
           if let status { Circle().fill(status).frame(width: 8, height: 8).offset(x: 3, y: -3).accessibilityHidden(true) }
         }
@@ -351,7 +362,6 @@ struct PreferencesView: View {
         LabeledContent("Server", value: store.host)
         if let detail = store.bootstrap?.connection.detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
         Button("Reconnect now") { Task { await store.reconnect() } }
-        NavigationLink("Passwords & logins") { VaultView() }
         Button("Change server") { changeServerConfirm = true }
       }
     }.householdListBackground().navigationTitle("Connection").navigationBarTitleDisplayMode(.inline)

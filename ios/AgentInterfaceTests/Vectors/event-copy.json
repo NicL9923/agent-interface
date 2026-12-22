@@ -414,6 +414,29 @@
   ],
   "other": [
     {
+      "name": "a routine that did not run says so",
+      "event": {
+        "kind": "interrupted",
+        "title": "Feed the hens",
+        "body": "WildBots was not running when it was due, so it did not run.",
+        "routineId": "job",
+        "missed": true
+      },
+      "title": "Feed the hens",
+      "headline": "Feed the hens didn't run: WildBots was not running when it was due, so it did not run."
+    },
+    {
+      "name": "a routine that did not run without a reason",
+      "event": {
+        "kind": "interrupted",
+        "title": "Feed the hens",
+        "routineId": "job",
+        "missed": true
+      },
+      "title": "Feed the hens",
+      "headline": "Feed the hens didn't run."
+    },
+    {
       "name": "a renamed assistant's stored reply still reads as a reply",
       "botName": "Ranch hand",
       "event": {

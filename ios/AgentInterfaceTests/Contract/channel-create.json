@@ -42,7 +42,8 @@
         "eyeWidth": 1,
         "eyeHeight": 1,
         "eyeSpacing": 1
-      }
+      },
+      "topicChannel": true
     }
   }
 }

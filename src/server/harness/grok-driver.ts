@@ -20,11 +20,12 @@
  * SOFTWARE.
  */
 
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type { ModelProvider } from "../../shared/types.js";
 import {
+  ACP_CANCEL_SETTLE_GRACE_MS,
   ACP_CANCELLED,
+  acpCancelUnsettled,
+  acpToolError,
   ACP_PROMPT_TIMEOUT_MS,
   acpAdvertisedValues,
   acpAttachmentBlock,
@@ -42,7 +43,9 @@ import {
 } from "./acp-protocol.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import { createModelCache } from "./model-cache.js";
-import { checkVendorKey, launchEnvironment } from "./driver.js";
+import { childEnv, type ChildEnv } from "../child-env.js";
+import { execFileAsync } from "../child-process.js";
+import { checkVendorKey, deliverHarnessEvent } from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
   HarnessAuthContext,
@@ -55,7 +58,6 @@ import type {
   HarnessTurnInput,
 } from "./driver.js";
 
-const exec = promisify(execFile);
 const DEFAULT_MODEL = "grok-build";
 const XAI_SESSION_UPDATES = new Set([
   "x.ai/session_notification",
@@ -72,12 +74,14 @@ export interface GrokDriverOptions {
   command?: string;
   /** Prefix arguments for a launcher. The Grok arguments follow this prefix. */
   args?: readonly string[];
-  env?: NodeJS.ProcessEnv;
+  env?: Record<string, string>;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
   /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
   allowUserSwitch?: boolean;
   promptTimeoutMs?: number;
+  /** Grace window (ms) after `session/cancel` before the session is closed. Default 1s. */
+  cancelSettleGraceMs?: number;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
   modelCacheTtlMs?: number;
   /** Clock for model cache expiry. Defaults to `Date.now`. */
@@ -107,7 +111,7 @@ async function setupSession(
   initialized: AcpObject,
   spec: HarnessSessionSpec,
   mcpServers: AcpObject[],
-  env: NodeJS.ProcessEnv,
+  env: ChildEnv,
 ) {
   const params = { cwd: spec.cwd, mcpServers };
   const setup = () =>
@@ -118,7 +122,7 @@ async function setupSession(
     return acpRecord(await setup()) ?? {};
   } catch (error) {
     if (!(error instanceof AcpRpcError) || error.code !== -32000) throw error;
-    const methodId = env.XAI_API_KEY?.trim() ? "xai.api_key" : "cached_token";
+    const methodId = env.get("XAI_API_KEY")?.trim() ? "xai.api_key" : "cached_token";
     const advertised = acpRecords(initialized.authMethods).find((method) => method.id === methodId);
     // An unconfigured login can require a browser. Only retry headless methods.
     if (!advertised || (advertised.type != null && advertised.type !== "agent")) throw error;
@@ -209,6 +213,8 @@ interface ActiveTurn {
   text: string[];
   sent: boolean;
   cancelling: boolean;
+  /** Resolves when the turn ends, however it ends. */
+  settled: ReturnType<typeof deferred<void>>;
 }
 
 type ReplyToQuestion = (answers?: Record<string, string>) => void;
@@ -271,6 +277,7 @@ class GrokSession implements HarnessSession {
     private readonly fullPermissions: boolean,
     systemPrompt: string | undefined,
     private readonly promptTimeoutMs: number,
+    private readonly cancelSettleGraceMs: number,
   ) {
     this.systemPrompt = systemPrompt?.trim() ? systemPrompt : undefined;
     void client.closed.then(({ reason, unexpected }) => {
@@ -303,6 +310,7 @@ class GrokSession implements HarnessSession {
       text: [],
       sent: false,
       cancelling: false,
+      settled: deferred(),
     };
     this.turn = turn;
     this.emit({ type: "turn.started", turnId: turn.id });
@@ -348,12 +356,27 @@ class GrokSession implements HarnessSession {
       this.completeTurn(turn, { stopReason: "cancelled" });
       return;
     }
-    const cancel = this.client.notify("session/cancel", {
-      sessionId: this.providerSessionId,
-      _meta: { cancelTrigger: "ctrl_c" },
-    });
+    const cancel = this.client
+      .notify("session/cancel", {
+        sessionId: this.providerSessionId,
+        _meta: { cancelTrigger: "ctrl_c" },
+      })
+      .catch(() => undefined);
     this.cancelQuestions();
     await cancel;
+    const unsettled = await acpCancelUnsettled(turn.settled.promise, this.cancelSettleGraceMs);
+    if (!unsettled || this.turn !== turn) return;
+    // Grok cannot respawn inside a session, so ignoring a cancel ends it. Marked as closing first,
+    // so that nothing starts on it from the turn's last event.
+    this.closing = true;
+    this.clearTurn(turn);
+    this.emit({
+      type: "turn.completed",
+      turnId: turn.id,
+      text: turn.text.join(""),
+      stopReason: "interrupted",
+    });
+    await this.client.close();
   }
 
   async close(): Promise<void> {
@@ -456,7 +479,10 @@ class GrokSession implements HarnessSession {
         arguments: acpFormatValue(state.rawInput),
       });
     }
-    if (state.status !== "completed" && state.status !== "failed") return;
+    if (state.status !== "completed" && state.status !== "failed") {
+      if (previous) this.emit({ type: "activity", turnId: turn.id });
+      return;
+    }
     const raw = acpRecord(state.rawOutput);
     const result = acpRecord(raw?.Result ?? raw?.result);
     const content = acpContentTexts(state.content);
@@ -468,10 +494,7 @@ class GrokSession implements HarnessSession {
       output:
         acpString(raw?.text ?? raw?.output_for_prompt ?? raw?.output ?? result?.output) ??
         (content.length ? content.join("\n") : acpFormatValue(state.rawOutput)),
-      error:
-        state.status === "failed"
-          ? (acpString(state.error ?? raw?.error) ?? "Grok tool failed")
-          : undefined,
+      error: acpToolError(state, raw, "Grok"),
     });
   }
 
@@ -497,6 +520,7 @@ class GrokSession implements HarnessSession {
           stopReason: reason === "cancelled" ? "interrupted" : "end_turn",
         });
         break;
+      case undefined:
       default:
         this.failTurn(
           turn,
@@ -520,6 +544,7 @@ class GrokSession implements HarnessSession {
   private clearTurn(turn: ActiveTurn) {
     this.turn = undefined;
     turn.abort.abort();
+    turn.settled.resolve();
     this.cancelQuestions();
   }
 
@@ -529,15 +554,34 @@ class GrokSession implements HarnessSession {
   }
 
   private emit(event: HarnessEvent) {
-    for (const listener of this.listeners) {
-      try {
-        listener(event);
-      } catch (error) {
-        process.emitWarning(acpErrorMessage(error));
-      }
-    }
+    for (const listener of this.listeners) deliverHarnessEvent(listener, event);
   }
 }
+
+/** Launch options for a session that only reads its prompt. */
+const NO_TOOLS_ARGS = [
+  "--disallowed-tools",
+  [
+    "run_terminal_cmd",
+    "read_file",
+    "list_dir",
+    "grep",
+    "search_replace",
+    "write",
+    "Delete",
+    "EditNotebook",
+    "web_search",
+    "web_fetch",
+    "monitor",
+    "Agent",
+    "image_gen",
+    "AskUserQuestion",
+    "CallMcpTool",
+  ].join(","),
+  "--disable-web-search",
+  "--no-memory",
+  "--no-subagents",
+];
 
 export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver {
   const command = options.command ?? "grok";
@@ -546,13 +590,13 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
     now: options.now,
   });
   const args = (tail: string[]) => [...(options.args ?? []), "--no-auto-update", ...tail];
-  const environment = (
-    sessionEnv?: Record<string, string>,
-    unsetEnv?: readonly string[],
-  ): NodeJS.ProcessEnv => ({
-    ...launchEnvironment({ ...process.env, ...options.env }, sessionEnv, unsetEnv),
-    GROK_DISABLE_AUTOUPDATER: "1",
-  });
+  const environment = (sessionEnv?: Record<string, string>, unsetEnv?: readonly string[]) =>
+    childEnv({
+      driver: "grok",
+      configured: options.env,
+      unset: unsetEnv,
+      values: sessionEnv,
+    }).with({ GROK_DISABLE_AUTOUPDATER: "1" });
   /** Grok reports its default sign-in method during the ACP handshake. */
   async function authStatus(ctx?: HarnessAuthContext): Promise<HarnessAuthStatus> {
     if (ctx?.env?.XAI_API_KEY) return { state: "connected", accountLabel: "API key" };
@@ -574,8 +618,13 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
       await client.close();
     }
   }
-  const sessionArgs = (fullPermissions: boolean) =>
-    args(fullPermissions ? ["agent", "stdio"] : ["--permission-mode", "default", "agent", "stdio"]);
+  const sessionArgs = (fullPermissions: boolean, noTools = false) =>
+    args([
+      ...(noTools ? NO_TOOLS_ARGS : []),
+      ...(fullPermissions ? [] : ["--permission-mode", "default"]),
+      "agent",
+      "stdio",
+    ]);
 
   return {
     id: "grok",
@@ -590,7 +639,7 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
     },
     async probe() {
       try {
-        const { stdout, stderr } = await exec(command, args(["--version"]), {
+        const { stdout, stderr } = await execFileAsync(command, args(["--version"]), {
           env: environment(),
           timeout: options.probeTimeoutMs ?? 10_000,
           killSignal: "SIGKILL",
@@ -660,13 +709,16 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
       }
       const mcpServers = (spec.mcpServers ?? []).map((server) => acpMcpServer(server, "Grok"));
       // Cross-user spawns must never inherit ambient server environment variables.
-      const env: NodeJS.ProcessEnv = otherUser
-        ? { ...spec.env, GROK_DISABLE_AUTOUPDATER: "1" }
+      const env = otherUser
+        ? childEnv({
+            inherit: "nothing",
+            values: { ...spec.env, GROK_DISABLE_AUTOUPDATER: "1" },
+          })
         : environment(spec.env, spec.unsetEnv);
       let session: GrokSession | undefined;
       const client = new AcpStdio({
         command,
-        args: sessionArgs(spec.fullPermissions),
+        args: sessionArgs(spec.fullPermissions, spec.noTools),
         cwd: spec.cwd,
         env,
         ...(otherUser ? { osUser: otherUser } : {}),
@@ -692,6 +744,7 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
           spec.fullPermissions,
           spec.systemPrompt,
           options.promptTimeoutMs ?? ACP_PROMPT_TIMEOUT_MS,
+          options.cancelSettleGraceMs ?? ACP_CANCEL_SETTLE_GRACE_MS,
         );
         return session;
       } catch (error) {

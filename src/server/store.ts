@@ -26,6 +26,8 @@ import { ConfirmationRepository } from "./store-confirmations.js";
 import { ChannelRepository } from "./store-channels.js";
 import { SessionStateRepository } from "./store-sessions.js";
 import { UsageRepository } from "./store-usage.js";
+import { ReminderRepository } from "./store-reminders.js";
+import { ListRepository } from "./store-lists.js";
 
 export { schemaVersion } from "./store-database.js";
 export type {
@@ -37,6 +39,9 @@ export type { RejectionReason } from "./store-submissions.js";
 export type { FileReferenceUpgrade } from "./store-files.js";
 export type { TurnUsageRecord, UsageSummary as TurnUsageSummary } from "./store-usage.js";
 export { maxDeliveryAttempts, presenceTtl, type ChatPresence } from "./store-notifications.js";
+
+/** How far back a checkpoint that had to be dropped is rebuilt from. */
+const REBUILT_MESSAGES = 100;
 
 /**
  * The app database: one SQLite connection shared by a repository per area. Each repository
@@ -72,6 +77,8 @@ export class Store {
   readonly channels: ChannelRepository;
   readonly sessions: SessionStateRepository;
   readonly usage: UsageRepository;
+  readonly reminders: ReminderRepository;
+  readonly lists: ListRepository;
   private secretRepository?: SecretRepository;
   private readonly headnetVault?: HeadnetVaultClient;
   constructor(path: string, options: { headnetVault?: HeadnetVaultClient } = {}) {
@@ -85,7 +92,12 @@ export class Store {
     this.devices = new DeviceRepository(this.database, this.accounts);
     this.personalState = new PersonalRepository(this.database);
     this.drafts = new DraftRepository(this.database);
-    this.presentations = new PresentationRepository(this.database);
+    this.presentations = new PresentationRepository(this.database, (botId, ownerId) => {
+      this.transcripts.keepPrivate(botId, ownerId);
+      this.queue.keepPrivate(botId, ownerId);
+      // Its own checkpoint may quote what other private assistants sent it.
+      this.dropUnreadableSummary(botId);
+    });
     this.submissions = new SubmissionRepository(this.database, this.drafts);
     this.queue = new QueueRepository(this.database);
     this.routines = new RoutineRepository(this.database);
@@ -96,6 +108,7 @@ export class Store {
       presentation: this.presentations,
       routines: this.routines,
       submissions: this.submissions,
+      transcripts: { runOrigin: (botId, runId) => this.transcripts.runOrigin(botId, runId) },
     });
     this.events = new EventRepository(
       this.database,
@@ -104,10 +117,14 @@ export class Store {
       this.checkIns,
     );
     this.reviews = new ReviewRepository(this.database);
-    this.transcripts = new TranscriptRepository(this.database, this.reviews);
+    this.transcripts = new TranscriptRepository(this.database, this.reviews, (botId) =>
+      this.presentations.privateOwner(botId),
+    );
     this.memory = new MemorySkillsRepository(this.database);
     this.nativeRoutines = new NativeRoutineRepository(this.database);
-    this.confirmations = new ConfirmationRepository(this.database);
+    this.confirmations = new ConfirmationRepository(this.database, (botId) =>
+      this.presentations.privateOwner(botId),
+    );
     this.retention = new RetentionRepository(
       this.database,
       this.accounts,
@@ -126,6 +143,10 @@ export class Store {
     this.channels = new ChannelRepository(this.database);
     this.sessions = new SessionStateRepository(this.database);
     this.usage = new UsageRepository(this.database);
+    this.reminders = new ReminderRepository(this.database);
+    this.lists = new ListRepository(this.database);
+    for (const botId of this.sessions.uncheckedSummaries()) this.dropUnreadableSummary(botId);
+    this.transcripts.searchIndex.start();
   }
   /**
    * The mini-vault. Opened on first use, because opening it derives the vault key from WILDBOTS_VAULT_KEY or
@@ -136,7 +157,24 @@ export class Store {
       ...(this.headnetVault ? { headnetVault: this.headnetVault } : {}),
     }));
   }
+  /**
+   * Keeps a saved checkpoint only if everyone who sees the assistant may read all it was made from.
+   * Otherwise the next review makes a new one from the recent messages.
+   */
+  private dropUnreadableSummary(botId: string) {
+    const saved = this.sessions.getSummary(botId);
+    if (!saved) return;
+    const covered = this.transcripts.listRange(botId, 0, saved.throughSeq + 1);
+    if (this.transcripts.forPrompt(botId).readable(covered).length === covered.length)
+      this.sessions.markSummaryChecked(saved);
+    else
+      this.sessions.discardSummary(
+        botId,
+        this.transcripts.seqBeforeNewest(botId, REBUILT_MESSAGES),
+      );
+  }
   close() {
+    this.transcripts.searchIndex.stop();
     this.database.close();
   }
   /** Lightweight liveness check for health probes. */

@@ -129,9 +129,9 @@ import XCTest
     XCTAssertEqual(written.assistants[0].lastMessage, "Milk is low")
     XCTAssertEqual(written.assistants[0].lastMessageAt, ServerDate.parse("2026-10-16T12:00:00Z"))
     XCTAssertEqual(written.assistants.map(\.color), ["#FF9800", nil])
-    // An outage keeps the last good snapshot instead of refreshing its time.
+    // An outage keeps the last good snapshot instead of refreshing its time, saying it could not check.
     store.bootstrap = try bootstrap(connected: false)
-    XCTAssertEqual(WidgetSnapshotStore.read(from: url), written)
+    XCTAssertEqual(WidgetSnapshotStore.read(from: url), written.marking(unchecked: nil))
     var other = try bootstrap(connected: false)
     other.user.id = "two"
     store.bootstrap = other
@@ -241,7 +241,11 @@ import XCTest
     idleBoot.bots[1].activity = .idle
     store.bootstrap = idleBoot
     store.publishWidgetSnapshot(at: t0)
-    XCTAssertNil(store.conversationCache["garden"]?.activity.runId)
+    // The chat's own copy keeps the ID, which Retry needs. Widgets ignore it once the next run starts.
+    XCTAssertEqual(store.conversationCache["garden"]?.activity.runId, "run-a")
+    store.bootstrap = workingBoot
+    store.publishWidgetSnapshot(at: t0)
+    XCTAssertNil(WidgetSnapshotStore.read(from: url)?.assistants.first { $0.id == "garden" }?.runId)
 
     // Run B starts and background metadata refresh populates fresh run-b / cf-b.
     store.bootstrap = workingBoot
@@ -293,7 +297,8 @@ import XCTest
     down.bots[0].activity = .disconnected
     index.calls = []
     store.bootstrap = down
-    XCTAssertEqual(WidgetSnapshotStore.read(from: url), written, "The widgets keep Kitchen, with the snapshot's real age")
+    XCTAssertEqual(WidgetSnapshotStore.read(from: url), written.marking(unchecked: nil),
+      "The widgets keep Kitchen, with the snapshot's real age, and say neither was checked")
     XCTAssertEqual(index.calls, [], "Spotlight and Siri's names keep it")
     XCTAssertTrue(FileManager.default.fileExists(atPath: picture.path), "Its notification picture stays")
     // A connected roster without Kitchen: that is the word.

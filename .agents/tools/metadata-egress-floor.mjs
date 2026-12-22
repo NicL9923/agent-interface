@@ -5,6 +5,8 @@
  *   install --user NAME | --uid N   Load the agent_interface_metadata nftables table, include it
  *                                   in /etc/nftables.conf, and install its boot unit, the
  *                                   user-manager requirement and a read-only sudo rule. Idempotent.
+ *                                   Members of the wildbots-agents group (the assistant accounts
+ *                                   user-isolation.mjs creates) are always covered too.
  *   check [--user NAME] [--egress HOST:PORT]
  *                                   Compare the live table with the expected rules, then prove as
  *                                   the service user that metadata is refused while ordinary DNS
@@ -42,6 +44,8 @@ export const DROPIN_NAME = "agent-interface-metadata-floor.conf";
 export const METADATA_V4 = "169.254.169.254";
 export const METADATA_V6 = "fe80::a9fe:a9fe";
 export const DEFAULT_EGRESS = "github.com:443";
+/** Assistant accounts, which run agent code too. See user-isolation.mjs. */
+export const AGENTS_GROUP = "wildbots-agents";
 export const BEGIN = "# BEGIN agent-interface metadata egress floor";
 export const END = "# END agent-interface metadata egress floor";
 export const BEGIN_LINE = `${BEGIN}: managed by .agents/tools/metadata-egress-floor.mjs.`;
@@ -58,11 +62,21 @@ export function dropin(uid) {
   return `${SYSTEMD}/${userManager(uid)}.d/${DROPIN_NAME}`;
 }
 
-export function rules(uid) {
-  if (!Number.isInteger(uid) || uid <= 0) {
+/** `uids` is the service user's uid, or that followed by every assistant account's. */
+export function rules(uids) {
+  const all = [uids].flat();
+  if (!all.length || !all.every((uid) => Number.isInteger(uid) && uid > 0)) {
     throw new Error("The floor needs the service user's non-root uid.");
   }
-  const match = `meta skuid ${uid}`;
+  const blocks = all
+    .map((uid) => {
+      const match = `meta skuid ${uid}`;
+      return `\t\t${match} ip daddr ${METADATA_V4} meta l4proto tcp reject with tcp reset
+\t\t${match} ip daddr ${METADATA_V4} reject with icmpx admin-prohibited
+\t\t${match} ip6 daddr ${METADATA_V6} meta l4proto tcp reject with tcp reset
+\t\t${match} ip6 daddr ${METADATA_V6} reject with icmpx admin-prohibited`;
+    })
+    .join("\n");
   return `#!/usr/sbin/nft -f
 # Managed by agent-interface .agents/tools/metadata-egress-floor.mjs. Do not edit.
 # Loads only table inet ${TABLE}: declaring it first makes the delete safe when it is absent,
@@ -72,28 +86,24 @@ delete table inet ${TABLE}
 table inet ${TABLE} {
 \tchain output {
 \t\ttype filter hook output priority filter; policy accept;
-\t\t${match} ip daddr ${METADATA_V4} meta l4proto tcp reject with tcp reset
-\t\t${match} ip daddr ${METADATA_V4} reject with icmpx admin-prohibited
-\t\t${match} ip6 daddr ${METADATA_V6} meta l4proto tcp reject with tcp reset
-\t\t${match} ip6 daddr ${METADATA_V6} reject with icmpx admin-prohibited
+${blocks}
 \t}
 }
 `;
 }
 
-export function expectedRules(uid) {
+export function expectedRules(uids) {
   const out = [];
-  for (const [family, address] of [
-    ["ip", METADATA_V4],
-    ["ip6", METADATA_V6],
-  ]) {
-    for (const [l4, verdictValue] of [
-      ["tcp", "tcp reset"],
-      [null, "icmpx admin-prohibited"],
-    ]) {
-      out.push([uid, family, address, l4, verdictValue]);
-    }
-  }
+  for (const uid of [uids].flat())
+    for (const [family, address] of [
+      ["ip", METADATA_V4],
+      ["ip6", METADATA_V6],
+    ])
+      for (const [l4, verdictValue] of [
+        ["tcp", "tcp reset"],
+        [null, "icmpx admin-prohibited"],
+      ])
+        out.push([uid, family, address, l4, verdictValue]);
   return out.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 
@@ -207,10 +217,24 @@ export function withInclude(conf) {
   return `${withoutInclude(conf)}\n${block}`;
 }
 
+/** The service user's uid, which the tool always writes first. */
 export function installedUid(text) {
-  const matches = [...(text ?? "").matchAll(/meta skuid (\d+) /g)].map((m) => Number(m[1]));
-  const unique = new Set(matches);
-  return unique.size === 1 ? [...unique][0] : null;
+  const first = /meta skuid (\d+) /.exec(text ?? "");
+  return first ? Number(first[1]) : null;
+}
+
+/** The assistant accounts on this host, by uid. Never root, whatever the group says. */
+export function agentAccounts(system) {
+  const group = system.run(["getent", "group", AGENTS_GROUP]);
+  if (group.returncode !== 0) return [];
+  const members = group.stdout.trim().split(":")[3]?.split(",").filter(Boolean) ?? [];
+  return members.sort().map((name) => {
+    const [, , uid, gid] = must(system, ["getent", "passwd", name], `Looking up ${name}`)
+      .stdout.trim()
+      .split(":");
+    if (!(Number(uid) > 0)) throw new Error(`${name} in ${AGENTS_GROUP} cannot be root.`);
+    return { name, uid: Number(uid), gid: Number(gid) };
+  });
 }
 
 export function resolveUser({ user = null, uid = null } = {}) {
@@ -264,7 +288,7 @@ export function requiresFloor(show) {
   return ["Requires", "After"].every((key) => (props[key] ?? "").split(/\s+/).includes(UNIT));
 }
 
-function normalizedRule(rule, user) {
+function normalizedRule(rule, accounts) {
   let uid = null,
     family = null,
     address = null,
@@ -280,7 +304,9 @@ function normalizedRule(rule, user) {
       if (op !== "==" && op !== "in") {
         extra.push(JSON.stringify(expression));
       } else if (left.meta?.key === "skuid") {
-        uid = /^\d+$/.test(String(right)) ? Number(right) : right === user[0] ? user[1] : right;
+        uid = /^\d+$/.test(String(right))
+          ? Number(right)
+          : (accounts.find(([name]) => name === right)?.[1] ?? right);
       } else if (left.meta?.key === "l4proto") {
         l4 = right === "tcp" || right === 6 ? "tcp" : right;
       } else if (left.meta?.key === "nfproto") {
@@ -301,7 +327,7 @@ function normalizedRule(rule, user) {
   return extra.length ? ["unexpected", ...extra] : [uid, family, address, l4, action];
 }
 
-export function liveRuleProblems(listing, uid, user) {
+export function liveRuleProblems(listing, uid, user, others = []) {
   let items;
   try {
     items = JSON.parse(listing).nftables;
@@ -325,9 +351,9 @@ export function liveRuleProblems(listing, uid, user) {
   }
   const live = items
     .filter((item) => "rule" in item)
-    .map((item) => normalizedRule(item.rule, [user, uid]))
+    .map((item) => normalizedRule(item.rule, [[user, uid], ...others]))
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  const expected = expectedRules(uid);
+  const expected = expectedRules([uid, ...others.map(([, other]) => other)]);
   if (JSON.stringify(live) !== JSON.stringify(expected)) {
     problems.push(`The live rules are ${JSON.stringify(live)}, not ${JSON.stringify(expected)}.`);
   }
@@ -496,7 +522,7 @@ export function install(system, name, uid) {
   system.requireRoot();
   const nft = system.nft();
   requireMarkers(system);
-  const script = rules(uid);
+  const script = rules([uid, ...agentAccounts(system).map((account) => account.uid)]);
   const previous = installedUid(system.read(RULES));
   validated(system, RULES, script, [nft, "-c", "-f"], "Checking the generated rules");
   const changed = system.write(RULES, script) ? [RULES] : [];
@@ -618,8 +644,9 @@ export function probe(system, uid, gid, egress) {
 export function evaluate(state) {
   const { uid, user: name, mode: found } = state;
   const mustInclude = found.nftablesService === "enabled" || state.confExists;
+  const others = state.agents ?? [];
   const expectedFiles = {
-    [RULES]: rules(uid),
+    [RULES]: rules([uid, ...others.map((agent) => agent.uid)]),
     [UNIT_FILE]: unit(state.nft),
     [dropin(uid)]: userDropin(),
     [NFTABLES_DROPIN]: nftablesDropin(state.nft),
@@ -635,8 +662,16 @@ export function evaluate(state) {
     unitEnabled: state.enabled === "enabled",
     unitActive: state.active === "active",
     userManagerRequiresFloor: requiresFloor(state.userManager),
-    liveRulesMatch: liveRuleProblems(state.listing, uid, name).length === 0,
-    metadataRefused: probeProblems(state.probe).length === 0,
+    liveRulesMatch:
+      liveRuleProblems(
+        state.listing,
+        uid,
+        name,
+        others.map((agent) => [agent.name, agent.uid]),
+      ).length === 0,
+    metadataRefused: [state.probe, ...others.map((agent) => agent.probe)].every(
+      (probed) => probeProblems(probed).length === 0,
+    ),
     dnsResolves: state.probe.dns.outcome === "resolved",
     egressConnects: state.probe.egress.outcome === "connected",
   };
@@ -683,18 +718,33 @@ export function check(system, user = null, egress = DEFAULT_EGRESS) {
     ]).stdout,
     listing: listing.returncode === 0 ? listing.stdout : null,
     probe: probe(system, uid, resolved.gid, egress),
+    agents: agentAccounts(system).map((agent) => ({
+      ...agent,
+      probe: probe(system, agent.uid, agent.gid, egress),
+    })),
   };
   const checks = evaluate(state);
   const details = [
-    ...liveRuleProblems(state.listing, uid, resolved.name),
+    ...liveRuleProblems(
+      state.listing,
+      uid,
+      resolved.name,
+      state.agents.map((agent) => [agent.name, agent.uid]),
+    ),
     ...probeProblems(state.probe),
+    ...state.agents.flatMap((agent) =>
+      probeProblems(agent.probe).map((problem) => `${agent.name}: ${problem}`),
+    ),
   ];
   const warnings = [];
-  if (state.probe.passwordlessSudo) {
-    warnings.push(
-      `${resolved.name} can run sudo without a password, so any agent running as ${resolved.name} could remove this floor.`,
-    );
-  }
+  for (const [name, probed] of [
+    [resolved.name, state.probe],
+    ...state.agents.map((agent) => [agent.name, agent.probe]),
+  ])
+    if (probed.passwordlessSudo)
+      warnings.push(
+        `${name} can run sudo without a password, so any agent running as ${name} could remove this floor.`,
+      );
   return {
     ok: Object.values(checks).every(Boolean),
     user: resolved.name,

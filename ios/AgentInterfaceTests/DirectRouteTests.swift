@@ -78,7 +78,7 @@ private final class RouteHost: FakeHost, @unchecked Sendable {
     await api.runRouteCheck()
     XCTAssertEqual(api.activeRoute, routes[1])
     let before = primary.requests.count
-    _ = try await api.data(path: "/api/bootstrap")
+    _ = try await api.data(path: "/api/bootstrap", method: "GET")
     XCTAssertEqual(primary.requests.count, before, "the read went to the primary origin")
     let sent = try XCTUnwrap(lan.requests.last)
     XCTAssertEqual(sent.url?.absoluteString, lan.origin.absoluteString + "/api/bootstrap")
@@ -135,7 +135,7 @@ private final class RouteHost: FakeHost, @unchecked Sendable {
     api.now = { clock }
     await api.runRouteCheck()
     lan.failing = URLError(.timedOut)
-    _ = try await api.data(path: "/api/bootstrap")
+    _ = try await api.data(path: "/api/bootstrap", method: "GET")
     // The failure forces a route check in the background. Let it finish, so its route-list
     // request and its answer cannot land among the checks below.
     await api.routeCheck?.value
@@ -218,7 +218,7 @@ private final class RouteHost: FakeHost, @unchecked Sendable {
     let release = DispatchSemaphore(value: 0)
     lan.hold = (arrived, release)
     lan.failing = URLError(.timedOut)
-    let read = Task { try await api.data(path: "/api/bootstrap") }
+    let read = Task { try await api.data(path: "/api/bootstrap", method: "GET") }
     await fulfillment(of: [arrived], timeout: 5)
     api.token = "another-account-token"
     release.signal()
@@ -298,7 +298,7 @@ private final class RouteHost: FakeHost, @unchecked Sendable {
     let (primary, api, _) = installation([(lan, .lan)])
     await api.runRouteCheck()
     let lanBefore = lan.requests.count
-    _ = try await api.data(path: "/api/auth/config", authenticated: false)
+    _ = try await api.data(path: "/api/auth/config", method: "GET", authenticated: false)
     XCTAssertEqual(primary.lastRequest?.url?.path, "/api/auth/config")
     XCTAssertEqual(lan.requests.count, lanBefore)
     api.token = nil

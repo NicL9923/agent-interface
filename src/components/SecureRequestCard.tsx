@@ -1,6 +1,7 @@
 import { useEffect, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request as apiRequest } from "../client-api";
 import type { ExplicitLoginRequest, SecureRequest, SecureRequestAnswer } from "../shared/vault";
+import { secureRequester } from "../shared/vault";
 import { cn } from "../lib/utils";
 import { FormMessage } from "./ui/form-message";
 import { attentionAnchor } from "../app/transcript-logic";
@@ -91,9 +92,14 @@ function SecureRequestCardInner({
   const name = assistantName || "The assistant";
   // A login the assistant asked for by address. Only the member whose task asked may answer it.
   const explicit = request.method === "vault.save_login" ? request.explicit : undefined;
-  const requester = explicit?.requestedBy;
+  const requester = secureRequester(request);
   const answerable = !requester || requester.id === ownerId;
   const login = request.method === "vault.save_login";
+  const onlyRequesterCan = {
+    "vault.save_login": "save or cancel this login",
+    "vault.code": "enter or cancel this code",
+    secret: "enter or cancel this secret",
+  }[request.method];
   async function answer(cancel = false) {
     if (busy || uncertain || settled || accepted || !answerable || uncertainRequests.has(scope))
       return;
@@ -230,9 +236,22 @@ function SecureRequestCardInner({
             />
           )}
           {request.method === "vault.code" && request.site && (
-            <p className="vault-origin font-semibold [overflow-wrap:anywhere]">
-              Website: {request.site}
-            </p>
+            <>
+              <p className="vault-origin font-semibold [overflow-wrap:anywhere]">
+                Website: {request.origin ?? request.site}
+              </p>
+              {request.origin?.startsWith("http://") && (
+                <p className="muted">This address does not use HTTPS.</p>
+              )}
+              {request.description && (
+                <p className="muted [overflow-wrap:anywhere]">
+                  The assistant's description: {request.description}
+                </p>
+              )}
+              {request.hint && (
+                <p className="muted [overflow-wrap:anywhere]">The assistant says: {request.hint}</p>
+              )}
+            </>
           )}
           {request.method === "secret" && (
             <p>
@@ -244,7 +263,7 @@ function SecureRequestCardInner({
             <>
               <p role="status">
                 Waiting for {requester?.name ?? "the household member who started this task"}. Only
-                they can save or cancel this login.
+                they can {onlyRequesterCan}.
               </p>
               <p className="muted secure-reply-hint m-0 text-sm leading-normal">
                 Messages you send reach {name} after they answer.

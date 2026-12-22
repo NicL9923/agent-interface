@@ -259,6 +259,15 @@ describe("store migrations", () => {
         .prepare("INSERT OR IGNORE INTO outbox(id,event_id,user_id,payload) VALUES(?,?,?,?)")
         .run("outbox-2", "event-2", "one", "{}"),
     ).not.toThrow();
+    // Saved messages: every trigger on the table fires for the previous release's writes.
+    expect(() =>
+      store.db.exec(`
+        INSERT INTO transcript_messages(bot_id,seq,message_id,role,text,files_json,updated_at,source_runtime)
+        VALUES('ranch',1,'m1','user','Fence posts','[]',1,'local');
+        UPDATE transcript_messages SET text='Gate posts' WHERE message_id='m1';
+        DELETE FROM transcript_messages WHERE message_id='m1';
+      `),
+    ).not.toThrow();
   });
 });
 
@@ -313,6 +322,19 @@ describe("rollback to the previous release", () => {
       }
       if (added.type === "table" && added.name === "transcript_fts") {
         expect(added.sql).toMatch(/^CREATE VIRTUAL TABLE transcript_fts USING fts5\(/);
+        continue;
+      }
+      // The ranked search index sits beside the old one, which the previous release keeps using.
+      // Its triggers run under that release's writes too, which the positional writes above cover.
+      if (
+        added.type === "trigger" &&
+        /^transcript_search_(insert|update|delete)$/.test(added.name)
+      ) {
+        expect(added.tableName).toBe("transcript_messages");
+        continue;
+      }
+      if (added.type === "table" && added.name === "transcript_search") {
+        expect(added.sql).toMatch(/^CREATE VIRTUAL TABLE transcript_search USING fts5\(/);
         continue;
       }
       if (added.type === "index") {

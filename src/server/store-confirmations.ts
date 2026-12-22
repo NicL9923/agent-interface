@@ -8,7 +8,9 @@ import {
   type ConfirmationKind,
   type ConfirmationStatus,
 } from "../shared/confirmations.js";
+import type { MessageOrigin } from "../shared/types.js";
 import type { StoreDatabase } from "./store-database.js";
+import { type PrivateOwner, readOrigin } from "./turn-privacy.js";
 
 type ConfirmationRow = {
   id: string;
@@ -23,9 +25,14 @@ type ConfirmationRow = {
   decision_note: string | null;
   created_at: number;
   decided_at: number | null;
+  approve_label: string | null;
+  origin_json: string | null;
 };
 
-function toConfirmation(row: ConfirmationRow): ActionConfirmation {
+/** A confirmation with the hand-off that asked for it, which only `redactAgents` reads. */
+export type StoredConfirmation = ActionConfirmation & { origin?: MessageOrigin };
+
+function toConfirmation(row: ConfirmationRow, owner: string | undefined): StoredConfirmation {
   let fields: ConfirmationField[] = [];
   try {
     const parsed = JSON.parse(row.payload_json);
@@ -54,6 +61,8 @@ function toConfirmation(row: ConfirmationRow): ActionConfirmation {
     decisionNote: row.decision_note,
     createdAt: new Date(row.created_at).toISOString(),
     decidedAt: row.decided_at === null ? null : new Date(row.decided_at).toISOString(),
+    ...(row.approve_label ? { approveLabel: row.approve_label } : {}),
+    ...(row.origin_json ? { origin: readOrigin(row.origin_json, owner) } : {}),
   };
 }
 
@@ -66,7 +75,13 @@ export class ConfirmationRepository {
   private readonly waiters = new Map<string, Set<Waiter>>();
   private readonly listeners = new Set<(confirmation: ActionConfirmation) => void>();
 
-  constructor(private readonly database: StoreDatabase) {}
+  constructor(
+    private readonly database: StoreDatabase,
+    private readonly privateOwner: PrivateOwner,
+  ) {}
+  private read(row: ConfirmationRow) {
+    return toConfirmation(row, this.privateOwner(row.bot_id));
+  }
   private get db() {
     return this.database.db;
   }
@@ -86,14 +101,14 @@ export class ConfirmationRepository {
     }
   }
 
-  get(id: string): ActionConfirmation | undefined {
+  get(id: string): StoredConfirmation | undefined {
     const row = this.db.prepare("SELECT * FROM action_confirmations WHERE id=?").get(id) as
       | ConfirmationRow
       | undefined;
-    return row ? toConfirmation(row) : undefined;
+    return row ? this.read(row) : undefined;
   }
 
-  listPendingForBots(botIds: readonly string[], limit = 100): ActionConfirmation[] {
+  listPendingForBots(botIds: readonly string[], limit = 100): StoredConfirmation[] {
     if (!botIds.length) return [];
     const placeholders = botIds.map(() => "?").join(",");
     const rows = this.db
@@ -104,7 +119,7 @@ export class ConfirmationRepository {
          LIMIT ?`,
       )
       .all(...botIds, Math.max(1, Math.min(200, limit))) as ConfirmationRow[];
-    return rows.map(toConfirmation);
+    return rows.map((row) => this.read(row));
   }
 
   createPending(input: {
@@ -114,8 +129,11 @@ export class ConfirmationRepository {
     summary: string;
     target?: string | null;
     fields?: ConfirmationField[];
+    approveLabel?: string;
+    /** The hand-off whose turn is asking, left out for any other turn. */
+    origin?: MessageOrigin;
     now?: number;
-  }): ActionConfirmation {
+  }): StoredConfirmation {
     if (!CONFIRMATION_KINDS.includes(input.kind))
       throw new InvalidInput("Choose a supported external action kind.");
     const title = input.title.trim();
@@ -143,10 +161,22 @@ export class ConfirmationRepository {
     this.db
       .prepare(
         `INSERT INTO action_confirmations(
-          id,bot_id,kind,title,summary,target,payload_json,status,decided_by,decision_note,created_at,decided_at
-        ) VALUES(?,?,?,?,?,?,?,'pending',NULL,NULL,?,NULL)`,
+          id,bot_id,kind,title,summary,target,payload_json,status,decided_by,decision_note,created_at,decided_at,
+          approve_label,origin_json
+        ) VALUES(?,?,?,?,?,?,?,'pending',NULL,NULL,?,NULL,?,?)`,
       )
-      .run(id, input.botId, input.kind, title, summary, target, JSON.stringify(fields), now);
+      .run(
+        id,
+        input.botId,
+        input.kind,
+        title,
+        summary,
+        target,
+        JSON.stringify(fields),
+        now,
+        input.approveLabel ?? null,
+        input.origin ? JSON.stringify(input.origin) : null,
+      );
     const created = this.get(id)!;
     this.emit(created);
     return created;
@@ -159,7 +189,7 @@ export class ConfirmationRepository {
     decidedBy: string,
     note?: string,
     now = Date.now(),
-  ): ActionConfirmation {
+  ): StoredConfirmation {
     const existing = this.db
       .prepare("SELECT * FROM action_confirmations WHERE id=? AND bot_id=?")
       .get(id, botId) as ConfirmationRow | undefined;
@@ -187,7 +217,7 @@ export class ConfirmationRepository {
       | ConfirmationRow
       | undefined;
     if (!existing || existing.status !== "pending")
-      return existing ? toConfirmation(existing) : undefined;
+      return existing ? this.read(existing) : undefined;
     this.db
       .prepare(
         "UPDATE action_confirmations SET status='expired',decided_at=? WHERE id=? AND status='pending'",
@@ -206,7 +236,7 @@ export class ConfirmationRepository {
       )
       .all(now) as ConfirmationRow[];
     for (const row of rows) {
-      const updated = toConfirmation(row);
+      const updated = this.read(row);
       this.resolveWaiters(updated.id, updated);
       this.emit(updated);
     }
@@ -275,7 +305,7 @@ export class ConfirmationRepository {
       .all(botId) as ConfirmationRow[];
     this.db.prepare("DELETE FROM action_confirmations WHERE bot_id=?").run(botId);
     const expired = pending.map((row) => ({
-      ...toConfirmation(row),
+      ...this.read(row),
       status: "expired" as const,
       decidedAt: new Date(now).toISOString(),
     }));

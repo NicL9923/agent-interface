@@ -1,5 +1,5 @@
 import type { Activity, AttentionRequest, FileRef, Message, RuntimeEvent } from "./types.js";
-import type { HistoryPage, SearchHit, UsageSummary } from "./discovery.js";
+import type { HistoryPage, SearchCursor, SearchHit, UsageSummary } from "./discovery.js";
 import type { RoutineOutput, RoutineResult } from "./collaboration.js";
 import type { ActionConfirmation } from "./confirmations.js";
 import type { WireRevision } from "./memory.js";
@@ -109,7 +109,14 @@ export interface RoutineRunReceipt {
   ownerStatus?: string;
 }
 type ExperienceRequestUnion =
-  | { operation: "search"; profile: string; query: string; before?: { time: string; seq: number } }
+  | {
+      operation: "search";
+      profile: string;
+      query: string;
+      before?: SearchCursor;
+      /** Which saved messages the person searching may read. Others never match. */
+      readable: (botId: string, seq: number) => boolean;
+    }
   | { operation: "history"; profile: string; sessionId: string; offset: number; messageId?: string }
   | { operation: "usage"; profile: string; days: number }
   | { operation: "routine_results"; profile: string; routineId: string }

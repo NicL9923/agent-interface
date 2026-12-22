@@ -1,9 +1,10 @@
 // @vitest-environment node
+import { childEnv } from "../src/server/child-env.js";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   codexDefaultReasoningEffortOverride,
   codexEffort,
@@ -98,6 +99,24 @@ function observe(session: HarnessSession) {
 }
 
 describe("Codex app-server HarnessDriver", () => {
+  it("reports a listener that throws and keeps telling the others", async () => {
+    const warned = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    cleanup.push(async () => warned.mockRestore());
+    const session = await open(driver("interrupt"));
+    session.events((event) => {
+      if (event.type === "turn.started") throw new Error("database or disk is full");
+    });
+    const { wait } = observe(session);
+
+    await session.startTurn({ turnId: "one", text: "Hello" });
+
+    await wait("turn.started");
+    expect(warned).toHaveBeenCalledWith(
+      "A listener failed on turn.started: database or disk is full",
+      "HarnessListenerWarning",
+    );
+  });
+
   it("probes the executable and bounds a hung version check", async () => {
     await expect(driver("turn").probe()).resolves.toEqual({
       available: true,
@@ -264,6 +283,11 @@ describe("Codex app-server HarnessDriver", () => {
         output: '{"content":[{"type":"text","text":"found"}]}',
       },
     ]);
+    // Command output and unmapped items still show that the turn is working.
+    expect(events.filter((event) => event.type === "activity")).toEqual([
+      { type: "activity", turnId: "local-turn" },
+      { type: "activity", turnId: "local-turn" },
+    ]);
     expect(await wait("usage.reported")).toEqual({
       type: "usage.reported",
       turnId: "local-turn",
@@ -309,6 +333,11 @@ describe("Codex app-server HarnessDriver", () => {
     expect(await wait("turn.completed")).toMatchObject({
       turnId: "first",
       stopReason: "interrupted",
+    });
+    expect(events).toContainEqual({
+      type: "question.dropped",
+      turnId: "first",
+      requestId: question.requestId,
     });
     await expect(session.answerQuestion(question.requestId, { color: "Blue" })).rejects.toThrow(
       "No pending Codex question",
@@ -562,8 +591,8 @@ for await (const line of rl) {
       notify("thread/tokenUsage/updated", {
         turnId,
         tokenUsage: {
-          last: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
-          total: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+          last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, totalTokens: 120 },
+          total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, totalTokens: 120 },
           modelContextWindow: 200_000,
         },
       });
@@ -571,8 +600,8 @@ for await (const line of rl) {
       notify("thread/tokenUsage/updated", {
         turnId,
         tokenUsage: {
-          last: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
-          total: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+          last: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, totalTokens: 120 },
+          total: { inputTokens: 100, cachedInputTokens: 40, outputTokens: 20, totalTokens: 120 },
           modelContextWindow: 200_000,
         },
       });
@@ -581,7 +610,7 @@ for await (const line of rl) {
         turnId,
         tokenUsage: {
           last: { inputTokens: 90, outputTokens: 15, totalTokens: 150 },
-          total: { inputTokens: 260, outputTokens: 55, totalTokens: 315 },
+          total: { inputTokens: 260, cachedInputTokens: 100, outputTokens: 55, totalTokens: 315 },
           modelContextWindow: 200_000,
         },
       });
@@ -664,7 +693,8 @@ for await (const line of rl) {
       {
         type: "usage.reported",
         turnId: "turn-1",
-        inputTokens: 100,
+        inputTokens: 60,
+        cachedInputTokens: 40,
         outputTokens: 20,
         contextTokens: 120,
         contextWindow: 200_000,
@@ -672,7 +702,8 @@ for await (const line of rl) {
       {
         type: "usage.reported",
         turnId: "turn-1",
-        inputTokens: 260,
+        inputTokens: 160,
+        cachedInputTokens: 100,
         outputTokens: 55,
         contextTokens: 150,
         contextWindow: 200_000,
@@ -1017,7 +1048,7 @@ describe("JSON-RPC stdio transport", () => {
     const rpc = openJsonRpcStdio({
       ...launches,
       ...extra,
-      env: { ...process.env, CODEX_MOCK_SCENARIO: "transport" },
+      env: childEnv({ values: { CODEX_MOCK_SCENARIO: "transport" } }),
     });
     cleanup.push(() => rpc.close());
     return rpc;
@@ -1091,6 +1122,7 @@ for await (const line of rl) {
     const rpc = openJsonRpcStdio({
       command: process.execPath,
       args: [scriptPath],
+      env: childEnv(),
       requestTimeoutMs: 2_000,
     });
     cleanup.push(() => rpc.close());
@@ -1107,3 +1139,27 @@ for await (const line of rl) {
     ]);
   });
 });
+
+it("reports a compaction that lands between turns", async () => {
+  const session = await open(driver("compact-later"));
+  const { events, wait } = observe(session);
+  await session.startTurn({ turnId: "one", text: "ok" });
+  await wait("turn.completed");
+  await wait("context.compacted");
+  expect(events.filter((event) => event.type === "context.compacted")).toEqual([
+    { type: "context.compacted" },
+  ]);
+});
+
+it.each(["compact-item", "compact-notification"])(
+  "reports that the provider compacted its context (%s)",
+  async (scenario) => {
+    const session = await open(driver(scenario));
+    const { events, wait } = observe(session);
+    await session.startTurn({ turnId: "one", text: "ok" });
+    await wait("turn.completed");
+    expect(events.filter((event) => event.type === "context.compacted")).toEqual([
+      { type: "context.compacted", turnId: "one" },
+    ]);
+  },
+);

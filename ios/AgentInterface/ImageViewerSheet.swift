@@ -119,7 +119,7 @@ extension ImageViewerItem {
   @MainActor func originalData(_ store: AppStore) async throws -> Data {
     guard let api = store.api, path.hasPrefix("/api/files/") else { throw CancellationError() }
     let scope = store.scope
-    let data = try await api.data(path: path)
+    let data = try await api.file(path)
     guard !Task.isCancelled, store.scope == scope, store.api === api else { throw CancellationError() }
     return data
   }

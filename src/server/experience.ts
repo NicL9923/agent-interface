@@ -330,7 +330,8 @@ export async function installExperienceRoutes(
             files: [],
             error: "Could not read this conversation. Open it to reconnect.",
           };
-        const { activity, attention, recap } = answer.value;
+        const { activity, recap } = answer.value;
+        const attention = redact.attention(answer.value.attention);
         for (const [eventId, files] of recap.eventFiles) eventFiles.set(eventId, files);
         return {
           botId: bot.id,
@@ -368,8 +369,8 @@ export async function installExperienceRoutes(
       .slice(0, 10)
       // Today never shows where a routine posts, so it never reads the room catalog to hide rooms someone cannot open.
       .map(({ roomIds: _, ...row }) => row);
-    const confirmations = store.confirmations
-      .listPendingForBots(botIds, 50)
+    const confirmations = redact
+      .confirmations(store.confirmations.listPendingForBots(botIds, 50))
       .map((item) => ({ ...item, botName: namesById.get(item.botId) ?? item.botId }));
     const taskCounts = store.tasks.countsForBots(botIds, now.getTime());
     const tasks = store.tasks
@@ -410,6 +411,7 @@ export async function installExperienceRoutes(
       // Today shows each result as one plain line on web and iOS, so a reply's Markdown becomes its words.
       events: page.events
         .filter((event) => ids.has(event.botId))
+        .map(redact.event)
         .map((event) => ({
           ...event,
           ...(event.body ? { body: markdownPlain(event.body) } : {}),

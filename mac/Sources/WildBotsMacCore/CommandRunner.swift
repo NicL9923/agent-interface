@@ -121,7 +121,7 @@ public struct CommandRunner: Sendable {
   /// keeps each stream's last 64 KiB, and ends the whole group on timeout, cancel or exit.
   func spawnAndWait(
     arguments: [String], environment: [String: String], cwd: String, timeout: TimeInterval, cancel: CancellationFlag,
-    cwdDescriptor: Int32? = nil
+    cwdDescriptor: Int32? = nil, capture tail: Int = ActionLimits.streamTail
   ) throws -> CommandOutput {
     if cancel.isCancelled { return Self.cancelledOutput() }
     let started = Date()
@@ -180,7 +180,7 @@ public struct CommandRunner: Sendable {
       throw ActionError(.failed, "The command could not start: \(String(cString: strerror(spawned))).")
     }
 
-    let capture = StreamCapture()
+    let capture = StreamCapture(capacity: tail)
     let group = DispatchGroup()
     for (fd, isError) in [(outPipe[0], false), (errPipe[0], true)] {
       group.enter()
@@ -270,8 +270,12 @@ public struct CommandRunner: Sendable {
 
 private final class StreamCapture: @unchecked Sendable {
   private let lock = NSLock()
-  private var stdout = TailBuffer(capacity: ActionLimits.streamTail)
-  private var stderr = TailBuffer(capacity: ActionLimits.streamTail)
+  private var stdout: TailBuffer
+  private var stderr: TailBuffer
+  init(capacity: Int) {
+    stdout = TailBuffer(capacity: capacity)
+    stderr = TailBuffer(capacity: capacity)
+  }
   func append(_ chunk: Data, error: Bool) {
     lock.withLock {
       if error { stderr.append(chunk) } else { stdout.append(chunk) }

@@ -100,7 +100,12 @@ export class ComputerLeaseLock {
       () => {},
     );
     return new Promise<T>((resolve, reject) => {
-      const abort = () => reject(lease.reason);
+      const abort = () =>
+        reject(
+          lease.reason instanceof Error
+            ? lease.reason
+            : new DOMException("The operation was aborted.", "AbortError"),
+        );
       lease.addEventListener("abort", abort, { once: true });
       void job.then(resolve, reject).finally(() => lease.removeEventListener("abort", abort));
     });
@@ -108,7 +113,8 @@ export class ComputerLeaseLock {
 }
 
 const empty = z.strictObject({});
-const coordinate = z.number().int().min(0);
+const coordinate = (edge: string) =>
+  z.number().int().min(0).describe(`Pixels from the ${edge} edge of the latest screenshot.`);
 const computerActions = {
   computer_status: {
     description: "Check the household computer and browser status.",
@@ -122,26 +128,33 @@ const computerActions = {
     description:
       "Click a point on the household computer. Use coordinates from a fresh screenshot.",
     schema: z.strictObject({
-      x: coordinate,
-      y: coordinate,
-      button: z.enum(["left", "middle", "right"]).optional(),
+      x: coordinate("left"),
+      y: coordinate("top"),
+      button: z.enum(["left", "middle", "right"]).optional().describe("Defaults to left."),
     }),
   },
   computer_type: {
     description: "Type text into the focused application.",
-    schema: z.strictObject({ text: z.string() }),
+    schema: z.strictObject({ text: z.string().describe("The exact text to type.") }),
   },
   computer_key: {
     description: "Press a key or shortcut on the household computer.",
-    schema: z.strictObject({ key: z.string().min(1) }),
+    schema: z.strictObject({
+      key: z.string().min(1).describe("A key or combination, such as Enter or ctrl+l."),
+    }),
   },
   computer_scroll: {
     description: "Scroll the household computer by signed horizontal and vertical pixel deltas.",
-    schema: z.strictObject({ deltaX: z.number().int().optional(), deltaY: z.number().int() }),
+    schema: z.strictObject({
+      deltaX: z.number().int().optional().describe("Pixels right, or left if negative."),
+      deltaY: z.number().int().describe("Pixels down, or up if negative."),
+    }),
   },
   browser_navigate: {
     description: "Open an HTTP or HTTPS URL in the household browser.",
-    schema: z.strictObject({ url: z.url({ protocol: /^https?$/ }) }),
+    schema: z.strictObject({
+      url: z.url({ protocol: /^https?$/ }).describe("A full http or https address."),
+    }),
   },
   browser_snapshot: {
     description: "Read a structured snapshot of the current browser page.",
@@ -195,7 +208,10 @@ const cardText = (limit: number) =>
     // Validate visible characters at runtime rather than advertising a JS-only \uXXXX regex
     // pattern in JSON Schema, which RE2/Go JSON Schema validators reject.
     .refine((value) => visibleCardTextPattern.test(value), "Use visible characters.");
-const handoffSchema = z.strictObject({ reason: cardText(200), what_to_do: cardText(300) });
+const handoffSchema = z.strictObject({
+  reason: cardText(200).describe("Why you need a person, at most 200 characters."),
+  what_to_do: cardText(300).describe("The step for them to do, at most 300 characters."),
+});
 const handoffDefinition: McpToolDefinition = {
   name: handoffName,
   description:
@@ -210,6 +226,9 @@ const definitions: McpToolDefinition[] = Object.entries(computerActions).map(
   }),
 );
 const configuredDefinitions = [...definitions, handoffDefinition];
+/** Looking is all an unattended session that must not act may do with the computer. */
+const LOOK_ONLY: readonly string[] = ["computer_status", "computer_screenshot", "browser_snapshot"];
+
 /** The one lock for the household computer, shared by the computer and vault tools. */
 export const sharedComputerLock = new ComputerLeaseLock();
 
@@ -226,9 +245,15 @@ export function createComputerMcpTools({
   backend,
   lock = sharedComputerLock,
   onHandoffRequest,
+  lookOnly,
+  assertSession,
 }: {
   backend: ComputerBackend;
+  /** Throws when the assistant's session is no longer valid. Checked after waiting for a turn. */
+  assertSession?: (ctx: McpToolContext) => void;
   lock?: ComputerLeaseLock;
+  /** True when this session may watch the computer but not click, type or open a page. */
+  lookOnly?: (ctx: McpToolContext) => boolean;
   /** Check that a person can see the card. Settle only when they no longer hold control. */
   onHandoffRequest?: ComputerHandoffRequest;
 }): McpToolProvider {
@@ -243,18 +268,17 @@ export function createComputerMcpTools({
             return toolFailure("no_person", handoffMessages.no_person);
           const card = handoffSchema.safeParse(args);
           if (!card.success) return toolFailure("invalid_arguments", card.error.issues[0].message);
-          const outcome = await lock.runHandoff(
-            (lease) =>
-              onHandoffRequest(
-                ctx,
-                {
-                  reason: card.data.reason,
-                  whatToDo: card.data.what_to_do,
-                },
-                lease,
-              ),
-            signal,
-          );
+          const outcome = await lock.runHandoff((lease) => {
+            assertSession?.(ctx);
+            return onHandoffRequest(
+              ctx,
+              {
+                reason: card.data.reason,
+                whatToDo: card.data.what_to_do,
+              },
+              lease,
+            );
+          }, signal);
           return outcome === "handed_back"
             ? toolResult({
                 success: true,
@@ -265,13 +289,21 @@ export function createComputerMcpTools({
         }
         if (!Object.hasOwn(computerActions, name))
           return toolFailure("unknown_tool", "Unknown computer tool.");
+        if (!LOOK_ONLY.includes(name) && lookOnly?.(ctx))
+          return toolFailure(
+            "not_allowed",
+            "Nobody is watching and this work can read private mail or calendars, so it may only look at the computer. Tell the person what you would have done.",
+          );
         const action = computerActions[name as ActionName];
         const parsed = action.schema.safeParse(args === undefined ? {} : args);
         if (!parsed.success)
           return toolFailure("invalid_arguments", parsed.error.issues[0].message);
         // The matching schema validates the arguments for each action name.
         const command = { name, args: parsed.data } as ComputerAction;
-        const value = await lock.run((lease) => backend.execute(command, ctx, lease), signal);
+        const value = await lock.run((lease) => {
+          assertSession?.(ctx);
+          return backend.execute(command, ctx, lease);
+        }, signal);
         return name === "computer_screenshot"
           ? screenshotResult(value)
           : toolResult({ ok: true, value });

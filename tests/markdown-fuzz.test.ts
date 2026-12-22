@@ -257,7 +257,10 @@ function violations(host: Element): string[] {
     const name = element.localName,
       ns = element.namespaceURI;
     if (ns === "http://www.w3.org/1999/xhtml") {
-      if (!HTML_ELEMENTS.has(name)) found.push(`element <${name}>`);
+      // The one disclosure is the table's own copy menu, which no reply text can put anywhere else.
+      const tableMenu =
+        (name === "details" || name === "summary") && !!element.closest(".markdown-table-actions");
+      if (!HTML_ELEMENTS.has(name) && !tableMenu) found.push(`element <${name}>`);
       if (name === "input" && element.getAttribute("type") !== "checkbox")
         found.push("non-checkbox input");
       if (name === "img" && !(element.getAttribute("src") ?? "").startsWith("/api/files/"))

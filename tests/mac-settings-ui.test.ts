@@ -87,6 +87,18 @@ describe("Macs in Settings", () => {
     ]);
   });
 
+  it("says which Mac has a newer version to install, and nothing for one that is current", async () => {
+    vi.mocked(api).mockResolvedValueOnce(
+      listed([
+        mac({ appVersion: "1.0", availableVersion: "1.1" }),
+        mac({ id: "mac_two", name: "Laptop", appVersion: "1.1" }),
+      ]),
+    );
+    const rows = Array.from((await render()).querySelectorAll(".settings-row"));
+    expect(rows[0].textContent).toContain("Update available: version 1.1");
+    expect(rows[1].textContent).not.toContain("Update available");
+  });
+
   it("explains how to link a first Mac", async () => {
     vi.mocked(api).mockResolvedValueOnce(listed([]));
     expect((await render()).textContent).toContain("Link one with WildBots for Mac");

@@ -3,6 +3,7 @@ import type { Bootstrap, Bot } from "../../shared/types";
 import type { SettingsTab } from "../view";
 import { SettingsConfirmation } from "../../components/SettingsConfirmation";
 import { Button } from "../../components/ui/button";
+import { sharingTurnsOff } from "../../shared/main-assistant";
 
 export type SettingsPlace = SettingsTab | "index";
 
@@ -56,6 +57,10 @@ export function SettingsConfirmations({
     dialogRef.current?.querySelector<HTMLElement>("[data-settings-save]:not(:disabled)") ??
     dialogRef.current?.querySelector<HTMLElement>("#assistant-settings-title") ??
     null;
+  const turnsOff = sharingTurnsOff({
+    checkIns: bootstrap.preferences.checkIns?.enabled === true,
+    morningBrief: bootstrap.preferences.morningBrief?.enabled === true,
+  });
 
   return (
     <>
@@ -103,8 +108,8 @@ export function SettingsConfirmations({
           title={`Share ${savedName} with the household?`}
           detail={
             bootstrap.preferences.mainBotId === existing.id
-              ? `${savedName} is your main assistant. Sharing it ends that${bootstrap.preferences.checkIns?.enabled ? " and turns off its check-ins" : ""}, and everyone in the household will see its chat.`
-              : `${savedName} still has check-ins from when it was your main assistant. Sharing it turns them off, and everyone in the household will see its chat.`
+              ? `${savedName} is your main assistant. Sharing it ends that${turnsOff ? ` and turns off its ${turnsOff}` : ""}, and everyone in the household will see its chat.`
+              : `${savedName} still has check-ins or a morning brief from when it was your main assistant. Sharing it turns that off, and everyone in the household will see its chat.`
           }
           confirmLabel="Share it"
           danger

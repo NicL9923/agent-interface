@@ -32,12 +32,14 @@ struct BotProfileView: View {
         Section { header; actions }.listRowBackground(Color.clear).listRowSeparator(.hidden)
           .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 0))
         Section { details }
-        // Only your own personal assistant can be your main one.
-        if MainAssistant.eligible(bot, userId: store.bootstrap?.user.id ?? "") { MainAssistantSection(bot: bot) }
+        // Only your own personal assistant can be your main one, and a topic channel cannot be chosen.
+        if MainAssistant.eligible(bot, userId: store.bootstrap?.user.id ?? "") && (isMain || bot.topicChannel != true) {
+          MainAssistantSection(bot: bot)
+        }
         Section {
           Toggle("Notify me about all activity", isOn: follow).disabled(!store.homeCanOrganize).accessibilityIdentifier("followBot")
           if CriticalAlarmManager.shared.isEnabled(for: store.scope) {
-            Toggle("Escalate waiting alerts with alarm", isOn: Binding(
+            Toggle("Play an alarm when it needs you", isOn: Binding(
               get: { CriticalAlarmManager.shared.botWaitingEnabled(bot.id, for: store.scope) },
               set: { CriticalAlarmManager.shared.setBotWaitingEnabled($0, botId: bot.id, for: store.scope) }
             )).accessibilityIdentifier("botWaitingAlarm")
@@ -131,7 +133,7 @@ struct BotProfileView: View {
           Task { await store.togglePin(bot.id) }
         }.disabled(!store.homeCanOrganize).accessibilityIdentifier("profilePin")
       }
-      ProfileActionTile(title: "Artifacts", symbol: "doc", badge: files) { choose(.artifacts) }
+      ProfileActionTile(title: "Outputs", symbol: "doc", badge: files) { choose(.artifacts) }
         .accessibilityValue(files == 0 ? "" : files == 1 ? "1 file" : "\(files) files").accessibilityIdentifier("conversationFiles")
       ProfileActionTile(title: "Settings", symbol: "gearshape") { choose(.settings) }
         .accessibilityIdentifier("profileSettings")

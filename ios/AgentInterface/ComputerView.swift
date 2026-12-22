@@ -57,14 +57,19 @@ enum DesktopLink {
     else { return false }
     return allows(page, base: base)
   }
-  /// Whether this person holds the desktop, so the viewer accepts their input.
-  static func controlling(_ status: ComputerStatus?) -> Bool {
-    status?.control.kind == "human" && status?.control.mine == true
+  /// Whether this person holds the desktop, so the viewer accepts their input. Given this screen's
+  /// viewer, also that the input has not moved to another of their screens.
+  static func controlling(_ status: ComputerStatus?, viewerId: String? = nil) -> Bool {
+    guard status?.control.kind == "human", status?.control.mine == true else { return false }
+    guard let holding = status?.control.viewerId, let viewerId else { return true }
+    return holding == viewerId
   }
-  /// Take over is off while another household member has control.
-  static func canTake(_ status: ComputerStatus?) -> Bool {
-    guard let status, status.available else { return false }
-    return !(status.control.kind == "human" && status.control.mine != true)
+  static func canTake(_ status: ComputerStatus?) -> Bool { status?.available == true }
+  /// The other household member who has the desktop, if one does. Taking it from them is a
+  /// separate, explicit choice.
+  static func heldBy(_ status: ComputerStatus?) -> String? {
+    guard status?.control.kind == "human", status?.control.mine != true else { return nil }
+    return status?.control.name ?? "A household member"
   }
 }
 
@@ -101,7 +106,7 @@ struct ComputerView: View {
   var body: some View {
     VStack(spacing: 0) {
       toolbar
-      if let message = error ?? desktop.error ?? status?.reason { notice(message) }
+      if let message = error ?? desktop.error ?? displaced ?? status?.reason { notice(message) }
       else if let info {
         Text(info).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 12).padding(.bottom, 8).accessibilityIdentifier("computerInfo")
@@ -129,6 +134,16 @@ struct ComputerView: View {
           Button { helpShown = true } label: { Image(systemName: "questionmark") }
             .accessibilityLabel("How to use the desktop").accessibilityIdentifier("computerHelp")
         }
+      }
+      .alert(
+        "Take over from \(desktop.confirming ?? "them")?",
+        isPresented: Binding { desktop.confirming != nil } set: { if !$0 { desktop.confirming = nil } },
+        presenting: desktop.confirming
+      ) { _ in
+        Button("Take over anyway", role: .destructive) { Task { await desktop.take(store, override: true) } }
+        Button("Keep watching", role: .cancel) {}
+      } message: { holder in
+        Text("\(holder) has control. Taking over stops their keyboard and mouse.")
       }
       .sheet(isPresented: $helpShown) { ComputerHelpSheet(device: device) }
       .sheet(isPresented: $terminalShown) {
@@ -175,7 +190,8 @@ struct ComputerView: View {
       }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
         .accessibilityIdentifier("computerStatus")
       Button(desktop.submitting ? "Updating…" : desktop.held ? "Hand back" : "Take over") {
-        Task { if desktop.held { await desktop.release(store) } else { await desktop.take(store) } }
+        if !desktop.held, let holder = DesktopLink.heldBy(status) { desktop.confirming = holder }
+        else { Task { if desktop.held { await desktop.release(store) } else { await desktop.take(store) } } }
       }.buttonStyle(.accentProminent).tint(desktop.held ? Palette.muted : Palette.accent)
         .disabled(desktop.submitting || viewerId == nil || !desktop.held && (phase != .connected || !DesktopLink.canTake(status)))
         .accessibilityIdentifier("computerControl")
@@ -247,10 +263,11 @@ struct ComputerView: View {
   private var controlHint: String {
     if desktop.held { return "Assistants are paused. Tap a field, then the keyboard to type." }
     if status?.control.kind == "human" {
-      return status?.control.mine == true ? "Take over to use it here." : "Take over is available after they hand back."
+      return status?.control.mine == true ? "Take over to use it here." : "You are watching."
     }
     return "Take over to use the mouse and keyboard."
   }
+  private var displaced: String? { desktop.displacedBy.map { "\($0) took over. You are watching." } }
   private var ownerLabel: String {
     if desktop.held { return "You control the desktop" }
     if status?.control.kind == "human", status?.control.mine == true { return "Watching your desktop session" }
@@ -357,7 +374,9 @@ struct ComputerView: View {
       // A takeover from the transcript happens once; a failure leaves the person watching with the reason.
       if take && !tookOver {
         tookOver = true
-        if !desktop.held && DesktopLink.canTake(status) { Task { await desktop.take(store) } }
+        if !desktop.held && DesktopLink.canTake(status) && DesktopLink.heldBy(status) == nil {
+          Task { await desktop.take(store) }
+        }
       }
     case .zoom(let zoomed): self.zoomed = zoomed
     case .disconnected(let reason):
@@ -401,6 +420,10 @@ struct ComputerView: View {
   private(set) var unavailable = false
   private(set) var submitting = false
   private(set) var error: String?
+  /// Who took the desktop from this screen, until they let it go or this person asks again.
+  private(set) var displacedBy: String?
+  /// The member this person is being asked about taking the desktop from.
+  var confirming: String?
   @ObservationIgnored private(set) var viewer: Viewer?
   @ObservationIgnored private var pendingTake: Task<Result<ComputerStatus, Error>, Never>?
   /// This screen asked to take over and has not handed back since: leaving owes a release.
@@ -427,14 +450,19 @@ struct ComputerView: View {
     guard viewer.client.token != nil else { return }
     _ = await store.controlComputer("release", viewerId: viewer.id, through: viewer.client, scope: viewer.account)
   }
-  /// Take over. Input stays off until the server confirms it; a takeover is never replayed after a failure.
-  func take(_ store: AppStore) async {
+  /// Take over. Input stays off until the server confirms it; a takeover is never replayed after a
+  /// failure. `override` takes it from another member, only ever on this person's own say-so.
+  func take(_ store: AppStore, override: Bool = false) async {
     guard !submitting, !left, let viewer else { return }
     submitting = true
     error = nil
+    displacedBy = nil
+    confirming = nil
     attempted = true
     let task = Task { [weak self] () -> Result<ComputerStatus, Error> in
-      let result = await store.controlComputer("take", viewerId: viewer.id, through: viewer.client, scope: viewer.account) {
+      let result = await store.controlComputer(
+        "take", viewerId: viewer.id, override: override, through: viewer.client, scope: viewer.account
+      ) {
         self?.left == false
       }
       // Recorded here, before anyone waiting on the takeover resumes, so leaving sees it.
@@ -448,7 +476,17 @@ struct ComputerView: View {
     guard !left else { return }
     switch result {
     case .success: AccessibilityNotification.Announcement(held ? "You have control of the desktop." : "You are watching the desktop.").post()
-    case .failure(let failure): error = failure.localizedDescription + " You are watching. Try Take over again."
+    case .failure(let failure):
+      if (failure as? APIError)?.code == "computer_control_held" {
+        // Someone took it since the last status read. Show who, and ask before overriding.
+        await store.refreshComputer()
+        guard !left else { return }
+        if let holder = DesktopLink.heldBy(store.computerStatus) {
+          confirming = holder
+          return
+        }
+      }
+      error = failure.localizedDescription + " You are watching. Try Take over again."
     }
   }
   /// Hand back. Input stops at once; the desktop stays this viewer's until the server confirms.
@@ -475,7 +513,14 @@ struct ComputerView: View {
   func statusChanged(_ status: ComputerStatus?) {
     guard let status else { return }
     unavailable = !status.available
-    if status.available && held && !DesktopLink.controlling(status) { held = false }
+    let holder = DesktopLink.heldBy(status)
+    if holder == nil { displacedBy = nil; confirming = nil }
+    if status.available && held && !DesktopLink.controlling(status, viewerId: viewer?.id) {
+      held = false
+      displacedBy = holder
+      // Moved to another of this person's screens: leaving this one must not take it from there.
+      if status.control.mine == true { attempted = false }
+    }
   }
   func returned() { left = false }
   /// The screen is gone: once this screen asked to take over, after that takeover settles, hands
@@ -678,9 +723,12 @@ struct ComputerHandoffView: View {
         .font(.caption).foregroundStyle(.secondary)
       if let state { Text(state).font(.footnote).accessibilityIdentifier("handoff.state") }
       HStack {
-        Button(mine ? "Open computer" : "Take over", systemImage: "desktopcomputer") { store.openComputer = ComputerOpening(take: !mine) }
+        // Someone else's control is only ever taken from inside the computer screen.
+        Button(mine || elsewhere ? "Open computer" : "Take over", systemImage: "desktopcomputer") {
+          store.openComputer = ComputerOpening(take: !mine && !elsewhere)
+        }
           .buttonStyle(.accentProminent).controlSize(.large)
-          .disabled(!store.connected || declining || elsewhere || unavailable).accessibilityIdentifier("handoff.take")
+          .disabled(!store.connected || declining || unavailable).accessibilityIdentifier("handoff.take")
         if !mine {
           Button { decline() } label: { Text(declining ? "Sending…" : "Not now").frame(minHeight: 44).padding(.horizontal, 8).contentShape(Rectangle()) }
             .disabled(!store.connected || declining).accessibilityIdentifier("handoff.decline")
@@ -694,7 +742,7 @@ struct ComputerHandoffView: View {
   }
   private var state: String? {
     if mine { return "You have control. Press Hand back on the Computer screen when you're done, and \(name) will continue." }
-    if elsewhere { return "\(control?.name ?? "Another household member") has control right now. Take over is available after they hand back." }
+    if elsewhere { return "\(control?.name ?? "Another household member") has control right now. Open the computer to watch, or to take over from them." }
     if unavailable { return store.computerStatus?.reason ?? "The household computer isn't running right now." }
     return nil
   }

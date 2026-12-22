@@ -1,10 +1,10 @@
-import { execFile } from "node:child_process";
+import { childEnv } from "../child-env.js";
+import { execFileAsync as runFile } from "../child-process.js";
 import { randomUUID } from "node:crypto";
 import { constants, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { lstat, open, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
-import { promisify } from "node:util";
 import {
   InvalidInput,
   NotFound,
@@ -22,10 +22,9 @@ import {
 } from "../../shared/uploads.js";
 import type { FileSigner, RegisteredFile } from "../file-signer.js";
 import { httpError } from "../http-error.js";
+import { attributedText } from "../speaker.js";
 import type { HarnessTurnInput } from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
-
-const runFile = promisify(execFile);
 
 const missingBot = () => new NotFound(assistantNotFoundMessage, "assistant_not_found");
 const missingFile = () => new NotFound(fileNotFoundMessage, "file_not_found");
@@ -59,7 +58,7 @@ export async function allowUserAcl(path: string, user: string, permissions: stri
   // The server owns the directory or file. Grant only this Unix account access, without
   // exposing uploads or workspaces to the other bot accounts.
   await runFile("/usr/bin/setfacl", ["-m", `u:${user}:${permissions}`, "--", path], {
-    env: { PATH: "/usr/bin:/bin" },
+    env: childEnv({ inherit: "nothing", values: { PATH: "/usr/bin:/bin" } }),
   });
 }
 
@@ -92,7 +91,9 @@ export interface WorkspaceFileStoreOptions {
   grantAcl?: (path: string, user: string, permissions: string) => Promise<void>;
   getBot: (id: string) => ManagedBotRecord | undefined;
   requireBot: (id: string) => ManagedBotRecord;
-  effectiveOsUserFor: (bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared">) => string | undefined;
+  effectiveOsUserFor: (
+    bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared" | "ownerId">,
+  ) => string | undefined;
   isDeleting: (botId: string) => boolean;
   isClosed: () => boolean;
   assertOpen: () => void;
@@ -130,24 +131,31 @@ export function createWorkspaceFileStore({
   const attachmentDirectory = (bot: Pick<ManagedBotRecord, "id">) => join(uploads, bot.id);
   const artifactDirectory = (bot: Pick<ManagedBotRecord, "id">) => join(artifacts, bot.id);
 
-  function ownsFile(file: RegisteredFile, bot: ManagedBotRecord): boolean {
-    if (file.botId !== bot.id) return false;
+  /**
+   * Where this installation keeps a signed file, or undefined when it is not this assistant's. An
+   * identifier records the absolute path at signing time, so after a restore to another directory
+   * only its tail below the workspace root is used, always joined to this root.
+   */
+  function locate(file: RegisteredFile, bot: ManagedBotRecord): string | undefined {
+    if (file.botId !== bot.id) return;
     const base = basename(file.path);
+    const parent = basename(dirname(file.path));
+    const grandparent = basename(dirname(dirname(file.path)));
     if (file.kind === "upload")
-      return attachmentName.test(base) && dirname(file.path) === attachmentDirectory(bot);
-    if (file.kind === "artifact") {
-      if (!artifactName.test(base)) return false;
-      const dir = dirname(file.path);
-      return dir === artifacts || dir === artifactDirectory(bot);
-    }
-    return false;
+      return attachmentName.test(base) && parent === bot.id && grandparent === "uploads"
+        ? join(attachmentDirectory(bot), base)
+        : undefined;
+    if (file.kind !== "artifact" || !artifactName.test(base)) return;
+    if (parent === bot.id && grandparent === "artifacts") return join(artifactDirectory(bot), base);
+    if (parent === "artifacts") return join(artifacts, base);
   }
 
   function verifiedFile(id: string, bot?: ManagedBotRecord) {
     const file = files.fileValue(id);
     const owner = bot ?? getBot(file.botId);
-    if (!owner || !ownsFile(file, owner)) throw missingFile();
-    return file;
+    const path = owner && locate(file, owner);
+    if (!path) throw missingFile();
+    return { ...file, path };
   }
 
   function normalizedFiles(bot: ManagedBotRecord, supplied: FileRef[]) {
@@ -219,7 +227,8 @@ export function createWorkspaceFileStore({
     input: {
       text: string;
       files: FileRef[];
-      senderName: string;
+      /** Left out when no person sent this, as in a bot handoff. */
+      senderName?: string;
     },
     runId: string,
   ): Promise<HarnessTurnInput> {
@@ -245,7 +254,9 @@ export function createWorkspaceFileStore({
         return { id, path, name, mime };
       }),
     );
-    return { turnId: runId, text: input.text, attachments, senderName: input.senderName };
+    // Named here, once, so every driver receives the same text and none has to know about speakers.
+    const text = attributedText(bot, input.senderName, input.text);
+    return { turnId: runId, text, attachments };
   }
 
   async function upload(

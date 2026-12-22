@@ -1,4 +1,3 @@
-import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -135,7 +134,7 @@ final class AttachmentUploads {
     var staging = Staging()
     for (index, data) in images.enumerated() {
       do {
-        let image = try uploadableImage(data)
+        let image = try ShareImage.prepare(data)
         let name = UploadRules.imageName(prefix, at: now, index: index, ext: image.ext)
         let mime: String
         switch UploadRules.prepare(name: name, mime: UploadRules.mime(of: URL(fileURLWithPath: name), contentType: nil), size: image.data.count) {
@@ -201,14 +200,6 @@ final class AttachmentUploads {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory
-  }
-  /// GIFs keep their animation; other images go through the share extension's conversion.
-  nonisolated private static func uploadableImage(_ data: Data) throws -> (data: Data, ext: String) {
-    if let source = CGImageSourceCreateWithData(data as CFData, nil),
-      let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }), type == .gif,
-      data.count <= UploadRules.maxBytes
-    { return (data, "gif") }
-    return try ShareImage.prepare(data)
   }
   /// Cancels a file still uploading, or removes one that failed.
   func remove(_ id: UUID) {

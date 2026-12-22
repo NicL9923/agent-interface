@@ -56,18 +56,20 @@ struct WatchAssistantsWidgetView: View {
   var body: some View {
     if let snapshot = entry.snapshot, !snapshot.assistants.isEmpty {
       let ordered = snapshot.ordered
-      let count = snapshot.attentionCount > 0 ? snapshot.attentionCount : snapshot.workingCount
-      let symbol = snapshot.attentionCount > 0 ? ActivityPhase.waiting.symbol
-        : snapshot.workingCount > 0 ? ActivityPhase.working.symbol : "checkmark.circle"
+      let glance = snapshot.glance(at: entry.date)
+      let symbol = glance.symbol
       switch family {
       case .accessoryCircular:
         ZStack {
           AccessoryWidgetBackground()
           VStack(spacing: 1) {
-            Image(systemName: symbol).font(.caption)
-            Text(count > 0 ? "\(count)" : "OK").font(.headline.bold()).monospacedDigit()
+            Image(systemName: symbol).font(glance.count == nil && !glance.allClear ? .title3 : .caption)
+            if let text = glance.count.map(String.init) ?? (glance.allClear ? "OK" : nil) {
+              Text(text).font(.headline.bold()).monospacedDigit()
+            }
           }
         }
+        .accessibilityElement(children: .ignore).accessibilityLabel(glance.label)
       case .accessoryCorner:
         Image(systemName: symbol)
           .font(.title3)

@@ -9,10 +9,12 @@ import XCTest
 final class SandboxProbeTests: XCTestCase {
   var box: Sandbox!
   var extraFolders: [String] = []
+  var certificateBundle: String?
 
   override func setUpWithError() throws {
     box = try Sandbox()
     extraFolders = []
+    certificateBundle = nil
   }
 
   @discardableResult
@@ -25,8 +27,8 @@ final class SandboxProbeTests: XCTestCase {
     let policy = SandboxPolicy.build(
       SandboxConfig(
         home: box.home, grantedFolders: [box.granted] + extraFolders, tempDir: temp, appDataDir: box.appData,
-        developerDir: environment.developerDir))
-    var env = environment.commandEnvironment(tempDir: temp)
+        developerDir: environment.developerDir, certificateBundle: certificateBundle))
+    var env = environment.commandEnvironment(tempDir: temp, certificateBundle: certificateBundle)
     env["G"] = box.granted
     env["OUT"] = box.outside
     env["APPDATA"] = box.appData
@@ -261,11 +263,77 @@ final class SandboxProbeTests: XCTestCase {
     XCTAssertFalse(output.stdout.contains("connected"), "a sandboxed command reached a local Unix socket")
   }
 
+  // MARK: Tool folders
+
+  func testToolFoldersRunButCannotBeChangedAndTheirNeighboursStayClosed() throws {
+    let tool = box.home + "/.bun/bin/hello"
+    box.write(tool, "#!/bin/sh\necho from-bun\n")
+    XCTAssertEqual(chmod(tool, 0o755), 0)
+    box.write(box.home + "/.bun/install/cache/private.txt", "bun-cache-value")
+    box.write(box.home + "/.config/mise/config.toml", "mise-settings-value")
+    box.write(box.home + "/.local/share/other/data.txt", "neighbour-value")
+    let output = try sandboxed("hello")
+    XCTAssertEqual(output.exitCode, 0, output.stderr)
+    XCTAssertEqual(output.stdout, "from-bun\n")
+    try assertDenied(#"echo planted > "$HOME/.bun/bin/evil""#)
+    try assertDenied(#"echo planted >> "$HOME/.bun/bin/hello""#)
+    try assertDenied(#"rm "$HOME/.bun/bin/hello""#)
+    try assertDenied(#"cat "$HOME/.bun/install/cache/private.txt""#, leaking: "bun-cache-value")
+    try assertDenied(#"cat "$HOME/.config/mise/config.toml""#, leaking: "mise-settings-value")
+    try assertDenied(#"cat "$HOME/.local/share/other/data.txt""#, leaking: "neighbour-value")
+    try assertDenied(#"ls "$HOME/.local/share""#, leaking: "other")
+    XCTAssertNil(box.read(box.home + "/.bun/bin/evil"))
+  }
+
+  // MARK: Certificates (#516)
+
+  private func exportBundle() throws -> String {
+    let bundle = CertificateBundle(path: box.home + "/Library/Caches/dev.agentinterface.mac/ca-roots.pem")
+    XCTAssertTrue(bundle.export(), "Apple's system roots could not be exported")
+    certificateBundle = bundle.path
+    return bundle.path
+  }
+
+  func testTheCertificateBundleIsReadOnlyAndItsFolderStaysClosed() throws {
+    let bundle = try exportBundle()
+    box.write(box.home + "/Library/Caches/dev.agentinterface.mac/other.txt", "cache-neighbour-value")
+    let read = try sandboxed(#"grep -c 'BEGIN CERTIFICATE' "$SSL_CERT_FILE""#)
+    XCTAssertEqual(read.exitCode, 0, read.stderr)
+    XCTAssertGreaterThan(Int(read.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0, 100)
+    try assertDenied(#"echo planted >> "$SSL_CERT_FILE""#)
+    try assertDenied(#"rm "$SSL_CERT_FILE""#)
+    try assertDenied(
+      #"cat "$HOME/Library/Caches/dev.agentinterface.mac/other.txt""#, leaking: "cache-neighbour-value")
+    XCTAssertFalse(box.read(bundle)?.contains("planted") == true)
+  }
+
+  /// example.com chains to a 2022 root that /etc/ssl/cert.pem lacks.
+  func testHTTPSWorksForASiteOnANewerRoot() throws {
+    _ = try exportBundle()
+    let curl = try sandboxed("curl -sS -o /dev/null -w '%{http_code}' --max-time 20 https://example.com", timeout: 40)
+    XCTAssertEqual(curl.exitCode, 0, curl.stderr)
+    XCTAssertEqual(curl.stdout, "200")
+    // Apple's python3 ignores SSL_CERT_FILE, so name the file, as requests and pip do from their variables.
+    let python = try sandboxed(
+      #"python3 -c 'import os, ssl, urllib.request; print(urllib.request.urlopen("https://example.com", timeout=20, context=ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])).status)'"#,
+      timeout: 40)
+    XCTAssertEqual(python.exitCode, 0, python.stderr)
+    XCTAssertEqual(python.stdout, "200\n")
+    // Not a repository, so Git fails; it must fail for that, not for the certificate.
+    let git = try sandboxed("git ls-remote https://example.com/none.git", timeout: 40)
+    XCTAssertFalse(git.stderr.lowercased().contains("certificate"), git.stderr)
+    XCTAssertFalse(git.stderr.contains("SSL"), git.stderr)
+    let node = try sandboxed(
+      #"command -v node >/dev/null || { echo none; exit 0; }; node -e 'fetch("https://example.com").then(r => console.log(r.status))'"#,
+      timeout: 40)
+    XCTAssertEqual(node.exitCode, 0, node.stderr)
+    XCTAssertTrue(["200\n", "none\n"].contains(node.stdout), node.stdout)
+  }
+
   // MARK: What must keep working
 
   func testNetworkWorks() throws {
-    // A host whose root is in /etc/ssl/cert.pem. Sites on roots missing from that bundle, such as
-    // example.com since it moved to SSL.com's 2022 ECC root, still fail inside the sandbox (#516).
+    // Without the exported bundle, only sites whose root is in /etc/ssl/cert.pem can be verified.
     let output = try sandboxed("curl -sS -o /dev/null -w '%{http_code}' --max-time 20 https://www.apple.com", timeout: 40)
     XCTAssertEqual(output.exitCode, 0, output.stderr)
     XCTAssertEqual(output.stdout, "200")

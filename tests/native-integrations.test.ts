@@ -7,6 +7,7 @@ import type {
   IntegrationCatalog,
   IntegrationConnection,
   IntegrationFlow,
+  IntegrationRequest,
 } from "../src/shared/integrations.js";
 import {
   createNativeIntegrationsHandler,
@@ -18,6 +19,17 @@ const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
+
+/** These cases act as a household administrator unless they say otherwise. */
+function createHandler(options: Parameters<typeof createNativeIntegrationsHandler>[0]) {
+  const handler = createNativeIntegrationsHandler(options);
+  return {
+    ...handler,
+    handle: (
+      input: Omit<IntegrationRequest, "canManageHousehold"> & { canManageHousehold?: boolean },
+    ) => handler.handle({ canManageHousehold: true, ...input }),
+  };
+}
 
 function setup(
   options: {
@@ -83,7 +95,7 @@ function setup(
       detail: "Reachable at https://mcp.example.test.",
     }),
   );
-  const handler = createNativeIntegrationsHandler({
+  const handler = createHandler({
     store,
     requireBot,
     env: options.env ?? { OPENAI_API_KEY: "host-openai-key" },
@@ -133,6 +145,57 @@ describe("native integrations and custom MCP manager", () => {
     expect((await key("beta")).fallback).toBe("host_env");
     expect(handler.envForBot("beta").OPENAI_API_KEY).toBe("stored-bot");
   });
+  it("no longer offers a Brave Search key, but still shows and removes a saved one", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+    const { store, handler } = setup({
+      env: { BRAVE_API_KEY: "host-brave-key" },
+      fetchImpl,
+    });
+    const brave = async (profile: string) =>
+      (
+        (await handler.handle({ operation: "list", profile })) as IntegrationCatalog
+      ).connections.find((item) => item.id === "key:brave");
+
+    expect(await brave("alpha")).toBeUndefined();
+    await expect(
+      handler.handle({
+        operation: "connect",
+        profile: "alpha",
+        id: "key:brave",
+        fields: { api_key: "new-brave-key" },
+      }),
+    ).rejects.toThrow(InvalidInput);
+    expect(await brave("alpha")).toBeUndefined();
+
+    // A key saved by an earlier release.
+    store.secrets.setSecret(
+      { kind: "household", id: "" },
+      "integration_key:brave",
+      "saved-brave-key",
+      "integrations",
+    );
+    const saved = await brave("alpha");
+    expect(saved).toMatchObject({
+      status: "configured",
+      scope: "household",
+      setup: [],
+      actions: { connect: false, check: false, disconnect: true },
+    });
+    expect(saved?.detail).toContain("no web search tool");
+    expect(JSON.stringify(saved)).not.toContain("saved-brave-key");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(handler.envForBot("alpha").BRAVE_API_KEY).toBe("saved-brave-key");
+
+    await handler.handle({
+      operation: "disconnect",
+      profile: "alpha",
+      scope: "household",
+      id: "key:brave",
+    });
+    expect(await brave("alpha")).toBeUndefined();
+    expect(handler.envForBot("alpha")).toEqual({});
+  });
+
   it("lists env-configured and vault-stored API keys without exposing secrets, and isolates per bot", async () => {
     const { store, handler } = setup();
     const initial = (await handler.handle({
@@ -141,57 +204,57 @@ describe("native integrations and custom MCP manager", () => {
     })) as IntegrationCatalog;
     expect(initial.profile).toBe("alpha");
     const openai = initial.connections.find((c) => c.id === "key:openai");
-    const brave = initial.connections.find((c) => c.id === "key:brave");
+    const github = initial.connections.find((c) => c.id === "key:github");
     expect(openai).toMatchObject({
       status: "connected",
       owner: "Host environment",
       actions: { disconnect: false },
     });
-    expect(brave).toMatchObject({
+    expect(github).toMatchObject({
       status: "not_connected",
       actions: { connect: true, disconnect: false },
     });
 
-    const secretKey = "brave-secret-token-canary";
+    const secretKey = "github-secret-token-canary";
     const connected = (await handler.handle({
       operation: "connect",
       profile: "alpha",
-      id: "key:brave",
+      id: "key:github",
       fields: { api_key: secretKey },
     })) as IntegrationFlow;
     expect(connected).toMatchObject({
       kind: "connected",
       status: "approved",
-      connectionId: "key:brave",
+      connectionId: "key:github",
     });
 
-    // Alpha sees Brave connected and gets BRAVE_API_KEY in envForBot; Beta does not.
+    // Alpha sees GitHub connected and gets GITHUB_TOKEN in envForBot; Beta does not.
     const afterAlpha = (await handler.handle({
       operation: "list",
       profile: "alpha",
     })) as IntegrationCatalog;
-    expect(afterAlpha.connections.find((c) => c.id === "key:brave")).toMatchObject({
+    expect(afterAlpha.connections.find((c) => c.id === "key:github")).toMatchObject({
       status: "connected",
       owner: "WildBots vault",
       actions: { disconnect: true },
     });
     expect(JSON.stringify(afterAlpha)).not.toContain(secretKey);
-    expect(handler.envForBot("alpha")).toEqual({ BRAVE_API_KEY: secretKey });
+    expect(handler.envForBot("alpha")).toEqual({ GITHUB_TOKEN: secretKey });
     expect(handler.envForBot("beta")).toEqual({});
 
     // Internal integration_key:* secrets are hidden from model-accessible listSecrets/getSecret.
     expect(await store.secrets.listSecrets({ botId: "alpha", shared: true })).not.toContain(
-      "integration_key:brave",
+      "integration_key:github",
     );
     expect(
-      await store.secrets.getSecret({ botId: "alpha", shared: true }, "integration_key:brave"),
+      await store.secrets.getSecret({ botId: "alpha", shared: true }, "integration_key:github"),
     ).toBeUndefined();
 
     // Disconnecting removes the stored secret.
     const disconnected = (await handler.handle({
       operation: "disconnect",
       profile: "alpha",
-      id: "key:brave",
+      id: "key:github",
     })) as IntegrationConnection;
     expect(disconnected.status).toBe("not_connected");
     expect(handler.envForBot("alpha")).toEqual({});
@@ -376,22 +439,22 @@ describe("native integrations and custom MCP manager", () => {
     await handler.handle({
       operation: "connect",
       profile: "alpha",
-      id: "key:brave",
+      id: "key:github",
       scope: "household",
-      fields: { api_key: "brave-household-key" },
+      fields: { api_key: "github-household-key" },
     });
-    expect(handler.envForBot("alpha").BRAVE_API_KEY).toBe("brave-household-key");
-    expect(handler.envForBot("beta").BRAVE_API_KEY).toBe("brave-household-key");
+    expect(handler.envForBot("alpha").GITHUB_TOKEN).toBe("github-household-key");
+    expect(handler.envForBot("beta").GITHUB_TOKEN).toBe("github-household-key");
 
     await handler.handle({
       operation: "connect",
       profile: "alpha",
-      id: "key:brave",
+      id: "key:github",
       scope: "bot",
-      fields: { api_key: "brave-alpha-override" },
+      fields: { api_key: "github-alpha-override" },
     });
-    expect(handler.envForBot("alpha").BRAVE_API_KEY).toBe("brave-alpha-override");
-    expect(handler.envForBot("beta").BRAVE_API_KEY).toBe("brave-household-key");
+    expect(handler.envForBot("alpha").GITHUB_TOKEN).toBe("github-alpha-override");
+    expect(handler.envForBot("beta").GITHUB_TOKEN).toBe("github-household-key");
 
     // Disconnecting household MCP cleans up across affected bots.
     await handler.handle({
@@ -1181,7 +1244,7 @@ describe("native integration credential handling", () => {
         return { status: "connected", detail: "Reachable." };
       },
     );
-    const handler = createNativeIntegrationsHandler({
+    const handler = createHandler({
       store,
       requireBot: (id) => {
         const bot = store.managedBots.getManagedBot(id);

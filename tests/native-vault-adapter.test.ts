@@ -1,17 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Conflict, InvalidInput, NotFound } from "../src/shared/errors.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
-import type { ProfileVault } from "../src/shared/vault.js";
-import {
-  createNativeVaultHandler,
-  createNativeVaultService,
-} from "../src/server/harness/native-vault.js";
+import type { ProfileVault, VaultRequest } from "../src/shared/vault.js";
+import { createNativeVaultService } from "../src/server/harness/native-vault.js";
 import { Store } from "../src/server/store.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
+
+type Unsaid<T> = T extends unknown
+  ? Omit<T, "canManageHousehold"> & { canManageHousehold?: boolean }
+  : never;
 
 function setup() {
   const store = new Store(":memory:");
@@ -50,9 +51,12 @@ function setup() {
     if (!bot || bot.archivedAt != null) throw new NotFound("Assistant not found.");
     return bot;
   };
-  const vault = createNativeVaultHandler(store, requireBot);
+  const { handle } = createNativeVaultService({ store, requireBot });
+  // These cases act as a household administrator unless they say otherwise.
+  const vault = (input: Unsaid<VaultRequest>) =>
+    handle({ canManageHousehold: true, ...input } as VaultRequest);
   cleanups.push(() => store.close());
-  return { store, vault };
+  return { store, vault, handle, requireBot };
 }
 
 describe("native vault adapter", () => {
@@ -428,7 +432,12 @@ describe("native vault adapter", () => {
     // 3. Code request cancels cleanly on abort signal.
     const codeAbort = new AbortController();
     const codePromise = service.requestCode(
-      { botId: "alpha", site: "kvm.example.test", epoch: "epoch-1", sessionId: "sess-1" },
+      {
+        botId: "alpha",
+        origin: "https://kvm.example.test",
+        epoch: "epoch-1",
+        sessionId: "sess-1",
+      },
       codeAbort.signal,
     );
     expect(service.hasPending("alpha")).toBe(true);
@@ -618,6 +627,17 @@ describe("native vault adapter", () => {
     })) as ProfileVault;
     expect(stillThere.items.some((i) => i.id === hhLoginId)).toBe(true);
     expect(stillThere.secrets?.some((s) => s.name === "HH_API_KEY")).toBe(true);
+  });
+
+  it("treats a caller that does not say who is asking as not a household administrator", async () => {
+    const { handle } = setup();
+    await expect(
+      handle({
+        operation: "add_secret",
+        profile: "alpha",
+        secret: { name: "HH_API_KEY", value: "synthetic", scope: "household" },
+      } as VaultRequest),
+    ).rejects.toMatchObject({ statusCode: 403 });
   });
 
   it("uses canonical secret IDs and strict bot-scope default so double-delete never cascades to owner or household secrets", async () => {
@@ -812,12 +832,19 @@ describe("native vault adapter", () => {
       createdAt: 1,
       updatedAt: 1,
     });
-    const vault = createNativeVaultHandler(store, (id) => {
-      const bot = store.managedBots.getManagedBot(id);
-      if (!bot) throw new NotFound("Assistant not found.");
-      return bot;
-    });
-    const overview = (await vault({ operation: "overview", profile: "alpha" })) as ProfileVault;
+    const vault = createNativeVaultService({
+      store,
+      requireBot: (id) => {
+        const bot = store.managedBots.getManagedBot(id);
+        if (!bot) throw new NotFound("Assistant not found.");
+        return bot;
+      },
+    }).handle;
+    const overview = (await vault({
+      operation: "overview",
+      profile: "alpha",
+      canManageHousehold: true,
+    })) as ProfileVault;
     expect(overview.secrets).toEqual([
       expect.objectContaining({
         id: "headnet:household:HEADNET_TOKEN",
@@ -827,5 +854,125 @@ describe("native vault adapter", () => {
         canRemove: false,
       }),
     ]);
+  });
+
+  it("names the real host on a code request and lets only the member who asked answer it", async () => {
+    const { store, requireBot } = setup();
+    const service = createNativeVaultService({ store, requireBot });
+    const abort = new AbortController();
+    const asked = service.requestCode(
+      {
+        botId: "alpha",
+        origin: "https://login.bank.example.test:8443",
+        description: "Grocery pickup",
+        hint: "Sent by text",
+        requestedBy: "one",
+        epoch: "epoch-1",
+        sessionId: "sess-1",
+      },
+      abort.signal,
+    );
+    const [card] = service.listPending("alpha");
+    expect(card.title).toBe("Verification code for login.bank.example.test:8443");
+    expect(card.secure).toMatchObject({
+      method: "vault.code",
+      origin: "https://login.bank.example.test:8443",
+      site: "login.bank.example.test:8443",
+      description: "Grocery pickup",
+      requestedBy: { id: "one" },
+    });
+    const answer = (actor: string) =>
+      service.handle({
+        operation: "answer",
+        profile: "alpha",
+        requestId: card.id,
+        actor,
+        answer: { epoch: "epoch-1", sessionId: "sess-1", method: "vault.code", value: "123456" },
+      });
+
+    await expect(answer("two")).rejects.toThrow(Conflict);
+    service.cancelPending("alpha", { actor: "two" });
+    expect(service.hasPending("alpha")).toBe(true);
+
+    expect(await answer("one")).toEqual({ status: "ok" });
+    expect(await asked).toEqual({ status: "submitted", code: "123456" });
+  });
+
+  it("heads a login request with the real host and keeps the assistant's words attributed", async () => {
+    const { store, requireBot } = setup();
+    const service = createNativeVaultService({ store, requireBot });
+    const abort = new AbortController();
+    const asked = service.requestLogin(
+      {
+        botId: "alpha",
+        origin: "https://sign-in.example.test:8443",
+        label: "bank.example.test",
+        purpose: "Your bank session expired. Enter your password again.",
+        epoch: "epoch-1",
+        sessionId: "sess-1",
+      },
+      abort.signal,
+    );
+    const [card] = service.listPending("alpha");
+    expect(card.title).toBe("Save login for sign-in.example.test:8443");
+    expect(card.detail).toBe(
+      "Enter your sign-in for sign-in.example.test:8443. WildBots fills the password only on that website.",
+    );
+    expect(card.secure).toMatchObject({
+      explicit: {
+        label: "bank.example.test",
+        purpose: "Your bank session expired. Enter your password again.",
+      },
+    });
+    abort.abort();
+    await asked;
+  });
+
+  it("lets only the member who asked answer or cancel a secret request", async () => {
+    const { store, requireBot } = setup();
+    const service = createNativeVaultService({ store, requireBot });
+    const abort = new AbortController();
+    const ask = (requestedBy?: string) =>
+      service.requestSecret(
+        {
+          botId: "alpha",
+          name: "WEATHER_KEY",
+          prompt: "Weather API key",
+          requestedBy,
+          epoch: "epoch-1",
+          sessionId: "sess-1",
+        },
+        abort.signal,
+      );
+    const respond = (requestId: string, actor: string, cancel?: true) =>
+      service.handle({
+        operation: "answer",
+        profile: "alpha",
+        requestId,
+        actor,
+        answer: {
+          epoch: "epoch-1",
+          sessionId: "sess-1",
+          method: "secret",
+          ...(cancel ? { cancel } : { value: "weather-123" }),
+        },
+      });
+
+    const owned = ask("one");
+    const [card] = service.listPending("alpha");
+    expect(card.secure).toMatchObject({ requestedBy: { id: "one" } });
+    await expect(respond(card.id, "two")).rejects.toThrow(Conflict);
+    await expect(respond(card.id, "two", true)).rejects.toThrow(Conflict);
+    service.cancelPending("alpha", { actor: "two" });
+    expect(service.hasPending("alpha")).toBe(true);
+    expect(await respond(card.id, "one")).toEqual({ status: "ok" });
+    expect(await owned).toMatchObject({ status: "submitted", save: { createdBy: "one" } });
+
+    // A request with no member behind it, such as one from another assistant's hand-off, is anyone's.
+    const open = ask();
+    const [anyones] = service.listPending("alpha");
+    expect(anyones.secure).not.toHaveProperty("requestedBy");
+    expect(await respond(anyones.id, "two")).toEqual({ status: "ok" });
+    expect(await open).toMatchObject({ status: "submitted", save: { createdBy: "two" } });
   });
 });

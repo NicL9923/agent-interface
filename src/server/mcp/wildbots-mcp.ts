@@ -1,3 +1,4 @@
+import { confirmSharedHandoff, type TurnOrigin } from "./confirmation-tools.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { addAbortListener, once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -17,6 +18,10 @@ export type McpBotContext = Readonly<
     sessionKey?: string;
     /** Set by the application when opening a session for a scheduled run. */
     scheduled?: boolean;
+    /** Whether the session may fill saved logins and change things. Absent means it may not. */
+    mayAct?: boolean;
+    /** Whether only the assistant's owner reads what the session writes. Absent means not. */
+    ownerOnly?: boolean;
   }
 >;
 export type McpToolDefinition = {
@@ -54,8 +59,16 @@ export type SecretInputOutcome =
   | { status: "submitted"; save?: { value: string; createdBy: string } };
 
 export interface WildbotsMcpOptions {
-  store: Pick<Store, "managedBots" | "presentations">;
+  store: Pick<Store, "managedBots" | "presentations" | "confirmations">;
   secrets: SecretRepository;
+  /** The hand-off the calling turn answers, or nothing for any other turn. */
+  turnOrigin?: TurnOrigin;
+  /**
+   * Whether this session is running a reply right now. A provider session outlives its replies, and
+   * so does its token, so tools run only while this says yes. That ends a session's right to act,
+   * and its standing as attended, with each reply.
+   */
+  turnRunning: (context: McpBotContext) => boolean;
   /** Runs before invoking a tool, even if the provider never reports its execution. */
   onToolDispatch?: (context: McpBotContext) => void;
   onSecretRequest?: (
@@ -98,12 +111,17 @@ const missingDigest = Buffer.alloc(32);
 const digest = (secret: string) => createHash("sha256").update(secret).digest();
 const object = (value: unknown): value is Args =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const stringInput = (maxLength: number) => ({ type: "string", minLength: 1, maxLength });
+const stringInput = (maxLength: number, description: string) => ({
+  type: "string",
+  minLength: 1,
+  maxLength,
+  description,
+});
 
 function textArg(args: Args, name: string, maxLength: number): string {
   const value = args[name];
   if (typeof value !== "string" || !value.trim() || value.length > maxLength)
-    throw new InvalidInput(`Provide a valid ${name}.`);
+    throw new InvalidInput(`Provide ${name} as text of 1 to ${maxLength} characters.`);
   return value;
 }
 
@@ -162,7 +180,7 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
   add(
     "secret_get",
     "Get a saved secret for tool use. Keep its value out of chat and tool logs.",
-    { name: stringInput(128) },
+    { name: stringInput(128, "The secret's name, as secret_list shows it.") },
     ["name"],
     async (ctx, args, signal) => {
       const value = await secrets.getSecret(ctx, textArg(args, "name", 128), signal);
@@ -175,7 +193,10 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
     add(
       "secret_request",
       "Ask a person to enter a credential privately. Returns only the status of the request.",
-      { name: stringInput(128), prompt: stringInput(2_000) },
+      {
+        name: stringInput(128, "Name to save it under, at most 128 characters."),
+        prompt: stringInput(2_000, "What to ask the person for, at most 2000 characters."),
+      },
       ["name", "prompt"],
       async (ctx, args, signal) => {
         if (ctx.scheduled === true)
@@ -203,28 +224,56 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
     add(
       "message_bot",
       "Send a handoff message to a visible assistant.",
-      { botId: stringInput(256), message: stringInput(20_000) },
+      {
+        botId: stringInput(256, "The assistant's ID from your list of household assistants."),
+        message: stringInput(
+          20_000,
+          "Everything they need to act on it without your chat, at most 20000 characters.",
+        ),
+      },
       ["botId", "message"],
       async (ctx, args, signal) => {
         const botId = textArg(args, "botId", 256);
         const message = textArg(args, "message", 20_000);
-        const target = store.managedBots.getManagedBot(botId);
         const sourceOwner = ctx.shared === false ? ctx.ownerId : undefined;
-        if (
-          !target ||
-          target.archivedAt != null ||
-          !visible(target, sourceOwner) ||
-          !visible(store.presentations.presentation(botId), sourceOwner)
-        )
-          throw new NotFound("Assistant not found.");
-        const credential = target.credentialId
-          ? store.managedBots.getCredential(target.credentialId)
-          : undefined;
-        assertBotHandoffAllowed(target, credential, sourceOwner);
-        await onMessageBot(
-          { source: ctx, targetBotId: botId, message: secrets.redactForBot(ctx.botId, message) },
-          signal,
-        );
+        const reachable = () => {
+          const target = store.managedBots.getManagedBot(botId);
+          if (
+            !target ||
+            target.archivedAt != null ||
+            !visible(target, sourceOwner) ||
+            !visible(store.presentations.presentation(botId), sourceOwner)
+          )
+            throw new NotFound("Assistant not found.");
+          const credential = target.credentialId
+            ? store.managedBots.getCredential(target.credentialId)
+            : undefined;
+          assertBotHandoffAllowed(target, credential, sourceOwner);
+          return target;
+        };
+        const target = reachable();
+        const redacted = secrets.redactForBot(ctx.botId, message);
+        // An assistant without an owner is one the whole household can open.
+        const shared =
+          target.shared ||
+          !target.ownerId ||
+          store.presentations.presentation(botId).shared === true;
+        if (ctx.shared === false && shared) {
+          const refused = await confirmSharedHandoff(
+            store.confirmations,
+            ctx,
+            target,
+            redacted,
+            options.turnOrigin?.(ctx.botId, ctx.sessionKey),
+            signal,
+          );
+          if (refused) return refused;
+          // The member may decide long after being asked; either assistant could have changed.
+          signal.throwIfAborted();
+          assertSession(ctx);
+          reachable();
+        }
+        await onMessageBot({ source: ctx, targetBotId: botId, message: redacted }, signal);
         return { status: "sent" };
       },
     );
@@ -232,8 +281,15 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
   if (imageGeneration)
     add(
       "image_generate",
-      "Generate an image and return a WildBots file reference with a '/api/files/...' url. Automatically adds the image to Artifacts.",
-      { prompt: stringInput(20_000), size: stringInput(32), quality: stringInput(32) },
+      "Generate an image and return a WildBots file reference with a '/api/files/...' url. Automatically adds the image to Outputs.",
+      {
+        prompt: stringInput(20_000, "What to draw, at most 20000 characters."),
+        size: stringInput(
+          32,
+          "Width x height such as 1024x1024. Leave out unless a shape matters.",
+        ),
+        quality: stringInput(32, "low, medium or high. Leave out unless the person asked."),
+      },
       ["prompt"],
       async (ctx, args, signal) => {
         const file = await generateImageTool({
@@ -250,6 +306,8 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
               : secrets.redactForBot(ctx.botId, textArg(args, "quality", 32)),
           signal,
         });
+        signal.throwIfAborted();
+        assertSession(ctx);
         onArtifactCreated?.({ context: ctx, file });
         return { file };
       },
@@ -437,6 +495,10 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
     try {
       signal.throwIfAborted();
       assertSession(context);
+      if (!options.turnRunning(context))
+        throw new Conflict(
+          "This session is not answering anyone right now, so it cannot use WildBots tools.",
+        );
       options.onToolDispatch?.(context);
       const result = tool.provider
         ? await tool.provider.callTool(context, params.name, args, signal)

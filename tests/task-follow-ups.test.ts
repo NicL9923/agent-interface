@@ -269,6 +269,9 @@ it("links only the active chat and refreshes an existing managed routine at exec
   });
   await vi.waitFor(() => expect(turns[0]?.system).toContain(utc));
   expect(turns[0].system).toContain("task_update");
+  expect(turns[0].system).toContain("use `reminder_create`");
+  expect(turns[0].system).toContain("Sam: America/Chicago");
+  expect(turns[0].system).not.toContain("never promise an exact-time alert");
   const tools = createTaskMcpTools(store.tasks, runtime.taskSourceMessageId);
   const track = (sessionKey: string) =>
     tools.callTool(
@@ -284,6 +287,9 @@ it("links only the active chat and refreshes an existing managed routine at exec
   expect((await track(turns[0].key)).structuredContent?.task).toMatchObject({
     sourceMessageId: receipt.messageId,
   });
+  // Only the turn answering this member's message speaks for them.
+  expect(runtime.turnRequester(botId, turns[0].key)).toBe("one");
+  expect(runtime.turnRequester(botId, "unrelated")).toBeUndefined();
   turns[0].finish();
   const saved = await runtime.saveRoutine({
     botId,

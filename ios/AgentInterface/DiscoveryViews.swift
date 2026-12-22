@@ -29,14 +29,22 @@ struct SearchResponse: Decodable {
   }
 }
 struct HistoryPage: Decodable { var botId: String; var sessionId: String; var messages: [Message]; var offset: Int; var hasMore: Bool; var targetMessageId: String? }
-struct SavedItem: Codable, Identifiable { var id: String; var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String; var createdAt: String }
+struct SavedItem: Codable, Identifiable, Equatable { var id: String; var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String; var createdAt: String }
 struct SavedPointer: Encodable { var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String }
-struct UsageSummary: Decodable { var botId: String; var sessions: Int; var inputTokens: Int; var outputTokens: Int; var actualCost: Double?; var estimatedCost: Double?; var partial: Bool }
+extension SavedPointer {
+  /// The same pointer saved again. With a message to find, the server looks up its page afresh.
+  init(restoring item: SavedItem) {
+    self.init(botId: item.botId, kind: item.kind, sessionId: item.sessionId, routineId: item.routineId,
+      resultId: item.resultId, messageId: item.messageId, offset: item.messageId == nil ? item.offset : nil, title: item.title)
+  }
+}
+struct UsageSummary: Decodable { var botId: String; var sessions: Int; var inputTokens: Int; var outputTokens: Int; var actualCost: Double?; var estimatedCost: Double?; var partial: Bool; var cachedInputTokens: Int? = nil; var bySource: [SourceUsage]? = nil }
 struct AutomationOverview: Decodable {
   var routines: [Routine]
   var usage: [UsageSummary]
   var unavailableBots: [String]
   var days: Int? = nil
+  var backgroundLimit: BackgroundLimit? = nil
   static func path(days: Int) -> String {
     days == 7 || days == 90 ? "/automations?days=\(days)" : "/automations"
   }
@@ -85,6 +93,7 @@ struct DiscoveryView: View {
   private var results: SearchResponse? { session.results }
   @AccessibilityFocusState private var resultFocus: String?
   @State private var returningTo: String?
+  @State private var undo = UndoQueue()
   @Environment(\.dynamicTypeSize) private var typeSize
   private var hits: [SearchHit] { results?.hits ?? [] }
   private var saved: [SavedItem] { get { session.saved } nonmutating set { session.saved = newValue } }
@@ -284,12 +293,22 @@ struct DiscoveryView: View {
             ForEach([7, 30, 90], id: \.self) { days in Text("Last \(days) days").tag(days) }
           }.disabled(busy).accessibilityIdentifier("usageTimeframe")
           ForEach(overview?.usage ?? [],id:\.botId) { usage in
-            VStack(alignment:.leading,spacing:4) { Text(name(usage.botId)).font(.headline);Text("\(usage.sessions) sessions · \(usage.inputTokens.formatted()) input / \(usage.outputTokens.formatted()) output tokens");Text("Reported cost: \(cost(usage.actualCost))\(usage.partial && usage.actualCost != nil ? " (partial)" : "") · Estimate: \(cost(usage.estimatedCost))") }.font(.footnote)
+            VStack(alignment:.leading,spacing:4) { Text(name(usage.botId)).font(.headline);Text("\(usage.sessions) sessions · \(usage.inputTokens.formatted()) input / \(usage.cachedInputTokens.map { $0 > 0 ? "\($0.formatted()) cached / " : "" } ?? "")\(usage.outputTokens.formatted()) output tokens");Text("Reported cost: \(cost(usage.actualCost))\(usage.partial && usage.actualCost != nil ? " (partial)" : "") · Estimate: \(cost(usage.estimatedCost))") }.font(.footnote)
           }
           if let overview, !overview.unavailableBots.isEmpty { Text("Usage unavailable for \(overview.unavailableBots.count) assistant(s).") }
-        } header: { Text("Usage over \(usageDays) days") } footer: { Text("Recorded main-session usage. Estimates and provider invoices may differ. Auxiliary calls are not included.") }
+          UsageBySourceRows(rows: overview?.usage ?? [])
+          if let limit = overview?.backgroundLimit {
+            BackgroundLimitRows(limit: limit, busy: busy) { tokens in
+              Task { await perform { api in
+                let _: EmptyResponse = try await api.write("/usage/background-limit", BackgroundLimit.change(tokens), method: "PUT")
+                try await loadOverview(api)
+              } }
+            }
+          }
+        } header: { Text("Usage over \(usageDays) days") } footer: { Text("Recorded usage, including background work. Estimates and provider invoices may differ. Cached input is usually billed at a lower rate.") }
       }
-    }.householdListBackground().viewHeader("Search & saved", "Past answers, saved items and automations")
+    }.householdListBackground().viewHeader(tab == "automations" ? "Automations" : "Search & saved",
+      tab == "automations" ? "Scheduled work your assistants run" : "Past answers, saved items and automations")
       .onAppear { Task {
         await load()
         #if DEBUG
@@ -320,6 +339,7 @@ struct DiscoveryView: View {
         if !searching && text != searchedQuery { await search() }
       }
       .refreshable { await load() }
+      .undoToast($undo, undo: restore)
   }
   /// The read-only history pushed from a search hit or saved item.
   @ViewBuilder private var historyPage: some View {
@@ -406,7 +426,15 @@ struct DiscoveryView: View {
       saved.removeAll { $0.id == item.id }
       store.publishSavedSpotlight(saved, expectedScope: startedScope, expectedToken: startedToken)
       if item.kind == "session", let session = item.sessionId { pinned.remove(Bookmark(botId: item.botId, sessionId: session, messageId: item.messageId)) }
+      undo.show(.removedSaved(item))
     } }
+  }
+  private func restore(_ change: UndoToast.Change) {
+    Task {
+      let failure = await store.undo(change)
+      await load()
+      if let failure { error = failure }
+    }
   }
   private func knownConversationTitle(_ bot: String, _ session: String) -> String {
     if let title = hits.first(where: { $0.botId == bot && $0.sessionId == session })?.title { return String(title.prefix(120)) }
@@ -456,7 +484,9 @@ struct DiscoveryView: View {
         // Managed main-assistant routines (check-ins and morning brief) are changed from the assistant's details, never paused here.
         if !row.isManaged {
           Button(row.enabled ? "Pause" : "Resume") { Task { await perform { api in
-            let _: EmptyResponse = try await api.write("/routines/\(APIClient.component(row.id))/state", ["enabled": !row.enabled], method: "PATCH")
+            let _: EmptyResponse = try await store.confirmingIfAsked {
+              try await api.write("/routines/\(APIClient.component(row.id))/state", ["enabled": !row.enabled], method: "PATCH")
+            }
             try await loadOverview(api)
           } } }.disabled(busy)
         }

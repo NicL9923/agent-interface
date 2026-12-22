@@ -1,4 +1,6 @@
 export const DEFAULT_BANNED_ENTRY_PACKAGES = [
+  // The menu and popover library: a static import from any startup module pulls in about 33 KB gzipped.
+  "@base-ui",
   "@novnc/novnc",
   "@xterm/xterm",
   "highlight.js",

@@ -20,15 +20,16 @@
  * SOFTWARE.
  */
 
-import { execFile } from "node:child_process";
 import { constants as fsConstants, mkdirSync } from "node:fs";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { reasoningLevels, type ModelProvider } from "../../shared/types.js";
 import {
+  ACP_CANCEL_SETTLE_GRACE_MS,
   ACP_CANCELLED,
+  acpCancelUnsettled,
+  acpToolError,
   ACP_PROMPT_TIMEOUT_MS,
   acpAdvertisedValues,
   acpAttachmentBlock,
@@ -44,7 +45,10 @@ import {
   isUnsupportedAcpOption,
   type AcpObject,
 } from "./acp-protocol.js";
+import { childEnv, type ChildEnv } from "../child-env.js";
+import { execFileAsync } from "../child-process.js";
 import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
+import { runAsAccount, startPasteCodeLogin } from "./account-login.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import { createModelCache } from "./model-cache.js";
 import {
@@ -58,9 +62,13 @@ import {
   isQuotaOrRateLimitMessage,
   reasoningInfo,
   resolveLinuxCaBundlePath,
+  deliverHarnessEvent,
+  saysSignedOut,
 } from "./driver.js";
 import type {
+  HarnessAccountContext,
   HarnessAuthContext,
+  HarnessAuthStatus,
   HarnessDriver,
   HarnessEvent,
   HarnessQuestion,
@@ -69,14 +77,12 @@ import type {
   HarnessTurnInput,
 } from "./driver.js";
 
-const exec = promisify(execFile);
 const DEFAULT_MODEL = "gemini-4-neon";
 const DEFAULT_MODEL_NAME = "Gemini 4 Neon";
 const DEFAULT_MAX_RATE_LIMIT_RETRIES = 2;
 const DEFAULT_LOG_POLL_INTERVAL_MS = 500;
 const DEFAULT_UNSETTLED_REPLY_VERIFY_GRACE_MS = 10_000;
 const DEFAULT_UNREQUESTED_CANCEL_GRACE_MS = 3_000;
-const DEFAULT_CANCEL_SETTLE_GRACE_MS = 1_000;
 const MAX_LOG_CHUNK_BYTES = 64 * 1024;
 const INLINE_ERROR_BANNER = /^⚠\uFE0F?\s+(.+)$/s;
 const INLINE_ERROR_DETAIL =
@@ -114,7 +120,7 @@ export interface AntigravityDriverOptions {
   args?: readonly string[];
   /** Directory storing Antigravity ACP profile and OAuth state (`--gemini-dir`). Defaults to `~/.gemini`. */
   geminiDir?: string;
-  env?: NodeJS.ProcessEnv;
+  env?: Record<string, string>;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
   /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
@@ -216,6 +222,9 @@ async function authenticate(
   await client.request("authenticate", { methodId });
 }
 
+/** Errors from a `session/resume` or `session/load` request the provider refused. */
+const refusedResumes = new WeakSet<Error>();
+
 async function setupSession(
   client: AcpStdio,
   initialized: AcpObject,
@@ -232,29 +241,34 @@ async function setupSession(
   const baseParams: AcpObject = { cwd: spec.cwd, mcpServers, ...meta };
   let result: unknown;
   if (spec.resumeSessionId) {
-    const capabilities = acpRecord(initialized.agentCapabilities);
-    const sessionCapabilities = acpRecord(capabilities?.sessionCapabilities);
-    const advertisesResume = sessionCapabilities?.resume != null;
-    const advertisesLoad = capabilities?.loadSession === true;
-    if (!advertisesResume && advertisesLoad) {
-      result = await client.request("session/load", {
-        ...baseParams,
-        sessionId: spec.resumeSessionId,
-      });
-    } else {
-      // Prefer session/resume (agy 1.5+), falling back to session/load when the runtime lacks it.
-      try {
-        result = await client.request("session/resume", {
-          ...baseParams,
-          sessionId: spec.resumeSessionId,
-        });
-      } catch (error) {
-        if (!isUnsupportedAcpOption(error)) throw error;
+    try {
+      const capabilities = acpRecord(initialized.agentCapabilities);
+      const sessionCapabilities = acpRecord(capabilities?.sessionCapabilities);
+      const advertisesResume = sessionCapabilities?.resume != null;
+      const advertisesLoad = capabilities?.loadSession === true;
+      if (!advertisesResume && advertisesLoad) {
         result = await client.request("session/load", {
           ...baseParams,
           sessionId: spec.resumeSessionId,
         });
+      } else {
+        // Prefer session/resume (agy 1.5+), falling back to session/load when the runtime lacks it.
+        try {
+          result = await client.request("session/resume", {
+            ...baseParams,
+            sessionId: spec.resumeSessionId,
+          });
+        } catch (error) {
+          if (!isUnsupportedAcpOption(error)) throw error;
+          result = await client.request("session/load", {
+            ...baseParams,
+            sessionId: spec.resumeSessionId,
+          });
+        }
       }
+    } catch (error) {
+      if (error instanceof Error) refusedResumes.add(error);
+      throw error;
     }
   } else {
     result = await client.request("session/new", baseParams);
@@ -806,7 +820,7 @@ class AntigravitySession implements HarnessSession {
     private readonly profileDir?: string,
     private readonly unsettledReplyVerifyGraceMs = DEFAULT_UNSETTLED_REPLY_VERIFY_GRACE_MS,
     private readonly unrequestedCancelGraceMs = DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
-    private readonly cancelSettleGraceMs = DEFAULT_CANCEL_SETTLE_GRACE_MS,
+    private readonly cancelSettleGraceMs = ACP_CANCEL_SETTLE_GRACE_MS,
   ) {
     this.systemPrompt = systemPrompt?.trim() ? systemPrompt.trim() : undefined;
     this.state = this.attachClient(initialClient);
@@ -894,7 +908,8 @@ class AntigravitySession implements HarnessSession {
           } catch (error) {
             if (this.turn !== turn || this.closing || this.closedEvent) return undefined;
             if (state.owner !== turn && this.state !== state) continue;
-            this.failTurn(turn, error, false, true);
+            // Anything before the resume request leaves the provider session as good as it was.
+            this.failTurn(turn, error, false, error instanceof Error && refusedResumes.has(error));
             this.finalizeClosed(acpErrorMessage(error), true);
             return undefined;
           }
@@ -1005,15 +1020,8 @@ class AntigravitySession implements HarnessSession {
     this.cancelQuestions();
     await cancel;
     if (this.turn !== turn) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = await Promise.race([
-      turn.settled.promise.then(() => false),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(true), this.cancelSettleGraceMs);
-        timer.unref?.();
-      }),
-    ]).finally(() => clearTimeout(timer));
-    if (timedOut && this.turn === turn) {
+    const unsettled = await acpCancelUnsettled(turn.settled.promise, this.cancelSettleGraceMs);
+    if (unsettled && this.turn === turn) {
       this.finishInterruptedTurn(turn);
       this.recycleClient();
     }
@@ -1343,16 +1351,11 @@ class AntigravitySession implements HarnessSession {
         arguments: acpFormatValue(state.rawInput),
       });
     }
-    if (state.status !== "completed" && state.status !== "failed") return;
+    if (state.status !== "completed" && state.status !== "failed") {
+      if (previous) this.emit({ type: "activity", turnId: turn.id });
+      return;
+    }
     const raw = acpRecord(state.rawOutput);
-    const exitCode =
-      typeof raw?.exitCode === "number" && Number.isFinite(raw.exitCode)
-        ? raw.exitCode
-        : typeof raw?.exit_code === "number" && Number.isFinite(raw.exit_code)
-          ? raw.exit_code
-          : undefined;
-    const nonZeroExit = exitCode !== undefined && exitCode !== 0;
-    const failed = state.status === "failed" || nonZeroExit;
     const content = acpContentTexts(state.content);
     this.emit({
       type: "tool.completed",
@@ -1367,10 +1370,7 @@ class AntigravitySession implements HarnessSession {
             raw?.output ??
             state.rawOutput,
         ) ?? (content.length ? content.join("\n") : acpFormatValue(state.rawOutput)),
-      error: failed
-        ? (acpString(state.error ?? raw?.error) ??
-          (nonZeroExit ? `Command exited with code ${exitCode}` : "Antigravity tool failed"))
-        : undefined,
+      error: acpToolError(state, raw, "Antigravity"),
     });
   }
 
@@ -1473,6 +1473,7 @@ class AntigravitySession implements HarnessSession {
         });
         break;
       }
+      case undefined:
       default:
         this.failTurn(
           turn,
@@ -1511,13 +1512,7 @@ class AntigravitySession implements HarnessSession {
   }
 
   private emit(event: HarnessEvent) {
-    for (const listener of this.listeners) {
-      try {
-        listener(event);
-      } catch (error) {
-        process.emitWarning(acpErrorMessage(error));
-      }
-    }
+    for (const listener of this.listeners) deliverHarnessEvent(listener, event);
   }
 }
 
@@ -1534,31 +1529,31 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
   const buildEnv = (
     sessionEnv?: Record<string, string>,
     unsetEnv?: readonly string[],
-  ): { env: NodeJS.ProcessEnv; apiKey?: string; profileDir: string } => {
-    const merged: NodeJS.ProcessEnv = { ...process.env, ...options.env };
-    const unset = new Set(unsetEnv);
-    const clean: NodeJS.ProcessEnv = {};
-    for (const [key, value] of Object.entries(merged)) {
-      if (!REMOVED_ENV_KEYS.has(key.toUpperCase()) && !unset.has(key)) clean[key] = value;
-    }
+  ): { env: ChildEnv; apiKey?: string; profileDir: string } => {
+    const env = childEnv({
+      driver: "antigravity",
+      configured: options.env,
+      unset: [...REMOVED_ENV_KEYS, ...(unsetEnv ?? [])],
+      values: sessionEnv,
+    });
     const apiKey = sessionEnv?.GEMINI_API_KEY?.trim() || undefined;
     const profileDir = sessionEnv?.GEMINI_HOME?.trim() || geminiDir;
-    const caBundle = resolveLinuxCaBundlePath({ ...clean, ...sessionEnv });
+    const caBundle = resolveLinuxCaBundlePath(env.variables);
     return {
       apiKey,
       profileDir,
-      env: {
-        ...clean,
+      env: env.with({
         ...(caBundle ? { SSL_CERT_FILE: caBundle } : {}),
-        ...sessionEnv,
         ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
         GEMINI_HOME: profileDir,
         AGY_ACP_FORCE_FILE_STORAGE: "1",
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         PYTHONUNBUFFERED: "1",
         // agy 1.5+ keeps file-stored OAuth tokens when it sees SSH_CONNECTION, avoiding OS keyring issues on headless Linux.
-        ...(apiKey ? {} : { SSH_CONNECTION: clean.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0" }),
-      },
+        ...(apiKey
+          ? {}
+          : { SSH_CONNECTION: env.get("SSH_CONNECTION") || "127.0.0.1 0 127.0.0.1 0" }),
+      }),
     };
   };
 
@@ -1577,6 +1572,37 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     ...(fullPermissions ? ["--dangerously-skip-permissions"] : []),
   ];
 
+  /** Cross-user spawns must never inherit ambient server environment variables. */
+  const crossUserEnv = (sessionEnv?: Record<string, string>): ChildEnv => {
+    const apiKey = sessionEnv?.GEMINI_API_KEY?.trim() || undefined;
+    return childEnv({
+      inherit: "nothing",
+      values: {
+        ...sessionEnv,
+        ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
+        AGY_ACP_FORCE_FILE_STORAGE: "1",
+        AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+        PYTHONUNBUFFERED: "1",
+      },
+    });
+  };
+
+  const accountCommand = (ctx: HarnessAccountContext, ...args: string[]) => ({
+    command,
+    args: [...prefixArgs, ...args],
+    osUser: ctx.osUser,
+    env: ctx.env,
+    headlessFileStorage: true,
+  });
+
+  const accountStatus = async (ctx: HarnessAccountContext): Promise<HarnessAuthStatus> => {
+    const result = await runAsAccount(accountCommand(ctx, "login", "--status"));
+    if (result.code === 0) return { state: "connected" };
+    return saysSignedOut(result.output)
+      ? { state: "signed_out", detail: "Antigravity is not signed in." }
+      : { state: "unavailable", detail: "Antigravity did not answer." };
+  };
+
   const ensureProfileDir = (dir = geminiDir) => {
     mkdirSync(join(dir, "antigravity-acp"), { recursive: true, mode: 0o700 });
   };
@@ -1594,7 +1620,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     },
     async probe() {
       try {
-        const { stdout, stderr } = await exec(command, [...prefixArgs, "--version"], {
+        const { stdout, stderr } = await execFileAsync(command, [...prefixArgs, "--version"], {
           env: buildEnv().env,
           timeout: options.probeTimeoutMs ?? 10_000,
           killSignal: "SIGKILL",
@@ -1625,15 +1651,22 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     },
     listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
       return modelCache.get(ctx?.cacheKey ?? "", async () => {
-        const scratch = await mkdtemp(join(tmpdir(), "wildbots-agy-models-"));
+        // A sign-in kept in another account is only readable there, so the probe runs there too.
+        const account = otherHarnessUser(ctx?.osUser);
+        const scratch = account
+          ? await createCrossUserStagingDir("wildbots-agy-models-", account, {
+              writableByUser: true,
+            })
+          : await mkdtemp(join(tmpdir(), "wildbots-agy-models-"));
         const { env, apiKey, profileDir } = buildEnv(ctx?.env, ctx?.unsetEnv);
-        ensureProfileDir(profileDir);
+        if (!account) ensureProfileDir(profileDir);
         let latestConfigOptions: AcpObject[] | undefined;
         const client = new AcpStdio({
           command,
-          args: acpArgs(false, undefined, true, profileDir),
+          args: acpArgs(false, undefined, !account, account ? geminiDir : profileDir),
           cwd: scratch,
-          env,
+          env: account ? crossUserEnv(ctx?.env) : env,
+          ...(account ? { osUser: account, headlessFileStorage: !apiKey } : {}),
           requestTimeoutMs: options.requestTimeoutMs ?? 30_000,
           onNotification: (method, value) => {
             if (method !== "session/update") return;
@@ -1791,6 +1824,20 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
     auth: {
       validateKey: (key, signal) => checkVendorKey("google", key, signal),
     },
+    accountAuth: {
+      status: accountStatus,
+      startLogin: (ctx) =>
+        startPasteCodeLogin({
+          ...accountCommand(ctx, "login", "--no-browser"),
+          signInUrl: (url) => url.hostname === "accounts.google.com",
+          status: () => accountStatus(ctx),
+        }),
+      async logout(ctx) {
+        const result = await runAsAccount(accountCommand(ctx, "logout"));
+        modelCache.invalidate(ctx.cacheKey ?? "");
+        if (result.code !== 0) throw new Error("Antigravity could not sign out.");
+      },
+    },
     async openSession(spec) {
       const otherUser = otherHarnessUser(spec.osUser);
       if (otherUser && !options.allowUserSwitch) {
@@ -1799,19 +1846,12 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       const mcpServers = (spec.mcpServers ?? []).map((server) =>
         acpMcpServer(server, "Antigravity"),
       );
-      let env: NodeJS.ProcessEnv;
+      let env: ChildEnv;
       let apiKey: string | undefined;
       let profileDir: string | undefined;
       if (otherUser) {
-        // Cross-user spawns must never inherit ambient server environment variables.
         apiKey = spec.env?.GEMINI_API_KEY?.trim() || undefined;
-        env = {
-          ...spec.env,
-          ...(apiKey ? { GEMINI_API_KEY: apiKey } : {}),
-          AGY_ACP_FORCE_FILE_STORAGE: "1",
-          AGY_CLI_DISABLE_AUTO_UPDATE: "true",
-          PYTHONUNBUFFERED: "1",
-        };
+        env = crossUserEnv(spec.env);
       } else {
         ({ env, apiKey, profileDir } = buildEnv(spec.env, spec.unsetEnv));
         ensureProfileDir(profileDir);
@@ -1890,7 +1930,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           profileDir,
           options.unsettledReplyVerifyGraceMs ?? DEFAULT_UNSETTLED_REPLY_VERIFY_GRACE_MS,
           options.unrequestedCancelGraceMs ?? DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
-          options.cancelSettleGraceMs ?? DEFAULT_CANCEL_SETTLE_GRACE_MS,
+          options.cancelSettleGraceMs ?? ACP_CANCEL_SETTLE_GRACE_MS,
         );
         return session;
       } catch (error) {

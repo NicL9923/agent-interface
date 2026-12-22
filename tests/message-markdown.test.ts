@@ -10,6 +10,7 @@ import {
   StreamingMarkdown,
   bubbleRuns,
   fadeSides,
+  loadMath,
   parseBlock,
   sameBlock,
   streamingBlocks,
@@ -251,21 +252,53 @@ describe("code highlighting and tables", () => {
     expect(container.querySelector("pre code")?.innerHTML).toBe("+++.\n");
   });
 
-  it("copies a table as Markdown or CSV and says so", async () => {
+  it("closes the table's copy menu on Escape or a press elsewhere", async () => {
+    await render("| Gate |\n| --- |\n| Barn |");
+    const menu = container.querySelector<HTMLDetailsElement>(".markdown-table-copy")!;
+    const trigger = menu.querySelector("summary")!;
+    const open = async () => {
+      await act(async () => trigger.click());
+      await settle();
+      expect(menu.open).toBe(true);
+    };
+    await open();
+    await act(async () =>
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    );
+    expect(menu.open).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    await open();
+    await act(async () => container.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(menu.open).toBe(false);
+  });
+
+  it("copies a table from one menu, as Markdown or CSV, and says so", async () => {
     await render("| Gate | Battery |\n| --- | --- |\n| Barn, west | 48% |");
-    const button = (text: string) =>
-      [...container.querySelectorAll("button")].find((item) => item.textContent === text)!;
-    await act(async () => button("Copy as CSV").click());
+    const named = (root: ParentNode, text: string) =>
+      [...root.querySelectorAll("button")].find((item) => item.textContent === text);
+    const menu = container.querySelector<HTMLDetailsElement>(".markdown-table-copy")!;
+    const trigger = menu.querySelector("summary")!;
+    // One control under the table; the formats wait in its menu.
+    expect(trigger.textContent).toBe("Copy table");
+    expect(menu.open).toBe(false);
+    const choose = async (format: string) => {
+      await act(async () => trigger.click());
+      expect(menu.open).toBe(true);
+      await act(async () => named(menu, format)!.click());
+      await settle();
+      expect(menu.open).toBe(false);
+    };
+    await choose("Copy as CSV");
     expect(writeText).toHaveBeenLastCalledWith('Gate,Battery\r\n"Barn, west",48%');
     expect(container.querySelector(".markdown-table [role=status]")?.textContent).toBe(
       "Table copied as CSV.",
     );
-    await act(async () => button("Copy as Markdown").click());
+    await choose("Copy as Markdown");
     expect(writeText).toHaveBeenLastCalledWith(
       "| Gate | Battery |\n| --- | --- |\n| Barn, west | 48% |",
     );
     writeText.mockRejectedValueOnce(new Error("denied"));
-    await act(async () => button("Copy as CSV").click());
+    await choose("Copy as CSV");
     expect(container.querySelector(".markdown-table [role=status]")?.textContent).toContain(
       "copy it manually",
     );
@@ -1163,4 +1196,84 @@ it("waits for the saved message before accepting answers in a closed streaming f
   await show(false);
   expect(container.textContent).toContain("Destination");
   expect(container.querySelector("input")).not.toBeNull();
+});
+
+describe("a reply that is still streaming", () => {
+  // Compared to the letter: the line breaks between items are what copied text reads.
+  const html = async (element: ReturnType<typeof createElement>) => {
+    await act(async () => root.render(element));
+    // A reply drawn block by block has no line break between blocks, which the transcript does not show.
+    return container.innerHTML.replace(/(<\/(?:p|ul|ol|blockquote)>)\n/g, "$1");
+  };
+
+  // A streaming list is drawn an item at a time, and must read, copy and look as the saved one does.
+  it.each([
+    "- Beans\n- **Cornbread** with [a link](https://example.test)\n- `Greens`",
+    "3. Soak\n4. Rinse\n5. Simmer",
+    "- [ ] Feed the horses\n- [x] Check the gate",
+    "- Barn\n  - Hay\n  - Oats\n- Shed",
+    "> - Quoted beans\n> - Quoted bread",
+    "- one line\n  and its next\n- two",
+    "Intro\n\n- A\n- B\n\nOutro\n\n1. C\n2. D",
+    "- Area is $\\pi r^2$\n- Done",
+    "- Run this:\n\n  ```sh\n  ls\n  ```\n- Then stop",
+  ])("draws a streamed list exactly as the saved one: %j", async (text) => {
+    await loadMath();
+    for (const breaks of [false, true])
+      expect(await html(createElement(StreamingMarkdown, { text, breaks }))).toBe(
+        await html(createElement(MessageMarkdown, { text, breaks })),
+      );
+  });
+
+  it("keeps a selection in an earlier item while the list grows and once it is saved", async () => {
+    const show = (text: string, live: boolean) =>
+      act(async () => root.render(createElement(ReplyMarkdown, { text, live })));
+    await show("- Feed the horses\n- Check", true);
+    const first = container.querySelector("li")!;
+    const words = first.firstChild!;
+    const range = document.createRange();
+    range.selectNodeContents(words);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    for (const text of [
+      "- Feed the horses\n- Check the gate",
+      "- Feed the horses\n- Check the gate\n- Close up",
+      // The last item gains a code block, which makes the list one of live parts.
+      "- Feed the horses\n- Check the gate\n- Close up:\n  ```sh\n  latch",
+    ]) {
+      await show(text, true);
+      expect(container.querySelector("li")).toBe(first);
+      expect(first.firstChild).toBe(words);
+      expect(getSelection()!.toString()).toBe("Feed the horses");
+    }
+    await show("- Feed the horses\n- Check the gate\n- Close up", true);
+    const second = container.querySelectorAll("li")[1].firstChild;
+    await show("- Feed the horses\n- Check the gate\n- Close up", false);
+    expect(container.querySelectorAll("li")[1].firstChild).toBe(second);
+    expect(getSelection()!.toString()).toBe("Feed the horses");
+  });
+
+  it("grows a code block a line at a time without changing what it reads or copies", async () => {
+    await html(createElement(StreamingMarkdown, { text: "```ts\nconst a = 1;\n\nconst b" }));
+    const code = container.querySelector("pre code")!;
+    const [first, blank] = code.childNodes;
+    expect([...code.childNodes].map((node) => node.textContent)).toEqual([
+      "const a = 1;\n",
+      "\n",
+      "const b\n",
+    ]);
+    await html(
+      createElement(StreamingMarkdown, { text: "```ts\nconst a = 1;\n\nconst b = 2;\nlet c" }),
+    );
+    expect(code.childNodes[0]).toBe(first);
+    expect(code.childNodes[1]).toBe(blank);
+    expect(code.textContent).toBe("const a = 1;\n\nconst b = 2;\nlet c\n");
+    expect(code.innerHTML).toBe("const a = 1;\n\nconst b = 2;\nlet c\n");
+    await copy();
+    expect(writeText).toHaveBeenLastCalledWith("const a = 1;\n\nconst b = 2;\nlet c\n");
+    const closed = "```ts\nconst a = 1;\n```";
+    expect(await html(createElement(StreamingMarkdown, { text: closed }))).toBe(
+      await html(createElement(MessageMarkdown, { text: closed })),
+    );
+  });
 });

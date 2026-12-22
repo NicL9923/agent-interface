@@ -7,6 +7,7 @@ import {
   type CredentialRecord,
   type ManagedBotRecord,
 } from "../shared/harness.js";
+import type { SharedSignInAdmin } from "./shared-sign-in.js";
 
 type PolicyCredential = Pick<
   CredentialRecord,
@@ -74,9 +75,15 @@ export function assertCredentialSelectableBy(
   store: { managedBots: { getCredential(id: string): CredentialRecord | undefined } },
   credentialId: string,
   actorUserId: string | undefined,
+  administers?: SharedSignInAdmin,
 ): CredentialRecord {
   const credential = store.managedBots.getCredential(credentialId);
-  if (!credential || (credential.ownerId !== undefined && credential.ownerId !== actorUserId))
+  if (
+    !credential ||
+    (credential.ownerId !== undefined &&
+      credential.ownerId !== actorUserId &&
+      !administers?.(credential, actorUserId))
+  )
     throw new InvalidInput("Choose a provider account that still exists.");
   return credential;
 }

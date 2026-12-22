@@ -10,8 +10,11 @@ import type { View } from "./view";
 const titles: Record<Exclude<View, "conversation" | "group">, [string, string]> = {
   find: ["Search & saved", "Past answers, saved items and automations"],
   today: ["Today", "Your assistants, at a glance"],
+  lists: ["Lists", "Shared with your household"],
   outputs: ["Outputs", "Interactive views, drafts, cards and files across your assistants"],
 };
+/** Automations shares the Search view but is a page of its own. */
+const automationsTitle: [string, string] = ["Automations", "Scheduled work your assistants run"];
 /** Who the assistant belongs to. The model is shown only in Advanced, as its own chip. */
 export function botSummary(bot: Bot) {
   return bot.shared
@@ -45,6 +48,7 @@ function ModelChipPlaceholder({ bot, failed = false }: { bot: Bot; failed?: bool
  */
 export const ChatHeader = memo(function ChatHeader({
   view,
+  automationsOpen = false,
   boot,
   selected,
   room,
@@ -58,6 +62,8 @@ export const ChatHeader = memo(function ChatHeader({
   onModelSaved,
 }: {
   view: View;
+  /** The Search view is showing Automations. */
+  automationsOpen?: boolean;
   boot: Bootstrap;
   selected?: Bot;
   /** The open group chat, when the view is a group. It may not be listed yet. */
@@ -84,7 +90,7 @@ export const ChatHeader = memo(function ChatHeader({
     );
   return (
     <header
-      className={`chat-header flex min-h-[90px] shrink-0 items-center gap-3.5 border-b border-line px-9 py-[18px] tablet:px-6 phone:min-h-[68px] phone:gap-2.5 phone:px-3 phone:pt-[max(12px,env(safe-area-inset-top))] phone:pb-3 phone:[&>.icon-button]:-mx-1 phone:[&>.icon-button]:h-[44px] phone:[&>.icon-button]:w-[44px] phone:[&_.avatar-wrap]:!h-[34px] phone:[&_.avatar-wrap]:!w-[34px] [&_.chat-title]:min-w-0 [&_.chat-title]:flex-1 [&_.chat-title_h1]:mb-1 [&_.chat-title_h1]:truncate [&_.chat-title_h1]:text-[1.1875rem] phone:[&_.chat-title_h1]:text-base [&_.chat-title_p]:m-0 [&_.chat-title_p]:truncate [&_.chat-title_p]:text-xs [&_.chat-title_p]:text-muted-text phone:[&_.chat-title_p]:text-[0.625rem]${identity ? " chat-header-identity phone:grid phone:grid-cols-[44px_minmax(0,1fr)] phone:gap-[8px] phone:px-[12px] phone:pt-[max(8px,env(safe-area-inset-top))] phone:pb-2 phone:[&_.avatar-wrap]:!h-[40px] phone:[&_.avatar-wrap]:!w-[40px]" : view === "today" ? " chat-header-today px-[max(32px,calc((100%-720px)/2))] phone:px-3 [&_.chat-title_h1]:text-2xl [&_.chat-title_h1]:font-semibold [&_.chat-title_p]:text-[0.8125rem]" : ""}`}
+      className={`chat-header flex min-h-[90px] shrink-0 items-center gap-3.5 border-b border-line px-9 py-[18px] tablet:px-6 phone:min-h-[68px] phone:gap-[10px] phone:px-[12px] phone:pt-[max(12px,env(safe-area-inset-top))] phone:pb-3 phone:[&>.icon-button]:-mx-1 phone:[&>.icon-button]:h-[44px] phone:[&>.icon-button]:w-[44px] phone:[&_.avatar-wrap]:!h-[34px] phone:[&_.avatar-wrap]:!w-[34px] [&_.chat-title]:min-w-0 [&_.chat-title]:flex-1 [&_.chat-title_h1]:mb-1 [&_.chat-title_h1]:truncate [&_.chat-title_h1]:text-[1.1875rem] phone:[&_.chat-title_h1]:text-base [&_.chat-title_p]:m-0 [&_.chat-title_p]:truncate [&_.chat-title_p]:text-xs [&_.chat-title_p]:text-muted-text phone:[&_.chat-title_p]:text-[0.625rem]${identity ? " chat-header-identity phone:grid phone:grid-cols-[44px_minmax(0,1fr)] phone:gap-[8px] phone:px-[12px] phone:pt-[max(8px,env(safe-area-inset-top))] phone:pb-2 phone:[&_.avatar-wrap]:!h-[40px] phone:[&_.avatar-wrap]:!w-[40px]" : view === "today" ? " chat-header-today px-[max(32px,calc((100%-720px)/2))] phone:px-3 [&_.chat-title_h1]:text-2xl [&_.chat-title_h1]:font-semibold [&_.chat-title_p]:text-[0.8125rem]" : ""}`}
     >
       <button
         className={
@@ -114,9 +120,9 @@ export const ChatHeader = memo(function ChatHeader({
           <h1
             className={view === "find" ? "whitespace-normal! [overflow-wrap:anywhere]" : undefined}
           >
-            {titles[view][0]}
+            {(automationsOpen && view === "find" ? automationsTitle : titles[view])[0]}
           </h1>
-          <p>{titles[view][1]}</p>
+          <p>{(automationsOpen && view === "find" ? automationsTitle : titles[view])[1]}</p>
         </div>
       ) : selected ? (
         <div className="chat-identity-wrap flex min-w-0 flex-1 items-center gap-3 phone:col-start-2 phone:gap-[4px]">
@@ -125,7 +131,7 @@ export const ChatHeader = memo(function ChatHeader({
               ref={identityButton}
               className="chat-identity group/identity flex min-h-11 max-w-full items-center gap-3 rounded-2xl border-0 px-1 text-left text-ink phone:w-full phone:gap-[8px] phone:px-[4px]"
               aria-haspopup="dialog"
-              title={botSummary(selected) + ". Details, pin, artifacts and settings"}
+              title={botSummary(selected) + ". Details, pin, outputs and settings"}
               onClick={() => {
                 identityButton.current?.focus({ preventScroll: true });
                 onDetails(selected);

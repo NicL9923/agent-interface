@@ -5,6 +5,7 @@ import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import { assertRoutineGroupDeliveryAllowed } from "./credential-policy.js";
 import {
   firstRoutineTime,
+  isInQuietHours,
   nextRecurringRoutineTime,
   validateQuietHours,
   type NativeRoutineKind,
@@ -15,7 +16,14 @@ import type { StoreDatabase } from "./store-database.js";
 
 export type { NativeRoutineKind, QuietHours } from "./native-routine-schedule.js";
 
-export type NativeRoutineStatus = "running" | "completed" | "suppressed" | "failed" | "interrupted";
+/** "missed" is stored as suppressed plus a native_missed_runs row. */
+export type NativeRoutineStatus =
+  | "running"
+  | "completed"
+  | "suppressed"
+  | "failed"
+  | "interrupted"
+  | "missed";
 export type NativeRoutineTrigger = "scheduled" | "manual" | "catchup";
 export type NativeRoutineMissedPolicy = "skip" | "run_once";
 
@@ -34,6 +42,8 @@ export interface NativeRoutine {
   missedPolicy: NativeRoutineMissedPolicy;
   quietHours: QuietHours | null;
   deliverToGroupId: string | null;
+  /** The owner's allowance for unattended runs to fill saved logins and change things. */
+  allowUnattendedActions: boolean;
   nextRunAt: number | null;
   lastRunAt: number | null;
   lastStatus: NativeRoutineStatus | null;
@@ -65,7 +75,8 @@ type RoutineDefaults =
   | "tryOnce"
   | "missedPolicy"
   | "quietHours"
-  | "deliverToGroupId";
+  | "deliverToGroupId"
+  | "allowUnattendedActions";
 export type CreateNativeRoutine = Omit<
   NativeRoutine,
   RoutineDefaults | "nextRunAt" | "lastRunAt" | "lastStatus" | "createdAt" | "updatedAt"
@@ -84,25 +95,53 @@ export interface UpdateNativeRoutine {
   missedPolicy: NativeRoutineMissedPolicy;
   quietHours: QuietHours | null;
   deliverToGroupId: string | null;
+  /** Left out keeps the stored choice. */
+  allowUnattendedActions?: boolean;
 }
 
 export interface RoutineExtraMeta {
   provider?: string | null;
   skills?: string[];
   contextFrom?: string[] | null;
+  /** The member who last saved this routine's script, after confirming it was them. */
+  scriptAuthorId?: string;
 }
 
 export interface SaveRoutineExtras {
   rooms?: readonly string[];
   meta?: RoutineExtraMeta;
+  /** On an update, ends the unattended permission of the routines that read this one. */
+  revokeReaders?: boolean;
 }
 
 const ROUTINE_ROOMS_PREFIX = "routine_rooms:";
 const ROUTINE_META_PREFIX = "native_routine_meta:";
 
 export type NativeTrial = { requestId: string; senderId: string; botId: string };
-export type NativeRoutineClaim = { routine: NativeRoutine; run: NativeRoutineRun };
-type RoutineRow = Omit<NativeRoutine, "enabled" | "tryOnce" | "quietHours"> & {
+export type NativeRoutineClaim = {
+  routine: NativeRoutine;
+  run: NativeRoutineRun;
+  /** When a scheduled occurrence came due. Absent for a manual run. */
+  dueAt?: number;
+};
+/** What one poll found: runs to start, and occurrences that are too late to start. */
+export type NativeRoutineDue = { claims: NativeRoutineClaim[]; missed: NativeRoutineClaim[] };
+const missedReason = "WildBots was not running when it was due, so it did not run.";
+const restartReason = "Scheduler restarted during execution.";
+/** How long a run a restart cut off can have covered: the scheduler's own limit on one run. */
+const CUT_OFF_COVERS_MS = 15 * 60_000;
+/** Skipped occurrences looked at for one that was owed. Over a week of one a minute. */
+const SKIPPED_CHECKED = 10_000;
+
+/** Whether quiet hours would hold a run of this routine at that time. */
+export type QuietAt = (routine: NativeRoutine, at: number) => boolean;
+const ownQuietHours: QuietAt = ({ quietHours, timezone }, at) =>
+  quietHours !== null && isInQuietHours(quietHours, timezone, at);
+type RoutineRow = Omit<
+  NativeRoutine,
+  "enabled" | "tryOnce" | "quietHours" | "allowUnattendedActions"
+> & {
+  allowUnattendedActions: number;
   enabled: number;
   tryOnce: number;
   quietHours: string | null;
@@ -113,13 +152,20 @@ const routineColumns = `id,bot_id AS botId,name,kind,schedule_expr AS scheduleEx
   prompt,script_command AS scriptCommand,model_override AS modelOverride,enabled,try_once AS tryOnce,
   missed_policy AS missedPolicy,quiet_hours_json AS quietHours,deliver_to_group_id AS deliverToGroupId,
   next_run_at AS nextRunAt,last_run_at AS lastRunAt,last_status AS lastStatus,
-  created_at AS createdAt,updated_at AS updatedAt`;
+  created_at AS createdAt,updated_at AS updatedAt,unattended_actions AS allowUnattendedActions`;
 const runColumns = `id,routine_id AS routineId,bot_id AS botId,trigger,status,started_at AS startedAt,
   finished_at AS finishedAt,output_text AS outputText,error,delivered,skip_reason AS skipReason`;
+const isMissed = "EXISTS(SELECT 1 FROM native_missed_runs m WHERE m.run_id=native_routine_runs.id)";
+/** `runColumns` for reads, where a missed run is told apart from one that was suppressed. */
+const readColumns = runColumns.replace(
+  "status,",
+  `CASE WHEN ${isMissed} THEN 'missed' ELSE status END AS status,`,
+);
 
 function readRoutine({ enabled, tryOnce, quietHours, ...row }: RoutineRow): NativeRoutine {
   return {
     ...row,
+    allowUnattendedActions: row.allowUnattendedActions === 1,
     enabled: enabled === 1,
     tryOnce: tryOnce === 1,
     quietHours: quietHours === null ? null : (JSON.parse(quietHours) as QuietHours),
@@ -179,6 +225,7 @@ export class NativeRoutineRepository {
       missedPolicy = "skip",
       quietHours = null,
       deliverToGroupId = null,
+      allowUnattendedActions = false,
     } = input;
     assertValidRoutineBody({ prompt, scriptCommand, skills: extras?.meta?.skills });
     if (quietHours) validateQuietHours(quietHours);
@@ -187,8 +234,8 @@ export class NativeRoutineRepository {
       this.assertRoutineGroupDeliveryAllowed({ botId, deliverToGroupId });
       const row = this.db
         .prepare(`INSERT INTO native_routines(id,bot_id,name,kind,schedule_expr,timezone,prompt,script_command,
-          model_override,enabled,try_once,missed_policy,quiet_hours_json,deliver_to_group_id,next_run_at,created_at,updated_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${routineColumns}`)
+          model_override,enabled,try_once,missed_policy,quiet_hours_json,deliver_to_group_id,next_run_at,created_at,updated_at,
+          unattended_actions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${routineColumns}`)
         .get(
           id,
           botId,
@@ -207,6 +254,7 @@ export class NativeRoutineRepository {
           enabled ? firstRun : null,
           now,
           now,
+          Number(allowUnattendedActions),
         ) as RoutineRow;
       if (extras?.rooms !== undefined) this.setRooms(row.id, extras.rooms);
       if (extras?.meta !== undefined) this.setMeta(row.id, extras.meta);
@@ -237,7 +285,8 @@ export class NativeRoutineRepository {
         .prepare(
           `UPDATE native_routines
            SET name=?, kind=?, schedule_expr=?, timezone=?, prompt=?, script_command=?, model_override=?,
-               enabled=?, missed_policy=?, quiet_hours_json=?, deliver_to_group_id=?, next_run_at=?, updated_at=?
+               enabled=?, missed_policy=?, quiet_hours_json=?, deliver_to_group_id=?, next_run_at=?, updated_at=?,
+               unattended_actions=COALESCE(?, unattended_actions)
            WHERE id=? AND bot_id=? RETURNING ${routineColumns}`,
         )
         .get(
@@ -254,11 +303,13 @@ export class NativeRoutineRepository {
           input.deliverToGroupId,
           input.enabled ? firstRun : null,
           now,
+          input.allowUnattendedActions === undefined ? null : Number(input.allowUnattendedActions),
           id,
           botId,
         ) as RoutineRow;
       if (extras?.rooms !== undefined) this.setRooms(id, extras.rooms);
       if (extras?.meta !== undefined) this.setMeta(id, extras.meta);
+      if (extras?.revokeReaders) this.revokeReadersOf(botId, id);
       return readRoutine(row);
     });
   }
@@ -327,6 +378,28 @@ export class NativeRoutineRepository {
       .run(key, JSON.stringify(unique));
   }
 
+  /**
+   * Ends the unattended permission of every routine of this assistant that reads what `routineId`
+   * last said, directly or through another routine.
+   */
+  revokeReadersOf(botId: string, routineId: string): void {
+    this.database.transaction(() => {
+      const readers = this.list(botId).map(({ id }) => ({
+        id,
+        reads: this.getMeta(id).contextFrom ?? [],
+      }));
+      const changed = new Set([routineId]);
+      for (let size = 0; size !== changed.size;) {
+        size = changed.size;
+        for (const { id, reads } of readers)
+          if (reads.some((source) => changed.has(source))) changed.add(id);
+      }
+      changed.delete(routineId);
+      const revoke = this.db.prepare("UPDATE native_routines SET unattended_actions=0 WHERE id=?");
+      for (const id of changed) revoke.run(id);
+    });
+  }
+
   getMeta(routineId: string): RoutineExtraMeta {
     const row = this.db
       .prepare("SELECT value FROM metadata WHERE key=?")
@@ -346,6 +419,7 @@ export class NativeRoutineRepository {
       ...(meta.provider ? { provider: meta.provider } : {}),
       ...(meta.skills?.length ? { skills: [...new Set(meta.skills)] } : {}),
       ...(meta.contextFrom?.length ? { contextFrom: [...new Set(meta.contextFrom)] } : {}),
+      ...(meta.scriptAuthorId ? { scriptAuthorId: meta.scriptAuthorId } : {}),
     };
     if (!Object.keys(cleaned).length) {
       this.db.prepare("DELETE FROM metadata WHERE key=?").run(key);
@@ -375,6 +449,18 @@ export class NativeRoutineRepository {
     ).map(readRoutine);
   }
 
+  /** The saved accounts that enabled routines need a model from. A script-only routine needs none. */
+  credentialIdsInUse(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT b.credential_id AS id FROM native_routines r
+         JOIN managed_bots b ON b.id=r.bot_id
+         WHERE r.enabled=1 AND trim(r.prompt)<>'' AND b.archived_at IS NULL AND b.credential_id IS NOT NULL`,
+      )
+      .all() as { id: string }[];
+    return rows.map((row) => row.id);
+  }
+
   assertRoutineGroupDeliveryAllowed(
     routine: Pick<NativeRoutine, "botId" | "deliverToGroupId">,
   ): void {
@@ -384,8 +470,11 @@ export class NativeRoutineRepository {
     assertRoutineGroupDeliveryAllowed(bot, credential);
   }
 
-  /** A tick can accept a short polling delay. Earlier occurrences apply their missed policy. */
-  claimDue(now: number, graceMs = 0): NativeRoutineClaim[] {
+  /**
+   * A tick accepts lateness up to `graceMs`. Earlier occurrences apply their missed policy:
+   * "run_once" catches up, and "skip" records a missed run, so a routine never vanishes unsaid.
+   */
+  claimDue(now: number, graceMs = 0, isQuiet: QuietAt = ownQuietHours): NativeRoutineDue {
     return this.database.transaction(() => {
       const due = this.db
         .prepare(`SELECT ${routineColumns} FROM native_routines r
@@ -394,6 +483,7 @@ export class NativeRoutineRepository {
         ) ORDER BY next_run_at,id`)
         .all(now) as RoutineRow[];
       const claims: NativeRoutineClaim[] = [];
+      const missed: NativeRoutineClaim[] = [];
       for (const row of due) {
         const routine = readRoutine(row);
         const dueAt = routine.nextRunAt!;
@@ -407,23 +497,125 @@ export class NativeRoutineRepository {
           dueAt >= earliest ||
           (kind !== "once" &&
             nextRecurringRoutineTime(kind, scheduleExpr, timezone, earliest - 1, dueAt) <= now);
-        if (!scheduled && routine.missedPolicy === "skip") {
+        // The first skipped occurrence that should have run. One quiet hours would have held, or
+        // that an earlier run was still busy with, was never going to.
+        const owed = scheduled ? undefined : this.firstOwed(routine, dueAt, earliest, isQuiet);
+        // With nothing owed there is nothing to catch up either.
+        if (!scheduled && (routine.missedPolicy === "skip" || owed === undefined)) {
           this.setSchedule(routine.id, next, now);
+          const settled = { ...routine, enabled: next !== null, nextRunAt: next };
+          if (owed !== undefined) missed.push(this.miss(settled, owed, now));
+          else if (isQuiet(routine, dueAt)) this.holdForQuietHours(settled, dueAt, now);
           continue;
         }
 
         const nextRunAt = routine.tryOnce ? null : next;
         this.setSchedule(routine.id, nextRunAt, now);
-        claims.push(
-          this.claim(
+        claims.push({
+          ...this.claim(
             { ...routine, enabled: nextRunAt !== null, nextRunAt },
             scheduled ? "scheduled" : "catchup",
             now,
           ),
-        );
+          dueAt: owed ?? dueAt,
+        });
       }
-      return claims;
+      return { claims, missed };
     });
+  }
+
+  private firstOwed(
+    routine: NativeRoutine,
+    dueAt: number,
+    before: number,
+    isQuiet: QuietAt,
+  ): number | undefined {
+    const { id, kind, scheduleExpr, timezone } = routine;
+    let at = dueAt;
+    for (let checked = 0; at < before && checked < SKIPPED_CHECKED; checked++) {
+      if (kind === "once") return isQuiet(routine, at) ? undefined : at;
+      if (!isQuiet(routine, at) && !this.ranOver(id, at)) return at;
+      // Quiet hours are set to the minute, so one quiet occurrence speaks for the rest of its
+      // minute. A run that was still going says nothing of the ones after it finished.
+      const covered = isQuiet(routine, at) ? at - (at % 60_000) + 59_999 : at;
+      at = nextRecurringRoutineTime(kind, scheduleExpr, timezone, covered, dueAt);
+    }
+    // Too many to check: better to report one than to lose it.
+    if (at < before) return at;
+  }
+
+  /** Records an occurrence that quiet hours would have held had the server been up. No alert. */
+  private holdForQuietHours(routine: NativeRoutine, dueAt: number, now: number): void {
+    const { run } = this.claim(routine, "scheduled", dueAt);
+    const reason = "Quiet hours prevented this run.";
+    this.settleRow(run.id, "suppressed", now, null, null, false, reason);
+  }
+
+  /** An earlier run was still going when this occurrence came due, so it overlapped, not missed. */
+  private ranOver(routineId: string, dueAt: number): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM native_routine_runs WHERE routine_id=?
+           AND status IN ('completed','failed','suppressed','interrupted') AND started_at<=?
+           AND CASE WHEN error=? THEN min(finished_at,started_at+?) ELSE finished_at END>=?
+           AND NOT ${isMissed}`,
+        )
+        .get(routineId, dueAt, restartReason, CUT_OFF_COVERS_MS, dueAt) !== undefined
+    );
+  }
+
+  /** Records, in the claim's transaction, an occurrence that did not run. */
+  private miss(routine: NativeRoutine, dueAt: number, now: number): NativeRoutineClaim {
+    const { run } = this.claim(routine, "scheduled", dueAt);
+    const reason =
+      routine.kind === "once"
+        ? `${missedReason} Set a new time if you still need it.`
+        : missedReason;
+    const settled = this.settleRow(run.id, "suppressed", now, null, null, false, reason)!;
+    return {
+      routine: { ...routine, lastRunAt: dueAt, lastStatus: "missed" },
+      run: this.markMissed(settled),
+      dueAt,
+    };
+  }
+
+  private markMissed(run: NativeRoutineRun): NativeRoutineRun {
+    this.db.prepare("INSERT INTO native_missed_runs(run_id) VALUES(?)").run(run.id);
+    this.markUnannounced(run.id);
+    return { ...run, status: "missed" };
+  }
+
+  /** A claimed occurrence that came too late to run after all. */
+  recordMissed(runId: string, now: number, reason: string): NativeRoutineRun | undefined {
+    return this.database.transaction(() => {
+      const run = this.settleRow(runId, "suppressed", now, null, null, false, reason);
+      return run && this.markMissed(run);
+    });
+  }
+
+  lastRunMissed(routine: Pick<NativeRoutine, "id" | "lastRunAt">): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM native_routine_runs WHERE routine_id=? AND started_at=? AND ${isMissed}`,
+        )
+        .get(routine.id, routine.lastRunAt) !== undefined
+    );
+  }
+
+  recordRoomFailure(runId: string, roomId: string, roomName: string): void {
+    this.db
+      .prepare("INSERT OR IGNORE INTO native_run_room_failures VALUES(?,?,?)")
+      .run(runId, roomId, roomName);
+  }
+
+  roomFailures(runId: string): { id: string; name: string }[] {
+    return this.db
+      .prepare(
+        "SELECT room_id AS id,room_name AS name FROM native_run_room_failures WHERE run_id=? ORDER BY rowid",
+      )
+      .all(runId) as { id: string; name: string }[];
   }
 
   trialReceipt(
@@ -523,22 +715,22 @@ export class NativeRoutineRepository {
   }
 
   /** Only the scheduler owner should call this, once on startup before it launches work. */
-  recoverInterruptedRuns(now = Date.now()): number {
+  recoverInterruptedRuns(now = Date.now()): NativeRoutineClaim[] {
     return this.database.transaction(() => {
-      this.db
-        .prepare(`UPDATE native_routines SET last_status='interrupted',updated_at=?
-        WHERE id IN (SELECT routine_id FROM native_routine_runs WHERE status='running')`)
-        .run(now);
+      const running = this.db
+        .prepare(
+          "SELECT id,routine_id AS routineId FROM native_routine_runs WHERE status='running'",
+        )
+        .all() as { id: string; routineId: string }[];
       this.db
         .prepare(`UPDATE native_trial_receipts SET status='failed',finished_at=?,
         message='Scheduler restarted during execution.' WHERE status='accepted'`)
         .run(now);
-      return Number(
-        this.db
-          .prepare(`UPDATE native_routine_runs SET status='interrupted',finished_at=?,
-        error='Scheduler restarted during execution.' WHERE status='running'`)
-          .run(now).changes,
-      );
+      return running.flatMap(({ id, routineId }) => {
+        const run = this.settleRow(id, "interrupted", now, null, restartReason, false);
+        const routine = this.get(routineId);
+        return run && routine ? [{ routine, run }] : [];
+      });
     });
   }
 
@@ -560,36 +752,72 @@ export class NativeRoutineRepository {
 
   private settle(
     runId: string,
-    status: Exclude<NativeRoutineStatus, "running">,
+    status: Exclude<NativeRoutineStatus, "running" | "missed">,
     now: number,
     outputText: string | null,
     error: string | null,
     delivered: boolean,
     skipReason: string | null = null,
   ): NativeRoutineRun | undefined {
-    return this.database.transaction(() => {
-      const row = this.db
-        .prepare(`UPDATE native_routine_runs SET status=?,finished_at=?,output_text=?,error=?,delivered=?,skip_reason=?
-        WHERE id=? AND status='running' RETURNING ${runColumns}`)
-        .get(status, now, outputText, error, Number(delivered), skipReason, runId) as
-        | RunRow
-        | undefined;
-      if (!row) return;
-      if (row.trigger === "manual") {
-        const result =
-          status === "completed" ? "completed" : status === "suppressed" ? "skipped" : "failed";
-        const message = skipReason ?? error ?? (outputText ? excerpt(outputText, 240) : null);
-        this.db
-          .prepare(
-            "UPDATE native_trial_receipts SET status=?,finished_at=?,message=? WHERE run_id=?",
-          )
-          .run(result, now, message, runId);
-      }
-      this.db
-        .prepare("UPDATE native_routines SET last_status=?,updated_at=? WHERE id=?")
-        .run(status, now, row.routineId);
-      return readRun(row);
+    return this.database.transaction(() =>
+      this.settleRow(runId, status, now, outputText, error, delivered, skipReason),
+    );
+  }
+
+  private markUnannounced(runId: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO native_unannounced_runs VALUES(?)").run(runId);
+  }
+
+  /** Runs that finished since `since` and whose alert still has to be saved. */
+  unannounced(since: number): NativeRoutineClaim[] {
+    const rows = this.db
+      .prepare(
+        `SELECT ${readColumns} FROM native_routine_runs
+         WHERE finished_at>=? AND id IN (SELECT run_id FROM native_unannounced_runs)
+         ORDER BY finished_at,id`,
+      )
+      .all(since) as RunRow[];
+    return rows.flatMap((row) => {
+      const run = readRun(row);
+      const routine = this.get(run.routineId);
+      return routine ? [{ routine, run }] : [];
     });
+  }
+
+  announced(runId: string): void {
+    this.db.prepare("DELETE FROM native_unannounced_runs WHERE run_id=?").run(runId);
+  }
+
+  private settleRow(
+    runId: string,
+    status: Exclude<NativeRoutineStatus, "running" | "missed">,
+    now: number,
+    outputText: string | null,
+    error: string | null,
+    delivered: boolean,
+    skipReason: string | null = null,
+  ): NativeRoutineRun | undefined {
+    const row = this.db
+      .prepare(`UPDATE native_routine_runs SET status=?,finished_at=?,output_text=?,error=?,delivered=?,skip_reason=?
+        WHERE id=? AND status='running' RETURNING ${runColumns}`)
+      .get(status, now, outputText, error, Number(delivered), skipReason, runId) as
+      | RunRow
+      | undefined;
+    if (!row) return;
+    if (row.trigger === "manual") {
+      const result =
+        status === "completed" ? "completed" : status === "suppressed" ? "skipped" : "failed";
+      const message = skipReason ?? error ?? (outputText ? excerpt(outputText, 240) : null);
+      this.db
+        .prepare("UPDATE native_trial_receipts SET status=?,finished_at=?,message=? WHERE run_id=?")
+        .run(result, now, message, runId);
+    }
+    this.db
+      .prepare("UPDATE native_routines SET last_status=?,updated_at=? WHERE id=?")
+      .run(status, now, row.routineId);
+    if (status === "failed" || status === "interrupted" || (status === "completed" && delivered))
+      this.markUnannounced(runId);
+    return readRun(row);
   }
 
   isRunRunning(runId: string): boolean {
@@ -603,24 +831,36 @@ export class NativeRoutineRepository {
   getRun(botId: string, routineId: string, runId: string): NativeRoutineRun | undefined {
     const row = this.db
       .prepare(
-        `SELECT ${runColumns} FROM native_routine_runs WHERE id=? AND routine_id=? AND bot_id=?`,
+        `SELECT ${readColumns} FROM native_routine_runs WHERE id=? AND routine_id=? AND bot_id=?`,
       )
       .get(runId, routineId, botId) as RunRow | undefined;
     return row && readRun(row);
   }
 
-  contextOutput(botId: string, routineId: string): string | undefined {
-    // Empty and in-progress runs count toward the three-run lookback.
+  /** Records that a run's output may repeat its owner's mail or calendar. */
+  markOwnerOnly(runId: string) {
+    this.db.prepare("INSERT OR IGNORE INTO native_owner_only_runs(run_id) VALUES(?)").run(runId);
+  }
+
+  /** The latest output a later run may build on, and whether only the assistant's owner may read it. */
+  contextOutput(
+    botId: string,
+    routineId: string,
+  ): { text: string; ownerOnly: boolean } | undefined {
+    // Empty and in-progress runs count toward the three-run lookback; ones that never ran do not.
     const rows = this.db
-      .prepare(`SELECT output_text AS outputText FROM native_routine_runs
-        WHERE routine_id=? AND bot_id=? ORDER BY started_at DESC,rowid DESC LIMIT 3`)
-      .all(routineId, botId) as { outputText: string | null }[];
-    return rows.find((row) => row.outputText?.trim())?.outputText ?? undefined;
+      .prepare(`SELECT output_text AS text,
+          EXISTS(SELECT 1 FROM native_owner_only_runs o WHERE o.run_id=native_routine_runs.id) AS ownerOnly
+        FROM native_routine_runs
+        WHERE routine_id=? AND bot_id=? AND NOT ${isMissed} ORDER BY started_at DESC,rowid DESC LIMIT 3`)
+      .all(routineId, botId) as { text: string | null; ownerOnly: number }[];
+    const latest = rows.find((row) => row.text?.trim());
+    return latest && { text: latest.text!, ownerOnly: latest.ownerOnly === 1 };
   }
 
   listRuns(routineId: string, sinceMs?: number, limit = 100): NativeRoutineRun[] {
     const sinceClause = sinceMs === undefined ? "" : " AND started_at>=?";
-    const statement = this.db.prepare(`SELECT ${runColumns} FROM native_routine_runs
+    const statement = this.db.prepare(`SELECT ${readColumns} FROM native_routine_runs
       WHERE routine_id=?${sinceClause}
         AND (
           id IN (

@@ -9,7 +9,7 @@
 //   CLAUDE_MOCK_IGNORE_SIGTERM "1" ignores SIGTERM so the caller must escalate to SIGKILL.
 //
 // A user message picks its scenario from its text: "ask", "tool", "wait", "fail", "crash",
-// "sigkill", otherwise a plain streamed reply.
+// "sigkill", "compact", otherwise a plain streamed reply.
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -242,6 +242,14 @@ async function runTurn(text) {
     busy = false;
     return;
   }
+  if (text.includes("withdraw")) {
+    const input = { questions: [{ question: "Which color?" }] };
+    void askHost({ subtype: "can_use_tool", tool_name: "AskUserQuestion", input, tool_use_id: "toolu_withdrawn" });
+    send({ type: "control_cancel_request", request_id: `cli-${nextRequest - 1}` });
+    result({ result: "Carried on" });
+    busy = false;
+    return;
+  }
   if (text.includes("tool")) {
     const input = { command: "ls" };
     assistant([{ type: "tool_use", id: "toolu_bash", name: "Bash", input }]);
@@ -249,6 +257,21 @@ async function runTurn(text) {
     if (decision?.behavior === "allow") toolResult("toolu_bash", [{ type: "text", text: "file.txt" }]);
     else toolResult("toolu_bash", decision?.message ?? "denied", true);
     result({ result: "tool done" });
+    busy = false;
+    return;
+  }
+  if (text.includes("compaction-later")) {
+    result({ result: "Done.", total_cost_usd: 0.25 });
+    busy = false;
+    setTimeout(
+      () => send({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto" } }),
+      100,
+    );
+    return;
+  }
+  if (text.includes("compact")) {
+    send({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto" } });
+    result({ result: "Carrying on.", total_cost_usd: 0.25 });
     busy = false;
     return;
   }

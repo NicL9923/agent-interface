@@ -62,6 +62,7 @@ const refused = (status: number, error: string, code: string) => ({
 });
 type Answer = { status: number; body: unknown };
 type Reply = {
+  answer(response: Response): void;
   resolve(value: unknown): void;
   refuse(answer: Answer): void;
   fail(error: Error): void;
@@ -76,13 +77,20 @@ const respond = ({ status, body }: Answer) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 function held() {
   let settle!: (answer: Answer) => void, fail!: (error: Error) => void;
+  let answer!: (response: Response) => void;
   const response = new Promise<Response>((resolve, reject) => {
+    answer = resolve;
     settle = (answer) => resolve(respond(answer));
     fail = reject;
   });
   return {
     response,
-    reply: { resolve: (body: unknown) => settle({ status: 200, body }), refuse: settle, fail },
+    reply: {
+      answer,
+      resolve: (body: unknown) => settle({ status: 200, body }),
+      refuse: settle,
+      fail,
+    },
   };
 }
 const conversationReads = () =>
@@ -212,13 +220,42 @@ describe("a link that names a chat", () => {
     saveHint({ until: NOW + 60_000, user: "one", bots: ["home", "ranch"] });
     await open("/?bot=ranch");
     expect(calls).toContain("GET /bootstrap?roster=lean");
-    expect(conversationReads()).toEqual(["GET /bots/ranch/conversation?turns=20&compactTools=1"]);
+    expect(conversationReads()).toEqual([
+      "GET /bots/ranch/conversation?turns=20&compactTools=1&livePreviews=1",
+    ]);
     expect(bootstrapReads()).toHaveLength(1);
     await answerChat("ranch", page("ranch", "The north gate is latched."));
     await answerBootstrap(bootstrap);
     expect(transcript()).toContain("The north gate is latched.");
     // The opened chat joined the read already made rather than asking again.
-    expect(conversationReads()).toEqual(["GET /bots/ranch/conversation?turns=20&compactTools=1"]);
+    expect(conversationReads()).toEqual([
+      "GET /bots/ranch/conversation?turns=20&compactTools=1&livePreviews=1",
+    ]);
+  });
+
+  it("offers the first page's validator when it reads again from the first message", async () => {
+    saveHint({ until: NOW + 60_000, user: "one", bots: ["ranch"] });
+    await open("/?bot=ranch");
+    const tagged = new Response(JSON.stringify(page("ranch", "The north gate is latched.")), {
+      headers: { "Content-Type": "application/json", ETag: 'W/"first"' },
+    });
+    await act(async () => conversationReplies.ranch[0].answer(tagged));
+    await answerBootstrap(bootstrap);
+    // The stream opens after the first read finished, so the chat reads once more.
+    await advance(2_000);
+    await act(async () =>
+      [...FakeEventSource.streams].find((item) => item.url.includes("/bots/ranch/"))!.connect(),
+    );
+    await advance(0);
+    expect(conversationReads().at(-1)).toContain("/conversation?start=ranch-1&");
+    const [, init] = vi
+      .mocked(fetch)
+      .mock.calls.findLast(([url]) => (url as string).includes("start="))!;
+    expect(new Headers(init?.headers).get("If-None-Match")).toBe('W/"first"');
+    await act(async () =>
+      conversationReplies.ranch.at(-1)!.answer(new Response(null, { status: 304 })),
+    );
+    expect(transcript()).toContain("The north gate is latched.");
   });
 
   it("joins the read when bootstrap answers first", async () => {
@@ -247,8 +284,8 @@ describe("a link that names a chat", () => {
       expect(transcript()).not.toContain("One's private draft");
       // Read again, as the person bootstrap signed in.
       expect(conversationReads()).toEqual([
-        "GET /bots/ranch/conversation?turns=20&compactTools=1",
-        "GET /bots/ranch/conversation?turns=20&compactTools=1",
+        "GET /bots/ranch/conversation?turns=20&compactTools=1&livePreviews=1",
+        "GET /bots/ranch/conversation?turns=20&compactTools=1&livePreviews=1",
       ]);
       await answerChat("ranch", page("ranch", "Two's own chat"));
       expect(transcript()).toContain("Two's own chat");
@@ -383,7 +420,7 @@ describe("a link that names a chat", () => {
     await open("/?bot=ranch&message=ranch-1");
     await answerBootstrap(bootstrap);
     expect(conversationReads()).toEqual([
-      "GET /bots/ranch/conversation?start=ranch-1&compactTools=1",
+      "GET /bots/ranch/conversation?start=ranch-1&compactTools=1&livePreviews=1",
     ]);
   });
 
@@ -397,8 +434,8 @@ describe("a link that names a chat", () => {
       "That assistant is no longer available to you.",
     );
     expect(conversationReads()).toEqual([
-      "GET /bots/ranch/conversation?turns=20&compactTools=1",
-      "GET /bots/home/conversation?turns=20&compactTools=1",
+      "GET /bots/ranch/conversation?turns=20&compactTools=1&livePreviews=1",
+      "GET /bots/home/conversation?turns=20&compactTools=1&livePreviews=1",
     ]);
     expect(hint()?.bots).toEqual(["home"]);
   });

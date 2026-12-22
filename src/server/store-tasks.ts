@@ -159,7 +159,8 @@ export class TaskRepository {
         `Task title must be between 1 and ${TASK_LIMITS.titleMax} characters.`,
       );
     const notes = (input.notes ?? "").trim();
-    if (notes.length > TASK_LIMITS.notesMax) throw new InvalidInput("Task notes are too long.");
+    if (notes.length > TASK_LIMITS.notesMax)
+      throw new InvalidInput(`Task notes can be at most ${TASK_LIMITS.notesMax} characters.`);
     const status = input.status ?? "working";
     if (!BOT_TASK_STATUSES.includes(status))
       throw new InvalidInput("New tasks must start as working, needs_input, or ready_for_review.");
@@ -234,7 +235,8 @@ export class TaskRepository {
       const note = `Changes requested: ${patch.feedback.trim().slice(0, TASK_LIMITS.feedbackMax)}`;
       notes = notes ? `${notes}\n\n${note}` : note;
     }
-    if (notes.length > TASK_LIMITS.notesMax) throw new InvalidInput("Task notes are too long.");
+    if (notes.length > TASK_LIMITS.notesMax)
+      throw new InvalidInput(`Task notes can be at most ${TASK_LIMITS.notesMax} characters.`);
     const status = patch.reopen ? "working" : (patch.status ?? existing.status);
     if (!TASK_STATUSES.includes(status)) throw new InvalidInput("Unsupported task status.");
     if (status === "done" && !actor.allowComplete)

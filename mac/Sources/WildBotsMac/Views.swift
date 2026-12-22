@@ -25,6 +25,7 @@ enum ActivityText {
     switch status {
     case .linked: return "Connected"
     case .connecting: return "Connecting…"
+    case .sleeping: return "Not connected: this Mac is going to sleep."
     case .retrying(let at, let reason): return "\(reason) Retrying \(at.formatted(.relative(presentation: .numeric)))."
     case .stopped(let reason): return reason
     case .unlinked(let reason): return reason ?? (linked ? "Not connected" : "Not linked")
@@ -37,7 +38,11 @@ struct MenuContent: View {
   @Environment(\.openWindow) private var openWindow
 
   var body: some View {
-    Text(ActivityText.status(model.status, linked: model.isLinked))
+    let paused = model.isLinked && model.policy.paused
+    if paused { Text("Assistants are paused") }
+    // "Connected" alone would read as "assistants can use this Mac".
+    if !(paused && model.status == .linked) { Text(ActivityText.status(model.status, linked: model.isLinked)) }
+    if let version = model.updateVersion { Text("Update available: version \(version)") }
     if model.activeCount > 0 { Text("\(model.activeCount) action\(model.activeCount == 1 ? "" : "s") running") }
     Divider()
     if model.isLinked {
@@ -102,6 +107,9 @@ struct LinkView: View {
           LabeledContent("Household", value: credential.server)
           LabeledContent("Status", value: ActivityText.status(model.status, linked: true))
           if model.policy.paused { Label("Assistants are paused.", systemImage: "pause.circle") }
+          if let version = model.updateVersion {
+            Label("Update available: version \(version)", systemImage: "arrow.down.circle")
+          }
         }
         Section {
           if case .stopped = model.status { Button("Reconnect") { model.reconnect() } }
@@ -192,7 +200,7 @@ struct AssistantsView: View {
               set: { model.setAbility(ability, $0, for: grant.assistantId) }))
           }
           Toggle("Also when unattended", isOn: Binding(get: { grant.unattended }, set: { model.setUnattended($0, for: grant.assistantId) }))
-            .help("Allow these in scheduled and messaging runs, when nobody is in a WildBots chat with the assistant.")
+            .help("Allow these in scheduled and messaging runs, when nobody is in a WildBots chat with the assistant. A routine also needs its own permission to make changes before it can run commands or write files.")
           Button("Remove \(grant.assistantName)", role: .destructive) { model.removeAssistant(grant.assistantId) }
         } header: {
           Text("\(grant.assistantName) (\(grant.assistantId))")
@@ -248,9 +256,9 @@ struct ActivityView: View {
             Spacer()
             Text(entry.at.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
           }
-          Text("\(ActivityText.verb(entry.action)) \(entry.detail)").lineLimit(3).textSelection(.enabled)
+          Text(headline(entry)).lineLimit(3).textSelection(.enabled)
           HStack {
-            Text(entry.outcome == "ok" ? (entry.note ?? "Done") : "\(entry.outcome): \(entry.note ?? "")")
+            Text(result(entry))
               .font(.caption).foregroundStyle(entry.outcome == "ok" ? Color.secondary : Color.orange)
             if let ability = entry.allowSuggestion, !(model.policy.grant(for: entry.assistantId)?.abilities.contains(ability) ?? false) {
               Spacer()
@@ -263,6 +271,16 @@ struct ActivityView: View {
     }
     .navigationTitle("Activity")
     .toolbar { Button("Clear") { model.clearActivity() }.disabled(model.activity.isEmpty) }
+  }
+
+  private func headline(_ entry: ActivityEntry) -> String {
+    if let wanted = entry.requestedAbility { return "Asked to \(ActivityText.ability(wanted))" }
+    return "\(ActivityText.verb(entry.action)) \(entry.detail)"
+  }
+
+  private func result(_ entry: ActivityEntry) -> String {
+    if entry.requestedAbility != nil { return "Not allowed. Nothing ran." }
+    return entry.outcome == "ok" ? (entry.note ?? "Done") : "\(entry.outcome): \(entry.note ?? "")"
   }
 }
 

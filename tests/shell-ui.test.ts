@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, Profiler } from "react";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
 import { ShortcutsDialog } from "../src/app/ShortcutsDialog";
@@ -23,6 +23,7 @@ import {
   typeInto,
   type Mount,
 } from "./ui-harness";
+import { loadBotMenu } from "../src/app/BotMenu";
 
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest(
@@ -61,6 +62,11 @@ const capabilities = Object.fromEntries(
 let boot: Bootstrap;
 let conversation: Conversation;
 let mount: Mount;
+
+// The menu code arrives with the page here. bot-menu-ui covers gestures that beat it.
+beforeAll(async () => {
+  await loadBotMenu();
+});
 
 beforeEach(() => {
   seen.onCommit = undefined;
@@ -605,7 +611,7 @@ describe("status dock", () => {
     };
     await render();
     const dock = mount.container.querySelector(".status-dock")!;
-    expect(dock.textContent).toContain("2 decisions waiting");
+    expect(dock.textContent).toContain("2 things need you");
     await act(async () =>
       [...dock.querySelectorAll("button")]
         .find((button) => button.textContent === "Review")!
@@ -1367,6 +1373,106 @@ describe("household navigation", () => {
     expect(panel.isConnected).toBe(false);
   });
 
+  it("offers Undo after Mark done, restoring the status, and says when the task changed meanwhile", async () => {
+    const task = {
+      id: "feed",
+      botId: "shared",
+      title: "Order feed",
+      notes: "",
+      revision: 3,
+      status: "ready_for_review",
+      updatedAt: "2026-10-01T12:00:00Z",
+    };
+    const fallback = vi.mocked(api).getMockImplementation()!;
+    let open = [task];
+    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+      if (path.startsWith("/today"))
+        return {
+          events: [],
+          items: [],
+          unavailableBots: [],
+          generatedAt: new Date().toISOString(),
+          tasks: open,
+        } as T;
+      return fallback(path, options) as Promise<T>;
+    });
+    let stale = false;
+    vi.mocked(write).mockImplementation(async <T>(path: string, body: unknown) => {
+      if (path !== "/tasks/feed") throw new Error(`Unexpected write ${path}`);
+      const change = body as { revision: number; status?: string; reopen?: true };
+      if (stale && change.reopen) throw new ApiError("This task changed. Refresh it.", 409);
+      const status = change.reopen ? "working" : change.status!;
+      const saved = { ...task, revision: change.revision + 1, status };
+      open = status === "done" ? [] : [saved];
+      return { task: saved } as T;
+    });
+    const patches = () => vi.mocked(write).mock.calls.map(([, body]) => body);
+    const toast = () => mount.container.querySelector(".toast");
+    await render();
+    await click("Today", mount.container.querySelector('[aria-label="Household"]')!);
+    await loaded();
+    await click("Mark done");
+    expect(toast()?.textContent).toContain("Marked done: Order feed");
+    await act(async () => toast()!.querySelector<HTMLButtonElement>(".toast-undo")!.click());
+    await loaded();
+    expect(patches()).toEqual([
+      { revision: 3, status: "done" },
+      { revision: 4, reopen: true },
+      { revision: 5, status: "ready_for_review" },
+    ]);
+    expect(mount.container.querySelector("#today-task-feed")).not.toBeNull();
+
+    stale = true;
+    await click("Mark done");
+    await act(async () => toast()!.querySelector<HTMLButtonElement>(".toast-undo")!.click());
+    await loaded();
+    expect(toast()?.textContent).toContain("Couldn't undo. This task changed. Refresh it.");
+    expect(toast()?.querySelector(".toast-undo")).toBeNull();
+  });
+
+  it("opens an output as its own view on a phone and backs out to the same place in the list", async () => {
+    stubMatchMedia(true);
+    const fallback = vi.mocked(api).getMockImplementation()!;
+    vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
+      if (path.startsWith("/deliverables"))
+        return {
+          items: ["Map", "Ticket"].map((title) => ({
+            id: title,
+            botId: "shared",
+            title,
+            kind: "file",
+            botName: "Shared",
+            messageId: "answer",
+          })),
+        } as T;
+      return fallback(path, options) as Promise<T>;
+    });
+    await render();
+    await click("Outputs", mount.container.querySelector('[aria-label="Household"]')!);
+    await loaded();
+    const outputs = mount.container.querySelector<HTMLElement>(".outputs-panel")!;
+    Object.defineProperty(outputs, "scrollTop", { configurable: true, writable: true, value: 120 });
+    const ticket = () => outputs.querySelectorAll<HTMLButtonElement>(".outputs-item")[1]!;
+    const heading = () => outputs.querySelector<HTMLElement>(".outputs-preview h2");
+
+    await act(async () => ticket().click());
+    expect(document.activeElement).toBe(heading());
+    expect(heading()?.textContent).toBe("Ticket");
+    expect(outputs.scrollTop).toBe(0);
+    await click("Back to list", outputs);
+    expect(document.activeElement).toBe(ticket());
+    expect(outputs.scrollTop).toBe(120);
+
+    // The system Back takes the same step and stays on Outputs.
+    await act(async () => ticket().click());
+    await act(async () =>
+      window.dispatchEvent(new PopStateEvent("popstate", { state: { wbDepth: 0 } })),
+    );
+    expect(document.activeElement).toBe(ticket());
+    expect(outputs.scrollTop).toBe(120);
+    expect(new URL(location.href).searchParams.get("view")).toBe("outputs");
+  });
+
   it("returns through Outputs to Today with selection, filter, scroll and focus intact", async () => {
     const fallback = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation(async <T>(path: string, options?: RequestInit) => {
@@ -1419,6 +1525,32 @@ describe("household navigation", () => {
     await loaded();
     expect(mount.container.querySelector(".view-tabs [aria-pressed=true]")?.textContent).toBe(
       "Automations",
+    );
+    const title = () => mount.container.querySelector(".chat-header h1")?.textContent;
+    const current = () =>
+      [...mount.container.querySelectorAll('.bot-rail [aria-current="page"]')].map(
+        (node) => node.getAttribute("aria-label") ?? node.textContent?.trim(),
+      );
+    expect(title()).toBe("Automations");
+    expect(current()).toEqual(["Automations"]);
+
+    // Search is Search, not wherever Automations left the panel, including after another page.
+    await act(async () =>
+      mount.container.querySelector<HTMLButtonElement>('[aria-label="Search & saved"]')!.click(),
+    );
+    await loaded();
+    expect(title()).toBe("Search & saved");
+    expect(current()).toEqual(["Search & saved"]);
+    await click("Automations", mount.container.querySelector('[aria-label="Household"]')!);
+    await loaded();
+    await click("Today", mount.container.querySelector('[aria-label="Household"]')!);
+    await loaded();
+    await act(async () =>
+      mount.container.querySelector<HTMLButtonElement>('[aria-label="Search & saved"]')!.click(),
+    );
+    await loaded();
+    expect(mount.container.querySelector(".view-tabs [aria-pressed=true]")?.textContent).toBe(
+      "Search",
     );
   });
 });

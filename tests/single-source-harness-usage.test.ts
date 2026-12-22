@@ -1,3 +1,4 @@
+import { quietLog } from "../src/server/logging.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -436,6 +437,7 @@ describe("1. Provider credential & key-validation single source", () => {
       operation: "list",
       profile: "alpha",
       refresh: true,
+      canManageHousehold: true,
     })) as { connections: Array<{ id: string; status: string; detail: string }> };
     const openrouterConn = catalog.connections.find((c) => c.id === "key:openrouter");
     expect(openrouterConn?.status).toBe("connected");
@@ -683,6 +685,7 @@ describe("2. Usage metering & Usage UI single source", () => {
     const store = new Store(":memory:");
     cleanups.push(() => store.close());
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "b1",
       inputTokens: 10,
       outputTokens: 5,
@@ -710,7 +713,7 @@ describe("2. Usage metering & Usage UI single source", () => {
           const emit = listeners.get(spec.sessionKey);
           queueMicrotask(() => {
             emit?.({ type: "turn.started", turnId: input.turnId });
-            if (input.text === "delta-only") {
+            if (input.text.endsWith("delta-only")) {
               emit?.({
                 type: "usage.reported",
                 turnId: input.turnId,
@@ -1057,6 +1060,7 @@ describe("3. Routine schedules & noAgent validation", () => {
     });
 
     const service = createNativeRoutinesService({
+      log: quietLog,
       store,
       runtimeId: "harness",
       assertOpen: () => {},

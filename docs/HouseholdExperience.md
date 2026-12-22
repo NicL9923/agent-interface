@@ -23,10 +23,21 @@ Privacy keeps a personal assistant out of other members' everyday UI; it is not 
 - After deletion, a former sender can still look up receipts for their own messages.
 - Assistants on the same host without per-user isolation share the service account's OS access.
 
+## Signed-out model accounts
+
+When a model account is signed out, WildBots sends one **Reconnect** alert to its owner, or to
+`INTEGRATION_ADMINS` for a household account or the shared assistants' sign-in, which every admin
+manages. It runs the account check after a turn fails to sign
+in, and daily for accounts that enabled routines use. A network error or rate limit never counts
+as signed out. Reconnecting closes the alert.
+
 ## Main assistant
 
 Choose or create your own personal assistant as **Main**. The picker offers conversion
-for shared or unowned assistants. Dismiss the suggestion or use **Make main** in details.
+for shared or unowned assistants, marks the current one, and leaves out topic channels; a channel
+that is already Main keeps working until you switch. Changing or clearing Main first says what
+turns off and offers to keep check-ins and the morning brief on. Dismiss the suggestion or use
+**Make main** in details.
 Main appears first on home, in the command palette and in iPad's switcher, where **Ask**
 adds a draft. Deletion, sharing or losing access clears Main. Sharing requires confirmation
 and stops check-ins before others gain access.
@@ -36,7 +47,8 @@ and stops check-ins before others gain access.
 **Check in with me** (off by default) runs one managed interval routine named Check-ins every 1
 to 4 hours (default 2). The scheduler skips checks and deliveries from 10 PM until 7 AM
 in the member's timezone. Checks consider due follow-ups and the last three alerts delivered
-in 24 hours to avoid repeating news. The assistant replies `[SILENT]` when nothing needs attention. Silent, failed, or stopped
+in 24 hours to avoid repeating news, plus saved notes and new messages. Nothing new or due means
+no model call. The assistant replies `[SILENT]` when nothing needs attention. Silent, failed, or stopped
 check-ins send no notification, unread dot, or Today entry (failed check-ins show a run card in
 chat; non-silent ones post a message). Check-ins do not appear in Today's scheduled work.
 
@@ -48,7 +60,7 @@ enforces them with `assertNotManaged` (refusing edits, pauses, or deletes from r
 
 ### Hand-offs
 
-Every assistant is enforced against its own `delegationPolicy` roster: a personal assistant sees
+Each hand-off is checked against who the sender may reach: a personal assistant sees
 its owner's personal assistants plus shared assistants; a shared or unowned assistant sees only
 shared assistants. Another member's personal assistant is never listed or reachable.
 
@@ -56,10 +68,17 @@ A main assistant's routines post only in its own chat (`ownChatOnly`); routines
 targeting a group chat or another destination are refused, and an assistant
 cannot be made main while any routine posts outside its own chat.
 
-The main assistant delegates specialist work with `message_bot`. Hand-offs to a shared assistant
-prompt the member first ("Send this to Ranch Hand? Everyone in the household can read its chat")
-and send only on **Send it**; hand-offs to the member's own personal assistants need no approval.
+The main assistant delegates specialist work with `message_bot`. From any personal assistant, a
+hand-off to a shared one shows its owner a card ("Send this to Ranch Hand? Everyone in the
+household can read its chat") and sends only on **Send it**. With nobody present it is refused.
+Hand-offs to the member's own personal assistants need no approval.
 Transcripts render hand-offs as agent-exchange cards with **Open \<Name\>'s chat** when visible.
+
+A turn that came from a member's personal assistant stays that member's, even through further
+hand-offs. Others see only that a private message arrived, and nothing it said or did. They cannot
+change or cancel it while it is queued, their messages wait instead of steering it, and no later
+turn of theirs is given its text. Saved lists, tasks and reminders stay household-visible. See
+`src/server/turn-privacy.ts`.
 
 ## Today
 
@@ -68,16 +87,29 @@ since you last caught up, and recent attachments. **Mark caught up** advances th
 marker across web and iOS using the page's durable event frontier so late-arriving completions
 stay unread; marking a page loads the next when more wait.
 
-Jump to decisions, due follow-ups or recap results. A due task counts only under follow-ups.
-**Show more open tasks** continues past the first 50. **Ready to review** keeps email drafts and calendar proposals
+**Needs you** comes first: confirmations, questions, sign-ins, tasks waiting on you, drafts to
+review and memory proposals, counted once, even when a follow-up is also due. Failed, interrupted
+and unreachable assistants are **Problems**, not decisions. Due follow-ups and other tasks follow.
+**Show more open tasks** continues past the first 50. Email drafts and calendar proposals stay
 linked to their original replies. An explicit email revision replaces its predecessor and shows
 changes. **Mark reviewed** clears only your copy across devices. It sends nothing and creates
 no event. **Mark caught up** leaves outstanding reviews alone. Older proposals appear gradually
-as Today indexes previous chats. The morning brief uses the scheduled timezone's current date.
+as Today indexes previous chats. The morning brief uses the scheduled timezone's current date and
+includes that person's reminders due today or earlier and still open.
 
 Unreachable assistants show unknown activity while keeping loaded results visible with a stale
 notice. Today refreshes every 30 seconds while open and active (and once on return; pull to
 refresh on iOS), skipping unchanged bodies via ETag.
+
+## Lists
+
+Named lists the whole household sees and changes, starting with **Groceries**: items show who
+added and checked them, with **Undo** for removing, clearing checked and deleting a list.
+Checklist cards offer **Save to a list**; checks on the card itself stay private. Screens refresh
+every 5 seconds while open.
+
+Assistants read and add for whoever asked. Unattended runs without **Let this routine sign in
+and make changes** can only read. Removed and checked items age out with history.
 
 ## Drafts and search
 
@@ -131,6 +163,11 @@ assistant memory is visible only to its owner. Saved edits take effect at the ne
 When space runs short, matching words in your question or scheduled follow-up titles help select
 relevant facts. Shared personal memory includes only active user facts from participating personal
 assistants with the same owner.
+
+Tool-free reviews read new messages in batches and propose changes, skipping ideas a person turned
+down. Usage shows tokens by source. Managers can cap monthly background tokens (off by default):
+routines, check-ins, briefs and learning then pause until next month (UTC). Chats and manual runs
+continue.
 
 ## Confirmations, questions and steering
 
@@ -232,6 +269,17 @@ New routines and recipes start paused. Choose a day, time and timezone, or use *
 for other schedules. The server previews the schedule before saving. Turn on **Run on
 schedule** to see the next runs. Personal assistants deliver only to their owner.
 
+Unattended runs fill no saved logins and get only custom MCP servers whose every tool is
+marked read-only, unless **Let this routine sign in and make changes** is on. The owner or,
+for shared assistants, a household administrator turns it on. Anyone else who changes what the
+routine does or where it goes turns it off, as does a change of who the assistant belongs to.
+Handoffs and group replies inherit it. WildBots tools work only while a session is answering. It
+is not a sandbox: shell, keys and signed-in pages remain.
+
+Check-ins and the morning brief have the same switch in the assistant's details, off by default.
+Unattended work of a member with [Google connected](Integrations.md#google-calendar-and-gmail) may
+only look at the shared computer while the switch is off.
+
 **Run now** delivers results as usual. It replaces a one-time run and leaves recurring
 schedules unchanged. The receipt survives restarts. If the outcome is unknown, check the
 run status before starting another run.
@@ -244,10 +292,17 @@ run status before starting another run.
   the task and notes in chat. Edits and **Reopen** only update tracking. The sender can retry
   unconfirmed or failed assignments from Today without adding feedback twice.
   Schedule, change or clear a follow-up in Today. Follow-ups appear when due and inform the
-  assistant's enabled check-ins and morning brief. For an exact-time alert, use an alarm.
+  assistant's enabled check-ins and morning brief. For an exact-time alert, add a reminder in Today
+  or ask an assistant.
 - **Memory & skills:** Assistant settings > **Memory & learning** manages editable SQLite memory
   and skills injected into the assistant's system prompt.
-- **Routine Advanced options:** select skills, provider/model pin, toolsets, scripts, script-only
-  mode (skips the script's model call, though chat delivery still runs a model turn),
+- **Routine Advanced options:** select skills, provider/model pin, scripts, script-only
+  mode (no model runs; the script's output is posted as it is),
   quiet hours, missed-run policy, and context from the same assistant's other routines (cycles and
-  cross-assistant sources are refused).
+  cross-assistant sources are refused). After downtime, a routine up to 15 minutes late still
+  runs unless quiet hours began. Older work follows its missed-run policy. A run that never starts
+  is recorded as **Didn't run** and alerts, unless quiet hours would have held it
+  or a stopped run covered it. Interrupted runs alert without rerunning. A group chat that
+  can't take a post is named on the run. A run posts to the chats it started with, less any
+  removed since. An owner with Google connected can't share the assistant while its routine
+  runs.

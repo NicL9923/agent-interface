@@ -149,6 +149,16 @@ export class ManagedBotRepository {
         assertCredentialPolicy(normalized, credential, { kind: "configure" });
       }
 
+      // A routine's permission to act unattended was given for the people the assistant then
+      // belonged to, and for the logins it could then reach. Whoever takes it over decides again.
+      this.db
+        .prepare(
+          `UPDATE native_routines SET unattended_actions=0 WHERE bot_id=? AND EXISTS(
+             SELECT 1 FROM managed_bots WHERE id=?
+             AND (shared<>? OR (shared=0 AND owner_id<>?)))`,
+        )
+        .run(normalized.id, normalized.id, Number(normalized.shared), normalized.ownerId);
+
       const now = Date.now();
       const row = this.db
         .prepare(
@@ -211,6 +221,22 @@ export class ManagedBotRepository {
         updatedAt: now,
       });
     });
+  }
+
+  /** What each harness last answered to its availability probe, as `saveHarnessProbes` wrote it. */
+  harnessProbes(): string | undefined {
+    const row = this.db.prepare("SELECT value FROM metadata WHERE key='harness_probes'").get() as
+      | { value: string }
+      | undefined;
+    return row?.value;
+  }
+
+  saveHarnessProbes(value: string): void {
+    this.db
+      .prepare(
+        "INSERT INTO metadata(key,value) VALUES('harness_probes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(value);
   }
 
   listCredentials(): CredentialRecord[] {
@@ -276,6 +302,7 @@ export class ManagedBotRepository {
           credential.createdAt ?? now,
           credential.updatedAt ?? now,
         ) as CredentialRow;
+      if (row.lastState === "connected") this.closeCredentialIncident(row.id);
       return readCredential(row);
     });
   }
@@ -298,7 +325,21 @@ export class ManagedBotRepository {
         checkedAt,
         id,
       ) as CredentialRow | undefined;
+    if (row?.lastState === "connected") this.closeCredentialIncident(id);
     return row && readCredential(row);
+  }
+
+  /** Starts a sign-out incident. False when one is already open, so the person has been told. */
+  openCredentialIncident(id: string, since: number): boolean {
+    return (
+      this.db
+        .prepare("INSERT OR IGNORE INTO credential_incidents(credential_id,since) VALUES(?,?)")
+        .run(id, since).changes > 0
+    );
+  }
+
+  private closeCredentialIncident(id: string): void {
+    this.db.prepare("DELETE FROM credential_incidents WHERE credential_id=?").run(id);
   }
 
   /** Live (unarchived) bots that reference a credential. */
@@ -319,7 +360,26 @@ export class ManagedBotRepository {
         .get(id);
       if (inUse)
         throw new Conflict("Change the credential on bots that use this one before deleting it.");
+      this.db.prepare("DELETE FROM credential_logins WHERE credential_id=?").run(id);
+      this.closeCredentialIncident(id);
       return this.db.prepare("DELETE FROM bot_credentials WHERE id=?").run(id).changes === 1;
     });
+  }
+
+  /** The Unix account that holds this CLI sign-in, when it was made in one. */
+  loginAccount(credentialId: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT os_user AS osUser FROM credential_logins WHERE credential_id=?")
+      .get(credentialId) as { osUser: string } | undefined;
+    return row?.osUser;
+  }
+
+  setLoginAccount(credentialId: string, osUser: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO credential_logins(credential_id,os_user) VALUES(?,?)
+         ON CONFLICT(credential_id) DO UPDATE SET os_user=excluded.os_user`,
+      )
+      .run(credentialId, osUser);
   }
 }

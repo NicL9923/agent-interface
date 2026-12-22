@@ -169,7 +169,7 @@ async function main(): Promise<void> {
   };
 
   let pending = Buffer.alloc(0);
-  let fatalError: unknown = null;
+  let fatalError: Error | null = null;
 
   const done = new Promise<void>((resolve, reject) => {
     const finish = () => {
@@ -225,7 +225,7 @@ async function main(): Promise<void> {
           nl = pending.indexOf(0x0a);
         }
       } catch (error) {
-        fatalError = error;
+        fatalError = error as Error;
         process.stdin.pause();
         finish();
       }

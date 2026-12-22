@@ -1,6 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import type { HarnessOption, Preferences, PreferencesPatch, Runtime } from "../shared/types.js";
+import type {
+  CheckInSettings,
+  HarnessOption,
+  MorningBriefSettings,
+  Preferences,
+  PreferencesPatch,
+  Runtime,
+} from "../shared/types.js";
 import { applyMergePatch, MERGE_PATCH } from "../shared/merge-patch.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
@@ -32,6 +39,19 @@ export function visiblePreferences(store: Store, userId: string): Preferences {
   const seen = (botId: string) => visible(sharing(botId), userId);
   const main =
     value.mainBotId && mainEligible(sharing(value.mainBotId), userId) ? value.mainBotId : undefined;
+  /** The saved settings plus what their routine is allowed, which lives on the routine. */
+  const managed = <T extends CheckInSettings | MorningBriefSettings>(
+    settings: T,
+    jobs: { userId: string; botId: string; jobId: string }[],
+  ): T => {
+    const job = jobs.find((row) => row.userId === userId && row.botId === main);
+    return {
+      ...settings,
+      enabled: Boolean(main) && settings.enabled,
+      allowUnattendedActions:
+        job !== undefined && store.nativeRoutines.get(job.jobId)?.allowUnattendedActions === true,
+    };
+  };
   return {
     ...value,
     favorites: value.favorites.filter(seen),
@@ -45,11 +65,9 @@ export function visiblePreferences(store: Store, userId: string): Preferences {
       : {}),
     defaultBotId: value.defaultBotId && seen(value.defaultBotId) ? value.defaultBotId : undefined,
     mainBotId: main,
-    ...(value.checkIns
-      ? { checkIns: main ? value.checkIns : { ...value.checkIns, enabled: false } }
-      : {}),
+    ...(value.checkIns ? { checkIns: managed(value.checkIns, store.checkIns.current()) } : {}),
     ...(value.morningBrief
-      ? { morningBrief: main ? value.morningBrief : { ...value.morningBrief, enabled: false } }
+      ? { morningBrief: managed(value.morningBrief, store.checkIns.currentBriefs()) }
       : {}),
   };
 }

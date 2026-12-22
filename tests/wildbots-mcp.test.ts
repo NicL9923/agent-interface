@@ -36,7 +36,7 @@ import {
   type WildbotsMcpOptions,
 } from "../src/server/mcp/wildbots-mcp.js";
 import { memoryToolProvider, wildbotsServer } from "../src/server/native-harness.js";
-import { redactSecrets, SecretRepository, type SecretScope } from "../src/server/store-secrets.js";
+import { SecretRepository, type SecretScope } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 import type { FileRef } from "../src/shared/types.js";
@@ -123,7 +123,12 @@ afterEach(async () => {
 });
 
 async function listen(options: Partial<WildbotsMcpOptions> = {}) {
-  return (server = await createWildbotsMcpServer({ store, secrets, ...options }));
+  return (server = await createWildbotsMcpServer({
+    store,
+    secrets,
+    turnRunning: () => true,
+    ...options,
+  }));
 }
 
 function send(
@@ -412,13 +417,13 @@ describe("WildBots loopback MCP", () => {
   });
 
   it("tells each harness session whether it was opened for a scheduled run", async () => {
-    const seen: (boolean | undefined)[] = [];
+    const seen: [boolean | undefined, boolean | undefined][] = [];
     const mcp = await listen({
       extraToolProviders: [
         {
           listTools: () => [{ name: "who", description: "Who", inputSchema: { type: "object" } }],
           async callTool(ctx) {
-            seen.push(ctx.scheduled);
+            seen.push([ctx.scheduled, ctx.mayAct]);
             return { content: [] };
           },
         },
@@ -426,11 +431,13 @@ describe("WildBots loopback MCP", () => {
     });
     const bot = store.managedBots.getManagedBot(personal.botId)!;
     const server = wildbotsServer(mcp, bot);
-    for (const scheduled of [false, true, undefined]) {
-      const opened = server.open!({
-        sessionKey: `k-${scheduled}`,
-        ...(scheduled === undefined ? {} : { scheduled }),
-      });
+    for (const [scheduled, mayAct] of [
+      [false, true],
+      [true, true],
+      [true, false],
+    ] as const) {
+      const sessionKey = `k-${scheduled}-${mayAct}`;
+      const opened = server.open!({ sessionKey, scheduled, mayAct, ownerOnly: true });
       expect(typeof opened.touch).toBe("function");
       await call(
         await connect({
@@ -441,7 +448,11 @@ describe("WildBots loopback MCP", () => {
         "who",
       );
     }
-    expect(seen).toEqual([false, true, undefined]);
+    expect(seen).toEqual([
+      [false, true],
+      [true, true],
+      [true, false],
+    ]);
   });
 
   it("stops serving an existing session after its bot is shared or changes owner", async () => {
@@ -609,13 +620,19 @@ describe("WildBots mini-vault", () => {
         (await call(session, "secret_get", { name: "house_key" })).result.structuredContent,
       ).toEqual({ value: "synthetic-house-value" });
     }
+    // Values that hold one another, and regular-expression characters, redact whole; one under six characters stays.
+    for (const [name, value] of [
+      ["short", "abcde"],
+      ["inner", "synthetic.*credential"],
+      ["outer", "synthetic.*credential++"],
+    ])
+      secrets.setSecret(botScope(personal.botId), name, value, "alice");
     expect(
-      redactSecrets("abcde synthetic.*credential++ synthetic.*credential", [
-        "abcde",
-        "synthetic.*credential",
-        "synthetic.*credential++",
-      ]),
-    ).toBe("abcde [REDACTED] [REDACTED]");
+      secrets.redactForBot(
+        personal.botId,
+        "abcde synthetic.*credential++ synthetic.*credential synthetic-credential",
+      ),
+    ).toBe("abcde [REDACTED] [REDACTED] synthetic-credential");
     expect(secrets.redactForBot(personal.botId, "seen synthetic-alice-value")).toBe(
       "seen [REDACTED]",
     );
@@ -793,6 +810,69 @@ describe("WildBots MCP callbacks", () => {
       "This assistant's credential is unavailable.",
     );
     expect(sent).toEqual([{ targetBotId: "target", message: "hello [REDACTED]" }]);
+  });
+
+  it.each([
+    ["its own assistant is archived", personal, { archivedAt: 1 }],
+    ["its own assistant gets another owner", personal, { ownerId: "bob" }],
+    ["the assistant it is for is archived", shared, { archivedAt: 1 }],
+    ["the assistant it is for turns private", shared, { ownerId: "bob", shared: false }],
+  ])("sends no handoff when %s while its member decides", async (_case, bot, change) => {
+    const sent: string[] = [];
+    const mcp = await listen({
+      async onMessageBot({ message }) {
+        sent.push(message);
+      },
+    });
+    const asked = deferred<string>();
+    store.confirmations.onChange((item) => {
+      if (item.status === "pending") asked.resolve(item.id);
+    });
+    const session = await connect(mcp.createSessionSpec({ ...personal, scheduled: false }));
+    const pending = call(session, "message_bot", { botId: shared.botId, message: "hello" });
+    const confirmation = await asked.promise;
+    register(bot, change);
+    store.confirmations.decide(personal.botId, confirmation, "approved", "alice");
+    expect((await pending).result.isError).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it("publishes no picture for an assistant archived while it was being drawn", async () => {
+    const provider = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        register(personal, { archivedAt: 1 });
+        const b64_json =
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==";
+        res.end(JSON.stringify({ data: [{ b64_json }] }));
+      });
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    try {
+      const address = provider.address();
+      if (!address || typeof address === "string") throw new Error("No provider address");
+      const created: unknown[] = [];
+      const mcp = await listen({
+        onArtifactCreated: (entry) => created.push(entry),
+        imageGeneration: {
+          files: fileSigner(store.files.fileKeys()),
+          outputDir: join(directory, "generated"),
+          baseUrl: "http://127.0.0.1:" + address.port + "/v1",
+          apiKey: "synthetic-image-key",
+        },
+      });
+      const session = await connect(mcp.createSessionSpec(personal));
+      expect(
+        (await call(session, "image_generate", { prompt: "one red pixel" })).result,
+      ).toMatchObject({
+        isError: true,
+        content: [{ type: "text", text: "This assistant's session is no longer available." }],
+      });
+      expect(created).toEqual([]);
+    } finally {
+      provider.close();
+    }
   });
 
   it("writes and signs images from base64 and same-origin URLs without forwarding API credentials", async () => {
@@ -1046,11 +1126,13 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
         }),
         memoryToolProvider(store.memory),
         createTranscriptMcpTools({
+          presentations: store.presentations,
+          turnOrigin: () => undefined,
           transcripts: store.transcripts,
           redact: (botId, value) => secrets.redactForBot(botId, value),
         }),
         createTaskMcpTools(store.tasks),
-        createConfirmationMcpTools(store.confirmations),
+        createConfirmationMcpTools(store.confirmations, { turnOrigin: () => undefined }),
         createMacMcpTools({
           store,
           relay: {
@@ -1061,6 +1143,7 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
         }),
         createVaultMcpTools({
           secrets,
+          assertSession: () => {},
           browserBridge: unusedBrowserBridge,
           onRequestLogin: async () => {
             throw new Error("Unexpected onRequestLogin call");

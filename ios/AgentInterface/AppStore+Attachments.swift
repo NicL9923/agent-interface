@@ -79,7 +79,7 @@ extension AppStore {
     let task = Task {
       do {
         guard let api else { return }
-        let data = try await api.data(path: "/api/files/\(APIClient.component(file.id))")
+        let data = try await api.file("/api/files/\(APIClient.component(file.id))")
         // A file of up to 20 MB is written for Quick Look off the main actor.
         let url = try await Self.writePreview(data, named: file.name)
         let directory = url.deletingLastPathComponent()

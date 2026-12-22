@@ -146,10 +146,11 @@ extension AppStore {
     let preparation = prepareSelection(id, navigate: navigate)
     await completeSelection(preparation, automatic: session)
   }
-  /// Every read asks for previews of settled tool calls (`compactTools`, as the web's `pageQuery`): a call's long
-  /// arguments and result load whole only when someone opens it (`wholeToolCall`).
+  /// Every read asks for previews of settled tool calls, the running turn's included (`compactTools` and
+  /// `livePreviews`, as the web's `pageQuery`): a call's long arguments and result load whole only when someone
+  /// opens it (`wholeToolCall`).
   func conversationPath(_ id: String, query: String) -> String {
-    "/bots/\(APIClient.component(id))/conversation?\(query)&compactTools=1"
+    "/bots/\(APIClient.component(id))/conversation?\(query)&compactTools=1&livePreviews=1"
   }
   /// `draftLoad` is the draft read opening this chat started alongside it. Whatever this read
   /// brings waits for the draft to settle before it applies. An `automatic` read, one nobody asked for,
@@ -167,6 +168,8 @@ extension AppStore {
     let requestedWindow = windowGeneration
     let query = historyStarts[id].map { "start=\(APIClient.component($0))" }
       ?? "turns=\(Self.historyPageTurns)"
+    // Once open, a chat reads from its first message, which is usually the page it opened with.
+    let opened = historyStarts[id].map { _ in conversationPath(id, query: "turns=\(Self.historyPageTurns)") }
     let asked: Int
     if let ask {
       asked = ask
@@ -193,12 +196,12 @@ extension AppStore {
       && (draftLoad != nil ? !(draft.dirty == true && settled(id)) : !needsCopy())
     do {
       var response: (value: Conversation?, etag: String?) = try await api.changed(
-        conversationPath(id, query: query), since: skippable ? appliedConversationTags[id] : nil)
+        conversationPath(id, query: query), since: skippable ? appliedConversationTags[id] : nil, sameBodyAs: opened)
       await draftLoad?.value
       if response.value == nil, selectedGeneration == selectionGeneration, needsCopy() {
         // The second request is checked too: the app may have left or the network dropped meanwhile.
         if let session, !automaticReadAllowed(in: session) { return }
-        response = try await api.changed(conversationPath(id, query: query), since: nil)
+        response = try await api.changed(conversationPath(id, query: query), since: nil, sameBodyAs: opened)
       }
       guard selectedGeneration == selectionGeneration, requestedWindow == windowGeneration,
         read > appliedConversationRead
@@ -632,16 +635,19 @@ extension AppStore {
   func wholeToolCall(botId: String, messageId: String, callId: String) async throws -> ToolCall {
     let key = ToolCallDetailCache.Key(botId: botId, messageId: messageId, callId: callId)
     if toolCallDetails.generation != generation { toolCallDetails = ToolCallDetailCache(generation: generation) }
-    if let known = toolCallDetails.whole[key] { return known }
+    // A call read by its ID alone is not kept: a later turn may reuse the ID.
+    let saved = Message.savedId(messageId)
+    if saved != nil, let known = toolCallDetails.whole[key] { return known }
     if let read = toolCallDetails.reads[key] { return try await read.value }
     guard let api else { throw ToolCallLoad.failed }
     let made = generation
-    let path = "/bots/\(APIClient.component(botId))/tool-calls/\(APIClient.component(callId))?messageId=\(APIClient.component(messageId))"
+    let query = saved.map { "?messageId=\(APIClient.component($0))" } ?? ""
+    let path = "/bots/\(APIClient.component(botId))/tool-calls/\(APIClient.component(callId))\(query)"
     let read = Task { @MainActor () throws -> ToolCall in try await api.get(path) }
     toolCallDetails.reads[key] = read
     defer { if generation == made { toolCallDetails.reads[key] = nil } }
     let call = try await read.value
-    if generation == made { toolCallDetails.whole[key] = call }
+    if saved != nil, generation == made { toolCallDetails.whole[key] = call }
     return call
   }
   /// What an opened call shows: the call read whole, or why it still shows its preview. Nil when there is nothing to

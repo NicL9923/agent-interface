@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { excerpt, outcomeTitle } from "../../shared/event-copy.js";
+import type { UsageSource } from "../../shared/discovery.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { QueueItem } from "../../shared/queue.js";
 import type {
@@ -15,33 +16,54 @@ import type {
   SubmissionReceipt,
   ToolCall,
 } from "../../shared/types.js";
+import { withRoomNotes, type GroupContinuation } from "../group-coordinator.js";
 import { LiveTools } from "../live-tools.js";
+import { queuePause } from "../queue-pause.js";
 import type { Store } from "../store.js";
 import {
   materializeMcpServers,
   type HarnessDriver,
   type HarnessEvent,
   type HarnessMcpServerSpec,
+  type HarnessSession,
+  type SessionAccess,
+  type UsageCost,
 } from "./driver.js";
 import {
   applyUsageEvent,
-  collectSessionTurn,
+  runTurn,
   createLaunchPolicy,
   createTurnUsage,
   errorText,
   type CollectedTurn,
   type LaunchTarget,
   type TurnUsageAccumulator,
+  retryingLostSession,
 } from "./launch-policy.js";
 import type { NativeVaultService } from "./native-vault.js";
 import type { PromptBuilder } from "./prompt-builder.js";
 import type { StageLogger } from "./runtime-log.js";
+import {
+  turnReference,
+  type TurnFailure,
+  type TurnFailures,
+  type TurnFailureStage,
+} from "./turn-failure.js";
 import {
   buildTurnDeltaPrefix,
   listMissedMessages,
   type DynamicContextSnapshot,
 } from "./session-context.js";
 import type { HarnessSessionCoordinator } from "./session-coordinator.js";
+import {
+  createTurnWatchdog,
+  DEFAULT_TURN_IDLE_TIMEOUT_MS,
+  DEFAULT_TURN_TOOL_IDLE_TIMEOUT_MS,
+  DEFAULT_TURN_TOOL_TIMEOUT_MS,
+  TurnTimeoutError,
+  type TurnWatchdog,
+} from "./turn-watchdog.js";
+import { provenanceTag, queuedOrigin, type HandoffProvenance } from "../turn-privacy.js";
 import type { createWorkspaceFileStore } from "./workspace-files.js";
 
 type LaunchPolicy = ReturnType<typeof createLaunchPolicy>;
@@ -51,8 +73,11 @@ export interface HarnessTurnUsage {
   botId: string;
   runId?: string | null;
   model?: string | null;
+  source: UsageSource;
   inputTokens: number;
+  cachedInputTokens: number;
   outputTokens: number;
+  cost?: UsageCost;
   contextTokens?: number | null;
   contextWindow?: number | null;
 }
@@ -84,12 +109,18 @@ export type ActiveTurn = {
   progressSeq: number;
   emittedProgressPrefix: string;
   lastProgress?: { id: string; rawText: string };
+  /** How the current attempt was launched. */
+  target?: LaunchTarget;
+  /** An interim row whose text became the reply, removed when the reply is saved. */
+  promotedProgressId?: string;
   usage: TurnUsageAccumulator;
   usageFlushed: boolean;
   tools: LiveTools;
   artifacts: Map<string, FileRef>;
   unattachedArtifacts: Set<string>;
   questions: Map<string, PendingQuestion>;
+  /** What was asked by each question that closed without an answer, to tell the person. */
+  unanswered: string[];
   activity: Activity;
   terminal?: Terminal;
   stopping?: boolean;
@@ -101,8 +132,7 @@ export type ActiveTurn = {
   resumedSession?: boolean;
   resumeFallbackAttempted?: boolean;
   syncedSnapshot?: DynamicContextSnapshot;
-  idleTimer?: ReturnType<typeof setTimeout>;
-  idlePaused?: boolean;
+  watchdog?: TurnWatchdog;
 };
 
 export type GroupTurn = {
@@ -111,12 +141,17 @@ export type GroupTurn = {
   onEvent?: (event: HarnessEvent) => void;
 };
 
-/** Default inactivity watchdog timeout (ms) before a wedged interactive turn is interrupted and retired. */
-export const DEFAULT_TURN_IDLE_TIMEOUT_MS = 12 * 60_000;
-
 const HANDOFF_DEPTH_RE = /^handoff:d(\d+):/;
 
 export const userMessageId = (item: { id: string }) => `harness-user-${item.id}`;
+
+/** A handoff carries, in its request ID, whether the sending work was allowed to act. */
+/** The parts of `SessionAccess` a caller of unattended work decides. */
+export type WorkAccess = Pick<SessionAccess, "mayAct" | "ownerOnly">;
+
+export const handoffRequestId = (depth: number, mayAct: boolean, provenance: HandoffProvenance) =>
+  `handoff:d${depth}:${mayAct ? "act:" : ""}${provenanceTag(provenance)}${randomUUID()}`;
+const ACTING_HANDOFF_RE = /^handoff:d\d+:act:/;
 
 export function parseHandoffDepth(requestId: string): number {
   const match = HANDOFF_DEPTH_RE.exec(requestId);
@@ -145,6 +180,7 @@ function stripEmittedProgressPrefix(text: string, prefix: string): string {
 }
 
 const nowIso = () => new Date().toISOString();
+const MAX_SAVE_RETRY_MS = 60_000;
 
 export interface TurnEngineOptions {
   store: Store;
@@ -158,7 +194,7 @@ export interface TurnEngineOptions {
   nativeVault: NativeVaultService;
   prepareMcpServersFor: (
     bot: ManagedBotRecord,
-    enabledNames?: readonly string[],
+    access: { mayAct: boolean },
   ) => Promise<HarnessMcpServerSpec[]>;
   getBot: (botId: string) => ManagedBotRecord | undefined;
   isClosed: () => boolean;
@@ -173,9 +209,13 @@ export interface TurnEngineOptions {
   rosterChanged: () => void;
   onTurnUsage?: (entry: HarnessTurnUsage) => void;
   logStage: StageLogger;
-  /** Inactivity watchdog timeout (ms) for interactive turns. Default 12 minutes. */
+  failures: TurnFailures;
+  /** Silence allowed in an interactive turn with no tool running. Default 12 minutes; 0 disables. */
   idleTimeoutMs?: number;
 }
+
+const RECORD_KEEPING_PROMPT =
+  "You keep records for a household assistant. Do exactly what the message asks and answer only in the form it asks for. You have no tools.";
 
 export function createTurnEngine({
   store,
@@ -201,9 +241,18 @@ export function createTurnEngine({
   rosterChanged,
   onTurnUsage,
   logStage,
+  failures,
   idleTimeoutMs = DEFAULT_TURN_IDLE_TIMEOUT_MS,
 }: TurnEngineOptions) {
   const collectedTurns = new Map<string, CollectedTurn>();
+  /** Turns that ended but are not saved yet, by assistant. */
+  const unsaved = new Map<
+    string,
+    { kind: Outcome; runId: string; endedAt: string; save: () => void }
+  >();
+  const retries = new Map<string, { delay: number; timer?: ReturnType<typeof setTimeout> }>();
+  /** Assistants a person asked to send now, kept while a failed write holds that up. */
+  const askedFor = new Set<string>();
   const eventId = (runId: string) =>
     runId.startsWith(eventPrefix) ? runId : `${eventPrefix}${runId}`;
   const active = (botId: string) => coordinator.active(botId);
@@ -212,6 +261,15 @@ export function createTurnEngine({
     const current = active(bot.id);
     if (current) return { ...current.activity };
     if (isClosed() || !launchPolicy.driverFor(bot)) return { state: "disconnected" };
+    const held = unsaved.get(bot.id);
+    if (held) {
+      return {
+        state: held.kind === "interrupted" ? "interrupted" : "failed",
+        runId: held.runId,
+        updatedAt: held.endedAt,
+        reference: turnReference(held.runId),
+      };
+    }
     const last = store.queue.latestSettlement(bot.id);
     if (last?.status === "interrupted") {
       const runId = last.runId ?? undefined;
@@ -219,6 +277,7 @@ export function createTurnEngine({
       return {
         state: outcome === "failed" ? "failed" : "interrupted",
         runId,
+        ...(runId && { reference: turnReference(runId) }),
         updatedAt: new Date(last.at).toISOString(),
       };
     }
@@ -282,8 +341,12 @@ export function createTurnEngine({
     if (seq !== undefined && seq > turn.lastWrittenSeq) turn.lastWrittenSeq = seq;
   }
 
+  const sourceOf = (turn: ActiveTurn): UsageSource =>
+    turn.item.senderId.startsWith("bot:") ? "handoff" : "chat";
+
   function emitTurnUsage(
     botId: string,
+    source: UsageSource,
     runId: string | null,
     model: string | null,
     usage: TurnUsageAccumulator,
@@ -293,8 +356,11 @@ export function createTurnEngine({
       botId,
       runId,
       model,
+      source,
       inputTokens: usage.inputTokens,
+      cachedInputTokens: usage.cachedInputTokens,
       outputTokens: usage.outputTokens,
+      cost: usage.cost,
       contextTokens: usage.contextTokens ?? null,
       contextWindow: usage.contextWindow ?? null,
     };
@@ -332,27 +398,23 @@ export function createTurnEngine({
     nativeVault.hasPending(turn.bot.id) ||
     store.confirmations.listPendingForBots([turn.bot.id], 1).length > 0;
 
-  function clearIdleTimer(turn: ActiveTurn) {
-    if (turn.idleTimer !== undefined) {
-      clearTimeout(turn.idleTimer);
-      turn.idleTimer = undefined;
-    }
+  function failureOf(turn: ActiveTurn, stage: TurnFailureStage, reason: string): TurnFailure {
+    return {
+      botId: turn.bot.id,
+      runId: turn.runId,
+      driver: turn.driver.id,
+      model: turn.model ?? turn.bot.model,
+      credentialId: turn.target?.credentialId,
+      stage,
+      reason,
+    };
   }
 
-  function onIdleTimeout(turn: ActiveTurn) {
+  function onTurnTimeout(turn: ActiveTurn, expired: TurnTimeoutError) {
     const botId = turn.bot.id;
     if (isClosed() || turn.stopping || active(botId) !== turn) return;
     turn.stopping = true;
-    clearIdleTimer(turn);
-    logStage(
-      "warn",
-      {
-        botId,
-        stage: "turn.idle_timeout",
-        error: new Error(`Turn ${turn.runId} idle for ${idleTimeoutMs}ms`),
-      },
-      "Turn timed out waiting for harness activity",
-    );
+    failures.turn(failureOf(turn, "timeout", expired.message));
     const session = turn.sessionId ? coordinator.session(botId) : undefined;
     if (session) {
       try {
@@ -381,40 +443,45 @@ export function createTurnEngine({
     });
   }
 
-  function scheduleIdleTimer(turn: ActiveTurn) {
-    clearIdleTimer(turn);
+  function watchTurn(turn: ActiveTurn) {
     if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return;
-    if (isClosed() || turn.stopping || active(turn.bot.id) !== turn) return;
-    const timer = setTimeout(() => {
-      turn.idleTimer = undefined;
-      if (isClosed() || turn.stopping || active(turn.bot.id) !== turn) return;
-      if (isAwaitingHuman(turn)) {
-        // Keep the turn alive while waiting on a person and grant a full fresh window once answered.
-        turn.idlePaused = true;
-        scheduleIdleTimer(turn);
-        return;
-      }
-      if (turn.idlePaused) {
-        turn.idlePaused = false;
-        scheduleIdleTimer(turn);
-        return;
-      }
-      onIdleTimeout(turn);
-    }, idleTimeoutMs);
-    timer.unref?.();
-    turn.idleTimer = timer;
+    turn.watchdog = createTurnWatchdog({
+      limits: {
+        idleMs: idleTimeoutMs,
+        toolIdleMs: DEFAULT_TURN_TOOL_IDLE_TIMEOUT_MS,
+        toolMs: DEFAULT_TURN_TOOL_TIMEOUT_MS,
+      },
+      isWaiting: () => isAwaitingHuman(turn),
+      onExpire: (expired) => onTurnTimeout(turn, expired),
+    });
   }
 
-  function resetIdleTimer(turn: ActiveTurn) {
-    turn.idlePaused = false;
-    scheduleIdleTimer(turn);
+  function unansweredNote(turn: ActiveTurn): Message {
+    const asked = turn.unanswered.map((question) => `"${excerpt(question, 200)}"`).join(" and ");
+    return {
+      id: `harness-unanswered-${turn.runId}`,
+      runId: turn.runId,
+      role: "system",
+      text: `The assistant stopped waiting for an answer to ${asked}. If it still matters, send your answer as a message.`,
+      ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
+      createdAt: nowIso(),
+    };
   }
 
-  function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
+  /** Closes a question that can no longer be answered. */
+  function dropQuestion(turn: ActiveTurn, id: string): boolean {
+    const pending = turn.questions.get(id);
+    if (!pending) return false;
+    turn.questions.delete(id);
+    turn.unanswered.push(pending.request.detail ?? pending.request.title);
+    if (!turn.questions.size && turn.activity.state === "waiting")
+      turn.activity.state = nativeVault.hasPending(turn.bot.id) ? "blocked" : "working";
+    return true;
+  }
+
+  /** The rows that close a turn: the reply, and any tool that never reported a result. */
+  function closingRows(turn: ActiveTurn, kind: Outcome) {
     const botId = turn.bot.id;
-    if (active(botId) !== turn) return;
-    clearIdleTimer(turn);
-    turn.redactStream = undefined;
     // Flush held-back trailing non-secret text only on normal completion; interrupted or failed turns
     // keep withheld trailing prefixes out of the transcript so a cut-off secret prefix is never saved.
     turn.reply.text =
@@ -458,66 +525,165 @@ export function createTurnEngine({
           error: "Tool execution ended before it reported a result.",
         }),
       );
-    appendForTurn(turn, [
+    const rows = [
       ...unfinishedTools,
       ...(reply.text || reply.reasoning || reply.files?.length ? [reply] : []),
-    ]);
-    if (kind === "completed") {
-      // Only a completed turn proves the live session took in this turn's memory, task, and
-      // missed-message deltas. A failed or interrupted one leaves them to be sent again.
-      // The watermark stops below the first row that landed mid-turn from outside the turn,
-      // such as a routine delivery, so the next turn still replays it; this turn's own rows
-      // above the watermark are skipped by run ID instead.
-      // A fallback session advances in memory only and is never persisted for resume.
-      const outOfBandSeq = store.transcripts.firstOutOfBandSeq(
-        botId,
-        turn.promptSeq,
-        turn.lastWrittenSeq,
-        turn.runId,
-      );
-      const hasMidTurnOutOfBand = outOfBandSeq !== null;
-      const syncedSeq = hasMidTurnOutOfBand
-        ? Math.min(turn.lastWrittenSeq, outOfBandSeq - 1)
-        : turn.lastWrittenSeq;
-      // Keep only the run IDs that still own rows above the new watermark; the rest can no
-      // longer be replayed, so they would only grow the saved session.
-      const live = coordinator.liveInfo(botId);
-      const watermark = Math.max(live?.lastSeq ?? 0, syncedSeq);
-      const candidates = hasMidTurnOutOfBand ? [...(live?.seenRunIds ?? []), turn.runId] : [];
-      const seenRunIds = candidates.length
-        ? store.transcripts.runIdsAfterSeq(botId, watermark, candidates)
-        : [];
-      coordinator.markSynced(botId, {
-        lastSeq: syncedSeq,
-        memoryHash: turn.syncedSnapshot?.memoryHash,
-        tasksHash: turn.syncedSnapshot?.tasksHash,
-        seenRunIds,
-        persist: !turn.fallbackAttempted,
-      });
-    }
-    // Write the outcome before settling the queue. Startup can finish a queue row whose
-    // outcome was already recorded, even after a process exit between these writes.
-    recordOutcome(
-      turn.bot,
+      // A failed or interrupted reply already says that it stopped.
+      ...(kind === "completed" && turn.unanswered.length ? [unansweredNote(turn)] : []),
+    ];
+    return { rows, excerpt: reply.text ? excerpt(reply.text, 240) : undefined };
+  }
+
+  /**
+   * Only a completed turn proves the live session took in this turn's memory, task, and
+   * missed-message deltas. A failed or interrupted one leaves them to be sent again.
+   */
+  function markTurnSynced(turn: ActiveTurn) {
+    const botId = turn.bot.id;
+    // The watermark stops below the first row that landed mid-turn from outside the turn,
+    // such as a routine delivery, so the next turn still replays it; this turn's own rows
+    // above the watermark are skipped by run ID instead.
+    // A fallback session advances in memory only and is never persisted for resume.
+    const outOfBandSeq = store.transcripts.firstOutOfBandSeq(
+      botId,
+      turn.promptSeq,
+      turn.lastWrittenSeq,
       turn.runId,
-      kind,
-      turn.sessionId,
-      kind === "completed" && reply.text ? excerpt(reply.text, 240) : undefined,
     );
-    if (crashed) store.queue.markRunningInterrupted(botId);
-    else if (kind === "completed") store.queue.complete(botId, turn.item.id);
-    else store.queue.fail(botId, turn.item.id, reason ?? "The harness turn ended.");
-    nativeVault.cancelPending(botId);
+    const hasMidTurnOutOfBand = outOfBandSeq !== null;
+    const syncedSeq = hasMidTurnOutOfBand
+      ? Math.min(turn.lastWrittenSeq, outOfBandSeq - 1)
+      : turn.lastWrittenSeq;
+    // Keep only the run IDs that still own rows above the new watermark; the rest can no
+    // longer be replayed, so they would only grow the saved session.
+    const live = coordinator.liveInfo(botId);
+    const watermark = Math.max(live?.lastSeq ?? 0, syncedSeq);
+    const candidates = hasMidTurnOutOfBand ? [...(live?.seenRunIds ?? []), turn.runId] : [];
+    const seenRunIds = candidates.length
+      ? store.transcripts.runIdsAfterSeq(botId, watermark, candidates)
+      : [];
+    coordinator.markSynced(botId, {
+      lastSeq: syncedSeq,
+      memoryHash: turn.syncedSnapshot?.memoryHash,
+      tasksHash: turn.syncedSnapshot?.tasksHash,
+      seenRunIds,
+      persist: !turn.fallbackAttempted,
+    });
+  }
+
+  /** Everything a finished turn writes, saved together so it can be tried again as a whole. */
+  function closingWrites(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
+    const botId = turn.bot.id;
+    let closing: ReturnType<typeof closingRows> | undefined;
+    return () => {
+      const { rows, excerpt: body } = (closing ??= closingRows(turn, kind));
+      store.transaction(() => {
+        if (turn.promotedProgressId) {
+          store.transcripts.deleteMessage(botId, turn.promotedProgressId);
+        }
+        appendForTurn(turn, rows);
+        recordOutcome(
+          turn.bot,
+          turn.runId,
+          kind,
+          turn.sessionId,
+          kind === "completed" ? body : undefined,
+        );
+        if (crashed) store.queue.markRunningInterrupted(botId);
+        else if (kind === "completed") store.queue.complete(botId, turn.item.id);
+        else store.queue.fail(botId, turn.item.id, reason ?? "The harness turn ended.");
+      });
+      if (kind !== "completed") return;
+      try {
+        markTurnSynced(turn);
+      } catch (error) {
+        logStage("warn", { botId, stage: "turn.sync", error }, "Failed to save the session state");
+      }
+    };
+  }
+
+  /** Retries a failed save or claim, a little later each time. */
+  function retryLater(botId: string) {
+    const previous = retries.get(botId);
+    if (previous?.timer || isClosed()) return;
+    const delay = Math.min((previous?.delay ?? 500) * 2, MAX_SAVE_RETRY_MS);
+    const timer = setTimeout(() => {
+      retries.set(botId, { delay });
+      drain(botId);
+    }, delay);
+    timer.unref?.();
+    retries.set(botId, { delay, timer });
+  }
+
+  /** Saves a finished turn that is still waiting. False while it still cannot be saved. */
+  function saveOutcome(botId: string): boolean {
+    const held = unsaved.get(botId);
+    if (!held) return true;
+    try {
+      held.save();
+    } catch (error) {
+      logStage("error", { botId, stage: "turn.save", error }, "Failed to save a finished turn");
+      retryLater(botId);
+      return false;
+    }
+    unsaved.delete(botId);
+    return true;
+  }
+
+  function finish(turn: ActiveTurn, kind: Outcome, reason?: string, crashed = false) {
+    const botId = turn.bot.id;
+    if (active(botId) !== turn) return;
+    turn.watchdog?.stop();
+    turn.redactStream = undefined;
+    // The turn is always released. A save that fails holds the queue until it succeeds.
+    unsaved.set(botId, {
+      kind,
+      runId: turn.runId,
+      endedAt: nowIso(),
+      save: closingWrites(turn, kind, reason, crashed),
+    });
+    saveOutcome(botId);
+    try {
+      nativeVault.cancelPending(botId);
+    } catch (error) {
+      logStage("warn", { botId, stage: "turn.cancel_pending", error }, "Failed to close requests");
+    }
     coordinator.release(botId, turn);
     if (!turn.usageFlushed) {
       turn.usageFlushed = true;
-      emitTurnUsage(botId, turn.runId, turn.model, turn.usage);
+      emitTurnUsage(botId, sourceOf(turn), turn.runId, turn.model, turn.usage);
     }
     changed(botId);
     rosterChanged();
-    if (kind === "completed") {
-      if (backgroundMaintenance && !turn.fallbackAttempted) scheduleMaintenance(botId);
-      queueMicrotask(() => drain(botId));
+    if (kind === "completed" && backgroundMaintenance && !turn.fallbackAttempted)
+      scheduleMaintenance(botId);
+    // `drain` holds the queue after an interrupted reply and after two failures in a row.
+    queueMicrotask(() => drain(botId));
+  }
+
+  /**
+   * Settles claimed messages that no turn is running, left by an exit or a fault: from the outcome
+   * if one was saved, and as interrupted if not.
+   */
+  function settleLeftovers(bot: ManagedBotRecord) {
+    for (const item of store.queue.list(bot.id).filter(({ status }) => status === "running")) {
+      const runId = store.queue.byRequestId(item.requestId)?.runId;
+      const outcome = runId && store.events.runOutcome(bot.id, runId);
+      if (outcome === "completed") store.queue.complete(bot.id, item.id);
+      else {
+        if (runId && !outcome) {
+          failures.turn({
+            botId: bot.id,
+            runId,
+            driver: bot.harness,
+            model: bot.model,
+            stage: "restart",
+            reason: "The server stopped during the reply.",
+          });
+          recordOutcome(bot, runId, "interrupted");
+        }
+        store.queue.markRunningInterrupted(bot.id);
+      }
     }
   }
 
@@ -573,6 +739,7 @@ export function createTurnEngine({
       !turn.toolDispatched &&
       !turn.artifacts.size &&
       !turn.questions.size &&
+      !turn.unanswered.length &&
       !turn.steering &&
       // A replacement session would receive only the original, uncorrected request.
       !turn.messages.some((message) => message.steered)
@@ -596,14 +763,14 @@ export function createTurnEngine({
     }
     turn.resumeFallbackAttempted = true;
     turn.resumedSession = false;
-    emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
+    emitTurnUsage(turn.bot.id, sourceOf(turn), turn.runId, turn.model, turn.usage);
     turn.rawText = "";
     turn.rawReasoning = "";
     turn.lastProgress = undefined;
     turn.usage = createTurnUsage();
     turn.reply.reasoning = undefined;
     turn.activity.state = "thinking";
-    resetIdleTimer(turn);
+    turn.watchdog?.restart();
     void trackPreparation(
       turn.bot.id,
       coordinator
@@ -632,14 +799,14 @@ export function createTurnEngine({
     );
     if (!target || !canRetry(turn)) return false;
     turn.fallbackAttempted = true;
-    emitTurnUsage(turn.bot.id, turn.runId, turn.model, turn.usage);
+    emitTurnUsage(turn.bot.id, sourceOf(turn), turn.runId, turn.model, turn.usage);
     turn.rawText = "";
     turn.rawReasoning = "";
     turn.lastProgress = undefined;
     turn.usage = createTurnUsage();
     turn.reply.reasoning = undefined;
     turn.activity.state = "thinking";
-    resetIdleTimer(turn);
+    turn.watchdog?.restart();
     void trackPreparation(
       turn.bot.id,
       coordinator
@@ -664,16 +831,23 @@ export function createTurnEngine({
     if (
       event.type === "turn.completed" &&
       (turn.steering ||
-        (turn.questions.size && event.stopReason !== "interrupted" && event.stopReason !== "error"))
+        // An answer on its way to the harness was not late.
+        (event.stopReason !== "error" &&
+          event.stopReason !== "interrupted" &&
+          [...turn.questions.values()].some(({ answering }) => answering)))
     ) {
       turn.terminal = event;
       return;
     }
     if (event.type === "turn.failed" || event.stopReason === "error") {
+      const reason = event.type === "turn.failed" ? event.message : undefined;
+      const failure = failureOf(turn, "provider", reason || "The harness reported a turn failure.");
+      failures.attempt(failure);
       if (tryResumeFallback(turn, event.type === "turn.failed" && event.resumeFailed === true))
         return;
       const failureMessage = event.type === "turn.failed" ? event.message : undefined;
       if (tryFallback(turn, failureMessage)) return;
+      failures.turn(failure);
       finish(turn, "failed", "The harness reported a turn failure.");
     } else if (event.stopReason === "interrupted") {
       finish(turn, "interrupted", "The harness interrupted the reply.");
@@ -691,19 +865,49 @@ export function createTurnEngine({
         const promoted = turn.lastProgress;
         turn.lastProgress = undefined;
         turn.rawText = promoted.rawText.trim();
-        store.transcripts.deleteMessage(turn.bot.id, promoted.id);
+        turn.promotedProgressId = promoted.id;
         const idx = turn.messages.findIndex((message) => message.id === promoted.id);
         if (idx >= 0) turn.messages.splice(idx, 1);
       }
-      turn.reply.text = redactText(turn.bot.id, turn.rawText);
+      // A harness that has ended its reply holds no question, so waiting would never end.
+      for (const id of [...turn.questions.keys()]) dropQuestion(turn, id);
       finish(turn, "completed");
     }
   }
 
+  /** A session listener that reports its own failures, so none reaches the driver. */
+  function listenFor(botId: string) {
+    return (turn: ActiveTurn | undefined, event: HarnessEvent) => {
+      try {
+        onEvent(botId, turn, event);
+      } catch (error) {
+        logStage(
+          "error",
+          { botId, stage: "turn.event", error },
+          "Failed to handle a harness event",
+        );
+        // The driver sends nothing after a closing event, so a fault while handling one must still release the turn.
+        if (
+          turn &&
+          active(botId) === turn &&
+          (event.type === "turn.completed" || event.type === "turn.failed")
+        )
+          finish(turn, "failed", "The harness reported a turn failure.");
+      }
+    };
+  }
+
   function onEvent(botId: string, turn: ActiveTurn | undefined, event: HarnessEvent) {
     if (event.type === "session.closed") {
+      // A CLI can refuse its sign-in by exiting, before any retry or fallback takes the turn over.
+      if (turn && event.unexpected && event.reason)
+        failures.attempt(failureOf(turn, "session_closed", event.reason));
       if (turn && event.unexpected && tryResumeFallback(turn)) return;
       if (turn && event.unexpected && canRetry(turn) && tryFallback(turn, event.reason)) return;
+      if (turn && event.unexpected && active(botId) === turn && !turn.stopping) {
+        const reason = event.reason || "The harness session closed during the reply.";
+        failures.turn(failureOf(turn, "session_closed", reason));
+      }
       if (turn)
         finish(
           turn,
@@ -714,13 +918,13 @@ export function createTurnEngine({
       return;
     }
     if (!turn || turn.stopping) return;
+    turn.watchdog?.observe(event);
     switch (event.type) {
       case "turn.started":
         // startTurn can emit this synchronously. The runtime has already published its start.
         return;
       case "text.delta":
       case "reasoning.delta": {
-        resetIdleTimer(turn);
         // Keep raw accumulation private and hold back trailing prefixes of known secrets before publishing over SSE.
         turn.redactStream ??= store.secrets.streamRedactor(botId);
         let firstText = false;
@@ -740,7 +944,6 @@ export function createTurnEngine({
         return;
       }
       case "tool.started": {
-        resetIdleTimer(turn);
         if (turn.rawText.trim()) {
           const progressMessage: Message = {
             id: `harness-progress-${turn.runId}-${turn.progressSeq}`,
@@ -765,13 +968,13 @@ export function createTurnEngine({
           arguments: event.arguments !== undefined ? redactText(botId, event.arguments) : undefined,
           status: "running",
           startedAt: nowIso(),
+          ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
         });
         if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
         structural(botId, turn);
         return;
       }
       case "tool.completed": {
-        resetIdleTimer(turn);
         const tool: ToolCall = {
           ...turn.tools.get(event.callId),
           id: event.callId,
@@ -780,6 +983,7 @@ export function createTurnEngine({
           result: event.output !== undefined ? redactText(botId, event.output) : undefined,
           error: event.error !== undefined ? redactText(botId, event.error) : undefined,
           completedAt: nowIso(),
+          ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
         };
         turn.tools.set(tool);
         const matchedFiles: FileRef[] = [];
@@ -829,13 +1033,17 @@ export function createTurnEngine({
           },
         });
         turn.activity.state = "waiting";
-        turn.idlePaused = true;
-        scheduleIdleTimer(turn);
         // Question cards require an immediate conversation refetch even if the stream supports live turn rows.
         structural(botId, undefined, true);
         rosterChanged();
         return;
       }
+      case "question.dropped":
+        if (!dropQuestion(turn, `${turn.runId}:${event.requestId}`)) return;
+        structural(botId, undefined, true);
+        rosterChanged();
+        if (turn.terminal) terminal(turn, turn.terminal);
+        return;
       case "turn.completed":
       case "turn.failed":
         terminal(turn, event);
@@ -844,12 +1052,20 @@ export function createTurnEngine({
         applyUsageEvent(turn.usage, event);
         return;
       case "session.ready":
+      // The session coordinator forgets what the session was told.
+      case "context.compacted":
+      // The watchdog has counted it, and there is nothing to show.
+      case "activity":
         return;
+      default:
+        event satisfies never;
     }
   }
 
   async function failStart(turn: ActiveTurn, error?: unknown) {
     if (active(turn.bot.id) !== turn || turn.stopping) return;
+    const failure = failureOf(turn, "start", errorText(error) ?? "The harness could not start.");
+    failures.attempt(failure);
     if (tryResumeFallback(turn)) return;
     const target = launchPolicy.fallbackAfterFailure(
       turn.bot,
@@ -877,6 +1093,7 @@ export function createTurnEngine({
         "Failed to retire session after start failure",
       );
     });
+    failures.turn(failure);
     finish(turn, "failed", "The harness could not start the reply.");
     await retired;
   }
@@ -888,12 +1105,18 @@ export function createTurnEngine({
       if (target.isFallback) turn.fallbackAttempted = true;
       turn.driver = target.driver;
       turn.model = target.model;
+      turn.target = target;
       const cwd = await workspaceFiles.cwdFor(bot);
       const isBotHandoff = turn.item.senderId.startsWith("bot:");
-      const input = await workspaceFiles.driverInput(bot, turn.item, runId);
-      if (isBotHandoff) input.senderName = undefined;
+      // A handoff's text already says which assistant sent it.
+      const input = await workspaceFiles.driverInput(
+        bot,
+        { ...turn.item, senderName: isBotHandoff ? undefined : turn.item.senderName },
+        runId,
+      );
+      const mayAct = !isBotHandoff || ACTING_HANDOFF_RE.test(turn.item.requestId);
       const preparedMcpServers = target.driver.capabilities.supportsMcp
-        ? await prepareMcpServersFor(bot)
+        ? await prepareMcpServersFor(bot, { mayAct })
         : undefined;
       if (isClosed() || active(bot.id) !== turn || turn.stopping) return;
       const promptParts = promptBuilder.promptPartsFor(bot, {
@@ -910,14 +1133,17 @@ export function createTurnEngine({
           systemPrompt: promptParts.fullPrompt,
           mcpServers: preparedMcpServers,
         }),
-        (current, event) => onEvent(bot.id, current, event),
+        listenFor(bot.id),
         {
           fingerprintPrompt: promptParts.basePrompt,
           dynamicHashes: {
             memoryHash: promptParts.dynamic.memoryHash,
             tasksHash: promptParts.dynamic.tasksHash,
           },
+          turnOrigin: turn.handoffOrigin,
           scheduled: isBotHandoff,
+          mayAct,
+          ownerOnly: true,
           credentialRevision: target.credentialRevision,
         },
       );
@@ -926,30 +1152,25 @@ export function createTurnEngine({
       turn.resumedSession = liveInfo?.mode === "resumed";
       turn.syncedSnapshot = promptParts.dynamic;
       if (liveInfo && (liveInfo.mode === "reused" || liveInfo.mode === "resumed")) {
-        const missedTranscripts = liveInfo.seenRunIds.size
-          ? {
-              listPage: (id: string, opts: { limit: number; beforeSeq?: number }) => {
-                const page = store.transcripts.listPage(id, opts);
-                return {
-                  ...page,
-                  messages: page.messages.filter(
-                    (message) => !message.runId || !liveInfo.seenRunIds.has(message.runId),
-                  ),
-                };
-              },
-            }
-          : store.transcripts;
+        const history = store.transcripts.forPrompt(bot.id, turn.handoffOrigin);
+        const unseen = {
+          recent: (options: { limit: number; beforeSeq?: number }) =>
+            history
+              .recent(options)
+              .filter((message) => !message.runId || !liveInfo.seenRunIds.has(message.runId)),
+        };
         const missedMessages =
           liveInfo.mode === "resumed" || turn.promptSeq > liveInfo.lastSeq + 1
-            ? listMissedMessages(missedTranscripts, bot.id, liveInfo.lastSeq, turn.promptSeq)
+            ? listMissedMessages(unseen, liveInfo.lastSeq, turn.promptSeq)
             : [];
-        const deltaPrefix = buildTurnDeltaPrefix({
+        const delta = buildTurnDeltaPrefix({
           previousMemoryHash: liveInfo.syncedMemoryHash,
           previousTasksHash: liveInfo.syncedTasksHash,
           current: promptParts.dynamic,
           missedMessages,
         });
-        if (deltaPrefix) input.text = `${deltaPrefix}${input.text}`;
+        if (delta.prefix) input.text = `${delta.prefix}${input.text}`;
+        turn.syncedSnapshot = { ...promptParts.dynamic, memoryHash: delta.memoryState };
       }
       turn.sessionId = session.id;
       // Some drivers resolve startTurn on admission and others hold it for the turn.
@@ -962,39 +1183,91 @@ export function createTurnEngine({
     }
   }
 
-  function drain(botId: string, reviewed = false): ActiveTurn | undefined {
+  /**
+   * Starts the next queued message. `byPerson` sends past a pause: a person sent a message or asked
+   * for the next one. It never throws, because most callers are timers: a fault is tried again later.
+   */
+  function drain(botId: string, byPerson = false): ActiveTurn | undefined {
+    try {
+      return startNext(botId, byPerson);
+    } catch (error) {
+      logStage(
+        "error",
+        { botId, stage: "turn.next", error },
+        "Failed to look for the next message",
+      );
+      retryLater(botId);
+    }
+  }
+
+  function startNext(botId: string, byPerson: boolean): ActiveTurn | undefined {
     if (isClosed() || active(botId)) return;
+    if (byPerson) askedFor.add(botId);
+    if (unsaved.has(botId)) {
+      // An assistant that is gone, or going, has nothing left to save.
+      if (!getBot(botId)) {
+        unsaved.delete(botId);
+        return;
+      }
+      if (!saveOutcome(botId)) return;
+      changed(botId);
+      rosterChanged();
+    }
     const bot = getBot(botId);
     const driver =
       bot && (launchPolicy.driverFor(bot) ?? launchPolicy.resolveFallback(bot)?.driver);
-    if (!bot || !driver || (!reviewed && activity(bot).state === "interrupted")) return;
+    if (!bot || !driver) {
+      askedFor.delete(botId);
+      return;
+    }
+    try {
+      settleLeftovers(bot);
+    } catch (error) {
+      logStage("error", { botId, stage: "turn.settle", error }, "Failed to settle an old message");
+      retryLater(botId);
+      return;
+    }
+    if (!askedFor.has(botId) && queuePause(store, botId)) return;
     const runId = randomUUID();
-    const item = store.queue.claimNext(botId, runId);
-    if (!item) return;
-    const isBotHandoff = item.senderId.startsWith("bot:");
-    const sourceBotId = isBotHandoff ? item.senderId.slice(4) : undefined;
-    const handoffOrigin: MessageOrigin | undefined = sourceBotId
-      ? {
-          kind: "agent",
-          visibility: "activity",
-          name: getBot(sourceBotId)?.name ?? item.senderName,
-          handle: sourceBotId,
-        }
-      : undefined;
-    const prompt: Message = {
-      id: userMessageId(item),
-      runId,
-      role: "user",
-      text: item.text,
-      ...(!isBotHandoff && { sender: { id: item.senderId, name: item.senderName } }),
-      ...(handoffOrigin && { origin: handoffOrigin }),
-      files: item.files,
-      createdAt: new Date(item.createdAt).toISOString(),
+    // The claim and the prompt are saved together, so a failed write leaves the message queued.
+    const claimNext = () => {
+      const item = store.queue.claimNext(botId, runId);
+      if (!item) return;
+      const isBotHandoff = item.senderId.startsWith("bot:");
+      const sourceBotId = isBotHandoff ? item.senderId.slice(4) : undefined;
+      const handoffOrigin = queuedOrigin(
+        { ...item, senderName: (sourceBotId && getBot(sourceBotId)?.name) || item.senderName },
+        (id) => store.presentations.privateOwner(id),
+      );
+      const prompt: Message = {
+        id: userMessageId(item),
+        runId,
+        role: "user",
+        text: item.text,
+        ...(!isBotHandoff && { sender: { id: item.senderId, name: item.senderName } }),
+        ...(handoffOrigin && { origin: handoffOrigin }),
+        files: item.files,
+        createdAt: new Date(item.createdAt).toISOString(),
+      };
+      const after = store.transcripts.listPage(botId, { limit: 1 }).messages[0]?.id ?? null;
+      const promptSeq = append(botId, [prompt])!;
+      store.transcripts.markCanonicalLocal(botId);
+      if (!isBotHandoff) store.submissions.participate(runId, item.senderId);
+      return { item, prompt, after, promptSeq, isBotHandoff, handoffOrigin };
     };
-    const after = store.transcripts.listPage(botId, { limit: 1 }).messages[0]?.id ?? null;
-    const promptSeq = append(botId, [prompt])!;
-    store.transcripts.markCanonicalLocal(botId);
-    if (!isBotHandoff) store.submissions.participate(runId, item.senderId);
+    let claimed: ReturnType<typeof claimNext>;
+    try {
+      claimed = store.transaction(claimNext);
+    } catch (error) {
+      logStage("error", { botId, stage: "turn.claim", error }, "Failed to start the next message");
+      retryLater(botId);
+      return;
+    }
+    clearTimeout(retries.get(botId)?.timer);
+    retries.delete(botId);
+    askedFor.delete(botId);
+    if (!claimed) return;
+    const { item, prompt, after, promptSeq, isBotHandoff, handoffOrigin } = claimed;
     const startedAt = nowIso();
     const turn: ActiveTurn = {
       bot,
@@ -1027,14 +1300,85 @@ export function createTurnEngine({
       artifacts: new Map(),
       unattachedArtifacts: new Set(),
       questions: new Map(),
+      unanswered: [],
     };
     coordinator.reserve(botId, turn);
-    resetIdleTimer(turn);
+    watchTurn(turn);
     void trackPreparation(botId, prepareTurn(turn));
     changed(botId, undefined, version(botId));
     notifyTurnFollowers(botId);
     rosterChanged();
     return turn;
+  }
+
+  /** How far the latest attempt of a group, routine, or background turn got. */
+  type Attempt = { runId: string; target?: LaunchTarget; opened: boolean };
+
+  function unattendedFailure(
+    bot: ManagedBotRecord,
+    attempt: Attempt,
+    stage: TurnFailureStage,
+    reason: string,
+  ): TurnFailure {
+    return {
+      botId: bot.id,
+      runId: attempt.runId,
+      driver: attempt.target?.driver.id ?? bot.harness,
+      model: attempt.target?.model ?? bot.model,
+      credentialId: attempt.target?.credentialId,
+      stage,
+      reason,
+    };
+  }
+
+  /** Runs a group, routine, or background turn and logs it if it fails for good. */
+  async function reported<T>(
+    bot: ManagedBotRecord,
+    runId: string,
+    signal: AbortSignal,
+    run: (attempt: Attempt) => Promise<T>,
+  ): Promise<T> {
+    const attempt: Attempt = { runId, opened: false };
+    // Logged as the limit passes: the harness may take a while to let go, or never do.
+    const onLimit = () => {
+      if (signal.reason instanceof TurnTimeoutError)
+        failures.turn(unattendedFailure(bot, attempt, "timeout", signal.reason.message));
+    };
+    signal.addEventListener("abort", onLimit, { once: true });
+    try {
+      return await run(attempt);
+    } catch (error) {
+      if (!signal.aborted) {
+        const stage = attempt.opened ? "provider" : "start";
+        const reason = errorText(error) ?? "The harness turn failed.";
+        failures.turn(unattendedFailure(bot, attempt, stage, reason));
+      }
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", onLimit);
+    }
+  }
+
+  /** Notes what each attempt ran on and why it was refused, including ones a fallback recovers. */
+  async function attempted<T>(
+    bot: ManagedBotRecord,
+    attempt: Attempt,
+    signal: AbortSignal,
+    target: LaunchTarget,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    attempt.target = target;
+    attempt.opened = false;
+    try {
+      return await run();
+    } catch (error) {
+      if (!signal.aborted) {
+        const stage = attempt.opened ? "provider" : "start";
+        const reason = errorText(error) ?? "The harness turn failed.";
+        failures.attempt(unattendedFailure(bot, attempt, stage, reason));
+      }
+      throw error;
+    }
   }
 
   async function executeOneShotOn(
@@ -1043,18 +1387,28 @@ export function createTurnEngine({
     promptText: string,
     signal: AbortSignal,
     target: LaunchTarget,
+    attempt: Attempt,
+    { mayAct, ownerOnly }: WorkAccess,
+    source: UsageSource,
     onArtifacts?: (files: FileRef[]) => void,
+    observe?: (event: HarnessEvent) => void,
+    requester?: string,
   ): Promise<string> {
     const cwd = await workspaceFiles.cwdFor(bot);
-    const turnId = `${sessionKeyPrefix}-${randomUUID()}`;
+    const turnId = `${sessionKeyPrefix}-${attempt.runId}`;
     const sessionKey = `${sessionKeyPrefix}-${randomUUID()}`;
-    const rawMcpServers = target.driver.capabilities.supportsMcp
-      ? await prepareMcpServersFor(bot)
-      : undefined;
+    // Background record keeping only reads what it is given.
+    const noTools = source === "learning";
+    const rawMcpServers =
+      target.driver.capabilities.supportsMcp && !noTools
+        ? await prepareMcpServersFor(bot, { mayAct })
+        : undefined;
     // A cancel (such as deleting the assistant) that lands before the session opens must not open one.
     signal.throwIfAborted();
     const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey, {
       scheduled: true,
+      mayAct,
+      ownerOnly,
     });
     let session;
     try {
@@ -1064,26 +1418,29 @@ export function createTurnEngine({
           target,
           cwd,
           sessionKey,
-          systemPrompt: promptBuilder.systemPromptFor(bot),
+          systemPrompt: noTools ? RECORD_KEEPING_PROMPT : promptBuilder.systemPromptFor(bot),
           mcpServers,
+          noTools,
         }),
       );
     } catch (error) {
       revokeMcp();
       throw error;
     }
+    attempt.opened = true;
     try {
-      const result = await collectSessionTurn({
+      const result = await runTurn(
         session,
-        turnId,
-        promptText,
-        signal,
-        subscribe: (listener) => session.events(listener),
-        onUsage: (usage) => emitTurnUsage(bot.id, turnId, target.model, usage),
-        redactText: (value) => redactText(bot.id, value),
-        registry: collectedTurns,
-        botId: bot.id,
-      });
+        { turnId, text: promptText, signal },
+        {
+          botId: bot.id,
+          registry: collectedTurns,
+          requester,
+          onUsage: (usage) => emitTurnUsage(bot.id, source, turnId, target.model, usage),
+          redactText: (value) => redactText(bot.id, value),
+          observe,
+        },
+      );
       if (result.files.length) onArtifacts?.([...result.files]);
       return result.text;
     } finally {
@@ -1100,40 +1457,71 @@ export function createTurnEngine({
 
   async function runOneShotPrompt(
     bot: ManagedBotRecord,
+    source: UsageSource,
     sessionKeyPrefix: string,
     promptText: string,
     signal: AbortSignal,
     modelOverride?: string | null,
     providerOverride?: string | null,
     onArtifacts?: (files: FileRef[]) => void,
+    access: WorkAccess = { mayAct: false, ownerOnly: false },
+    observe?: (event: HarnessEvent) => void,
   ): Promise<string> {
-    return launchPolicy.runWithFallback({
-      bot,
-      signal,
-      modelOverride,
-      providerOverride,
-      run: (target) =>
-        executeOneShotOn(bot, sessionKeyPrefix, promptText, signal, target, onArtifacts),
-    });
+    return reported(bot, randomUUID(), signal, (attempt) =>
+      launchPolicy.runWithFallback({
+        bot,
+        signal,
+        modelOverride,
+        providerOverride,
+        run: (target) =>
+          retryingLostSession(() =>
+            attempted(bot, attempt, signal, target, () =>
+              executeOneShotOn(
+                bot,
+                sessionKeyPrefix,
+                promptText,
+                signal,
+                target,
+                attempt,
+                access,
+                source,
+                onArtifacts,
+                observe,
+              ),
+            ),
+          ),
+      }),
+    );
   }
+
+  /** What each pooled group session has read. A new session, however it came about, has read nothing. */
+  const groupRead = new WeakMap<
+    HarnessSession,
+    { threadId: string | null; seq: number; notes: string; compactions: number }
+  >();
 
   async function executePooledGroupOn(
     bot: ManagedBotRecord,
     slotKey: string,
     cwd: string,
     promptText: string,
+    continuation: GroupContinuation,
     signal: AbortSignal,
     target: LaunchTarget,
+    observe: (event: HarnessEvent) => void,
+    attempt: Attempt,
+    mayAct: boolean,
   ): Promise<{ text: string; files?: FileRef[] }> {
     signal.throwIfAborted();
-    const turnId = `group-${bot.id}-${randomUUID()}`;
+    const turnId = `group-${bot.id}-${attempt.runId}`;
     const turn: GroupTurn = { runId: turnId, promptSeq: 0 };
     groupCoordinator.reserve(slotKey, turn);
     let retireOnExit = false;
     try {
       const preparedMcpServers = target.driver.capabilities.supportsMcp
-        ? await prepareMcpServersFor(bot)
+        ? await prepareMcpServersFor(bot, { mayAct })
         : undefined;
+      const promptParts = promptBuilder.promptPartsFor(bot, { includeProgress: false });
       const session = await groupCoordinator.open(
         slotKey,
         turn,
@@ -1142,41 +1530,73 @@ export function createTurnEngine({
           bot,
           target,
           cwd,
-          systemPrompt: promptBuilder.systemPromptFor(bot),
+          systemPrompt: promptParts.fullPrompt,
           mcpServers: preparedMcpServers,
         }),
         (current, event) => {
           current?.onEvent?.(event);
         },
-        { scheduled: true, credentialRevision: target.credentialRevision },
+        {
+          fingerprintPrompt: promptParts.basePrompt,
+          dynamicHashes: {
+            memoryHash: promptParts.dynamic.memoryHash,
+            tasksHash: promptParts.dynamic.tasksHash,
+          },
+          scheduled: true,
+          mayAct,
+          ownerOnly: false,
+          credentialRevision: target.credentialRevision,
+        },
       );
       if (!session) throw new Error("Group harness session closed before starting the turn.");
       if (signal.aborted) {
         retireOnExit = true;
         signal.throwIfAborted();
       }
-      const result = await collectSessionTurn({
+      attempt.opened = true;
+      const live = groupCoordinator.liveInfo(slotKey);
+      const compactions = live?.compactions ?? 0;
+      const read = groupRead.get(session);
+      let text = promptText;
+      // A compaction since it read, even one during that turn, means it may no longer have it.
+      if (read && read.threadId === continuation.threadId && read.compactions === compactions) {
+        text = continuation.promptSince(read.seq);
+        if (continuation.notes !== read.notes) text = withRoomNotes(text, continuation.notes);
+      }
+      let memoryState = promptParts.dynamic.memoryHash;
+      if (live && live.mode !== "fresh") {
+        const delta = buildTurnDeltaPrefix({
+          previousMemoryHash: live.syncedMemoryHash,
+          previousTasksHash: live.syncedTasksHash,
+          current: promptParts.dynamic,
+        });
+        memoryState = delta.memoryState;
+        if (delta.prefix) text = `${delta.prefix}${text}`;
+      }
+      const result = await runTurn(
         session,
-        turnId,
-        promptText,
-        signal,
-        subscribe: (listener) => {
-          turn.onEvent = listener;
-          return () => {
-            turn.onEvent = undefined;
-          };
+        { turnId, text, signal },
+        {
+          botId: bot.id,
+          registry: collectedTurns,
+          requester: continuation.requester,
+          onUsage: (usage) => emitTurnUsage(bot.id, "group", turnId, target.model, usage),
+          redactText: (value) => redactText(bot.id, value),
+          observe,
+          subscribe: (listener) => {
+            turn.onEvent = listener;
+            return () => {
+              turn.onEvent = undefined;
+            };
+          },
         },
-        onUsage: (usage) => emitTurnUsage(bot.id, turnId, target.model, usage),
-        onFailure: () => {
-          retireOnExit = true;
-        },
-        onAbort: () => {
-          retireOnExit = true;
-        },
-        redactText: (value) => redactText(bot.id, value),
-        registry: collectedTurns,
-        botId: bot.id,
+      );
+      groupCoordinator.markSynced(slotKey, {
+        memoryHash: memoryState,
+        tasksHash: promptParts.dynamic.tasksHash,
       });
+      const { threadId, seq, notes } = continuation;
+      groupRead.set(session, { threadId, seq, notes, compactions });
       return {
         text: result.text,
         ...(result.files.length ? { files: result.files } : {}),
@@ -1203,43 +1623,69 @@ export function createTurnEngine({
     bot: ManagedBotRecord,
     promptText: string,
     signal: AbortSignal,
+    mayAct: boolean,
+    observe: (event: HarnessEvent) => void,
+    runId: string,
+    continuation: GroupContinuation,
   ): Promise<{ text: string; files?: FileRef[] }> {
-    const runGroupOneShot = async (target?: LaunchTarget) => {
-      let collected: FileRef[] = [];
-      const onArtifacts = (files: FileRef[]) => {
-        collected = files;
+    return reported(bot, runId, signal, async (attempt) => {
+      const runGroupOneShot = async (target: LaunchTarget) => {
+        let collected: FileRef[] = [];
+        const text = await retryingLostSession(() =>
+          attempted(bot, attempt, signal, target, () =>
+            executeOneShotOn(
+              bot,
+              `group-${bot.id}`,
+              promptText,
+              signal,
+              target,
+              attempt,
+              { mayAct, ownerOnly: false },
+              "group",
+              (files) => {
+                collected = files;
+              },
+              observe,
+              continuation.requester,
+            ),
+          ),
+        );
+        return {
+          text,
+          ...(collected.length ? { files: collected } : {}),
+        };
       };
-      const text = target
-        ? await executeOneShotOn(bot, `group-${bot.id}`, promptText, signal, target, onArtifacts)
-        : await runOneShotPrompt(
-            bot,
-            `group-${bot.id}`,
-            promptText,
-            signal,
-            undefined,
-            undefined,
-            onArtifacts,
-          );
-      return {
-        text,
-        ...(collected.length ? { files: collected } : {}),
-      };
-    };
-    const slotKey = `group:${roomId}:${bot.id}`;
-    if (groupCoordinator.active(slotKey)) {
-      return runGroupOneShot();
-    }
-    signal.throwIfAborted();
-    const cwd = await workspaceFiles.cwdFor(bot);
-    signal.throwIfAborted();
-    if (groupCoordinator.active(slotKey)) {
-      return runGroupOneShot();
-    }
-    return launchPolicy.runWithFallback({
-      bot,
-      signal,
-      run: (target) => executePooledGroupOn(bot, slotKey, cwd, promptText, signal, target),
-      runOnFailureFallback: (target) => runGroupOneShot(target),
+      /** The pooled session is busy, so this turn gets a session of its own. */
+      const beside = () => launchPolicy.runWithFallback({ bot, signal, run: runGroupOneShot });
+      const slotKey = `group:${roomId}:${bot.id}`;
+      if (groupCoordinator.active(slotKey)) return beside();
+      signal.throwIfAborted();
+      const cwd = await workspaceFiles.cwdFor(bot);
+      signal.throwIfAborted();
+      if (groupCoordinator.active(slotKey)) return beside();
+      return launchPolicy.runWithFallback({
+        bot,
+        signal,
+        // A failed turn retires the pooled session, so running again opens a fresh one.
+        run: (target) =>
+          retryingLostSession(() =>
+            attempted(bot, attempt, signal, target, () =>
+              executePooledGroupOn(
+                bot,
+                slotKey,
+                cwd,
+                promptText,
+                continuation,
+                signal,
+                target,
+                observe,
+                attempt,
+                mayAct,
+              ),
+            ),
+          ),
+        runOnFailureFallback: runGroupOneShot,
+      });
     });
   }
 
@@ -1254,7 +1700,7 @@ export function createTurnEngine({
           const target = launchPolicy.resolvePrimary(bot);
           const cwd = await workspaceFiles.cwdFor(bot);
           const preparedMcpServers = target.driver.capabilities.supportsMcp
-            ? await prepareMcpServersFor(bot)
+            ? await prepareMcpServersFor(bot, { mayAct: true })
             : undefined;
           if (isClosed() || isDeleting(botId) || active(botId)) return;
           const promptParts = promptBuilder.promptPartsFor(bot);
@@ -1268,7 +1714,7 @@ export function createTurnEngine({
               systemPrompt: promptParts.fullPrompt,
               mcpServers: preparedMcpServers,
             }),
-            (current, event) => onEvent(bot.id, current, event),
+            listenFor(bot.id),
             {
               fingerprintPrompt: promptParts.basePrompt,
               dynamicHashes: {
@@ -1276,6 +1722,8 @@ export function createTurnEngine({
                 tasksHash: promptParts.dynamic.tasksHash,
               },
               scheduled: false,
+              mayAct: true,
+              ownerOnly: true,
               credentialRevision: target.credentialRevision,
             },
           );
@@ -1326,7 +1774,10 @@ export function createTurnEngine({
     toolTurn,
     recordArtifact,
     terminal,
+    dropQuestion,
     drain,
+    saveOutcome,
+    settleLeftovers,
     runOneShotPrompt,
     runGroupPrompt,
     warmSession,

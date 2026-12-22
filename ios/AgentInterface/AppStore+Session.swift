@@ -124,12 +124,17 @@ extension AppStore {
   /// run concurrently rather than serializing behind one another.
   func restore() async {
     guard !restoring else { return }
+    if host.isEmpty { host = serverAddress.read() }
+    // Read as signed out here, a locked launch would ask for the server address and lose the session.
+    awaitingUnlock = api == nil && signInAccess.unreadable(host: host)
+    if awaitingUnlock { return }
     if host.isEmpty {
       spotlight?.sync(nil)
       return
     }
     restoring = true
     defer { restoring = false }
+    serverAddress.keepCopy(host)
     do {
       if api == nil { api = makeClient(try ConnectionAddress.parse(host)) }
       error = nil
@@ -195,6 +200,7 @@ extension AppStore {
     let wasBackgrounded = leftForBackground
     suspended = false
     leftForBackground = false
+    if awaitingUnlock { return await restore() }
     // Chats the notification extension saved while away, read and decoded off the main actor.
     await absorbPrefetchedConversationsInBackground()
     if !sessionExpired {
@@ -255,7 +261,7 @@ extension AppStore {
       api = candidate
       authConfig = config
       host = url.absoluteString
-      UserDefaults.standard.set(host, forKey: DeviceDefaults.host)
+      serverAddress.save(host)
       error = nil
       if candidate.token != nil {
         await refreshBootstrap()
@@ -317,6 +323,8 @@ extension AppStore {
         result.expiresAt, forKey: DeviceDefaults.expiry(api.baseURL))
       await refreshBootstrap()
       startPolling()
+      // Signing out removed the list Shortcuts reads. Queued, so it runs once this sign-in has finished.
+      Task { await self.refreshSavedRoutines() }
     } catch {
       guard generation == authGeneration else { return }
       if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin { report(error) }
@@ -337,9 +345,14 @@ extension AppStore {
       URLQueryItem(name: "code_challenge", value: pkce.challenge),
       URLQueryItem(name: "code_challenge_method", value: "S256"),
     ] + (purpose.map { [URLQueryItem(name: "purpose", value: $0)] } ?? [])
-    let callback: URL = try await withCheckedThrowingContinuation { continuation in
+    let callback = try await browserReturn(from: url.url!)
+    return (try pkce.code(from: callback), pkce)
+  }
+  /// Opens `url` in the system sign-in browser and returns the app address it came back to.
+  func browserReturn(from url: URL) async throws -> URL {
+    try await withCheckedThrowingContinuation { continuation in
       // Sendable: the session may answer off the main actor, and only resumes the continuation.
-      let session = ASWebAuthenticationSession(url: url.url!, callbackURLScheme: "agentinterface")
+      let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "agentinterface")
       { @Sendable url, error in
         if let url {
           continuation.resume(returning: url)
@@ -358,7 +371,6 @@ extension AppStore {
           throwing: APIError(message: "Could not open the system sign-in browser.", status: 0))
       }
     }
-    return (try pkce.code(from: callback), pkce)
   }
   /// Extends this device's sign-in in place while it is in use, so an active member never meets the
   /// weekly sign-in again. The poll loop asks, which covers launch, the foreground and every pass;
@@ -507,6 +519,12 @@ extension AppStore {
     openedFile = nil
     searchRequest = nil
     savedRequest = nil
+    automationsRequest = nil
+    outputsRequest = nil
+    listsRequest = nil
+    todayRequest = nil
+    homeRequest = nil
+    modelAccountsRequested = false
     openGroupRoomId = nil
     retryAttempt = nil
     focusedMessage = nil
@@ -576,6 +594,12 @@ extension AppStore {
     routineResult = nil
     searchRequest = nil
     savedRequest = nil
+    automationsRequest = nil
+    outputsRequest = nil
+    listsRequest = nil
+    todayRequest = nil
+    homeRequest = nil
+    modelAccountsRequested = false
     openGroupRoomId = nil
     BiometricGate.shared.lock()
     CriticalAlarmManager.shared.cancelAll()

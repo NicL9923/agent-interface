@@ -85,6 +85,7 @@ final class FakeServer: FakeHost, @unchecked Sendable {
   struct Reply {
     var status = 200
     var body = "{}"
+    var headers: [String: String] = [:]
   }
   let origin = URL(string: "https://fake-\(UUID().uuidString.lowercased()).example.test")!
   private let lock = NSLock()
@@ -124,7 +125,7 @@ final class FakeServer: FakeHost, @unchecked Sendable {
       return (answer?(exchange.request) ?? fixed, self.failure, held.removeValue(forKey: exchange.request.url?.path ?? ""))
     }
     if let failure { exchange.fail(failure); return }
-    guard let gate else { exchange.respond(status: reply.status, data: Data(reply.body.utf8)); return }
-    DispatchQueue.global().async { gate.wait(); exchange.respond(status: reply.status, data: Data(reply.body.utf8)) }
+    guard let gate else { exchange.respond(status: reply.status, data: Data(reply.body.utf8), headers: reply.headers); return }
+    DispatchQueue.global().async { gate.wait(); exchange.respond(status: reply.status, data: Data(reply.body.utf8), headers: reply.headers) }
   }
 }

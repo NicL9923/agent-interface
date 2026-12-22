@@ -1,30 +1,32 @@
 // @vitest-environment node
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
-import {
-  connect as connectTcp,
-  createServer as createTcpServer,
-  type AddressInfo,
-  type Socket,
-} from "node:net";
+import { connect as connectTcp } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
 import { loadConfig } from "../src/server/config.js";
 import {
   CdpClient,
-  TcpRfbBridge,
+  CdpPipe,
+  RfbBridge,
   assertSafeBrowserUrl,
   assertSafeBrowserUrlAsync,
   createNativeComputerService,
 } from "../src/server/harness/native-computer.js";
 import { ComputerLeaseLock, createComputerMcpTools } from "../src/server/mcp/computer-tools.js";
-import { rawDataText } from "../src/server/raw-data-text.js";
 import type { DnsLookup } from "../src/server/net/safe-http.js";
 import type { ComputerStatus } from "../src/shared/computer.js";
 import { Conflict, InvalidInput } from "../src/shared/errors.js";
+import {
+  desktopDirectory,
+  fakeBrowser,
+  fakeChromeBinary,
+  fakeDesktop,
+  fakeVncBinary,
+  fakeVncServer,
+} from "./helpers/fake-desktop.js";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -39,127 +41,11 @@ const botCtx = {
   sessionKey: "s1",
 };
 
-async function listen(server: { listen: (port: number, host: string) => unknown }) {
-  server.listen(0, "127.0.0.1");
-  await once(server as never, "listening");
-  return ((server as unknown as { address: () => AddressInfo }).address() as AddressInfo).port;
-}
-
-async function unusedPort() {
-  const probe = createTcpServer();
-  const port = await listen(probe);
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  return port;
-}
-
-/**
- * Executable stand-in for Chrome: records its argv and serves a DevTools `/json/version` on the
- * `--remote-debugging-port` it was given, logging any other DevTools request path.
- */
-function fakeChromeBinary(dir: string) {
-  const argsFile = join(dir, "chrome-args.json");
-  const requestsFile = join(dir, "chrome-requests.txt");
-  const script = join(dir, "fake-chrome.mjs");
-  writeFileSync(
-    script,
-    `#!${process.execPath}
-import { appendFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-const args = process.argv.slice(2);
-writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(args));
-const port = Number(args.find((arg) => arg.startsWith("--remote-debugging-port=")).split("=")[1]);
-const server = createServer((req, res) => {
-  if (req.url !== "/json/version") appendFileSync(${JSON.stringify(requestsFile)}, req.url + "\\n");
-  res.setHeader("content-type", "application/json");
-  res.end(req.url === "/json/version" ? JSON.stringify({ Browser: "FakeChrome/1.0" }) : "[]");
-});
-server.listen(port, "127.0.0.1");
-process.on("SIGTERM", () => process.exit(0));
-`,
-  );
-  chmodSync(script, 0o755);
-  return {
-    script,
-    argv: () =>
-      existsSync(argsFile) ? (JSON.parse(readFileSync(argsFile, "utf8")) as string[]) : undefined,
-    requests: () =>
-      existsSync(requestsFile)
-        ? readFileSync(requestsFile, "utf8").split("\n").filter(Boolean)
-        : [],
-  };
-}
-
-/** Executable stand-in for Xtigervnc that listens on `-rfbport` until SIGTERM. */
-function fakeVncBinary(dir: string) {
-  const script = join(dir, "fake-vnc.mjs");
-  writeFileSync(
-    script,
-    `#!${process.execPath}
-import { createServer } from "node:net";
-const port = Number(process.argv[process.argv.indexOf("-rfbport") + 1]);
-createServer((socket) => socket.end()).listen(port, "127.0.0.1");
-process.on("SIGTERM", () => process.exit(0));
-`,
-  );
-  chmodSync(script, 0o755);
-  return script;
-}
-
-/** Fake Chrome DevTools endpoint. `onCommand` answers each command; returning undefined means `{}`. */
-async function fakeChrome(
-  onCommand: (
-    method: string,
-    params: Record<string, unknown>,
-    ws: WebSocket,
-  ) => Record<string, unknown> | undefined | Promise<Record<string, unknown> | undefined>,
-) {
-  const commands: { method: string; params: Record<string, unknown> }[] = [];
-  const wss = new WebSocketServer({ noServer: true });
-  const http = createHttpServer((req, res) => {
-    const port = (http.address() as AddressInfo).port;
-    res.setHeader("Content-Type", "application/json");
-    if (req.url === "/json/version") res.end(JSON.stringify({ Browser: "FakeChrome/1.0" }));
-    else if (req.url === "/json/list")
-      res.end(
-        JSON.stringify([
-          {
-            id: "page-1",
-            type: "page",
-            url: "about:blank",
-            webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/page-1`,
-          },
-        ]),
-      );
-    else {
-      res.statusCode = 404;
-      res.end();
-    }
-  });
-  http.on("upgrade", (req, socket, head) => {
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      ws.on("message", (raw) => {
-        const msg = JSON.parse(rawDataText(raw)) as {
-          id: number;
-          method: string;
-          params?: Record<string, unknown>;
-        };
-        commands.push({ method: msg.method, params: msg.params ?? {} });
-        void Promise.resolve(onCommand(msg.method, msg.params ?? {}, ws)).then((result) =>
-          ws.send(JSON.stringify({ id: msg.id, result: result ?? {} })),
-        );
-      });
-    });
-  });
-  const cdpPort = await listen(http);
-  const vnc = createTcpServer((socket) => socket.on("error", () => {}));
-  const vncPort = await listen(vnc);
-  cleanups.push(async () => {
-    for (const client of wss.clients) client.terminate();
-    await new Promise<void>((resolve) => wss.close(() => resolve()));
-    await new Promise<void>((resolve) => http.close(() => resolve()));
-    await new Promise<void>((resolve) => vnc.close(() => resolve()));
-  });
-  return { commands, cdpPort, vncPort };
+/** A desktop this test stands in for. `onCommand` answers each command sent to the tab. */
+async function fakeChrome(onCommand?: Parameters<typeof fakeDesktop>[0]) {
+  const desktop = await fakeDesktop(onCommand);
+  cleanups.push(desktop.close);
+  return Object.assign(desktop, { commands: desktop.browser.commands });
 }
 
 const lookup: DnsLookup = async (host) => {
@@ -176,20 +62,16 @@ const lookup: DnsLookup = async (host) => {
 };
 
 function computerFor(
-  chrome: { cdpPort: number; vncPort: number },
+  chrome: Awaited<ReturnType<typeof fakeChrome>>,
   options: { allowedPrivateHosts?: string[]; lookup?: DnsLookup } = {},
 ) {
   const computer = createNativeComputerService(
     {
-      stateDirectory: "/tmp/fake-computer-guards",
-      vncPort: chrome.vncPort,
-      cdpPort: chrome.cdpPort,
-      display: ":99",
-      geometry: "1280x800",
+      ...chrome.config,
       ...(options.allowedPrivateHosts ? { allowedPrivateHosts: options.allowedPrivateHosts } : {}),
     },
     {
-      externalProcesses: true,
+      externalProcesses: chrome.external,
       botName: (id) => (id === "secret-bot" ? "Personal Helper" : id),
       lookup: options.lookup ?? lookup,
     },
@@ -391,18 +273,13 @@ describe("shared browser navigation", () => {
     redirectTo: string,
     landedOn = "https://public.example.test/ok",
   ) {
-    return fakeChrome((method, _params, ws) => {
+    return fakeChrome((method, _params, emit) => {
       if (method === "Page.navigate" && _params.url !== "about:blank")
-        ws.send(
-          JSON.stringify({
-            method: "Fetch.requestPaused",
-            params: {
-              requestId: "redirect-1",
-              request: { url: redirectTo },
-              resourceType: "Document",
-            },
-          }),
-        );
+        emit("Fetch.requestPaused", {
+          requestId: "redirect-1",
+          request: { url: redirectTo },
+          resourceType: "Document",
+        });
       if (method === "Runtime.evaluate")
         return { result: { value: JSON.stringify({ url: landedOn, title: "Page" }) } };
       return undefined;
@@ -487,28 +364,18 @@ describe("shared browser navigation", () => {
   });
 
   it("allows navigating to an allowlisted Headnet KVM host and redirects across allowlisted or SSO hops", async () => {
-    const chrome = await fakeChrome((method, params, ws) => {
+    const chrome = await fakeChrome((method, params, emit) => {
       if (method === "Page.navigate" && params.url !== "about:blank") {
-        ws.send(
-          JSON.stringify({
-            method: "Fetch.requestPaused",
-            params: {
-              requestId: "hop-1",
-              request: { url: "https://public.example.test/sso" },
-              resourceType: "Document",
-            },
-          }),
-        );
-        ws.send(
-          JSON.stringify({
-            method: "Fetch.requestPaused",
-            params: {
-              requestId: "hop-2",
-              request: { url: "https://other.mesh.wildflowersranch.com/callback" },
-              resourceType: "Document",
-            },
-          }),
-        );
+        emit("Fetch.requestPaused", {
+          requestId: "hop-1",
+          request: { url: "https://public.example.test/sso" },
+          resourceType: "Document",
+        });
+        emit("Fetch.requestPaused", {
+          requestId: "hop-2",
+          request: { url: "https://other.mesh.wildflowersranch.com/callback" },
+          resourceType: "Document",
+        });
       }
       if (method === "Runtime.evaluate") {
         return {
@@ -622,72 +489,59 @@ describe("shared browser navigation", () => {
 });
 
 describe("shared computer connections and processes", () => {
-  it("rejects withPage instead of hanging when aborted or dropped during the WebSocket handshake", async () => {
-    const held = new Set<Socket>();
-    const hanging = createTcpServer((socket) => {
-      held.add(socket);
-      socket.on("error", () => {});
+  it("rejects withPage instead of hanging when aborted or dropped while attaching", async () => {
+    let answer = true;
+    const hung = fakeBrowser();
+    // Lists a tab, then never answers the attach.
+    const silent = new PassThrough();
+    const replies = new PassThrough();
+    silent.on("data", (chunk: Buffer) => {
+      const { id, method } = JSON.parse(chunk.toString().slice(0, -1)) as {
+        id: number;
+        method: string;
+      };
+      if (method === "Target.getTargets" && answer)
+        replies.write(
+          `${JSON.stringify({ id, result: { targetInfos: [{ targetId: "p1", type: "page", url: "about:blank" }] } })}\0`,
+        );
     });
-    const hangPort = await listen(hanging);
-    const dropping = createTcpServer((socket) => {
-      socket.on("error", () => {});
-      socket.destroy();
+    let pipe = new CdpPipe(silent, replies);
+    cleanups.push(() => {
+      pipe.close();
+      hung.pipe.close();
     });
-    const dropPort = await listen(dropping);
-    let targetPort = hangPort;
-    const cdpHttp = createHttpServer((req, res) => {
-      res.setHeader("Content-Type", "application/json");
-      res.end(
-        JSON.stringify([
-          {
-            id: "p1",
-            type: "page",
-            url: "about:blank",
-            webSocketDebuggerUrl: `ws://127.0.0.1:${targetPort}/devtools/page/p1`,
-          },
-        ]),
-      );
-    });
-    const cdpPort = await listen(cdpHttp);
-    cleanups.push(async () => {
-      for (const socket of held) socket.destroy();
-      await Promise.all(
-        [hanging, dropping, cdpHttp].map(
-          (server) => new Promise<void>((resolve) => server.close(() => resolve())),
-        ),
-      );
-    });
-    const client = new CdpClient(cdpPort);
+    const client = new CdpClient(() => pipe);
 
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 50);
     await expect(client.withPage(async () => "ok", controller.signal)).rejects.toThrow(
       "The browser action was cancelled.",
     );
-    // A lease that expires mid-handshake is handed on instead of deadlocking the lock.
+    // A lease that expires mid-attach is handed on instead of deadlocking the lock.
     const lock = new ComputerLeaseLock({ leaseTtlMs: 100 });
     await expect(lock.run((lease) => client.withPage(async () => "ok", lease))).rejects.toThrow(
       "The computer action timed out.",
     );
     await expect(lock.run(async () => "next")).resolves.toBe("next");
-    targetPort = dropPort;
+
+    const dropped = client.withPage(async () => "ok");
+    setTimeout(() => replies.end(), 20);
+    await expect(dropped).rejects.toThrow("Browser connection closed.");
     await expect(client.withPage(async () => "ok")).rejects.toThrow(
-      /socket hang up|ECONNRESET|Browser connection closed/i,
+      "Browser debugging endpoint is unavailable.",
     );
+    pipe = hung.pipe;
+    await expect(client.withPage(async () => "ok")).resolves.toBe("ok");
   });
 
-  it("emits a TcpRfbBridge close once with the requested code, even if the peer never closes", async () => {
-    const peers = new Set<Socket>();
-    const halfOpen = createTcpServer({ allowHalfOpen: true }, (socket) => {
-      peers.add(socket);
-      socket.on("error", () => {});
-    });
-    const port = await listen(halfOpen);
+  it("emits an RfbBridge close once with the requested code, even if the peer never closes", async () => {
+    const dir = desktopDirectory();
+    const halfOpen = await fakeVncServer(dir, undefined, { allowHalfOpen: true });
     cleanups.push(async () => {
-      for (const socket of peers) socket.destroy();
-      await new Promise<void>((resolve) => halfOpen.close(() => resolve()));
+      await halfOpen.close();
+      rmSync(dir, { recursive: true, force: true });
     });
-    const bridge = new TcpRfbBridge("127.0.0.1", port);
+    const bridge = new RfbBridge(halfOpen.path, () => true);
     await once(bridge, "open");
     const codes: number[] = [];
     bridge.on("close", (code: number) => codes.push(code));
@@ -726,8 +580,7 @@ describe("shared computer connections and processes", () => {
     const svc = createNativeComputerService(
       {
         stateDirectory: join(dir, "state"),
-        vncPort: await unusedPort(),
-        cdpPort: await unusedPort(),
+        chromeSandbox: true,
         display: ":98",
         geometry: "1280x800",
         vncBin: vnc.script,
@@ -749,8 +602,7 @@ describe("shared computer connections and processes", () => {
     const svc = createNativeComputerService(
       {
         stateDirectory: join(dir, "state"),
-        vncPort: await unusedPort(),
-        cdpPort: await unusedPort(),
+        chromeSandbox: true,
         display: ":97",
         geometry: "1280x800",
         vncBin: vnc.script,
@@ -772,8 +624,6 @@ describe("shared computer connections and processes", () => {
   it("disables TigerVNC blacklisting and avoids TCP status probes against a running managed display server", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-blacklist-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    const vncPort = await unusedPort();
-    const cdpPort = await unusedPort();
     const chrome = fakeChromeBinary(dir);
 
     const argsFile = join(dir, "args.json");
@@ -785,13 +635,12 @@ describe("shared computer connections and processes", () => {
 import { writeFileSync, appendFileSync } from "node:fs";
 import { createServer } from "node:net";
 writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));
-const portIndex = process.argv.indexOf("-rfbport");
-const port = Number(process.argv[portIndex + 1]);
+const path = process.argv[process.argv.indexOf("-rfbunixpath") + 1];
 const server = createServer((socket) => {
   appendFileSync(${JSON.stringify(countFile)}, "1\\n");
   socket.end();
 });
-server.listen(port, "127.0.0.1");
+server.listen(path);
 process.on("SIGTERM", () => server.close(() => process.exit(0)));
 `,
     );
@@ -800,8 +649,7 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
     const svc = createNativeComputerService(
       {
         stateDirectory: join(dir, "state"),
-        vncPort,
-        cdpPort,
+        chromeSandbox: true,
         display: ":96",
         geometry: "1280x800",
         vncBin: mockVnc,
@@ -846,8 +694,6 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
   it("refuses bot execute and browserBridge fills if a human takes control while startup is in flight", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-toctou-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    const vncPort = await unusedPort();
-    const cdpPort = await unusedPort();
     const chrome = fakeChromeBinary(dir);
 
     const gateFile = join(dir, "go");
@@ -859,12 +705,12 @@ process.on("SIGTERM", () => server.close(() => process.exit(0)));
 import { existsSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 writeFileSync(${JSON.stringify(startedFile)}, "1");
-const port = Number(process.argv[process.argv.indexOf("-rfbport") + 1]);
+const path = process.argv[process.argv.indexOf("-rfbunixpath") + 1];
 const server = createServer((s) => s.end());
 const timer = setInterval(() => {
   if (existsSync(${JSON.stringify(gateFile)})) {
     clearInterval(timer);
-    server.listen(port, "127.0.0.1");
+    server.listen(path);
   }
 }, 20);
 process.on("SIGTERM", () => {
@@ -878,8 +724,7 @@ process.on("SIGTERM", () => {
     const svc = createNativeComputerService(
       {
         stateDirectory: join(dir, "state"),
-        vncPort,
-        cdpPort,
+        chromeSandbox: true,
         display: ":95",
         geometry: "1280x800",
         vncBin: delayedVnc,
@@ -921,14 +766,14 @@ process.on("SIGTERM", () => {
     await expect(pendingClick).rejects.toThrow("Alice currently has control");
     await expect(pendingFill).rejects.toThrow(Conflict);
     await expect(pendingFill).rejects.toThrow("Alice currently has control");
-    // No page target was ever requested, so no CDP command reached the browser.
+    // No tab was ever asked for, so no DevTools command reached the browser.
     expect(chrome.requests()).toEqual([]);
 
     const status = (await svc.computerRequest({
       action: "status",
       actorId: "one",
     })) as ComputerStatus;
-    expect(status.control).toEqual({ kind: "human", name: "Alice", mine: true });
+    expect(status.control).toMatchObject({ kind: "human", name: "Alice", mine: true });
   });
 
   it("serializes concurrent bot CDP actions so leases and Fetch.enable guards never interleave", async () => {
@@ -942,7 +787,7 @@ process.on("SIGTERM", () => {
     });
 
     const timeline: string[] = [];
-    const { cdpPort } = await fakeChrome(async (method, params) => {
+    const desktop = await fakeChrome(async (method, params) => {
       timeline.push(method);
       if (method === "Page.navigate" && params.url === "https://first.example/") {
         firstNavStarted();
@@ -957,23 +802,10 @@ process.on("SIGTERM", () => {
       return {};
     });
 
-    const vncServer = createTcpServer((s) => s.end());
-    const vncPort = await listen(vncServer);
-    cleanups.push(() => new Promise<void>((resolve) => vncServer.close(() => resolve())));
-
-    const svc = createNativeComputerService(
-      {
-        stateDirectory: "/tmp/fake-computer-serial",
-        vncPort,
-        cdpPort,
-        display: ":94",
-        geometry: "1280x800",
-      },
-      {
-        externalProcesses: true,
-        lookup: async () => [{ address: "93.184.216.34", family: 4 }],
-      },
-    );
+    const svc = createNativeComputerService(desktop.config, {
+      externalProcesses: desktop.external,
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    });
     cleanups.push(() => svc.close());
 
     const controller = new AbortController();
@@ -1015,16 +847,11 @@ process.on("SIGTERM", () => {
   });
 
   it("settles a handoff requested while a human already holds control and scopes multi-bot handoffs FIFO", async () => {
-    const svc = createNativeComputerService(
-      {
-        stateDirectory: "/tmp/fake-computer-handoff",
-        vncPort: await unusedPort(),
-        cdpPort: await unusedPort(),
-        display: ":93",
-        geometry: "1280x800",
-      },
-      { externalProcesses: true, handoffTimeoutMs: 5_000 },
-    );
+    const desktop = await fakeChrome();
+    const svc = createNativeComputerService(desktop.config, {
+      externalProcesses: desktop.external,
+      handoffTimeoutMs: 5_000,
+    });
     cleanups.push(() => svc.close());
 
     // Case 1: human already holds control before requestHandoff is called -> release settles immediately.
@@ -1092,18 +919,14 @@ process.on("SIGTERM", () => {
 });
 
 describe("shared browser egress wiring", () => {
-  function computerWithFakeBinaries(
-    dir: string,
-    ports: { vncPort: number; cdpPort: number },
-    chromeBin: string,
-  ) {
+  function computerWithFakeBinaries(dir: string, chromeBin: string) {
     const svc = createNativeComputerService(
       {
         stateDirectory: join(dir, "state"),
-        ...ports,
+        chromeSandbox: true,
         display: ":94",
         geometry: "1280x800",
-        vncBin: fakeVncBinary(dir),
+        vncBin: fakeVncBinary(dir).script,
         chromeBin,
       },
       { vncReadyTimeoutMs: 5_000, shutdownGraceMs: 300 },
@@ -1128,8 +951,7 @@ describe("shared browser egress wiring", () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-egress-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const chrome = fakeChromeBinary(dir);
-    const ports = { vncPort: await unusedPort(), cdpPort: await unusedPort() };
-    const svc = computerWithFakeBinaries(dir, ports, chrome.script);
+    const svc = computerWithFakeBinaries(dir, chrome.script);
 
     await svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" });
     // A second start reuses the browser this service launched instead of treating it as foreign.
@@ -1146,8 +968,8 @@ describe("shared browser egress wiring", () => {
     expect(proxyPort).toBeGreaterThan(0);
     expect(argv.indexOf(proxyArgs[0]!)).toBeLessThan(argv.indexOf("about:blank"));
 
-    // The proxy Chrome was pointed at is up and refuses the browser's own debugging port.
-    expect(await connectStatus(proxyPort, `127.0.0.1:${ports.cdpPort}`)).toBe(403);
+    // The proxy Chrome was pointed at is up and refuses this host's own services.
+    expect(await connectStatus(proxyPort, `127.0.0.1:${proxyPort}`)).toBe(403);
 
     await svc.close();
     const probe = connectTcp({ host: "127.0.0.1", port: proxyPort });
@@ -1158,50 +980,95 @@ describe("shared browser egress wiring", () => {
   it("does not issue a viewer ticket for an unmanaged display", async () => {
     const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-egress-"));
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    const foreign = createTcpServer((socket) => socket.end());
-    const vncPort = await listen(foreign);
-    cleanups.push(() => new Promise<void>((resolve) => foreign.close(() => resolve())));
+    const foreign = await fakeVncServer(join(dir, "state"));
+    cleanups.push(foreign.close);
     const chrome = fakeChromeBinary(dir);
-    const svc = computerWithFakeBinaries(
-      dir,
-      { vncPort, cdpPort: await unusedPort() },
-      chrome.script,
-    );
+    const svc = computerWithFakeBinaries(dir, chrome.script);
     await expect(
       svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" }),
-    ).rejects.toThrow("The shared display port is already in use.");
+    ).rejects.toThrow("The shared display socket is already in use.");
     expect(chrome.argv()).toBeUndefined();
   });
+});
 
-  it("leaves an unrelated browser alone and refuses access through status, observe and tools", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "wildbots-computer-egress-"));
-    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-    const chrome = fakeChromeBinary(dir);
-    const requests: string[] = [];
-    const foreign = createHttpServer((req, res) => {
-      requests.push(req.url!);
-      res.end(JSON.stringify({ Browser: "Chrome/1.0" }));
+describe("a person taking the computer while an assistant is acting", () => {
+  /** Runs `act`, and has a person take control while the browser is answering the chosen command. */
+  async function takenDuring(
+    when: (method: string, params: Record<string, unknown>) => boolean,
+    act: (computer: ReturnType<typeof computerFor>["computer"]) => Promise<unknown>,
+    { thenReleases = false } = {},
+  ) {
+    const reached = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const chrome = await fakeChrome(async (method, params) => {
+      if (when(method, params)) {
+        reached.resolve();
+        await resume.promise;
+      }
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
+      return undefined;
     });
-    const cdpPort = await listen(foreign);
-    cleanups.push(() => {
-      foreign.closeAllConnections();
-      return new Promise<void>((resolve) => foreign.close(() => resolve()));
-    });
-    const svc = computerWithFakeBinaries(
-      dir,
-      { vncPort: await unusedPort(), cdpPort },
-      chrome.script,
+    const { computer } = computerFor(chrome);
+    const outcome = act(computer).then(
+      () => "done",
+      (error: Error) => error.message,
     );
-    const execute = (name: "computer_status" | "computer_screenshot") =>
-      svc.backend.execute({ name, args: {} }, botCtx, new AbortController().signal);
-    await expect(execute("computer_status")).resolves.toMatchObject({ browserReady: false });
-    const reason = "The shared browser's debugging port is already in use.";
-    await expect(
-      svc.computerRequest({ action: "observe", actorId: "one", actorName: "Alice" }),
-    ).rejects.toThrow(reason);
-    await expect(execute("computer_screenshot")).rejects.toThrow(reason);
-    expect(requests).toEqual([]);
-    expect(foreign.listening).toBe(true);
-    expect(chrome.argv()).toBeUndefined();
+    await reached.promise;
+    const person = { actorId: "one", actorName: "Alice", viewerId: "viewer_0123456789abcdef" };
+    await computer.computerRequest({ action: "take", ...person });
+    if (thenReleases) await computer.computerRequest({ action: "release", ...person });
+    resume.resolve();
+    return { outcome: await outcome, commands: chrome.commands };
+  }
+  const click = (computer: ReturnType<typeof computerFor>["computer"]) =>
+    computer.backend.execute(
+      { name: "computer_click", args: { x: 40, y: 50 } },
+      botCtx,
+      new AbortController().signal,
+    );
+  const mouse = (commands: { method: string; params: Record<string, unknown> }[]) =>
+    commands
+      .filter((command) => command.method === "Input.dispatchMouseEvent")
+      .map(({ params }) => [params.type, params.x, params.y]);
+
+  it.each([false, true])(
+    "never presses the button, also when control is handed straight back: %s",
+    async (thenReleases) => {
+      const { outcome, commands } = await takenDuring(
+        (_, params) => params.type === "mouseMoved",
+        click,
+        { thenReleases },
+      );
+      expect(outcome).toContain("took control");
+      expect(mouse(commands)).toEqual([["mouseMoved", 40, 50]]);
+    },
+  );
+
+  it("lets go of a button already down somewhere it cannot click anything", async () => {
+    const { outcome, commands } = await takenDuring(
+      (_, params) => params.type === "mousePressed",
+      click,
+    );
+    expect(outcome).toContain("took control");
+    expect(mouse(commands).at(-1)).toEqual(["mouseReleased", -1, -1]);
+  });
+
+  it("does not fill a saved password into a page the person now has", async () => {
+    const { outcome, commands } = await takenDuring(
+      (method) => method === "Page.createIsolatedWorld",
+      (computer) =>
+        computer.browserBridge.fillLoginFields(
+          {
+            expectedOrigins: ["https://bank.example.test"],
+            identifier: "me",
+            password: "hunter2",
+            botId: "secret-bot",
+          },
+          new AbortController().signal,
+        ),
+    );
+    expect(outcome).toContain("took control");
+    expect(JSON.stringify(commands)).not.toContain("hunter2");
   });
 });

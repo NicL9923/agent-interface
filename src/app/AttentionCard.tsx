@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 import type { AttentionRequest } from "../shared/types";
 import { request as apiRequest } from "../client-api";
 import { Icon } from "../components/Icon";
+import { questionDetail } from "../shared/questions";
 import {
   attentionAnchor,
   joinAnswer,
@@ -55,6 +56,7 @@ export function AttentionCard({
   }, [request.id]);
   const guidance = useId();
   const questions = request.questions ?? [];
+  const detail = questionDetail(request);
   const answers = Object.fromEntries(
     questions.map((question) => [question.id, answerText(question, drafts[question.id])]),
   );
@@ -128,7 +130,7 @@ export function AttentionCard({
         {request.kind === "clarify" ? "A question for you" : "Action required"}
       </p>
       <h2>{request.title}</h2>
-      <p>{request.detail}</p>
+      {detail && <p>{detail}</p>}
       {request.kind === "clarify" && (
         <form
           aria-busy={busy || undefined}

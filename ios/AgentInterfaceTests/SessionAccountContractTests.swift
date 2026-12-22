@@ -239,6 +239,9 @@ import Foundation
         value.notice = "Member one's notice"; value.earlierFilesFailure = "Member one's failure"
         value.openedFile = PreviewFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("one.txt"))
         value.searchRequest = UUID(); value.savedRequest = UUID(); value.openGroupRoomId = "room-one"
+        value.automationsRequest = UUID(); value.outputsRequest = UUID(); value.listsRequest = UUID()
+        value.todayRequest = UUID(); value.homeRequest = UUID()
+        value.modelAccountsRequested = true
         // What the notification extension staged for member one. Its process reads the new token as soon as it is saved,
         // so both must be gone by then.
         let staged = FileManager.default.temporaryDirectory.appendingPathComponent("prefetch-\(UUID().uuidString)")
@@ -299,7 +302,9 @@ import Foundation
         // which only grow so that an answer to an older request is never taken for a newer one.
         let kept: Set<String> = ["conversationScreens", "haptic", "hapticCount", "commandCount", "bootstrapReads", "appliedBootstrapRead",
             "conversationReadAsks", "conversationReads", "appliedConversationRead", "conversationRefreshes", "openRequests", "selections", "accountUsageGeneration", "windowGeneration",
-            "computerEpoch", "announcements", "preferencesEditEpoch"]
+            "computerEpoch", "announcements", "preferencesEditEpoch", "queueNotices",
+            // The device's: where the server is and whether it has been unlocked since it restarted.
+            "awaitingUnlock", "serverAddress", "signInAccess"]
         let mine = Self.storedState(value), theirs = Self.storedState(fresh)
         let left = mine.keys.filter { !kept.contains($0) && mine[$0] != theirs[$0] }.sorted()
         XCTAssertEqual(left, [], left.map { "\($0): \(mine[$0] ?? "") instead of \(theirs[$0] ?? "")" }.joined(separator: "; "))
@@ -315,7 +320,7 @@ import Foundation
         accountUsage accountUsageGeneration accountUsageReadAt active activity activityHeld activityRowShown additions
         additionsAgain additionsDrain announce announcedRecoveries announcements api appOutage appUnavailable
         appliedBootstrapRead appliedBootstrapTag appliedConversationRead appliedConversationTags attentionScrollRequest
-        authConfig authSession awaitingDesktopCleanup bootSnapshotHydrated bootstrap bootstrapAnswered bootstrapReads
+        automationsRequest authConfig authSession awaitingDesktopCleanup awaitingUnlock serverAddress signInAccess queueNotices bootSnapshotHydrated bootstrap bootstrapAnswered bootstrapReads
         bootstrapRefreshStartedAt bootstrapRefreshedAt bootstrapRefreshing bot brainDumpDrafts
         cachedArtifacts cachedChats canSend chatCovers chatOutage chatReadAt chatReadFailed commandCount computerEpoch
         computerStatus computerWrites confirmingIdentity connected connectionError connectionNews conversation
@@ -328,9 +333,9 @@ import Foundation
         earlierFileCache earlierFilesFailure earlyAdditions echoDeadline echoTimer echoes error eventBotId eventTask
         everConnected failures fileTask focus focusedMessage generation groupCatalog groupLoadId groupNoticeScope
         haptic hapticCount heldTurn historyStarts homeRequest host inferenceSettingsCache inferenceSettingsInflight interruptionReviewed keyboardCommand knownBots
-        lastRosterDigest latestInflight leftBotId listedActivity listenRequest loading loadingEarlier loadingEarlierFiles makeClient modelCatalogCache modelCatalogInflight
+        lastRosterDigest latestInflight leftBotId listedActivity listenRequest listsRequest loading loadingEarlier loadingEarlierFiles makeClient modelAccountsRequested modelCatalogCache modelCatalogInflight
         notice now offlineLibraryRoot offlineSavedAt offlineWriteDelay offlineWriter openComputer openGroupRoomId openRequests
-        openTerminal openedFile openingBotId outageDeadline outagePause outageTimer ownRows ownSends pending
+        openTerminal outputsRequest openedFile openingBotId outageDeadline outagePause outageTimer ownRows ownSends pending
         pendingTurn pendings pollTask preferenceSaves preferencesDraft preferencesFailureMessage preferencesNotice
         preferencesSaveFailed preferencesSaving prefetchAgain prefetchRoot prefetchRun prefetchTask presenceBeat
         presenceReports presenceScope queuedChoices queuedPreferences readFailedFor readFailures readHere readRetry

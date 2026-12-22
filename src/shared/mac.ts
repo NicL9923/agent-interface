@@ -5,6 +5,8 @@ export interface LinkedMac {
   model: string | null;
   osVersion: string | null;
   appVersion: string | null;
+  /** Present only when a newer WildBots for Mac than this Mac runs is available. */
+  availableVersion?: string;
   createdAt: string;
   lastSeenAt: string | null;
   online: boolean;

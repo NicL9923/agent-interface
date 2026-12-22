@@ -17,23 +17,20 @@ const apps: ReturnType<typeof Fastify>[] = [];
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
 });
-async function setup() {
+async function setup({ admin = false } = {}) {
   const app = Fastify();
   apps.push(app);
   const store = new Store(":memory:");
   await app.register(cookie);
   const origin = "https://discovery.example.test";
-  await installAuth(
-    app,
-    store,
-    loadConfig({
-      NODE_ENV: "production",
-      APP_ORIGIN: origin,
-      APP_DATABASE: ":memory:",
-      GOOGLE_CLIENT_ID: "fixture",
-      HOUSEHOLD_EMAILS: "one@example.test,two@example.test",
-    }),
-  );
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    GOOGLE_CLIENT_ID: "fixture",
+    HOUSEHOLD_EMAILS: "one@example.test,two@example.test",
+  });
+  await installAuth(app, store, config);
   app.setErrorHandler(errorHandler({ production: true }));
   const history = vi.fn(
     (input: { profile: string; sessionId: string; offset: number }): HistoryPage => ({
@@ -96,7 +93,9 @@ async function setup() {
     saveRoutine,
   });
   const experienceRequest = vi.spyOn(runtime, "experienceRequest");
-  await installDiscoveryRoutes(app, runtime, store);
+  await installDiscoveryRoutes(app, config, runtime, store, undefined, {
+    canManageHousehold: () => admin,
+  });
   const headers = signIn(store, origin, "one", { email: "one@example.test", csrf: "csrf" });
   app.addHook("onClose", async () => store.close());
   return {
@@ -124,6 +123,7 @@ it("searches only visible profiles and includes routine results without copying 
     operation: "search",
     profile: "shared",
     query: "dinners",
+    readable: expect.any(Function),
   });
   expect(s.experienceRequest).not.toHaveBeenCalledWith(
     expect.objectContaining({ profile: "private" }),
@@ -375,6 +375,7 @@ it("narrows a search to one visible assistant and refuses a hidden or unknown on
     operation: "search",
     profile: "shared",
     query: "dinners",
+    readable: expect.any(Function),
   });
   for (const botId of ["private", "missing"]) {
     const refused = await s.app.inject({
@@ -411,7 +412,12 @@ it("isolates failing assistants when a scoped search fails and keeps routine mat
     }),
   );
   const response = await s.app.inject({ url: "/api/search?q=dinners", headers: s.headers });
-  expect(search).toHaveBeenCalledExactlyOnceWith(["shared", "second"], "dinners", undefined);
+  expect(search).toHaveBeenCalledExactlyOnceWith(
+    ["shared", "second"],
+    "dinners",
+    undefined,
+    expect.any(Function),
+  );
   expect(response.json()).toMatchObject({
     unavailableBots: ["second"],
     hits: [{ sessionId: "shared" }, { sessionId: "routine:routine:output" }],
@@ -453,4 +459,37 @@ it("orders replies and routine outputs together across assistants and reports a 
     routinesUnavailable: true,
     hits: [{ botId: "second" }, { botId: "shared" }],
   });
+});
+
+it("lets only a household admin set the monthly background limit", async () => {
+  const limit = (s: Awaited<ReturnType<typeof setup>>, monthlyTokens: unknown) =>
+    s.app.inject({
+      method: "PUT",
+      url: "/api/usage/background-limit",
+      headers: s.headers,
+      payload: { monthlyTokens },
+    });
+  const member = await setup();
+  expect((await limit(member, 1_000)).statusCode).toBe(403);
+  expect(member.store.usage.backgroundLimit()).toBeNull();
+
+  const admin = await setup({ admin: true });
+  for (const invalid of [0, -5, 1.5, "1000"])
+    expect((await limit(admin, invalid)).statusCode).toBe(400);
+  expect((await limit(admin, 1_000)).statusCode).toBe(200);
+  admin.store.usage.recordTurnUsage({
+    botId: "shared",
+    source: "learning",
+    inputTokens: 1_200,
+    outputTokens: 0,
+  });
+  const overview = await admin.app.inject({ url: "/api/automations", headers: admin.headers });
+  expect(overview.json().backgroundLimit).toEqual({
+    monthlyTokens: 1_000,
+    usedTokens: 1_200,
+    paused: expect.stringContaining("monthly limit"),
+    canChange: true,
+  });
+  expect((await limit(admin, null)).statusCode).toBe(200);
+  expect(admin.store.usage.backgroundLimit()).toBeNull();
 });

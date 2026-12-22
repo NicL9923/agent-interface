@@ -1,0 +1,209 @@
+// @vitest-environment jsdom
+import { act, createElement, type ReactNode } from "react";
+import type { Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { api, ApiError, write } from "../src/client-api";
+import { ListsPanel } from "../src/components/ListsPanel";
+import { SaveToList } from "../src/components/SaveToList";
+import type { HouseholdList, ListItem } from "../src/shared/lists";
+import { advance, click, deferredReply, mountRoot, typeInto } from "./ui-harness";
+
+vi.mock("../src/client-api", async (original) =>
+  (await import("./helpers/request-mock")).strictClientApi(
+    await original<typeof import("../src/client-api")>(),
+  ),
+);
+
+const item = (id: string, text: string, extra: Partial<ListItem> = {}): ListItem => ({
+  id,
+  text,
+  addedBy: { person: "One" },
+  addedAt: "2026-11-07T17:00:00Z",
+  ...extra,
+});
+const groceries = (items: ListItem[]): HouseholdList => ({ id: "g", name: "Groceries", items });
+let lists: HouseholdList[];
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  lists = [
+    groceries([
+      item("milk", "Milk", { addedBy: { person: "Two", assistant: "Skipper" } }),
+      item("eggs", "Eggs", {
+        checked: { by: { person: "Two" }, at: "2026-11-07T17:30:00Z" },
+      }),
+    ]),
+    { id: "h", name: "Hardware", items: [] },
+  ];
+  vi.mocked(api)
+    .mockReset()
+    .mockImplementation(async () => ({ lists }) as never);
+  vi.mocked(write).mockReset();
+  ({ container, root } = mountRoot());
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function render(node: ReactNode = createElement(ListsPanel)) {
+  await act(async () => root.render(node));
+  await advance(10);
+}
+const row = (id: string) => container.querySelector<HTMLElement>(`[data-item="${id}"]`);
+const alert = () => container.querySelector('[role="alert"]')?.textContent;
+const writes = () => vi.mocked(write).mock.calls.map(([path, body]) => [path, body]);
+const offline = () => new ApiError("Offline.", 0, "CONNECTION_UNAVAILABLE");
+async function press(element: HTMLElement) {
+  await act(async () => element.click());
+  await advance(10);
+}
+async function add(words: string) {
+  const field = container.querySelector<HTMLInputElement>('input[aria-label^="Add an item"]')!;
+  await typeInto(field, words);
+  await act(async () => field.form!.requestSubmit());
+  await advance(10);
+  return field;
+}
+const answer = (items: ListItem[]) => ({ list: groceries(items), added: items.length });
+
+it("shows who added and checked each item, and that the household shares it", async () => {
+  await render();
+  expect(container.textContent).toContain("Everyone in your household can see and change");
+  expect(row("milk")!.textContent).toContain("Added by Skipper for Two");
+  expect(row("eggs")!.textContent).toContain("Checked by Two");
+});
+
+it("picks up what someone else changed", async () => {
+  await render();
+  lists = [groceries([item("bread", "Bread")])];
+  await advance(5_000);
+  expect(row("bread")).not.toBeNull();
+  expect(row("milk")).toBeNull();
+});
+
+it("keeps the words after a failed add and retries them under the same ID", async () => {
+  await render();
+  vi.mocked(write).mockRejectedValueOnce(offline());
+  const field = await add("Bread");
+  expect(alert()).toBe("Couldn't add Bread. Check your connection and try again.");
+  expect(field.value).toBe("Bread");
+
+  vi.mocked(write).mockResolvedValueOnce(answer([item("new", "Bread")]) as never);
+  await add("Bread");
+  const [first, second] = writes().map(
+    ([, body]) => (body as { items: { id: string }[] }).items[0],
+  );
+  expect(second!.id).toBe(first!.id);
+  expect(field.value).toBe("");
+  expect(row("new")).not.toBeNull();
+  expect(alert()).toBeUndefined();
+});
+
+it("says when a check did not save and leaves the item unchecked", async () => {
+  await render();
+  vi.mocked(write).mockRejectedValueOnce(offline());
+  const box = row("milk")!.querySelector("input")!;
+  await press(box);
+  expect(alert()).toBe("Couldn't check off Milk. Check your connection and try again.");
+  expect(box.checked).toBe(false);
+});
+
+it.each(["saved", "failed"] as const)(
+  "sends the last choice made while the first check was still saving, when that one %s",
+  async (outcome) => {
+    await render();
+    const first = deferredReply<never>();
+    vi.mocked(write)
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(answer([item("milk", "Milk")]) as never);
+    const box = () => row("milk")!.querySelector("input")!;
+    await press(box());
+    await press(box());
+    expect(box().checked).toBe(false);
+    await act(async () => {
+      if (outcome === "failed") first.reject(offline());
+      else
+        first.resolve(
+          answer([
+            item("milk", "Milk", {
+              checked: { by: { person: "One" }, at: "2026-11-07T18:00:00Z" },
+            }),
+          ]) as never,
+        );
+    });
+    await advance(10);
+    expect(writes().map(([, body]) => body)).toEqual([{ checked: true }, { checked: false }]);
+    expect(box().checked).toBe(false);
+    expect(row("milk")!.textContent).not.toContain("Saving");
+    expect(alert()).toBeUndefined();
+  },
+);
+
+it("offers Undo after clearing checked items and after deleting a list", async () => {
+  await render();
+  const milk = lists[0]!.items[0]!;
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([milk]), cleared: ["eggs"] } as never);
+  await click("Clear checked", container);
+  await advance(10);
+  expect(row("eggs")).toBeNull();
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]! } as never);
+  await click("Undo", container);
+  await advance(10);
+  expect(writes().at(-1)).toEqual(["/lists/g/items/restore", { ids: ["eggs"] }]);
+  expect(row("eggs")).not.toBeNull();
+
+  vi.mocked(write).mockResolvedValueOnce({ ok: true } as never);
+  await click("Delete list", container);
+  await advance(10);
+  expect(container.querySelector("h2")!.textContent).toBe("Hardware");
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]! } as never);
+  await click("Undo", container);
+  await advance(10);
+  expect(writes().at(-1)).toEqual(["/lists/g/restore", {}]);
+  expect(container.querySelector("h2")!.textContent).toBe("Groceries");
+});
+
+it("saves a card's items to a chosen list and retries without new IDs", async () => {
+  await render(createElement(SaveToList, { items: ["Milk", "Bread"] }));
+  await click("Save to a list", container);
+  await advance(10);
+  expect(container.textContent).toContain("everyone in your household sees");
+  vi.mocked(write).mockRejectedValueOnce(offline());
+  await click("Add 2 items", container);
+  await advance(10);
+  expect(alert()).toBe("Couldn't save to Groceries. Check your connection and try again.");
+
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[0]!, added: 1 } as never);
+  await click("Add 2 items", container);
+  await advance(10);
+  const [first, second] = writes();
+  expect(second).toEqual(first);
+  expect(container.textContent).toContain("Added 1 item to Groceries. 1 already there.");
+});
+
+it("starts new item IDs when a card is saved to a different list after a failure", async () => {
+  await render(createElement(SaveToList, { items: ["Milk"] }));
+  await click("Save to a list", container);
+  await advance(10);
+  vi.mocked(write).mockRejectedValueOnce(offline());
+  await click("Add 1 item", container);
+  await advance(10);
+
+  const select = container.querySelector("select")!;
+  await act(async () => {
+    select.value = "h";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  vi.mocked(write).mockResolvedValueOnce({ list: lists[1]!, added: 1 } as never);
+  await click("Add 1 item", container);
+  await advance(10);
+
+  const [groceriesSave, hardwareSave] = writes().map(
+    ([path, body]) => [path, (body as { items: { id: string }[] }).items[0]!.id] as const,
+  );
+  expect(hardwareSave![0]).toBe("/lists/h/items");
+  expect(hardwareSave![1]).not.toBe(groceriesSave![1]);
+});

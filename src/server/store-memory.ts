@@ -24,7 +24,7 @@ import {
 } from "./memory-guards.js";
 import {
   formatMemoryMarkdown,
-  formatSharedOwnerMemoryMarkdown,
+  selectSharedOwnerMemory,
   formatSkillIndex,
   oneLine,
 } from "./memory-prompt.js";
@@ -470,24 +470,30 @@ export class MemorySkillsRepository {
   }
 
   /**
-   * Renders active personal facts (`kind = 'user'`) from an owner's other personal bots that have
-   * personal memory sharing enabled, excluding keys this bot already defines itself. Never reads
-   * shared household bots or another owner's bots.
+   * Active personal facts (`kind = 'user'`) from an owner's other personal bots that have personal
+   * memory sharing enabled, excluding keys this bot already defines itself. Never reads shared
+   * household bots or another owner's bots.
    */
-  renderSharedOwnerMemoryMarkdown(
+  sharedOwnerMemory(
     ownerId: string,
     targetBotId: string,
     sourceBotIds: readonly string[],
     { charBudget = 4_000, topic = "" }: { charBudget?: number; topic?: string } = {},
-  ): string {
-    if (!ownerId || !sourceBotIds.length) return "";
-    const eligible = sourceBotIds.filter(
-      (id) => id !== targetBotId && this.sharedPersonalMemoryEnabled(id),
+  ): ReturnType<typeof selectSharedOwnerMemory> {
+    const eligible = ownerId
+      ? sourceBotIds.filter((id) => id !== targetBotId && this.sharedPersonalMemoryEnabled(id))
+      : [];
+    const ownKeys = new Set(
+      eligible.length ? this.listEntries(targetBotId, "active").map((entry) => entry.key) : [],
     );
-    if (!eligible.length) return "";
-    const ownKeys = new Set(this.listEntries(targetBotId, "active").map((entry) => entry.key));
     const siblingGroups = eligible.map((botId) => this.listEntries(botId, "active"));
-    return formatSharedOwnerMemoryMarkdown(ownKeys, siblingGroups, charBudget, topic);
+    return selectSharedOwnerMemory(ownKeys, siblingGroups, charBudget, topic);
+  }
+
+  renderSharedOwnerMemoryMarkdown(
+    ...args: Parameters<MemorySkillsRepository["sharedOwnerMemory"]>
+  ): string {
+    return this.sharedOwnerMemory(...args).markdown;
   }
 
   // Proposals

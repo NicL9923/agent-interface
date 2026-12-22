@@ -114,6 +114,13 @@ enum IntegrationInput {
       ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host?.isEmpty == false else { return false }
     return true
   }
+  /// The client created in advance to send with a custom connection. Only a household
+  /// administrator may enter one, only for browser sign-in, and a secret needs its ID.
+  static func oauthClient(auth: String, canManageHousehold: Bool, id: String, secret: String) -> (id: String?, secret: String?) {
+    let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard auth == "oauth", canManageHousehold, !id.isEmpty else { return (nil, nil) }
+    return (id, secret.isEmpty ? nil : secret)
+  }
 }
 struct IntegrationConnectInput: Encodable {
   var profile: String
@@ -148,6 +155,9 @@ struct CustomMcpRequest: Encodable {
   var token: String?
   var scope: String? = nil
   var oauthScopes: String? = nil
+  /// An OAuth client created in advance, for a server without dynamic registration.
+  var clientId: String? = nil
+  var clientSecret: String? = nil
 }
 private struct IntegrationBrowser: Identifiable { let id = UUID(); var url: URL }
 private struct IntegrationSafariView: UIViewControllerRepresentable {
@@ -191,6 +201,11 @@ struct IntegrationsView: View {
   @State private var mcpToken = ""
   @State private var mcpScope = "bot"
   @State private var mcpOAuthScopes = ""
+  @State private var mcpClientId = ""
+  @State private var mcpClientSecret = ""
+  @State private var google = GoogleConnectionModel()
+  /// Google is each person's own, so it sits on the household screen rather than an assistant's.
+  private var showsGoogle: Bool { botId == nil && focus == nil && !google.unsupported }
   @State private var editingScope = "bot"
   private var profile: String { botId ?? selectedProfile }
   private var allowOwnerScope: Bool { store.bootstrap?.bots.first { $0.id == profile }?.shared == false }
@@ -225,7 +240,11 @@ struct IntegrationsView: View {
           if scenePhase == .active { await refreshFlow(); if flow?.status != "pending" { await refresh() } }
         }
       }
-      .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refreshFlow(); await refresh() } } }
+      .task {
+        google.report = { store.report($0) }
+        await loadGoogle()
+      }
+      .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refreshFlow(); await refresh(); await loadGoogle() } } }
       .sheet(item: $browser, onDismiss: { Task { await refreshFlow(); await refresh() } }) { IntegrationSafariView(url: $0.url).ignoresSafeArea() }
       .sheet(item: $editing, onDismiss: { if let url = safeURL(flow?.url), flow?.status == "pending" { browser = IntegrationBrowser(url: url) } }) { connection in
         NavigationStack {
@@ -259,7 +278,7 @@ struct IntegrationsView: View {
           }
         }
       }
-      .sheet(isPresented: $custom, onDismiss: { mcpToken = ""; if let url = safeURL(flow?.url), flow?.status == "pending" { browser = IntegrationBrowser(url: url) } }) { customForm }
+      .sheet(isPresented: $custom, onDismiss: { mcpToken = ""; mcpClientSecret = ""; if let url = safeURL(flow?.url), flow?.status == "pending" { browser = IntegrationBrowser(url: url) } }) { customForm }
       .confirmationDialog(disconnecting?.removalPrompt(name: assistantName) ?? "Disconnect?", isPresented: $showDisconnect, titleVisibility: .visible) {
         Button(disconnecting?.removal ?? "Disconnect", role: .destructive) { if let connection = disconnecting { Task { await operate(connection, "disconnect") } } }
       }
@@ -283,6 +302,7 @@ struct IntegrationsView: View {
   }
   private var list: some View {
     Form {
+      if showsGoogle { GoogleConnectionSection(model: google) }
       if botId == nil {
         Section {
           Text(IntegrationInput.intro).foregroundStyle(.secondary)
@@ -322,7 +342,11 @@ struct IntegrationsView: View {
       } footer: { Text("Choose data on this iPhone and share it with an assistant. Sharing requires this app to be open.") } }
     }.navigationTitle("Integrations").navigationBarTitleDisplayMode(.inline)
       .disabled(store.sessionExpired)
-      .refreshable { await refresh(force: true) }
+      .refreshable { await refresh(force: true); await loadGoogle(force: true) }
+  }
+  private func loadGoogle(force: Bool = false) async {
+    guard botId == nil, focus == nil, let api = store.api else { return }
+    await google.load(api: api, force: force)
   }
   private var statusSection: some View {
     Section {
@@ -408,7 +432,7 @@ struct IntegrationsView: View {
         }
         Picker("Sign-in method", selection: $mcpAuth) {
           Text("No sign-in").tag("none"); Text("Sign in with browser").tag("oauth"); Text("Access token").tag("bearer")
-        }.onChange(of: mcpAuth) { _, _ in mcpToken = ""; mcpScope = "bot" }
+        }.onChange(of: mcpAuth) { _, _ in mcpToken = ""; mcpClientId = ""; mcpClientSecret = ""; mcpScope = "bot" }
         Picker("Scope", selection: $mcpScope) {
           Text("This assistant only").tag("bot")
           if allowOwnerScope { Text("My personal assistants").tag("owner") }
@@ -418,6 +442,18 @@ struct IntegrationsView: View {
         if mcpAuth == "oauth" {
           TextField("OAuth scopes (optional)", text: $mcpOAuthScopes)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
+        }
+        if mcpAuth == "oauth" && catalog?.allowsHousehold == true {
+          Section {
+            TextField("Client ID", text: $mcpClientId).textInputAutocapitalization(.never).autocorrectionDisabled()
+              .accessibilityIdentifier("mcpClientId")
+            SecureField("Client secret", text: $mcpClientSecret).accessibilityIdentifier("mcpClientSecret")
+          } header: {
+            Text("Client created in advance (optional)")
+          } footer: {
+            Text("Only for a server that can't register WildBots itself. Its redirect address is \((try? store.api?.url("/integrations/mcp/callback"))?.absoluteString ?? "your WildBots address followed by /integrations/mcp/callback")")
+              .textSelection(.enabled)
+          }
         }
         if let error { Text(error).foregroundStyle(.red) }
         Text(audience(mcpScope)).font(.footnote)
@@ -495,9 +531,10 @@ struct IntegrationsView: View {
     busy = true; error = nil
     do {
       let trimmedScopes = mcpOAuthScopes.trimmingCharacters(in: .whitespacesAndNewlines)
-      let response: CustomMcpResponse = try await api.write("/integrations/mcp", CustomMcpRequest(profile: profile, name: mcpName, url: mcpURL.trimmingCharacters(in: .whitespacesAndNewlines), auth: mcpAuth, token: mcpAuth == "bearer" ? mcpToken : nil, scope: mcpScope == "bot" ? nil : mcpScope, oauthScopes: mcpAuth == "oauth" && !trimmedScopes.isEmpty ? trimmedScopes : nil))
+      let client = IntegrationInput.oauthClient(auth: mcpAuth, canManageHousehold: catalog?.allowsHousehold == true, id: mcpClientId, secret: mcpClientSecret)
+      let response: CustomMcpResponse = try await api.write("/integrations/mcp", CustomMcpRequest(profile: profile, name: mcpName, url: mcpURL.trimmingCharacters(in: .whitespacesAndNewlines), auth: mcpAuth, token: mcpAuth == "bearer" ? mcpToken : nil, scope: mcpScope == "bot" ? nil : mcpScope, oauthScopes: mcpAuth == "oauth" && !trimmedScopes.isEmpty ? trimmedScopes : nil, clientId: client.id, clientSecret: client.secret))
       if let value = response.flow { flow = value; if let id = value.flowId, value.status == "pending" { UserDefaults.standard.set(id, forKey: flowKey) } }
-      mcpToken = ""; mcpOAuthScopes = ""; mcpScope = "bot"; custom = false; mcpName = ""; mcpURL = ""
+      mcpToken = ""; mcpOAuthScopes = ""; mcpClientId = ""; mcpClientSecret = ""; mcpScope = "bot"; custom = false; mcpName = ""; mcpURL = ""
     } catch { self.error = actionError(error) }
     busy = false
     if error == nil { await refresh() }

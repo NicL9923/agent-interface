@@ -67,9 +67,15 @@ import WidgetKit
     send(WatchAction(scope: snapshot.scope, kind: .stop(botId: assistant.id, name: assistant.name, runId: runId)), fallbackNotice: "Stop queued for iPhone.")
   }
 
-  func decline(_ assistant: WidgetSnapshot.Assistant, approvalId: String) {
-    guard let snapshot, !snapshot.isStale(at: .now), snapshot.assistants.contains(assistant) else { return }
-    send(WatchAction(scope: snapshot.scope, kind: .decline(botId: assistant.id, name: assistant.name, approvalId: approvalId)), fallbackNotice: "Decline queued for iPhone.")
+  /// Declines the request shown to the person, and nothing that replaced it since.
+  func decline(_ assistant: WidgetSnapshot.Assistant) {
+    guard let request = assistant.declinable, let snapshot, !snapshot.isStale(at: .now),
+      snapshot.assistants.contains(assistant)
+    else {
+      statusMessage = "That request changed. Check it on iPhone."
+      return
+    }
+    send(WatchAction(scope: snapshot.scope, kind: .decline(botId: assistant.id, name: assistant.name, approvalId: request.approvalId)), fallbackNotice: "Decline queued for iPhone.")
   }
 
   func review(_ assistant: WidgetSnapshot.Assistant) {

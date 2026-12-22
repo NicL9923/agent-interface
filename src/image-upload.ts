@@ -3,8 +3,8 @@ export type ImageSize = { width: number; height: number };
 
 // Phone photos are 3 to 12 MB and 4000 px wide, and the transcript shows them at most a few hundred px wide. The
 // composer shrinks them before they upload, which is most of the upload time and all of the later load time.
-// The iOS app takes another route (it uploads JPEG, PNG and WebP as they are, converts HEIC to PNG up to 4096 px, and
-// encodes camera shots at 0.9), so this does not mirror it beyond keeping GIFs whole and converting HEIC.
+// The iOS app takes another route (it uploads JPEG, PNG, WebP and GIF as they are, converts HEIC up to 4096 px to JPEG,
+// or PNG when it has transparency, and encodes camera shots at 0.9).
 /** The longest side of a shrunk photo. Larger than any transcript card, and enough to read a photographed page. */
 export const MAX_IMAGE_EDGE = 2048;
 export const IMAGE_QUALITY = 0.85;

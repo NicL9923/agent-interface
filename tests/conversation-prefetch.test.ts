@@ -109,8 +109,12 @@ describe("home rows prefetch the chat they open", () => {
     await event(row("barn"), "pointerenter");
     await event(row("barn"), "pointerdown");
     await event(row("barn"), "focusin");
-    expect(conversationReads()).toEqual(["/api/bots/barn/conversation?turns=20&compactTools=1"]);
-    expect(firstPage("barn")).toBe("/bots/barn/conversation?turns=20&compactTools=1");
+    expect(conversationReads()).toEqual([
+      "/api/bots/barn/conversation?turns=20&compactTools=1&livePreviews=1",
+    ]);
+    expect(firstPage("barn")).toBe(
+      "/bots/barn/conversation?turns=20&compactTools=1&livePreviews=1",
+    );
     expect(cachedResponse<{ botId: string }>(firstPage("barn"))?.botId).toBe("barn");
     // Reading again within a few seconds is skipped; after that it is allowed.
     await event(row("barn"), "pointerenter");
@@ -140,8 +144,8 @@ describe("home rows prefetch the chat they open", () => {
     expect(conversationReads()).toEqual([]);
     for (const name of ["garden", "barn", "well"]) await event(row(name), "pointerenter");
     expect(conversationReads()).toEqual([
-      "/api/bots/garden/conversation?turns=20&compactTools=1",
-      "/api/bots/barn/conversation?turns=20&compactTools=1",
+      "/api/bots/garden/conversation?turns=20&compactTools=1&livePreviews=1",
+      "/api/bots/barn/conversation?turns=20&compactTools=1&livePreviews=1",
     ]);
   });
 
@@ -267,7 +271,7 @@ describe("opening a chat after a prefetch", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(conversationReads().at(-1)).toBe(
-      "/api/bots/barn/conversation?start=barn-1&compactTools=1",
+      "/api/bots/barn/conversation?start=barn-1&compactTools=1&livePreviews=1",
     );
   });
 
@@ -289,8 +293,8 @@ describe("opening a chat after a prefetch", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(conversationReads()).toEqual([
-      "/api/bots/barn/conversation?turns=20&compactTools=1",
-      "/api/bots/barn/conversation?turns=20&compactTools=1",
+      "/api/bots/barn/conversation?turns=20&compactTools=1&livePreviews=1",
+      "/api/bots/barn/conversation?turns=20&compactTools=1&livePreviews=1",
     ]);
     await act(async () => {
       held[1](new Response(JSON.stringify(page("barn", "First reply")), { status: 200 }));

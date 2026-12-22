@@ -164,10 +164,12 @@ export const renderedProps = (element: Element) => {
 /** Gate an in-flight API reply until the interaction under test has finished. */
 export function deferredReply<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 export function stubNativeDialogs() {

@@ -81,7 +81,8 @@ import XCTest
     // The outcome stays as one line after the server moves on to the next request.
     XCTAssertTrue(app.descendants(matching: .any)["settledReceipt"].waitForExistence(timeout: 5), app.debugDescription)
     XCTAssertTrue(app.secureTextFields["secure.value"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.staticTexts["Enter the fixture verification code."].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["The assistant says: Enter the fixture verification code."].waitForExistence(timeout: 5))
+    XCTAssertEqual(app.staticTexts["secure.codeHost"].label, "https://school.example.test")
     XCTAssertFalse(app.textFields["secure.identifier"].exists)
     field("secure.value", app: app, value: "123456", secure: true)
     XCUIDevice.shared.press(.home); app.activate()

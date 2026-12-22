@@ -17,7 +17,7 @@ const icons: Record<FileKind, IconName> = {
 };
 
 /**
- * The files a reply's turn produced, as chips under it. Each opens the Artifacts panel on that file;
+ * The files a reply's turn produced, as chips under it. Each opens the Outputs panel on that file;
  * past four, the last chip opens the whole list.
  */
 export function ReplyFiles({
@@ -45,7 +45,7 @@ export function ReplyFiles({
             type="button"
             className={replyFileClass}
             title={file.name}
-            aria-label={`${file.name}, ${fileTypeNames[kind]}. Open in Artifacts`}
+            aria-label={`${file.name}, ${fileTypeNames[kind]}. Open in Outputs`}
             onClick={() => onOpen(file.id)}
           >
             <Icon name={icons[kind]} size={16} />
@@ -57,7 +57,7 @@ export function ReplyFiles({
         <button
           type="button"
           className={`${replyFileClass} reply-file-more px-[11px] text-muted-text`}
-          aria-label={`${more} more ${more === 1 ? "file" : "files"}. Open Artifacts`}
+          aria-label={`${more} more ${more === 1 ? "file" : "files"}. Open Outputs`}
           onClick={() => onOpen()}
         >
           +{more} more

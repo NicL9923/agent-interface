@@ -4,6 +4,9 @@ import SwiftUI
 /// actions, and quick wrist dictation to queue a draft to a pinned assistant on iPhone.
 struct WatchHomeView: View {
   var session: WatchSessionManager
+  /// The assistant whose request is being confirmed, as it was when Decline was tapped. Held above the
+  /// list, which a newer snapshot rebuilds.
+  @State private var declining: WidgetSnapshot.Assistant?
   var body: some View {
     NavigationStack {
       Group {
@@ -25,11 +28,17 @@ struct WatchHomeView: View {
                 }
                 let ordered = snapshot.ordered
                 let attention = ordered.filter(\.needsAttention)
+                let problems = ordered.filter { [.failed, .interrupted, .unchecked].contains($0.standing) }
                 let working = ordered.filter(\.isWorking)
-                let pinned = ordered.filter { $0.pinned && !$0.needsAttention && !$0.isWorking }
+                let pinned = ordered.filter { $0.pinned && $0.standing == .quiet }
                 if !attention.isEmpty {
                   Section("Needs you") {
                     ForEach(attention) { assistantRow($0, snapshot: snapshot) }
+                  }
+                }
+                if !problems.isEmpty {
+                  Section("To check") {
+                    ForEach(problems) { assistantRow($0, snapshot: snapshot) }
                   }
                 }
                 if !working.isEmpty {
@@ -42,7 +51,7 @@ struct WatchHomeView: View {
                     ForEach(pinned) { pinnedRow($0) }
                   }
                 }
-                if attention.isEmpty && working.isEmpty && pinned.isEmpty {
+                if attention.isEmpty && problems.isEmpty && working.isEmpty && pinned.isEmpty {
                   Section {
                     Label("All caught up", systemImage: "checkmark.circle.fill")
                       .foregroundStyle(.green)
@@ -71,6 +80,13 @@ struct WatchHomeView: View {
         }
       }
       .navigationTitle("WildBots")
+      .confirmationDialog(
+        "Decline “\(declining?.declinable?.title ?? "")”?",
+        isPresented: Binding(get: { declining != nil }, set: { if !$0 { declining = nil } }),
+        titleVisibility: .visible, presenting: declining
+      ) { assistant in
+        Button("Decline", role: .destructive) { session.decline(assistant) }
+      }
     }
   }
 
@@ -95,19 +111,22 @@ struct WatchHomeView: View {
         Text(assistant.name).font(.headline).lineLimit(1)
         Spacer()
         if let status = assistant.status {
-          Text(status).font(.caption2).foregroundStyle(assistant.needsAttention ? .orange : .blue)
+          Text(status).font(.caption2).foregroundStyle(color(assistant.standing))
         }
       }
+      if let request = assistant.declinable {
+        Text(request.title).font(.footnote).privacySensitive()
+      }
       if let preview = assistant.lastMessage, !preview.isEmpty {
-        Text(preview).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+        Text(preview).font(.caption2).foregroundStyle(.secondary).lineLimit(2).privacySensitive()
       }
       if assistant.needsAttention {
         HStack(spacing: 6) {
           Button("Review") { session.review(assistant) }
             .buttonStyle(.borderedProminent)
             .tint(.teal)
-          if let approvalId = assistant.approvalId, !approvalId.isEmpty {
-            Button("Decline", role: .destructive) { session.decline(assistant, approvalId: approvalId) }
+          if assistant.declinable != nil {
+            Button("Decline", role: .destructive) { declining = assistant }
               .buttonStyle(.bordered)
           }
         }
@@ -116,9 +135,22 @@ struct WatchHomeView: View {
         Button("Stop", role: .destructive) { session.stop(assistant, runId: runId) }
           .buttonStyle(.bordered)
           .font(.caption2)
+      } else if assistant.standing != .quiet && assistant.standing != .working {
+        Button("Open on iPhone") { session.review(assistant) }
+          .buttonStyle(.bordered)
+          .font(.caption2)
       }
     }
     .padding(.vertical, 2)
+  }
+
+  private func color(_ standing: WidgetSnapshot.Standing) -> Color {
+    switch standing {
+    case .needsYou: .orange
+    case .failed: .red
+    case .interrupted, .unchecked: .secondary
+    case .working, .quiet: .blue
+    }
   }
 
   private func pinnedRow(_ assistant: WidgetSnapshot.Assistant) -> some View {
