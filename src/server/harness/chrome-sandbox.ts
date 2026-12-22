@@ -31,9 +31,13 @@ export type SandboxProbe = { state: "works" } | { state: "blocked" | "unknown"; 
 const blockedOutput =
   /No usable sandbox|SUID sandbox helper binary|Failed to move to new namespace|FATAL:[^\]\n]*(?:sandbox|zygote_host|credentials\.cc)/;
 
+/** Printed once the browser is up. Chrome sets its sandbox up first and exits if it cannot. */
+const started = /^DevTools listening on /m;
+
 /**
- * Renders a blank page with a throwaway profile and the sandbox on. The sandbox is per binary
- * (an AppArmor profile names one), so only running that binary answers whether it works.
+ * Starts the browser with a throwaway profile and the sandbox on, and stops it once it is up. The
+ * sandbox is per binary (an AppArmor profile names one), so only running that binary answers whether
+ * it works. It loads no page: `--dump-dom` hangs on builds without `headless_command_resources.pak`.
  */
 export async function probeChromeSandbox(
   binary: string,
@@ -50,7 +54,7 @@ export async function probeChromeSandbox(
         "--no-first-run",
         "--no-default-browser-check",
         `--user-data-dir=${directory}`,
-        "--dump-dom",
+        "--remote-debugging-port=0",
         "about:blank",
       ],
       {
@@ -63,13 +67,19 @@ export async function probeChromeSandbox(
             HOME: directory,
             XDG_CONFIG_HOME: directory,
             XDG_CACHE_HOME: directory,
+            // Where Chrome puts its socket folder, which it leaves behind when stopped.
+            TMPDIR: directory,
           },
         }),
       },
     );
     let output = "";
+    let up = false;
     child.stderr.on("data", (chunk: Buffer) => {
       if (output.length < 64 * 1024) output += chunk.toString("utf8");
+      if (up || !started.test(output)) return;
+      up = true;
+      if (child.pid) signalGroup(child.pid, "SIGKILL");
     });
     const drained = once(child.stderr, "close").catch(() => {});
     let timedOut = false;
@@ -90,7 +100,7 @@ export async function probeChromeSandbox(
     await drained;
     const blocked = output.split("\n").find((line) => blockedOutput.test(line));
     if (blocked) return { state: "blocked", detail: blocked.trim().slice(0, 200) };
-    if (code === 0) return { state: "works" };
+    if (up) return { state: "works" };
     return {
       state: "unknown",
       detail: timedOut ? "The sandbox check timed out." : `The sandbox check exited ${code}.`,

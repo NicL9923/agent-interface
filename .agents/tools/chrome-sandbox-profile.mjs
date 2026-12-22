@@ -8,7 +8,7 @@
  *                                  after a browser update moves it.
  *   check [--binary PATH] [--user NAME]
  *                                  Confirm the profile is intact, loaded and covers PATH, and with
- *                                  --user that the browser renders a page sandboxed as that user.
+ *                                  --user that the browser starts sandboxed as that user.
  *   remove                         Unload and delete the profile. Deletes only this tool's file.
  */
 
@@ -227,10 +227,25 @@ export function remove(system) {
   return { removed: true };
 }
 
-/** Renders a blank page sandboxed, as the service user, with a profile that is then deleted. */
+/** Starts the browser sandboxed as the service user, then stops it and deletes its throwaway profile. */
 export function launches(system, binary, user) {
-  const script =
-    'd=$(mktemp -d) || exit 1; trap \'rm -rf "$d"\' EXIT; HOME="$d" XDG_CONFIG_HOME="$d" XDG_CACHE_HOME="$d" "$1" --headless=new --disable-gpu --no-first-run --no-default-browser-check --user-data-dir="$d/profile" --dump-dom about:blank';
+  // Chrome writes DevToolsActivePort once it is up. It sets its sandbox up first and exits if it cannot.
+  // Its output goes to a file, so a helper that outlives it cannot hold this command open. No page is
+  // loaded: `--dump-dom` hangs on builds without `headless_command_resources.pak`.
+  const script = `d=$(mktemp -d) || exit 1
+HOME="$d" XDG_CONFIG_HOME="$d" XDG_CACHE_HOME="$d" TMPDIR="$d" "$1" --headless=new --disable-gpu --disable-background-networking --no-first-run --no-default-browser-check --user-data-dir="$d/profile" --remote-debugging-port=0 about:blank >/dev/null 2>"$d/log" &
+browser=$!
+trap 'kill -KILL "$browser" 2>/dev/null; wait "$browser" 2>/dev/null; sleep 0.5; rm -rf "$d"' EXIT
+tries=0
+while [ "$tries" -lt 200 ]; do
+  [ -s "$d/profile/DevToolsActivePort" ] && exit 0
+  kill -0 "$browser" 2>/dev/null || { wait "$browser"; cat "$d/log" >&2; exit 1; }
+  tries=$((tries + 1))
+  sleep 0.1
+done
+cat "$d/log" >&2
+echo "The browser did not start within 20 seconds." >&2
+exit 1`;
   const done = system.run(["runuser", "--user", user, "--", "sh", "-c", script, "sh", binary], {
     timeout: 30000,
   });
@@ -238,7 +253,7 @@ export function launches(system, binary, user) {
   if (blocked) return { ok: false, detail: blocked.trim().slice(0, 300) };
   if (done.returncode !== 0)
     return { ok: false, detail: `Exited ${done.returncode}: ${done.stderr.trim().slice(-300)}` };
-  return { ok: true, detail: "Rendered a page with the sandbox on." };
+  return { ok: true, detail: "Started with the sandbox on." };
 }
 
 export function check(system, { path = null, user = null } = {}) {

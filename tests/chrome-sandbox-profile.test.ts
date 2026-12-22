@@ -2,8 +2,10 @@
 
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -157,6 +159,28 @@ describe("chrome-sandbox-profile.mjs", () => {
     const blocked = tool.check(system, { user: "wildbots" });
     expect(blocked.ok).toBe(false);
     expect(blocked.problems).toEqual(["FATAL: No usable sandbox!"]);
+  });
+
+  it.each([
+    ["one that starts", 'echo 1 > "$profile/DevToolsActivePort"; sleep 30', true, "sandbox on"],
+    ["one that crashes", "echo oops >&2; exit 3", false, "oops"],
+  ])("launches %s and leaves nothing behind", (_label, body, works, detail) => {
+    const { system, place } = host();
+    const seen = system.path("/seen");
+    place(
+      "/browser",
+      `#!/bin/sh\nfor a; do case $a in --user-data-dir=*) profile=\${a#*=}; esac; done\nmkdir -p "$profile"\nprintf '%s %s' $$ "$profile" > ${seen}\n${body}\n`,
+    );
+    const { run } = tool.System.prototype;
+    // Runs the real script, as this user rather than through runuser.
+    system.run = (argv: string[]) => run.call(system, argv.slice(4), { timeout: 30_000 });
+    const from = Date.now();
+    const result = tool.launches(system, system.path("/browser"), "u");
+    expect(result).toEqual({ ok: works, detail: expect.stringContaining(detail) });
+    expect(Date.now() - from).toBeLessThan(10_000);
+    const [pid, profile] = readFileSync(seen, "utf8").split(" ");
+    expect(() => process.kill(Number(pid), 0)).toThrow("ESRCH");
+    expect(existsSync(dirname(profile))).toBe(false);
   });
 
   it("agrees with the server about what a blocked sandbox prints", async () => {

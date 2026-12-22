@@ -153,9 +153,15 @@ describe("shared browser sandbox probe", () => {
     return script;
   }
 
-  it("reports a browser that renders with its sandbox as working", async () => {
-    const script = binary('echo "<html></html>"; exit 0');
+  it("reports a browser that starts with its sandbox as working, and stops it at once", async () => {
+    const dir = directory();
+    const script = binary(
+      `echo $$ > ${dir}/pid; echo; echo 'DevTools listening on ws://127.0.0.1:1/x' >&2; sleep 30`,
+    );
+    const from = Date.now();
     await expect(probeChromeSandbox(script)).resolves.toEqual({ state: "works" });
+    expect(Date.now() - from).toBeLessThan(5_000);
+    expect(() => process.kill(Number(readFileSync(join(dir, "pid"), "utf8")), 0)).toThrow("ESRCH");
   });
 
   it.each([
@@ -170,6 +176,7 @@ describe("shared browser sandbox probe", () => {
   it.each([
     ["an unrelated crash", "echo 'error while loading shared libraries' >&2; exit 127", "127"],
     ["a hang", "sleep 30", "timed out"],
+    ["an exit before it was up", "exit 0", "exited 0"],
   ])("does not call %s blocked", async (_label, body, detail) => {
     const result = await probeChromeSandbox(binary(body), { timeoutMs: 300 });
     expect(result).toEqual({ state: "unknown", detail: expect.stringContaining(detail) });
@@ -185,7 +192,7 @@ describe("shared browser sandbox probe", () => {
     const runs = join(dir, "runs");
     const fixed = join(dir, "fixed");
     const script = binary(
-      `echo run >> ${runs}; [ -f ${fixed} ] && exit 0; echo 'No usable sandbox!' >&2; exit 134`,
+      `echo run >> ${runs}; [ -f ${fixed} ] && echo 'DevTools listening on ws://x' >&2 && exit 0; echo 'No usable sandbox!' >&2; exit 134`,
     );
     const count = () => readFileSync(runs, "utf8").trim().split("\n").length;
     await expect(chromeSandbox(script)).resolves.toMatchObject({ state: "blocked" });
