@@ -28,6 +28,59 @@ describe("workflows", () => {
     expect(checks).not.toMatch(/^\s+paths(-ignore)?:/m);
   });
 
+  describe("the required summary", () => {
+    const checks = workflow("checks.yml");
+    const run = checks.slice(checks.indexOf("        run: |\n", checks.indexOf("\n  required:\n")));
+    const passes = (changed: Record<string, string>, results: Record<string, string>) => {
+      const script = run
+        .replace("        run: |\n", "")
+        .replace(/^ {10}/gm, "")
+        .replace(
+          /\$\{\{ needs\.([\w-]+)\.result \}\}/g,
+          (_, job: string) => results[job] ?? "success",
+        );
+      expect(script).not.toContain("${{");
+      try {
+        execFileSync("bash", ["-c", script], {
+          env: { PATH: process.env.PATH, ...changed },
+          stdio: "pipe",
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const all = { APP: "true", IOS: "true", MAC: "true" };
+
+    it("reads every job it waits for", () => {
+      const needs = /^ {4}needs: \[(.*)\]$/m.exec(
+        checks.slice(checks.indexOf("\n  required:\n")),
+      )![1];
+      for (const job of needs.split(", "))
+        expect(run).toContain(`check ${job} "\${{ needs.${job}.result }}"`);
+    });
+
+    it("passes when all pass, or when a job the change does not need is skipped", () => {
+      expect(passes(all, {})).toBe(true);
+      expect(
+        passes({ APP: "true", IOS: "false", MAC: "false" }, { ios: "skipped", mac: "skipped" }),
+      ).toBe(true);
+    });
+
+    it.each(["failure", "cancelled", "skipped", ""])(
+      "fails when a needed job ends as %j",
+      (result) => {
+        for (const job of ["changes", "application", "bun", "browser", "ios", "mac"])
+          expect(passes(all, { [job]: result }), job).toBe(false);
+      },
+    );
+
+    it("fails when an unneeded job ran and failed, or the areas are unknown", () => {
+      expect(passes({ ...all, IOS: "false" }, { ios: "failure" })).toBe(false);
+      expect(passes({}, { changes: "failure", bun: "skipped", ios: "skipped" })).toBe(false);
+    });
+  });
+
   it("only runs on free standard runners", () => {
     const labels = readdirSync(workflows).flatMap((name) =>
       [...workflow(name).matchAll(/^\s+runs-on:\s*(.+)$/gm)].map((match) => match[1].trim()),

@@ -153,7 +153,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # A job this change does not need reports "skipped", which passes.
-      - name: Fail if any job failed or was cancelled
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
+      # A job may be "skipped" only when this change does not need it. Anything else fails, including
+      # the empty result of a job GitHub never found a runner for.
+      - name: Fail unless every job this change needs passed
+        env:
+          APP: ${{ needs.changes.outputs.app }}
+          IOS: ${{ needs.changes.outputs.ios }}
+          MAC: ${{ needs.changes.outputs.mac }}
+        run: |
+          status=0
+          check() {
+            echo "$1: ${2:-no result}"
+            [[ $2 == success || ( $3 != true && $2 == skipped ) ]] || status=1
+          }
+          check changes "${{ needs.changes.result }}" true
+          check application "${{ needs.application.result }}" true
+          check bun "${{ needs.bun.result }}" "$APP"
+          check browser "${{ needs.browser.result }}" "$APP"
+          check ios "${{ needs.ios.result }}" "$IOS"
+          check mac "${{ needs.mac.result }}" "$MAC"
+          exit $status
