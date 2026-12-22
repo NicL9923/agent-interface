@@ -69,6 +69,8 @@ const MAX_DESCRIPTION = GROUP_LIMITS.maxPurpose;
 const MAX_MESSAGE = GROUP_LIMITS.maxMessage;
 const MAX_STORED_MESSAGE = GROUP_LIMITS.maxStoredMessage;
 const DEFAULT_CONTEXT_MESSAGES = 30;
+/** Default per-turn timeout (ms) before a wedged group turn is aborted and failed. */
+export const DEFAULT_GROUP_TURN_IDLE_TIMEOUT_MS = 12 * 60_000;
 
 type RoomRow = {
   id: string;
@@ -581,6 +583,7 @@ export class GroupCoordinator {
   private readonly listeners = new Map<string, Set<(event: GroupRoomEvent) => void>>();
   private readonly now: () => number;
   private readonly contextMessages: number;
+  private readonly idleTimeoutMs: number;
 
   constructor(
     private readonly options: {
@@ -588,12 +591,14 @@ export class GroupCoordinator {
       executeTurn: GroupTurnExecutor;
       now?: () => number;
       contextMessages?: number;
+      idleTimeoutMs?: number;
       defaultRecipients?: (room: NativeGroupRoom) => string[];
       replyThreadId?: (message: NativeGroupMessage) => string | null;
     },
   ) {
     this.now = options.now ?? Date.now;
     this.contextMessages = options.contextMessages ?? DEFAULT_CONTEXT_MESSAGES;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_GROUP_TURN_IDLE_TIMEOUT_MS;
   }
 
   /** Listen to one room's events, as an SSE stream does. Returns the unsubscribe. */
@@ -819,6 +824,16 @@ export class GroupCoordinator {
         threadId,
         this.contextMessages,
       );
+      const turnController = new AbortController();
+      const onRoomAbort = () => turnController.abort(signal.reason);
+      signal.addEventListener("abort", onRoomAbort, { once: true });
+      const turnTimer =
+        Number.isFinite(this.idleTimeoutMs) && this.idleTimeoutMs > 0
+          ? setTimeout(() => {
+              turnController.abort(new Error("Group turn timed out"));
+            }, this.idleTimeoutMs)
+          : undefined;
+      turnTimer?.unref?.();
       let reply: { text: string; files?: FileRef[] };
       try {
         reply = await abortable(
@@ -830,9 +845,9 @@ export class GroupCoordinator {
             trigger,
             transcript,
             prompt: formatGroupPrompt(room, bot, transcript),
-            signal,
+            signal: turnController.signal,
           }),
-          signal,
+          turnController.signal,
         );
       } catch {
         if (signal.aborted) return finish("stopped");
@@ -842,11 +857,16 @@ export class GroupCoordinator {
           senderKind: "system",
           senderId: room.id,
           senderName: room.name,
-          text: `${bot.name} could not reply.`,
+          text: turnController.signal.aborted
+            ? `${bot.name} took too long to reply.`
+            : `${bot.name} could not reply.`,
           mentions: [],
           round: turns,
         });
         return finish("failed");
+      } finally {
+        clearTimeout(turnTimer);
+        signal.removeEventListener("abort", onRoomAbort);
       }
       if (signal.aborted) return finish("stopped");
       const text =

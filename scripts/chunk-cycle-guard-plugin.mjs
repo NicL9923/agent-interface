@@ -1,4 +1,10 @@
-export const DEFAULT_BANNED_ENTRY_PACKAGES = ["@novnc/novnc", "@xterm/xterm", "highlight.js"];
+export const DEFAULT_BANNED_ENTRY_PACKAGES = [
+  "@novnc/novnc",
+  "@xterm/xterm",
+  "highlight.js",
+  "katex",
+  "pele",
+];
 
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

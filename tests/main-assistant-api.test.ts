@@ -58,6 +58,7 @@ describe("main assistant API", () => {
   let nextId: number;
   let mom: Record<string, string>;
   let dad: Record<string, string>;
+  let runtime: Runtime;
 
   beforeEach(async () => {
     jobs = [];
@@ -75,7 +76,7 @@ describe("main assistant API", () => {
       botFixture({ id: "legacy", name: "Legacy", shared: false }),
       botFixture({ id: "dad-diary", name: "Diary", shared: false, ownerId: "dad" }),
     ];
-    const runtime: Runtime = fakeRuntime({
+    runtime = fakeRuntime({
       status: async () => ({ connected: true }),
       capabilities: async () =>
         capabilitiesFixture({
@@ -228,6 +229,30 @@ describe("main assistant API", () => {
     expect(prefs.morningBrief?.enabled).toBe(false);
   });
 
+  it("clears obsolete recipients when updating a morning brief fails in-place and recreates it", async () => {
+    expect((await main("mom-main")).statusCode).toBe(200);
+    expect(
+      (await morningBrief({ enabled: true, timeOfDay: "07:30", timezone: "America/Chicago" }))
+        .statusCode,
+    ).toBe(200);
+    const oldJob = jobs[0]!;
+    expect(created.store.routines.getRoutineRecipients("mom-main", oldJob.id)).toEqual(["mom"]);
+
+    const realSave = runtime.saveRoutine;
+    runtime.saveRoutine = async (input, id) => {
+      if (id === oldJob.id) throw new Error("Routine vanished");
+      return realSave(input, id);
+    };
+
+    expect(
+      (await morningBrief({ enabled: true, timeOfDay: "08:00", timezone: "America/Chicago" }))
+        .statusCode,
+    ).toBe(200);
+    const newJob = jobs.find((job) => job.id !== oldJob.id)!;
+    expect(created.store.routines.getRoutineRecipients("mom-main", oldJob.id)).toEqual([]);
+    expect(created.store.routines.getRoutineRecipients("mom-main", newJob.id)).toEqual(["mom"]);
+  });
+
   it("removes managed routines and clears mainBotId when the main assistant is shared or deleted", async () => {
     expect((await main("mom-main")).statusCode).toBe(200);
     expect((await checkIns({ enabled: true, everyHours: 1, timezone: "UTC" })).statusCode).toBe(
@@ -288,6 +313,86 @@ describe("main assistant API", () => {
     expect(del.statusCode).toBe(200);
     expect(jobs).toEqual([]);
     expect(created.store.personalState.preferences("mom").mainBotId).toBeUndefined();
+  });
+
+  it("keeps mainBotId and managed routines intact when sharing fails on saveBot or routine privacy", async () => {
+    expect((await main("mom-main")).statusCode).toBe(200);
+    expect((await checkIns({ enabled: true, everyHours: 1, timezone: "UTC" })).statusCode).toBe(
+      200,
+    );
+    expect(
+      (await morningBrief({ enabled: true, timeOfDay: "06:00", timezone: "UTC" })).statusCode,
+    ).toBe(200);
+    expect(jobs).toHaveLength(2);
+    const savedJobs = structuredClone(jobs);
+
+    // 1. Runtime saveBot failure leaves main assistant, preferences, presentation, and routines untouched.
+    const originalSaveBot = runtime.saveBot;
+    runtime.saveBot = async () => {
+      throw Object.assign(new Error("Runtime rejected share"), { statusCode: 502 });
+    };
+    const failedSave = await created.app.inject({
+      method: "PATCH",
+      url: "/api/bots/mom-main",
+      headers: mom,
+      payload: {
+        name: "Sage",
+        instructions: "Help the family",
+        model: "test",
+        shared: true,
+        confirmMainCleared: true,
+      },
+    });
+    expect(failedSave.statusCode).toBe(502);
+    expect(jobs).toEqual(savedJobs);
+    expect(created.store.checkIns.current()).toHaveLength(1);
+    expect(created.store.checkIns.currentBriefs()).toHaveLength(1);
+    expect(created.store.presentations.presentation("mom-main")).toMatchObject({
+      shared: false,
+      ownerId: "mom",
+    });
+    expect(created.store.personalState.preferences("mom")).toMatchObject({
+      mainBotId: "mom-main",
+      checkIns: { enabled: true },
+      morningBrief: { enabled: true },
+    });
+
+    // 2. Unreadable routine room check (409 routine_rooms_unknown) also leaves everything untouched.
+    runtime.saveBot = originalSaveBot;
+    jobs.push({
+      id: "room-routine",
+      botId: "mom-main",
+      name: "Room post",
+      schedule: "0 8 * * *",
+      prompt: "Post summary",
+      enabled: true,
+      roomIds: ["room-1"],
+    });
+    runtime.groupRequest = async () => {
+      throw new Error("groups offline");
+    };
+    const blocked = await created.app.inject({
+      method: "PATCH",
+      url: "/api/bots/mom-main",
+      headers: mom,
+      payload: {
+        name: "Sage",
+        instructions: "Help the family",
+        model: "test",
+        shared: true,
+        confirmMainCleared: true,
+      },
+    });
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json().code).toBe("routine_rooms_unknown");
+    expect(jobs).toHaveLength(savedJobs.length + 1);
+    expect(created.store.checkIns.current()).toHaveLength(1);
+    expect(created.store.checkIns.currentBriefs()).toHaveLength(1);
+    expect(created.store.personalState.preferences("mom")).toMatchObject({
+      mainBotId: "mom-main",
+      checkIns: { enabled: true },
+      morningBrief: { enabled: true },
+    });
   });
 
   it("treats silent or empty check-in runs as quiet while letting substantive answers notify", async () => {

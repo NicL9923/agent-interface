@@ -12,12 +12,35 @@ const VERSION = readFileSync(
   "utf8",
 ).trim();
 
+const SERVER_ARTIFACTS = ["index.js", "index.js.map", "terminal-host.js", "terminal-host.js.map"];
+const CLIENT_ARTIFACTS = ["index.html", "sw.js"];
+
+function isFile(target) {
+  try {
+    return statSync(target).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function main(argv = process.argv.slice(2)) {
-  if (argv.length !== 1 || argv[0].startsWith("-")) {
-    console.error("Usage: bun-service-check.mjs ABSOLUTE_PATH_TO_BUN");
+  let serverOnly = false;
+  const positional = [];
+  for (const arg of argv) {
+    if (arg === "--server-only") {
+      serverOnly = true;
+    } else if (arg.startsWith("-")) {
+      console.error("Usage: bun-service-check.mjs [--server-only] ABSOLUTE_PATH_TO_BUN");
+      process.exit(2);
+    } else {
+      positional.push(arg);
+    }
+  }
+  if (positional.length !== 1) {
+    console.error("Usage: bun-service-check.mjs [--server-only] ABSOLUTE_PATH_TO_BUN");
     process.exit(2);
   }
-  const bunPath = argv[0];
+  const bunPath = positional[0];
   if (!isAbsolute(bunPath)) {
     console.error("provide the absolute path to Bun");
     process.exit(2);
@@ -43,20 +66,28 @@ function main(argv = process.argv.slice(2)) {
 
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const bundle = join(root, "dist", "server");
-  for (const name of ["index.js", "index.js.map", "terminal-host.js"]) {
+  for (const name of SERVER_ARTIFACTS) {
     const target = join(bundle, name);
-    let ok = false;
-    try {
-      ok = statSync(target).isFile();
-    } catch {
-      ok = false;
-    }
-    if (!ok) {
+    if (!isFile(target)) {
       console.error(`Missing ${target}. Run pnpm run build:server:bun.`);
       process.exit(1);
     }
   }
-  console.log(`Bun ${VERSION} and the WildBots server bundle are ready.`);
+  if (!serverOnly) {
+    const client = join(root, "dist", "client");
+    for (const name of CLIENT_ARTIFACTS) {
+      const target = join(client, name);
+      if (!isFile(target)) {
+        console.error(`Missing ${target}. Run pnpm run build:client.`);
+        process.exit(1);
+      }
+    }
+  }
+  console.log(
+    serverOnly
+      ? `Bun ${VERSION} and the WildBots server bundle are ready.`
+      : `Bun ${VERSION} and the WildBots server and client bundles are ready.`,
+  );
 }
 
 main();

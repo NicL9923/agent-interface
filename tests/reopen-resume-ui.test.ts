@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, changeStream, FORCED_GAP_MS, SPECULATIVE_TIMEOUT_MS, write } from "../src/client-api";
 import { useConversation } from "../src/app/use-conversation";
-import { useSession } from "../src/app/use-session";
+import { GROUPS_EVENT, useSession } from "../src/app/use-session";
 import { defaultPreferences, type Bootstrap, type Conversation } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
 import { advance, mountRoot, unmountAll } from "./ui-harness";
@@ -270,5 +270,33 @@ describe("web warm-resume and initial-connect deduplication", () => {
     await act(async () => challenger.connect());
     expect(first.readyState).toBe(FakeEventSource.CLOSED);
     expect(challenger.readyState).toBe(FakeEventSource.OPEN);
+  });
+
+  it("useSession dispatches GROUPS_EVENT on roster and groups notices, not bare connect", async () => {
+    let groupEvents = 0;
+    const onGroups = () => {
+      groupEvents++;
+    };
+    window.addEventListener(GROUPS_EVENT, onGroups);
+    try {
+      const SessionHarness = () => {
+        useSession({ onFirstBootstrap() {}, onPreferencesRefused() {}, onBotGone() {} });
+        return null;
+      };
+      await mountRoot().render(createElement(SessionHarness));
+      await advance(0);
+
+      const first = liveStreams()[0]!;
+      await act(async () => first.connect());
+      expect(groupEvents).toBe(0);
+
+      await act(async () => first.emit("roster", "roster"));
+      expect(groupEvents).toBe(1);
+
+      await act(async () => first.emit("groups", "groups"));
+      expect(groupEvents).toBe(2);
+    } finally {
+      window.removeEventListener(GROUPS_EVENT, onGroups);
+    }
   });
 });

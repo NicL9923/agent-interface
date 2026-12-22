@@ -175,6 +175,7 @@ const additions = `
   CREATE INDEX IF NOT EXISTS approval_attribution_created ON approval_attribution(created_at);
   CREATE INDEX IF NOT EXISTS retry_claims_created ON retry_claims(created_at);
   CREATE INDEX IF NOT EXISTS submissions_created ON submissions(created_at);
+  CREATE INDEX IF NOT EXISTS outbox_created ON outbox(created_at);
   -- BEGIN bot_secrets
   CREATE TABLE IF NOT EXISTS bot_secrets(
     id TEXT PRIMARY KEY NOT NULL,
@@ -212,6 +213,7 @@ const additions = `
   );
   CREATE INDEX IF NOT EXISTS bot_queue_order ON bot_queue(bot_id,status,position);
   CREATE INDEX IF NOT EXISTS bot_queue_settled ON bot_queue(bot_id, status, settled_at desc);
+  CREATE INDEX IF NOT EXISTS bot_queue_settled_at ON bot_queue(settled_at) WHERE status IN ('completed','interrupted','cancelled');
   CREATE TABLE IF NOT EXISTS bot_conversation_versions(bot_id TEXT PRIMARY KEY NOT NULL,version INTEGER NOT NULL);
   -- END bot_queue
   -- BEGIN transcripts
@@ -242,6 +244,8 @@ const additions = `
   );
   CREATE INDEX IF NOT EXISTS transcript_files ON transcript_messages(bot_id,seq)
     WHERE files_json IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS transcript_assistant_updated ON transcript_messages(bot_id,updated_at)
+    WHERE role='assistant' AND interim IS NOT 1;
   CREATE TABLE IF NOT EXISTS transcript_sync(
     bot_id TEXT PRIMARY KEY,
     source_runtime TEXT NOT NULL,
@@ -368,6 +372,7 @@ const additions = `
   );
   CREATE UNIQUE INDEX IF NOT EXISTS native_routine_single_flight ON native_routine_runs(routine_id) WHERE status='running';
   CREATE INDEX IF NOT EXISTS native_routine_run_history ON native_routine_runs(routine_id,started_at);
+  CREATE INDEX IF NOT EXISTS native_routine_runs_started ON native_routine_runs(started_at);
   -- END native_routines
   -- BEGIN memory_skills
   -- Each bot's memory entries and skills, versioned. A pending_review item has never been approved: its only
@@ -493,6 +498,7 @@ const additions = `
     decided_at INTEGER
   );
   CREATE INDEX IF NOT EXISTS action_confirmations_bot_status ON action_confirmations(bot_id,status,created_at);
+  CREATE INDEX IF NOT EXISTS action_confirmations_decided ON action_confirmations(decided_at) WHERE status<>'pending';
   -- END action_confirmations
   -- BEGIN bot_channels
   CREATE TABLE IF NOT EXISTS bot_channels(
@@ -513,6 +519,23 @@ const additions = `
     removed_at INTEGER,
     PRIMARY KEY(bot_id,job_id)
   );
+  -- Backfill recipients for active Morning Brief routines created before recipient sets were recorded.
+  INSERT OR IGNORE INTO routine_profile_recipients(bot_id,routine_id,user_id)
+    SELECT m.bot_id,m.job_id,m.user_id
+    FROM morning_brief_jobs m
+    WHERE m.removed_at IS NULL
+      AND NOT EXISTS(
+        SELECT 1 FROM routine_recipient_sets s
+        WHERE s.bot_id=m.bot_id AND s.routine_id=m.job_id
+      );
+  INSERT OR IGNORE INTO routine_recipient_sets(bot_id,routine_id)
+    SELECT m.bot_id,m.job_id
+    FROM morning_brief_jobs m
+    WHERE m.removed_at IS NULL
+      AND NOT EXISTS(
+        SELECT 1 FROM routine_recipient_sets s
+        WHERE s.bot_id=m.bot_id AND s.routine_id=m.job_id
+      );
   -- Opt-in toggle for sharing a personal bot's user facts across its owner's other personal bots.
   CREATE TABLE IF NOT EXISTS bot_shared_memory_prefs(
     bot_id TEXT PRIMARY KEY NOT NULL,
@@ -553,6 +576,8 @@ const additions = `
     recorded_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS turn_usage_bot_recorded ON turn_usage(bot_id,recorded_at);
+  CREATE INDEX IF NOT EXISTS turn_usage_recorded ON turn_usage(recorded_at);
+  CREATE INDEX IF NOT EXISTS turn_usage_bot_run ON turn_usage(bot_id,run_id);
   -- END turn_usage
   -- The last good provider usage read for each account, so Usage answers at once after a restart.
   CREATE TABLE IF NOT EXISTS account_usage_snapshots(key TEXT PRIMARY KEY,value TEXT NOT NULL,settled_at INTEGER NOT NULL);

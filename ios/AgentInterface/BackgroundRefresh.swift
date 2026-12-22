@@ -3,6 +3,13 @@ import UIKit
 import WatchConnectivity
 import WidgetKit
 
+/// Active run IDs and pending approval/confirmation IDs fetched from existing server endpoints
+/// to enrich lean bootstrap snapshots without altering server schemas.
+struct WidgetLiveMetadata: Equatable, Sendable {
+  var activeRuns: [String: String] = [:]
+  var pendingApprovals: [String: String] = [:]
+}
+
 /// Keeps the widgets' snapshot current while the app is closed. The server wakes the app with a
 /// background push when what the widgets show changes, and iOS runs a refresh task now and then.
 /// Either way the app reads the household with its own sign-in and rewrites the snapshot; the
@@ -115,12 +122,27 @@ import WidgetKit
       let scope = AppStore.scope(server: api.baseURL, userId: bootstrap.user.id)
       let stored = WidgetSnapshotStore.read(from: snapshotURL)
       if let stored, stored.generatedAt > started { return false }
-      // Never copy stale runIds across lean refreshes: run A may have ended and run B started,
-      // so Stop is offered only when live activity confirms the current runId.
+      // Fetch active runIds (`GET /bots/:id/conversation?turns=0&compactTools=1`) for working bots
+      // and pending confirmation IDs (`GET /confirmations`) for waiting/blocked bots.
+      // `GET /native/live-activity` omits both fields, so we read the existing endpoints that carry them.
+      let priorForScope = stored?.scope == scope ? stored : nil
+      let fetched = await fetchLiveMetadata(for: bootstrap, using: api, prior: priorForScope, scope: scope)
+      guard !Task.isCancelled else { return false }
+      if let expired = fetched.sessionExpired {
+        handleColdSessionExpiry(expired, client: api, token: token)
+        return false
+      }
+      // Re-verify sign-in and freshness after auxiliary reads so a sign-out or newer open-app snapshot wins.
+      guard let current = client(), current.baseURL == api.baseURL, current.token == token else { return false }
+      if let latestStored = WidgetSnapshotStore.read(from: snapshotURL), latestStored.generatedAt > started {
+        return false
+      }
       let snapshot = WidgetSnapshot(
         bootstrap: bootstrap,
         scope: scope,
-        at: started
+        at: started,
+        activeRuns: fetched.metadata.activeRuns,
+        pendingApprovals: fetched.metadata.pendingApprovals
       )
       if WidgetSnapshotStore.write(snapshot, to: snapshotURL) { InstalledWidgets.reloadTimelines() }
       watchBridge.sync(snapshot)
@@ -136,6 +158,123 @@ import WidgetKit
       }
       return false
     }
+  }
+
+  /// Fetches active `runId` values for working bots and pending `action_confirmations` IDs for
+  /// waiting/blocked bots using existing server endpoints (no schema changes).
+  /// Falls back to same-scope `prior` snapshot IDs ONLY on transient fetch failures — a successful
+  /// response with no runId/confirmation clears any stale ID.
+  static func fetchLiveMetadata(
+    for bootstrap: Bootstrap,
+    using api: APIClient,
+    prior: WidgetSnapshot?,
+    scope: String,
+    maxWorkingFetches: Int = 6
+  ) async -> (metadata: WidgetLiveMetadata, sessionExpired: APIError?) {
+    let pinnedIds = Set(bootstrap.preferences.pinnedAssistants(bootstrap.bots).map(\.id))
+    let workingBots = bootstrap.bots
+      .filter { $0.activity == .thinking || $0.activity == .working }
+      .sorted { lhs, rhs in
+        let lp = pinnedIds.contains(lhs.id), rp = pinnedIds.contains(rhs.id)
+        if lp != rp { return lp }
+        let lt = lhs.lastMessage?.at.flatMap(ServerDate.parse) ?? .distantPast
+        let rt = rhs.lastMessage?.at.flatMap(ServerDate.parse) ?? .distantPast
+        return lt > rt
+      }
+      .prefix(maxWorkingFetches)
+    let waitingBots = bootstrap.bots.filter { $0.activity == .waiting || $0.activity == .blocked }
+    let attentionOrWorkingBots = bootstrap.bots.filter {
+      $0.activity == .waiting || $0.activity == .blocked || $0.activity == .thinking || $0.activity == .working
+    }
+    guard !workingBots.isEmpty || !waitingBots.isEmpty else {
+      return (WidgetLiveMetadata(), nil)
+    }
+    var priorRuns: [String: String] = [:]
+    var priorApprovals: [String: String] = [:]
+    if let prior, prior.scope == scope {
+      for assistant in prior.assistants {
+        if assistant.isWorking, let runId = assistant.runId, !runId.isEmpty {
+          priorRuns[assistant.id] = runId
+        }
+        if (assistant.needsAttention || assistant.isWorking), let approvalId = assistant.approvalId, !approvalId.isEmpty {
+          priorApprovals[assistant.id] = approvalId
+        }
+      }
+    }
+    var metadata = WidgetLiveMetadata()
+    var expiredError: APIError?
+    if !attentionOrWorkingBots.isEmpty {
+      do {
+        let response: ConfirmationsResponse = try await api.get("/confirmations")
+        for item in response.confirmations where item.status == "pending" && !item.id.isEmpty {
+          if metadata.pendingApprovals[item.botId] == nil {
+            metadata.pendingApprovals[item.botId] = item.id
+          }
+        }
+      } catch let apiError as APIError where apiError.isSessionExpired {
+        return (WidgetLiveMetadata(), apiError)
+      } catch is CancellationError {
+        return (WidgetLiveMetadata(), nil)
+      } catch {
+        for bot in attentionOrWorkingBots {
+          if let existing = priorApprovals[bot.id] {
+            metadata.pendingApprovals[bot.id] = existing
+          }
+        }
+      }
+    }
+    guard !Task.isCancelled else { return (WidgetLiveMetadata(), nil) }
+    if !workingBots.isEmpty {
+      struct WorkingResult: Sendable {
+        var botId: String
+        var runId: String?
+        var approvalId: String?
+        var succeeded: Bool
+        var expired: APIError?
+      }
+      let workingIds = workingBots.map(\.id)
+      let tasks = workingIds.map { botId in
+        Task { @MainActor () -> WorkingResult in
+          do {
+            let conv: Conversation = try await api.get(
+              "/bots/\(APIClient.component(botId))/conversation?turns=0&compactTools=1"
+            )
+            let runId = conv.activity.runId.flatMap { $0.isEmpty ? nil : $0 }
+            let approvalId = conv.confirmations?.first(where: { $0.status == "pending" && !$0.id.isEmpty })?.id
+            return WorkingResult(botId: botId, runId: runId, approvalId: approvalId, succeeded: true, expired: nil)
+          } catch let apiError as APIError where apiError.isSessionExpired {
+            return WorkingResult(botId: botId, runId: nil, approvalId: nil, succeeded: false, expired: apiError)
+          } catch {
+            return WorkingResult(botId: botId, runId: nil, approvalId: nil, succeeded: false, expired: nil)
+          }
+        }
+      }
+      var results: [WorkingResult] = []
+      results.reserveCapacity(tasks.count)
+      for task in tasks {
+        results.append(await task.value)
+      }
+      for result in results {
+        if let expired = result.expired {
+          expiredError = expired
+          break
+        }
+        if result.succeeded {
+          if let runId = result.runId {
+            metadata.activeRuns[result.botId] = runId
+          }
+          if metadata.pendingApprovals[result.botId] == nil, let approvalId = result.approvalId {
+            metadata.pendingApprovals[result.botId] = approvalId
+          }
+        } else if let existing = priorRuns[result.botId] {
+          metadata.activeRuns[result.botId] = existing
+        }
+      }
+    }
+    if let expiredError {
+      return (WidgetLiveMetadata(), expiredError)
+    }
+    return (metadata, nil)
   }
 
   /// Registers the refresh task. iOS requires this before launch finishes.

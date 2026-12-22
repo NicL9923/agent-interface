@@ -237,6 +237,7 @@ export function createSubmissionController({
     // before a crash. Each would hold its assistant's queue shut forever, because a claim waits for
     // no running row.
     sweptQueueItemsCount = store.queue.markRunningInterrupted();
+    store.confirmations.expireAllPending();
     if (startScheduler) nativeRoutines.start();
     return sweptQueueItemsCount;
   }

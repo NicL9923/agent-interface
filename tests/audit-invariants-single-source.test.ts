@@ -33,6 +33,7 @@ import {
   PROVIDER_METHOD_DEFAULTS,
   type CredentialRecord,
 } from "../src/shared/harness.js";
+import { IncompleteCreationError } from "../src/shared/errors.js";
 import { isSilentAnswer } from "../src/shared/main-assistant.js";
 import { formatModelSlugName } from "../src/shared/model-name.js";
 import { resolveProviderIconKey } from "../src/shared/provider-icon.js";
@@ -822,6 +823,268 @@ describe("audit invariants and single-source regressions", () => {
       avatar: customAvatar,
     });
     expect(res.json().bot.avatar).toEqual(customAvatar);
+  });
+
+  it("blocks cross-member personal credentialId hijacking and probing on POST /bots, PATCH /bots/:id, and GET /models", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "audit-cred-select-"));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const store = new Store(join(dir, "app.sqlite"));
+    let storeClosedByApp = false;
+    cleanups.push(() => {
+      if (!storeClosedByApp) store.close();
+    });
+
+    let codexListCalls = 0;
+    const codex = makeFakeDriver("codex");
+    const wrappedCodex: HarnessDriver = {
+      ...codex.driver,
+      async listModels(ctx) {
+        codexListCalls += 1;
+        return codex.driver.listModels(ctx);
+      },
+    };
+    const runtime = createHarnessRuntime({
+      store,
+      files: fileSigner(store.files.fileKeys()),
+      workspaceRoot: join(dir, "ws"),
+      drivers: { codex: wrappedCodex },
+      probeTtlMs: 60_000,
+    });
+    cleanups.push(() => runtime.close());
+
+    const credBase = {
+      vendor: "openai" as const,
+      kind: "subscription" as const,
+      source: "cli_login" as const,
+      allowedHarnesses: ["codex" as const],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    store.managedBots.upsertCredential({
+      ...credBase,
+      id: "ada-personal-codex",
+      label: "Ada Codex",
+      accountLabel: "ada@example.net",
+      ownerId: "ada",
+    });
+    store.managedBots.upsertCredential({
+      ...credBase,
+      id: "sam-personal-codex",
+      label: "Sam Codex",
+      accountLabel: "sam@example.net",
+      ownerId: "sam",
+    });
+    store.managedBots.upsertCredential({
+      id: "hh-codex-key",
+      label: "Household Codex Key",
+      vendor: "openai",
+      kind: "api_key",
+      source: "host_env",
+      envVar: "OPENAI_API_KEY",
+      allowedHarnesses: ["codex"],
+      createdAt: 1,
+      updatedAt: 1,
+    });
+
+    const built = await createApp(makeConfig(), runtime, { store });
+    storeClosedByApp = true;
+    cleanups.push(() => built.app.close());
+    const ada = signIn(built.store, origin, "ada");
+    const sam = signIn(built.store, origin, "sam");
+
+    // Ada creates a shared assistant on her personal subscription.
+    const createdShared = await built.app.inject({
+      method: "POST",
+      url: "/api/bots",
+      headers: ada,
+      payload: {
+        name: "Family Codex",
+        instructions: "Help",
+        harness: "codex",
+        model: "codex-model",
+        shared: true,
+        credentialId: "ada-personal-codex",
+      },
+    });
+    expect(createdShared.statusCode).toBe(200);
+    const familyId = createdShared.json().id as string;
+
+    const missingMsg = "Choose a provider account that still exists.";
+
+    // Sam cannot distinguish Ada's personal credentialId from a missing ID on POST /bots, PATCH /bots/:id, or GET /models.
+    for (const credentialId of ["ada-personal-codex", "nonexistent-cred"]) {
+      const post = await built.app.inject({
+        method: "POST",
+        url: "/api/bots",
+        headers: sam,
+        payload: {
+          name: `Probe ${credentialId}`,
+          instructions: "Help",
+          harness: "codex",
+          model: "codex-model",
+          shared: true,
+          credentialId,
+        },
+      });
+      expect([credentialId, post.statusCode, post.json().error]).toEqual([
+        credentialId,
+        400,
+        missingMsg,
+      ]);
+
+      const patch = await built.app.inject({
+        method: "PATCH",
+        url: `/api/bots/${familyId}`,
+        headers: sam,
+        payload: {
+          name: "Family Codex",
+          instructions: "Updated",
+          harness: "codex",
+          model: "codex-model",
+          shared: true,
+          credentialId,
+        },
+      });
+      expect([credentialId, patch.statusCode, patch.json().error]).toEqual([
+        credentialId,
+        400,
+        missingMsg,
+      ]);
+
+      codexListCalls = 0;
+      const models = await built.app.inject({
+        url: `/api/models?harness=codex&credentialId=${credentialId}`,
+        headers: sam,
+      });
+      expect([credentialId, models.statusCode, models.json().error]).toEqual([
+        credentialId,
+        400,
+        missingMsg,
+      ]);
+      expect(codexListCalls).toBe(0);
+    }
+
+    // When Sam edits the existing shared bot and omits credentialId, Ada's binding is preserved.
+    const preserved = await built.app.inject({
+      method: "PATCH",
+      url: `/api/bots/${familyId}`,
+      headers: sam,
+      payload: {
+        name: "Family Codex",
+        instructions: "Updated by Sam",
+        harness: "codex",
+        model: "codex-model",
+        shared: true,
+      },
+    });
+    expect(preserved.statusCode).toBe(200);
+    expect(store.managedBots.getManagedBot(familyId)?.credentialId).toBe("ada-personal-codex");
+
+    // Sam can still select his own personal credential or a household key.
+    for (const credentialId of ["sam-personal-codex", "hh-codex-key"]) {
+      const ok = await built.app.inject({
+        url: `/api/models?harness=codex&credentialId=${credentialId}`,
+        headers: sam,
+      });
+      expect(ok.statusCode, credentialId).toBe(200);
+    }
+
+    // Direct modelOptions call without userId on a personal credential also rejects cleanly.
+    codexListCalls = 0;
+    await expect(
+      runtime.modelOptions(undefined, { harness: "codex", credentialId: "ada-personal-codex" }),
+    ).rejects.toMatchObject({ statusCode: 400, message: missingMsg });
+    expect(codexListCalls).toBe(0);
+  });
+
+  it("forwards main credentialId on POST /api/channels and shares IncompleteCreationError rollback protection", async () => {
+    const savedInputs: Array<{ credentialId?: string; ownerId?: string }> = [];
+    let incomplete = false;
+    const customAvatar = {
+      mode: "geometric" as const,
+      shape: "hex" as const,
+      color: "#1084FE",
+      eyes: "oval" as const,
+      accessory: "none" as const,
+    };
+    const runtime = fakeRuntime({
+      close: async () => {},
+      listBots: async () => [
+        { id: "sage", name: "Sage", model: "m", shared: false, ownerId: "ada", activity: "idle" },
+      ],
+      botDetail: async () => ({
+        id: "sage",
+        name: "Sage",
+        model: "codex-model",
+        provider: "openai",
+        harness: "codex",
+        credential: {
+          id: "ada-codex",
+          label: "Ada Codex",
+          source: "cli_login",
+          state: "connected",
+        },
+        shared: false,
+        ownerId: "ada",
+        activity: "idle",
+      }),
+      saveBot: async (input) => {
+        savedInputs.push({
+          credentialId: input.credentialId,
+          ownerId: (input as { ownerId?: string }).ownerId,
+        });
+        if (incomplete) {
+          throw new IncompleteCreationError("Left behind profile finances", "finances");
+        }
+        return {
+          id: "finances",
+          name: input.name,
+          description: input.description,
+          model: input.model,
+          shared: false,
+          ownerId: "ada",
+          activity: "idle",
+        };
+      },
+    });
+    const built = await createApp(makeConfig(), runtime);
+    cleanups.push(() => built.app.close());
+    const ada = signIn(built.store, origin, "ada");
+    built.store.presentations.savePresentation("sage", {
+      shared: false,
+      ownerId: "ada",
+      avatar: customAvatar,
+    });
+    built.store.personalState.savePreferences("ada", { ...defaultPreferences, mainBotId: "sage" });
+
+    // IncompleteCreationError keeps the leftover channel profile private to Ada with her avatar.
+    incomplete = true;
+    const failed = await built.app.inject({
+      method: "POST",
+      url: "/api/channels",
+      headers: ada,
+      payload: { topic: "finances" },
+    });
+    expect([failed.statusCode, failed.json().code]).toEqual([502, "created_incomplete"]);
+    expect(savedInputs[0]).toEqual({ credentialId: "ada-codex", ownerId: "ada" });
+    expect(built.store.presentations.presentation("finances")).toEqual({
+      shared: false,
+      ownerId: "ada",
+      avatar: customAvatar,
+    });
+    expect(built.store.channels.listForOwner("ada", "sage")).toHaveLength(0);
+
+    // Succeeding creation forwards mainDetail.credential.id and ownerId.
+    incomplete = false;
+    built.store.forgetBot("finances");
+    const ok = await built.app.inject({
+      method: "POST",
+      url: "/api/channels",
+      headers: ada,
+      payload: { topic: "finances" },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(savedInputs[1]).toEqual({ credentialId: "ada-codex", ownerId: "ada" });
   });
 
   it("rejects invalid routine timezone and quiet-hours inputs at the API boundary", async () => {

@@ -1,12 +1,20 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import { createConnection, type Socket } from "node:net";
 import { Agent, get } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { PassThrough } from "node:stream";
 import { setTimeout as realDelay } from "node:timers/promises";
+import WebSocket from "ws";
 import { createApp } from "../src/server/app.js";
+import { hash } from "../src/server/auth.js";
 import { loadConfig } from "../src/server/config.js";
 import { fakeRuntime } from "./helpers/server.js";
+import { rawDataText } from "../src/server/raw-data-text.js";
 
 const apps: Awaited<ReturnType<typeof createApp>>["app"][] = [];
 const sockets: Socket[] = [];
@@ -249,4 +257,157 @@ it("drains a response whose keep-alive headers were already sent before shutdown
   );
   await shutdown.closing;
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it("sends 1001 restart close frames to computer and Mac link sockets and settles pending Mac calls in preClose", async () => {
+  const macKey = randomBytes(32).toString("base64url");
+  const origin = "http://127.0.0.1:3000";
+  const tlsDir = mkdtempSync(join(tmpdir(), "wb-shutdown-direct-"));
+  const config = loadConfig({
+    LOCAL_DEV_AUTH: "true",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    MAC_LINK_KEY: macKey,
+    DIRECT_ROUTES: "lan",
+    DIRECT_PORT: "3445",
+    DIRECT_TLS_DIR: tlsDir,
+    COMPUTER_TERMINAL_ADMINS: "one@localhost.invalid",
+  });
+  const terminals = {
+    isAvailable: async () => true,
+    target: "one@host",
+    getReason: async () => undefined,
+    sessionId: (id: string) => `member-${id}`,
+    sessions: async () => [],
+    attach: () =>
+      Object.assign(new PassThrough(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(),
+        exitCode: null,
+        signalCode: null,
+      }) as never,
+    end: async () => {},
+    endSession: async () => {},
+    close: vi.fn(),
+  };
+  const { app, store, macs, directRoutes } = await createApp(
+    { ...config, logLevel: "silent" },
+    fakeRuntime({ close: async () => {} }),
+    {
+      background: false,
+      terminals,
+      directAddresses: () => [{ kind: "lan", address: "127.0.0.1" }],
+    },
+  );
+  try {
+    store.accounts.user({ id: "local-one", name: "One", email: "one@localhost.invalid" });
+    store.presentations.savePresentation("patch", { shared: false, ownerId: "local-one" });
+    const nativeToken = randomBytes(32).toString("base64url");
+    store.accounts.nativeSession(hash(nativeToken), "local-one", Date.now() + 600_000);
+    store.accounts.confirmNativeSession(hash(nativeToken), Date.now());
+    const enrolled = store.macs.enroll("local-one", { name: "Studio" })!;
+    // Register a streaming route before listen so shutdown waits inside preClose drain.
+    const stream = new PassThrough();
+    const streamStarted = deferred<void>();
+    app.get("/test-hold", (_req, reply) => {
+      streamStarted.resolve();
+      return reply.type("text/plain").send(stream);
+    });
+    const base = await app.listen({ host: "127.0.0.1", port: 0 });
+    await directRoutes!.start(3_600_000);
+    const [direct] = directRoutes!.routes();
+    expect(direct).toBeDefined();
+
+    const streamRes = new Promise<void>((resolve, reject) => {
+      const req = get(`${base}/test-hold`, (reply) => {
+        reply.resume();
+        reply.on("end", resolve);
+      });
+      req.on("error", reject);
+    });
+    stream.write("open");
+    await streamStarted.promise;
+
+    // Open a Mac link socket and send an invocation that never replies.
+    const macWs = new WebSocket(`${base.replace("http:", "ws:")}/api/mac/link`, {
+      headers: { authorization: `Device ${enrolled.device.id}.${enrolled.credential}` },
+    });
+    await once(macWs, "open");
+    const welcome = new Promise<void>((resolve) => {
+      macWs.on("message", (data) => {
+        if (JSON.parse(rawDataText(data)).type === "welcome") resolve();
+      });
+    });
+    macWs.send(
+      JSON.stringify({
+        type: "hello",
+        protocol: 1,
+        state: {
+          paused: false,
+          screenLocked: false,
+          screenPermission: "granted",
+          folders: [{ name: "dev", path: "/Users/one/dev" }],
+          grants: [{ assistantId: "patch", abilities: ["run"], unattended: true }],
+        },
+      }),
+    );
+    await welcome;
+    const macClosed = new Promise<{ code: number; reason: string }>((resolve) => {
+      macWs.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") }));
+    });
+    const pendingInvoke = macs.invoke({
+      invocationId: "inv-shutdown-1",
+      assistantId: "patch",
+      scheduled: true,
+      action: "run",
+      args: { command: "sleep 60", timeoutSeconds: 60 },
+    });
+
+    // Open a computer terminal WebSocket.
+    const ticketRes = await app.inject({
+      method: "POST",
+      url: "/api/computer/terminal",
+      headers: { authorization: `Bearer ${nativeToken}` },
+      payload: {},
+    });
+    expect(ticketRes.statusCode).toBe(200);
+    const termWs = new WebSocket(`${base.replace("http:", "ws:")}${ticketRes.json().path}`, {
+      headers: { origin },
+    });
+    await once(termWs, "open");
+    const termClosed = new Promise<{ code: number; reason: string }>((resolve) => {
+      termWs.once("close", (code, reason) => resolve({ code, reason: reason.toString("utf8") }));
+    });
+
+    // Start app.close() while the primary HTTP stream is still open.
+    const closing = app.close();
+    try {
+      // Both WebSockets receive explicit 1001 close frames and the Mac call settles right away.
+      expect(await macClosed).toEqual({ code: 1001, reason: "Server is shutting down" });
+      expect(await pendingInvoke).toMatchObject({ ok: false, error: { code: "uncertain" } });
+      expect(await termClosed).toEqual({ code: 1001, reason: "Application restarting" });
+
+      // Direct listener stopped accepting new connections during preClose before the primary stream drained.
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const req = httpsRequest(`${direct.url}/api/health`, { rejectUnauthorized: false }, () =>
+            resolve(),
+          );
+          req.on("error", reject);
+          req.end();
+        }),
+      ).rejects.toThrow("ECONNREFUSED");
+    } finally {
+      // Finish the held primary stream and let shutdown complete.
+      stream.end("done");
+      await streamRes;
+      await closing;
+    }
+    expect(terminals.close).toHaveBeenCalledTimes(1);
+    expect(directRoutes!.routes()).toEqual([]);
+  } finally {
+    rmSync(tlsDir, { recursive: true, force: true });
+  }
 });

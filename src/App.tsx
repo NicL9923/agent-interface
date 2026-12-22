@@ -1,4 +1,12 @@
-import { Activity, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ActivityState, Bot, FileRef, Preferences, SubmissionReceipt } from "./shared/types";
 import { MAX_ATTACHMENTS } from "./shared/uploads";
 import { request } from "./client-api";
@@ -300,10 +308,12 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // another chat while it records, and its transcript still lands in the draft it began in.
   const [dictation] = useState(createDictation);
   const [voiceHost, setVoiceHost] = useState<HTMLDivElement | null>(null);
+  const connectionLostRef = useRef(false);
   useEffect(
     () =>
       dictation.configure({
         deliver: (target, text) => editDraft(target, (draft) => withTranscript(draft, text)),
+        connectionLost: () => connectionLostRef.current,
       }),
     [dictation, editDraft],
   );
@@ -352,6 +362,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // What is lost, as a fact: anything that needs the connection is refused from the first moment.
   const appDown = session.disconnected || offline;
   const connectionLost = appDown || conversationReadFailed;
+  useInsertionEffect(() => {
+    connectionLostRef.current = connectionLost;
+  }, [connectionLost]);
   const inChat = view === "conversation";
   const chatOnScreen = inChat && !(mobile && railOpen);
   const chatDown = !appDown && conversationReadFailed && chatOnScreen;

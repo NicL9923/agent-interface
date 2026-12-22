@@ -120,4 +120,15 @@ describe("app update notice", () => {
     await act(async () => button()!.click());
     expect(reload).toHaveBeenCalledTimes(1);
   });
+
+  it("removes the service worker updatefound listener on unmount", async () => {
+    const addSpy = vi.spyOn(registration, "addEventListener");
+    const removeSpy = vi.spyOn(registration, "removeEventListener");
+    await render();
+    const added = addSpy.mock.calls.filter(([type]) => type === "updatefound");
+    expect(added).toHaveLength(1);
+    const listener = added[0]![1];
+    await act(async () => root.unmount());
+    expect(removeSpy).toHaveBeenCalledWith("updatefound", listener);
+  });
 });

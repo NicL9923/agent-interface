@@ -342,6 +342,10 @@ export function useTalk(botId: string, name: string): Talk {
         };
         return;
       }
+      if (current.audioContext) {
+        void current.audioContext.close().catch(() => {});
+        current.audioContext = undefined;
+      }
       if (typeof RTCPeerConnection === "undefined") {
         fail(
           "Talk needs a browser with WebRTC support over a secure connection. You can still type or record.",

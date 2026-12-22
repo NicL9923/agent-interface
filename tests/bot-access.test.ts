@@ -1278,6 +1278,94 @@ describe("private assistant redaction across tools, restarts and failed creation
     });
   });
 
+  it("clears stale assistants on empty roster, sees disconnected assistants in has(), and serializes duplicate POST /api/bots", async () => {
+    let current: Array<{
+      id: string;
+      name: string;
+      model: string;
+      shared: boolean;
+      activity: "idle" | "disconnected";
+    }> = [{ id: "old-bot", name: "Old Bot", model: "test", shared: true, activity: "idle" }];
+    const roster = new Roster({ listBots: async () => current });
+    expect(await roster.exists("old-bot")).toBe(true);
+    expect(await roster.has("old-bot")).toBe(true);
+
+    // An empty roster clears cached bots so deleted assistants no longer pass exists() or has().
+    current = [];
+    roster.forget();
+    expect(await roster.exists("old-bot")).toBe(false);
+    expect(await roster.has("old-bot")).toBe(false);
+
+    // Disconnected assistants still count as present in has() even when this.bots is empty.
+    current = [
+      {
+        id: "sleeping-bot",
+        name: "Sleeping Bot",
+        model: "test",
+        shared: true,
+        activity: "disconnected" as const,
+      },
+    ];
+    expect(await roster.has("sleeping-bot")).toBe(true);
+    expect(await roster.has("other-bot")).toBe(false);
+
+    // Even if an empty roster arrives and a subsequent listBots call fails, exists() must not fall back to stale bots.
+    let stickyFails = false;
+    current = [
+      { id: "cached", name: "Cached", model: "test", shared: true, activity: "idle" as const },
+    ];
+    const sticky = new Roster({
+      listBots: async () => {
+        if (stickyFails) throw new Error("runtime temporarily unreachable");
+        return current;
+      },
+    });
+    expect(await sticky.exists("cached")).toBe(true);
+    stickyFails = true;
+    sticky.note([]);
+    expect(await sticky.exists("cached")).toBe(false);
+
+    // Concurrent POST /api/bots with the same name serialize roster.has(id) inside serialDelivery.
+    const s = await setup();
+    const list: Array<{
+      id: string;
+      name: string;
+      model: string;
+      shared: boolean;
+      activity: "idle";
+    }> = [];
+    let saveCalls = 0;
+    const gate = deferred();
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
+    s.runtime.listBots = async () => list;
+    s.runtime.saveBot = async (input: { name: string; shared: boolean }) => {
+      saveCalls += 1;
+      firstEntered();
+      await gate.wait;
+      const created = {
+        id: "race-twin",
+        name: input.name,
+        model: "test",
+        shared: input.shared,
+        activity: "idle" as const,
+      };
+      list.push(created);
+      return created;
+    };
+    const payload = { name: "Race Twin", instructions: "", model: "test", shared: true };
+    const first = s.app.inject({ method: "POST", url: "/api/bots", headers: s.owner, payload });
+    await entered;
+    const second = s.app.inject({ method: "POST", url: "/api/bots", headers: s.member, payload });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gate.release();
+    const [r1, r2] = await Promise.all([first, second]);
+    expect([r1.statusCode, r2.statusCode]).toEqual([200, 409]);
+    expect(saveCalls).toBe(1);
+  });
+
   it("recognizes bare and MCP-prefixed bot handoff tools with botId or target without over-redacting shared-to-shared calls", async () => {
     const s = await setup();
     const roster = new Roster(

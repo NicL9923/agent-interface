@@ -44,6 +44,8 @@ export interface NativeSchedulerOptions {
     outputText: string,
     signal: AbortSignal,
   ): MaybePromise<boolean | void>;
+  /** Called after a run settles as completed, failed, or interrupted (not deleted or suppressed). */
+  onSettled?: (routine: NativeRoutine, run: NativeRoutineRun) => MaybePromise<void>;
   onError?: (error: unknown) => void;
 }
 
@@ -120,7 +122,12 @@ export class NativeScheduler {
     if (this.stopped) throw new InvalidInput("The native routine scheduler is stopped.");
     const claim = this.repository.claimManual(routineId, this.now(), trial);
     void this.launch(claim).catch((error: unknown) => {
-      this.repository.recordFailure(claim.run.id, this.now(), "Routine run did not complete.");
+      const settled = this.repository.recordFailure(
+        claim.run.id,
+        this.now(),
+        "Routine run did not complete.",
+      );
+      void this.notifySettled(claim.routine, settled);
       this.options.onError?.(error);
     });
   }
@@ -165,8 +172,23 @@ export class NativeScheduler {
     return finished;
   }
 
+  private async notifySettled(
+    routine: NativeRoutine,
+    run: NativeRoutineRun | undefined,
+  ): Promise<void> {
+    if (!run || !this.options.onSettled) return;
+    try {
+      await this.options.onSettled(routine, run);
+    } catch (error) {
+      if (this.options.onError) this.options.onError(error);
+      else console.error("Native routine onSettled listener failed", error);
+    }
+  }
+
   private executeEffect({ routine, run }: NativeRoutineClaim, stopSignal: AbortSignal) {
     const { maxRunMs, now, options, repository } = this;
+    const notifySettled = (settled: NativeRoutineRun | undefined) =>
+      this.notifySettled(routine, settled);
     return Effect.gen(function* () {
       let output: string | null = null;
       const timeoutController = new AbortController();
@@ -208,16 +230,18 @@ export class NativeScheduler {
 
       if (Exit.isFailure(outcome)) {
         const error = Cause.squash(outcome.cause);
-        if (stopSignal.aborted)
-          return repository.recordInterrupted(run.id, now(), "Routine stopped.");
-        if (timeoutController.signal.aborted)
-          return repository.recordFailure(run.id, now(), "Routine run timed out.", output);
-        return repository.recordFailure(
-          run.id,
-          now(),
-          error instanceof Error ? error.message : String(error),
-          output,
-        );
+        const settled = stopSignal.aborted
+          ? repository.recordInterrupted(run.id, now(), "Routine stopped.")
+          : timeoutController.signal.aborted
+            ? repository.recordFailure(run.id, now(), "Routine run timed out.", output)
+            : repository.recordFailure(
+                run.id,
+                now(),
+                error instanceof Error ? error.message : String(error),
+                output,
+              );
+        yield* Effect.promise(() => notifySettled(settled));
+        return settled;
       }
 
       if (outcome.value.kind === "deleted") return undefined;
@@ -228,12 +252,14 @@ export class NativeScheduler {
           outcome.value.output,
           outcome.value.reason,
         );
-      return repository.recordCompletion(
+      const settled = repository.recordCompletion(
         run.id,
         now(),
         outcome.value.output,
         outcome.value.delivered,
       );
+      yield* Effect.promise(() => notifySettled(settled));
+      return settled;
     });
   }
 }

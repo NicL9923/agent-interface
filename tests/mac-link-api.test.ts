@@ -8,6 +8,7 @@ import { loadConfig } from "../src/server/config.js";
 import {
   GRACE_MS,
   MacBroker,
+  MAX_FRAME,
   MAX_IN_FLIGHT,
   STALE_MS,
   type MacState,
@@ -372,7 +373,7 @@ describe("assistant requests through MacBroker", () => {
   it("lists the owner's Macs with what this assistant may do on each", async () => {
     const s = await setup();
     const studio = await s.enroll("Studio");
-    await s.enroll("Laptop");
+    const laptop = await s.enroll("Laptop");
     await s.connect(studio, {
       ...ready,
       grants: [
@@ -383,6 +384,7 @@ describe("assistant requests through MacBroker", () => {
     const listed = (await s.invoke({})).json();
     expect(listed.value.macs).toEqual([
       {
+        id: studio.deviceId,
         name: "Studio",
         online: true,
         lastSeenAt: expect.any(String),
@@ -392,11 +394,12 @@ describe("assistant requests through MacBroker", () => {
         allowed: ["files_read", "run"],
         unattended: false,
       },
-      { name: "Laptop", online: false, lastSeenAt: null },
+      { id: laptop.deviceId, name: "Laptop", online: false, lastSeenAt: null },
     ]);
     // An assistant the Mac allows nothing learns it is there, not what is on it.
     s.store.presentations.savePresentation("notes", { shared: false, ownerId: "local-one" });
     expect((await s.invoke({ assistantId: "notes" })).json().value.macs[0]).toMatchObject({
+      id: studio.deviceId,
       name: "Studio",
       folders: [],
       allowed: [],
@@ -406,15 +409,21 @@ describe("assistant requests through MacBroker", () => {
   it("chooses a Mac only when the choice is unambiguous", async () => {
     const s = await setup();
     const studio = await s.enroll("Studio");
-    await s.enroll("Laptop");
+    const laptop = await s.enroll("Laptop");
     const read = { action: "read_file", args: { path: "a" } };
     expect((await s.invoke(read)).json().error).toMatchObject({
       code: "choose_mac",
-      macs: ["Studio", "Laptop"],
+      macs: [
+        { id: studio.deviceId, name: "Studio", online: false },
+        { id: laptop.deviceId, name: "Laptop", online: false },
+      ],
     });
     expect((await s.invoke({ ...read, device: "Kitchen" })).json().error).toMatchObject({
       code: "choose_mac",
-      macs: ["Studio", "Laptop"],
+      macs: [
+        { id: studio.deviceId, name: "Studio", online: false },
+        { id: laptop.deviceId, name: "Laptop", online: false },
+      ],
     });
     expect((await s.invoke({ ...read, device: "laptop" })).json().error).toMatchObject({
       code: "mac_offline",
@@ -433,6 +442,105 @@ describe("assistant requests through MacBroker", () => {
       ok: false,
       error: { code: "not_found", message: "No such file" },
     });
+  });
+
+  it("returns choose_mac with ids and online status for duplicate names and accepts exact id", async () => {
+    const s = await setup();
+    const offline = await s.enroll("Studio");
+    const online = await s.enroll("studio");
+    const link = await s.connect(online);
+    const read = { action: "read_file", args: { path: "a" } };
+    expect((await s.invoke({ ...read, device: "STUDIO" })).json().error).toMatchObject({
+      code: "choose_mac",
+      macs: [
+        { id: offline.deviceId, name: "Studio", online: false },
+        { id: online.deviceId, name: "studio", online: true },
+      ],
+    });
+    const call = s.invoke({ ...read, device: online.deviceId });
+    const sent = await link.next("invoke");
+    link.send({ type: "result", id: sent.id, ok: true, value: { content: "ok" } });
+    expect((await call).json()).toEqual({ ok: true, value: { content: "ok" } });
+  });
+
+  it("resolves assistantName from stored managed bots when omitted", async () => {
+    const s = await setup();
+    s.store.managedBots.upsertCredential({
+      id: "cred-codex",
+      label: "Codex key",
+      vendor: "openai",
+      kind: "api_key",
+      allowedHarnesses: ["codex"],
+      envVar: "OPENAI_API_KEY",
+    });
+    s.store.managedBots.upsertManagedBot({
+      id: "patch",
+      name: "Patch Assistant",
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "gpt-test",
+      provider: "openai",
+      reasoning: "high",
+      speed: "standard",
+      ownerId: "local-one",
+      ownerOsUser: "one",
+      shared: false,
+      credentialId: "cred-codex",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+    const mac = await s.enroll("Studio");
+    const link = await s.connect(mac);
+    const call = s.invoke({ action: "read_file", args: { path: "a" } });
+    const sent = await link.next("invoke");
+    expect(sent.assistantName).toBe("Patch Assistant");
+    link.send({ type: "result", id: sent.id, ok: true, value: { content: "ok" } });
+    await call;
+  });
+
+  it("fails oversized frames with too_large without tearing down the link", async () => {
+    const s = await setup();
+    const mac = await s.enroll("Studio");
+    const link = await s.connect(mac, {
+      ...ready,
+      grants: [
+        { assistantId: "patch", abilities: ["files_read", "files_write"], unattended: false },
+      ],
+    });
+    const tooBig = await s.invoke({
+      action: "write_file",
+      args: { path: "big.txt", content: "x".repeat(MAX_FRAME + 1) },
+    });
+    expect(tooBig.json()).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(link.socket.readyState).toBe(WebSocket.OPEN);
+    // Slot was freed and the link still handles subsequent requests.
+    const followUp = s.invoke({ action: "read_file", args: { path: "small.txt" } });
+    const sent = await link.next("invoke");
+    link.send({ type: "result", id: sent.id, ok: true, value: { content: "hi" } });
+    expect((await followUp).json()).toEqual({ ok: true, value: { content: "hi" } });
+  });
+
+  it("sends cancel on AbortSignal, settles immediately, frees the slot, and still acks a late result", async () => {
+    const s = await setup();
+    const mac = await s.enroll("Studio");
+    const link = await s.connect(mac);
+    const controller = new AbortController();
+    const call = s.invoke({
+      invocationId: "inv-cancel-1",
+      action: "read_file",
+      args: { path: "slow.txt" },
+      signal: controller.signal,
+    });
+    const sent = await link.next("invoke");
+    expect(sent.id).toBe("inv-cancel-1");
+    controller.abort();
+    expect((await call).json()).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    expect(await link.next("cancel")).toEqual({ type: "cancel", id: "inv-cancel-1" });
+    // Late result from the Mac is still acknowledged so it stops resending.
+    link.send({ type: "result", id: "inv-cancel-1", ok: true, value: { content: "late" } });
+    expect(await link.next("ack")).toEqual({ type: "ack", id: "inv-cancel-1" });
   });
 
   it("refuses early what the Mac's grants refuse, and says why", async () => {
@@ -654,5 +762,13 @@ describe("broker timing", () => {
     expect(b.socket.closedWith).toBe(4401);
     expect(await call).toMatchObject({ ok: false, error: { code: "uncertain" } });
     b.macs.close();
+  });
+
+  it("rejects late attaches after close with 1001", () => {
+    const b = broker();
+    b.macs.close();
+    const late = new FakeSocket();
+    b.macs.attach(b.device, late as unknown as WebSocket);
+    expect(late.closedWith).toBe(1001);
   });
 });

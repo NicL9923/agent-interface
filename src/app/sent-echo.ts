@@ -572,6 +572,16 @@ export function useSentEchoes(
       });
     };
   };
+  const echoDeadline = (list: readonly SentEcho[]) =>
+    Math.min(
+      ...list.map((echo) =>
+        echo.status === "sending" && !echo.slow
+          ? (echo.sendingSince ?? 0) + SENDING_ROW_MS
+          : echo.copiedAt !== undefined
+            ? echo.copiedAt + COPY_HANDOFF_MS
+            : Infinity,
+      ),
+    );
   const step = useCallback(
     () =>
       setState((current) => {
@@ -589,14 +599,21 @@ export function useSentEchoes(
                 now,
               },
         );
-        return next === current && current.now === now ? current : { ...next, now };
+        const nextDeadline = echoDeadline(next.echoes);
+        const crossed =
+          nextDeadline !== Infinity && current.now < nextDeadline && now >= nextDeadline;
+        return next === current && !crossed ? current : { ...next, now };
       }),
     [submissions, pending, receipt, sending, conversation, sender],
   );
   const hasWork =
     echoes.length > 0 ||
-    sends.length > 0 ||
-    (submissions ? Object.keys(submissions).length > 0 : Boolean(pending || receipt || sending));
+    sends.some((send) => send.senderId !== sender?.id) ||
+    (submissions
+      ? Object.values(submissions).some(
+          (sub) => sub.kind === "sending" || sub.kind === "unconfirmed",
+        )
+      : Boolean(pending || sending));
   useEffect(() => {
     if (!hasWork) return;
     const controller = new AbortController();

@@ -1,5 +1,121 @@
 import SwiftUI
 
+/// Shared SSE liveness, backoff, and silence-watchdog policy matching `src/client-api.ts`.
+/// Used by `AppStore.watchRoster`, `AppStore.watchConversation`, and `GroupWatch`.
+enum SSESupport {
+  static let defaultPingInterval: Duration = .seconds(10)
+  static let legacyPingInterval: Duration = .seconds(25)
+  static let legacySilenceTimeout: Duration = .seconds(60)
+  static let retryBaseSeconds: TimeInterval = 2.0
+  static let maxRetrySeconds: TimeInterval = 300.0
+
+  /// Two pings plus five seconds of delivery grace when `?ping=10` is active; 60 seconds for legacy 25s pings.
+  static func silenceTimeout(pingInterval: Duration) -> Duration {
+    pingInterval <= .seconds(10) ? (pingInterval * 2 + .seconds(5)) : legacySilenceTimeout
+  }
+
+  /// Equal-jitter exponential backoff in `[ceiling/2, ceiling]`, doubling from 2s up to 5 minutes.
+  static func retryDelay(
+    failures: Int,
+    random: () -> Double = { Double.random(in: 0..<1) }
+  ) -> Duration {
+    let exponent = min(max(1, failures) - 1, 30)
+    let ceiling = min(retryBaseSeconds * pow(2.0, Double(exponent)), maxRetrySeconds)
+    let sample = max(0.0, min(1.0, random()))
+    let ms = ((ceiling / 2.0) + (ceiling / 2.0) * sample) * 1000.0
+    return .milliseconds(Int64(ms.rounded()))
+  }
+
+  /// Reset failures only after a frame or ping arrives at least half a ping interval after open,
+  /// so a server that sends headers (and optional greeting) and then stalls keeps backing off.
+  static func shouldResetFailures(
+    openedAt: ContinuousClock.Instant,
+    now: ContinuousClock.Instant,
+    pingInterval: Duration
+  ) -> Bool {
+    now - openedAt >= pingInterval / 2
+  }
+
+  @MainActor static func sleep(failures: Int) async throws {
+    let delay = retryDelay(failures: failures, random: SSESilenceWatchdog.randomSource)
+    if let override = SSESilenceWatchdog.retrySleepOverride {
+      try await override(delay)
+    } else {
+      try await Task.sleep(for: delay)
+    }
+  }
+}
+
+/// Cancels a hung SSE stream task when no bytes/frames arrive within the silence timeout.
+/// Updates `lastHeardAt` cheaply on every line without rescheduling the timer on busy streams.
+@MainActor final class SSESilenceWatchdog {
+  /// Optional test hooks for deterministic watchdog and backoff tests.
+  static var silenceTimeoutOverride: Duration?
+  static var retrySleepOverride: (@MainActor (Duration) async throws -> Void)?
+  static var randomSource: () -> Double = { Double.random(in: 0..<1) }
+
+  private let clock: () -> ContinuousClock.Instant
+  private let onTimeout: @MainActor () -> Void
+  private var lastHeardAt: ContinuousClock.Instant
+  private var timeout: Duration
+  private var timerTask: Task<Void, Never>?
+  private var stopped = false
+  private(set) var didTimeout = false
+
+  init(
+    timeout: Duration,
+    clock: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
+    onTimeout: @escaping @MainActor () -> Void
+  ) {
+    self.timeout = Self.silenceTimeoutOverride ?? timeout
+    self.clock = clock
+    self.lastHeardAt = clock()
+    self.onTimeout = onTimeout
+    schedule()
+  }
+
+  func heard() {
+    guard !stopped else { return }
+    lastHeardAt = clock()
+  }
+
+  func updateTimeout(_ next: Duration) {
+    guard !stopped else { return }
+    let effective = Self.silenceTimeoutOverride ?? next
+    guard effective != timeout else { return }
+    timeout = effective
+    schedule()
+  }
+
+  func stop() {
+    stopped = true
+    timerTask?.cancel()
+    timerTask = nil
+  }
+
+  private func schedule() {
+    timerTask?.cancel()
+    timerTask = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        guard let self, !self.stopped else { return }
+        let remaining = self.timeout - (self.clock() - self.lastHeardAt)
+        if remaining <= .zero {
+          self.didTimeout = true
+          self.stopped = true
+          self.timerTask = nil
+          self.onTimeout()
+          return
+        }
+        do {
+          try await Task.sleep(for: remaining)
+        } catch {
+          return
+        }
+      }
+    }
+  }
+}
+
 // The poll loop, the household and conversation change streams, and the bootstrap they refresh.
 extension AppStore {
   func startPolling() {
@@ -181,7 +297,7 @@ extension AppStore {
   /// When the server announces `?ping=10`, silence detection tightens to 25 seconds (matching web);
   /// servers using the legacy 25-second ping keep the 60-second threshold.
   var effectiveStreamSilence: Duration {
-    streamPingInterval <= .seconds(10) ? (streamPingInterval * 2 + .seconds(5)) : Self.streamSilence
+    SSESupport.silenceTimeout(pingInterval: streamPingInterval)
   }
   /// Without a live stream the conversation is polled every pass, as before streams existed.
   private var conversationDue: Bool {
@@ -257,14 +373,25 @@ extension AppStore {
           } else {
             stream = try await api.events("/api/events?ping=10&state=1")
           }
-          guard let self, !Task.isCancelled else {
+          guard let self, !Task.isCancelled, self.api === api else {
             stream.task.cancel()
             return
           }
           let isReconnect = hadConnected
           hadConnected = true
-          failures = 0
-          self.rosterStreamLive = true
+          let openedAt = self.now()
+          var rosterPingInterval = SSESupport.legacyPingInterval
+          var rosterHeardAt = openedAt
+          var recovered = false
+          let watchdog = SSESilenceWatchdog(
+            timeout: SSESupport.silenceTimeout(pingInterval: rosterPingInterval)
+          ) { [weak self] in
+            stream.task.cancel()
+            guard let self, self.api === api else { return }
+            self.rosterStreamLive = false
+            self.wakePoll()
+          }
+          defer { watchdog.stop() }
           // Notices sent before the subscription are lost, so reconnecting counts as one. On an
           // initial connect right alongside an already-in-flight or just-completed launch/resume
           // bootstrap, skip the redundant duplicate fetch.
@@ -278,12 +405,23 @@ extension AppStore {
           }
           var event = ""
           for try await line in stream.lines {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.api === api else {
+              stream.task.cancel()
+              return
+            }
+            let heardAt = self.now()
+            rosterHeardAt = heardAt
+            watchdog.heard()
             if line.hasPrefix("event:") {
               event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
             } else if line.hasPrefix("data:") {
-              if event == "state" {
-                let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+              let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+              if event == "ping" || line == "data: ping" {
+                if let seconds = Int(payload), (1...60).contains(seconds) {
+                  rosterPingInterval = .seconds(seconds)
+                  watchdog.updateTimeout(SSESupport.silenceTimeout(pingInterval: rosterPingInterval))
+                }
+              } else if event == "state" {
                 if let data = payload.data(using: .utf8),
                   let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let digest = object["rosterDigest"] as? String
@@ -297,15 +435,24 @@ extension AppStore {
                 await self.refreshGroups()
               }
               event = ""
+              self.rosterStreamLive = true
+              if !recovered, SSESupport.shouldResetFailures(
+                openedAt: openedAt,
+                now: rosterHeardAt,
+                pingInterval: rosterPingInterval
+              ) {
+                recovered = true
+                failures = 0
+              }
             }
           }
         } catch {}
-        guard let self, !Task.isCancelled, !self.sessionExpired else { return }
+        guard let self, !Task.isCancelled, !self.sessionExpired, self.api === api else { return }
         // The household stream ended: an idle poll loop carries the roster until it is back.
         self.rosterStreamLive = false
         self.wakePoll()
         failures += 1
-        try? await Task.sleep(for: .seconds(min(30, 3 * failures)))
+        try? await SSESupport.sleep(failures: failures)
       }
     }
   }
@@ -362,14 +509,22 @@ extension AppStore {
           } else {
             stream = try await api.events("/api/bots/\(APIClient.component(id))/events?inflight=3&ping=10&state=1")
           }
-          guard let self, !Task.isCancelled else {
+          guard let self, !Task.isCancelled, self.api === api else {
             stream.task.cancel()
             return
           }
           let isReconnect = hadConnected
           hadConnected = true
-          failures = 0
-          self.streamHeardAt = self.now()
+          let openedAt = self.now()
+          var recovered = false
+          let watchdog = SSESilenceWatchdog(timeout: self.effectiveStreamSilence) { [weak self] in
+            stream.task.cancel()
+            guard let self, self.api === api else { return }
+            self.streamHeardAt = nil
+            self.wakePoll()
+          }
+          defer { watchdog.stop() }
+          self.streamHeardAt = openedAt
           // Notices sent before the subscription are lost, so reconnecting counts as one. On an
           // initial connect right alongside an in-flight or just-started launch/resume/open read
           // for this chat, skip the duplicate immediate fetch. A new stream always starts from a
@@ -384,8 +539,13 @@ extension AppStore {
           }
           var event = ""
           reading: for try await line in stream.lines {
-            guard !Task.isCancelled else { return }
-            self.streamHeardAt = self.now()
+            guard !Task.isCancelled, self.api === api else {
+              stream.task.cancel()
+              return
+            }
+            let heardAt = self.now()
+            self.streamHeardAt = heardAt
+            watchdog.heard()
             if line.hasPrefix("event:") { event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
             if line.hasPrefix("data:") {
               if event == "turn" {
@@ -458,6 +618,7 @@ extension AppStore {
                 let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
                 if let seconds = Int(payload), (1...60).contains(seconds) {
                   self.streamPingInterval = .seconds(seconds)
+                  watchdog.updateTimeout(self.effectiveStreamSilence)
                 }
               } else if event == "state" {
                 // Initial state hint carries no conversation change of its own.
@@ -474,10 +635,18 @@ extension AppStore {
                 self.requestConversationRefresh()
               }
               event = ""
+              if !recovered, SSESupport.shouldResetFailures(
+                openedAt: openedAt,
+                now: heardAt,
+                pingInterval: self.streamPingInterval
+              ) {
+                recovered = true
+                failures = 0
+              }
             }
           }
         } catch {}
-        guard let self, !Task.isCancelled, !self.sessionExpired else { return }
+        guard let self, !Task.isCancelled, !self.sessionExpired, self.api === api else { return }
         // The stream ended: what it grew shows now rather than after the reconnect.
         self.flushLive()
         self.streamHeardAt = nil
@@ -490,7 +659,7 @@ extension AppStore {
           continue
         }
         failures += 1
-        try? await Task.sleep(for: .seconds(min(30, 3 * failures)))
+        try? await SSESupport.sleep(failures: failures)
       }
     }
   }
@@ -707,7 +876,12 @@ extension AppStore {
           rosterFromCache = cached
           // A preferences save that overlapped this read may be newer than its copy, so the saved one stays.
           let stalePreferences = preferenceOrder === preferenceSaves && !preferenceOrder.fresh(preferencesMark)
-          if stalePreferences, let previous = bootstrap { value.preferences = previous.preferences }
+          if stalePreferences, let previous = bootstrap {
+            value.preferences = previous.preferences
+          } else {
+            // Keep bootstrap.preferences as the authoritative server copy; only update preferencesSync's draft.
+            _ = preferencesSync.reconcile(with: value.preferences)
+          }
           if bootstrap != value { bootstrap = value; applied = true }
           activityHeld = false
           updateActivity()

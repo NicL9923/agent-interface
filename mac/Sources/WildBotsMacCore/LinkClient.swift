@@ -23,6 +23,7 @@ public protocol CredentialStore: Sendable {
 
 /// Close codes the server uses on the link socket.
 public enum LinkCloseCode {
+  public static let unsupportedProtocol = 4400
   public static let unauthorized = 4401
   public static let notMember = 4403
   public static let unavailable = 4404
@@ -101,12 +102,15 @@ public actor LinkClient {
   private let timing: Timing
 
   private var loop: Task<Void, Never>?
+  /// An in-flight connection attempt, so Stop and a nudge can abort it promptly.
+  private var connectTask: Task<LinkSocket, Error>?
   /// The open socket, set once its hello is sent, so a result never goes out before hello.
   private var socket: LinkSocket?
   /// A socket still sending its hello, so Stop and a nudge can close it too.
   private var settingUp: LinkSocket?
   /// The device `socket` speaks for. A result is only sent as the device that ran it.
   private var socketDeviceId: String?
+  private var stateDirty = false
   private var restartRequested = false
   private var generation = 0
   private var failures = 0
@@ -143,6 +147,8 @@ public actor LinkClient {
   public func stop() {
     loop?.cancel()
     loop = nil
+    connectTask?.cancel()
+    connectTask = nil
     settingUp?.close(code: 1000)
     settingUp = nil
     socket?.close(code: 1000)
@@ -159,6 +165,13 @@ public actor LinkClient {
   /// not yet acknowledged go out after its hello.
   public func nudge() {
     failures = 0
+    if socket == nil, let connecting = connectTask {
+      restartRequested = true
+      generation += 1
+      connectTask = nil
+      connecting.cancel()
+      return
+    }
     if socket == nil, let starting = settingUp {
       restartRequested = true
       generation += 1
@@ -176,8 +189,24 @@ public actor LinkClient {
 
   /// Tells the server the Mac's state changed (pause, lock, folders, grants).
   public func sendState() async {
-    guard let socket, status == .linked else { return }
-    try? await socket.send(LinkCodec.state(state()))
+    guard let socket, status == .linked else {
+      stateDirty = true
+      return
+    }
+    _ = await sendCurrentState(on: socket)
+  }
+
+  private func sendCurrentState(on socket: LinkSocket) async -> Bool {
+    do {
+      try await socket.send(LinkCodec.state(state()))
+      return true
+    } catch {
+      if !(error is CancellationError) {
+        stateDirty = true
+        socket.close(code: LinkCloseCode.sendFailed)
+      }
+      return false
+    }
   }
 
   // MARK: Loop
@@ -195,6 +224,10 @@ public actor LinkClient {
       if Task.isCancelled { return }
       let reason: String
       switch code {
+      case LinkCloseCode.unsupportedProtocol:
+        publish(.stopped(reason: "Update WildBots for Mac to connect to this server."))
+        loop = nil
+        return
       case LinkCloseCode.unauthorized:
         endLink(reason: "This Mac was unlinked from WildBots.")
         return
@@ -234,22 +267,28 @@ public actor LinkClient {
 
   /// One socket's life. Returns its close code, or nil for a network failure or a silent socket.
   private func session(url: URL, credential: DeviceCredential) async -> Int? {
+    let connector = self.connector
+    generation += 1
+    let current = generation
+    let task = Task { try await connector.connect(url: url, authorization: credential.authorization) }
+    connectTask = task
     let socket: LinkSocket
     do {
-      socket = try await connector.connect(url: url, authorization: credential.authorization)
+      socket = try await task.value
     } catch {
+      if generation == current { connectTask = nil }
       return (error as? LinkClosed)?.code
     }
-    if Task.isCancelled {
+    if generation == current { connectTask = nil }
+    if Task.isCancelled || generation != current {
       socket.close(code: 1000)
       return nil
     }
-    generation += 1
-    let current = generation
     revokedByServer = false
     lastActivity = Date()
     settingUp = socket
     do {
+      stateDirty = false
       try await socket.send(LinkCodec.hello(appVersion: appVersion, state: state()))
       // Stop, a nudge or a newer session may have run while hello was sent; this socket is then
       // stale and must not become the one results go out on.
@@ -305,15 +344,31 @@ public actor LinkClient {
       case .welcome:
         failures = 0
         wakeRequested = false
+        if stateDirty {
+          stateDirty = false
+          guard await sendCurrentState(on: socket) else { continue }
+        }
         publish(.linked)
+        if stateDirty {
+          stateDirty = false
+          _ = await sendCurrentState(on: socket)
+        }
       case .ack(let id):
         try? journal.acknowledge(id: id)
+      case .cancel(let id):
+        dispatcher.cancel(id: id)
       case .revoked:
         revokedByServer = true
         dispatcher.closeAdmission()
         socket.close(code: 1000)
         return LinkCloseCode.unauthorized
-      case .invoke, .malformedInvoke:
+      case .invoke(let invocation):
+        let flag = dispatcher.prepareCancellation(id: invocation.id)
+        Task {
+          guard let answer = await dispatcher.handle(message, cancel: flag) else { return }
+          await self.deliver(id: answer.id, outcome: answer.outcome, deviceId: deviceId)
+        }
+      case .malformedInvoke:
         Task {
           guard let answer = await dispatcher.handle(message) else { return }
           await self.deliver(id: answer.id, outcome: answer.outcome, deviceId: deviceId)

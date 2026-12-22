@@ -1241,4 +1241,156 @@ import UIKit
         let changed = await value.changeConnection()
         XCTAssertTrue(changed); XCTAssertNil(value.api); XCTAssertNil(value.error)
     }
+
+    func testSSESilencePolicyAndEqualJitterExponentialBackoff() {
+        XCTAssertEqual(SSESupport.silenceTimeout(pingInterval: .seconds(10)), .seconds(25))
+        XCTAssertEqual(SSESupport.silenceTimeout(pingInterval: .seconds(25)), .seconds(60))
+
+        XCTAssertEqual(SSESupport.retryDelay(failures: 1, random: { 0 }), .seconds(1))
+        XCTAssertEqual(SSESupport.retryDelay(failures: 1, random: { 1 }), .seconds(2))
+        XCTAssertEqual(SSESupport.retryDelay(failures: 2, random: { 0 }), .seconds(2))
+        XCTAssertEqual(SSESupport.retryDelay(failures: 2, random: { 1 }), .seconds(4))
+        XCTAssertEqual(SSESupport.retryDelay(failures: 3, random: { 1 }), .seconds(8))
+        XCTAssertEqual(SSESupport.retryDelay(failures: 8, random: { 1 }), .seconds(256))
+        XCTAssertEqual(SSESupport.retryDelay(failures: 9, random: { 0 }), .seconds(150))
+        XCTAssertEqual(SSESupport.retryDelay(failures: 9, random: { 1 }), .seconds(300))
+        XCTAssertEqual(SSESupport.retryDelay(failures: 50, random: { 1 }), .seconds(300))
+
+        let opened = ContinuousClock.now
+        XCTAssertFalse(SSESupport.shouldResetFailures(openedAt: opened, now: opened + .seconds(4), pingInterval: .seconds(10)))
+        XCTAssertTrue(SSESupport.shouldResetFailures(openedAt: opened, now: opened + .seconds(5), pingInterval: .seconds(10)))
+        XCTAssertFalse(SSESupport.shouldResetFailures(openedAt: opened, now: opened + .seconds(12), pingInterval: .seconds(25)))
+        XCTAssertTrue(SSESupport.shouldResetFailures(openedAt: opened, now: opened + .milliseconds(12_500), pingInterval: .seconds(25)))
+    }
+
+    func testSSESilenceWatchdogCancelsHungStreamAndRespectsHeartbeats() async throws {
+        var timedOut = 0
+        let watchdog = SSESilenceWatchdog(timeout: .milliseconds(80)) {
+            timedOut += 1
+        }
+        defer { watchdog.stop() }
+        // Feed heartbeats past the original deadline so a live stream stays open.
+        for _ in 0..<3 {
+            // Timer: pace heartbeats across the 80ms watchdog window to confirm resets prevent timeout.
+            try await Task.sleep(for: .milliseconds(45))
+            watchdog.heard()
+        }
+        XCTAssertEqual(timedOut, 0)
+        // Stop feeding heartbeats and verify the watchdog fires once promptly.
+        try await until { watchdog.didTimeout }
+        XCTAssertEqual(timedOut, 1)
+    }
+
+    func testRosterWatchdogCancelsHungStreamAndImmediateEOFBackoffGrows() async throws {
+        let prevTimeout = SSESilenceWatchdog.silenceTimeoutOverride
+        let prevSleep = SSESilenceWatchdog.retrySleepOverride
+        let prevRandom = SSESilenceWatchdog.randomSource
+        var recordedDelays: [Duration] = []
+        SSESilenceWatchdog.silenceTimeoutOverride = .milliseconds(100)
+        SSESilenceWatchdog.randomSource = { 1.0 }
+        SSESilenceWatchdog.retrySleepOverride = { delay in
+            recordedDelays.append(delay)
+            try Task.checkCancellation()
+        }
+        defer {
+            SSESilenceWatchdog.silenceTimeoutOverride = prevTimeout
+            SSESilenceWatchdog.retrySleepOverride = prevSleep
+            SSESilenceWatchdog.randomSource = prevRandom
+        }
+
+        final class FlappingHost: FakeHost, @unchecked Sendable {
+            let lock = NSLock()
+            let origin = URL(string: "https://sse-backoff-\(UUID().uuidString.lowercased()).invalid")!
+            var mode = "eof"
+            var hangOpens = 0
+            var chatHangOpens = 0
+            func receive(_ exchange: FakeExchange) {
+                let path = exchange.request.url?.path ?? ""
+                if path == "/api/events" {
+                    let currentMode = lock.withLock { () -> String in
+                        if mode == "hang" { hangOpens += 1 }
+                        return mode
+                    }
+                    exchange.openStream()
+                    if currentMode == "eof" {
+                        exchange.send("event: ping\ndata: 10\n\n")
+                        exchange.endStream()
+                    }
+                    // In "hang" mode, send headers and stay silent forever.
+                    return
+                }
+                if path == "/api/bots/bot/events" {
+                    lock.withLock { chatHangOpens += 1 }
+                    exchange.openStream()
+                    // Stay silent so the watchdog must cancel this stream.
+                    return
+                }
+                if path == "/api/bootstrap" {
+                    let body = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"bot","name":"Bot","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":{"connected":true}}"#
+                    exchange.respond(status: 200, data: Data(body.utf8))
+                    return
+                }
+                exchange.respond(status: 200, data: Data("{}".utf8))
+            }
+        }
+
+        let host = FlappingHost()
+        let value = AppStore()
+        value.widgetSnapshotURL = nil
+        value.api = FakeExchange.client(for: host)
+        value.bootstrap = try JSONDecoder().decode(
+            Bootstrap.self,
+            from: Data(#"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"bot","name":"Bot","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":{"connected":true}}"#.utf8)
+        )
+        defer { value.suspend() }
+
+        _ = await value.pollOnce()
+        // Wait for 3 immediate 200+greeting+EOF cycles: backoff must keep doubling, never reset to 0.
+        try await until { recordedDelays.count >= 3 }
+        XCTAssertEqual(Array(recordedDelays.prefix(3)), [.seconds(2), .seconds(4), .seconds(8)])
+
+        // Now hang the next roster stream and confirm the silence watchdog cancels it promptly and marks rosterStreamLive false.
+        host.lock.withLock { host.mode = "hang" }
+        try await until { host.lock.withLock { host.hangOpens >= 2 } }
+        XCTAssertFalse(value.rosterStreamLive)
+
+        // Hang the conversation stream and verify the watchdog cancels and reconnects it too.
+        value.selectedBotId = "bot"
+        value.conversationShown("bot", true)
+        value.watchConversation()
+        try await until { host.lock.withLock { host.chatHangOpens >= 2 } }
+    }
+
+    func testGroupWatchIncludesGenerationSessionOfflinePingAndStopsWhenAPIReplaced() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        XCTAssertEqual(GroupWatch.eventPath(roomId: "room 1"), "/api/events?group=room%201&ping=10")
+
+        let id0 = GroupWatch.taskId(store: value, roomId: "r1", active: true)
+        value.generation = UUID()
+        let id1 = GroupWatch.taskId(store: value, roomId: "r1", active: true)
+        XCTAssertNotEqual(id0, id1, "generation must invalidate GroupWatch task id")
+        value.sessionExpired = true
+        let id2 = GroupWatch.taskId(store: value, roomId: "r1", active: true)
+        XCTAssertNotEqual(id1, id2, "sessionExpired must invalidate GroupWatch task id")
+        value.sessionExpired = false
+        value.deviceOffline = true
+        let id3 = GroupWatch.taskId(store: value, roomId: "r1", active: true)
+        XCTAssertNotEqual(id2, id3, "deviceOffline must invalidate GroupWatch task id")
+        value.deviceOffline = false
+
+        server.serveEventStreams()
+        let originalAPI = try XCTUnwrap(value.api)
+        var changes = 0
+        let task = Task {
+            await GroupWatch.run(store: value, api: originalAPI, roomId: "r1") { changes += 1 }
+        }
+        try await until { server.requestCount("/api/events") == 1 && changes == 1 }
+        XCTAssertEqual(server.requests.first { $0.url?.path == "/api/events" }?.url?.query, "group=r1&ping=10")
+
+        // Replacing store.api must cause GroupWatch.run to exit cleanly without reconnecting.
+        value.api = originalAPI.successor(token: "new-token")
+        server.endHouseholdStreams()
+        await task.value
+        XCTAssertEqual(server.requestCount("/api/events"), 1, "GroupWatch must stop cleanly when store.api is replaced")
+    }
 }

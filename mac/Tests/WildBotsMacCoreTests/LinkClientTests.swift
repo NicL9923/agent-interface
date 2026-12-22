@@ -26,6 +26,10 @@ final class FakeSocket: LinkSocket, @unchecked Sendable {
     set { lock.withLock { _sendsFail = newValue } }
   }
   private var _sendsFail = false
+  private var _lastDelivered: String?
+  private var _onFrameProcessed: ((String) -> Void)?
+
+  func onFrameProcessed(_ handler: @escaping (String) -> Void) { lock.withLock { _onFrameProcessed = handler } }
 
   /// The next send goes out and then does not return until `releaseHold()`, like a send whose
   /// completion arrives late, so a test can stop and restart the client in between.
@@ -61,10 +65,17 @@ final class FakeSocket: LinkSocket, @unchecked Sendable {
   }
 
   func receive() async throws -> String {
-    try await withCheckedThrowingContinuation { continuation in
+    let (previous, handler) = lock.withLock { () -> (String?, ((String) -> Void)?) in
+      let prev = _lastDelivered
+      _lastDelivered = nil
+      return (prev, _onFrameProcessed)
+    }
+    if let previous { handler?(previous) }
+    return try await withCheckedThrowingContinuation { continuation in
       lock.lock()
       if !inbox.isEmpty {
         let next = inbox.removeFirst()
+        if case .success(let text) = next { _lastDelivered = text }
         lock.unlock()
         continuation.resume(with: next.mapError { $0 as Error })
       } else {
@@ -91,6 +102,7 @@ final class FakeSocket: LinkSocket, @unchecked Sendable {
     lock.lock()
     if let waiter {
       self.waiter = nil
+      if case .success(let text) = item { _lastDelivered = text }
       lock.unlock()
       waiter.resume(with: item.mapError { $0 as Error })
     } else {
@@ -129,6 +141,25 @@ final class FakeConnector: LinkConnector, @unchecked Sendable {
   }
 }
 
+final class HangingFirstConnector: LinkConnector, @unchecked Sendable {
+  private let lock = NSLock()
+  private var _attempts = 0
+  private var _cancelledCount = 0
+  var attempts: Int { lock.withLock { _attempts } }
+  var cancelledCount: Int { lock.withLock { _cancelledCount } }
+
+  func connect(url: URL, authorization: String) async throws -> LinkSocket {
+    lock.withLock { _attempts += 1 }
+    do {
+      try await Task.sleep(nanoseconds: 3_600_000_000_000)
+      return FakeSocket()
+    } catch {
+      lock.withLock { _cancelledCount += 1 }
+      throw error
+    }
+  }
+}
+
 final class MemoryCredentials: CredentialStore, @unchecked Sendable {
   private let lock = NSLock()
   private var value: DeviceCredential?
@@ -162,14 +193,23 @@ final class LinkClientTests: XCTestCase {
     statuses = StatusLog()
   }
 
-  func client(_ connector: FakeConnector, timing: LinkClient.Timing? = nil, screenshots: HeldScreenshots? = nil) throws -> LinkClient {
+  func client(
+    _ connector: LinkConnector, timing: LinkClient.Timing? = nil, screenshots: HeldScreenshots? = nil,
+    abilities: Set<Ability> = [.filesRead, .screenshot], onSnapshot: @escaping @Sendable () -> Void = {},
+    dispatcherRef: LateDispatcher? = nil
+  ) throws -> LinkClient {
     var policy = PolicyDocument()
     policy.folders = [FolderGrant(name: "dev", path: box.granted)]
-    policy.grants = [Grant(assistantId: "patch", assistantName: "Patch", abilities: [.filesRead, .screenshot])]
+    policy.grants = [Grant(assistantId: "patch", assistantName: "Patch", abilities: abilities)]
     let snapshot = LiveSnapshot(policy: policy, folders: [try box.folder()], screenPermission: .granted)
     let dispatcher = Dispatcher(
       journal: journal, activity: ActivityLog(url: URL(fileURLWithPath: box.appData + "/activity.jsonl")),
-      environment: box.environment, screenshots: screenshots, snapshot: { snapshot })
+      environment: box.environment, screenshots: screenshots,
+      snapshot: {
+        onSnapshot()
+        return snapshot
+      })
+    dispatcherRef?.value = dispatcher
     var defaults = LinkClient.Timing()
     defaults.backoffScale = 0.001
     let statuses = self.statuses!
@@ -317,7 +357,12 @@ final class LinkClientTests: XCTestCase {
   }
 
   func testRefusalsThatRetryingCannotFixStopWithoutDeletingTheCredential() async throws {
-    for (code, reason) in [(LinkCloseCode.notMember, "no longer in the household"), (LinkCloseCode.replaced, "Another copy")] {
+    let cases = [
+      (LinkCloseCode.unsupportedProtocol, "Update WildBots for Mac to connect to this server."),
+      (LinkCloseCode.notMember, "no longer in the household"),
+      (LinkCloseCode.replaced, "Another copy"),
+    ]
+    for (code, reason) in cases {
       statuses = StatusLog()
       let connector = FakeConnector()
       let link = try client(connector)
@@ -431,9 +476,98 @@ final class LinkClientTests: XCTestCase {
     XCTAssertEqual(types(connector.sockets[0]), ["hello"], "no state before welcome")
     connector.sockets[0].push(#"{"type":"welcome","protocol":1}"#)
     try await waitUntil { self.statuses.last == .linked }
+    XCTAssertEqual(types(connector.sockets[0]), ["hello", "state"], "pending state flushes on welcome")
     await link.sendState()
-    XCTAssertEqual(types(connector.sockets[0]), ["hello", "state"])
+    XCTAssertEqual(types(connector.sockets[0]), ["hello", "state", "state"])
     await link.stop()
+  }
+
+  func testStateSendFailureClosesTheDeadSocket() async throws {
+    let connector = FakeConnector()
+    let link = try client(connector)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    let first = connector.sockets[0]
+    first.push(#"{"type":"welcome","protocol":1}"#)
+    try await waitUntil { self.statuses.last == .linked }
+    first.sendsFail = true
+    await link.sendState()
+    try await waitUntil { connector.sockets.count == 2 }
+    XCTAssertEqual(first.closedByClient, LinkCloseCode.sendFailed)
+    await link.stop()
+  }
+
+  func testCancelFrameStopsOnlyTheMatchingInFlightAction() async throws {
+    let shots = HeldScreenshots()
+    let connector = FakeConnector()
+    let link = try client(connector, screenshots: shots)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    let socket = connector.sockets[0]
+    socket.push(#"{"type":"welcome","protocol":1}"#)
+    try await waitUntil { self.statuses.last == .linked }
+    socket.push(#"{"type":"invoke","id":"s1","assistantId":"patch","scheduled":false,"action":"screenshot","args":{}}"#)
+    socket.push(#"{"type":"invoke","id":"s2","assistantId":"patch","scheduled":false,"action":"screenshot","args":{}}"#)
+    try await waitUntil { shots.count == 2 }
+    socket.push(#"{"type":"cancel","id":"s1"}"#)
+    try await Task.sleep(nanoseconds: 50_000_000)
+    shots.release()
+    try await waitUntil { socket.sent.filter { $0["type"] == "result" }.count == 2 }
+    let results = socket.sent.filter { $0["type"] == "result" }
+    let first = results.first { $0["id"] == "s1" }
+    let second = results.first { $0["id"] == "s2" }
+    XCTAssertEqual(first?["ok"], false)
+    XCTAssertEqual(first?["error"]?["code"], "paused")
+    XCTAssertEqual(second?["ok"], true)
+    await link.stop()
+  }
+
+  /// Regression test for cancel arriving on the socket immediately after invoke, before the
+  /// invocation task reaches admission in Dispatcher.
+  func testCancelArrivingBeforeAdmissionNeverStartsTheCommand() async throws {
+    let cancelProcessed = DispatchSemaphore(value: 0)
+    let marker = box.granted + "/should-not-exist"
+    let dispatcherRef = LateDispatcher()
+    let connector = FakeConnector()
+    let link = try client(
+      connector, abilities: [.run],
+      onSnapshot: {
+        XCTAssertEqual(cancelProcessed.wait(timeout: .now() + 2), .success, "cancel frame was not processed before timeout")
+      },
+      dispatcherRef: dispatcherRef)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    let socket = connector.sockets[0]
+    socket.push(#"{"type":"welcome","protocol":1}"#)
+    try await waitUntil { self.statuses.last == .linked }
+    socket.onFrameProcessed { frame in
+      if frame.contains(#""type":"cancel""#) && frame.contains(#""id":"r1""#) {
+        cancelProcessed.signal()
+      }
+    }
+    socket.push(#"{"type":"invoke","id":"r1","assistantId":"patch","scheduled":false,"action":"run","args":{"command":"touch '\#(marker)'"}}"#)
+    socket.push(#"{"type":"cancel","id":"r1"}"#)
+    try await waitUntil { socket.sent.contains { $0["type"] == "result" && $0["id"] == "r1" } }
+    let result = socket.sent.first { $0["type"] == "result" && $0["id"] == "r1" }
+    XCTAssertEqual(result?["ok"], false)
+    XCTAssertEqual(result?["error"]?["code"], "paused")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "cancelled command must never spawn")
+    XCTAssertEqual(dispatcherRef.value?.pendingCount, 0)
+    XCTAssertEqual(dispatcherRef.value?.activeCount, 0)
+    await link.stop()
+  }
+
+  func testNudgeAndStopCancelAnInFlightConnect() async throws {
+    let connector = HangingFirstConnector()
+    var timing = LinkClient.Timing()
+    timing.backoffScale = 1000
+    let link = try client(connector, timing: timing)
+    await link.start()
+    try await waitUntil { connector.attempts == 1 }
+    await link.nudge()
+    try await waitUntil(timeout: 5) { connector.cancelledCount == 1 && connector.attempts == 2 }
+    await link.stop()
+    try await waitUntil(timeout: 5) { connector.cancelledCount == 2 }
   }
 
   func testWithoutACredentialItStaysUnlinked() async throws {

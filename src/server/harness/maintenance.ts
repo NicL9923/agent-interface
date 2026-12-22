@@ -20,6 +20,8 @@ export interface MaintenanceTask {
   promise: Promise<void>;
 }
 
+export const DEFAULT_MAINTENANCE_PASS_TIMEOUT_MS = 5 * 60_000;
+
 export interface MaintenanceSchedulerOptions {
   store: Store;
   clock: () => number;
@@ -34,6 +36,8 @@ export interface MaintenanceSchedulerOptions {
     signal: AbortSignal,
   ) => Promise<string>;
   logStage: StageLogger;
+  /** Per-pass timeout (ms) for learning review, checkpoint summary, and pruning. Default 5 minutes. */
+  passTimeoutMs?: number;
 }
 
 /**
@@ -49,8 +53,61 @@ export function createMaintenanceScheduler({
   driverFor,
   runOneShotPrompt,
   logStage,
+  passTimeoutMs = DEFAULT_MAINTENANCE_PASS_TIMEOUT_MS,
 }: MaintenanceSchedulerOptions) {
   const tasks = new Map<string, MaintenanceTask>();
+
+  async function runPass(
+    botId: string,
+    stage: string,
+    label: string,
+    parentSignal: AbortSignal,
+    work: (invokeModel: InvokeModel) => Promise<unknown>,
+  ) {
+    if (parentSignal.aborted || isClosed() || isDeleting(botId)) return;
+    const currentBot = getBot(botId);
+    if (!currentBot) return;
+    const passController = new AbortController();
+    const onParentAbort = () => passController.abort(parentSignal.reason);
+    parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    const timer =
+      Number.isFinite(passTimeoutMs) && passTimeoutMs > 0
+        ? setTimeout(() => {
+            passController.abort(new Error(`${label} timed out after ${passTimeoutMs}ms`));
+          }, passTimeoutMs)
+        : undefined;
+    timer?.unref?.();
+    const invokeModel: InvokeModel = (prompt) =>
+      runOneShotPrompt(currentBot, "maintenance", prompt, passController.signal);
+    const aborted = new Promise<never>((_, reject) => {
+      const rejectAbort = () => {
+        reject(
+          passController.signal.reason instanceof Error
+            ? passController.signal.reason
+            : new Error(`${label} aborted`),
+        );
+      };
+      if (passController.signal.aborted) {
+        rejectAbort();
+        return;
+      }
+      passController.signal.addEventListener("abort", rejectAbort, { once: true });
+    });
+    aborted.catch(() => {});
+    const passPromise = Promise.resolve().then(() => work(invokeModel));
+    try {
+      await Promise.race([passPromise, aborted]);
+    } catch (error: unknown) {
+      // Suppress late rejection from a pass that already timed out or aborted.
+      passPromise.catch(() => {});
+      if (!parentSignal.aborted) {
+        logStage("warn", { botId, stage, error }, `${label} failed`);
+      }
+    } finally {
+      clearTimeout(timer);
+      parentSignal.removeEventListener("abort", onParentAbort);
+    }
+  }
 
   function schedule(botId: string, { forceFlush = false }: { forceFlush?: boolean } = {}) {
     if (isClosed() || isDeleting(botId) || tasks.has(botId)) return;
@@ -76,61 +133,51 @@ export function createMaintenanceScheduler({
     tasks.set(botId, task);
     task.promise = (async () => {
       try {
-        const currentBot = getBot(botId);
-        if (!currentBot || isClosed() || isDeleting(botId) || controller.signal.aborted) return;
-        const invokeModel: InvokeModel = (prompt) =>
-          runOneShotPrompt(currentBot, "maintenance", prompt, controller.signal);
+        if (!getBot(botId) || isClosed() || isDeleting(botId) || controller.signal.aborted) return;
 
         if (shouldCheckpointAndLearn && !controller.signal.aborted) {
           const lines = transcriptLinesSince(store.transcripts, botId, afterSeq);
           if (lines.length >= 2) {
-            await runLearningReview(
-              store.memory,
+            await runPass(
               botId,
-              forceFlush ? `pre-rotation-${clock()}` : `checkpoint-${clock()}`,
-              lines,
-              invokeModel,
-            ).catch((error: unknown) => {
-              if (!controller.signal.aborted) {
-                logStage(
-                  "warn",
-                  { botId, stage: "maintenance.learning_review", error },
-                  "Background learning review failed",
-                );
-              }
-            });
+              "maintenance.learning_review",
+              "Background learning review",
+              controller.signal,
+              (invokeModel) =>
+                runLearningReview(
+                  store.memory,
+                  botId,
+                  forceFlush ? `pre-rotation-${clock()}` : `checkpoint-${clock()}`,
+                  lines,
+                  invokeModel,
+                ),
+            );
           }
-          if (!controller.signal.aborted && !isClosed() && !isDeleting(botId)) {
-            await updateCheckpointSummary({
-              botId,
-              transcripts: store.transcripts,
-              sessions: store.sessions,
-              invokeModel,
-              minMessages: 2,
-              now: clock,
-            }).catch((error: unknown) => {
-              if (!controller.signal.aborted) {
-                logStage(
-                  "warn",
-                  { botId, stage: "maintenance.checkpoint_summary", error },
-                  "Background checkpoint summary failed",
-                );
-              }
-            });
-          }
+          await runPass(
+            botId,
+            "maintenance.checkpoint_summary",
+            "Background checkpoint summary",
+            controller.signal,
+            (invokeModel) =>
+              updateCheckpointSummary({
+                botId,
+                transcripts: store.transcripts,
+                sessions: store.sessions,
+                invokeModel,
+                minMessages: 2,
+                now: clock,
+              }),
+          );
         }
 
-        if (shouldPrune && !controller.signal.aborted && !isClosed() && !isDeleting(botId)) {
-          await runPruningConsolidation(store.memory, botId, invokeModel, { now: clock() }).catch(
-            (error: unknown) => {
-              if (!controller.signal.aborted) {
-                logStage(
-                  "warn",
-                  { botId, stage: "maintenance.pruning_consolidation", error },
-                  "Background pruning consolidation failed",
-                );
-              }
-            },
+        if (shouldPrune) {
+          await runPass(
+            botId,
+            "maintenance.pruning_consolidation",
+            "Background pruning consolidation",
+            controller.signal,
+            (invokeModel) =>
+              runPruningConsolidation(store.memory, botId, invokeModel, { now: clock() }),
           );
         }
       } catch (error: unknown) {

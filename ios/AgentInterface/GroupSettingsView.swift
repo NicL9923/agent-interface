@@ -1,12 +1,18 @@
 import SwiftUI
 
-/// A group chat's purpose, shared notes and lead, as on the web's Group settings. Anyone who can open the
-/// room may change them, as anyone may message it. The server gives them to every assistant from the next message on.
+/// A group chat's name, turn limit, purpose, shared notes, lead, assistants, and archive action,
+/// matching the web's Group settings. Anyone who can open the room may change them, as anyone may
+/// message it. The server gives them to every assistant from the next message on.
 struct GroupSettingsView: View {
   var roomId: String; var name: String; var members: [GroupMember]; var context: GroupContext
   var onSaved: () -> Void
+  var onArchived: (() -> Void)?
   @Environment(AppStore.self) private var store
   @Environment(\.dismiss) private var dismiss
+  @State private var savedName: String
+  @State private var roomName: String
+  @State private var savedMaxRounds: Int
+  @State private var maxRounds: Int
   @State private var purpose: String
   @State private var notes: String
   /// The lead's member ID, or empty for no lead.
@@ -15,10 +21,25 @@ struct GroupSettingsView: View {
   @State private var currentIds: [String]
   @State private var selectedIds: [String]
   @State private var sharing: GroupRosterReview?
+  @State private var confirmArchive = false
   @State private var busy = false
   @State private var error: String?
-  init(roomId: String, name: String, members: [GroupMember], context: GroupContext, onSaved: @escaping () -> Void) {
-    self.roomId = roomId; self.name = name; self.members = members; self.context = context; self.onSaved = onSaved
+  init(
+    roomId: String,
+    name: String,
+    members: [GroupMember],
+    context: GroupContext,
+    maxRounds: Int = GroupLimits.defaultMaxRounds,
+    onSaved: @escaping () -> Void,
+    onArchived: (() -> Void)? = nil
+  ) {
+    self.roomId = roomId; self.name = name; self.members = members; self.context = context
+    self.onSaved = onSaved; self.onArchived = onArchived
+    _savedName = State(initialValue: name)
+    _roomName = State(initialValue: name)
+    let resolvedRounds = maxRounds > 0 ? maxRounds : GroupLimits.defaultMaxRounds
+    _savedMaxRounds = State(initialValue: resolvedRounds)
+    _maxRounds = State(initialValue: resolvedRounds)
     _currentIds = State(initialValue: members.map(\.profile))
     _selectedIds = State(initialValue: members.map(\.profile))
     _purpose = State(initialValue: context.purpose)
@@ -31,6 +52,19 @@ struct GroupSettingsView: View {
   }
   /// How far the notes are over the server's limit, in bytes, or 0.
   static func notesOver(_ notes: String) -> Int { max(0, GroupActivity.notesBytes(notes) - GroupActivity.notesByteLimit) }
+  /// Turn limit choices matching the web picker, plus the room's current server value if outside that list.
+  static func roundChoices(current: Int) -> [Int] {
+    var choices = GroupLimits.maxRoundChoices.filter { $0 <= GroupLimits.maxRounds }
+    if current > 0 && !choices.contains(current) {
+      choices.append(current)
+      choices.sort()
+    }
+    return choices
+  }
+  private var trimmedName: String { roomName.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var displayName: String { trimmedName.isEmpty ? savedName : trimmedName }
+  private var nameChanged: Bool { trimmedName != savedName.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var roundsChanged: Bool { maxRounds != savedMaxRounds }
   private var bots: [Bot] {
     (editingBots ?? store.bootstrap?.bots ?? []).filter { !["all", "everyone"].contains($0.id.lowercased()) }
   }
@@ -76,7 +110,7 @@ struct GroupSettingsView: View {
       Section {
         TextField("What this group is for", text: Binding(get: { purpose }, set: { purpose = GroupLimits.clip($0, to: GroupActivity.purposeLimit) }), axis: .vertical)
           .lineLimit(1...4).accessibilityLabel("Purpose").accessibilityIdentifier("groupPurpose")
-      } header: { Text("Purpose") } footer: { Text("Every assistant in \(name) reads these settings from the next message on.") }
+      } header: { Text("Purpose") } footer: { Text("Every assistant in \(displayName) reads these settings from the next message on.") }
       Section {
         TextField("Facts every assistant should keep in mind", text: $notes, axis: .vertical)
           .lineLimit(4...12).accessibilityLabel("Shared notes").accessibilityIdentifier("groupNotes")
@@ -91,18 +125,44 @@ struct GroupSettingsView: View {
           }
         }.accessibilityIdentifier("groupLead")
       } footer: { Text("A lead picks who answers a message that names no one. Messages with an @mention always reach the assistants named.") }
+      Section {
+        TextField("Group name", text: Binding(get: { roomName }, set: { roomName = GroupLimits.clip($0, to: GroupLimits.name) }))
+          .accessibilityLabel("Group name").accessibilityIdentifier("groupName")
+      } header: { Text("Group name") } footer: {
+        if trimmedName.isEmpty { Text("Enter a group name.").foregroundStyle(Palette.danger) }
+      }
+      Section {
+        Picker("Max turns per message", selection: $maxRounds) {
+          ForEach(Self.roundChoices(current: savedMaxRounds), id: \.self) { count in
+            Text("\(count) \(count == 1 ? "turn" : "turns")").tag(count)
+          }
+        }.accessibilityIdentifier("groupMaxRounds")
+      }
       roster
+      if onArchived != nil {
+        Section {
+          Button("Archive group", role: .destructive) { confirmArchive = true }
+            .disabled(busy || !store.householdReachable)
+            .accessibilityIdentifier("archiveGroup")
+        }
+      }
       if !store.householdReachable { Section { Text("Reconnect to the server to change these settings.").font(.footnote) } }
     }
     .disabled(busy)
     // Bind both the roster and draft notes to the audience shown when editing began.
     .onAppear { if editingBots == nil { editingBots = bots } }
     .interactiveDismissDisabled(busy)
-    .alert("Share \(name)?", isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } }), presenting: sharing) { reviewed in
+    .alert("Share \(displayName)?", isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } }), presenting: sharing) { reviewed in
       Button("Keep private", role: .cancel) {}.keyboardShortcut(.defaultAction)
       Button("Share conversation", role: .destructive) { Task { await save(confirmed: reviewed) } }
     } message: { _ in
       Text("Only you can see this group now. Everyone in your household will be able to read earlier messages, shared notes and new messages, including attachment details.")
+    }
+    .confirmationDialog("Archive \(displayName)?", isPresented: $confirmArchive, titleVisibility: .visible) {
+      Button("Archive group", role: .destructive) { Task { await archive() } }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("This hides the group from everyone in your household. You won't be able to send new messages here.")
     }
     .navigationTitle("Group settings").navigationBarTitleDisplayMode(.inline)
     .toolbar {
@@ -111,13 +171,17 @@ struct GroupSettingsView: View {
         Button(busy ? "Saving…" : "Save") {
           if let review, review.widensAccess { sharing = review }
           else { Task { await save() } }
-        }.disabled(busy || !store.householdReachable || over > 0 || review == nil).accessibilityIdentifier("saveGroupSettings")
+        }.disabled(busy || !store.householdReachable || over > 0 || trimmedName.isEmpty || review == nil).accessibilityIdentifier("saveGroupSettings")
       }
     }
   }
   private func save(confirmed: GroupRosterReview? = nil) async {
     guard !busy else { return }
-    guard let review, let update = review.update(confirmed: confirmed) else {
+    guard !trimmedName.isEmpty else {
+      error = "Enter a group name."
+      return
+    }
+    guard let review, var update = review.update(confirmed: confirmed) else {
       error = "This group changed. Review the assistants and try again."
       return
     }
@@ -127,16 +191,40 @@ struct GroupSettingsView: View {
       expectedRoster: .init(botIds: selectedIds, audience: review.proposedAudience)
     )
     let changingMembers = rosterChanged
+    let changingName = nameChanged
+    let changingRounds = roundsChanged
+    let changingMeta = changingMembers || changingName || changingRounds
+    if changingName { update.name = trimmedName }
+    if changingRounds { update.maxRounds = maxRounds }
+    var patchSucceeded = false
     let saved = await store.saveGroupContext(input, roomId: roomId, busy: $busy, error: $error,
-      roster: changingMembers ? update : nil, rosterSaved: { currentIds = $0 })
+      roster: changingMeta ? update : nil, rosterSaved: { currentIds = $0 },
+      metaSaved: { room in
+        patchSucceeded = true
+        savedName = room.name
+        roomName = room.name
+        if changingRounds { savedMaxRounds = maxRounds }
+      })
     guard saved != nil else {
-      if changingMembers && !rosterChanged, let error {
-        let result = review.widensAccess ? "Conversation shared with your household." : "Assistants updated."
+      if patchSucceeded, let error {
+        let result: String
+        if changingMembers {
+          result = review.widensAccess ? "Conversation shared with your household." : "Assistants updated."
+        } else {
+          result = "Group details updated."
+        }
         self.error = "\(result) Could not confirm the notes and lead. \(error)"
       }
       return
     }
     onSaved(); dismiss()
+  }
+  private func archive() async {
+    guard !busy else { return }
+    error = nil
+    let archived = await store.archiveGroup(roomId: roomId, busy: $busy, error: $error)
+    guard archived == true else { return }
+    onArchived?(); dismiss()
   }
 }
 
@@ -144,7 +232,8 @@ extension AppStore {
   /// A room's settings Save. It needs the household, checked before it posts.
   func saveGroupContext(
     _ input: GroupContextSave, roomId: String, busy: Binding<Bool>?, error: Binding<String?>,
-    roster: GroupRosterUpdate? = nil, rosterSaved: ([String]) -> Void = { _ in }
+    roster: GroupRosterUpdate? = nil, rosterSaved: ([String]) -> Void = { _ in },
+    metaSaved: (GroupRoom) -> Void = { _ in }
   ) async -> GroupContextSaved? {
     await run(busy: busy, error: error, household: true) { context in
       let path = "/groups/\(APIClient.component(roomId))"
@@ -152,8 +241,22 @@ extension AppStore {
         let result: GroupCreated = try await context.api.write(path, roster, method: "PATCH")
         try context.checkCurrent()
         rosterSaved(result.room.members.map(\.profile))
+        metaSaved(result.room)
       }
       return try await context.api.write(path + "/context", input)
+    }
+  }
+  /// Archives a room. It needs the household, checked before it deletes.
+  func archiveGroup(roomId: String, busy: Binding<Bool>?, error: Binding<String?>) async -> Bool? {
+    await run(busy: busy, error: error, household: true) { context in
+      let path = "/api/groups/\(APIClient.component(roomId))"
+      let data = try await context.api.data(path: path, method: "DELETE")
+      let result: GroupArchiveResponse = try await APIClient.decoded(data, from: path)
+      try context.checkCurrent()
+      guard result.archived else {
+        throw APIError(message: "Could not archive this group. Try again.", status: 502)
+      }
+      return result.archived
     }
   }
 }

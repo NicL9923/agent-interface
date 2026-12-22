@@ -75,7 +75,7 @@ jobs:
       - name: Build server bundle for Bun
         run: pnpm run build:server:bun
       - name: Run the systemd preflight against the built bundle
-        run: node scripts/bun-service-check.mjs "$RUNNER_TEMP/bun/bun"
+        run: node scripts/bun-service-check.mjs --server-only "$RUNNER_TEMP/bun/bun"
       - name: Run Bun smoke check
         run: pnpm run smoke:bun
       - name: Run Bun server build suite

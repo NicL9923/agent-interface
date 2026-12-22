@@ -98,6 +98,51 @@ final class CommandRunnerTests: XCTestCase {
     XCTAssertLessThan(Date().timeIntervalSince(started), 10)
   }
 
+  func testPreCancelledCommandNeverProbesOrSpawns() throws {
+    let flag = CancellationFlag()
+    flag.cancel()
+    let marker = box.granted + "/should-not-exist"
+    let output = try run(
+      #"touch "$G/should-not-exist""#,
+      runner: CommandRunner(sandboxExec: box.root + "/no-sandbox-exec"),
+      cancel: flag)
+    XCTAssertTrue(output.cancelled)
+    XCTAssertFalse(output.timedOut)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+  }
+
+  func testCancelWhenCommandExitsNormallyPreservesRealExitCode() throws {
+    let flag = CancellationFlag()
+    let ready = box.granted + "/ready"
+    DispatchQueue.global().async {
+      let deadline = Date().addingTimeInterval(5)
+      while Date() < deadline && !FileManager.default.fileExists(atPath: ready) {
+        usleep(10_000)
+      }
+      flag.cancel()
+    }
+    let output = try run(#"trap 'echo trapped; exit 7' TERM; echo ready > "$G/ready"; sleep 10"#, cancel: flag)
+    XCTAssertFalse(output.cancelled, "normal exit (signal == 0) must report real output instead of cancelled")
+    XCTAssertEqual(output.exitCode, 7)
+    XCTAssertEqual(output.stdout, "trapped\n")
+  }
+
+  func testSweepTempRootRemovesLeftoverEntriesWithoutFollowingSymlinks() throws {
+    let staleDir = box.tempRoot + "/stale-dir"
+    let staleFile = box.tempRoot + "/stale.txt"
+    let target = box.outside + "/keep.txt"
+    let staleLink = box.tempRoot + "/link"
+    try FileManager.default.createDirectory(atPath: staleDir, withIntermediateDirectories: true)
+    box.write(staleDir + "/inner.txt", "stale")
+    box.write(staleFile, "stale")
+    box.write(target, "keep")
+    try FileManager.default.createSymbolicLink(atPath: staleLink, withDestinationPath: target)
+
+    HostEnvironment.sweepTempRoot(box.tempRoot)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: box.tempRoot), [])
+    XCTAssertEqual(box.read(target), "keep")
+  }
+
   func testAMissingSandboxExecMeansTheCommandDoesNotRun() throws {
     assertActionError(.sandboxUnavailable, containing: "cannot be confined") {
       try run(#"touch "$G/ran""#, runner: CommandRunner(sandboxExec: box.root + "/no-sandbox-exec"))

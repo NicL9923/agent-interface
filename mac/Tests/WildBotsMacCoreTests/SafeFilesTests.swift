@@ -322,4 +322,33 @@ final class SafeFilesTests: XCTestCase {
     assertActionError(.outsideFolders, containing: "symbolic link") { try list("zlink") }
     assertActionError(.notADirectory, containing: "not a folder") { try list("a.txt") }
   }
+
+  /// Root listings must each hold an independent directory offset so concurrent calls never
+  /// corrupt each other's `rewinddir`/`readdir` pass.
+  func testConcurrentRootListingsReturnAllEntries() throws {
+    let expected = (0..<200).map { String(format: "entry-%03d.txt", $0) }
+    for name in expected { box.write(box.granted + "/" + name, "x") }
+    let (folder, resolved) = try resolve(box.granted)
+    XCTAssertEqual(resolved.relative, [])
+
+    let lock = NSLock()
+    var failures: [String] = []
+    DispatchQueue.concurrentPerform(iterations: 8) { worker in
+      for iteration in 0..<25 {
+        do {
+          let result = try SafeFiles.listDir(folder: folder, path: resolved, offset: 0, limit: 500)
+          let names = result["entries"]?.arrayValue?.compactMap { $0["name"]?.stringValue }
+          let total = result["total"]?.intValue
+          if total != expected.count || names != expected {
+            lock.withLock {
+              failures.append("worker \(worker) iter \(iteration): total=\(String(describing: total)) count=\(names?.count ?? -1)")
+            }
+          }
+        } catch {
+          lock.withLock { failures.append("worker \(worker) iter \(iteration): \(error)") }
+        }
+      }
+    }
+    XCTAssertEqual(failures, [])
+  }
 }

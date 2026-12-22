@@ -280,12 +280,13 @@ export function createDirectVoiceService(options: DirectVoiceOptions = {}): Dire
       if (!input) throw httpError(400, "Choose a reply with text to read aloud.");
       if (input.length > MAX_SPOKEN_TEXT)
         throw httpError(400, "This reply is too long to read aloud. Ask for a shorter summary.");
-      if (!isOpenAiTalkVoice(voice)) throw httpError(400, "Choose one of the supported voices.");
+      const chosen = isGrokTalkVoice(voice) ? DEFAULT_TALK_VOICE : voice;
+      if (!isOpenAiTalkVoice(chosen)) throw httpError(400, "Choose one of the supported voices.");
       const data = await call(
         "/v1/audio/speech",
         {
           json: true,
-          body: JSON.stringify({ model: ttsModel, input, voice, response_format: "mp3" }),
+          body: JSON.stringify({ model: ttsModel, input, voice: chosen, response_format: "mp3" }),
         },
         async (response) => {
           const declared = Number(response.headers.get("content-length"));

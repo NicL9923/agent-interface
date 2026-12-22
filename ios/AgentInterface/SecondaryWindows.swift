@@ -52,6 +52,12 @@ struct ComputerWindowView: View {
   var loading = false
   var sending = false
   var error: String?
+  /// Whether this window's latest conversation load failed, independent of the main window's selected bot.
+  private(set) var readFailed = false
+  /// Weak reference to the household store so `connected` reflects live `householdReachable` changes.
+  @ObservationIgnored weak var store: AppStore?
+  /// Per-window connection health combining the household's reachability with this window's latest load result.
+  var connected: Bool { (store?.householdReachable ?? false) && !readFailed }
   /// The window's own haptics for its sends: the main window's store haptics would buzz for both.
   private(set) var haptic: HapticEvent?
   @ObservationIgnored private var hapticCount = 0
@@ -59,6 +65,16 @@ struct ComputerWindowView: View {
   @ObservationIgnored private var applied: String?
 
   init(botId: String) { self.botId = botId }
+
+  func attach(_ store: AppStore) { self.store = store }
+
+  static func shouldPoll(sceneActive: Bool, deviceOffline: Bool, sessionExpired: Bool) -> Bool {
+    sceneActive && !deviceOffline && !sessionExpired
+  }
+
+  static func pollKey(scope: String?, botId: String, sceneActive: Bool, deviceOffline: Bool, sessionExpired: Bool) -> String {
+    "\(scope ?? ""):\(botId):\(sceneActive):\(!deviceOffline):\(!sessionExpired)"
+  }
 
   private func buzz(_ kind: Haptic) {
     hapticCount += 1
@@ -71,12 +87,14 @@ struct ComputerWindowView: View {
     pending = nil
     pendingDraftText = nil
     error = nil
+    readFailed = false
     sending = false
     loading = false
     applied = nil
   }
 
   func load(using store: AppStore) async {
+    self.store = store
     guard let api = store.api, store.scope != nil, !store.sessionExpired else {
       conversation = nil
       return
@@ -87,15 +105,17 @@ struct ComputerWindowView: View {
     defer { loading = false }
     do {
       let since = conversation == nil ? nil : applied
-      let response: (value: Conversation?, etag: String?) = try await api.changed("/bots/\(APIClient.component(botId))/conversation?turns=20", since: since)
+      let response: (value: Conversation?, etag: String?) = try await api.changed("/bots/\(APIClient.component(botId))/conversation?turns=20&compactTools=1", since: since)
       guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
       // A 304 or an identical copy leaves the shown conversation alone, so the poll redraws nothing.
       if let fetched = response.value, fetched != conversation { conversation = fetched }
       applied = response.etag
+      if readFailed { readFailed = false }
       if error != nil { error = nil }
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
       guard store.scope == scope, !(error is CancellationError) else { return }
+      if !readFailed { readFailed = true }
       self.error = error.localizedDescription
     }
   }
@@ -202,6 +222,24 @@ struct ComputerWindowView: View {
   }
 }
 
+/// Identity-equatable relay for opening managed files inside a secondary iPadOS window.
+/// Holding one closure for the window's lifetime avoids invalidating every `FileAttachmentView`
+/// whenever `SecondaryConversationWindow.body` re-evaluates.
+struct SecondaryFileOpenRelay: Equatable, Sendable {
+  final class Box: @unchecked Sendable {
+    @MainActor var open: (@MainActor (FileRef, String) -> Void)?
+    nonisolated init() {}
+  }
+  let box: Box
+  let open: @MainActor @Sendable (FileRef, String) -> Void
+  nonisolated init() {
+    let box = Box()
+    self.box = box
+    open = { [weak box] file, sourceId in box?.open?(file, sourceId) }
+  }
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.box === rhs.box }
+}
+
 /// Secondary iPadOS window showing an assistant's conversation side-by-side in Stage Manager / Split View.
 struct SecondaryConversationWindow: View {
   var botId: String
@@ -210,6 +248,7 @@ struct SecondaryConversationWindow: View {
   @Environment(\.scenePhase) private var scenePhase
   @State private var model: SecondaryChatModel
   @State private var previewFile: PreviewFile?
+  @State private var fileOpenRelay = SecondaryFileOpenRelay()
 
   init(botId: String) {
     self.botId = botId
@@ -244,37 +283,7 @@ struct SecondaryConversationWindow: View {
             .padding(.horizontal, 16).padding(.vertical, 8)
           }
           ScrollViewReader { proxy in
-            ScrollView {
-              LazyVStack(alignment: .leading, spacing: 14) {
-                if model.loading && model.conversation == nil {
-                  ProgressView("Opening \(bot.name)…").frame(maxWidth: .infinity).padding(32)
-                } else {
-                  let messages = (model.conversation?.messages ?? []).filter(\.isConversationVisible)
-                  if messages.isEmpty && !model.needsReview {
-                    Text("No messages yet.").font(.footnote).foregroundStyle(Palette.muted).frame(maxWidth: .infinity).padding(24)
-                  }
-                  ForEach(messages) { messageRow($0) }
-                  pendingActions(bot: bot)
-                }
-                Color.clear.frame(height: 1).id("secondary-end")
-              }
-              .padding(16)
-              .frame(maxWidth: 752).frame(maxWidth: .infinity)
-            }
-            .environment(\.openManagedFile) { file, sourceId in
-              openLocalFile(file, sourceId: sourceId)
-            }
-            .onChange(of: model.conversation?.messages.last?.id) { _, _ in
-              proxy.scrollTo("secondary-end", anchor: .bottom)
-            }
-            .safeAreaInset(edge: .bottom) {
-              if model.needsReview {
-                Button("Needs your help. Review", systemImage: "arrow.down.circle") {
-                  proxy.scrollTo("secondary-end", anchor: .bottom)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44).background(.regularMaterial)
-              }
-            }
+            conversationScroll(bot: bot, proxy: proxy)
           }
           composer(bot: bot)
         }
@@ -291,14 +300,34 @@ struct SecondaryConversationWindow: View {
         .sheet(item: $previewFile, onDismiss: { previewFile = nil }) { file in
           FilePreview(file: file).ignoresSafeArea()
         }
-        .task(id: "\(store.scope ?? ""):\(botId):\(scenePhase == .active)") {
-          guard scenePhase == .active else { return }
+        .onAppear { model.attach(store) }
+        .task(id: SecondaryChatModel.pollKey(
+          scope: store.scope,
+          botId: botId,
+          sceneActive: scenePhase == .active,
+          deviceOffline: store.deviceOffline,
+          sessionExpired: store.sessionExpired
+        )) {
+          model.attach(store)
+          guard SecondaryChatModel.shouldPoll(
+            sceneActive: scenePhase == .active,
+            deviceOffline: store.deviceOffline,
+            sessionExpired: store.sessionExpired
+          ) else { return }
           await model.reconcilePending(using: store)
           await model.load(using: store)
-          while !Task.isCancelled {
+          while !Task.isCancelled && SecondaryChatModel.shouldPoll(
+            sceneActive: scenePhase == .active,
+            deviceOffline: store.deviceOffline,
+            sessionExpired: store.sessionExpired
+          ) {
             // Timer: secondary window refresh interval while active.
             try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled {
+            if !Task.isCancelled && SecondaryChatModel.shouldPoll(
+              sceneActive: scenePhase == .active,
+              deviceOffline: store.deviceOffline,
+              sessionExpired: store.sessionExpired
+            ) {
               await model.reconcilePending(using: store)
               await model.load(using: store)
             }
@@ -322,6 +351,41 @@ struct SecondaryConversationWindow: View {
     }
   }
 
+  private func conversationScroll(bot: Bot, proxy: ScrollViewProxy) -> some View {
+    // Refilled in place each render: the relay's closure identity never changes, so FileAttachmentView isn't invalidated.
+    let relay = fileOpenRelay.box
+    relay.open = { file, sourceId in openLocalFile(file, sourceId: sourceId) }
+    return ScrollView {
+      LazyVStack(alignment: .leading, spacing: 14) {
+        if model.loading && model.conversation == nil {
+          ProgressView("Opening \(bot.name)…").frame(maxWidth: .infinity).padding(32)
+        } else {
+          let messages = (model.conversation?.messages ?? []).filter(\.isConversationVisible)
+          if messages.isEmpty && !model.needsReview {
+            Text("No messages yet.").font(.footnote).foregroundStyle(Palette.muted).frame(maxWidth: .infinity).padding(24)
+          }
+          ForEach(messages) { messageRow($0) }
+          pendingActions(bot: bot)
+        }
+        Color.clear.frame(height: 1).id("secondary-end")
+      }
+      .padding(16)
+      .frame(maxWidth: 752).frame(maxWidth: .infinity)
+    }
+    .environment(\.openManagedFile, fileOpenRelay.open)
+    .onChange(of: model.conversation?.messages.last?.id) { _, _ in
+      proxy.scrollTo("secondary-end", anchor: .bottom)
+    }
+    .safeAreaInset(edge: .bottom) {
+      if model.needsReview {
+        Button("Needs your help. Review", systemImage: "arrow.down.circle") {
+          proxy.scrollTo("secondary-end", anchor: .bottom)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44).background(.regularMaterial)
+      }
+    }
+  }
+
   @ViewBuilder private func pendingActions(bot: Bot) -> some View {
     ForEach(model.conversation?.attention ?? []) { request in
       AttentionView(request: request, botId: bot.id)
@@ -329,7 +393,7 @@ struct SecondaryConversationWindow: View {
     ForEach(model.conversation?.confirmations ?? []) { confirmation in
       ActionConfirmationCardView(
         confirmation: confirmation, pending: { model.conversation?.confirmations?.contains(confirmation) == true },
-        disabled: !store.connected,
+        disabled: !model.connected,
         onDone: { Task { await model.load(using: store) } }
       )
       .padding(14)

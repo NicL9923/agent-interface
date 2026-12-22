@@ -103,10 +103,18 @@ public struct CommandRunner: Sendable {
     command: String, cwd: String, policy: String, environment: [String: String], timeout: TimeInterval,
     cancel: CancellationFlag, cwdDescriptor: Int32? = nil, policyTemplate: String? = nil
   ) throws -> CommandOutput {
+    if cancel.isCancelled { return Self.cancelledOutput() }
     try checkSandbox(policy: policy, template: policyTemplate)
+    if cancel.isCancelled { return Self.cancelledOutput() }
     return try spawnAndWait(
       arguments: [sandboxExec, "-p", policy, shell, "-f", "-c", command], environment: environment, cwd: cwd,
       timeout: timeout, cancel: cancel, cwdDescriptor: cwdDescriptor)
+  }
+
+  private static func cancelledOutput() -> CommandOutput {
+    CommandOutput(
+      exitCode: -1, timedOut: false, cancelled: true, stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false,
+      durationMs: 0)
   }
 
   /// Spawns `arguments` in a new process group with only stdin, stdout and stderr inherited,
@@ -115,6 +123,7 @@ public struct CommandRunner: Sendable {
     arguments: [String], environment: [String: String], cwd: String, timeout: TimeInterval, cancel: CancellationFlag,
     cwdDescriptor: Int32? = nil
   ) throws -> CommandOutput {
+    if cancel.isCancelled { return Self.cancelledOutput() }
     let started = Date()
     var outPipe: [Int32] = [0, 0]
     var errPipe: [Int32] = [0, 0]
@@ -157,6 +166,11 @@ public struct CommandRunner: Sendable {
       argv.forEach { free($0) }
       envp.forEach { free($0) }
     }
+    if cancel.isCancelled {
+      close(outPipe[0]); close(outPipe[1])
+      close(errPipe[0]); close(errPipe[1])
+      return Self.cancelledOutput()
+    }
     var pid: pid_t = 0
     let spawned = posix_spawn(&pid, arguments[0], &actions, &attributes, argv, envp)
     close(outPipe[1])
@@ -190,10 +204,16 @@ public struct CommandRunner: Sendable {
     let state = KillState()
     let grace = killGrace
     let child = pid
-    let signalGroup: @Sendable (Int32) -> Void = { signal in if !state.reaped { kill(-child, signal) } }
+    let signalGroup: @Sendable (Int32) -> Void = { signal in
+      state.withLockIfNotReaped { kill(-child, signal) }
+    }
     let terminate: @Sendable () -> Void = {
-      signalGroup(SIGTERM)
-      DispatchQueue.global().asyncAfter(deadline: .now() + grace) { signalGroup(SIGKILL) }
+      let work = state.beginTermination(
+        sendTerm: { kill(-child, SIGTERM) },
+        makeGraceWork: { DispatchWorkItem { signalGroup(SIGKILL) } })
+      if let work {
+        DispatchQueue.global().asyncAfter(deadline: .now() + grace, execute: work)
+      }
     }
     let timer = DispatchSource.makeTimerSource(queue: .global())
     timer.schedule(deadline: .now() + timeout)
@@ -207,13 +227,28 @@ public struct CommandRunner: Sendable {
       terminate()
     }
 
-    var status: Int32 = 0
-    while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+    // WNOWAIT keeps `pid` reserved as a zombie until we finish signaling the group and mark
+    // `reaped` under the same lock, preventing PID-reuse races against unrelated processes.
+    var waited = false
+    while true {
+      var siginfo = siginfo_t()
+      let rc = waitid(P_PID, id_t(pid), &siginfo, WEXITED | WNOWAIT)
+      if rc == 0 {
+        waited = true
+        break
+      }
+      if errno == EINTR { continue }
+      break
+    }
     timer.cancel()
-    // Whatever the shell left running in its group ends with it. The group ID cannot be reused
-    // while any member lives, so this signal cannot reach an unrelated process.
-    kill(-pid, SIGKILL)
-    state.reaped = true
+    let (graceWork, timedOut, wasCancelled) = state.finish {
+      if waited { kill(-child, SIGKILL) }
+    }
+    graceWork?.cancel()
+    var status: Int32 = 0
+    if waited {
+      while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+    }
     _ = group.wait(timeout: .now() + 2)
 
     let exitCode: Int
@@ -223,9 +258,10 @@ public struct CommandRunner: Sendable {
     } else {
       exitCode = 128 + Int(signal)
     }
+    let cancelled = signal != 0 && wasCancelled
     let (out, err) = capture.snapshot()
     return CommandOutput(
-      exitCode: exitCode, timedOut: state.timedOut, cancelled: state.cancelled,
+      exitCode: exitCode, timedOut: timedOut, cancelled: cancelled,
       stdout: String(decoding: out.data, as: UTF8.self), stderr: String(decoding: err.data, as: UTF8.self),
       stdoutTruncated: out.truncated, stderrTruncated: err.truncated,
       durationMs: Int(Date().timeIntervalSince(started) * 1000))
@@ -249,10 +285,7 @@ private final class KillState: @unchecked Sendable {
   private var _timedOut = false
   private var _cancelled = false
   private var _reaped = false
-  var reaped: Bool {
-    get { lock.withLock { _reaped } }
-    set { lock.withLock { _reaped = newValue } }
-  }
+  private var _graceWork: DispatchWorkItem?
   var timedOut: Bool {
     get { lock.withLock { _timedOut } }
     set { lock.withLock { _timedOut = newValue } }
@@ -260,5 +293,32 @@ private final class KillState: @unchecked Sendable {
   var cancelled: Bool {
     get { lock.withLock { _cancelled } }
     set { lock.withLock { _cancelled = newValue } }
+  }
+  func withLockIfNotReaped(_ body: () -> Void) {
+    lock.withLock {
+      guard !_reaped else { return }
+      body()
+    }
+  }
+  func beginTermination(sendTerm: () -> Void, makeGraceWork: () -> DispatchWorkItem) -> DispatchWorkItem? {
+    lock.withLock {
+      guard !_reaped else { return nil }
+      sendTerm()
+      guard _graceWork == nil else { return nil }
+      let work = makeGraceWork()
+      _graceWork = work
+      return work
+    }
+  }
+  func finish(_ body: () -> Void) -> (DispatchWorkItem?, Bool, Bool) {
+    lock.withLock {
+      if !_reaped {
+        body()
+        _reaped = true
+      }
+      let work = _graceWork
+      _graceWork = nil
+      return (work, _timedOut, _cancelled)
+    }
   }
 }

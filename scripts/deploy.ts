@@ -20,6 +20,14 @@ function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export function resolveCommit(ref: string, repo: string): { sha: string; short: string } {
   const sha = execFileSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], {
     cwd: repo,
@@ -50,7 +58,7 @@ export function buildRemoteScript(options: {
 
   return `set -euo pipefail
 ROOT=${qRoot}
-for candidate in $(ls -1d "$ROOT"/runtime/node-v26*/bin "$ROOT"/runtime/bun-v* 2>/dev/null | sort -V); do
+for candidate in "$ROOT"/runtime/node-v*/bin "$ROOT"/runtime/bun-v*; do
   if [ -d "$candidate" ]; then
     PATH="$candidate:$PATH"
   fi
@@ -67,7 +75,7 @@ KEEP=${options.keepReleases}
 SWAPPED=0
 cleanup() {
   status=$?
-  rm -f "$TARBALL"
+  rm -f "$TARBALL" "$ROOT/current.next" "$ROOT/current.rollback"
   # A release that failed before it went live leaves nothing behind.
   if [ "$status" -ne 0 ] && [ "$SWAPPED" = "0" ] && [ -n "$REL_NAME" ]; then
     rm -rf "$REL_DIR"
@@ -85,6 +93,14 @@ tar -xzf "$TARBALL" -C "$REL_DIR"
 rm -f "$TARBALL"
 
 cd "$REL_DIR"
+# Prefer the exact Node runtime named by the release's .node-version when installed under runtime/.
+if [ -f .node-version ]; then
+  NODE_VERSION="$(tr -d '[:space:]' < .node-version)"
+  NODE_BIN_DIR="$ROOT/runtime/node-v$NODE_VERSION/bin"
+  if [ -d "$NODE_BIN_DIR" ]; then
+    PATH="$NODE_BIN_DIR:$PATH"
+  fi
+fi
 # One pin for CI and production: the release's own .bun-version names the Bun under runtime/
 # that builds it, and the launcher systemd runs (scripts/bun-launch.sh) uses that same binary.
 BUN_VERSION="$(tr -d '[:space:]' < .bun-version)"
@@ -107,7 +123,19 @@ if [ -n "$PREV" ] && [ -d "$PREV/dist/client/assets" ]; then
 fi
 
 if [ "$SKIP_BACKUP" = "0" ] && [ -n "$PREV" ] && [ -f "$PREV/.agents/tools/backup-app.mjs" ] && [ -f "$ROOT/shared/app.env" ]; then
-  (set -a; source "$ROOT/shared/app.env"; set +a; if [ -n "\${APP_DATABASE:-}" ] && [ -n "\${APP_BACKUP_DIR:-}" ]; then node "$PREV/.agents/tools/backup-app.mjs" "$APP_DATABASE" "$APP_BACKUP_DIR"; fi) || echo "Warning: pre-deploy backup returned non-zero; continuing." >&2
+  node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+const { parseEnv } = require("node:util");
+const [envFile, prevDir] = process.argv.slice(1);
+const env = parseEnv(fs.readFileSync(envFile, "utf8"));
+if (env.APP_DATABASE && env.APP_BACKUP_DIR) {
+  const db = path.resolve(prevDir, env.APP_DATABASE);
+  const backupDir = path.resolve(prevDir, env.APP_BACKUP_DIR);
+  execFileSync(process.execPath, [path.join(prevDir, ".agents/tools/backup-app.mjs"), db, backupDir], { stdio: "inherit" });
+}
+' "$ROOT/shared/app.env" "$PREV"
 fi
 
 wait_healthy() {
@@ -134,6 +162,11 @@ rollback() {
     echo "Rollback restart failed; $SERVICE may be down." >&2
     exit 2
   fi
+  # current points back to $PREV and restart succeeded; remove the failed release so it cannot
+  # eat VPS disk or evict known-good releases from KEEP.
+  if [ -n "$REL_NAME" ] && [ "$REL_DIR" != "$PREV" ]; then
+    rm -rf "$REL_DIR"
+  fi
   if ! wait_healthy 30; then
     echo "Rolled back to $PREV, but it did not pass its health check; $SERVICE may be down." >&2
     exit 2
@@ -141,9 +174,9 @@ rollback() {
   exit 1
 }
 
-SWAPPED=1
 ln -sfn "$REL_DIR" "$ROOT/current.next"
 mv -Tf "$ROOT/current.next" "$ROOT/current"
+SWAPPED=1
 systemctl --user restart "$SERVICE" || rollback
 
 wait_healthy 30 || rollback
@@ -153,20 +186,37 @@ node - "$ROOT/releases" "$REL_DIR" "$PREV" "$KEEP" <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
 const [releasesDir, currentArg, prevArg, keepArg] = process.argv.slice(2);
+const safeRealpath = (target) => {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return "";
+  }
+};
 const current = fs.realpathSync(currentArg);
-const prev = prevArg ? fs.realpathSync(prevArg) : "";
+const prev = prevArg ? safeRealpath(prevArg) : "";
 const keep = Number(keepArg);
-const entries = fs
-  .readdirSync(releasesDir)
-  .map((name) => path.join(releasesDir, name))
-  .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+const entries = [];
+for (const name of fs.readdirSync(releasesDir)) {
+  const entry = path.join(releasesDir, name);
+  let lstat;
+  try {
+    lstat = fs.lstatSync(entry);
+  } catch {
+    continue;
+  }
+  if (!lstat.isDirectory()) continue;
+  const real = safeRealpath(entry);
+  if (!real) continue;
+  entries.push({ entry, real, mtimeMs: lstat.mtimeMs });
+}
+entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
 const keepSet = new Set([current]);
 if (prev) keepSet.add(prev);
-for (const entry of entries.slice(0, keep)) keepSet.add(fs.realpathSync(entry));
-for (const entry of entries) {
-  const real = fs.realpathSync(entry);
-  if (!keepSet.has(real) && fs.statSync(entry).isDirectory()) {
-    fs.rmSync(entry, { recursive: true, force: true });
+for (const item of entries.slice(0, keep)) keepSet.add(item.real);
+for (const item of entries) {
+  if (!keepSet.has(item.real)) {
+    fs.rmSync(item.entry, { recursive: true, force: true });
   }
 }
 NODE
@@ -197,6 +247,26 @@ export function main(argv = process.argv.slice(2)): number {
     console.error("--keep-releases must be at least 2.");
     return 2;
   }
+  if (
+    !values.host ||
+    values.host.startsWith("-") ||
+    /\s/.test(values.host) ||
+    hasControlChar(values.host)
+  ) {
+    console.error("--host must be a valid hostname without leading '-' or whitespace.");
+    return 2;
+  }
+  const remoteRoot = values["remote-root"];
+  if (
+    !remoteRoot.startsWith("/") ||
+    /[\s"'`$;|&><()\\]/.test(remoteRoot) ||
+    hasControlChar(remoteRoot)
+  ) {
+    console.error(
+      "--remote-root must be an absolute path without whitespace or shell metacharacters.",
+    );
+    return 2;
+  }
 
   const repo = resolve(values.repo);
   const { sha, short } = resolveCommit(values.ref, repo);
@@ -207,32 +277,41 @@ export function main(argv = process.argv.slice(2)): number {
   // The random part keeps two deploys of one commit in the same second from sharing a directory or archive.
   const releaseName = `release-${short}-${stamp}-${randomBytes(3).toString("hex")}`;
   // Staged under the app's own folder, in a directory only its owner can enter, not world-visible /tmp.
-  const stagingRemote = `${values["remote-root"]}/staging`;
+  const stagingRemote = `${remoteRoot}/staging`;
   const tarballRemote = `${stagingRemote}/wildbots-${releaseName}.tar.gz`;
 
   if (values["dry-run"]) {
-    console.log(
-      `Dry run: would deploy ${sha} as ${releaseName} to ${values.host}:${values["remote-root"]}`,
-    );
+    console.log(`Dry run: would deploy ${sha} as ${releaseName} to ${values.host}:${remoteRoot}`);
     return 0;
   }
 
   const tmp = mkdtempSync(join(tmpdir(), "wildbots-deploy-"));
+  let uploaded = false;
   try {
     const tarballLocal = join(tmp, `${releaseName}.tar.gz`);
     createArchive(sha, repo, tarballLocal);
-    execFileSync("ssh", [values.host, `umask 077 && mkdir -p -m 700 ${shQuote(stagingRemote)}`], {
+    execFileSync(
+      "ssh",
+      ["--", values.host, `umask 077 && mkdir -p -m 700 ${shQuote(stagingRemote)}`],
+      { stdio: "inherit" },
+    );
+    uploaded = true;
+    execFileSync("scp", ["-q", "--", tarballLocal, `${values.host}:${tarballRemote}`], {
       stdio: "inherit",
     });
-    execFileSync("scp", ["-q", tarballLocal, `${values.host}:${tarballRemote}`], {
-      stdio: "inherit",
-    });
+  } catch (error) {
+    if (uploaded) {
+      spawnSync("ssh", ["--", values.host, `rm -f ${shQuote(tarballRemote)}`], {
+        stdio: "ignore",
+      });
+    }
+    throw error;
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 
   const remoteScript = buildRemoteScript({
-    remoteRoot: values["remote-root"],
+    remoteRoot,
     releaseName,
     tarballRemote,
     service: values.service,
@@ -244,18 +323,26 @@ export function main(argv = process.argv.slice(2)): number {
   // the release the other just made live. flock holds the lock until the whole script, cleanup and
   // rollback included, has ended, and --close keeps it out of the processes the script starts, so a
   // build step that leaves a child behind cannot hold the next deploy off.
-  const lockPath = `${values["remote-root"]}/deploy.lock`;
+  const lockPath = `${remoteRoot}/deploy.lock`;
   const result = spawnSync(
     "ssh",
-    [values.host, `flock --close -n -E ${LOCK_BUSY} ${shQuote(lockPath)} bash -s`],
+    ["--", values.host, `flock --close -n -E ${LOCK_BUSY} ${shQuote(lockPath)} bash -s`],
     { input: remoteScript, encoding: "utf8", stdio: ["pipe", "inherit", "inherit"] },
   );
   if (result.status === LOCK_BUSY) {
     console.error(
       "Another deploy is running on this host; nothing was changed. Try again when it finishes.",
     );
-    spawnSync("ssh", [values.host, `rm -f ${shQuote(tarballRemote)}`], { stdio: "inherit" });
+    spawnSync("ssh", ["--", values.host, `rm -f ${shQuote(tarballRemote)}`], {
+      stdio: "inherit",
+    });
     return 1;
+  }
+  if (result.status !== 0) {
+    // Pre-script SSH failures (e.g. flock missing, connection drop, spawn error) leave the staged tarball behind.
+    spawnSync("ssh", ["--", values.host, `rm -f ${shQuote(tarballRemote)}`], {
+      stdio: "ignore",
+    });
   }
   return result.status ?? 1;
 }

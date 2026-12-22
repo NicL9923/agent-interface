@@ -12,9 +12,29 @@ struct GroupMemberActivity: Decodable, Equatable {
   var member_id: String; var status: String; var thread_id: String?; var round_index: Int?; var started_at: Double?; var tool: String?
 }
 struct GroupRosterUpdate: Encodable {
-  let requestId = UUID().uuidString.lowercased()
+  let requestId: String
   let botIds: [String]
   let rosterReview: GroupRosterReview
+  var name: String? = nil
+  var maxRounds: Int? = nil
+
+  init(
+    requestId: String = UUID().uuidString.lowercased(),
+    botIds: [String],
+    rosterReview: GroupRosterReview,
+    name: String? = nil,
+    maxRounds: Int? = nil
+  ) {
+    self.requestId = requestId
+    self.botIds = botIds
+    self.rosterReview = rosterReview
+    self.name = name
+    self.maxRounds = maxRounds
+  }
+}
+
+struct GroupArchiveResponse: Decodable {
+  let archived: Bool
 }
 
 struct GroupRosterReview: Encodable, Equatable {

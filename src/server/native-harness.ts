@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { HarnessOption, RealtimeSessionInput, Runtime } from "../shared/types.js";
 import type { ManagedBotRecord } from "../shared/harness.js";
-import { isGrokTalkVoice } from "../shared/voice.js";
+import { DEFAULT_GROK_TALK_VOICE, DEFAULT_TALK_VOICE, isGrokTalkVoice } from "../shared/voice.js";
 import type { Config } from "./config.js";
 import { createDirectVoiceService, createGrokVoiceService } from "./direct-voice.js";
 import { makeManagedScope } from "./effect-support.js";
@@ -180,6 +180,8 @@ export async function composeServerRuntime({
   const openAiImageKey = process.env.OPENAI_API_KEY?.trim() || undefined;
   const mintRealtime = (input: RealtimeSessionInput) => {
     if (isGrokTalkVoice(input.voice)) return grokVoice.realtimeSession(input);
+    if (grokAvailable && !openAiDirect && input.voice === DEFAULT_TALK_VOICE)
+      return grokVoice.realtimeSession({ ...input, voice: DEFAULT_GROK_TALK_VOICE });
     return directVoice.realtimeSession(input);
   };
   const voice: HarnessVoiceDelegate = {
@@ -243,7 +245,9 @@ export async function composeServerRuntime({
         redact: (botId, value) => store.secrets.redactForBot(botId, value),
       }),
       createTaskMcpTools(store.tasks, harnessRuntime.taskSourceMessageId),
-      createConfirmationMcpTools(store.confirmations),
+      createConfirmationMcpTools(store.confirmations, {
+        redactForBot: (botId, text) => store.secrets.redactForBot(botId, text),
+      }),
       createMacMcpTools({ store, relay }),
       createVaultMcpTools({
         secrets: store.secrets,

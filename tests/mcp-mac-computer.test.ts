@@ -165,7 +165,7 @@ describe("direct Mac MCP tools", () => {
     const socket = new MacSocket(broker, other, macState(two.botId));
     expect((await tools.callTool(one, "mac_list", {})).structuredContent).toEqual({
       ok: true,
-      value: { macs: [{ name: own.name, online: false, lastSeenAt: null }] },
+      value: { macs: [{ id: own.id, name: own.name, online: false, lastSeenAt: null }] },
     });
     for (const device of [other.id, other.name, "unknown Mac"]) {
       expect(
@@ -266,6 +266,139 @@ describe("direct Mac MCP tools", () => {
       await tools.callTool(one, "mac_read_file", { path: "notes.txt" }, AbortSignal.abort()),
     ).toMatchObject(fail("cancelled"));
     expect(socket.requests).toEqual([]);
+  });
+
+  it("bounds mac_write_file decoded byte length and mac_run cwd before dispatch", async () => {
+    const { tools, own, broker } = macFixture();
+    const socket = new MacSocket(broker, own, {
+      ...macState(one.botId),
+      grants: [
+        {
+          assistantId: one.botId,
+          abilities: ["files_read", "files_write", "run"],
+          unattended: false,
+        },
+      ],
+    });
+    socket.respond("write_file", { ok: true });
+    for (const cwd of ["", "x".repeat(4097)])
+      expect(await tools.callTool(one, "mac_run", { command: "pwd", cwd })).toMatchObject(
+        fail("invalid_arguments"),
+      );
+    expect(
+      await tools.callTool(one, "mac_write_file", {
+        path: "big.txt",
+        content: "a".repeat(1_048_577),
+      }),
+    ).toMatchObject(fail("too_large"));
+    expect(
+      await tools.callTool(one, "mac_write_file", {
+        path: "emoji.txt",
+        // 4 bytes per emoji in UTF-8: 262,145 * 4 = 1,048,580 bytes.
+        content: "🌵".repeat(262_145),
+      }),
+    ).toMatchObject(fail("too_large"));
+    expect(
+      await tools.callTool(one, "mac_write_file", {
+        path: "big.bin",
+        encoding: "base64",
+        content: Buffer.alloc(1_048_577, 1).toString("base64"),
+      }),
+    ).toMatchObject(fail("too_large"));
+    expect(socket.requests).toEqual([]);
+    // Exact 1 MiB base64 (including MIME line breaks) succeeds.
+    const wrapped = Buffer.alloc(1_048_576, 2)
+      .toString("base64")
+      .replace(/(.{76})/g, "$1\n");
+    expect(
+      (
+        await tools.callTool(one, "mac_write_file", {
+          path: "exact.bin",
+          encoding: "base64",
+          content: wrapped,
+        })
+      ).isError,
+    ).toBeUndefined();
+    expect(socket.requests).toHaveLength(1);
+  });
+
+  it("returns choose_mac with ids for duplicate names and forwards assistantName", async () => {
+    const { tools, own, broker, store } = macFixture();
+    store.managedBots.upsertCredential({
+      id: "cred-codex",
+      label: "Codex key",
+      vendor: "openai",
+      kind: "api_key",
+      allowedHarnesses: ["codex"],
+      envVar: "OPENAI_API_KEY",
+    });
+    store.managedBots.upsertManagedBot({
+      id: one.botId,
+      name: "Patch Bot",
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "gpt-test",
+      provider: "openai",
+      reasoning: "high",
+      speed: "standard",
+      ownerId: one.ownerId,
+      ownerOsUser: "one",
+      shared: false,
+      credentialId: "cred-codex",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+    const duplicate = store.macs.enroll(one.ownerId, { name: own.name.toLowerCase() })!.device;
+    const socket = new MacSocket(broker, duplicate, macState(one.botId));
+    socket.respond("read_file", { content: "hi" });
+    expect(
+      (await tools.callTool(one, "mac_read_file", { device: own.name, path: "a.txt" }))
+        .structuredContent,
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "choose_mac",
+        macs: [
+          { id: own.id, name: own.name, online: false },
+          { id: duplicate.id, name: duplicate.name, online: true },
+        ],
+      },
+    });
+    expect(
+      (await tools.callTool(one, "mac_read_file", { device: duplicate.id, path: "a.txt" }))
+        .structuredContent,
+    ).toEqual({ ok: true, value: { content: "hi" } });
+    expect(socket.requests[0]).toMatchObject({ assistantName: "Patch Bot" });
+  });
+
+  it("propagates in-flight AbortSignal to the Mac as a cancel frame", async () => {
+    const { tools, own, broker } = macFixture();
+    const sent: Record<string, unknown>[] = [];
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN as number,
+      send(data: string) {
+        sent.push(JSON.parse(data));
+      },
+      close() {
+        socket.readyState = WebSocket.CLOSED;
+        socket.emit("close");
+      },
+    });
+    broker.attach(own, socket as unknown as WebSocket);
+    socket.emit(
+      "message",
+      Buffer.from(JSON.stringify({ type: "hello", protocol: 1, state: macState(one.botId) })),
+      false,
+    );
+    const controller = new AbortController();
+    const call = tools.callTool(one, "mac_read_file", { path: "slow.txt" }, controller.signal);
+    await vi.waitFor(() => expect(sent.some((message) => message.type === "invoke")).toBe(true));
+    const invoke = sent.find((message) => message.type === "invoke")!;
+    controller.abort();
+    expect(await call).toMatchObject(fail("cancelled"));
+    expect(sent).toContainEqual({ type: "cancel", id: invoke.id });
   });
 });
 

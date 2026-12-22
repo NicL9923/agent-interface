@@ -92,6 +92,7 @@ struct PreferencesView: View {
   private var saving: Bool { store.preferencesSaving }
   private var saveFailed: Bool { store.preferencesSaveFailed }
   @State private var discardConfirm = false
+  @State private var choosingMain = false
   @State private var signOutConfirm = false
   @State private var changeServerConfirm = false
   @State private var macs = MacSettingsState()
@@ -192,6 +193,15 @@ struct PreferencesView: View {
             Text("Today").tag("today"); Text("Assistant").tag("assistant")
           }
           defaultPicker
+        }.disabled(store.sessionExpired)
+        Section {
+          Button { choosingMain = true } label: {
+            HStack {
+              settingsRow("Main assistant", icon: "star", detail: store.mainAssistant?.name ?? "Choose a personal assistant for check-ins and morning brief")
+              Spacer()
+              Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }.contentShape(Rectangle())
+          }.buttonStyle(.plain).accessibilityIdentifier("mainAssistantSettings")
         }.disabled(store.sessionExpired)
         Section {
           DeviceNotificationSettings().id("captureNotifications")
@@ -306,6 +316,7 @@ struct PreferencesView: View {
         }
         .onChange(of: store.scope) { _, _ in dismiss() }
         .signOutConfirmation(isPresented: $signOutConfirm, store: store, returnToWork: { if !saveFailed { closeSheet() } }) { closeSheet() }
+        .sheet(isPresented: $choosingMain) { MainAssistantPicker().id(store.scope).appStore(store) }
         .confirmationDialog("Change the app server? Sign-out will revoke this device's session and notifications first.", isPresented: $changeServerConfirm, titleVisibility: .visible) {
           Button("Change server") { Task { await store.changeConnection(); if store.api == nil { closeSheet() } } }
         }

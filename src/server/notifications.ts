@@ -1,7 +1,14 @@
+import https from "node:https";
 import * as webpush from "web-push";
 import { Effect, type Fiber } from "effect";
+import { InvalidInput } from "../shared/errors.js";
 import { fromPromise, makeJobs, makeManagedScope, type ManagedScope } from "./effect-support.js";
 import { allowedIdentity, type Config } from "./config.js";
+import {
+  resolveVettedAddresses,
+  validateHttpEndpointUrl,
+  type DnsLookup,
+} from "./net/safe-http.js";
 import { maxDeliveryAttempts, type Store } from "./store.js";
 import type { Runtime, RuntimeEvent } from "../shared/types.js";
 import { visibleTo } from "./bot-access.js";
@@ -27,6 +34,75 @@ export type PushSender = (
   subscription: webpush.PushSubscription,
   payload: string,
 ) => Promise<unknown>;
+export const MAX_PUSH_ENDPOINT_LENGTH = 8192;
+/** Validates a Web Push subscription endpoint without DNS lookup (HTTPS only, <=8 KiB, no credentials or private/blocked hosts). */
+export function validatePushEndpointUrl(raw: string): string {
+  if (
+    raw.length > MAX_PUSH_ENDPOINT_LENGTH ||
+    Buffer.byteLength(raw, "utf8") > MAX_PUSH_ENDPOINT_LENGTH
+  ) {
+    throw new InvalidInput(
+      `Push subscription endpoint must be at most ${MAX_PUSH_ENDPOINT_LENGTH} bytes.`,
+    );
+  }
+  const validated = validateHttpEndpointUrl(raw, "push subscription endpoint", {
+    requireHttpsUnlessLoopback: false,
+    allowPrivate: false,
+  });
+  if (new URL(validated).protocol !== "https:") {
+    throw new InvalidInput("Push subscription endpoint must use https://.");
+  }
+  return validated;
+}
+/** Creates an HTTPS agent that vets DNS answers at connect time to prevent SSRF and DNS rebinding. */
+export function createSafePushAgent(
+  lookupFn?: DnsLookup,
+  options: Omit<https.AgentOptions, "keepAlive" | "lookup"> = {},
+): https.Agent {
+  const safeLookup: NonNullable<https.AgentOptions["lookup"]> = (hostname, opts, callback) => {
+    const cb = callback as unknown as (
+      err: NodeJS.ErrnoException | null,
+      address: string | { address: string; family: number }[],
+      family?: number,
+    ) => void;
+    const all = typeof opts === "object" && opts !== null && opts.all === true;
+    void resolveVettedAddresses(hostname, {
+      allowPrivate: false,
+      label: "push subscription endpoint",
+      lookupFn,
+    }).then(
+      (entries) => {
+        if (all) cb(null, [...entries]);
+        else cb(null, entries[0]!.address, entries[0]!.family);
+      },
+      (error: unknown) => {
+        cb(error as NodeJS.ErrnoException, "");
+      },
+    );
+  };
+  return new https.Agent({
+    ...options,
+    keepAlive: false,
+    lookup: safeLookup,
+  });
+}
+/** Creates a Web Push sender that enforces endpoint validation and connect-time DNS vetting on every delivery. */
+export function createWebPushSender(options?: {
+  lookupFn?: DnsLookup;
+  agent?: https.Agent;
+  sendNotification?: typeof webpush.sendNotification;
+}): PushSender {
+  const agent = options?.agent ?? createSafePushAgent(options?.lookupFn);
+  const sendNotification = options?.sendNotification ?? webpush.sendNotification;
+  return async (subscription, payload) => {
+    const endpoint = validatePushEndpointUrl(subscription.endpoint);
+    return await sendNotification({ ...subscription, endpoint }, payload, {
+      timeout: 15000,
+      TTL: 86400,
+      agent,
+    });
+  };
+}
 export function inQuietHours(
   settings: import("../shared/types.js").Preferences["notifications"],
   now = new Date(),
@@ -122,11 +198,7 @@ export class BackgroundWorker {
     this.widgets = new WidgetRefresh(store, runtime, config, sendRefresh, log);
     if (!send && config.vapidPublicKey) {
       webpush.setVapidDetails(config.vapidSubject, config.vapidPublicKey, config.vapidPrivateKey);
-      this.send = (subscription, payload) =>
-        webpush.sendNotification(subscription, payload, {
-          timeout: 15000,
-          TTL: 86400,
-        });
+      this.send = createWebPushSender();
     }
     // LIFO scope finalizers: forked periodic/wake fibers interrupt first, then active jobs drain
     // (including any recovery-triggered outbox rerun), then the APNs transport closes last.

@@ -253,4 +253,37 @@ describe("dictation across a chat switch in the app", () => {
     expect(composer().value).toBe("Pick up the feed order");
     expect(mount.container.textContent).toContain("Added to your draft");
   });
+
+  it("reads live offline state from the app when stopping cross-chat dictation after VoiceControls unmounts", async () => {
+    stubMatchMedia(true);
+    history.replaceState(null, "", "/?bot=ranch");
+    await act(async () => mount.root.render(createElement(App)));
+    await advance(0);
+
+    await press("Record voice");
+    await press("Back to assistants");
+    await advance(0);
+
+    // Going offline on the phone home screen happens after Ranch hand's VoiceControls unmounted.
+    await act(async () => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    await press("Stop and review");
+    await advance(0);
+
+    expect(transcribed).toEqual([]);
+    expect(buttonNamed("Retry transcription")).toBeTruthy();
+    expect(mount.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Connection unavailable",
+    );
+
+    // Returning online clears the live connection-lost flag so retry succeeds.
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await press("Retry transcription");
+    expect(transcribed).toEqual(["ranch"]);
+    await act(async () => finishTranscript("Back online words"));
+    expect(composer().value).toBe("Back online words");
+  });
 });

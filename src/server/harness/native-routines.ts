@@ -4,7 +4,7 @@ import { excerpt } from "../../shared/event-copy.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import { isSilentAnswer } from "../../shared/main-assistant.js";
 import { formatCronDeliveryPrefix, type RoutineRunStatus } from "../../shared/routine-runs.js";
-import type { FileRef, Routine } from "../../shared/types.js";
+import type { FileRef, Routine, RuntimeEvent } from "../../shared/types.js";
 import { roomLeaks } from "../collaboration.js";
 import { managedRoutinePrompt } from "../main-assistant.js";
 import { formatRoutineSchedule, parseNativeSchedule } from "../native-routine-schedule.js";
@@ -260,6 +260,30 @@ export function createNativeRoutinesService({
         });
       }
       return true;
+    },
+    onSettled: (routine, run) => {
+      if (run.status === "completed" && !run.delivered) return;
+      if (run.status !== "completed" && run.status !== "failed" && run.status !== "interrupted")
+        return;
+      const body =
+        run.status === "completed"
+          ? run.outputText
+            ? excerpt(redactText(routine.botId, run.outputText), 240)
+            : undefined
+          : run.error
+            ? redactText(routine.botId, run.error)
+            : undefined;
+      const event: RuntimeEvent = {
+        id: `${runtimeId}:routine:${run.id}`,
+        botId: routine.botId,
+        routineId: routine.id,
+        runId: run.id,
+        kind: run.status,
+        title: routine.name,
+        body,
+        occurredAt: new Date(run.finishedAt ?? Date.now()).toISOString(),
+      };
+      store.events.recordEvents([event], store.events.cursor(runtimeId), runtimeId);
     },
   });
 

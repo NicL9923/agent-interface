@@ -21,6 +21,7 @@ import {
 import type { CredentialEnv } from "../credential-env.js";
 import { formatModelSlugName } from "../../shared/model-name.js";
 import { PROVIDER_METHODS } from "../provider-methods.js";
+import { assertCredentialSelectableBy } from "../credential-policy.js";
 import type { Store } from "../store.js";
 import {
   normalizeHarnessId,
@@ -365,6 +366,7 @@ export function createModelCatalog({
       if (!driverId || !driver) throw new InvalidInput("Choose a registered native harness.");
       let credential: CredentialRecord | undefined;
       if (options.credentialId !== undefined) {
+        assertCredentialSelectableBy(store, options.credentialId, viewerId);
         credential = pickCredential({ harness: driverId, ...target }, options.credentialId);
         if (credential?.id !== options.credentialId)
           throw new InvalidInput("Choose a provider account that supports this harness.");

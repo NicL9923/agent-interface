@@ -103,7 +103,14 @@ export function checkBundleBudget({ manifest, readBuffer, budgets }) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const distDir = join(root, "dist/client");
-  const manifest = JSON.parse(readFileSync(join(distDir, ".vite/manifest.json"), "utf8"));
+  let manifestRaw;
+  try {
+    manifestRaw = readFileSync(join(distDir, ".vite/manifest.json"), "utf8");
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+    manifestRaw = readFileSync(join(root, "dist/client-manifest.json"), "utf8");
+  }
+  const manifest = JSON.parse(manifestRaw);
   const config = JSON.parse(readFileSync(join(root, "scripts/bundle-budget.json"), "utf8"));
   const results = checkBundleBudget({
     manifest,

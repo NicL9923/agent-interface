@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   OutputHistory,
+  TERMINAL_EXIT_GRACE_MS,
   TERMINAL_HISTORY_CHARS,
   TERMINAL_RESUME_MS,
   TerminalAttachments,
@@ -10,18 +11,24 @@ import {
 } from "../src/server/terminal.js";
 
 /** A terminal host at its pipes: what the server writes to it, and the JSON lines it answers. */
-function host() {
+function host(options: { withKill?: boolean } = {}) {
+  const kill = options.withKill ? vi.fn(() => true) : undefined;
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
     stdout: new PassThrough(),
     stderr: new PassThrough(),
+    ...(kill ? { kill, exitCode: null as number | null, signalCode: null as string | null } : {}),
   });
   const ended = new Promise<void>((resolve) => child.stdin.on("finish", resolve));
   let stdinEnded = false;
+  const written: string[] = [];
+  child.stdin.on("data", (chunk: Buffer) => written.push(chunk.toString("utf8")));
   child.stdin.on("finish", () => (stdinEnded = true));
   return {
     child: child as never,
     emitter: child,
+    kill,
+    written,
     say: (...lines: unknown[]) =>
       child.stdout.write(lines.map((line) => JSON.stringify(line) + "\n").join("")),
     raw: (text: string) => child.stdout.write(text),
@@ -239,5 +246,77 @@ describe("TerminalAttachments", () => {
     attachments.close();
     await Promise.all([held.ended, waiting.ended]);
     expect(attachments.size).toBe(0);
+  });
+
+  it("ignores writes from a replaced socket or after end", async () => {
+    const attachments = new TerminalAttachments(),
+      shell = host(),
+      first = sink(),
+      second = sink();
+    const attachment = attachments.start(one, shell.child, true);
+    attachment.attach(first.value);
+    attachment.attach(second.value);
+    expect(attachment.write(first.value, "stale\n")).toBe(true);
+    expect(attachment.write(second.value, "live\n")).toBe(true);
+    await tick();
+    expect(shell.written.join("")).toBe("live\n");
+    attachment.end();
+    expect(attachment.write(second.value, "after-end\n")).toBe(true);
+    await shell.ended;
+    expect(shell.written.join("")).toBe("live\n");
+  });
+
+  it("caps active attachments per user, evicting oldest waiting first and refusing when all are held", async () => {
+    const attachments = new TerminalAttachments({ activePerUser: 2, waitingPerUser: 2 });
+    const first = host(),
+      second = host(),
+      third = host(),
+      fourth = host(),
+      other = host();
+    const a = attachments.start(one, first.child, true);
+    const b = attachments.start(one, second.child, true);
+    const p1 = sink();
+    a.attach(p1.value);
+    b.attach(sink().value);
+    // Another member's slot does not affect user one.
+    attachments.start({ userId: "two", session: "s" }, other.child, true).attach(sink().value);
+    // With both slots actively held, admitting a third fails and refuses to start it.
+    expect(attachments.admit(one.userId)).toBe(false);
+    expect(() => attachments.start(one, third.child, true)).toThrow(
+      "Too many active terminal connections.",
+    );
+    await third.ended;
+    // Once one slot waits, opening a new attachment evicts the waiting one and succeeds.
+    a.detach(p1.value, attachments.wait);
+    expect(attachments.admit(one.userId)).toBe(true);
+    await first.ended;
+    expect(second.detached).toBe(false);
+    const c = attachments.start(one, fourth.child, true);
+    c.attach(sink().value);
+    expect(attachments.size).toBe(3);
+  });
+
+  it("escalates end() from stdin.end() to SIGTERM then SIGKILL, unless the child exits first", async () => {
+    const attachments = new TerminalAttachments();
+    const stubborn = host({ withKill: true });
+    const a = attachments.start(one, stubborn.child, true);
+    a.end();
+    a.end();
+    await stubborn.ended;
+    expect(stubborn.kill).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(TERMINAL_EXIT_GRACE_MS);
+    expect(stubborn.kill).toHaveBeenCalledTimes(1);
+    expect(stubborn.kill).toHaveBeenLastCalledWith("SIGTERM");
+    vi.advanceTimersByTime(TERMINAL_EXIT_GRACE_MS);
+    expect(stubborn.kill).toHaveBeenCalledTimes(2);
+    expect(stubborn.kill).toHaveBeenLastCalledWith("SIGKILL");
+
+    const polite = host({ withKill: true });
+    const b = attachments.start(one, polite.child, true);
+    b.end();
+    await polite.ended;
+    polite.emitter.emit("exit", 0);
+    vi.advanceTimersByTime(TERMINAL_EXIT_GRACE_MS * 3);
+    expect(polite.kill).not.toHaveBeenCalled();
   });
 });

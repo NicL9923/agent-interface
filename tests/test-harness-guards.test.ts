@@ -34,6 +34,107 @@ describe("act warning guard", () => {
       .filter((file) => own.test(readFileSync(new URL(file, directory), "utf8")));
     expect(offenders, "use quietConsoleErrors() from tests/act-guard.ts").toEqual([]);
   });
+  it("restores or snapshots every Object.defineProperty mutation on browser globals and prototypes", () => {
+    const directory = new URL(".", import.meta.url);
+    const setupSource = readFileSync(new URL("setup-ui.ts", directory), "utf8");
+    const targetsHeader = "const targets: DescriptorTarget[] = [";
+    const targetsStart = setupSource.indexOf(targetsHeader);
+    const targetsEnd = setupSource.indexOf("];", targetsStart);
+    expect(targetsStart).toBeGreaterThan(-1);
+    expect(targetsEnd).toBeGreaterThan(targetsStart);
+    const covered = new Set<string>();
+    for (const match of setupSource
+      .slice(targetsStart + targetsHeader.length, targetsEnd)
+      .matchAll(/\[\s*([A-Za-z0-9_.]+)\s*,\s*["']([^"']+)["']\s*\]/g)) {
+      covered.add(`${match[1]}.${match[2]}`);
+    }
+
+    const extractBlock = (text: string, openBraceIndex: number): string => {
+      let depth = 0;
+      for (let i = openBraceIndex; i < text.length; i++) {
+        if (text[i] === "{") depth++;
+        else if (text[i] === "}") {
+          depth--;
+          if (depth === 0) return text.slice(openBraceIndex, i + 1);
+        }
+      }
+      return "";
+    };
+    const cleanupBlocks = (source: string): string[] => {
+      const blocks: string[] = [];
+      for (const match of source.matchAll(/\b(?:finally|afterEach|afterAll)\b/g)) {
+        const rest = source.slice(match.index! + match[0].length);
+        const open = rest.indexOf("{");
+        if (open < 0 || open > 40) continue;
+        blocks.push(extractBlock(rest, open));
+      }
+      return blocks;
+    };
+    const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const isTarget = (expr: string) =>
+      /^(?:window|navigator|document|document\.documentElement|globalThis|URL|[A-Z]\w*\.prototype)$/.test(
+        expr,
+      );
+    const stripComments = (source: string) =>
+      source.replace(
+        /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+        (match, literal: string | undefined) => (literal ? match : " "),
+      );
+
+    const offenders: string[] = [];
+    const files = readdirSync(directory, { recursive: true, encoding: "utf8" }).filter(
+      (file) =>
+        /\.[cm]?[jt]sx?$/.test(file) &&
+        !["setup-ui.ts", "test-harness-guards.test.ts", "helpers/page-lifecycle.ts"].includes(
+          file.replaceAll("\\", "/"),
+        ),
+    );
+    for (const file of files) {
+      const code = stripComments(readFileSync(new URL(file, directory), "utf8"));
+      const cleanups = cleanupBlocks(code);
+      const hasPageLifetime =
+        /\btrackPageLifetime\s*\(/.test(code) && /\b(?:afterAll|afterEach)\s*\(/.test(code);
+      for (const match of code.matchAll(/Object\.defineProperty\(\s*([^,]+?)\s*,\s*([^,)]+)/g)) {
+        const target = match[1].trim();
+        const keyExpr = match[2].trim();
+        if (!isTarget(target)) continue;
+        let keys: string[];
+        const literal = keyExpr.match(/^["']([^"']+)["']$/);
+        if (literal) {
+          keys = [literal[1]];
+        } else {
+          const before = code.slice(Math.max(0, match.index! - 400), match.index!);
+          const loopMatch = new RegExp(
+            `for\\s*\\(\\s*const\\s*\\[\\s*${escapeRegExp(keyExpr)}\\b[^\\]]*\\]\\s*of\\s*(\\[[\\s\\S]*?\\])\\s*(?:as\\s+const)?\\s*\\)\\s*\\{?\\s*$`,
+          ).exec(before);
+          keys = loopMatch
+            ? [...loopMatch[1].matchAll(/\[\s*["']([^"']+)["']/g)].map((entry) => entry[1])
+            : [keyExpr];
+        }
+        for (const key of keys) {
+          const id = `${target}.${key}`;
+          if (covered.has(id)) continue;
+          if (
+            hasPageLifetime &&
+            (id === "globalThis.WebSocket" || id === "window.addEventListener")
+          )
+            continue;
+          const t = escapeRegExp(target);
+          const k = escapeRegExp(key);
+          const restore = new RegExp(
+            `Object\\.defineProperty\\(\\s*${t}\\s*,\\s*["']${k}["']|Reflect\\.deleteProperty\\(\\s*${t}\\s*,\\s*["']${k}["']|\\bdelete\\s+${t}\\.${k}\\b`,
+          );
+          if (!cleanups.some((block) => restore.test(block))) {
+            offenders.push(`${file}: ${id}`);
+          }
+        }
+      }
+    }
+    expect(
+      offenders,
+      "add the target to tests/setup-ui.ts targets or restore it in finally/afterEach/afterAll/trackPageLifetime",
+    ).toEqual([]);
+  });
 });
 
 describe("Node engine check", () => {
@@ -57,7 +158,7 @@ describe("Node engine check", () => {
 });
 
 describe("browser suite ports", () => {
-  // ports.ts reads the environment when it loads, as Playwright's config and the e2e server do.
+  // ports.ts reads E2E_PORT when it loads for standalone e2e/server.ts runs; Playwright workers use ephemeral ports.
   async function load(value: string | undefined) {
     if (value === undefined) delete process.env.E2E_PORT;
     else process.env.E2E_PORT = value;
@@ -72,7 +173,7 @@ describe("browser suite ports", () => {
     else process.env.E2E_PORT = saved;
   });
 
-  it("uses 4173 and the next port when the suite runs without check-all", async () => {
+  it("uses 4173 and the next port when standalone e2e/server.ts runs without E2E_PORT", async () => {
     const { port, controlPort } = await load(undefined);
     expect([port, controlPort]).toEqual([4173, 4174]);
   });
@@ -81,7 +182,7 @@ describe("browser suite ports", () => {
     expect((await load("")).port).toBe(4173);
   });
 
-  it("moves both ports to the one check-all chose", async () => {
+  it("moves both ports to the requested E2E_PORT", async () => {
     const { port, controlPort } = await load("43120");
     expect([port, controlPort]).toEqual([43120, 43121]);
   });

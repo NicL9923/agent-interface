@@ -227,6 +227,7 @@ export function installDirectRouteGate(app: FastifyInstance) {
 interface Listener extends DirectAddress {
   server: Server;
   port?: number;
+  closing?: Promise<void>;
 }
 
 export class DirectRoutes {
@@ -245,6 +246,7 @@ export class DirectRoutes {
 
   /** The routes with a listening server, best first: LAN, then tailnet. */
   routes(): DirectRoute[] {
+    if (this.closed) return [];
     return [...this.listeners.values()]
       .filter((listener) => listener.port !== undefined)
       .sort((a, b) => Number(a.kind === "tailnet") - Number(b.kind === "tailnet"))
@@ -287,7 +289,7 @@ export class DirectRoutes {
         .filter(([address]) => !keep.has(address))
         .map(async ([address, listener]) => {
           this.listeners.delete(address);
-          await closeServer(listener.server);
+          await closeServer(listener);
           this.log.info({ address }, "Direct route closed");
         }),
     );
@@ -347,20 +349,40 @@ export class DirectRoutes {
     );
   }
 
-  async close() {
+  /** Stops accepting new connections and marks direct routes closing before SSE streams drain. */
+  stopAccepting() {
     this.closed = true;
     clearInterval(this.timer);
+    this.timer = undefined;
+    for (const listener of this.listeners.values()) {
+      if (listener.server.listening && !listener.closing) {
+        listener.closing = new Promise<void>((resolve) => {
+          listener.server.close(() => resolve());
+        });
+      }
+      listener.server.closeIdleConnections();
+    }
+  }
+
+  async close() {
+    this.stopAccepting();
     await this.reconciling;
-    await Promise.all([...this.listeners.values()].map((listener) => closeServer(listener.server)));
+    await Promise.all([...this.listeners.values()].map((listener) => closeServer(listener)));
     this.listeners.clear();
   }
 }
 
-function closeServer(server: Server) {
-  return new Promise<void>((resolve) => {
-    if (!server.listening) return resolve();
-    server.close(() => resolve());
-    // Event streams hold connections open for hours; closing the listener alone would wait for them.
-    server.closeAllConnections();
-  });
+function closeServer(listener: Listener): Promise<void> {
+  if (!listener.closing) {
+    if (!listener.server.listening) {
+      listener.server.closeAllConnections();
+      return Promise.resolve();
+    }
+    listener.closing = new Promise<void>((resolve) => {
+      listener.server.close(() => resolve());
+    });
+  }
+  // Event streams hold connections open for hours; closing the listener alone would wait for them.
+  listener.server.closeAllConnections();
+  return listener.closing;
 }

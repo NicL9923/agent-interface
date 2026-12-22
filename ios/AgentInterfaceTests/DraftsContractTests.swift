@@ -780,6 +780,90 @@ import CryptoKit
         XCTAssertNil(server.requests.last?.value(forHTTPHeaderField: "If-None-Match"), "The previous identity's late body must not become the new identity's validator")
     }
 
+    func testConditionalGetStartOrderFencingRetainsNewerStartedETag() async throws {
+        final class OrderedHost: FakeHost, @unchecked Sendable {
+            let origin = URL(string: "https://order-\(UUID().uuidString.lowercased()).example.test")!
+            private let lock = NSLock()
+            private var seen: [URLRequest] = []
+            private var exchanges: [FakeExchange] = []
+            private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
+            var requests: [URLRequest] { lock.withLock { seen } }
+            func receive(_ exchange: FakeExchange) {
+                let toResume: [CheckedContinuation<Void, Never>] = lock.withLock {
+                    seen.append(exchange.request)
+                    exchanges.append(exchange)
+                    let ready = waiters.filter { exchanges.count >= $0.0 }
+                    waiters.removeAll { exchanges.count >= $0.0 }
+                    return ready.map(\.1)
+                }
+                for continuation in toResume { continuation.resume() }
+            }
+            func waitForRequests(_ count: Int) async {
+                await withCheckedContinuation { continuation in
+                    let ready = lock.withLock { () -> Bool in
+                        if exchanges.count >= count { return true }
+                        waiters.append((count, continuation))
+                        return false
+                    }
+                    if ready { continuation.resume() }
+                }
+            }
+            func answer(_ index: Int, etag: String?, userId: String) {
+                let exchange = lock.withLock { exchanges[index] }
+                let body = NativeMockServer.json([
+                    "user": ["id": userId, "name": userId, "email": "\(userId)@example.test", "picture": NSNull()],
+                    "household": [],
+                    "preferences": ["presentation": "simple", "theme": "system", "favorites": [], "sections": [], "followBots": []],
+                    "bots": [],
+                    "capabilities": [:],
+                    "connection": ["connected": true],
+                    "csrfToken": NSNull(),
+                ])
+                exchange.respond(status: 200, data: body, headers: etag.map { ["ETag": $0] } ?? [:])
+            }
+        }
+
+        let host = OrderedHost()
+        let api = FakeExchange.client(for: host, token: "synthetic-native-session")
+        defer { FakeExchange.remove(host: host.origin.host!) }
+
+        // Start GET #1 before GET #2 on the exact same path.
+        let first = Task { () async throws -> Bootstrap in try await api.get("/bootstrap") }
+        await host.waitForRequests(1)
+        let second = Task { () async throws -> Bootstrap in try await api.get("/bootstrap") }
+        await host.waitForRequests(2)
+
+        // GET #2 completes first with ETag B; GET #1 completes second with ETag A.
+        host.answer(1, etag: "W/\"etag-b\"", userId: "two")
+        let secondUserId = try await second.value.user.id
+        XCTAssertEqual(secondUserId, "two")
+        host.answer(0, etag: "W/\"etag-a\"", userId: "one")
+        let firstUserId = try await first.value.user.id
+        XCTAssertEqual(firstUserId, "one")
+
+        // GET #3 must send ETag B, not the stale ETag A from the slower older read.
+        let third = Task { () async throws -> Bootstrap in try await api.get("/bootstrap") }
+        await host.waitForRequests(3)
+        XCTAssertEqual(host.requests[2].value(forHTTPHeaderField: "If-None-Match"), "W/\"etag-b\"")
+        host.answer(2, etag: "W/\"etag-c\"", userId: "three")
+        _ = try await third.value
+
+        // A slower earlier GET with no ETag header must not clear the newer GET's cached ETag either.
+        let fourth = Task { () async throws -> Bootstrap in try await api.get("/bootstrap") }
+        await host.waitForRequests(4)
+        let fifth = Task { () async throws -> Bootstrap in try await api.get("/bootstrap") }
+        await host.waitForRequests(5)
+        host.answer(4, etag: "W/\"etag-d\"", userId: "five")
+        _ = try await fifth.value
+        host.answer(3, etag: nil, userId: "four")
+        _ = try await fourth.value
+        let sixth = Task { () async throws -> Bootstrap in try await api.get("/bootstrap") }
+        await host.waitForRequests(6)
+        XCTAssertEqual(host.requests[5].value(forHTTPHeaderField: "If-None-Match"), "W/\"etag-d\"")
+        host.answer(5, etag: "W/\"etag-d\"", userId: "five")
+        _ = try await sixth.value
+    }
+
     func testNotModifiedWithoutAValidatedBodyRetriesOnceInFull() async throws {
         let server = NativeMockServer(), api = client(server); defer { clean(server) }
         server.serveETags(); server.replyNotModified(times: 1)

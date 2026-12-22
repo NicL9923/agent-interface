@@ -146,6 +146,22 @@ final class DispatcherTests: XCTestCase {
     assertFailure(await task.value, .paused, containing: "stopped")
   }
 
+  func testCancelByIdStopsOnlyTheTargetedActionWithoutPausingTheMac() async throws {
+    let dispatcher = try dispatcher()
+    let first = Task { await dispatcher.handle(self.invoke("r1", "run", ["command": "sleep 60"])) }
+    let second = Task { await dispatcher.handle(self.invoke("r2", "run", ["command": "sleep 0.6 && echo still-alive"])) }
+    try await waitUntil { dispatcher.activeCount == 2 }
+    dispatcher.cancel(id: "unknown")
+    dispatcher.cancel(id: "r1")
+    assertFailure(await first.value, .paused, containing: "stopped")
+    let secondOutcome = await second.value
+    XCTAssertEqual(secondOutcome.value?["exitCode"], 0)
+    XCTAssertEqual(secondOutcome.value?["stdout"], "still-alive\n")
+    // Admission stays open for new actions without calling openAdmission().
+    let third = await dispatcher.handle(invoke("r3", "run", ["command": "echo after"]))
+    XCTAssertEqual(third.value?["stdout"], "after\n")
+  }
+
   /// Pause lands after the invocation read an unpaused snapshot and before it was admitted. It
   /// must not start, though its authorization saw no pause.
   func testAnInvocationAuthorizedJustBeforePauseDoesNotStart() async throws {
@@ -156,6 +172,97 @@ final class DispatcherTests: XCTestCase {
     assertFailure(outcome, .paused, containing: "did not start")
     XCTAssertNil(box.read(box.granted + "/a.txt"))
     XCTAssertEqual(journal.unacknowledged().first?.outcome, outcome)
+  }
+
+  /// A cancel arriving after `prepareCancellation` and before `handle` enters admission
+  /// must prevent the command from ever spawning or creating side effects.
+  func testPreRegisteredCancelBeforeDispatchNeverStartsCommand() async throws {
+    let dispatcher = try dispatcher()
+    let marker = box.granted + "/should-not-exist"
+    let flag = dispatcher.prepareCancellation(id: "r1")
+    XCTAssertEqual(dispatcher.activeCount, 0)
+    XCTAssertEqual(dispatcher.pendingCount, 1)
+    dispatcher.cancel(id: "r1")
+    XCTAssertTrue(flag.isCancelled)
+    let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]), cancel: flag)
+    assertFailure(outcome, .paused, containing: "did not start")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+    XCTAssertEqual(dispatcher.activeCount, 0)
+    XCTAssertEqual(dispatcher.pendingCount, 0)
+    XCTAssertEqual(journal.unacknowledged().first { $0.id == "r1" }?.outcome, outcome)
+  }
+
+  func testCancelByIdDuringSnapshotPreventsCommandFromStarting() async throws {
+    let late = LateDispatcher()
+    let dispatcher = try dispatcher(onSnapshot: { late.value?.cancel(id: "r1") })
+    late.value = dispatcher
+    let marker = box.granted + "/should-not-exist"
+    let flag = dispatcher.prepareCancellation(id: "r1")
+    let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]), cancel: flag)
+    assertFailure(outcome, .paused, containing: "did not start")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+    XCTAssertEqual(dispatcher.activeCount, 0)
+    XCTAssertEqual(dispatcher.pendingCount, 0)
+  }
+
+  func testPreRegisteredCancelWorksWithoutExplicitFlagAndCleansUp() async throws {
+    let dispatcher = try dispatcher()
+    let marker = box.granted + "/should-not-exist"
+    _ = dispatcher.prepareCancellation(id: "r1")
+    dispatcher.cancel(id: "r1")
+    let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]))
+    assertFailure(outcome, .paused, containing: "did not start")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
+    XCTAssertEqual(dispatcher.pendingCount, 0)
+  }
+
+  func testPendingCancellationCleansUpOnEarlyReturnsDuplicatesAndCloseAdmission() async throws {
+    let dispatcher = try dispatcher()
+    dispatcher.cancel(id: "unknown-before-invoke")
+    XCTAssertEqual(dispatcher.pendingCount, 0)
+
+    // Uncancelled pre-registered invocation runs normally and cleans up.
+    let okFlag = dispatcher.prepareCancellation(id: "w-ok")
+    let okOutcome = await dispatcher.handle(invoke("w-ok", "write_file", ["path": "ok.txt", "content": "hi"]), cancel: okFlag)
+    XCTAssertNotNil(okOutcome.value)
+    XCTAssertEqual(dispatcher.pendingCount, 0)
+
+    // Authorization failure cleans up.
+    let badFlag = dispatcher.prepareCancellation(id: "bad-action")
+    let badOutcome = await dispatcher.handle(invoke("bad-action", "nope", [:]), cancel: badFlag)
+    assertFailure(badOutcome, .invalidArguments)
+    XCTAssertEqual(dispatcher.pendingCount, 0)
+
+    // Duplicate pre-registrations share the flag, both observe cancel, and both release cleanly.
+    let dup1 = dispatcher.prepareCancellation(id: "dup")
+    let dup2 = dispatcher.prepareCancellation(id: "dup")
+    XCTAssertTrue(dup1 === dup2)
+    dispatcher.cancel(id: "dup")
+    let dupMarker = box.granted + "/dup-should-not-exist"
+    let dupOutcome1 = await dispatcher.handle(invoke("dup", "run", ["command": .string("touch '\(dupMarker)'")]), cancel: dup1)
+    assertFailure(dupOutcome1, .paused, containing: "did not start")
+    XCTAssertEqual(dispatcher.pendingCount, 1)
+    let dupOutcome2 = await dispatcher.handle(invoke("dup", "run", ["command": .string("touch '\(dupMarker)'")]), cancel: dup2)
+    assertFailure(dupOutcome2, .paused, containing: "did not start")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: dupMarker))
+    XCTAssertEqual(dispatcher.pendingCount, 0)
+
+    // closeAdmission cancels and clears pending entries without disturbing a later re-registration.
+    let staleFlag = dispatcher.prepareCancellation(id: "reused")
+    XCTAssertEqual(dispatcher.pendingCount, 1)
+    dispatcher.closeAdmission()
+    XCTAssertEqual(dispatcher.pendingCount, 0)
+    XCTAssertTrue(staleFlag.isCancelled)
+    dispatcher.openAdmission()
+    let freshFlag = dispatcher.prepareCancellation(id: "reused")
+    XCTAssertFalse(freshFlag === staleFlag)
+    XCTAssertFalse(freshFlag.isCancelled)
+    let staleOutcome = await dispatcher.handle(invoke("reused", "write_file", ["path": "stale.txt", "content": "no"]), cancel: staleFlag)
+    assertFailure(staleOutcome, .paused, containing: "did not start")
+    XCTAssertNil(box.read(box.granted + "/stale.txt"))
+    XCTAssertEqual(dispatcher.pendingCount, 1, "stale release must not remove the newer flag for the same id")
+    _ = await dispatcher.handle(invoke("reused", "write_file", ["path": "stale.txt", "content": "no"]), cancel: freshFlag)
+    XCTAssertEqual(dispatcher.pendingCount, 0)
   }
 
   /// Unlink closes admission itself, so an invocation that reads its snapshot after Unlink, when

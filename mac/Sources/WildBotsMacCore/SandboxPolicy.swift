@@ -94,13 +94,39 @@ public enum SandboxPolicy {
     lines.append(
       "(deny file-read* file-write* (literal \(quote(config.home + "/Library/Preferences/" + ProtectedPaths.appSupportName + ".plist"))))"
     )
-    for folder in config.grantedFolders + [config.tempDir] {
-      for pattern in ProtectedPaths.patterns {
-        let tail = pattern.map(caseInsensitive).joined(separator: "/")
-        lines.append("(deny file-read* file-write* (regex #\"^\(regexEscape(folder))(/.*)?/\(tail)(/|$)\"))")
+    let homeToolSecrets = [
+      config.home + "/.cargo/credentials",
+      config.home + "/.cargo/credentials.toml",
+      config.home + "/.config/git/credentials",
+    ]
+    lines.append("(deny file-read* file-write* \(homeToolSecrets.map { "(subpath \(quote($0)))" }.joined(separator: " ")))")
+    for pattern in ProtectedPaths.patterns {
+      let tail = pattern.map(caseInsensitive).joined(separator: "/")
+      lines.append("(deny file-read* file-write* (regex #\"(^|/)\(tail)(/|$)\"))")
+    }
+    for prefix in protectedPrefixes {
+      let prefixTail = prefix.map(caseInsensitive).joined(separator: "/")
+      lines.append("(deny file-write-unlink (regex #\"(^|/)\(prefixTail)/?$\"))")
+    }
+    lines.append("(allow file-read* (subpath \"/System/Library/Keychains\"))")
+    return lines.joined(separator: "\n") + "\n"
+  }
+
+  /// Strict prefixes of multi-component protected patterns (deduplicated case-insensitively),
+  /// preventing rename or rmdir on an ancestor directory from moving a protected path out of
+  /// its regex match while leaving sibling files inside that directory usable.
+  static var protectedPrefixes: [[String]] {
+    var seen = Set<[String]>()
+    var prefixes: [[String]] = []
+    for pattern in ProtectedPaths.patterns where pattern.count > 1 {
+      for length in 1..<pattern.count {
+        let prefix = Array(pattern.prefix(length))
+        if seen.insert(prefix.map { $0.lowercased() }).inserted {
+          prefixes.append(prefix)
+        }
       }
     }
-    return lines.joined(separator: "\n") + "\n"
+    return prefixes
   }
 
   /// An SBPL string literal. Folder validation refuses quotes and control characters; the

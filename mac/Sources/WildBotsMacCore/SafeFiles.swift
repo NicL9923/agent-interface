@@ -278,7 +278,8 @@ public enum SafeFiles {
       defer { close(parent) }
       directory = try openDirectory(parent, name, display: path.display)
     } else {
-      directory = dup(folder.fd)
+      directory = openat(folder.fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+      guard directory >= 0 else { throw posixError(errno, display: path.display) }
     }
     defer { close(directory) }
     let names = try entryNames(directory, display: path.display)
@@ -384,12 +385,16 @@ public enum SafeFiles {
   }
 
   static func entryNames(_ directory: Int32, display: String) throws -> [String] {
-    let copy = dup(directory)
-    guard copy >= 0, let stream = fdopendir(copy) else { throw posixError(errno, display: display) }
+    // Open "." rather than dup() so every listing gets its own kernel directory offset instead of
+    // sharing one cursor across concurrent calls.
+    let copy = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard copy >= 0 else { throw posixError(errno, display: display) }
+    guard let stream = fdopendir(copy) else {
+      let code = errno
+      close(copy)
+      throw posixError(code, display: display)
+    }
     defer { closedir(stream) }
-    // A duplicated descriptor shares its directory offset with the folder's own descriptor, so
-    // an earlier listing leaves it at the end. Start from the top every time.
-    rewinddir(stream)
     var names: [String] = []
     while let entry = readdir(stream) {
       let name = withUnsafePointer(to: entry.pointee.d_name) {

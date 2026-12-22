@@ -223,7 +223,7 @@ const apiRouteManifest = {
   "POST /groups/:roomId/stop": { fixture: "group-stop" },
   "POST /groups/:roomId/context": { fixture: "group-context" },
   "PATCH /groups/:roomId": { fixture: "group-update" },
-  "DELETE /groups/:roomId": { exempt: "web-only" },
+  "DELETE /groups/:roomId": { fixture: "group-archive" },
   "GET /bots/:id/vault": { fixture: "vault" },
   "POST /bots/:id/vault/logins": { fixture: "vault-login-add" },
   "PATCH /bots/:id/vault/logins/:itemId": { fixture: "vault-login-update" },
@@ -1478,11 +1478,11 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       routing: "lead",
     });
     await record("groups", "GET", "/api/groups");
-    await record("group-create", "POST", "/api/groups", {
+    const createdGroup = (await record("group-create", "POST", "/api/groups", {
       requestId: ids.group,
       name: "Weekend crew",
       botIds: ["household", "garden"],
-    });
+    })) as { room: { room_id: string } };
     await record("group-update", "PATCH", "/api/groups/room-dinner", {
       requestId: ids.groupUpdate,
       rosterReview: {
@@ -1522,6 +1522,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       notes: "No mushrooms.",
       leadMemberId: "garden",
     });
+    await record("group-archive", "DELETE", `/api/groups/${createdGroup.room.room_id}`);
 
     // Native routines: real SQLite routines, schedule preview, live trial run on FakeDriver,
     // real run results, output, routine-runs page, and stop.

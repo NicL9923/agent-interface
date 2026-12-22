@@ -84,12 +84,15 @@ if (typeof document !== "undefined") {
     [URL, "revokeObjectURL"],
     [window, "innerWidth"],
     [window, "innerHeight"],
+    [window, "google"],
     [document.documentElement, "clientWidth"],
     [document.documentElement, "clientHeight"],
     [navigator, "serviceWorker"],
     [navigator, "setAppBadge"],
     [navigator, "clearAppBadge"],
     [navigator, "onLine"],
+    [navigator, "mediaDevices"],
+    [navigator, "clipboard"],
     [document, "visibilityState"],
   ];
   const snapshots: Snapshot[] =
@@ -102,6 +105,8 @@ if (typeof document !== "undefined") {
     await unmountAll();
     document.body.replaceChildren();
     document.head.replaceChildren();
+    for (const attr of [...document.documentElement.attributes])
+      document.documentElement.removeAttribute(attr.name);
     localStorage.clear();
     sessionStorage.clear();
     // Removing a focused node while fake timers are active starts jsdom's 16ms
@@ -133,13 +138,14 @@ if (typeof document !== "undefined") {
       );
     if (problems.length) throw new Error(problems.join("\n\n"));
   });
-  // File-scoped prototype and navigator patches installed in beforeAll must survive every test in
-  // the file, then reset cleanly before the next file runs in the same worker.
+  // File-scoped prototype and navigator patches installed in beforeAll or at module top level must
+  // survive every test in the file, then reset cleanly before the next file runs in the same worker.
   afterAll(() => {
     for (const [target, key, descriptor] of snapshots) {
       if (descriptor) Object.defineProperty(target, key, descriptor);
       else Reflect.deleteProperty(target, key);
     }
+    window.history.replaceState(null, "", "/");
   });
 } else {
   afterEach(() => {

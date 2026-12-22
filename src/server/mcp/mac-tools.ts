@@ -84,7 +84,12 @@ export function toolDefinition(
 export type MacLinkRelay = Pick<MacBroker, "invoke">;
 
 type MacAction = Parameters<MacLinkRelay["invoke"]>[0]["action"];
-type MacStore = Pick<Store, "presentations"> & { macs: Pick<Store["macs"], "linked"> };
+type MacStore = Pick<Store, "presentations"> & {
+  macs: Pick<Store["macs"], "linked">;
+  managedBots?: { getManagedBot(id: string): { name?: string } | undefined };
+};
+const MAX_WRITE_BYTES = 1_048_576;
+const MAX_BASE64_INPUT_CHARS = 8 * 1024 * 1024;
 
 const device = z.string().min(1).max(200).describe("A Mac's name from mac_list, or its ID.");
 const path = z.string().min(1).max(4096);
@@ -110,6 +115,8 @@ macTool(
     command: z.string().min(1).max(16_384),
     cwd: z
       .string()
+      .min(1)
+      .max(4096)
       .optional()
       .describe(
         "Absolute, ~/..., or relative to the first granted folder. Defaults to that folder.",
@@ -187,25 +194,53 @@ export function createMacMcpTools({
         device?: string;
         [key: string]: unknown;
       };
+      if (action === "write_file") {
+        const content = typeof actionArgs.content === "string" ? actionArgs.content : "";
+        const encoding = actionArgs.encoding === "base64" ? "base64" : "utf8";
+        if (encoding === "base64") {
+          if (content.length > MAX_BASE64_INPUT_CHARS)
+            return toolFailure("too_large", "File content exceeds the 1 MiB limit.");
+          const compact = content.replace(/\s+/g, "");
+          if (Buffer.byteLength(compact, "base64") > MAX_WRITE_BYTES)
+            return toolFailure("too_large", "File content exceeds the 1 MiB limit.");
+        } else if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
+          return toolFailure("too_large", "File content exceeds the 1 MiB limit.");
+        }
+      }
       // Resolve a supplied name or ID within this owner's current links before calling the broker.
+      // Leave `target` undefined when duplicate names match so the broker returns `choose_mac` with IDs.
       let target: string | undefined;
+      let invokeDevice: string | undefined;
       if (requested !== undefined) {
         const linked = store.macs.linked(ownerId);
-        target = (
-          linked.find((mac) => mac.id === requested) ??
-          linked.find((mac) => mac.name.toLowerCase() === requested.toLowerCase())
-        )?.id;
-        if (!target) return macNotFound();
+        const exact = linked.find((mac) => mac.id === requested);
+        if (exact) {
+          target = exact.id;
+          invokeDevice = exact.id;
+        } else {
+          const wanted = requested.toLowerCase();
+          const matches = linked.filter((mac) => mac.name.toLowerCase() === wanted);
+          if (!matches.length) return macNotFound();
+          if (matches.length === 1) {
+            target = matches[0].id;
+            invokeDevice = matches[0].id;
+          } else {
+            invokeDevice = requested;
+          }
+        }
       }
       if (signal?.aborted)
         return toolFailure("cancelled", "The Mac action was cancelled before dispatch.");
+      const assistantName = store.managedBots?.getManagedBot(ctx.botId)?.name?.trim() || undefined;
       const outcome = await relay.invoke({
         invocationId: `inv-${randomUUID()}`,
         assistantId: ctx.botId,
+        ...(assistantName ? { assistantName } : {}),
         scheduled: ctx.scheduled !== false,
         action,
-        ...(target === undefined ? {} : { device: target }),
+        ...(invokeDevice === undefined ? {} : { device: invokeDevice }),
         args: actionArgs,
+        ...(signal ? { signal } : {}),
       });
       if (!outcome.ok && target && ["choose_mac", "no_mac"].includes(outcome.error.code))
         return macNotFound();

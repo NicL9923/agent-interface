@@ -6,13 +6,11 @@
  * stops at the first failure unless told to keep going, and prints one summary table.
  *
  * Around the checks it handles:
- * - A browser-suite port that another worktree holds: picks a free app+control port pair (24100+) and
- *   holds an atomic lock file on the pair while the suite runs (with stale-PID recovery if a prior run
- *   was SIGKILLed).
  * - Heavy suites timing out under each other: at most `--heavy-slots` of test and e2e share the machine.
+ *   Playwright workers bind ephemeral loopback ports, so parallel e2e runs do not need a port lock.
  * - A node_modules that is missing, or older than pnpm-lock.yaml: refuses to run and prints the fix.
  * - WebKit on Linux hosts without WebKit system libraries (e.g. Fedora): runs Chromium on the host and
- *   WebKit in Playwright's noble container under podman, refusing if podman is absent.
+ *   WebKit in Playwright's digest-pinned noble container under podman, refusing if podman is absent.
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -31,7 +29,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,8 +55,6 @@ for (const script of FAST_CHECKS) {
 export const HEAVY = new Set(["test", "e2e"]);
 export const NEEDS = { e2e: "build" };
 export const COUNTED = new Set(["test", "build", "e2e"]);
-export const PORT_BASE = 24100;
-export const PORT_PAIRS = 400;
 export const EXIT_USAGE = 2;
 export const EXIT_LOCK_TIMEOUT = 75;
 export const WEBKIT_LAUNCH_TIMEOUT = 45;
@@ -175,79 +170,6 @@ export async function acquireSlot(locksDir, slots, owner, timeoutSeconds) {
     waited = true;
     await new Promise((r) => setTimeout(r, 150));
   }
-}
-
-export function canBind(port) {
-  return new Promise((resolveBind) => {
-    const server = createServer();
-    server.once("error", () => resolveBind(false));
-    server.once("listening", () => {
-      server.close(() => resolveBind(true));
-    });
-    server.listen(port, "127.0.0.1");
-  });
-}
-
-export async function pickE2ePort(
-  locksDir,
-  worktree,
-  { requested = null, base = PORT_BASE, pairs = PORT_PAIRS } = {},
-) {
-  const tryPair = async (appPort, strict) => {
-    const controlPort = appPort + 1;
-    const first = tryLock(join(locksDir, `e2e-port-${appPort}.lock`), {
-      worktree,
-      port: appPort,
-    });
-    if (!first) {
-      if (strict) {
-        const info = readLockOwner(join(locksDir, `e2e-port-${appPort}.lock`));
-        throw new Refusal(
-          `E2E_PORT=${appPort} is locked by another check-all run (pid ${info?.pid ?? "?"}).`,
-        );
-      }
-      return null;
-    }
-    const second = tryLock(join(locksDir, `e2e-port-${controlPort}.lock`), {
-      worktree,
-      port: controlPort,
-    });
-    if (!second) {
-      first.release();
-      if (strict) {
-        const info = readLockOwner(join(locksDir, `e2e-port-${controlPort}.lock`));
-        throw new Refusal(
-          `E2E_PORT=${appPort} control port ${controlPort} is locked by another check-all run (pid ${info?.pid ?? "?"}).`,
-        );
-      }
-      return null;
-    }
-    const [okApp, okCtrl] = await Promise.all([canBind(appPort), canBind(controlPort)]);
-    if (!okApp || !okCtrl) {
-      first.release();
-      second.release();
-      if (strict) {
-        const busy = !okApp ? appPort : controlPort;
-        throw new Refusal(`E2E_PORT=${appPort} is not usable: port ${busy} is in use.`);
-      }
-      return null;
-    }
-    return {
-      port: appPort,
-      release() {
-        second.release();
-        first.release();
-      },
-    };
-  };
-
-  if (requested !== null) return tryPair(requested, true);
-  for (let i = 0; i < pairs; i++) {
-    const candidate = base + i * 2;
-    const lease = await tryPair(candidate, false);
-    if (lease) return lease;
-  }
-  throw new Refusal(`No free app and control port pair in ${base}-${base + 2 * pairs - 1}.`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -473,15 +395,31 @@ export function webkitFailure(root, env = process.env, timeoutMs = 60_000) {
 
 export function playwrightImage(root) {
   const pkgPath = join(root, "node_modules/@playwright/test/package.json");
+  let version;
   try {
-    const version = JSON.parse(readFileSync(pkgPath, "utf8")).version;
+    version = JSON.parse(readFileSync(pkgPath, "utf8")).version;
     if (!version) throw new Error("missing version");
-    return `mcr.microsoft.com/playwright:v${version}-noble`;
   } catch (error) {
     throw new Refusal(
       `Could not read the @playwright/test version from ${pkgPath} (${error instanceof Error ? error.message : String(error)}). Fix: pnpm install --frozen-lockfile`,
     );
   }
+  const digestsPath = join(root, ".github/playwright-image-digests.json");
+  let digest;
+  try {
+    const digests = JSON.parse(readFileSync(digestsPath, "utf8"));
+    digest = digests?.[version];
+  } catch (error) {
+    throw new Refusal(
+      `Could not read Playwright image digests from ${digestsPath} (${error instanceof Error ? error.message : String(error)}).`,
+    );
+  }
+  if (typeof digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(digest)) {
+    throw new Refusal(
+      `Missing or invalid sha256 digest for @playwright/test ${version} in ${digestsPath}. Add the pinned digest before running WebKit in podman.`,
+    );
+  }
+  return `mcr.microsoft.com/playwright:v${version}-noble@${digest}`;
 }
 
 export function findPodman(env = process.env) {
@@ -523,6 +461,14 @@ export function findBun(env = process.env, home = env.HOME || homedir()) {
 // "Page crashed" for every test that worker had left. 16384 leaves over 5x headroom yet still stops a runaway.
 export const CONTAINER_PIDS_LIMIT = 16_384;
 
+export const CONTAINER_NODE_CHECK =
+  "import { readFileSync } from 'node:fs'; import { satisfiesEngine } from './scripts/node-engine.mjs';" +
+  "const range = JSON.parse(readFileSync('package.json', 'utf8')).engines.node;" +
+  "if (!satisfiesEngine(process.version, range)) {" +
+  " console.error(`Container node ${process.version} is outside package.json engines.node (${range}).`);" +
+  " process.exit(1);" +
+  "}";
+
 export function containerCommand(podman, root, image, name, timeoutSec, argv) {
   return [
     podman,
@@ -544,10 +490,13 @@ export function containerCommand(podman, root, image, name, timeoutSec, argv) {
     "-e",
     "HOME=/tmp",
     "-e",
-    "E2E_PORT",
-    "-e",
     "NO_COLOR",
     image,
+    "sh",
+    "-c",
+    'node --input-type=module -e "$1" && shift && exec "$@"',
+    "check-all-container",
+    CONTAINER_NODE_CHECK,
     ...argv,
   ];
 }
@@ -825,15 +774,17 @@ export async function runBattery(
     );
   }
 
-  let requestedPort = null;
-  if (names.includes("e2e") && env.E2E_PORT) {
-    const parsed = Number(env.E2E_PORT);
-    if (!/^\d+$/.test(env.E2E_PORT) || parsed < 1024 || parsed > 65534) {
-      throw new Refusal(
-        `E2E_PORT=${JSON.stringify(env.E2E_PORT)} must be a whole number from 1024 to 65534.`,
-      );
-    }
-    requestedPort = parsed;
+  const bunInfo = findBun(env);
+  const explicitOnly = (options.only ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (explicitOnly.includes("bun") && names.includes("bun") && !bunInfo) {
+    const pinPath = join(root, ".bun-version");
+    const bunPin = existsSync(pinPath) ? readFileSync(pinPath, "utf8").trim() : "";
+    throw new Refusal(
+      `bun is not on PATH or ~/.bun/bin, and --only requested bun.${bunPin ? ` Install Bun ${bunPin} to run it.` : ""}`,
+    );
   }
 
   const e2eSteps = names.includes("e2e") ? planE2e(root, env, options.checkTimeout, log) : [];
@@ -853,10 +804,28 @@ export async function runBattery(
       [{ name, check: name, argv, container: null }],
     ]),
   );
-  stepMap.bun = [
-    { name: "bun:build", check: "bun", argv: ["pnpm", "run", "build:server:bun"], container: null },
-    { name: "bun:smoke", check: "bun", argv: ["pnpm", "run", "smoke:bun"], container: null },
-  ];
+  stepMap.bun = bunInfo
+    ? [
+        {
+          name: "bun:build",
+          check: "bun",
+          argv: ["pnpm", "run", "build:server:bun"],
+          container: null,
+        },
+        {
+          name: "bun:check",
+          check: "bun",
+          argv: [
+            "node",
+            "scripts/bun-service-check.mjs",
+            ...(names.includes("build") ? [] : ["--server-only"]),
+            bunInfo.bin,
+          ],
+          container: null,
+        },
+        { name: "bun:smoke", check: "bun", argv: ["pnpm", "run", "smoke:bun"], container: null },
+      ]
+    : [];
   stepMap.e2e = e2eSteps;
 
   const stamp = new Date()
@@ -868,6 +837,10 @@ export async function runBattery(
 
   const locksDir = join(cache, "locks");
   const childEnv = { ...env, NO_COLOR: "1" };
+  if (bunInfo?.fromHomeFallback) {
+    childEnv.PATH = childEnv.PATH ? `${bunInfo.dir}${delimiter}${childEnv.PATH}` : bunInfo.dir;
+    log(`bun: found ${bunInfo.bin} (from ~/.bun/bin)`);
+  }
   const results = [];
   const failed = new Set();
 
@@ -975,13 +948,12 @@ export async function runBattery(
     log(`[${completedCount + idx + 1}/${names.length}] ${check}`);
 
     if (check === "bun") {
-      const bunInfo = findBun(env);
       if (!bunInfo) {
         const pinPath = join(root, ".bun-version");
         const bunPin = existsSync(pinPath) ? readFileSync(pinPath, "utf8").trim() : "";
         const detail = "bun not found on PATH or ~/.bun/bin";
         warnings.push(
-          `bun is not on PATH or ~/.bun/bin; skipped bun validation (build:server:bun, smoke:bun).${bunPin ? ` Install Bun ${bunPin} to enable it.` : ""}`,
+          `bun is not on PATH or ~/.bun/bin; skipped bun validation (build:server:bun, bun-service-check.mjs, smoke:bun).${bunPin ? ` Install Bun ${bunPin} to enable it.` : ""}`,
         );
         results.push({
           name: "bun",
@@ -995,14 +967,9 @@ export async function runBattery(
         log(`bun: skipped (${detail})`);
         continue;
       }
-      const bunEnv = { ...childEnv };
-      if (bunInfo.fromHomeFallback) {
-        bunEnv.PATH = bunEnv.PATH ? `${bunInfo.dir}${delimiter}${bunEnv.PATH}` : bunInfo.dir;
-        log(`bun: found ${bunInfo.bin} (from ~/.bun/bin)`);
-      }
       for (const step of stepMap.bun) {
         log(`${step.name}: started`);
-        const { result, tailLines, logFile } = await executeStep("bun", step, bunEnv, 0);
+        const { result, tailLines, logFile } = await executeStep("bun", step, { ...childEnv }, 0);
         results.push(result);
         if (result.status !== "pass") {
           failed.add("bun");
@@ -1020,7 +987,6 @@ export async function runBattery(
     }
 
     let slotLease = null;
-    let portLease = null;
     let queuedSec = 0;
 
     try {
@@ -1037,12 +1003,6 @@ export async function runBattery(
       }
 
       const stepEnv = { ...childEnv };
-      if (check === "e2e") {
-        portLease = await pickE2ePort(locksDir, root, { requested: requestedPort });
-        stepEnv.E2E_PORT = String(portLease.port);
-        log(`e2e: app port ${portLease.port}, control port ${portLease.port + 1}`);
-      }
-
       for (const step of stepMap[check]) {
         if (stepMap[check].length > 1) log(`${step.name}: started`);
         const { result, tailLines, logFile } = await executeStep(check, step, stepEnv, queuedSec);
@@ -1060,7 +1020,6 @@ export async function runBattery(
       }
       if (failed.has(check) && !options.keepGoing) break;
     } finally {
-      portLease?.release();
       slotLease?.release();
     }
   }

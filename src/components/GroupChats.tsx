@@ -1,27 +1,32 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type RefObject,
 } from "react";
 import { ApiError, openManagedStream, request } from "../client-api";
 import { insertMention, matchMembers, mentionAt } from "../app/mentions";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
+import { useStableCallback } from "../app/use-stable-callback";
 import { groupSendKey } from "../app/storage";
 import { GROUP_FALLBACK_POLL_MS, GROUPS_EVENT } from "../app/use-session";
 import { matchCombo, shortcuts } from "../app/shortcuts";
 import { matchRanges } from "../app/find-ranges";
 import { quoteBlock } from "../app/transcript-logic";
 import { FormMessage } from "./ui/form-message";
-import type { Bootstrap, FileRef } from "../shared/types";
+import type { Bootstrap, Bot, FileRef } from "../shared/types";
 import {
   GROUP_LIMITS,
   type GroupEvent,
+  type GroupMember,
   type GroupPage,
   type GroupState,
 } from "../shared/collaboration";
@@ -44,10 +49,18 @@ import { sendsOnKey, useEnterSends } from "../app/enter-key";
 import { cn } from "../lib/utils";
 type PendingMessage = { requestId: string; threadId: string; text: string };
 type RoomView = { state: GroupState; page: GroupPage };
+type TranscriptEntry = { event: GroupEvent; previous?: GroupEvent };
+type GroupComposerHandle = {
+  focus: () => void;
+  quote: (text: string) => void;
+  clearDraft: () => void;
+};
 /** Within this distance of the bottom, the reader counts as at the latest message. */
 const LATEST_DISTANCE = 48;
 /** How long a jumped-to or found message stays highlighted. */
 const FOUND_MS = 2400;
+/** How long draft edits wait before flushing to localStorage. */
+const DRAFT_SAVE_MS = 250;
 const highlights = () =>
   typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined"
     ? CSS.highlights
@@ -58,6 +71,44 @@ function saved<T>(key: string): T | null {
   } catch {
     return null;
   }
+}
+function memberById(members: GroupMember[], id: unknown) {
+  return members.find((member) => member.member_id === id);
+}
+function eventAuthor(event: GroupEvent, members: GroupMember[], userId: string) {
+  const routine = scheduledPost(event);
+  if (routine) return routine.name;
+  if (event.kind === "message.user")
+    return (event.sender?.id || event.actor.id) === userId
+      ? "You"
+      : event.sender?.name || "Household member";
+  const member =
+    memberById(members, event.actor.id) || memberById(members, event.payload.member_id);
+  return member?.display_name || member?.profile || event.actor.id || "Assistant";
+}
+function eventSnippet(event: GroupEvent) {
+  const text =
+    typeof event.payload.text === "string"
+      ? event.payload.text.replace(/\s+/g, " ").trim().slice(0, 100)
+      : "";
+  if (text) return text;
+  const files = groupEventFiles(event.payload);
+  if (files.length === 1) return files[0].name;
+  if (files.length > 1) return `${files[0].name} (+${files.length - 1} more)`;
+  return "Message";
+}
+function describeEvent(event: GroupEvent, members: GroupMember[], userId: string) {
+  return `${eventAuthor(event, members, userId)}: ${eventSnippet(event)}`;
+}
+function renderBotAvatar(bots: Bot[], id: unknown) {
+  const bot = bots.find((candidate) => candidate.id === id);
+  return (
+    bot && (
+      <span aria-hidden="true">
+        <Avatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={24} reducedMotion />
+      </span>
+    )
+  );
 }
 
 /** Extracts valid `FileRef` entries from a group event payload, ignoring malformed shapes. */
@@ -121,7 +172,6 @@ function GroupRoomViewInner({
   const bubbles = bootstrap.preferences.chatStyle !== "classic";
   const [events, setEvents] = useState<GroupEvent[]>([]);
   const [more, setMore] = useState(false);
-  const [draft, setDraft] = useState(() => saved<string>(`${key}:draft`) || "");
   const [pending, setPending] = useState<PendingMessage | null>(() => saved<PendingMessage>(key));
   const [threadId, setThreadId] = useState("");
   const [replyToId, setReplyToId] = useState("");
@@ -140,6 +190,7 @@ function GroupRoomViewInner({
   const scroller = useRef<HTMLDivElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
   const findReturn = useRef<HTMLElement | null>(null);
+  const composerRef = useRef<GroupComposerHandle | null>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const foundTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const scrollLatest = useRef(false);
@@ -279,53 +330,11 @@ function GroupRoomViewInner({
       window.removeEventListener(GROUPS_EVENT, refresh);
     };
   }, [roomId]);
-  // Typing @ offers the room's assistants by handle or name.
-  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
-  const [mentionIndex, setMentionIndex] = useState(0);
-  const mentionList = useId();
-  const field = useRef<HTMLTextAreaElement>(null);
-  // On a touch screen with no mouse or trackpad, Return starts a new line. Ctrl+Enter and Cmd+Enter
-  // send everywhere. See enter-key.ts.
-  const enterSends = useEnterSends();
-  const caret = useRef<number | null>(null);
-  const suggestions = mention && state ? matchMembers(state.room.members, mention.query) : [];
-  const suggesting = suggestions.length > 0;
-  const chosen = suggestions[Math.min(mentionIndex, suggestions.length - 1)];
-  const findMention = (input: HTMLTextAreaElement) => {
-    const found =
-      input.selectionStart === input.selectionEnd
-        ? mentionAt(input.value, input.selectionStart)
-        : null;
-    setMention((current) =>
-      current?.start === found?.start && current?.query === found?.query ? current : found,
-    );
-    if (found?.start !== mention?.start) setMentionIndex(0);
-  };
-  const saveDraft = (text: string) => {
-    setDraft(text);
-    try {
-      localStorage.setItem(`${key}:draft`, JSON.stringify(text));
-    } catch {
-      setError("This browser cannot save your group draft.");
-    }
-  };
-  const accept = (handle: string) => {
-    if (!mention) return;
-    const next = insertMention(draft, mention, handle);
-    caret.current = next.caret;
-    saveDraft(next.text);
-    setMention(null);
-  };
-  useLayoutEffect(() => {
-    if (caret.current === null || !field.current) return;
-    field.current.setSelectionRange(caret.current, caret.current);
-    caret.current = null;
-  }, [draft]);
-  const send = () => {
+  const send = (draftText: string) => {
     const input = pending || {
       requestId: crypto.randomUUID(),
       threadId: threadId || filterThreadId || crypto.randomUUID(),
-      text: draft.trim(),
+      text: draftText.trim(),
     };
     const attemptKey = key;
     return action.run(
@@ -341,7 +350,7 @@ function GroupRoomViewInner({
         localStorage.removeItem(`${attemptKey}:draft`);
         if (scope.current === attemptKey) {
           setPending(null);
-          setDraft("");
+          composerRef.current?.clearDraft();
           setThreadId("");
           setReplyToId("");
           scrollLatest.current = true;
@@ -357,45 +366,23 @@ function GroupRoomViewInner({
     );
   };
   // The room may change or leave the list while this runs. Its reload is then inert, and its error is not shown on another room.
-  const act = (send: () => Promise<unknown>) => {
+  const act = (runAction: () => Promise<unknown>) => {
     const attemptKey = key;
     return action.run(
       async () => {
-        await send();
+        await runAction();
         await room.reload();
       },
       { onError: (cause) => (scope.current === attemptKey ? (cause as Error).message : null) },
     );
   };
   const writable = canSend && bootstrap.connection.connected;
+  const members = useMemo(() => state?.room.members ?? [], [state?.room.members]);
   const messages = useMemo(
     () =>
       events.filter((event) => event.kind === "message.user" || event.kind === "message.member"),
     [events],
   );
-  const memberFor = (id: unknown) => state?.room.members.find((member) => member.member_id === id);
-  const author = (event: GroupEvent) => {
-    const routine = scheduledPost(event);
-    if (routine) return routine.name;
-    if (event.kind === "message.user")
-      return (event.sender?.id || event.actor.id) === bootstrap.user.id
-        ? "You"
-        : event.sender?.name || "Household member";
-    const member = memberFor(event.actor.id) || memberFor(event.payload.member_id);
-    return member?.display_name || member?.profile || event.actor.id || "Assistant";
-  };
-  const snippet = (event: GroupEvent) => {
-    const text =
-      typeof event.payload.text === "string"
-        ? event.payload.text.replace(/\s+/g, " ").trim().slice(0, 100)
-        : "";
-    if (text) return text;
-    const files = groupEventFiles(event.payload);
-    if (files.length === 1) return files[0].name;
-    if (files.length > 1) return `${files[0].name} (+${files.length - 1} more)`;
-    return "Message";
-  };
-  const describe = (event: GroupEvent) => `${author(event)}: ${snippet(event)}`;
   // The first loaded message is context for the thread, not a claimed parent ID.
   const threadRoots = useMemo(() => {
     const roots = new Map<string, GroupEvent>();
@@ -412,8 +399,8 @@ function GroupRoomViewInner({
     return counts;
   }, [messages]);
   // Messages, with the lead's hand-offs and system notices between them. Each message knows the one before it, for thread runs.
-  const transcript = useMemo(() => {
-    const entries: { event: GroupEvent; previous?: GroupEvent }[] = [];
+  const transcript = useMemo<TranscriptEntry[]>(() => {
+    const entries: TranscriptEntry[] = [];
     let previousMessage: GroupEvent | undefined;
     for (const event of events) {
       if (filterThreadId && event.payload.thread_id !== filterThreadId) continue;
@@ -428,21 +415,23 @@ function GroupRoomViewInner({
   const replyingTo =
     messages.find((event) => event.event_id === replyToId) || threadRoots.get(threadId);
   const filterRoot = filterThreadId ? threadRoots.get(filterThreadId) : undefined;
-  const avatar = (id: unknown) => {
-    const bot = bootstrap.bots.find((bot) => bot.id === id);
-    return (
-      bot && (
-        <span aria-hidden="true">
-          <Avatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={24} reducedMotion />
-        </span>
-      )
-    );
-  };
-  const newTopic = () => {
+  const replyingToLabel = replyingTo ? describeEvent(replyingTo, members, bootstrap.user.id) : "";
+  const handleSend = useStableCallback((draftText: string) => {
+    void send(draftText);
+  });
+  const handleNewTopic = useStableCallback(() => {
     setThreadId("");
     setReplyToId("");
-    field.current?.focus();
-  };
+    composerRef.current?.focus();
+  });
+  const handleDiscardPending = useStableCallback(() => {
+    localStorage.removeItem(key);
+    setPending(null);
+    setError("");
+  });
+  const handleStorageError = useStableCallback((message: string) => {
+    setError(message);
+  });
   const scrollEventIntoView = useCallback((eventId: string, highlight = true) => {
     const view = scroller.current;
     if (!view) return false;
@@ -515,25 +504,22 @@ function GroupRoomViewInner({
     },
     [announce],
   );
-  const quoteMessage = useCallback(
-    (text: string) => {
-      if (busy || !!pending || !writable) return;
-      const quoted = `${quoteBlock(text)}\n\n`;
-      const next = draft.trim() ? `${draft.trimEnd()}\n\n${quoted}` : quoted;
-      caret.current = next.length;
-      saveDraft(next);
-      announce("Quoted in your message.");
-      requestAnimationFrame(() => {
-        const input = field.current ?? document.getElementById("group-message");
-        if (input instanceof HTMLTextAreaElement) {
-          input.focus();
-          input.setSelectionRange(input.value.length, input.value.length);
-        }
-      });
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- saveDraft closes over stable key/setError
-    [busy, pending, writable, draft, key, announce],
-  );
+  const handleCopy = useStableCallback((eventId: string, text: string) => {
+    void copyMessage(eventId, text);
+  });
+  const handleQuote = useStableCallback((text: string) => {
+    if (busy || !!pending || !writable) return;
+    composerRef.current?.quote(text);
+  });
+  const handleReplyInThread = useStableCallback((targetThreadId: string, eventId: string) => {
+    setThreadId(targetThreadId);
+    setReplyToId(eventId);
+    composerRef.current?.focus();
+  });
+  const handleOpenThread = useStableCallback((eventThreadId: string) => {
+    setFilterThreadId((current) => (current === eventThreadId ? "" : eventThreadId));
+  });
+  const composerDisabled = busy || !!pending || !writable;
   const openFind = useCallback(() => {
     const existing = findInput.current;
     if (existing) {
@@ -646,7 +632,6 @@ function GroupRoomViewInner({
       ? `${findIndex + 1} of ${findMatches.length}`
       : "No matches";
 
-  const members = state?.room.members ?? [];
   const status = groupStatus(state?.driver_status, state?.context, members);
   // Who is working right now. Advanced adds each one's tool and round.
   const working = memberActivity(
@@ -772,11 +757,9 @@ function GroupRoomViewInner({
               role="region"
               aria-label="Group conversation"
               tabIndex={0}
+              data-find-highlights={finding && state ? "" : undefined}
             >
-              <section
-                aria-label="Group conversation"
-                className="mx-auto w-full max-w-[860px] [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:px-3 [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:py-[7px] [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:text-[0.8125rem]"
-              >
+              <div className="mx-auto w-full max-w-[860px] [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:px-3 [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:py-[7px] [&_button:not(.send-button):not(.icon-button):not(.group-action-button)]:text-[0.8125rem]">
                 {notes}
                 {state ? (
                   <>
@@ -830,7 +813,9 @@ function GroupRoomViewInner({
                       >
                         <span className="min-w-0 flex-1 truncate">
                           <strong>Showing thread</strong>
-                          {filterRoot ? ` · ${describe(filterRoot)}` : ""}
+                          {filterRoot
+                            ? ` · ${describeEvent(filterRoot, members, bootstrap.user.id)}`
+                            : ""}
                         </span>
                         <button
                           type="button"
@@ -841,204 +826,25 @@ function GroupRoomViewInner({
                         </button>
                       </div>
                     )}
-                    {transcript.map(({ event, previous }) => {
-                      if (event.kind === "room.notice") {
-                        const noticeText =
-                          typeof event.payload.text === "string" ? event.payload.text.trim() : "";
-                        return noticeText ? (
-                          <p
-                            className="group-assignment group-notice mx-3 my-2 text-[0.8125rem] text-message-meta"
-                            key={event.event_id}
-                            role="status"
-                          >
-                            {noticeText}
-                          </p>
-                        ) : null;
-                      }
-                      const handoff = assignmentText(event, members);
-                      if (handoff !== null)
-                        return (
-                          <p
-                            className="group-assignment mx-3 my-2 text-[0.8125rem] text-message-meta"
-                            key={event.event_id}
-                          >
-                            {handoff}
-                          </p>
-                        );
-                      const eventThreadId =
-                        typeof event.payload.thread_id === "string"
-                          ? event.payload.thread_id
-                          : undefined;
-                      const root = eventThreadId ? threadRoots.get(eventThreadId) : undefined;
-                      const inThread = root && root.event_id !== event.event_id;
-                      const member =
-                        memberFor(event.actor.id) || memberFor(event.payload.member_id);
-                      const routine = scheduledPost(event);
-                      const own =
-                        event.kind === "message.user" &&
-                        (event.sender?.id || event.actor.id) === bootstrap.user.id;
-                      const text = typeof event.payload.text === "string" ? event.payload.text : "";
-                      const files = groupEventFiles(event.payload);
-                      const selected = replyToId === event.event_id;
-                      const isFiltered = !!eventThreadId && filterThreadId === eventThreadId;
-                      const hasThreadReplies =
-                        !!eventThreadId && (threadCounts.get(eventThreadId) ?? 0) > 1;
-                      const isAssistant = event.kind === "message.member";
-                      const copied = copiedId === event.event_id;
-                      return (
-                        <article
-                          className={cn(
-                            "group-message rounded-lg border-b border-line px-[12px] py-[16px] data-[found]:rounded-xl data-[found]:motion-safe:animate-[message-found_2.4s_ease-out] data-[found]:motion-reduce:outline-3 data-[found]:motion-reduce:outline-brand data-[found]:motion-reduce:outline-offset-4",
-                            bubbles && "border-b-0 py-[10px]",
-                            own && "own",
-                            own && (!bubbles || selected) && "bg-user",
-                            own && bubbles && !selected && "bg-none",
-                            selected &&
-                              "selected bg-accent-soft shadow-[inset_3px_0_var(--accent)] outline-1 outline-brand",
-                            own &&
-                              bubbles &&
-                              "[&_.reply-bubbles]:items-end [&_.reply-bubbles>.reply-bubble]:rounded-[18px] [&_.reply-bubbles>.reply-bubble]:bg-user [&_.reply-bubbles>.reply-bubble:not(:first-child)]:rounded-se-lg [&_.reply-bubbles>.reply-bubble:not(:last-child)]:rounded-ee-lg [&_.reply-bubbles>.reply-bubble:last-child]:rounded-ee-[4px] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:[--accent:#fff] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:bg-[var(--solid-fill)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:text-white [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_:not(pre)>code]:bg-black/22 [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:border-l-[color-mix(in_srgb,#fff_75%,transparent)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:text-inherit",
-                          )}
-                          key={event.event_id}
-                          data-event-id={event.event_id}
-                          data-message-id={event.event_id}
-                          data-found={foundEventId === event.event_id ? "" : undefined}
-                        >
-                          <div
-                            className={cn(
-                              "message-attribution flex justify-between gap-3 text-sm text-ink [&_time]:text-xs [&_time]:font-normal [&_time]:text-muted-text",
-                              bubbles && "mb-1.5 justify-start",
-                              bubbles && own && "justify-end",
-                            )}
-                          >
-                            <span className="group-speaker flex min-w-0 items-center gap-2">
-                              {isAssistant && avatar(member?.member_id)}
-                              <strong>{author(event)}</strong>
-                              {routine && (
-                                <span className="group-routine-tag rounded-full border border-line px-2 py-0 text-xs font-semibold text-muted-text">
-                                  {routine.failed ? "Routine failed" : "Routine"}
-                                </span>
-                              )}
-                            </span>
-                            <When value={event.created_at * 1000} />
-                          </div>
-                          {inThread && previous?.payload.thread_id !== event.payload.thread_id && (
-                            <div
-                              className={cn(
-                                "group-thread-header mb-1.5 flex flex-wrap items-center gap-2",
-                                bubbles && own && "justify-end",
-                              )}
-                            >
-                              <button
-                                type="button"
-                                className="group-thread-context group-action-button cursor-pointer !border-0 !border-l-2 !border-l-brand !bg-transparent !py-0.5 !pr-1 !pl-2.5 text-left text-[0.8125rem] text-message-meta hover:enabled:text-ink"
-                                onClick={() => jumpToEvent(root.event_id)}
-                              >
-                                In thread with {describe(root)}
-                              </button>
-                              {eventThreadId && (
-                                <button
-                                  type="button"
-                                  className="group-thread-filter-pill group-action-button rounded-full border border-line bg-raised px-2.5 py-0.5 text-xs text-muted-text hover:enabled:border-brand hover:enabled:text-ink"
-                                  aria-pressed={isFiltered}
-                                  onClick={() =>
-                                    setFilterThreadId((current) =>
-                                      current === eventThreadId ? "" : eventThreadId,
-                                    )
-                                  }
-                                >
-                                  {isFiltered ? "Show all" : "Filter to thread"}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                          {/* In Bubbles each run of prose sits in a bubble and every other block keeps the column's
-                              width, as in a chat with one assistant. The person's own bubbles sit at the trailing edge. */}
-                          {text.trim() ? (
-                            <MessageMarkdown
-                              text={text}
-                              bubbles={bubbles}
-                              messageId={event.event_id}
-                              inlineUi={isAssistant}
-                              readOnlyCards={isAssistant}
-                            />
-                          ) : null}
-                          {files.length > 0 && (
-                            <div
-                              className={cn(
-                                "group-message-files flex flex-col",
-                                bubbles && own && "items-end",
-                              )}
-                            >
-                              {files.map((file) => (
-                                <FileLink key={file.id} file={file} />
-                              ))}
-                            </div>
-                          )}
-                          <div
-                            className={cn(
-                              "group-message-actions mt-1 flex flex-wrap items-center gap-2 text-[0.8125rem]",
-                              bubbles && own && "justify-end",
-                            )}
-                            role="group"
-                            aria-label="Message actions"
-                          >
-                            {text.trim() && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="group-copy group-action-button inline-flex items-center gap-1 !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink phone:min-h-[44px]"
-                                  aria-label={copied ? "Copied" : "Copy message"}
-                                  onClick={() => void copyMessage(event.event_id, text)}
-                                >
-                                  <Icon name={copied ? "check" : "copy"} size={14} />
-                                  <span>{copied ? "Copied" : "Copy"}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className="group-quote group-action-button inline-flex items-center gap-1 !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink phone:min-h-[44px]"
-                                  aria-label={`Quote ${describe(event)}`}
-                                  disabled={busy || !!pending || !writable}
-                                  onClick={() => quoteMessage(text)}
-                                >
-                                  <Icon name="quote" size={14} />
-                                  <span>Quote</span>
-                                </button>
-                              </>
-                            )}
-                            {eventThreadId && (
-                              <button
-                                type="button"
-                                className="group-reply group-action-button !border-0 !px-1 !py-0.5 text-[0.8125rem] text-brand hover:enabled:bg-transparent hover:enabled:text-brand phone:min-h-[44px]"
-                                aria-label={`Reply in thread to ${describe(event)}`}
-                                disabled={busy || !!pending || !writable}
-                                onClick={() => {
-                                  setThreadId(eventThreadId);
-                                  setReplyToId(event.event_id);
-                                  field.current?.focus();
-                                }}
-                              >
-                                Reply in thread
-                              </button>
-                            )}
-                            {eventThreadId && (hasThreadReplies || isFiltered) && (
-                              <button
-                                type="button"
-                                className="group-view-thread group-action-button !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink phone:min-h-[44px]"
-                                aria-pressed={isFiltered}
-                                onClick={() =>
-                                  setFilterThreadId((current) =>
-                                    current === eventThreadId ? "" : eventThreadId,
-                                  )
-                                }
-                              >
-                                {isFiltered ? "Show all messages" : "View thread"}
-                              </button>
-                            )}
-                          </div>
-                        </article>
-                      );
-                    })}
+                    <GroupTranscript
+                      transcript={transcript}
+                      members={members}
+                      bots={bootstrap.bots}
+                      userId={bootstrap.user.id}
+                      bubbles={bubbles}
+                      threadRoots={threadRoots}
+                      threadCounts={threadCounts}
+                      replyToId={replyToId}
+                      filterThreadId={filterThreadId}
+                      foundEventId={foundEventId}
+                      copiedId={copiedId}
+                      composerDisabled={composerDisabled}
+                      onCopy={handleCopy}
+                      onQuote={handleQuote}
+                      onReplyInThread={handleReplyInThread}
+                      onOpenThread={handleOpenThread}
+                      onJumpToEvent={jumpToEvent}
+                    />
                     {more && (
                       <button className="group-more mt-3" onClick={() => void room.reload()}>
                         Load more messages
@@ -1057,7 +863,7 @@ function GroupRoomViewInner({
                         >
                           {working.map((line) => (
                             <li key={line.memberId}>
-                              {avatar(line.memberId)}
+                              {renderBotAvatar(bootstrap.bots, line.memberId)}
                               <span>
                                 <Shimmer text={line.sentence} />
                                 {line.round && <small>{line.round}</small>}
@@ -1075,7 +881,7 @@ function GroupRoomViewInner({
                     </p>
                   )
                 )}
-              </section>
+              </div>
             </div>
             {state && !atLatest && (
               <button
@@ -1096,161 +902,22 @@ function GroupRoomViewInner({
             )}
           </div>
           {state && (
-            <footer className="composer-area group-composer-area shrink-0">
-              <form
-                className="composer group-composer mx-auto w-full max-w-[860px] !grid-cols-[minmax(0,1fr)] ![grid-template-areas:'thread'_'input'_'lead'] [&_.composer-tools]:ml-0 [&_.composer-tools]:justify-between [&_.composer-tools]:justify-self-stretch [&_.composer-tools]:pt-0 [&_.composer-tools]:pr-1 [&_.composer-tools]:pb-0.5 [&_.composer-tools]:pl-2.5 [&_textarea]:max-h-[min(200px,30vh)]"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void send();
-                }}
-              >
-                {threadId && (
-                  <div
-                    className="group-thread m-0 mb-2 flex items-start justify-between gap-3 border-b border-line py-2 text-[0.8125rem] text-message-meta [grid-area:thread]"
-                    role="status"
-                  >
-                    <span className="min-w-0">
-                      <strong className="block text-ink">Replying in thread</strong>
-                      <small className="mt-1 line-clamp-2 text-[inherit]">
-                        {replyingTo ? describe(replyingTo) : "Earlier messages in this thread"}
-                      </small>
-                    </span>
-                    <button
-                      type="button"
-                      className="shrink-0 whitespace-nowrap !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-brand phone:min-h-[44px]"
-                      onClick={newTopic}
-                    >
-                      New topic
-                    </button>
-                  </div>
-                )}
-                <label className="sr-only" htmlFor="group-message">
-                  Message the group
-                </label>
-                {suggesting && (
-                  <ul
-                    className="mention-list absolute bottom-[calc(100%+6px)] left-0 z-5 m-0 max-h-[220px] min-w-[220px] max-w-[calc(100%-24px)] list-none overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-[0_10px_30px_#0003]"
-                    id={mentionList}
-                    role="listbox"
-                    aria-label="Assistants in this group"
-                  >
-                    {suggestions.map((member) => (
-                      <li
-                        key={member.member_id}
-                        id={`${mentionList}-${member.member_id}`}
-                        className="flex cursor-pointer items-baseline gap-2 rounded-lg px-2.5 py-2 text-sm aria-selected:bg-accent-soft [&_small]:text-muted-text"
-                        role="option"
-                        aria-selected={member === chosen}
-                        onPointerDown={(event) => event.preventDefault()}
-                        onClick={() => accept(member.handle)}
-                      >
-                        <strong>{member.display_name || member.profile}</strong>
-                        <small>@{member.handle}</small>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <textarea
-                  ref={field}
-                  id="group-message"
-                  rows={2}
-                  placeholder="Message the group"
-                  aria-describedby="group-status"
-                  value={pending?.text || draft}
-                  disabled={busy || !!pending || !writable}
-                  maxLength={GROUP_LIMITS.maxMessage}
-                  aria-autocomplete="list"
-                  aria-controls={suggesting ? mentionList : undefined}
-                  aria-activedescendant={
-                    suggesting && chosen ? `${mentionList}-${chosen.member_id}` : undefined
-                  }
-                  onChange={(event) => {
-                    saveDraft(event.target.value);
-                    findMention(event.target);
-                  }}
-                  onSelect={(event) => findMention(event.currentTarget)}
-                  onBlur={() => setMention(null)}
-                  onKeyDown={(event) => {
-                    if (imeKey(event.nativeEvent)) return;
-                    if (suggesting) {
-                      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                        event.preventDefault();
-                        setMentionIndex(
-                          (index) =>
-                            (Math.min(index, suggestions.length - 1) +
-                              (event.key === "ArrowDown" ? 1 : -1) +
-                              suggestions.length) %
-                            suggestions.length,
-                        );
-                        return;
-                      }
-                      // Plain Enter picks the member. Ctrl+Enter and Cmd+Enter are left to send, as they do everywhere.
-                      if (
-                        (event.key === "Enter" &&
-                          !event.shiftKey &&
-                          !event.ctrlKey &&
-                          !event.metaKey) ||
-                        event.key === "Tab"
-                      ) {
-                        event.preventDefault();
-                        if (chosen) accept(chosen.handle);
-                        return;
-                      }
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setMention(null);
-                        return;
-                      }
-                    }
-                    if (sendsOnKey(event.nativeEvent, enterSends)) {
-                      event.preventDefault();
-                      if (!busy && writable && draft.trim())
-                        event.currentTarget.form?.requestSubmit();
-                    }
-                  }}
-                  enterKeyHint={enterSends ? "send" : "enter"}
-                />
-                <div className="composer-tools flex items-center gap-1 justify-self-start [grid-area:lead]">
-                  <span
-                    id="group-status"
-                    role="status"
-                    className="group-status text-[0.8125rem] text-muted-text"
-                  >
-                    {status}
-                  </span>
-                  {pending ? (
-                    <div className="group-retry-actions flex flex-wrap gap-2">
-                      <button type="submit" className="primary" disabled={busy || !writable}>
-                        Retry same saved message
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          localStorage.removeItem(key);
-                          const restored = pending.text;
-                          setPending(null);
-                          setError("");
-                          saveDraft(restored);
-                        }}
-                      >
-                        Discard & edit
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="submit"
-                      className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
-                      aria-label={busy ? "Sending…" : "Send to group"}
-                      disabled={busy || !writable || !draft.trim()}
-                    >
-                      <Icon name="send" size={19} />
-                    </button>
-                  )}
-                </div>
-              </form>
-            </footer>
+            <GroupComposer
+              handleRef={composerRef}
+              storageKey={key}
+              members={members}
+              pending={pending}
+              busy={busy}
+              writable={writable}
+              status={status}
+              threadId={threadId}
+              replyingToLabel={replyingToLabel}
+              onSend={handleSend}
+              onNewTopic={handleNewTopic}
+              onDiscardPending={handleDiscardPending}
+              onStorageError={handleStorageError}
+              onAnnounce={announce}
+            />
           )}
         </>
       )}
@@ -1274,3 +941,549 @@ function GroupRoomViewInner({
     </div>
   );
 }
+
+interface GroupTranscriptProps {
+  transcript: TranscriptEntry[];
+  members: GroupMember[];
+  bots: Bot[];
+  userId: string;
+  bubbles: boolean;
+  threadRoots: Map<string, GroupEvent>;
+  threadCounts: Map<string, number>;
+  replyToId: string;
+  filterThreadId: string;
+  foundEventId: string | null;
+  copiedId: string | null;
+  composerDisabled: boolean;
+  onCopy: (eventId: string, text: string) => void;
+  onQuote: (text: string) => void;
+  onReplyInThread: (threadId: string, eventId: string) => void;
+  onOpenThread: (threadId: string) => void;
+  onJumpToEvent: (eventId: string) => void;
+}
+
+const GroupTranscript = memo(function GroupTranscript({
+  transcript,
+  members,
+  bots,
+  userId,
+  bubbles,
+  threadRoots,
+  threadCounts,
+  replyToId,
+  filterThreadId,
+  foundEventId,
+  copiedId,
+  composerDisabled,
+  onCopy,
+  onQuote,
+  onReplyInThread,
+  onOpenThread,
+  onJumpToEvent,
+}: GroupTranscriptProps) {
+  return (
+    <>
+      {transcript.map(({ event, previous }) => {
+        if (event.kind === "room.notice") {
+          const noticeText =
+            typeof event.payload.text === "string" ? event.payload.text.trim() : "";
+          return noticeText ? (
+            <p
+              className="group-assignment group-notice mx-3 my-2 text-[0.8125rem] text-message-meta"
+              key={event.event_id}
+              role="status"
+            >
+              {noticeText}
+            </p>
+          ) : null;
+        }
+        const handoff = assignmentText(event, members);
+        if (handoff !== null)
+          return (
+            <p
+              className="group-assignment mx-3 my-2 text-[0.8125rem] text-message-meta"
+              key={event.event_id}
+            >
+              {handoff}
+            </p>
+          );
+        const eventThreadId =
+          typeof event.payload.thread_id === "string" ? event.payload.thread_id : undefined;
+        const root = eventThreadId ? threadRoots.get(eventThreadId) : undefined;
+        const inThread = root && root.event_id !== event.event_id;
+        const member =
+          memberById(members, event.actor.id) || memberById(members, event.payload.member_id);
+        const routine = scheduledPost(event);
+        const own =
+          event.kind === "message.user" && (event.sender?.id || event.actor.id) === userId;
+        const text = typeof event.payload.text === "string" ? event.payload.text : "";
+        const files = groupEventFiles(event.payload);
+        const selected = replyToId === event.event_id;
+        const isFiltered = !!eventThreadId && filterThreadId === eventThreadId;
+        const hasThreadReplies = !!eventThreadId && (threadCounts.get(eventThreadId) ?? 0) > 1;
+        const isAssistant = event.kind === "message.member";
+        const copied = copiedId === event.event_id;
+        const label = describeEvent(event, members, userId);
+        return (
+          <article
+            className={cn(
+              "group-message rounded-lg border-b border-line px-[12px] py-[16px] data-[found]:rounded-xl data-[found]:motion-safe:animate-[message-found_2.4s_ease-out] data-[found]:motion-reduce:outline-3 data-[found]:motion-reduce:outline-brand data-[found]:motion-reduce:outline-offset-4",
+              bubbles && "border-b-0 py-[10px]",
+              own && "own",
+              own && (!bubbles || selected) && "bg-user",
+              own && bubbles && !selected && "bg-none",
+              selected &&
+                "selected bg-accent-soft shadow-[inset_3px_0_var(--accent)] outline-1 outline-brand",
+              own &&
+                bubbles &&
+                "[&_.reply-bubbles]:items-end [&_.reply-bubbles>.reply-bubble]:rounded-[18px] [&_.reply-bubbles>.reply-bubble]:bg-user [&_.reply-bubbles>.reply-bubble:not(:first-child)]:rounded-se-lg [&_.reply-bubbles>.reply-bubble:not(:last-child)]:rounded-ee-lg [&_.reply-bubbles>.reply-bubble:last-child]:rounded-ee-[4px] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:[--accent:#fff] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:bg-[var(--solid-fill)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble]:text-white [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_:not(pre)>code]:bg-black/22 [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:border-l-[color-mix(in_srgb,#fff_75%,transparent)] [.conversation-panel[data-own-bubble='solid']_&_.reply-bubble_blockquote]:text-inherit",
+            )}
+            key={event.event_id}
+            data-event-id={event.event_id}
+            data-message-id={event.event_id}
+            data-found={foundEventId === event.event_id ? "" : undefined}
+          >
+            <div
+              className={cn(
+                "message-attribution flex justify-between gap-3 text-sm text-ink [&_time]:text-xs [&_time]:font-normal [&_time]:text-muted-text",
+                bubbles && "mb-1.5 justify-start",
+                bubbles && own && "justify-end",
+              )}
+            >
+              <span className="group-speaker flex min-w-0 items-center gap-2">
+                {isAssistant && renderBotAvatar(bots, member?.member_id)}
+                <strong>{eventAuthor(event, members, userId)}</strong>
+                {routine && (
+                  <span className="group-routine-tag rounded-full border border-line px-2 py-0 text-xs font-semibold text-muted-text">
+                    {routine.failed ? "Routine failed" : "Routine"}
+                  </span>
+                )}
+              </span>
+              <When value={event.created_at * 1000} />
+            </div>
+            {inThread && previous?.payload.thread_id !== event.payload.thread_id && (
+              <div
+                className={cn(
+                  "group-thread-header mb-1.5 flex flex-wrap items-center gap-2",
+                  bubbles && own && "justify-end",
+                )}
+              >
+                <button
+                  type="button"
+                  className="group-thread-context group-action-button cursor-pointer !border-0 !border-l-2 !border-l-brand !bg-transparent !py-0.5 !pr-1 !pl-2.5 text-left text-[0.8125rem] text-message-meta hover:enabled:text-ink coarse:min-h-[44px]"
+                  onClick={() => onJumpToEvent(root.event_id)}
+                >
+                  In thread with {describeEvent(root, members, userId)}
+                </button>
+                {eventThreadId && (
+                  <button
+                    type="button"
+                    className="group-thread-filter-pill group-action-button rounded-full border border-line bg-raised px-2.5 py-0.5 text-xs text-muted-text hover:enabled:border-brand hover:enabled:text-ink coarse:min-h-[44px]"
+                    aria-pressed={isFiltered}
+                    onClick={() => onOpenThread(eventThreadId)}
+                  >
+                    {isFiltered ? "Show all" : "Filter to thread"}
+                  </button>
+                )}
+              </div>
+            )}
+            {/* In Bubbles each run of prose sits in a bubble and every other block keeps the column's
+                width, as in a chat with one assistant. The person's own bubbles sit at the trailing edge. */}
+            {text.trim() ? (
+              <MessageMarkdown
+                text={text}
+                bubbles={bubbles}
+                messageId={event.event_id}
+                inlineUi={isAssistant}
+                readOnlyCards={isAssistant}
+              />
+            ) : null}
+            {files.length > 0 && (
+              <div
+                className={cn("group-message-files flex flex-col", bubbles && own && "items-end")}
+              >
+                {files.map((file) => (
+                  <FileLink key={file.id} file={file} />
+                ))}
+              </div>
+            )}
+            <div
+              className={cn(
+                "group-message-actions mt-1 flex flex-wrap items-center gap-2 text-[0.8125rem]",
+                bubbles && own && "justify-end",
+              )}
+              role="group"
+              aria-label="Message actions"
+            >
+              {text.trim() && (
+                <>
+                  <button
+                    type="button"
+                    className="group-copy group-action-button inline-flex items-center gap-1 !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:min-h-[44px] coarse:min-w-[44px] phone:min-h-[44px]"
+                    aria-label={copied ? "Copied" : "Copy message"}
+                    onClick={() => onCopy(event.event_id, text)}
+                  >
+                    <Icon name={copied ? "check" : "copy"} size={14} />
+                    <span>{copied ? "Copied" : "Copy"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="group-quote group-action-button inline-flex items-center gap-1 !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:min-h-[44px] coarse:min-w-[44px] phone:min-h-[44px]"
+                    aria-label={`Quote ${label}`}
+                    disabled={composerDisabled}
+                    onClick={() => onQuote(text)}
+                  >
+                    <Icon name="quote" size={14} />
+                    <span>Quote</span>
+                  </button>
+                </>
+              )}
+              {eventThreadId && (
+                <button
+                  type="button"
+                  className="group-reply group-action-button !border-0 !px-1 !py-0.5 text-[0.8125rem] text-brand hover:enabled:bg-transparent hover:enabled:text-brand coarse:min-h-[44px] phone:min-h-[44px]"
+                  aria-label={`Reply in thread to ${label}`}
+                  disabled={composerDisabled}
+                  onClick={() => onReplyInThread(eventThreadId, event.event_id)}
+                >
+                  Reply in thread
+                </button>
+              )}
+              {eventThreadId && (hasThreadReplies || isFiltered) && (
+                <button
+                  type="button"
+                  className="group-view-thread group-action-button !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:min-h-[44px] phone:min-h-[44px]"
+                  aria-pressed={isFiltered}
+                  onClick={() => onOpenThread(eventThreadId)}
+                >
+                  {isFiltered ? "Show all messages" : "View thread"}
+                </button>
+              )}
+            </div>
+          </article>
+        );
+      })}
+    </>
+  );
+});
+
+interface GroupComposerProps {
+  handleRef: RefObject<GroupComposerHandle | null>;
+  storageKey: string;
+  members: GroupMember[];
+  pending: PendingMessage | null;
+  busy: boolean;
+  writable: boolean;
+  status: string;
+  threadId: string;
+  replyingToLabel: string;
+  onSend: (draftText: string) => void;
+  onNewTopic: () => void;
+  onDiscardPending: () => void;
+  onStorageError: (message: string) => void;
+  onAnnounce: (text: string) => void;
+}
+
+const GroupComposer = memo(function GroupComposer({
+  handleRef,
+  storageKey,
+  members,
+  pending,
+  busy,
+  writable,
+  status,
+  threadId,
+  replyingToLabel,
+  onSend,
+  onNewTopic,
+  onDiscardPending,
+  onStorageError,
+  onAnnounce,
+}: GroupComposerProps) {
+  const [draft, setDraft] = useState(() => saved<string>(`${storageKey}:draft`) || "");
+  // Typing @ offers the room's assistants by handle or name.
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionList = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<number | null>(null);
+  const draftRef = useRef(draft);
+  const draftDirty = useRef(false);
+  const draftTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const mentionStart = useRef<number | undefined>(undefined);
+  const keyRef = useRef(storageKey);
+  useInsertionEffect(() => {
+    keyRef.current = storageKey;
+  });
+  // On a touch screen with no mouse or trackpad, Return starts a new line. Ctrl+Enter and Cmd+Enter
+  // send everywhere. See enter-key.ts.
+  const enterSends = useEnterSends();
+  const writeDraftNow = useCallback(
+    (targetKey: string, text: string) => {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = undefined;
+      draftDirty.current = false;
+      try {
+        if (text) {
+          localStorage.setItem(`${targetKey}:draft`, JSON.stringify(text));
+        } else {
+          localStorage.removeItem(`${targetKey}:draft`);
+        }
+      } catch {
+        onStorageError("This browser cannot save your group draft.");
+      }
+    },
+    [onStorageError],
+  );
+  const scheduleDraft = useCallback(
+    (text: string) => {
+      draftRef.current = text;
+      draftDirty.current = true;
+      setDraft(text);
+      clearTimeout(draftTimer.current);
+      draftTimer.current = setTimeout(() => {
+        writeDraftNow(keyRef.current, draftRef.current);
+      }, DRAFT_SAVE_MS);
+    },
+    [writeDraftNow],
+  );
+  const saveDraftImmediate = useCallback(
+    (text: string) => {
+      draftRef.current = text;
+      setDraft(text);
+      writeDraftNow(keyRef.current, text);
+    },
+    [writeDraftNow],
+  );
+  const clearDraft = useCallback(() => {
+    clearTimeout(draftTimer.current);
+    draftTimer.current = undefined;
+    draftDirty.current = false;
+    draftRef.current = "";
+    setDraft("");
+    try {
+      localStorage.removeItem(`${keyRef.current}:draft`);
+    } catch {
+      // Nothing to clear when browser storage is unavailable.
+    }
+  }, []);
+  useEffect(() => {
+    const activeKey = storageKey;
+    const flush = () => {
+      if (!draftDirty.current) return;
+      writeDraftNow(activeKey, draftRef.current);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [storageKey, writeDraftNow]);
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      focus: () => field.current?.focus(),
+      quote: (text: string) => {
+        const quoted = `${quoteBlock(text)}\n\n`;
+        const current = draftRef.current;
+        const next = current.trim() ? `${current.trimEnd()}\n\n${quoted}` : quoted;
+        caret.current = next.length;
+        scheduleDraft(next);
+        onAnnounce("Quoted in your message.");
+        requestAnimationFrame(() => {
+          const input = field.current ?? document.getElementById("group-message");
+          if (input instanceof HTMLTextAreaElement) {
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+          }
+        });
+      },
+      clearDraft,
+    }),
+    [clearDraft, onAnnounce, scheduleDraft],
+  );
+  const suggestions = mention ? matchMembers(members, mention.query) : [];
+  const suggesting = suggestions.length > 0;
+  const chosen = suggestions[Math.min(mentionIndex, suggestions.length - 1)];
+  const closeMention = () => {
+    mentionStart.current = undefined;
+    setMention(null);
+  };
+  const findMention = (input: HTMLTextAreaElement) => {
+    const found =
+      input.selectionStart === input.selectionEnd
+        ? mentionAt(input.value, input.selectionStart)
+        : null;
+    if (found?.start !== mentionStart.current) {
+      mentionStart.current = found?.start;
+      setMentionIndex(0);
+    }
+    setMention((current) =>
+      current?.start === found?.start && current?.query === found?.query ? current : found,
+    );
+  };
+  const accept = (handle: string) => {
+    if (!mention) return;
+    const next = insertMention(draftRef.current, mention, handle);
+    caret.current = next.caret;
+    scheduleDraft(next.text);
+    closeMention();
+  };
+  useLayoutEffect(() => {
+    if (caret.current === null || !field.current) return;
+    field.current.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  }, [draft]);
+  return (
+    <footer className="composer-area group-composer-area shrink-0">
+      <form
+        className="composer group-composer mx-auto w-full max-w-[860px] !grid-cols-[minmax(0,1fr)] ![grid-template-areas:'thread'_'input'_'lead'] [&_.composer-tools]:ml-0 [&_.composer-tools]:justify-between [&_.composer-tools]:justify-self-stretch [&_.composer-tools]:pt-0 [&_.composer-tools]:pr-1 [&_.composer-tools]:pb-0.5 [&_.composer-tools]:pl-2.5 [&_textarea]:max-h-[min(200px,30vh)]"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSend(draftRef.current);
+        }}
+      >
+        {threadId && (
+          <div
+            className="group-thread m-0 mb-2 flex items-start justify-between gap-3 border-b border-line py-2 text-[0.8125rem] text-message-meta [grid-area:thread]"
+            role="status"
+          >
+            <span className="min-w-0">
+              <strong className="block text-ink">Replying in thread</strong>
+              <small className="mt-1 line-clamp-2 text-[inherit]">
+                {replyingToLabel || "Earlier messages in this thread"}
+              </small>
+            </span>
+            <button
+              type="button"
+              className="shrink-0 whitespace-nowrap !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-brand phone:min-h-[44px]"
+              onClick={onNewTopic}
+            >
+              New topic
+            </button>
+          </div>
+        )}
+        <label className="sr-only" htmlFor="group-message">
+          Message the group
+        </label>
+        {suggesting && (
+          <ul
+            className="mention-list absolute bottom-[calc(100%+6px)] left-0 z-5 m-0 max-h-[220px] min-w-[220px] max-w-[calc(100%-24px)] list-none overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-[0_10px_30px_#0003]"
+            id={mentionList}
+            role="listbox"
+            aria-label="Assistants in this group"
+          >
+            {suggestions.map((member) => (
+              <li
+                key={member.member_id}
+                id={`${mentionList}-${member.member_id}`}
+                className="flex cursor-pointer items-baseline gap-2 rounded-lg px-2.5 py-2 text-sm aria-selected:bg-accent-soft [&_small]:text-muted-text"
+                role="option"
+                aria-selected={member === chosen}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => accept(member.handle)}
+              >
+                <strong>{member.display_name || member.profile}</strong>
+                <small>@{member.handle}</small>
+              </li>
+            ))}
+          </ul>
+        )}
+        <textarea
+          ref={field}
+          id="group-message"
+          rows={2}
+          placeholder="Message the group"
+          aria-describedby="group-status"
+          value={pending?.text || draft}
+          disabled={busy || !!pending || !writable}
+          maxLength={GROUP_LIMITS.maxMessage}
+          aria-autocomplete="list"
+          aria-controls={suggesting ? mentionList : undefined}
+          aria-activedescendant={
+            suggesting && chosen ? `${mentionList}-${chosen.member_id}` : undefined
+          }
+          onChange={(event) => {
+            scheduleDraft(event.target.value);
+            findMention(event.target);
+          }}
+          onSelect={(event) => findMention(event.currentTarget)}
+          onBlur={closeMention}
+          onKeyDown={(event) => {
+            if (imeKey(event.nativeEvent)) return;
+            if (suggesting) {
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                setMentionIndex(
+                  (index) =>
+                    (Math.min(index, suggestions.length - 1) +
+                      (event.key === "ArrowDown" ? 1 : -1) +
+                      suggestions.length) %
+                    suggestions.length,
+                );
+                return;
+              }
+              // Plain Enter picks the member. Ctrl+Enter and Cmd+Enter are left to send, as they do everywhere.
+              if (
+                (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) ||
+                event.key === "Tab"
+              ) {
+                event.preventDefault();
+                if (chosen) accept(chosen.handle);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                closeMention();
+                return;
+              }
+            }
+            if (sendsOnKey(event.nativeEvent, enterSends)) {
+              event.preventDefault();
+              if (!busy && writable && draftRef.current.trim())
+                event.currentTarget.form?.requestSubmit();
+            }
+          }}
+          enterKeyHint={enterSends ? "send" : "enter"}
+        />
+        <div className="composer-tools flex items-center gap-1 justify-self-start [grid-area:lead]">
+          <span
+            id="group-status"
+            role="status"
+            className="group-status text-[0.8125rem] text-muted-text"
+          >
+            {status}
+          </span>
+          {pending ? (
+            <div className="group-retry-actions flex flex-wrap gap-2">
+              <button type="submit" className="primary" disabled={busy || !writable}>
+                Retry same saved message
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  const restored = pending.text;
+                  onDiscardPending();
+                  saveDraftImmediate(restored);
+                }}
+              >
+                Discard & edit
+              </button>
+            </div>
+          ) : (
+            <button
+              type="submit"
+              className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
+              aria-label={busy ? "Sending…" : "Send to group"}
+              disabled={busy || !writable || !draft.trim()}
+            >
+              <Icon name="send" size={19} />
+            </button>
+          )}
+        </div>
+      </form>
+    </footer>
+  );
+});

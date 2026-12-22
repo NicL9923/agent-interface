@@ -285,6 +285,7 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
     const stream = openManagedStream({
       path: "/events",
       onChange: () => {
+        groupsChanged();
         void refresh();
       },
       named: {

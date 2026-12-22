@@ -27,7 +27,7 @@ function release(name: string, version: string) {
   writeFileSync(join(dir, ".bun-version"), `${version}\n`);
   writeFileSync(
     join(dir, "scripts", "bun-service-check.mjs"),
-    "console.log(`checked ${process.argv[2]} in ${process.cwd()}`);\n",
+    "console.log(`checked ${process.argv.slice(2).join(' ')} in ${process.cwd()}`);\n",
   );
   const bunDir = join(appBase, "runtime", `bun-v${version}`);
   mkdirSync(bunDir, { recursive: true });
@@ -84,6 +84,9 @@ it("launches the terminal supervisor with the pinned Bun from /", () => {
     workspace,
   ];
   point(next);
+  expect(launch("check-terminal", [], workspace).stdout.trim()).toBe(
+    `checked --server-only ${appBase}/runtime/bun-v1.5.0/bun in ${next}`,
+  );
   expect(launch("check", [], workspace).stdout.trim()).toBe(
     `checked ${appBase}/runtime/bun-v1.5.0/bun in ${next}`,
   );
@@ -133,7 +136,9 @@ it("refuses an unknown mode", () => {
   point(release("release-one", "1.4.5"));
   const result = launch("start");
   expect(result.status).toBe(2);
-  expect(result.stderr).toContain("Usage: bun-launch.sh check|run|terminal [args...]");
+  expect(result.stderr).toContain(
+    "Usage: bun-launch.sh check|check-terminal|run|terminal [args...]",
+  );
 });
 
 it("fails when the release's pinned Bun is not installed", () => {

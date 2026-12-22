@@ -95,7 +95,9 @@ fs.copyFileSync(src, remotePath);
       `#!/usr/bin/env node
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
-const rest = process.argv.slice(3);
+const rest = process.argv.slice(2);
+if (rest[0] === "--") rest.shift();
+rest.shift(); // host
 const env = { ...process.env, PATH: ${JSON.stringify(binDir)} + ${JSON.stringify(delimiter)} + process.env.PATH };
 delete env.SSH_CONNECTION;
 delete env.SSH_CLIENT;
@@ -324,5 +326,197 @@ fi
       encoding: "utf8",
     });
     expect(result.status).toBe(2);
+  });
+
+  it("rejects unsafe --host and --remote-root values before invoking ssh or scp", () => {
+    const badHost = spawnSync(TSX_BIN, [DEPLOY_SCRIPT, "--host=-oProxyCommand=bad"], {
+      encoding: "utf8",
+    });
+    expect(badHost.status).toBe(2);
+    expect(badHost.stderr).toContain("--host");
+
+    const badRoot = spawnSync(TSX_BIN, [DEPLOY_SCRIPT, "--remote-root", "relative/path"], {
+      encoding: "utf8",
+    });
+    expect(badRoot.status).toBe(2);
+    expect(badRoot.stderr).toContain("--remote-root");
+
+    const metacharRoot = spawnSync(TSX_BIN, [DEPLOY_SCRIPT, "--remote-root", "/tmp/a;rm"], {
+      encoding: "utf8",
+    });
+    expect(metacharRoot.status).toBe(2);
+    expect(metacharRoot.stderr).toContain("--remote-root");
+  });
+
+  it("parses app.env safely with parseEnv, resolves relative paths against PREV, and aborts pre-swap on backup failure", () => {
+    const env = installFakes('{"ok":true}');
+    const sharedDir = join(remoteRoot, "shared");
+    const toolsDir = join(prevRelease, ".agents", "tools");
+    mkdirSync(sharedDir, { recursive: true });
+    mkdirSync(toolsDir, { recursive: true });
+    const marker = join(tmp, "shell-executed");
+    const backupLog = join(tmp, "backup-args.json");
+    writeFileSync(
+      join(sharedDir, "app.env"),
+      `APP_DATABASE=data/app.sqlite\nAPP_BACKUP_DIR=backups\nEXTRA=$(touch ${marker})\n`,
+      "utf8",
+    );
+    writeFileSync(
+      join(toolsDir, "backup-app.mjs"),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(backupLog)}, JSON.stringify(process.argv.slice(2)));
+process.exit(process.env.FAIL_BACKUP ? 1 : 0);
+`,
+      "utf8",
+    );
+
+    const args = deployArgs().filter((arg) => arg !== "--skip-backup");
+    const okResult = spawnSync(TSX_BIN, args, { env, encoding: "utf8" });
+    expect(okResult.status, okResult.stdout + okResult.stderr).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(JSON.parse(readFileSync(backupLog, "utf8"))).toEqual([
+      join(realpathSync(prevRelease), "data", "app.sqlite"),
+      join(realpathSync(prevRelease), "backups"),
+    ]);
+
+    const failEnv = { ...env, FAIL_BACKUP: "1" };
+    const swappedToolsDir = join(realpathSync(join(remoteRoot, "current")), ".agents", "tools");
+    mkdirSync(swappedToolsDir, { recursive: true });
+    writeFileSync(
+      join(swappedToolsDir, "backup-app.mjs"),
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(backupLog)}, JSON.stringify(process.argv.slice(2)));
+process.exit(process.env.FAIL_BACKUP ? 1 : 0);
+`,
+      "utf8",
+    );
+    const beforeReleases = readdirSync(join(remoteRoot, "releases")).sort();
+    const beforeCurrent = readlinkSync(join(remoteRoot, "current"));
+    const failResult = spawnSync(TSX_BIN, args, { env: failEnv, encoding: "utf8" });
+    expect(failResult.status).not.toBe(0);
+    expect(readlinkSync(join(remoteRoot, "current"))).toBe(beforeCurrent);
+    expect(readdirSync(join(remoteRoot, "releases")).sort()).toEqual(beforeReleases);
+  });
+
+  it("removes the failed release directory after rollback restart succeeds", () => {
+    const env = { ...installFakes('{"ok":false}'), HEALTH_AFTER_ROLLBACK: "1" };
+    makeExecutable(join(binDir, "sleep"), "#!/usr/bin/env bash\nexit 0\n");
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status).toBe(1);
+    expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+    expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+    expect(readdirSync(remoteRoot)).not.toContain("current.next");
+    expect(readdirSync(remoteRoot)).not.toContain("current.rollback");
+  });
+
+  it("cleans up current.next and the staged release if mv fails before SWAPPED=1", () => {
+    const env = installFakes('{"ok":true}');
+    const realMv = execFileSync("which", ["mv"], { encoding: "utf8" }).trim();
+    makeExecutable(
+      join(binDir, "mv"),
+      `#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == */current.next ]]; then
+    echo "simulated mv failure" >&2
+    exit 1
+  fi
+done
+exec ${JSON.stringify(realMv)} "$@"
+`,
+    );
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status).not.toBe(0);
+    expect(realpathSync(join(remoteRoot, "current"))).toBe(realpathSync(prevRelease));
+    expect(readdirSync(join(remoteRoot, "releases"))).toEqual(["release-prev"]);
+    expect(readdirSync(remoteRoot)).not.toContain("current.next");
+    expect(restartCount()).toBe(0);
+  });
+
+  it("ignores broken symlinks and non-directories while pruning old releases", () => {
+    const env = installFakes('{"ok":true}');
+    const oldDir = join(remoteRoot, "releases", "release-old-1");
+    mkdirSync(oldDir, { recursive: true });
+    execFileSync("touch", ["-t", "202001010000", oldDir]);
+    symlinkSync(join(tmp, "does-not-exist"), join(remoteRoot, "releases", "broken-link"));
+    symlinkSync(prevRelease, join(remoteRoot, "releases", "alias-link"));
+    writeFileSync(join(remoteRoot, "releases", "README.txt"), "note\n", "utf8");
+
+    const result = spawnSync(TSX_BIN, [...deployArgs(), "--keep-releases", "2"], {
+      env,
+      encoding: "utf8",
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const remaining = readdirSync(join(remoteRoot, "releases")).sort();
+    expect(remaining).toContain("release-prev");
+    expect(remaining).toContain("broken-link");
+    expect(remaining).toContain("alias-link");
+    expect(remaining).toContain("README.txt");
+    expect(remaining).not.toContain("release-old-1");
+  });
+
+  it("prefers the Node binary matching .node-version under runtime/ without hardcoding node-v26*", () => {
+    writeFileSync(join(repo, ".node-version"), "28.1.0\n", "utf8");
+    execFileSync("git", ["add", ".node-version"], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "add node-version"], { cwd: repo });
+
+    const realNode = process.execPath;
+    const node28Bin = join(remoteRoot, "runtime", "node-v28.1.0", "bin");
+    const node24Bin = join(remoteRoot, "runtime", "node-v24.0.0", "bin");
+    mkdirSync(node28Bin, { recursive: true });
+    mkdirSync(node24Bin, { recursive: true });
+    makeExecutable(
+      join(node28Bin, "node"),
+      `#!/usr/bin/env bash
+echo "node-28" >> ${JSON.stringify(logFile)}
+exec ${JSON.stringify(realNode)} "$@"
+`,
+    );
+    makeExecutable(
+      join(node24Bin, "node"),
+      `#!/usr/bin/env bash
+echo "node-24" >> ${JSON.stringify(logFile)}
+exec ${JSON.stringify(realNode)} "$@"
+`,
+    );
+
+    const env = installFakes('{"ok":true}');
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const calls = readFileSync(logFile, "utf8");
+    expect(calls).toContain("node-28");
+    expect(calls).not.toContain("node-24");
+  });
+
+  it("cleans up the staged tarball on any pre-script SSH failure, not just exit 75", () => {
+    const env = installFakes('{"ok":true}');
+    // Fail the remote lock command with exit 127 (e.g. flock missing on remote host).
+    makeExecutable(
+      join(binDir, "flock"),
+      `#!/usr/bin/env bash
+echo "flock unavailable" >&2
+exit 127
+`,
+    );
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status).toBe(127);
+    expect(readdirSync(join(remoteRoot, "staging"))).toEqual([]);
+  });
+
+  it("cleans up a partially staged tarball if scp fails", () => {
+    const env = installFakes('{"ok":true}');
+    makeExecutable(
+      join(binDir, "scp"),
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const dst = process.argv[process.argv.length - 1];
+const remotePath = dst.slice(dst.indexOf(":") + 1);
+fs.writeFileSync(remotePath, "partial");
+process.stderr.write("scp connection reset\\n");
+process.exit(1);
+`,
+    );
+    const result = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+    expect(result.status).not.toBe(0);
+    expect(readdirSync(join(remoteRoot, "staging"))).toEqual([]);
   });
 });

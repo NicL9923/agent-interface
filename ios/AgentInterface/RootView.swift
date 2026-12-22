@@ -188,7 +188,7 @@ struct RootView: View {
         pushed(root).navigationDestination(for: HomeRoute.self) { pushed($0) }
       }.id(root)
     } else if destination == .room, let room = openedRoom {
-      GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false).id(room.id)
+      GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id)
     } else if let bot = store.bot {
       ConversationView(bot: bot, edit: { settingsBot = bot }).id(bot.id)
     } else if store.bootstrap?.bots.isEmpty == true {
@@ -269,6 +269,17 @@ struct RootView: View {
     destination = .room
     path = [.room]; compactColumn = .detail
   }
+  /// Leaves an archived room and rereads the household catalog so it disappears from home.
+  private func archived(_ id: String) {
+    if openedRoom?.id == id { openedRoom = nil }
+    if store.openGroupRoomId == id { store.openGroupRoomId = nil }
+    path.removeAll { $0 == .room }
+    if destination == .room {
+      destination = .conversation
+      compactColumn = .sidebar
+    }
+    Task { await store.refreshGroups() }
+  }
   private func accountChanged() {
     discovery = DiscoverySession()
     openedRoom = nil
@@ -300,7 +311,7 @@ struct RootView: View {
     switch route {
     case .today: today
     case .outputs: OutputsView().id(store.publishableScope)
-    case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false).id(room.id) }
+    case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id) }
     case .search: DiscoveryView(session: discovery).id(ObjectIdentifier(discovery))
     case .chat:
       if let bot = store.bot {

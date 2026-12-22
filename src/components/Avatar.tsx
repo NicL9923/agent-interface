@@ -1,4 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  memo,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { stateLabels } from "../shared/activity-sentence";
 import {
   wispVariants,
@@ -181,22 +189,75 @@ function wispOpticalScale(size: number): number {
   return 1;
 }
 
-function useReducedMotionPref(force = false) {
-  const [prefers, setPrefers] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
   );
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+}
+
+const reducedMotionListeners = new Set<() => void>();
+let reducedMotionCleanup: (() => void) | null = null;
+
+function subscribeReducedMotion(listener: () => void): () => void {
+  reducedMotionListeners.add(listener);
+  if (
+    reducedMotionListeners.size === 1 &&
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function"
+  ) {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setPrefers(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
+    const notify = () => {
+      for (const fn of reducedMotionListeners) fn();
+    };
+    media.addEventListener("change", notify);
+    reducedMotionCleanup = () => {
+      media.removeEventListener("change", notify);
+    };
+  }
+  return () => {
+    reducedMotionListeners.delete(listener);
+    if (reducedMotionListeners.size === 0 && reducedMotionCleanup) {
+      reducedMotionCleanup();
+      reducedMotionCleanup = null;
+    }
+  };
+}
+
+function useReducedMotionPref(force = false) {
+  const prefers = useSyncExternalStore(subscribeReducedMotion, prefersReducedMotion, () => false);
   return force || prefers;
+}
+
+type VisibilityListener = (visible: boolean) => void;
+const visibilityListeners = new WeakMap<Element, VisibilityListener>();
+let sharedVisibilityObserver: IntersectionObserver | null = null;
+let observedCount = 0;
+
+function observeVisibility(element: Element, listener: VisibilityListener): () => void {
+  if (typeof IntersectionObserver === "undefined") return () => {};
+  if (!sharedVisibilityObserver) {
+    sharedVisibilityObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const notify = visibilityListeners.get(entry.target);
+        notify?.(entry.isIntersecting);
+      }
+    });
+  }
+  const observer = sharedVisibilityObserver;
+  visibilityListeners.set(element, listener);
+  observedCount++;
+  observer.observe(element);
+  return () => {
+    visibilityListeners.delete(element);
+    observer.unobserve?.(element);
+    observedCount = Math.max(0, observedCount - 1);
+    if (observedCount === 0 && sharedVisibilityObserver === observer) {
+      observer.disconnect();
+      sharedVisibilityObserver = null;
+    }
+  };
 }
 
 /** Trails from the current pose, or residual trails still sweeping after a change. */
@@ -305,7 +366,7 @@ function renderSparks(
   return nodes;
 }
 
-export function Avatar({
+export const Avatar = memo(function Avatar({
   avatar = defaultAvatar,
   state = "idle",
   size = 48,
@@ -333,16 +394,6 @@ export function Avatar({
   const wrapper = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(true);
   const [boopTick, setBoopTick] = useState(0);
-  useEffect(() => {
-    const element = wrapper.current;
-    if (!element || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver((entries) => {
-      const entry = entries.at(-1);
-      if (entry) setVisible(entry.isIntersecting);
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
   const reduce = useReducedMotionPref(reducedMotion);
   const darkSurface = useDarkSurface();
   const id = useId().replace(/:/g, "");
@@ -351,6 +402,17 @@ export function Avatar({
   const owner = motionOwner(botId, name, id);
   const vibe = avatar.mode === "portrait" ? undefined : avatar.vibe;
   const vibeSettings = vibeConfig(vibe);
+  const needsVisibility = !(
+    reduce ||
+    avatar.mode === "portrait" ||
+    frozenStates.includes(state) ||
+    vibeSettings.still
+  );
+  useEffect(() => {
+    const element = wrapper.current;
+    if (!needsVisibility || !element) return;
+    return observeVisibility(element, setVisible);
+  }, [needsVisibility]);
   const rawPlan = ownerPlan(owner);
   const basePlan: MotionPlan = { ...rawPlan, tempo: vibeTempo(rawPlan.tempo, vibe) };
   const initialClock = {
@@ -417,6 +479,11 @@ export function Avatar({
         carrySweep: 0,
         boopAt: null,
       };
+      setSnapshot({
+        motion: motion.current,
+        expression: expression.current,
+        morph: morph.current,
+      });
       return;
     }
     const owned = ownerPlan(owner);
@@ -1377,7 +1444,7 @@ export function Avatar({
       {showState && <span className="avatar-caption">{statusLabel}</span>}
     </span>
   );
-}
+});
 
 /** Small held props, drawn in avatar units in front of the body. */
 function PropArt({ prop, t, grow }: { prop: AvatarProp; t: number; grow: number }) {

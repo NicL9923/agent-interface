@@ -114,8 +114,8 @@ export class Roster {
   note(bots: unknown) {
     if (!Array.isArray(bots)) return;
     this.latest = bots as Bot[];
-    // A runtime with no harness to run them reports every assistant disconnected; it proves nothing.
-    if (!bots.some((bot) => bot?.activity !== "disconnected")) return;
+    // A non-empty roster where every assistant is disconnected proves nothing; an empty roster clears stale entries.
+    if (bots.length > 0 && bots.every((bot) => bot?.activity === "disconnected")) return;
     this.bots = bots;
     this.at = Date.now();
     this.store?.presentations.rememberNames(bots as Bot[]);
@@ -152,13 +152,14 @@ export class Roster {
     if (this.fresh() && this.bots!.some((bot) => bot.id === botId)) return true;
     if (typeof this.runtime.listBots !== "function") return true;
     await this.refresh();
+    if (this.latest?.length === 0) return false;
     if (this.listed(botId)) return true;
     return !this.latest && !!this.store?.presentations.nameHistory().has(botId);
   }
   /** True only when the runtime's current roster has it. */
   async has(botId: string) {
     if (typeof this.runtime.listBots === "function") await this.refresh();
-    return !!this.bots?.some((bot) => bot.id === botId);
+    return !!(this.latest ?? this.bots)?.some((bot) => bot.id === botId);
   }
   /** Each assistant's current and earlier names. */
   async names() {

@@ -117,6 +117,12 @@ export async function createApp(
     routerOptions: { maxParamLength: 8192 },
   });
   installShutdown(app);
+  const preCloseHandlers: (() => void | Promise<void>)[] = [];
+  // Run before @fastify/websocket closes sockets with no code or reason, so direct listeners
+  // stop accepting first and WebSocket clients receive explicit 1001 restart close frames.
+  app.addHook("preClose", async () => {
+    for (const drain of preCloseHandlers) await drain();
+  });
   installRequestLog(app);
   // Every registered route, so tests can prove each one is gated rather than sample a few.
   const routes: { method: string; url: string }[] = [];
@@ -155,6 +161,7 @@ export async function createApp(
       app.log,
       options.directAddresses,
     );
+  if (directRoutes) preCloseHandlers.push(() => directRoutes.stopAccepting());
   apiRoute(app, "GET /native/routes", {}, async () => ({ routes: directRoutes?.routes() ?? [] }));
   installClientErrorRoutes(app);
   const canManageIntegrations = (req: FastifyRequest) =>
@@ -174,8 +181,10 @@ export async function createApp(
     canManageHousehold: canManageIntegrations,
   });
   const terminals = options.terminals ?? new SystemTerminal(config.computerTerminal);
-  await installComputerRoutes(app, config, store, runtime, terminals);
+  const computer = await installComputerRoutes(app, config, store, runtime, terminals);
+  preCloseHandlers.push(() => computer.beginClose());
   const macs = installMacLink(app, config, store);
+  preCloseHandlers.push(() => macs.close());
   await installExperienceRoutes(app, runtime, store, roster);
   await installDiscoveryRoutes(app, runtime, store, roster);
   await installAccountUsageRoutes(app, runtime, store, {
@@ -248,7 +257,7 @@ export async function createApp(
   installTaskRoutes(app, { runtime, store });
   installConfirmationRoutes(app, { runtime, store });
   installDeliverableRoutes(app, { runtime, store, roster });
-  installChannelRoutes(app, { runtime, store, roster });
+  installChannelRoutes(app, { runtime, store, roster, directory });
   // The worker owns the aggregate so a push and this read agree; handlers run after it exists.
   installPushRoutes(app, { config, runtime, store, live: () => worker.live });
   // Universal links and Handoff for the iOS app, whose bundle ID is the APNs topic. Only chat and Today

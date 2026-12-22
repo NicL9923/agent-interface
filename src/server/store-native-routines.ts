@@ -618,12 +618,30 @@ export class NativeRoutineRepository {
     return rows.find((row) => row.outputText?.trim())?.outputText ?? undefined;
   }
 
-  listRuns(routineId: string, sinceMs?: number): NativeRoutineRun[] {
+  listRuns(routineId: string, sinceMs?: number, limit = 100): NativeRoutineRun[] {
+    const sinceClause = sinceMs === undefined ? "" : " AND started_at>=?";
     const statement = this.db.prepare(`SELECT ${runColumns} FROM native_routine_runs
-      WHERE routine_id=?${sinceMs === undefined ? "" : " AND started_at>=?"}
+      WHERE routine_id=?${sinceClause}
+        AND (
+          id IN (
+            SELECT id FROM native_routine_runs
+            WHERE routine_id=?${sinceClause}
+            ORDER BY started_at DESC,rowid DESC LIMIT ?
+          )
+          OR EXISTS (
+            SELECT 1 FROM saved_items s
+            WHERE json_valid(s.value)
+              AND json_extract(s.value,'$.kind')='routine'
+              AND json_extract(s.value,'$.botId')=native_routine_runs.bot_id
+              AND json_extract(s.value,'$.routineId')=native_routine_runs.routine_id
+              AND json_extract(s.value,'$.resultId')=native_routine_runs.id
+          )
+        )
       ORDER BY started_at DESC,rowid DESC`);
     const rows =
-      sinceMs === undefined ? statement.all(routineId) : statement.all(routineId, sinceMs);
+      sinceMs === undefined
+        ? statement.all(routineId, routineId, limit)
+        : statement.all(routineId, sinceMs, routineId, sinceMs, limit);
     return (rows as RunRow[]).map(readRun);
   }
 

@@ -128,43 +128,58 @@ async function removeManagedRoutinesForBot(
   for (const row of store.checkIns.currentBriefs().filter((job) => job.botId === botId)) {
     await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
     store.checkIns.removedBrief(row.botId, row.jobId);
+    store.routines.routineRecipients(row.botId, row.jobId, []);
   }
 }
 
 /**
- * Making a personal assistant shared: when it is its owner's main assistant or has check-ins/briefs,
- * the owner confirms, the designation ends, and its managed routines are removed before sharing changes.
+ * Read-only guard before sharing a personal assistant: when it is its owner's main assistant or
+ * has managed check-ins/briefs, require explicit confirmation before mutating anything.
  */
-export async function endCheckInsBeforeSharing(
+export function assertMainShareConfirmed(
   store: Store,
-  runtime: Pick<Runtime, "deleteRoutine">,
   userId: string,
   botId: string,
   confirmed: boolean | undefined,
 ) {
-  await serialDelivery(store, async () => {
-    const value = store.personalState.preferences(userId);
-    const main = value.mainBotId === botId;
-    const hasCheckIns = store.checkIns.current().some((job) => job.botId === botId);
-    const hasBriefs = store.checkIns.currentBriefs().some((job) => job.botId === botId);
-    if (!main && !hasCheckIns && !hasBriefs) return;
-    if (!confirmed)
-      throw httpError(
-        409,
-        main
-          ? `This is your main assistant. Sharing it ends that${value.checkIns?.enabled ? " and turns off its check-ins" : ""}.`
-          : "This assistant still has check-ins. Sharing it turns them off.",
-        { code: "main_share_confirmation_required" },
-      );
-    await removeManagedRoutinesForBot(store, runtime, botId);
-    if (main)
-      store.personalState.savePreferences(userId, {
-        ...value,
-        mainBotId: undefined,
-        checkIns: value.checkIns && { ...value.checkIns, enabled: false },
-        morningBrief: value.morningBrief && { ...value.morningBrief, enabled: false },
-      });
-  });
+  const value = store.personalState.preferences(userId);
+  const main = value.mainBotId === botId;
+  const hasCheckIns = store.checkIns.current().some((job) => job.botId === botId);
+  const hasBriefs = store.checkIns.currentBriefs().some((job) => job.botId === botId);
+  if (!main && !hasCheckIns && !hasBriefs) return;
+  if (!confirmed)
+    throw httpError(
+      409,
+      main
+        ? `This is your main assistant. Sharing it ends that${value.checkIns?.enabled ? " and turns off its check-ins" : ""}.`
+        : "This assistant still has check-ins. Sharing it turns them off.",
+      { code: "main_share_confirmation_required" },
+    );
+}
+
+/**
+ * After sharing a personal assistant succeeds on the runtime, remove its managed check-in and
+ * morning-brief routines and clear the owner's main-assistant designation.
+ */
+export async function clearMainAssistantAfterSharing(
+  store: Store,
+  runtime: Pick<Runtime, "deleteRoutine">,
+  userId: string,
+  botId: string,
+) {
+  const value = store.personalState.preferences(userId);
+  const main = value.mainBotId === botId;
+  const hasCheckIns = store.checkIns.current().some((job) => job.botId === botId);
+  const hasBriefs = store.checkIns.currentBriefs().some((job) => job.botId === botId);
+  if (!main && !hasCheckIns && !hasBriefs) return;
+  await removeManagedRoutinesForBot(store, runtime, botId);
+  if (main)
+    store.personalState.savePreferences(userId, {
+      ...value,
+      mainBotId: undefined,
+      checkIns: value.checkIns && { ...value.checkIns, enabled: false },
+      morningBrief: value.morningBrief && { ...value.morningBrief, enabled: false },
+    });
 }
 
 export function installMainAssistantRoutes(
@@ -297,10 +312,15 @@ export function installMainAssistantRoutes(
             savedRoutine = await runtime.saveRoutine(routineInput, onMain.jobId);
           } catch {
             store.checkIns.removed(onMain.botId, onMain.jobId);
+            store.routines.routineRecipients(onMain.botId, onMain.jobId, []);
             savedRoutine = await runtime.saveRoutine(routineInput);
           }
         } else {
           savedRoutine = await runtime.saveRoutine(routineInput);
+        }
+        if (onMain && savedRoutine.id !== onMain.jobId) {
+          store.checkIns.removed(onMain.botId, onMain.jobId);
+          store.routines.routineRecipients(onMain.botId, onMain.jobId, []);
         }
         store.checkIns.track({ botId: mainBotId, jobId: savedRoutine.id, userId });
         store.routines.routineRecipients(mainBotId, savedRoutine.id, [userId]);
@@ -340,6 +360,7 @@ export function installMainAssistantRoutes(
           for (const row of existing) {
             await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
             store.checkIns.removedBrief(row.botId, row.jobId);
+            store.routines.routineRecipients(row.botId, row.jobId, []);
           }
           store.personalState.savePreferences(userId, {
             ...store.personalState.preferences(userId),
@@ -358,6 +379,7 @@ export function installMainAssistantRoutes(
           if (row !== onMain) {
             await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
             store.checkIns.removedBrief(row.botId, row.jobId);
+            store.routines.routineRecipients(row.botId, row.jobId, []);
           }
         }
         const routineInput: Omit<Routine, "id"> = {
@@ -374,12 +396,18 @@ export function installMainAssistantRoutes(
             savedRoutine = await runtime.saveRoutine(routineInput, onMain.jobId);
           } catch {
             store.checkIns.removedBrief(onMain.botId, onMain.jobId);
+            store.routines.routineRecipients(onMain.botId, onMain.jobId, []);
             savedRoutine = await runtime.saveRoutine(routineInput);
           }
         } else {
           savedRoutine = await runtime.saveRoutine(routineInput);
         }
+        if (onMain && savedRoutine.id !== onMain.jobId) {
+          store.checkIns.removedBrief(onMain.botId, onMain.jobId);
+          store.routines.routineRecipients(onMain.botId, onMain.jobId, []);
+        }
         store.checkIns.trackBrief({ botId: mainBotId, jobId: savedRoutine.id, userId });
+        store.routines.routineRecipients(mainBotId, savedRoutine.id, [userId]);
         store.personalState.savePreferences(userId, {
           ...store.personalState.preferences(userId),
           morningBrief: settings,

@@ -7,13 +7,18 @@ import { botIdFor, type BotInput, type Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { visibleBots, type Roster } from "./bot-access.js";
-import { assertRoutinesStayPrivate, serialDelivery } from "./collaboration.js";
+import { createBotWithPresentation, type BotDirectory } from "./bot-routes.js";
 import { httpError } from "./http-error.js";
 import type { Store } from "./store.js";
 
 export function installChannelRoutes(
   app: FastifyInstance,
-  { runtime, store, roster }: { runtime: Runtime; store: Store; roster: Roster },
+  {
+    runtime,
+    store,
+    roster,
+    directory,
+  }: { runtime: Runtime; store: Store; roster: Roster; directory?: BotDirectory },
 ) {
   apiRoute(app, "GET /channels", {}, async (req) => {
     const userId = signedIn(req).id;
@@ -88,6 +93,7 @@ export function installChannelRoutes(
         model: mainDetail.model,
         provider: mainDetail.provider,
         harness: mainDetail.harness,
+        ...(mainDetail.credential?.id ? { credentialId: mainDetail.credential.id } : {}),
         enabledMcpServers: mainDetail.enabledMcpServers,
         enabledTools: mainDetail.enabledTools,
         enabledSkills: mainDetail.enabledSkills,
@@ -101,28 +107,10 @@ export function installChannelRoutes(
         ownerId: userId,
         ...(mainPresentation.avatar ? { avatar: mainPresentation.avatar } : {}),
       };
-      const created = await serialDelivery(store, async () => {
-        if (await roster.has(id))
-          throw httpError(409, "An assistant with this name already exists. Choose another name.");
-        await assertRoutinesStayPrivate(runtime, store, userId, id, nextPresentation);
-        const prior = store.presentations.presentation(id);
-        const version = store.presentations.swapPresentation(id, prior, nextPresentation);
-        let bot;
-        try {
-          bot = await runtime.saveBot(input);
-        } catch (error) {
-          if (version !== false) store.presentations.restorePresentation(id, version, prior);
-          throw error;
-        }
-        if (bot.id !== id) {
-          if (version !== false) store.presentations.restorePresentation(id, version, prior);
-          store.presentations.savePresentation(bot.id, nextPresentation);
-        } else if (mainPresentation.avatar) {
-          store.presentations.savePresentation(bot.id, nextPresentation);
-        }
-        roster.forget();
-        return bot;
-      });
+      const created = await createBotWithPresentation(
+        { runtime, store, roster, directory },
+        { id, userId, input, presentation: nextPresentation },
+      );
       store.memory.setSharedPersonalMemoryEnabled(created.id, true);
       const record = store.channels.register({
         botId: created.id,

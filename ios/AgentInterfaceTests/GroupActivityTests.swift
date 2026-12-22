@@ -130,6 +130,28 @@ import XCTest
     XCTAssertNil(GroupRosterReview(current: ["diary", "ranch"], proposed: ["ranch"], bots: bots))
   }
 
+  func testRosterUpdateEncodesOptionalNameAndMaxRoundsAndArchiveResponseDecodes() throws {
+    let ranch = Bot(id: "ranch", name: "Ranch", model: "m", shared: true, activity: .idle)
+    let cook = Bot(id: "cook", name: "Cook", model: "m", shared: true, activity: .idle)
+    let review = try XCTUnwrap(GroupRosterReview(current: ["ranch", "cook"], proposed: ["ranch", "cook"], bots: [ranch, cook]))
+    var meta = try XCTUnwrap(review.update(confirmed: nil))
+    let bare = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)) as? [String: Any])
+    XCTAssertNil(bare["name"])
+    XCTAssertNil(bare["maxRounds"])
+
+    meta.name = "Dinner team"
+    meta.maxRounds = 8
+    let filled = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)) as? [String: Any])
+    XCTAssertEqual(filled["name"] as? String, "Dinner team")
+    XCTAssertEqual(filled["maxRounds"] as? Int, 8)
+    XCTAssertEqual(filled["botIds"] as? [String], ["ranch", "cook"])
+
+    let archive = try JSONDecoder().decode(GroupArchiveResponse.self, from: Data(#"{"archived":true}"#.utf8))
+    XCTAssertTrue(archive.archived)
+    XCTAssertEqual(GroupSettingsView.roundChoices(current: 4), [1, 2, 3, 4, 6, 8, 10, 12])
+    XCTAssertEqual(GroupSettingsView.roundChoices(current: 5), [1, 2, 3, 4, 5, 6, 8, 10, 12])
+  }
+
   func testRoutinesPostOnlyInRoomsTheEditorCanShowAndNeverGuess() {
     let room = { (id: String, profiles: [String]) in GroupRoom(room_id: id, name: id.capitalized, members: profiles.map { GroupMember(member_id: $0, profile: $0, handle: $0, display_name: nil) }) }
     let catalog = GroupCatalog(supported: true, canSend: true, reason: nil, rooms: [room("open", ["ranch", "planner"]), room("mine", ["ranch", "diary"])], routineDelivery: true)
@@ -173,5 +195,36 @@ import XCTest
     XCTAssertEqual(mixedFiles.payload.files, [
       FileRef(id: "sig-ok", name: "notes.txt", mime: "text/plain", size: nil, url: "/api/files/sig-ok"),
     ])
+  }
+
+  func testRoutineResultsPreservesInitialResultIdWhenMissingFromRecentPage() {
+    let recent = [
+      RoutineResultRow(id: "r1", title: "Newest", startedAt: nil, preview: nil, previewOnly: false),
+      RoutineResultRow(id: "r2", title: "Older", startedAt: nil, preview: nil, previewOnly: false),
+    ]
+    // Explicitly requested older resultId stays selected even when absent from the recent page.
+    XCTAssertEqual(
+      RoutineResultsView.resolvedSelection(current: "saved-older", initialResultId: "saved-older", rows: recent),
+      "saved-older"
+    )
+    XCTAssertEqual(
+      RoutineResultsView.resolvedSelection(current: "saved-older", initialResultId: "saved-older", rows: []),
+      "saved-older"
+    )
+    // Empty selection auto-selects the first recent row.
+    XCTAssertEqual(
+      RoutineResultsView.resolvedSelection(current: "", initialResultId: nil, rows: recent),
+      "r1"
+    )
+    // Switching away from initialResultId to a missing id falls back to the first recent row.
+    XCTAssertEqual(
+      RoutineResultsView.resolvedSelection(current: "stale-choice", initialResultId: "saved-older", rows: recent),
+      "r1"
+    )
+    // Present selection is preserved.
+    XCTAssertEqual(
+      RoutineResultsView.resolvedSelection(current: "r2", initialResultId: nil, rows: recent),
+      "r2"
+    )
   }
 }
