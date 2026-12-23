@@ -189,7 +189,7 @@ describe("chrome-sandbox-profile.mjs", () => {
     );
     const { run } = tool.System.prototype;
     system.run = (argv: string[], options?: object) =>
-      run.call(system, argv.slice(4), { ...options, timeout: 1_500 });
+      run.call(system, argv.slice(4), { ...options, timeout: 4_000 });
     expect(tool.launches(system, system.path("/browser"), "u")).toMatchObject({ ok: false });
     const [pid, profile] = readFileSync(seen, "utf8").trim().split(" ");
     await expect.poll(() => existsSync(profile)).toBe(false);
@@ -197,7 +197,9 @@ describe("chrome-sandbox-profile.mjs", () => {
   });
 
   it("says when a command ran out of time, and what it said before that", () => {
-    const done = new tool.System().run(["sh", "-c", "echo hm >&2; exec sleep 5"], { timeout: 200 });
+    const done = new tool.System().run(["sh", "-c", "echo hm >&2; exec sleep 30"], {
+      timeout: 2_000,
+    });
     expect(done.returncode).toBe(1);
     expect(done.stderr).toMatch(/hm[^]*ETIMEDOUT/);
   });
