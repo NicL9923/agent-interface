@@ -19,8 +19,11 @@ import {
   runDoctor,
   savePrivateEnv,
   updateEnv,
+  vaultKeyChange,
   verifyAndSave,
+  checkBunPin,
 } from "../scripts/setup.js";
+import { readPin } from "../scripts/pinned-bun.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -215,6 +218,46 @@ describe("host-local connection setup", () => {
     ]);
   });
 
+  it("generates a vault key only for a new install, and fails doctor on a blank one", async () => {
+    const dir = path.dirname(await file());
+    const existing = path.join(dir, "app.sqlite");
+    new DatabaseSync(existing).close();
+    const fresh = path.join(dir, "new.sqlite");
+
+    for (const blank of [undefined, "", "  "]) {
+      const change = await vaultKeyChange({ APP_DATABASE: fresh, WILDBOTS_VAULT_KEY: blank }, dir);
+      expect(Buffer.from(change.WILDBOTS_VAULT_KEY, "base64url")).toHaveLength(32);
+      expect(
+        await vaultKeyChange({ APP_DATABASE: existing, WILDBOTS_VAULT_KEY: blank }, dir),
+      ).toEqual({});
+    }
+    expect(await vaultKeyChange({ APP_DATABASE: fresh, WILDBOTS_VAULT_KEY: "kept" }, dir)).toEqual(
+      {},
+    );
+
+    const doctor = async (database: string, key?: string) =>
+      (
+        await runDoctor(
+          { ...configured, APP_DATABASE: database, WILDBOTS_VAULT_KEY: key },
+          {
+            cwd: dir,
+            pathEnv: "",
+          },
+        )
+      ).checks.find((check) => check.id === "vault");
+    expect(await doctor(fresh, "")).toMatchObject({
+      status: "fail",
+      detail: expect.stringContaining("pnpm run setup"),
+    });
+    expect(await doctor(existing, "")).toMatchObject({
+      status: "fail",
+      detail: expect.stringContaining("original key"),
+    });
+    // An unset key on a running installation is legitimate, so it only warns.
+    expect(await doctor(existing)).toMatchObject({ status: "warn" });
+    await expect(fs.stat(fresh)).rejects.toThrow(/ENOENT/);
+  });
+
   it("runs non-mutating doctor checks for config, SQLite database path, and harness binaries", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-interface-doctor-"));
     directories.push(dir);
@@ -231,21 +274,26 @@ describe("host-local connection setup", () => {
       await fs.writeFile(binPath, "#!/usr/bin/env sh\necho 1.0.0\n", { mode: 0o700 });
     }
 
-    // All pass with valid config, valid existing SQLite DB, and available harness binaries.
+    const pin = readPin();
+    await fs.writeFile(path.join(binDir, "bun"), `#!/bin/sh\necho ${pin}\n`, { mode: 0o700 });
+
+    // All pass with valid config, valid existing SQLite DB, available harnesses and the pinned Bun.
     const healthy = await runDoctor(
-      { ...configured, APP_DATABASE: dbPath },
+      { ...configured, APP_DATABASE: dbPath, WILDBOTS_VAULT_KEY: "dummy-key", HOME: dir },
       { cwd: dir, pathEnv: binDir },
     );
     expect(healthy.ok).toBe(true);
     expect(healthy.checks.map((c) => [c.id, c.status])).toEqual([
       ["config", "pass"],
       ["database", "pass"],
+      ["vault", "pass"],
       ["harnesses", "pass"],
+      ["bun", "pass"],
     ]);
     expect(healthy.checks[1].detail).toContain("schema v12");
-    expect(healthy.checks[2].detail).toContain("codex (codex)");
-    expect(healthy.checks[2].detail).toContain("claude-code (claude)");
-    expect(healthy.checks[2].detail).toContain("not found:");
+    expect(healthy.checks[3].detail).toContain("codex (codex)");
+    expect(healthy.checks[3].detail).toContain("claude-code (claude)");
+    expect(healthy.checks[3].detail).toContain("not found:");
     expect(formatDoctorReport(healthy)).toContain("WildBots doctor: ready.");
 
     // Missing DB file under writable directory warns without creating the file or parent directory.
@@ -297,5 +345,34 @@ describe("host-local connection setup", () => {
     expect(broken.ok).toBe(false);
     expect(broken.checks[0]).toMatchObject({ id: "config", status: "fail" });
     expect(formatDoctorReport(broken)).toContain("1 failed");
+  });
+
+  it("warns when bun on PATH is not the pinned version, or the pinned one is missing", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-interface-doctor-bun-"));
+    directories.push(dir);
+    const fakeBun = async (folder: string, version: string) => {
+      await fs.mkdir(path.join(dir, folder), { recursive: true });
+      const file = path.join(dir, folder, "bun");
+      await fs.writeFile(file, `#!/bin/sh\necho ${version}\n`, { mode: 0o700 });
+      return file;
+    };
+    const other = await fakeBun("other", "0.0.1");
+    const env = { HOME: dir, PATH: path.dirname(other) };
+
+    const missing = checkBunPin(env);
+    expect(missing.status).toBe("warn");
+    expect(missing.detail).toContain(`PATH has Bun 0.0.1 at ${other}`);
+    expect(missing.detail).toContain("node scripts/pinned-bun.mjs");
+
+    const installed = await fakeBun(".bun/bin", readPin());
+    const mismatch = checkBunPin(env);
+    expect(mismatch.status).toBe("warn");
+    expect(mismatch.detail).toContain(`\`bun\` on PATH is 0.0.1 at ${other}`);
+    expect(mismatch.detail).toContain(installed);
+
+    expect(checkBunPin({ ...env, WILDBOTS_BUN: other })).toMatchObject({
+      status: "warn",
+      detail: expect.stringContaining("WILDBOTS_BUN"),
+    });
   });
 });

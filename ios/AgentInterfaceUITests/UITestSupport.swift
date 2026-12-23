@@ -127,6 +127,16 @@ extension XCUIApplication {
     profileMenu.tapWhenReady(timeout: timeout)
     profileMenuItem("Settings").tapWhenReady(timeout: 5)
   }
+  /// A Settings row. The technical ones sit at the bottom, under Advanced, so they are scrolled to.
+  func revealInSettings(_ identifier: String) -> XCUIElement {
+    let row = descendants(matching: .any).matching(identifier: identifier).firstMatch
+    XCTAssertTrue(navigationBars["Settings"].waitForExistence(timeout: 10), debugDescription)
+    for _ in 0..<8 {
+      if row.canTap { break }
+      swipeUp()
+    }
+    return row
+  }
   /// Home's New button: a menu of New assistant and New group chat while the server can host groups, else
   /// the New assistant button itself. True once either is on screen.
   func newAssistantReady(timeout: TimeInterval) -> Bool {

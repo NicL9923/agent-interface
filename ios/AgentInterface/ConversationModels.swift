@@ -184,6 +184,8 @@ struct Activity: Codable, Equatable {
   var detail: String?
   var runId: String?
   var updatedAt: String?
+  /// A short ID for a failed or cut-off reply, to quote when asking what went wrong.
+  var reference: String?
 }
 
 struct Question: Codable, Identifiable, Equatable {
@@ -215,6 +217,26 @@ struct Attention: Codable, Identifiable, Equatable {
   var questions: [Question]?
   var secure: SecureRequest? = nil
   var computer: ComputerHandoff? = nil
+}
+
+/// How a question request reads, as src/shared/questions.ts. Harness drivers send the questions joined as
+/// the detail and often "Question" as the title, so showing both asks everything twice.
+extension Attention {
+  /// The request's detail, or "" when all it does is repeat the questions shown below it.
+  var questionDetail: String {
+    guard let questions, !questions.isEmpty else { return detail }
+    func flat(_ text: String) -> String { JS.trim(text.replacing(/\s+/, with: " ")) }
+    var rest = flat(detail)
+    for question in questions {
+      if let range = rest.range(of: flat(question.prompt)) { rest.removeSubrange(range) }
+    }
+    return JS.trim(rest).isEmpty ? "" : detail
+  }
+  /// One line naming what is asked: the first question, and how many follow it.
+  var questionSummary: String {
+    guard let questions, let first = questions.first else { return title }
+    return questions.count > 1 ? "\(first.prompt) (and \(questions.count - 1) more)" : first.prompt
+  }
 }
 
 /// What this device reports about the chat on screen: reading it, or gone after reading it.
@@ -530,8 +552,11 @@ struct ActionConfirmation: Codable, Identifiable, Equatable {
   var target: String? = nil
   var fields: [ActionConfirmationField]? = nil
   var status: String
+  /// The approving button, when the kind's usual wording would mislead.
+  var approveLabel: String? = nil
   var approvalLabel: String {
-    switch kind {
+    if let approveLabel { return approveLabel }
+    return switch kind {
     case "send_email": "Approve email"
     case "delete_data": "Approve deletion"
     case "publish": "Approve publishing"
@@ -638,7 +663,7 @@ struct Conversation: Codable, Equatable {
     let canonical = messages.filter { $0.isInternalActivity || $0.isToolActivity || $0.toolCall != nil }
     let known = Set(canonical.compactMap { $0.toolCall?.id })
     return canonical + (toolCalls ?? []).filter { !known.contains($0.id) }.map {
-      Message(id: "tool-call-" + $0.id, role: "tool", text: $0.result ?? "", toolCall: $0)
+      Message(id: Message.activityRowPrefix + $0.id, role: "tool", text: $0.result ?? "", toolCall: $0)
     }
   }
   var presentationTurns: [ConversationTurn] {
@@ -685,7 +710,7 @@ struct Conversation: Codable, Equatable {
         let turn = turns.count - 1
         // A later receipt can update this live row only if the ID was absent, never if history reused it.
         if tools[call.id] == nil { tools[call.id] = .unique(turn: turn, message: turns[turn].messages.count) }
-        turns[turn].messages.append(Message(id: "live-" + call.id, role: "tool", text: "", toolCall: call))
+        turns[turn].messages.append(Message(id: Message.liveRowPrefix + call.id, role: "tool", text: "", toolCall: call))
       }
     }
     // Appended live calls must not become a new history position for the reply.
@@ -696,5 +721,15 @@ struct Conversation: Codable, Equatable {
   }
   var visibleMessages: [Message] {
     messages.filter { $0.isConversationVisible }
+  }
+}
+
+extension Message {
+  /// Prefixes of the rows drawn for a running turn's calls that no saved message holds yet.
+  static let liveRowPrefix = "live-"
+  static let activityRowPrefix = "tool-call-"
+  /// `id` when it names a saved message, as the web's `savedRowId`.
+  static func savedId(_ id: String) -> String? {
+    id.hasPrefix(liveRowPrefix) || id.hasPrefix(activityRowPrefix) ? nil : id
   }
 }

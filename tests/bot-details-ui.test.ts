@@ -96,7 +96,7 @@ it("shows a live avatar, who it is, and the per-assistant choices", async () => 
   );
   expect(facts()).toEqual({ Model: "p / m", Now: "Working", "Last message": "No messages yet" });
   // Artifacts come from this assistant's open conversation, so another one's sheet leaves them out.
-  expect(container.textContent).not.toContain("Artifacts");
+  expect(container.textContent).not.toContain("Outputs");
   await act(async () => container.querySelector<HTMLInputElement>('[role="switch"]')!.click());
   expect(saved.at(-1)!.followBots).toEqual(["ranch"]);
   await act(async () =>
@@ -133,6 +133,20 @@ it("opens ready to name a new section when the home menu asks for one", async ()
   await act(async () => container.querySelector<HTMLFormElement>(".section-add")!.requestSubmit());
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("Enter a section name.");
   expect(props.editPreferences).not.toHaveBeenCalled();
+});
+
+it("counts messages without a word and character estimate unless Advanced details is on", async () => {
+  props.conversation = {
+    botId: "ranch",
+    sessionId: "sess-abc-123",
+    messages: [{ id: "u1", role: "user", text: "Check the barn door" }],
+    files: [],
+    activity: { state: "idle" },
+    draft: null,
+    readPosition: null,
+  };
+  await render();
+  expect(facts()["This conversation"]).toBe("1 message");
 });
 
 it("says when the assistant last spoke and opens Find in its chat", async () => {

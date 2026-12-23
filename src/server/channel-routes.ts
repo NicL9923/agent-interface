@@ -127,7 +127,10 @@ export function installChannelRoutes(
         description: created.description ?? description,
         createdAt: new Date(record.createdAt).toISOString(),
       };
-      return { channel, bot: { ...created, ...store.presentations.presentation(created.id) } };
+      return {
+        channel,
+        bot: { ...created, ...store.presentations.presentation(created.id), topicChannel: true },
+      };
     },
   );
 }

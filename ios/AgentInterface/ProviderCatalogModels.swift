@@ -94,6 +94,8 @@ struct ProviderAccount: Decodable, Identifiable, Equatable, Sendable {
   var checkedAt: String? = nil
   var usedBy: Int
   var canManage: Bool
+  /// Under isolation, whose assistants the CLI sign-in was made for: "mine" or "shared".
+  var signInFor: String? = nil
 }
 
 struct ProviderUpdateInfo: Decodable, Equatable, Sendable {
@@ -118,6 +120,8 @@ struct ProviderMethodInfo: Decodable, Identifiable, Equatable, Sendable {
   var defaultEnvVar: String? = nil
   var hostLoginDetected: Bool? = nil
   var hostLoginLabel: String? = nil
+  /// Under isolation, whether this CLI can sign in to an assistant account from here.
+  var accountSignIn: Bool? = nil
   var update: ProviderUpdateInfo? = nil
   var id: String { harness }
 }
@@ -131,6 +135,30 @@ struct ProviderAccountsOverview: Decodable, Equatable, Sendable {
   var accounts: [ProviderAccount]
   var methods: [ProviderMethodInfo]
   var canManageHousehold: Bool
+  /// Present when assistants run as their own accounts on the server, so CLI sign-ins go there.
+  var signInAccounts: ProviderSignInAccounts? = nil
+}
+
+struct ProviderSignInAccounts: Decodable, Equatable, Sendable {
+  var mine: Bool
+  var shared: Bool
+}
+
+/// One way to make a CLI sign-in while assistants run as their own accounts.
+enum ProviderAccountChoice: String, CaseIterable, Identifiable {
+  case own = "own_account"
+  case shared = "shared_account"
+  var id: String { rawValue }
+  var title: String { self == .own ? "Sign in for my assistants" : "Sign in for shared assistants" }
+  var audience: String {
+    self == .own
+      ? "Owned by you. Your own assistants can use this sign-in."
+      : "Owned by you. Shared assistants can use this sign-in."
+  }
+  static func available(_ method: ProviderMethodInfo, _ accounts: ProviderSignInAccounts) -> [Self] {
+    guard method.sources.contains("cli_login"), method.accountSignIn == true else { return [] }
+    return allCases.filter { $0 == .own ? accounts.mine : accounts.shared }
+  }
 }
 
 struct ProviderLoginFlow: Decodable, Equatable {

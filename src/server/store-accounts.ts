@@ -3,11 +3,30 @@ import type { User } from "../shared/types.js";
 import { httpError } from "./http-error.js";
 import type { StoreDatabase } from "./store-database.js";
 
+/** How stale a sign-in's last-used time may be before a request writes it again. */
+const usedAtStaleMs = 5 * 60_000;
+
+/** One live sign-in of a person, web or native. */
+export interface SessionRecord {
+  hash: string;
+  kind: "web" | "ios";
+  expires: number;
+  signedInAt: number | null;
+  usedAt: number | null;
+  name: string | null;
+}
+
 /** Household members, web and native sessions, and the native sign-in handshake. */
 export class AccountRepository {
   constructor(private readonly database: StoreDatabase) {}
   private get db() {
     return this.database.db;
+  }
+  private readonly ended = new Set<() => void>();
+  /** Runs `listener` after any sign-in ends, so open streams and sockets can check theirs at once. */
+  onSessionEnded(listener: () => void): () => void {
+    this.ended.add(listener);
+    return () => void this.ended.delete(listener);
   }
   user(user: User) {
     this.db
@@ -67,8 +86,9 @@ export class AccountRepository {
       | { userId: string; csrf: string; expires: number }
       | undefined;
   }
+  /** Ends a web sign-in and everything that would still reach that browser. */
   deleteSession(hash: string) {
-    this.db.prepare("DELETE FROM sessions WHERE hash=?").run(hash);
+    this.endSession("sessions", hash);
   }
   confirmSession(hash: string, confirmedAt: number) {
     this.db
@@ -139,8 +159,96 @@ export class AccountRepository {
         .get(hash) as { confirmed_at: number } | undefined
     )?.confirmed_at;
   }
+  /** Ends a native sign-in. Its device and Live Activity registrations go with it by cascade. */
   deleteNativeSession(hash: string) {
-    this.db.prepare("DELETE FROM native_sessions WHERE hash=?").run(hash);
+    this.endSession("native_sessions", hash);
+  }
+  private endSession(table: "sessions" | "native_sessions", hash: string) {
+    const ended = this.database.transaction(() => {
+      if (!this.db.prepare(`DELETE FROM ${table} WHERE hash=?`).run(hash).changes) return false;
+      this.db.prepare("DELETE FROM device_activity WHERE session_hash=?").run(hash);
+      this.db.prepare("DELETE FROM session_details WHERE hash=?").run(hash);
+      this.removeSubscriptions(
+        "endpoint IN (SELECT endpoint FROM web_push_sessions WHERE session_hash=?)",
+        hash,
+      );
+      return true;
+    });
+    if (ended) for (const listener of [...this.ended]) listener();
+  }
+  private removeSubscriptions(where: string, ...values: string[]) {
+    this.db.prepare(`DELETE FROM subscriptions WHERE ${where}`).run(...values);
+    for (const table of ["push_subscription_devices", "web_push_sessions"])
+      this.db
+        .prepare(
+          `DELETE FROM ${table} WHERE NOT EXISTS(SELECT 1 FROM subscriptions s WHERE s.endpoint=${table}.endpoint)`,
+        )
+        .run();
+  }
+  /** Records that this person's browser subscription belongs to the web session using it. */
+  bindSubscription(userId: string, endpoint: string, sessionHash: string) {
+    this.db
+      .prepare(
+        "INSERT INTO web_push_sessions SELECT endpoint,? FROM subscriptions WHERE endpoint=? AND user_id=? ON CONFLICT(endpoint) DO UPDATE SET session_hash=excluded.session_hash",
+      )
+      .run(sessionHash, endpoint, userId);
+  }
+  /**
+   * Drops this person's browser subscriptions that no session has claimed, which are those of
+   * browsers that have not opened the app since sessions were recorded. A browser signed out from
+   * elsewhere could be one of them. One still signed in registers again when its owner turns
+   * notifications back on.
+   */
+  removeUnclaimedSubscriptions(userId: string) {
+    this.database.transaction(() =>
+      this.removeSubscriptions(
+        "user_id=? AND endpoint NOT IN (SELECT endpoint FROM web_push_sessions)",
+        userId,
+      ),
+    );
+  }
+  /** Ends every other sign-in of this person, keeping only what `keep` itself registered. */
+  endOtherSessions(userId: string, keep: string) {
+    const others = this.sessions(userId).filter((session) => session.hash !== keep);
+    for (const session of others)
+      if (session.kind === "web") this.deleteSession(session.hash);
+      else this.deleteNativeSession(session.hash);
+    this.database.transaction(() =>
+      this.removeSubscriptions(
+        "user_id=? AND endpoint NOT IN (SELECT endpoint FROM web_push_sessions WHERE session_hash=?)",
+        userId,
+        keep,
+      ),
+    );
+    return others.length;
+  }
+  /** This person's live sign-ins. */
+  sessions(userId: string, now = Date.now()): SessionRecord[] {
+    return this.db
+      .prepare(
+        `SELECT s.hash,'web' AS kind,s.expires,NULL AS signedInAt,d.used_at AS usedAt,d.name
+           FROM sessions s LEFT JOIN session_details d ON d.hash=s.hash WHERE s.user_id=? AND s.expires>?
+         UNION ALL
+         SELECT n.hash,'ios',n.expires,t.signed_in_at,d.used_at,d.name
+           FROM native_sessions n LEFT JOIN native_session_starts t ON t.hash=n.hash
+           LEFT JOIN session_details d ON d.hash=n.hash WHERE n.user_id=? AND n.expires>?`,
+      )
+      .all(userId, now, userId, now) as unknown as SessionRecord[];
+  }
+  /**
+   * Notes that a live sign-in was just used. Reads first, so most requests never take the write
+   * lock. An unnamed request keeps the name already recorded.
+   */
+  sessionUsed(hash: string, name: string | undefined, now = Date.now()) {
+    const known = this.db
+      .prepare("SELECT name,used_at AS usedAt FROM session_details WHERE hash=?")
+      .get(hash) as { name: string | null; usedAt: number } | undefined;
+    if (known && now - known.usedAt < usedAtStaleMs && (!name || name === known.name)) return;
+    this.db
+      .prepare(
+        "INSERT INTO session_details VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET name=coalesce(excluded.name,name),used_at=excluded.used_at",
+      )
+      .run(hash, name ?? null, now);
   }
   pruneNativeAuth(now = Date.now()) {
     for (const table of ["native_flows", "native_codes", "native_sessions"])

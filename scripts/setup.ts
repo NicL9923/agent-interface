@@ -1,6 +1,6 @@
 import { constants, promises as fs } from "node:fs";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { parseEnv } from "node:util";
 import { createInterface } from "node:readline";
@@ -14,6 +14,13 @@ import {
 } from "../src/server/config.js";
 import type { NativeHarnessKind } from "../src/shared/harness.js";
 import type { RuntimeStatus } from "../src/shared/types.js";
+import {
+  bunVersion,
+  bunsOnPath,
+  findPinnedBun,
+  missingBunMessage,
+  readPin,
+} from "./pinned-bun.mjs";
 
 export const HARNESS_BINARIES: Readonly<Record<NativeHarnessKind, string>> = {
   antigravity: "agy",
@@ -26,7 +33,7 @@ export const HARNESS_BINARIES: Readonly<Record<NativeHarnessKind, string>> = {
 export type DoctorCheckStatus = "pass" | "warn" | "fail";
 
 export interface DoctorCheck {
-  id: "config" | "database" | "harnesses";
+  id: "config" | "database" | "vault" | "harnesses" | "bun";
   label: string;
   status: DoctorCheckStatus;
   detail: string;
@@ -297,6 +304,59 @@ export async function checkDatabasePath(
   }
 }
 
+const databaseExists = async (database: string, cwd: string) =>
+  database !== ":memory:" &&
+  (await fs.stat(path.resolve(cwd, database)).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    },
+  ));
+
+/**
+ * The vault key setup should save. Only a new installation gets one: a key generated beside an
+ * existing database could never open the secrets already in it.
+ */
+export async function vaultKeyChange(
+  values: NodeJS.ProcessEnv,
+  cwd: string = process.cwd(),
+): Promise<EnvValues> {
+  if (values.WILDBOTS_VAULT_KEY?.trim()) return {};
+  if (await databaseExists(values.APP_DATABASE ?? "./data/app.sqlite", cwd)) return {};
+  return { WILDBOTS_VAULT_KEY: randomBytes(32).toString("base64url") };
+}
+
+export async function checkVaultKey(
+  values: NodeJS.ProcessEnv,
+  database: string,
+  cwd: string = process.cwd(),
+): Promise<DoctorCheck> {
+  const check = (status: DoctorCheckStatus, detail: string): DoctorCheck => ({
+    id: "vault",
+    label: "Vault key",
+    status,
+    detail,
+  });
+  const key = values.WILDBOTS_VAULT_KEY;
+  if (key?.trim())
+    return check("pass", "WILDBOTS_VAULT_KEY is set. Keep a copy away from this server.");
+  const exists = await databaseExists(database, cwd).catch(() => true);
+  if (key !== undefined)
+    return check(
+      "fail",
+      exists
+        ? "WILDBOTS_VAULT_KEY is blank, which the server refuses. Restore the original key, or remove the line if the database holds its own."
+        : "WILDBOTS_VAULT_KEY is blank, which the server refuses. Run pnpm run setup to generate it.",
+    );
+  return check(
+    "warn",
+    exists
+      ? "WILDBOTS_VAULT_KEY is not set, so the vault key is stored in the database it protects."
+      : "WILDBOTS_VAULT_KEY is not set. Run pnpm run setup to generate it before the first start.",
+  );
+}
+
 export async function checkHarnessBinaries(
   pathEnv: string | undefined = process.env.PATH,
   fallbackHarness?: NativeHarnessKind,
@@ -346,6 +406,35 @@ export async function checkHarnessBinaries(
   };
 }
 
+/** Whether this machine has the Bun the repository builds with, and whether `bun` on PATH is that one. */
+export function checkBunPin(env: NodeJS.ProcessEnv = process.env): DoctorCheck {
+  const check = (status: DoctorCheckStatus, detail: string): DoctorCheck => ({
+    id: "bun",
+    label: "Pinned Bun",
+    status,
+    detail,
+  });
+  let pinned: string | null;
+  try {
+    pinned = findPinnedBun({ env });
+  } catch (error) {
+    return check("warn", error instanceof Error ? error.message : String(error));
+  }
+  if (!pinned)
+    return check(
+      "warn",
+      `${missingBunMessage(undefined, env)} Run node scripts/pinned-bun.mjs to download it.`,
+    );
+  const [onPath] = bunsOnPath(env);
+  const onPathVersion = onPath ? bunVersion(onPath, env) : null;
+  if (onPath && onPathVersion !== readPin())
+    return check(
+      "warn",
+      `\`bun\` on PATH is ${onPathVersion ?? "unreadable"} at ${onPath}, not ${readPin()}. Builds and checks use ${pinned}.`,
+    );
+  return check("pass", `Bun ${readPin()} at ${pinned}.`);
+}
+
 export async function runDoctor(
   values: NodeJS.ProcessEnv,
   options: { cwd?: string; pathEnv?: string } = {},
@@ -385,12 +474,15 @@ export async function runDoctor(
 
   const database = config?.database ?? values.APP_DATABASE ?? "./data/app.sqlite";
   checks.push(await checkDatabasePath(database, options.cwd));
+  checks.push(await checkVaultKey(values, database, options.cwd));
   checks.push(
     await checkHarnessBinaries(
       options.pathEnv ?? values.PATH ?? process.env.PATH,
       config?.nativeHarness?.fallback?.harness,
     ),
   );
+
+  checks.push(checkBunPin({ ...values, PATH: options.pathEnv ?? values.PATH ?? process.env.PATH }));
 
   return {
     ok: checks.every((check) => check.status !== "fail"),
@@ -504,11 +596,21 @@ async function main() {
     throw new Error(
       `Unset conflicting exported settings before saving: ${conflict.join(", ")}. No settings were saved.`,
     );
+  Object.assign(changes, await vaultKeyChange(values));
   const next = updateEnv(source, changes);
   await verifyAndSave(filename, original, next);
   console.log(
     "Verified settings saved to .env with owner-only permissions. Run pnpm run build, then pnpm start.",
   );
+  const vault = await checkVaultKey(
+    effectiveEnv(next).values,
+    values.APP_DATABASE ?? "./data/app.sqlite",
+  );
+  if (changes.WILDBOTS_VAULT_KEY)
+    console.log(
+      "A new vault key was generated. Keep a copy somewhere safe: saved secrets need it.",
+    );
+  else if (vault.status !== "pass") console.log(vault.detail);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch((error) => {

@@ -164,7 +164,7 @@ export function ActionConfirmationCard({
               disabled={busy || disabled}
               onClick={() => void decide("approved")}
             >
-              {approvalLabels[item.kind]}
+              {item.approveLabel ?? approvalLabels[item.kind]}
             </Button>
             {onOpen && (
               <Button type="button" disabled={busy} onClick={() => onOpen(item.botId)}>

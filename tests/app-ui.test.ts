@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
 import { api, ApiError, uploadFile, write } from "../src/client-api";
@@ -27,6 +27,7 @@ import {
   waitForUi,
 } from "./ui-harness";
 import { mockOf } from "./helpers/mock-of";
+import { loadBotMenu } from "../src/app/BotMenu";
 
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).strictClientApi(
@@ -66,6 +67,11 @@ const savedDraft = { text: "My saved server draft", attachments: [] };
 let conversation: Conversation;
 let container: HTMLDivElement;
 let root: Root;
+
+// The menu code arrives with the page here. bot-menu-ui covers gestures that beat it.
+beforeAll(async () => {
+  await loadBotMenu();
+});
 
 beforeEach(() => {
   // A decline in one test would otherwise still be waiting for the next message in the next.
@@ -287,7 +293,7 @@ describe("conversation state", () => {
       };
       await render();
       expect(FakeEventSource.created).toContain(
-        "/api/bots/shared/events?inflight=3&drafts=1&queue=1&ping=10",
+        "/api/bots/shared/events?inflight=3&drafts=1&queue=1&livePreviews=1&ping=10",
       );
       await act(async () => open().emit("inflight", whole("Growing")));
       const before = vi.mocked(api).mock.calls.length;
@@ -2766,7 +2772,9 @@ describe("conversation state", () => {
     await act(async () => back.click());
     expect(rail().classList.contains("open")).toBe(true);
     expect(reported()).toEqual(["/bots/shared/presence left"]);
-    expect(document.activeElement).toBe(container.querySelector(".bot-rail [aria-current='page']"));
+    // Focus returns to the chat left, which on a phone's home is no longer the current page.
+    expect(document.activeElement).toBe(container.querySelector(".bot-rail [data-here]"));
+    expect(container.querySelector(".bot-rail [aria-current='page']")).toBeNull();
   });
 
   it.each([false, true])(

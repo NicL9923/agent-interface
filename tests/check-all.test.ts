@@ -220,7 +220,11 @@ describe("check-all.mjs locks, counts, container checks, and battery", () => {
     const shArgs = cmd.slice(shIdx + 1);
 
     // Matching host node passes the check and execs the payload with its exact arguments.
-    const major = Number(process.version.replace(/^v/, "").split(".")[0]);
+    // The payload's `node` is the one on PATH, which is not this process when the tests run under Bun.
+    const nodeVersion = spawnSync("node", ["-p", "process.version"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const major = Number(nodeVersion.replace(/^v/, "").split(".")[0]);
     writeFileSync(
       join(root, "package.json"),
       JSON.stringify({ engines: { node: `^${major}.0.0` } }),
@@ -247,7 +251,7 @@ describe("check-all.mjs locks, counts, container checks, and battery", () => {
     );
     expect(badRun.status).toBe(1);
     expect(badRun.stdout).toBe("");
-    expect(badRun.stderr).toContain(`Container node ${process.version} is outside`);
+    expect(badRun.stderr).toContain(`Container node ${nodeVersion} is outside`);
   });
 
   it("parses counts and formats summaries for test, build, and e2e including skipped Vitest tests", () => {
@@ -600,17 +604,27 @@ exit 97
     writeScript(
       join(bin, "pnpm"),
       `#!/usr/bin/env bash
-echo "pnpm $* | bun=$(command -v bun || echo missing)" >> ${JSON.stringify(callsLog)}
+echo "pnpm $* | bun=\${WILDBOTS_BUN:-none}" >> ${JSON.stringify(callsLog)}
 if [[ "$*" == *"build:client"* || "$*" == "run build" ]]; then echo "✓ 10 modules transformed."; fi
 if [[ "$*" == "test" ]]; then echo " Test Files  1 passed (1)"; echo "      Tests  1 passed (1)"; fi
 `,
     );
     const bunBin = join(fakeHome, ".bun", "bin", "bun");
     writeScript(bunBin, "#!/usr/bin/env bash\necho 1.4.5\n");
+    writeScript(join(bin, "bun"), "#!/usr/bin/env bash\necho 1.5.0\n");
+    // Only what is set up here can supply a Bun.
+    const bunEnv = (home: string) => ({
+      ...process.env,
+      HOME: home,
+      XDG_CACHE_HOME: join(home, ".cache"),
+      WILDBOTS_BUN: "",
+      WILDBOTS_BUN_CACHE: "",
+      WILDBOTS_BUN_DOWNLOAD: "0",
+      PATH: `${bin}${delimiter}/usr/bin:/bin`,
+    });
 
-    // 1. Absent from both PATH and ~/.bun/bin + explicit --only bun -> Refusal (exit 2).
-    const envMissing = { ...process.env, HOME: emptyHome, PATH: `${bin}${delimiter}/usr/bin:/bin` };
-    expect(checkAll.findBun(envMissing)).toBeNull();
+    // 1. Only another version on PATH + explicit --only bun -> Refusal (exit 2).
+    const envMissing = bunEnv(emptyHome);
     await expect(
       checkAll.runBattery(
         root,
@@ -619,9 +633,11 @@ if [[ "$*" == "test" ]]; then echo " Test Files  1 passed (1)"; echo "      Test
         () => {},
         envMissing,
       ),
-    ).rejects.toThrow(/bun is not on PATH or ~\/\.bun\/bin, and --only requested bun.*1\.4\.5/);
+    ).rejects.toThrow(
+      /--only requested bun, but Bun 1\.4\.5 .* is not installed. PATH has Bun 1\.5\.0/,
+    );
 
-    // 2. Absent from both PATH and ~/.bun/bin + non-explicit battery -> skipped + explicit warning.
+    // 2. No pinned Bun + non-explicit battery -> skipped + explicit warning.
     const skippedRun = await checkAll.runBattery(
       root,
       {
@@ -638,28 +654,17 @@ if [[ "$*" == "test" ]]; then echo " Test Files  1 passed (1)"; echo "      Test
     expect(
       skippedRun.results.map((r: { name: string; status: string }) => [r.name, r.status]),
     ).toEqual([["bun", "skipped"]]);
-    expect(skippedRun.warnings).toEqual([
-      expect.stringContaining("bun is not on PATH or ~/.bun/bin; skipped bun validation"),
-    ]);
+    expect(skippedRun.warnings).toEqual([expect.stringContaining("skipped bun validation")]);
     expect(skippedRun.warnings[0]).toContain("bun-service-check.mjs");
     expect(skippedRun.warnings[0]).toContain("1.4.5");
     const skippedSummary = checkAll.renderSummary(skippedRun.results, skippedRun.warnings);
     expect(skippedSummary).toContain("SKIPPED");
     expect(skippedSummary).toContain("0 run checks passed, 1 skipped");
-    expect(skippedSummary).toContain("warning: bun is not on PATH");
+    expect(skippedSummary).toContain("warning: skipped bun validation");
 
-    // 3. Present in ~/.bun/bin + --only bun (no build) -> --server-only passed to bun-service-check.mjs.
-    const envFallback = {
-      ...process.env,
-      HOME: fakeHome,
-      PATH: `${bin}${delimiter}/usr/bin:/bin`,
-    };
-    const found = checkAll.findBun(envFallback);
-    expect(found).toEqual({
-      bin: bunBin,
-      dir: join(fakeHome, ".bun", "bin"),
-      fromHomeFallback: true,
-    });
+    // 3. Pinned Bun in ~/.bun/bin behind another version on PATH -> every step uses the pinned one.
+    const envFallback = bunEnv(fakeHome);
+    expect(await checkAll.resolveBun(root, envFallback)).toEqual({ bin: bunBin });
     const bunOnlyRun = await checkAll.runBattery(
       root,
       { only: "bun", keepGoing: false, verbose: false, lockTimeout: 10, checkTimeout: 30 },
@@ -681,7 +686,7 @@ if [[ "$*" == "test" ]]; then echo " Test Files  1 passed (1)"; echo "      Test
       `pnpm run smoke:bun | bun=${bunBin}`,
     ]);
 
-    // 4. Present in ~/.bun/bin + build,bun,test -> no --server-only, and test also receives ~/.bun/bin on PATH.
+    // 4. build,bun,test -> no --server-only; only the Bun steps are told which binary to use.
     writeFileSync(callsLog, "", "utf8");
     const withBuildAndTest = await checkAll.runBattery(
       root,
@@ -706,11 +711,11 @@ if [[ "$*" == "test" ]]; then echo " Test Files  1 passed (1)"; echo "      Test
       ["test", "pass"],
     ]);
     expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual([
-      `pnpm run build | bun=${bunBin}`,
+      "pnpm run build | bun=none",
       `pnpm run build:server:bun | bun=${bunBin}`,
       `node scripts/bun-service-check.mjs ${bunBin}`,
       `pnpm run smoke:bun | bun=${bunBin}`,
-      `pnpm test | bun=${bunBin}`,
+      "pnpm test | bun=none",
     ]);
   });
 });

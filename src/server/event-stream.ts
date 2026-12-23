@@ -8,6 +8,13 @@ export const MAX_STREAMS_PER_USER = 32;
 export const MAX_STREAM_BUFFERED_BYTES = 2 * 1024 * 1024;
 // Tracks open streams per user scoped to each app's `streams` set, so independent app instances in tests do not collide.
 const userStreamCounts = new WeakMap<Set<() => void>, Map<string, number>>();
+// Each open stream's own access check, by the same `streams` set.
+const streamChecks = new WeakMap<Set<() => void>, Set<() => void>>();
+
+/** Ends every open stream whose viewer has just lost access, without waiting for it to send. */
+export function recheckStreams(streams: Set<() => void>) {
+  for (const check of [...(streamChecks.get(streams) ?? [])]) check();
+}
 
 /** How often a stream pings: the iOS app and older web bundles expect `data: ping` this often. */
 export const PING_MS = 25_000;
@@ -202,6 +209,7 @@ function openEventStream(
     ended = true;
     clearInterval(heartbeat);
     streams.delete(close);
+    streamChecks.get(streams)?.delete(recheck);
     response.off("close", close);
     response.off("error", close);
     response.off("drain", onDrain);
@@ -218,6 +226,9 @@ function openEventStream(
   }
   const close = () => end(false);
   const evict = () => end(true);
+  const recheck = () => {
+    if (!options.allowed()) close();
+  };
   // The close event already fired for a client that left during setup.
   if (closed || response.destroyed || !options.allowed()) {
     close();
@@ -259,6 +270,9 @@ function openEventStream(
   }, options.ping.every);
   heartbeat.unref?.();
   streams.add(close);
+  let checks = streamChecks.get(streams);
+  if (!checks) streamChecks.set(streams, (checks = new Set()));
+  checks.add(recheck);
   response.on("close", close);
   response.on("error", close);
   response.on("drain", onDrain);

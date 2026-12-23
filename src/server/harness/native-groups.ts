@@ -17,7 +17,11 @@ import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { FileRef } from "../../shared/types.js";
 import {
   GroupCoordinator,
+  withRoomNotes,
+  type GroupContinuation,
   type NativeGroupMessage,
+  type GroupOpening,
+  type GroupTurnInput,
   type NativeGroupRoom,
 } from "../group-coordinator.js";
 import type { Store } from "../store.js";
@@ -41,9 +45,12 @@ export interface NativeGroupAdapter {
       text: string;
       files?: FileRef[];
       failed?: boolean;
+      mayAct?: boolean;
     },
   ): GroupEvent;
   watch(roomId: string, listener: () => void): () => void;
+  /** Reports discussions a restart cut off. */
+  reportInterrupted(): void;
   close(): void;
 }
 
@@ -62,6 +69,10 @@ export function createNativeGroupAdapter({
     prompt: string,
     signal: AbortSignal,
     roomId: string,
+    mayAct: boolean,
+    observe: GroupTurnInput["observe"],
+    runId: string,
+    continuation: GroupContinuation,
   ) => Promise<NativeGroupTurnResult>;
   now?: () => number;
 }): NativeGroupAdapter {
@@ -69,6 +80,14 @@ export function createNativeGroupAdapter({
   const activeWork = new Map<string, GroupMemberActivity>();
   const activeRooms = new Set<string>();
   const roomWatchers = new Map<string, Set<() => void>>();
+
+  /**
+   * A person's message may act. A routine's post may do only what its run carried: the routine's
+   * current setting may have been switched on since.
+   */
+  function mayAct({ senderKind, mayAct: claimed }: GroupOpening): boolean {
+    return senderKind === "human" || claimed === true;
+  }
 
   function notifyRoom(roomId: string) {
     const listeners = roomWatchers.get(roomId);
@@ -166,12 +185,25 @@ export function createNativeGroupAdapter({
     defaultRecipients: (room) =>
       readExtras(room.id).routing === "everyone" ? [...room.memberBotIds] : [room.leadBotId],
     replyThreadId: (message) => message.threadId ?? message.id,
-    executeTurn: async ({ room, bot, prompt, signal }) => {
-      const extras = readExtras(room.id);
-      const fullPrompt = extras.notes.trim()
-        ? `${prompt}\n\n# Shared room notes\n${extras.notes.trim()}`
-        : prompt;
-      const result = await executeTurn(bot, fullPrompt, signal, room.id);
+    executeTurn: async ({ room, bot, prompt, continuation, signal, observe, runId, origin }) => {
+      const notes = readExtras(room.id).notes.trim();
+      const fullPrompt = notes ? withRoomNotes(prompt, notes) : prompt;
+      const result = await executeTurn(
+        bot,
+        fullPrompt,
+        signal,
+        room.id,
+        mayAct(origin),
+        observe,
+        runId,
+        {
+          ...continuation,
+          notes,
+          ...(origin.senderKind === "human" && origin.senderId
+            ? { requester: origin.senderId }
+            : {}),
+        },
+      );
       if (typeof result === "string") return { text: result };
       const text = typeof result?.text === "string" ? result.text : "";
       const files = Array.isArray(result?.files) && result.files.length ? result.files : undefined;
@@ -392,6 +424,7 @@ export function createNativeGroupAdapter({
       text: string;
       files?: FileRef[];
       failed?: boolean;
+      mayAct?: boolean;
     },
   ): GroupEvent {
     ensureSubscribed(roomId);
@@ -415,12 +448,18 @@ export function createNativeGroupAdapter({
   }
 
   function close() {
-    for (const roomId of activeRooms) coordinator.stopRoom(roomId);
+    coordinator.shutdown();
     activeWork.clear();
     roomWatchers.clear();
   }
 
-  return { handle, deliverRoutine, watch, close };
+  return {
+    handle,
+    deliverRoutine,
+    watch,
+    reportInterrupted: () => coordinator.reportInterrupted(),
+    close,
+  };
 }
 
 export { NotFound };

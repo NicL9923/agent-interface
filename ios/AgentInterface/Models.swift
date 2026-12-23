@@ -383,6 +383,8 @@ struct Bot: Codable, Identifiable, Equatable {
   var availableMcpServers: [String]? = nil
   var shared: Bool
   var ownerId: String?
+  /// Created as a topic channel under a main assistant, so it can't be chosen as one. Older servers omit it.
+  var topicChannel: Bool? = nil
   var avatar: AvatarConfig?
   var enabledTools: [String]?
   var enabledSkills: [String]?
@@ -447,6 +449,8 @@ struct ComputerStatus: Decodable, Equatable {
     var kind: String
     var name: String?
     var mine: Bool?
+    /// The screen that has the input, told only to the member who holds control. Absent from older servers.
+    var viewerId: String? = nil
   }
   var available: Bool
   /// Absent from older servers; false means the desktop is installed but not running.

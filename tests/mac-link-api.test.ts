@@ -2,11 +2,13 @@ import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import macVersion from "../mac/version.json" with { type: "json" };
 import { createApp } from "../src/server/app.js";
 import { hash } from "../src/server/auth.js";
 import { loadConfig } from "../src/server/config.js";
 import {
   GRACE_MS,
+  isNewerVersion,
   MacBroker,
   MAX_FRAME,
   MAX_IN_FLIGHT,
@@ -94,10 +96,18 @@ async function setup(env: Record<string, string> = { MAC_LINK_KEY: key }) {
       socket.send(JSON.stringify({ type: "hello", protocol: 1, appVersion: "1.0", state }));
       await next("welcome");
     }
+    /** Waits until everything the server sent before now has arrived. */
+    const settled = async () => {
+      const pong = new Promise((resolve) => socket.once("pong", resolve));
+      socket.ping();
+      await pong;
+    };
     return {
       socket,
       closing,
       next,
+      settled,
+      received: (type: string) => inbox.filter((message) => message.type === type),
       send: (message: object) => socket.send(JSON.stringify(message)),
     };
   };
@@ -108,13 +118,14 @@ async function setup(env: Record<string, string> = { MAC_LINK_KEY: key }) {
       invocationId: "inv-" + randomBytes(6).toString("hex"),
       assistantId: "patch",
       scheduled: false,
+      mayAct: true,
       action: "list",
       args: {},
       ...(body as Record<string, unknown>),
     } as Parameters<MacBroker["invoke"]>[0]);
     return { statusCode: 200, json: () => result as any };
   };
-  return { app, store, native, enroll, connect, closed, invoke };
+  return { app, store, macs: created.macs, native, enroll, connect, closed, invoke };
 }
 
 describe("configuration", () => {
@@ -694,6 +705,7 @@ describe("broker timing", () => {
         invocationId: `inv-timing-${next++}`,
         assistantId: "patch",
         scheduled: false,
+        mayAct: true,
         action: action as "read_file",
         args,
       });
@@ -730,6 +742,7 @@ describe("broker timing", () => {
       invocationId: "inv-timing-1",
       assistantId: "patch",
       scheduled: false,
+      mayAct: true,
       action: "read_file",
       args: {},
     });
@@ -770,5 +783,194 @@ describe("broker timing", () => {
     const late = new FakeSocket();
     b.macs.attach(b.device, late as unknown as WebSocket);
     expect(late.closedWith).toBe(1001);
+  });
+});
+
+describe("what a Mac offers to add", () => {
+  const assistant = (s: Awaited<ReturnType<typeof setup>>, id: string, name: string) => {
+    s.store.managedBots.upsertCredential({
+      id: "cred-codex",
+      label: "Codex key",
+      vendor: "openai",
+      kind: "api_key",
+      allowedHarnesses: ["codex"],
+      envVar: "OPENAI_API_KEY",
+    });
+    const presentation = s.store.presentations.presentation(id);
+    s.store.managedBots.upsertManagedBot({
+      id,
+      name,
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "gpt-test",
+      provider: "openai",
+      reasoning: "high",
+      speed: "standard",
+      ownerId: presentation.ownerId ?? "",
+      ownerOsUser: "one",
+      shared: presentation.shared ?? true,
+      credentialId: presentation.ownerId ? "cred-codex" : null,
+      archivedAt: presentation.ownerId ? undefined : 1,
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+  };
+
+  it("names only the owner's personal assistants, in welcome and again when they change", async () => {
+    const s = await setup();
+    s.store.presentations.savePresentation("notes", { shared: false, ownerId: "local-one" });
+    for (const [id, name] of [
+      ["patch", "Patch"],
+      ["diary", "Diary"],
+      ["ranch", "Ranch"],
+    ])
+      assistant(s, id, name);
+    const mac = await s.enroll();
+    const link = await s.connect(mac, null);
+    link.send({ type: "hello", protocol: 1, appVersion: "1.0", state: ready });
+    // Another member's assistant and a shared one are never offered.
+    expect(await link.next("welcome")).toMatchObject({
+      assistants: [{ id: "patch", name: "Patch" }],
+    });
+    // Created after this Mac was linked.
+    assistant(s, "notes", "Notes");
+    s.macs.heartbeat();
+    expect(await link.next("assistants")).toEqual({
+      type: "assistants",
+      assistants: [
+        { id: "patch", name: "Patch" },
+        { id: "notes", name: "Notes" },
+      ],
+    });
+    // Sharing one takes it off the list. An unchanged list is not sent again.
+    s.store.presentations.savePresentation("notes", { shared: true, ownerId: "local-one" });
+    s.macs.heartbeat();
+    s.macs.heartbeat();
+    expect(await link.next("assistants")).toEqual({
+      type: "assistants",
+      assistants: [{ id: "patch", name: "Patch" }],
+    });
+    await link.settled();
+    expect(link.received("assistants")).toEqual([]);
+  });
+
+  it("tells the Mac once that an assistant wants an ability, and still refuses it", async () => {
+    const s = await setup();
+    const mac = await s.enroll();
+    const link = await s.connect(mac);
+    const write = { action: "write_file", args: { path: "a", content: "secret text" } };
+    for (let attempt = 0; attempt < 3; attempt++)
+      expect((await s.invoke(write)).json().error.code).toBe("not_allowed");
+    expect(await link.next("access_requested")).toEqual({
+      type: "access_requested",
+      assistantId: "patch",
+      assistantName: "patch",
+      action: "write_file",
+      scheduled: false,
+    });
+    // Another ability is a new question; the same ability through another action is not.
+    expect((await s.invoke({ action: "screenshot", scheduled: true })).json().error.code).toBe(
+      "not_allowed",
+    );
+    expect(await link.next("access_requested")).toMatchObject({
+      action: "screenshot",
+      scheduled: true,
+    });
+    await link.settled();
+    expect(link.received("access_requested")).toEqual([]);
+    expect(link.received("invoke")).toEqual([]);
+    // Allowed and later taken away again, it is worth asking once more.
+    const allowed = async (abilities: MacState["grants"][number]["abilities"]) => {
+      link.send({
+        type: "state",
+        state: { ...ready, grants: [{ assistantId: "patch", abilities, unattended: false }] },
+      });
+      await vi.waitFor(async () =>
+        expect((await s.invoke({})).json().value.macs[0].allowed).toEqual(abilities),
+      );
+    };
+    await allowed(["files_write"]);
+    await allowed(["files_read"]);
+    await s.invoke(write);
+    expect(await link.next("access_requested")).toMatchObject({ action: "write_file" });
+  });
+
+  it("asks for nothing when the refusal is not a missing grant", async () => {
+    const s = await setup();
+    const mac = await s.enroll();
+    const link = await s.connect(mac);
+    expect(
+      (await s.invoke({ action: "run", scheduled: true, args: { command: "ls" } })).json().error
+        .code,
+    ).toBe("unattended_not_allowed");
+    expect(
+      (await s.invoke({ assistantId: "family", action: "screenshot" })).json().error.code,
+    ).toBe("assistant_not_personal");
+    expect((await s.invoke({ assistantId: "diary", action: "screenshot" })).json().error.code).toBe(
+      "no_mac",
+    );
+    link.send({ type: "state", state: { ...ready, paused: true } });
+    await vi.waitFor(async () =>
+      expect((await s.invoke({})).json().value.macs[0].paused).toBe(true),
+    );
+    expect((await s.invoke({ action: "screenshot" })).json().error.code).toBe("paused");
+    await link.settled();
+    expect(link.received("access_requested")).toEqual([]);
+  });
+});
+
+describe("Mac app versions", () => {
+  const listed = async (s: Awaited<ReturnType<typeof setup>>) =>
+    (await s.app.inject({ url: "/api/mac/devices", headers: s.native() })).json().devices[0];
+
+  it("records the version each connection reports and says when a newer one exists", async () => {
+    const s = await setup();
+    const mac = await s.enroll();
+    // Enrolled without a version: nothing to compare.
+    expect(await listed(s)).not.toHaveProperty("availableVersion");
+    const hello = async (appVersion?: string) => {
+      const link = await s.connect(mac, null);
+      link.send({
+        type: "hello",
+        protocol: 1,
+        ...(appVersion ? { appVersion } : {}),
+        state: ready,
+      });
+      const welcome = await link.next("welcome");
+      expect(welcome.latestVersion).toBe(macVersion.MARKETING_VERSION);
+      return listed(s);
+    };
+    expect(await hello("1.0")).toMatchObject({
+      appVersion: "1.0",
+      availableVersion: macVersion.MARKETING_VERSION,
+    });
+    // A hello without a version keeps what is known.
+    expect(await hello()).toMatchObject({ appVersion: "1.0" });
+    for (const current of [macVersion.MARKETING_VERSION, "99.0", "nightly"]) {
+      const device = await hello(current);
+      expect(device.appVersion).toBe(current);
+      expect(device).not.toHaveProperty("availableVersion");
+    }
+  });
+
+  it("compares versions number by number", () => {
+    expect(macVersion.MARKETING_VERSION).toMatch(/^\d+(\.\d+){0,3}$/);
+    const cases: [string, string | undefined, boolean][] = [
+      ["1.10", "1.9", true],
+      ["2.0", "1.99.99", true],
+      ["1.1", "1.1.0", false],
+      ["1.1.1", "1.1", true],
+      ["1.1", "1.2", false],
+      ["1.1", undefined, false],
+      ["1.1", "1.0 beta", false],
+    ];
+    for (const [latest, installed, newer] of cases)
+      expect({ latest, installed, newer: isNewerVersion(latest, installed) }).toEqual({
+        latest,
+        installed,
+        newer,
+      });
   });
 });

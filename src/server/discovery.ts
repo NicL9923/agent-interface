@@ -1,5 +1,5 @@
 import { apiRoute } from "./api-route.js";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 import { assertRoutineEditable } from "./experience.js";
@@ -13,14 +13,19 @@ import {
   type UsageSummary,
 } from "../shared/discovery.js";
 import type { Store } from "./store.js";
+import { assertScriptRoutineAllowed } from "./admin-gate.js";
+import type { Config } from "./config.js";
 import { notFound, redactAgents, Roster, routineById, visibleBots } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { snippetPlain } from "../shared/plain-text.js";
 import { id } from "./schemas.js";
+import { searchTime, wholeQueryRank } from "./transcript-search.js";
 import { assertDeliveryPrivate, routinesFor, serialDelivery } from "./collaboration.js";
 // A seek cursor, not a list offset: newer replies cannot displace older hits
 // between pages. A cursor never grants visibility to a bot or its results.
 const position = z.object({
+  rank: z.number().min(0).max(10),
+  upTo: z.number().int().nonnegative().optional(),
   time: z.union([z.literal(""), z.string().datetime()]),
   bot: id,
   seq: z.number().int().nonnegative(),
@@ -39,10 +44,12 @@ const cursorSchema = z
       return z.NEVER;
     }
   });
-function searchPosition(hit: SearchHit): Position {
-  const date = Date.parse(hit.updatedAt ?? "");
+/** A hit from a reader that ranks nothing holds the query as written. */
+function searchPosition(hit: SearchHit, rank: number, upTo: number | undefined): Position {
   return {
-    time: Number.isFinite(date) ? new Date(date).toISOString() : "",
+    rank: hit.order?.rank ?? rank,
+    ...(upTo === undefined ? {} : { upTo }),
+    time: searchTime(hit.updatedAt),
     bot: hit.botId,
     seq: hit.seq ?? (hit.routineId ? 0 : 1),
     key: hit.seq ? "" : JSON.stringify([hit.sessionId, hit.messageId, hit.resultId]),
@@ -51,6 +58,7 @@ function searchPosition(hit: SearchHit): Position {
 const descending = (a: string, b: string) => (a === b ? 0 : a > b ? -1 : 1);
 function compare(a: Position, b: Position) {
   return (
+    b.rank - a.rank ||
     descending(a.time, b.time) ||
     descending(a.bot, b.bot) ||
     b.seq - a.seq ||
@@ -60,9 +68,11 @@ function compare(a: Position, b: Position) {
 
 export async function installDiscoveryRoutes(
   app: FastifyInstance,
+  config: Config,
   runtime: Runtime,
   store: Store,
   roster = new Roster(runtime),
+  options: { canManageHousehold?: (req: FastifyRequest) => boolean } = {},
 ) {
   const visible = (userId: string) => visibleBots(runtime, store, userId);
   async function bot(userId: string, botId: string) {
@@ -89,6 +99,8 @@ export async function installDiscoveryRoutes(
     );
     if (botId !== undefined && !bots.length)
       throw httpError(404, notFound.error, { code: notFound.code });
+    // Read before searching, so what this person may not read never matches.
+    const redact = await redactAgents(store, roster, signedIn(req).id);
     const unavailable = new Set<string>();
     let routinesUnavailable = false;
     const names = new Map(bots.map((bot) => [bot.id, bot.name]));
@@ -97,6 +109,8 @@ export async function installDiscoveryRoutes(
         // At the boundary instant, include all rows for later bots in
         // descending order and none for bots we have already passed.
         const before = cursor && {
+          rank: cursor.rank,
+          upTo: cursor.upTo,
           time: cursor.time,
           seq:
             bot.id === cursor.bot ? cursor.seq : bot.id < cursor.bot ? Number.MAX_SAFE_INTEGER : 0,
@@ -106,6 +120,7 @@ export async function installDiscoveryRoutes(
             operation: "search",
             profile: bot.id,
             query: q,
+            readable: redact.readable,
             ...(before ? { before } : {}),
           })
         ).filter((hit) => hit.botId === bot.id);
@@ -117,7 +132,12 @@ export async function installDiscoveryRoutes(
     const native = (async () => {
       if (bots.length > 1 && runtime.searchTranscripts) {
         try {
-          const hits = await runtime.searchTranscripts([...names.keys()], q, cursor);
+          const hits = await runtime.searchTranscripts(
+            [...names.keys()],
+            q,
+            cursor,
+            redact.readable,
+          );
           return hits.filter((hit) => names.has(hit.botId));
         } catch {
           // Retry individually so one unavailable assistant cannot hide the rest.
@@ -140,6 +160,7 @@ export async function installDiscoveryRoutes(
         return [];
       }
       const needle = q.toLowerCase();
+
       return mapLimit(routines, 4, async (routine) => {
         try {
           const results = await readResults(routine.botId, routine.id);
@@ -167,8 +188,11 @@ export async function installDiscoveryRoutes(
       });
     })();
     const [nativeHits, routineMatches] = await Promise.all([native, routineHits]);
+    // A routine result holds the query as written, so it ranks with what was said that does.
+    const unranked = wholeQueryRank(q);
+    const upTo = cursor?.upTo ?? nativeHits.find((hit) => hit.order?.upTo)?.order?.upTo;
     const matches = [...nativeHits, ...routineMatches.flat()]
-      .map((hit) => ({ hit, at: searchPosition(hit) }))
+      .map((hit) => ({ hit, at: searchPosition(hit, unranked, upTo) }))
       .filter(({ at }) => !cursor || compare(at, cursor) > 0)
       .sort((a, b) => compare(a.at, b.at));
     const page = matches.slice(0, SEARCH_PAGE_SIZE);
@@ -177,12 +201,11 @@ export async function installDiscoveryRoutes(
         ? Buffer.from(JSON.stringify(page.at(-1)!.at)).toString("base64url")
         : undefined;
     const unavailableBots = bots.map((bot) => bot.id).filter((botId) => unavailable.has(botId));
-    const redact = await redactAgents(store, roster, signedIn(req).id);
     // Redaction reads the original snippet: flattening drops link addresses and code that can name a hidden assistant.
     return {
       ...(nextCursor ? { nextCursor } : {}),
       ...(routinesUnavailable ? { routinesUnavailable } : {}),
-      hits: page.map(({ hit }) => ({
+      hits: page.map(({ hit: { order: _order, ...hit } }) => ({
         ...hit,
         botName: names.get(hit.botId)!,
         title: redact.text(hit.title),
@@ -309,6 +332,7 @@ export async function installDiscoveryRoutes(
             (other) => other.id === routineId && other.botId === row.botId,
           );
           if (!current) throw httpError(404, "Routine not found");
+          if (current.script?.trim()) assertScriptRoutineAllowed(config, store, req);
           await assertDeliveryPrivate(runtime, store, current.botId, current.roomIds ?? []);
         }
         await runtime.setRoutineEnabled!(row.botId, routineId, enabled);
@@ -368,6 +392,35 @@ export async function installDiscoveryRoutes(
         }
       })
     ).flat();
-    return { days, routines, usage, unavailableBots } satisfies AutomationOverview;
+    const now = Date.now();
+    const paused = store.usage.backgroundPaused(now);
+    const backgroundLimit = {
+      monthlyTokens: store.usage.backgroundLimit(),
+      usedTokens: store.usage.backgroundTokens(now),
+      ...(paused ? { paused } : {}),
+      canChange: Boolean(options.canManageHousehold?.(req)),
+    };
+    return {
+      days,
+      routines,
+      usage,
+      unavailableBots,
+      backgroundLimit,
+    } satisfies AutomationOverview;
   });
+  apiRoute(
+    app,
+    "PUT /usage/background-limit",
+    {
+      body: z
+        .object({ monthlyTokens: z.number().int().positive().max(1_000_000_000_000).nullable() })
+        .strict(),
+    },
+    async (req, { monthlyTokens }) => {
+      if (!options.canManageHousehold?.(req))
+        throw httpError(403, "Only a household admin can change the monthly limit.");
+      store.usage.setBackgroundLimit(monthlyTokens);
+      return { ok: true };
+    },
+  );
 }

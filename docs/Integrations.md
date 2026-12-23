@@ -16,16 +16,48 @@ revoke an account-wide grant at the vendor.
 
 ## Available connections
 
-| Connection                   | Setup and use                                                                                                                                                                                                    |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Provider & search API keys   | Per-assistant encrypted API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `BRAVE_API_KEY`, `GITHUB_TOKEN`) injected into the assistant's harness sessions. |
-| Custom HTTP MCP              | Add an HTTPS MCP server with `none`, encrypted `bearer`, or `oauth` authentication. WildBots attaches enabled servers to the assistant's harness sessions. Local command installation is not exposed.            |
-| GitHub                       | Use the official remote MCP server with a repository-scoped personal access token (`https://api.githubcopilot.com/mcp/`).                                                                                        |
-| Supabase                     | Connect the official remote MCP service (`https://mcp.supabase.com/mcp`). Prefer a selected project and read-only access for monitoring.                                                                         |
-| Cloudflare                   | Connect an official remote MCP service (`https://observability.mcp.cloudflare.com/mcp` or `https://mcp.cloudflare.com/mcp`).                                                                                     |
-| Home Assistant               | Connect the home's configured HTTPS `/api/mcp` endpoint using a long-lived access token.                                                                                                                         |
-| T3 Code                      | Add T3 Code's `/mcp` endpoint as a Custom MCP server. T3 Code asks its owner to approve the client with read-only access or a runtime-mode ceiling. See [T3 Code](#t3-code).                                     |
-| Apple Calendar and Reminders | In iOS, grant device permission, select calendars or reminder lists and a date range, preview the selection, then add it to a bot's draft. Send the draft to share it. Refresh explicitly to share newer data.   |
+| Connection                   | Setup and use                                                                                                                                                                                                  |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider & search API keys   | Per-assistant encrypted API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `GITHUB_TOKEN`) injected into the assistant's harness sessions.                |
+| Custom HTTP MCP              | Add an HTTPS MCP server with `none`, encrypted `bearer`, or `oauth` authentication. WildBots attaches enabled servers to the assistant's harness sessions. Local command installation is not exposed.          |
+| GitHub                       | Use the official remote MCP server with a repository-scoped personal access token (`https://api.githubcopilot.com/mcp/`).                                                                                      |
+| Supabase                     | Connect the official remote MCP service (`https://mcp.supabase.com/mcp`). Prefer a selected project and read-only access for monitoring.                                                                       |
+| Cloudflare                   | Connect an official remote MCP service (`https://observability.mcp.cloudflare.com/mcp` or `https://mcp.cloudflare.com/mcp`).                                                                                   |
+| Home Assistant               | Connect the home's configured HTTPS `/api/mcp` endpoint using a long-lived access token.                                                                                                                       |
+| T3 Code                      | Add T3 Code's `/mcp` endpoint as a Custom MCP server. T3 Code asks its owner to approve the client with read-only access or a runtime-mode ceiling. See [T3 Code](#t3-code).                                   |
+| Apple Calendar and Reminders | In iOS, grant device permission, select calendars or reminder lists and a date range, preview the selection, then add it to a bot's draft. Send the draft to share it. Refresh explicitly to share newer data. |
+
+## Google Calendar and Gmail
+
+**Connect Google**, at the top of Integrations, lets each person connect their own Google account,
+Calendar and Gmail separately. Only that person's personal assistants can read it, in their own
+chats and routines. Shared assistants and group chats never get these tools, and no setting changes
+that. A hand-off from a personal assistant to a shared one still asks the member to confirm the
+message.
+
+- **Signing in** ends with the WildBots session that started it.
+- **Read only.** WildBots calls Google's MCP servers itself and offers only the tools listed in
+  [services.ts](../src/server/google/services.ts), with read-only scopes. Send, change and delete
+  tools are never passed on, and assistants never see the Google tokens.
+- **Strangers' text.** Mail and invitations are marked as untrusted data. Unattended work of a
+  connected member may only look at the shared computer unless
+  **Let this routine sign in and make changes** is on. This is not a sandbox.
+- **Reconnecting.** The card says when Google stops accepting a sign-in: access removed, password
+  changed (Gmail), six months unused, or seven days while the Google app is in Testing.
+- **Disconnecting** revokes the grant at Google, unless another connection here still uses the same
+  Google account.
+
+A household administrator sets this up once, following the steps in the card. It needs a public
+HTTPS address or localhost, with `${APP_ORIGIN}/google/callback` as the redirect address. Publish
+the Google app: unverified apps show a warning and stop at 100 users. Changing or removing the
+client disconnects everyone. These two servers are refused as custom connections.
+
+Google's documentation:
+[Gmail MCP](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server),
+[Calendar MCP](https://developers.google.com/workspace/calendar/api/guides/configure-mcp-server),
+[OAuth for web servers](https://developers.google.com/identity/protocols/oauth2/web-server),
+[refresh token expiry](https://developers.google.com/identity/protocols/oauth2#expiration) and
+[unverified apps](https://support.google.com/cloud/answer/13464323).
 
 ## Apple Calendar and Reminders
 
@@ -52,6 +84,11 @@ Official remote MCP endpoints:
   [Official Home Assistant setup](https://www.home-assistant.io/integrations/mcp_server/).
 
 Do not put tokens in URLs.
+
+A server without OAuth dynamic client registration needs a client created in advance. A household
+administrator enters its ID and secret with the custom connection, using
+`${APP_ORIGIN}/integrations/mcp/callback` as the redirect address. The secret is encrypted and never
+shown again.
 
 ## T3 Code
 

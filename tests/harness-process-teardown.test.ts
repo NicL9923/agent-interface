@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { childEnv } from "../src/server/child-env.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -155,7 +156,7 @@ if (args.includes("--version")) {
     console.error("temporarily unavailable");
     process.exit(1);
   }
-  console.log("2.1.330 (Claude Code)");
+  console.log("2.1.354 (Claude Code)");
   process.exit(0);
 }
 if (args[0] === "auth" && args[1] === "status") {
@@ -261,7 +262,7 @@ if (args[0] === "auth" && args[1] === "status") {
 
     // 1. openJsonRpcStdio waits for closeProcess (> 750ms) before resolving close().
     mode = "slow-resolve";
-    const rpc = openJsonRpcStdio({ command: "fake", args: [], osUser: "bob" });
+    const rpc = openJsonRpcStdio({ command: "fake", args: [], env: childEnv(), osUser: "bob" });
     const rpcStart = Date.now();
     await rpc.close();
     const rpcElapsed = Date.now() - rpcStart;
@@ -270,13 +271,13 @@ if (args[0] === "auth" && args[1] === "status") {
 
     // 2. AcpStdio catches rejected closeProcess without unhandled rejection.
     mode = "reject";
-    const acpReject = new AcpStdio({ command: "fake", args: [], osUser: "bob" });
+    const acpReject = new AcpStdio({ command: "fake", args: [], env: childEnv(), osUser: "bob" });
     await expect(acpReject.close()).resolves.toBeUndefined();
     expect(closeProcessCalls).toContain("reject");
 
     // 3. AcpStdio bounds a hanging closeProcess via fallback timer (250 + 2*200 + 1000 = 1650ms).
     mode = "hang";
-    const acpHang = new AcpStdio({ command: "fake", args: [], osUser: "bob" });
+    const acpHang = new AcpStdio({ command: "fake", args: [], env: childEnv(), osUser: "bob" });
     const hangStart = Date.now();
     await expect(acpHang.close()).resolves.toBeUndefined();
     const hangElapsed = Date.now() - hangStart;

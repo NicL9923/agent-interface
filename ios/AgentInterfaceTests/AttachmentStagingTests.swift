@@ -1,4 +1,5 @@
 import ImageIO
+import UIKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import AgentInterface
@@ -53,17 +54,117 @@ final class AttachmentStagingTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: picked.path), "Moved, so no second copy is left")
   }
 
-  func testAFormatTheServerCannotTakeIsConvertedFromDiskToABoundedPNG() throws {
+  /// A camera-like source standing in for HEIC, which only a Mac can encode: noisy pixels, EXIF
+  /// orientation and a location, optionally with transparent pixels.
+  private func photo(width: Int = 400, height: Int = 300, alpha: Bool = false, transparent: Bool = false,
+    orientation: Int = 1) throws -> Data {
+    var pixels = [UInt8](repeating: 255, count: width * height * 4)
+    var seed: UInt32 = 7
+    for index in stride(from: 0, to: pixels.count, by: 4) {
+      seed = seed &* 1_103_515_245 &+ 12_345
+      // Soft gradients with a little grain, as a camera's picture has.
+      let x = (index / 4) % width, y = (index / 4) / width, grain = Int(seed >> 16) % 8
+      pixels[index] = UInt8((x / 2 + grain) % 256)
+      pixels[index + 1] = UInt8((y / 2 + grain) % 256)
+      pixels[index + 2] = UInt8(((x + y) / 3 + grain) % 256)
+    }
+    // Premultiplied, so a transparent pixel is all zeroes.
+    if transparent { for index in 0..<(width * 4 * (height / 4)) { pixels[index] = 0 } }
+    let info: CGImageAlphaInfo = alpha ? .premultipliedLast : .noneSkipLast
+    let provider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+    let image = try XCTUnwrap(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+      bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: info.rawValue),
+      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+    let data = NSMutableData()
+    let destination = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.tiff.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, [
+      kCGImagePropertyOrientation: orientation,
+      kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 30.5, kCGImagePropertyGPSLatitudeRef: "N",
+        kCGImagePropertyGPSLongitude: 97.7, kCGImagePropertyGPSLongitudeRef: "W"],
+    ] as CFDictionary)
+    XCTAssertTrue(CGImageDestinationFinalize(destination))
+    return data as Data
+  }
+  private func properties(_ data: Data) throws -> [CFString: Any] {
+    let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+    return try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+  }
+  private func file(_ data: Data, ext: String = "tiff") throws -> URL {
+    let url = directory.appendingPathComponent("\(UUID().uuidString).\(ext)")
+    try data.write(to: url)
+    return url
+  }
+
+  func testAPhotoTheServerCannotTakeIsSentAsABoundedJPEG() throws {
     let picked = try image(.tiff, width: 5_000, height: 20)
     let staging = AttachmentUploads.stageImageFiles([picked], named: "Photo", at: now, slots: 10)
     defer { clean(staging) }
     let staged = try XCTUnwrap(staging.staged.first)
-    XCTAssertEqual(staged.mime, "image/png")
-    XCTAssertTrue(staged.name.hasSuffix(".png"))
+    XCTAssertEqual(staged.mime, "image/jpeg")
+    XCTAssertEqual(staged.name, UploadRules.imageName("Photo", at: now, index: 0, ext: "jpg"))
     let (width, height) = try pixelSize(staged.url)
     XCTAssertEqual(width, UploadImageFile.maxPixelSize, "The longest side is bounded")
     XCTAssertLessThan(height, 20)
     XCTAssertEqual(staged.size, try XCTUnwrap(staged.url.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+  }
+
+  /// Both routes a photo takes: from a picked file, and from bytes as a paste or drop hands them over.
+  func testConvertedPhotosAreSmallUprightAndCarryNoLocation() throws {
+    let source = try photo(alpha: false, orientation: 6)
+    XCTAssertNotNil(try properties(source)[kCGImagePropertyGPSDictionary], "The source has a location to lose")
+    let fromFile = AttachmentUploads.stageImageFiles([try file(source)], named: "Photo", at: now, slots: 10)
+    let fromData = AttachmentUploads.stageImages([source], named: "Photo", at: now, slots: 10)
+    defer { clean(fromFile); clean(fromData) }
+    for staging in [fromFile, fromData] {
+      let staged = try XCTUnwrap(staging.staged.first)
+      XCTAssertEqual(staged.mime, "image/jpeg")
+      let sent = try Data(contentsOf: staged.url)
+      XCTAssertLessThan(sent.count, source.count / 3, "A fraction of the lossless size")
+      let values = try properties(sent)
+      XCTAssertNil(values[kCGImagePropertyGPSDictionary])
+      XCTAssertEqual(values[kCGImagePropertyPixelWidth] as? Int, 300, "Turned upright")
+      XCTAssertEqual(values[kCGImagePropertyPixelHeight] as? Int, 400)
+    }
+  }
+
+  func testOnlyAnImageWithTransparentPixelsStaysPNG() throws {
+    for (alpha, transparent, mime) in [(true, true, "image/png"), (true, false, "image/jpeg"), (false, false, "image/jpeg")] {
+      let source = try photo(alpha: alpha, transparent: transparent)
+      let fromFile = AttachmentUploads.stageImageFiles([try file(source)], named: "Photo", at: now, slots: 10)
+      let fromData = AttachmentUploads.stageImages([source], named: "Photo", at: now, slots: 10)
+      defer { clean(fromFile); clean(fromData) }
+      for staging in [fromFile, fromData] {
+        let staged = try XCTUnwrap(staging.staged.first)
+        XCTAssertEqual(staged.mime, mime, "alpha \(alpha), transparent \(transparent)")
+        guard mime == "image/png" else { continue }
+        let kept = try XCTUnwrap(CGImageSourceCreateWithURL(staged.url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        XCTAssertNotEqual(kept.alphaInfo, .none)
+        XCTAssertNotEqual(kept.alphaInfo, .noneSkipLast)
+        XCTAssertNotEqual(kept.alphaInfo, .noneSkipFirst)
+      }
+    }
+  }
+
+  /// A photo pasted or shared as a decoded image follows the same rule; a PNG, such as a screenshot, stays one.
+  func testADecodedImageIsEncodedByWhatItIs() throws {
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.opaque = true
+    let solid = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20), format: format).image { context in
+      UIColor.green.setFill(); context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+    }
+    format.opaque = false
+    let clear = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20), format: format).image { context in
+      UIColor.green.setFill(); context.fill(CGRect(x: 0, y: 0, width: 10, height: 20))
+    }
+    func kind(_ image: UIImage, _ types: [String]) throws -> String {
+      let data = try XCTUnwrap(ShareImage.encode(image, registeredTypes: types))
+      return try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil).flatMap(CGImageSourceGetType)) as String
+    }
+    XCTAssertEqual(try kind(solid, [UTType.heic.identifier]), UTType.jpeg.identifier)
+    XCTAssertEqual(try kind(solid, [UTType.image.identifier]), UTType.jpeg.identifier)
+    XCTAssertEqual(try kind(solid, [UTType.png.identifier]), UTType.png.identifier)
+    XCTAssertEqual(try kind(clear, [UTType.heic.identifier]), UTType.png.identifier)
   }
 
   func testAFileThatIsNoImageIsNamedInTheNoticeAndLeavesNoFolder() throws {

@@ -380,6 +380,7 @@ export function installTalkRoutes(
           const conversation = await runtime.conversation(botId, {
             window: { start: requestId, turns: 1 },
           });
+          conversation.attention = redact.attention(conversation.attention);
           const answer = talkAnswer(
             receipt,
             conversation,

@@ -565,7 +565,7 @@ extension APIClient {
     let path = "/api/bots/\(Self.component(botId))/voice/transcribe"
     let response = try await data(
       path: path, method: "POST", body: body,
-      contentType: "multipart/form-data; boundary=\(boundary)")
+      contentType: "multipart/form-data; boundary=\(boundary)", transfersFile: true)
     return try await Self.decoded(response, from: path)
   }
 }

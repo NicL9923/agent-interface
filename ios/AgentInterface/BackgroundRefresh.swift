@@ -8,6 +8,8 @@ import WidgetKit
 struct WidgetLiveMetadata: Equatable, Sendable {
   var activeRuns: [String: String] = [:]
   var pendingApprovals: [String: String] = [:]
+  /// What each pending approval asks for, by approval ID.
+  var approvalTitles: [String: String] = [:]
 }
 
 /// Keeps the widgets' snapshot current while the app is closed. The server wakes the app with a
@@ -97,11 +99,12 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     return await task.value
   }
   /// Refreshes, waiting no longer than `patience`. A slower read carries on and writes when it finishes.
-  static func refreshWidgets(waitingAtMost patience: Duration) async {
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+  /// Returns whether the household was read in time.
+  @discardableResult static func refreshWidgets(waitingAtMost patience: Duration) async -> Bool {
+    await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
       let first = FirstFinish(continuation)
-      Task { @MainActor in await refreshWidgets(); first.finish() }
-      Task { @MainActor in try? await Task.sleep(for: patience); first.finish() }
+      Task { @MainActor in first.finish(await refreshWidgets()) }
+      Task { @MainActor in try? await Task.sleep(for: patience); first.finish(false) }
     }
   }
   /// Stops a read in flight, as when iOS ends the refresh task's time.
@@ -114,15 +117,22 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     let startEpoch = CriticalAlarmManager.shared.currentEpoch
     do {
       let bootstrap: Bootstrap = try await api.get("/bootstrap?roster=lean")
-      // An outage, or an unconfirmed roster (`servedFromCache`), keeps the last good snapshot, as the open
-      // app does.
-      guard !Task.isCancelled, !bootstrap.servedFromCache else { return false }
+      guard !Task.isCancelled else { return false }
       // Signed out or into another account while this read was out: it is not theirs to show.
       guard let current = client(), current.baseURL == api.baseURL, current.token == token else { return false }
       let scope = AppStore.scope(server: api.baseURL, userId: bootstrap.user.id)
       let stored = WidgetSnapshotStore.read(from: snapshotURL)
       if let stored, stored.generatedAt > started { return false }
-      // Fetch active runIds (`GET /bots/:id/conversation?turns=0&compactTools=1`) for working bots
+      // An outage, or an unconfirmed roster (`servedFromCache`), keeps the last good snapshot, as the open
+      // app does, marked as not checked.
+      if bootstrap.servedFromCache {
+        if stored?.scope == scope, let marked = WidgetSnapshotStore.markUnchecked(by: bootstrap, at: snapshotURL) {
+          InstalledWidgets.reloadTimelines()
+          watchBridge.sync(marked)
+        }
+        return false
+      }
+      // Fetch active runIds (`GET /bots/:id/conversation?turns=0&compactTools=1&livePreviews=1`) for working bots
       // and pending confirmation IDs (`GET /confirmations`) for waiting/blocked bots.
       // `GET /native/live-activity` omits both fields, so we read the existing endpoints that carry them.
       let priorForScope = stored?.scope == scope ? stored : nil
@@ -142,7 +152,8 @@ struct WidgetLiveMetadata: Equatable, Sendable {
         scope: scope,
         at: started,
         activeRuns: fetched.metadata.activeRuns,
-        pendingApprovals: fetched.metadata.pendingApprovals
+        pendingApprovals: fetched.metadata.pendingApprovals,
+        approvalTitles: fetched.metadata.approvalTitles
       )
       if WidgetSnapshotStore.write(snapshot, to: snapshotURL) { InstalledWidgets.reloadTimelines() }
       watchBridge.sync(snapshot)
@@ -163,17 +174,19 @@ struct WidgetLiveMetadata: Equatable, Sendable {
   /// Fetches active `runId` values for working bots and pending `action_confirmations` IDs for
   /// waiting/blocked bots using existing server endpoints (no schema changes).
   /// Falls back to same-scope `prior` snapshot IDs ONLY on transient fetch failures — a successful
-  /// response with no runId/confirmation clears any stale ID.
+  /// response with no runId/confirmation clears any stale ID. `runKnown` names the assistant whose run
+  /// ID the caller already has, so its conversation is not read.
   static func fetchLiveMetadata(
     for bootstrap: Bootstrap,
     using api: APIClient,
     prior: WidgetSnapshot?,
     scope: String,
-    maxWorkingFetches: Int = 6
+    maxWorkingFetches: Int = 6,
+    runKnown: String? = nil
   ) async -> (metadata: WidgetLiveMetadata, sessionExpired: APIError?) {
     let pinnedIds = Set(bootstrap.preferences.pinnedAssistants(bootstrap.bots).map(\.id))
     let workingBots = bootstrap.bots
-      .filter { $0.activity == .thinking || $0.activity == .working }
+      .filter { ($0.activity == .thinking || $0.activity == .working) && $0.id != runKnown }
       .sorted { lhs, rhs in
         let lp = pinnedIds.contains(lhs.id), rp = pinnedIds.contains(rhs.id)
         if lp != rp { return lp }
@@ -182,15 +195,15 @@ struct WidgetLiveMetadata: Equatable, Sendable {
         return lt > rt
       }
       .prefix(maxWorkingFetches)
-    let waitingBots = bootstrap.bots.filter { $0.activity == .waiting || $0.activity == .blocked }
     let attentionOrWorkingBots = bootstrap.bots.filter {
       $0.activity == .waiting || $0.activity == .blocked || $0.activity == .thinking || $0.activity == .working
     }
-    guard !workingBots.isEmpty || !waitingBots.isEmpty else {
+    guard !attentionOrWorkingBots.isEmpty else {
       return (WidgetLiveMetadata(), nil)
     }
     var priorRuns: [String: String] = [:]
     var priorApprovals: [String: String] = [:]
+    var metadata = WidgetLiveMetadata()
     if let prior, prior.scope == scope {
       for assistant in prior.assistants {
         if assistant.isWorking, let runId = assistant.runId, !runId.isEmpty {
@@ -198,28 +211,27 @@ struct WidgetLiveMetadata: Equatable, Sendable {
         }
         if (assistant.needsAttention || assistant.isWorking), let approvalId = assistant.approvalId, !approvalId.isEmpty {
           priorApprovals[assistant.id] = approvalId
+          metadata.approvalTitles[approvalId] = assistant.approvalTitle
         }
       }
     }
-    var metadata = WidgetLiveMetadata()
     var expiredError: APIError?
-    if !attentionOrWorkingBots.isEmpty {
-      do {
-        let response: ConfirmationsResponse = try await api.get("/confirmations")
-        for item in response.confirmations where item.status == "pending" && !item.id.isEmpty {
-          if metadata.pendingApprovals[item.botId] == nil {
-            metadata.pendingApprovals[item.botId] = item.id
-          }
+    do {
+      let response: ConfirmationsResponse = try await api.get("/confirmations")
+      for item in response.confirmations where item.status == "pending" && !item.id.isEmpty {
+        metadata.approvalTitles[item.id] = item.title
+        if metadata.pendingApprovals[item.botId] == nil {
+          metadata.pendingApprovals[item.botId] = item.id
         }
-      } catch let apiError as APIError where apiError.isSessionExpired {
-        return (WidgetLiveMetadata(), apiError)
-      } catch is CancellationError {
-        return (WidgetLiveMetadata(), nil)
-      } catch {
-        for bot in attentionOrWorkingBots {
-          if let existing = priorApprovals[bot.id] {
-            metadata.pendingApprovals[bot.id] = existing
-          }
+      }
+    } catch let apiError as APIError where apiError.isSessionExpired {
+      return (WidgetLiveMetadata(), apiError)
+    } catch is CancellationError {
+      return (WidgetLiveMetadata(), nil)
+    } catch {
+      for bot in attentionOrWorkingBots {
+        if let existing = priorApprovals[bot.id] {
+          metadata.pendingApprovals[bot.id] = existing
         }
       }
     }
@@ -229,6 +241,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
         var botId: String
         var runId: String?
         var approvalId: String?
+        var approvalTitle: String?
         var succeeded: Bool
         var expired: APIError?
       }
@@ -237,11 +250,13 @@ struct WidgetLiveMetadata: Equatable, Sendable {
         Task { @MainActor () -> WorkingResult in
           do {
             let conv: Conversation = try await api.get(
-              "/bots/\(APIClient.component(botId))/conversation?turns=0&compactTools=1"
+              "/bots/\(APIClient.component(botId))/conversation?turns=0&compactTools=1&livePreviews=1"
             )
             let runId = conv.activity.runId.flatMap { $0.isEmpty ? nil : $0 }
-            let approvalId = conv.confirmations?.first(where: { $0.status == "pending" && !$0.id.isEmpty })?.id
-            return WorkingResult(botId: botId, runId: runId, approvalId: approvalId, succeeded: true, expired: nil)
+            let pending = conv.confirmations?.first(where: { $0.status == "pending" && !$0.id.isEmpty })
+            return WorkingResult(
+              botId: botId, runId: runId, approvalId: pending?.id, approvalTitle: pending?.title,
+              succeeded: true, expired: nil)
           } catch let apiError as APIError where apiError.isSessionExpired {
             return WorkingResult(botId: botId, runId: nil, approvalId: nil, succeeded: false, expired: apiError)
           } catch {
@@ -265,6 +280,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
           }
           if metadata.pendingApprovals[result.botId] == nil, let approvalId = result.approvalId {
             metadata.pendingApprovals[result.botId] = approvalId
+            metadata.approvalTitles[approvalId] = result.approvalTitle
           }
         } else if let existing = priorRuns[result.botId] {
           metadata.activeRuns[result.botId] = existing
@@ -326,7 +342,7 @@ private final class SentTask: @unchecked Sendable {
 
 /// Resumes a wait once, for whichever of two tasks finishes first.
 @MainActor private final class FirstFinish {
-  private var continuation: CheckedContinuation<Void, Never>?
-  init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
-  func finish() { continuation?.resume(); continuation = nil }
+  private var continuation: CheckedContinuation<Bool, Never>?
+  init(_ continuation: CheckedContinuation<Bool, Never>) { self.continuation = continuation }
+  func finish(_ value: Bool) { continuation?.resume(returning: value); continuation = nil }
 }

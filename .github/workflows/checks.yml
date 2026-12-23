@@ -1,33 +1,50 @@
 name: Checks
 
+# Every pull request and push to main runs this. A branch rule should require only the last job,
+# `Required checks`, which scripts/deploy.ts also looks for. GitHub leaves a required check pending
+# forever when a path filter keeps its workflow from running, so this one has none and skips single
+# jobs instead (scripts/ci-changes.mjs). The Node job always runs.
 on:
   pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
-      - "ios/**"
-      - "mac/**"
   push:
     branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
-      - "ios/**"
-      - "mac/**"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the older run. Runs on main all finish, so each commit
+# there gets a result.
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.areas.outputs.app }}
+      ios: ${{ steps.areas.outputs.ios }}
+      mac: ${{ steps.areas.outputs.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          # A pull request's merge commit needs its first parent; a push needs the previous tip.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+      - id: areas
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE: ${{ github.event.before }}
+        run: node scripts/ci-changes.mjs
+
   application:
     name: Node (.node-version)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,56 +52,56 @@ jobs:
           filter: blob:none
       # The primary Node version comes from .node-version so it cannot drift.
       - uses: ./.github/actions/setup-node-pnpm
-      - name: Lint, format, typecheck, build and tests in parallel
+      # iOS-only and Mac-only changes run everything here too: several of these tests hold the Swift
+      # sources to the web client.
+      - name: Check Xcode project sync
+        run: node ios/tools/generate-project.mjs --check
+      - name: Lint, format, typecheck, build, tests and docs in parallel
         run: pnpm run verify:ci
 
   bun:
-    # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, and the Bun server build test directly.
+    # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, the Bun server build test and the server tests on it.
     name: Bun (.bun-version)
+    needs: changes
+    if: ${{ needs.changes.outputs.app == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
       - uses: ./.github/actions/setup-node-pnpm
+      # Downloads the pinned build and checks it against .github/bun-checksums.json.
       - name: Install the pinned Bun
         shell: bash
         run: |
           set -euo pipefail
-          BUN_VERSION="$(tr -d '[:space:]' < .bun-version)"
-          # .github/bun-checksums.json records the SHA-256 of each pinned version's linux-x64 archive.
-          BUN_SHA256="$(node -p "require('./.github/bun-checksums.json')[process.argv[1]] ?? ''" "$BUN_VERSION")"
-          if [ -z "$BUN_SHA256" ]; then
-            echo "No checksum for Bun ${BUN_VERSION} in .github/bun-checksums.json" >&2
-            exit 1
-          fi
-          archive="$RUNNER_TEMP/bun-linux-x64.zip"
-          curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -o "$archive"
-          echo "${BUN_SHA256}  ${archive}" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bun"
-          unzip -qj "$archive" -d "$RUNNER_TEMP/bun"
-          chmod +x "$RUNNER_TEMP/bun/bun"
-          actual=$("$RUNNER_TEMP/bun/bun" --version)
-          if [ "$actual" != "$BUN_VERSION" ]; then
-            echo "Expected Bun ${BUN_VERSION}, got ${actual}" >&2
-            exit 1
-          fi
-          echo "$RUNNER_TEMP/bun" >> "$GITHUB_PATH"
+          bun="$(node scripts/pinned-bun.mjs)"
+          dirname "$bun" >> "$GITHUB_PATH"
       - name: Build server bundle for Bun
         run: pnpm run build:server:bun
       - name: Run the systemd preflight against the built bundle
-        run: node scripts/bun-service-check.mjs --server-only "$RUNNER_TEMP/bun/bun"
+        run: node scripts/bun-service-check.mjs --server-only "$(command -v bun)"
       - name: Run Bun smoke check
         run: pnpm run smoke:bun
       - name: Run Bun server build suite
         run: pnpm exec vitest run tests/bun-server-build.test.ts
+      # Non-blocking until it has a record here. tests/bun-exclusions.ts lists what it skips and why.
+      - name: Run the server tests under Bun
+        id: bun-tests
+        continue-on-error: true
+        run: pnpm run test:bun
+      - name: Flag a non-blocking failure
+        if: ${{ steps.bun-tests.outcome == 'failure' }}
+        run: echo "::warning title=Server tests under Bun::Some failed. This does not block yet; see the step log."
 
   browser:
     # A real browser against the built client and the real server, over a scripted assistant runtime.
-    # PRs run chromium for fast feedback; pushes to main and manual dispatches run chromium and webkit side by side.
+    # Chromium and WebKit side by side: Safari is what the household's Apple devices run.
     name: Browser smoke (${{ matrix.project }})
+    needs: changes
+    if: ${{ needs.changes.outputs.app == 'true' }}
     runs-on: ubuntu-latest
     # Playwright's image carries both browsers and their system libraries, so nothing comes from a package mirror.
     # Keep its tag and digest aligned with @playwright/test and .github/playwright-image-digests.json.
@@ -96,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: ${{ fromJSON(github.event_name == 'pull_request' && '["chromium"]' || '["chromium", "webkit"]') }}
+        project: [chromium, webkit]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,3 +132,44 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+
+  ios:
+    name: iOS
+    needs: changes
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    uses: ./.github/workflows/ios.yml
+
+  mac:
+    name: Mac companion
+    needs: changes
+    if: ${{ needs.changes.outputs.mac == 'true' }}
+    uses: ./.github/workflows/mac.yml
+
+  required:
+    name: Required checks
+    # Every other job, or its failure would not block. tests/ci-workflows.test.ts holds this list.
+    needs: [changes, application, bun, browser, ios, mac]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # A job may be "skipped" only when `changes` says "false" for it. Anything else fails, including
+      # the empty result of a job GitHub never found a runner for and an area nothing was said about.
+      - name: Fail unless every job this change needs passed
+        env:
+          APP: ${{ needs.changes.outputs.app }}
+          IOS: ${{ needs.changes.outputs.ios }}
+          MAC: ${{ needs.changes.outputs.mac }}
+        run: |
+          status=0
+          check() {
+            echo "$1: ${2:-no result}"
+            [[ $2 == success || ( $3 == false && $2 == skipped ) ]] || status=1
+          }
+          check changes "${{ needs.changes.result }}" true
+          check application "${{ needs.application.result }}" true
+          check bun "${{ needs.bun.result }}" "$APP"
+          check browser "${{ needs.browser.result }}" "$APP"
+          check ios "${{ needs.ios.result }}" "$IOS"
+          check mac "${{ needs.mac.result }}" "$MAC"
+          exit $status

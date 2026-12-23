@@ -200,6 +200,29 @@ function runRpc() {
       emit({ type: "message_start", message: { role: "assistant", content: [] } });
       delta("text_delta", "Listed.");
       final = assistant("Listed.");
+    } else if (message.includes("compact")) {
+      const end = () =>
+        emit({
+          type: "compaction_end",
+          reason: "threshold",
+          ...(message.includes("compact-broken")
+            ? { aborted: false, errorMessage: "summary failed" }
+            : { result: { summary: "Earlier work.", tokensBefore: 150000 }, aborted: false }),
+          willRetry: false,
+        });
+      // "compact-later" compacts once the turn is over, the others during it.
+      if (message.includes("compact-later")) setTimeout(end, 100);
+      else {
+        emit({ type: "compaction_start", reason: "threshold" });
+        end();
+      }
+      delta("text_delta", "Tidied");
+      final = assistant("Tidied");
+    } else if (message.includes("expiring")) {
+      emit({ type: "extension_ui_request", id: "ui-timed-1", method: "input", title: "Name it", timeout: 20 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      delta("text_delta", "Carried on");
+      final = assistant("Carried on");
     } else if (message.includes("ask") || message.includes("confirm")) {
       const id = message.includes("ask") ? "ui-select-1" : "ui-confirm-1";
       emit({ type: "extension_ui_request", id: "ui-status", method: "setStatus", statusKey: "x", statusText: "busy" });

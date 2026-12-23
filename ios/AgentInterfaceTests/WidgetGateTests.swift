@@ -87,4 +87,45 @@ import XCTest
       XCTAssertEqual(BackgroundRefresh.wanted, item.wanted, "widgets \(item.widgets), watch \(item.watch), alarms \(item.alarms)")
     }
   }
+
+  func testTheOpenAppReadsWidgetDetailsOnlyWhileSomethingUsesThem() async throws {
+    let autoRefresh = WidgetSyncCache.autoRefreshEnabled
+    WidgetSyncCache.autoRefreshEnabled = true
+    WidgetSyncCache.clear()
+    let server = FakeServer { request in
+      request.url?.path == "/api/confirmations"
+        ? .init(body: #"{"confirmations":[]}"#)
+        : .init(body: #"{"botId":"b","messages":[],"activity":{"state":"working","runId":"run-b"},"files":[]}"#)
+    }
+    let value = AppStore()
+    defer {
+      WidgetSyncCache.autoRefreshEnabled = autoRefresh
+      WidgetSyncCache.clear()
+      value.suspend()
+      FakeExchange.remove(host: server.origin.host!)
+    }
+    value.widgetSnapshotURL = snapshotURL
+    value.api = server.api()
+    value.conversation = Conversation(botId: "open", messages: [], activity: Activity(state: .working, runId: "run-open"), files: [])
+    InstalledWidgets.present = false
+    BackgroundRefresh.watchMayListen = { false }
+    BackgroundRefresh.alarmsOn = { false }
+    value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
+      {"user":{"id":"gate-\#(UUID().uuidString)","name":"One","email":"one@example.test"},"household":[],
+       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
+       "bots":[{"id":"open","name":"Open","model":"m","shared":true,"activity":"working"},
+               {"id":"b","name":"B","model":"m","shared":true,"activity":"working"}],
+       "capabilities":{},"connection":{"connected":true}}
+      """#.utf8))
+    func reads() -> [String] {
+      server.requests.compactMap { $0.url?.path }.filter { $0 == "/api/confirmations" || $0.hasSuffix("/conversation") }
+    }
+    try await Task.sleep(for: .milliseconds(200))  // Absence: with nothing to show them, nothing is read.
+    XCTAssertEqual(reads(), [])
+    InstalledWidgets.present = true
+    value.publishWidgetSnapshot()
+    try await until { WidgetSnapshotStore.read(from: self.snapshotURL)?.assistants.first { $0.id == "b" }?.runId == "run-b" }
+    XCTAssertEqual(reads().sorted(), ["/api/bots/b/conversation", "/api/confirmations"], "The open chat is not read again")
+    XCTAssertEqual(WidgetSnapshotStore.read(from: snapshotURL)?.assistants.first { $0.id == "open" }?.runId, "run-open")
+  }
 }

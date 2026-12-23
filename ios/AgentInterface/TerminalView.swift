@@ -92,6 +92,19 @@ enum TerminalLink {
     guard let failure = failure as? APIError else { return true }
     return !(400..<500).contains(failure.status) || failure.status == 408 || failure.status == 429
   }
+  /// Work the server may refuse until this person is confirmed. It runs again only after `confirm`
+  /// returns; closing the sign-in browser leaves the server's own request as the error.
+  @MainActor static func retrying<Value>(
+    confirm: () async throws -> Void, _ work: () async throws -> Value
+  ) async throws -> Value {
+    do { return try await work() }
+    catch {
+      guard needsConfirmation(error) else { throw error }
+      do { try await confirm() }
+      catch let failure where (failure as? ASWebAuthenticationSessionError)?.code == .canceledLogin { throw error }
+      return try await work()
+    }
+  }
   /// The server's answer when the 2-hour window has closed.
   static func needsConfirmation(_ failure: Error) -> Bool {
     guard let failure = failure as? APIError else { return false }
@@ -108,6 +121,10 @@ extension AppStore {
     defer { confirmingIdentity = false; authSession = nil }
     let (code, pkce) = try await authorize(api: api, purpose: "confirm")
     try await redeemConfirmation(code: code, pkce: pkce, through: api)
+  }
+  /// Runs work, and when the server asks for proof of identity, confirms and runs it once more.
+  func confirmingIfAsked<Value>(_ work: () async throws -> Value) async throws -> Value {
+    try await TerminalLink.retrying(confirm: { try await self.confirmIdentity() }, work)
   }
   func redeemConfirmation(code: String, pkce: PKCE, through client: APIClient) async throws {
     let _: IdentityConfirmation = try await client.write(

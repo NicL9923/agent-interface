@@ -155,8 +155,23 @@ public struct MalformedInvocation: Equatable, Sendable {
   public var error: ActionError
 }
 
+/// The server refused an assistant for want of a grant. It asks nothing of the Mac and grants
+/// nothing: it lets the Activity list offer the person an Allow button.
+public struct AccessRequest: Equatable, Sendable {
+  public var assistantId: String
+  public var assistantName: String?
+  public var action: String
+  /// What the action needs, derived from it so the two cannot disagree.
+  public var ability: Ability
+  public var scheduled: Bool
+}
+
 public enum InboundMessage: Equatable, Sendable {
-  case welcome(protocolVersion: Int)
+  /// `latestVersion` and `assistants` are absent from an older server.
+  case welcome(protocolVersion: Int, latestVersion: String? = nil, assistants: [KnownAssistant]? = nil)
+  /// The owner's personal assistants changed.
+  case assistants([KnownAssistant])
+  case accessRequested(AccessRequest)
   case invoke(Invocation)
   case malformedInvoke(MalformedInvocation)
   case cancel(id: String)
@@ -179,7 +194,15 @@ public enum LinkCodec {
     switch fields["type"]?.stringValue {
     case "welcome"?:
       guard let version = fields["protocol"]?.intValue else { return .ignored(reason: "welcome without a protocol number") }
-      return .welcome(protocolVersion: version)
+      return .welcome(
+        protocolVersion: version,
+        latestVersion: fields["latestVersion"]?.stringValue.flatMap { $0.utf16.count <= 64 ? $0 : nil },
+        assistants: fields["assistants"]?.arrayValue.map(decodeAssistants))
+    case "assistants"?:
+      guard let list = fields["assistants"]?.arrayValue else { return .ignored(reason: "assistants without a list") }
+      return .assistants(decodeAssistants(list))
+    case "access_requested"?:
+      return decodeAccessRequest(fields)
     case "ack"?:
       guard let id = fields["id"]?.stringValue, !id.isEmpty else { return .ignored(reason: "ack without an id") }
       return .ack(id: id)
@@ -197,6 +220,34 @@ public enum LinkCodec {
     case nil:
       return .ignored(reason: "message without a type")
     }
+  }
+
+  private static func usableAssistantId(_ value: JSONValue?) -> String? {
+    value?.stringValue.flatMap { !$0.isEmpty && $0.utf16.count <= StateLimits.maxAssistantIdLength ? $0 : nil }
+  }
+  private static func displayName(_ value: JSONValue?) -> String? {
+    value?.stringValue.flatMap { $0.isEmpty ? nil : String($0.prefix(StateLimits.maxAssistantIdLength)) }
+  }
+
+  static func decodeAssistants(_ list: [JSONValue]) -> [KnownAssistant] {
+    // A plain loop: a lazy chain is walked twice, and the second walk has already seen every id.
+    var seen = Set<String>()
+    var assistants: [KnownAssistant] = []
+    for entry in list where assistants.count < StateLimits.maxGrants {
+      guard let id = usableAssistantId(entry["id"]), seen.insert(id).inserted else { continue }
+      assistants.append(KnownAssistant(id: id, name: displayName(entry["name"]) ?? id))
+    }
+    return assistants
+  }
+
+  static func decodeAccessRequest(_ fields: [String: JSONValue]) -> InboundMessage {
+    guard let assistantId = usableAssistantId(fields["assistantId"]), let action = fields["action"]?.stringValue,
+      let ability = ActionRequest.ability(for: action), let scheduled = fields["scheduled"]?.boolValue
+    else { return .ignored(reason: "access request without a usable assistant or action") }
+    return .accessRequested(
+      AccessRequest(
+        assistantId: assistantId, assistantName: displayName(fields["assistantName"]), action: action,
+        ability: ability, scheduled: scheduled))
   }
 
   static func decodeInvoke(_ fields: [String: JSONValue]) -> InboundMessage {

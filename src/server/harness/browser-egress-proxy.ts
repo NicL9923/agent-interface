@@ -1,6 +1,6 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import http from "node:http";
-import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
+import { createServer, connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { Effect, type Scope } from "effect";
 import { InvalidInput } from "../../shared/errors.js";
@@ -245,17 +245,35 @@ export async function startBrowserEgressProxy(
     throw new EgressRefused(lastTimedOut ? 504 : 502, "Could not connect to the destination host.");
   }
 
+  // Parses requests only. It never listens: `front` accepts each connection and hands it over.
   const server = http.createServer();
-  server.maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
-  server.headersTimeout = HEADERS_TIMEOUT_MS;
   // Bodies can stream for a long time (uploads); idle sockets are bounded by `timeout` below.
   server.requestTimeout = 0;
   server.timeout = idleTimeoutMs;
 
-  server.on("connection", (socket: Socket) => track(socket));
+  // The cap and the header deadline live on a plain TCP listener because Bun, which production
+  // runs, ignores `maxConnections` and shows an HTTP server nothing until a request arrives.
+  const maxConnections = options.maxConnections ?? DEFAULT_MAX_CONNECTIONS;
+  const awaitingHeaders = new WeakMap<Duplex, ReturnType<typeof setTimeout>>();
+  const headersArrived = (socket: Duplex) => clearTimeout(awaitingHeaders.get(socket));
+  let clients = 0;
+  const front = createServer({ allowHalfOpen: true, noDelay: true }, (socket) => {
+    track(socket);
+    if (clients >= maxConnections) return void socket.destroy();
+    clients++;
+    const deadline = setTimeout(() => socket.destroy(), HEADERS_TIMEOUT_MS);
+    deadline.unref();
+    awaitingHeaders.set(socket, deadline);
+    socket.once("close", () => {
+      clients--;
+      clearTimeout(deadline);
+    });
+    server.emit("connection", socket);
+  });
   server.on("clientError", (_error, socket) => refuseSocket(socket, 400, "Bad request."));
 
   server.on("connect", (req: http.IncomingMessage, client: Duplex, head: Buffer) => {
+    headersArrived(client);
     track(client);
     (client as Socket).setTimeout(idleTimeoutMs, () => client.destroy());
     void (async () => {
@@ -288,6 +306,7 @@ export async function startBrowserEgressProxy(
   });
 
   server.on("request", (req: http.IncomingMessage, res: http.ServerResponse) => {
+    headersArrived(req.socket);
     req.on("error", () => {});
     res.on("error", () => {});
     const fail = (status: number, reason: string) => {
@@ -370,19 +389,20 @@ export async function startBrowserEgressProxy(
   // Chrome tunnels ws:// through CONNECT, so an absolute-form Upgrade request only comes from
   // other local clients. Refuse it instead of half-supporting raw upgrade forwarding.
   server.on("upgrade", (_req: http.IncomingMessage, socket: Duplex) => {
+    headersArrived(socket);
     track(socket);
     refuseSocket(socket, 501, "Upgrade requests must use a CONNECT tunnel.");
   });
 
   await new Promise<void>((resolveListen, rejectListen) => {
-    server.once("error", rejectListen);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", rejectListen);
+    front.once("error", rejectListen);
+    front.listen(0, "127.0.0.1", () => {
+      front.off("error", rejectListen);
       resolveListen();
     });
   });
-  server.on("error", () => {});
-  const port = (server.address() as AddressInfo).port;
+  front.on("error", () => {});
+  const port = (front.address() as AddressInfo).port;
 
   let closed: Promise<void> | undefined;
   return {
@@ -390,7 +410,7 @@ export async function startBrowserEgressProxy(
     close() {
       closed ??= new Promise<void>((done) => {
         closing = true;
-        server.close(() => done());
+        front.close(() => done());
         for (const socket of sockets) socket.destroy();
         sockets.clear();
       });

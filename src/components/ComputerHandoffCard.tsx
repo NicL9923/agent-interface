@@ -131,8 +131,8 @@ export function ComputerHandoffCard({
         </p>
       ) : elsewhere ? (
         <p className={stateClass} role="status">
-          {control?.name || "Another household member"} has control right now. Take over is
-          available after they hand back.
+          {control?.name || "Another household member"} has control right now. Open the computer to
+          watch, or to take over from them.
         </p>
       ) : unavailable ? (
         <p className={stateClass} role="status">
@@ -143,11 +143,12 @@ export function ComputerHandoffCard({
         <button
           type="button"
           className="primary with-progress"
-          disabled={disconnected || declining || elsewhere || !!unavailable}
-          onClick={() => openComputer(!mine)}
+          disabled={disconnected || declining || !!unavailable}
+          // Someone else's control is only ever taken from inside the computer view.
+          onClick={() => openComputer(!mine && !elsewhere)}
         >
           <Icon name="computer" size={16} />
-          {mine ? "Open computer" : "Take over"}
+          {mine || elsewhere ? "Open computer" : "Take over"}
         </button>
         {!mine && (
           <button

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { handoffProvenance, joinable } from "../turn-privacy.js";
 import {
   Conflict,
   InvalidInput,
@@ -19,7 +20,12 @@ import type { NativeRoutinesService } from "./native-routines.js";
 import type { NativeVaultService } from "./native-vault.js";
 import type { PromptBuilder } from "./prompt-builder.js";
 import type { HarnessSessionCoordinator } from "./session-coordinator.js";
-import { userMessageId, type ActiveTurn, type TurnEngine } from "./turn-engine.js";
+import {
+  handoffRequestId,
+  userMessageId,
+  type ActiveTurn,
+  type TurnEngine,
+} from "./turn-engine.js";
 import type { createWorkspaceFileStore } from "./workspace-files.js";
 
 type LaunchPolicy = ReturnType<typeof createLaunchPolicy>;
@@ -173,6 +179,8 @@ export function createSubmissionController({
     sourceSessionKey?: string;
     targetBotId: string;
     message: string;
+    /** Whether the sending work was allowed to act. Left out, the handoff may not. */
+    mayAct?: boolean;
   }) {
     assertOpen();
     if (input.sourceBotId === input.targetBotId)
@@ -198,7 +206,15 @@ export function createSubmissionController({
     const text = `Message from ${sourceName} (@${input.sourceBotId}): ${input.message}`;
     store.queue.enqueue({
       botId: target.id,
-      requestId: `handoff:d${nextDepth}:${randomUUID()}`,
+      requestId: handoffRequestId(
+        nextDepth,
+        input.mayAct === true,
+        handoffProvenance(
+          input.sourceBotId,
+          sourceTurn && "handoffOrigin" in sourceTurn ? sourceTurn.handoffOrigin : undefined,
+          (id) => store.presentations.privateOwner(id),
+        ),
+      ),
       senderId: `bot:${input.sourceBotId}`,
       senderName: sourceName,
       text,
@@ -218,19 +234,7 @@ export function createSubmissionController({
     // A server exit may have left a claimed item behind. Recover its existing outcome or
     // report an interruption. Only unclaimed work can ever be dispatched from the queue.
     for (const bot of store.managedBots.listManagedBots().filter(({ id }) => getBot(id))) {
-      for (const item of store.queue.list(bot.id).filter(({ status }) => status === "running")) {
-        const row = queueAdmission(item.requestId);
-        if (!row?.runId) {
-          store.queue.markRunningInterrupted(bot.id);
-          continue;
-        }
-        const outcome = store.events.runOutcome(bot.id, row.runId);
-        if (outcome === "completed") store.queue.complete(bot.id, item.id);
-        else {
-          if (!outcome) turnEngine.recordOutcome(bot, row.runId, "interrupted");
-          store.queue.markRunningInterrupted(bot.id);
-        }
-      }
+      turnEngine.settleLeftovers(bot);
       queueMicrotask(() => turnEngine.drain(bot.id));
     }
     // Whatever is still running belongs to no live dispatcher: an archived assistant or a row from
@@ -275,7 +279,8 @@ export function createSubmissionController({
     });
     if (!store.submissions.submission(input.requestId))
       store.submissions.intent(recordedInput(input));
-    turnEngine.drain(botId, input.reviewedInterruption);
+    // An interrupted reply was refused above unless this person reviewed it.
+    turnEngine.drain(botId, true);
     const receipt = {
       ...queuedReceipt(input.requestId, queueAdmission(input.requestId)!),
       admittedVersion: version(botId),
@@ -283,6 +288,12 @@ export function createSubmissionController({
     store.submissions.receipt(receipt, undefined, input.reviewedInterruption);
     if (receipt.turn === "queued") changed(botId);
     return receipt;
+  }
+
+  async function sendQueued(botId: string): Promise<void> {
+    assertOpen();
+    requireBot(botId);
+    if (turnEngine.drain(botId, true)) changed(botId);
   }
 
   async function lookupSubmission(
@@ -320,6 +331,19 @@ export function createSubmissionController({
       current.terminal
     )
       throw new Conflict(nothingToStopMessage, "nothing_to_stop");
+    // Steering joins the turn, with its permission and what it may read.
+    if (
+      !joinable(
+        current.handoffOrigin,
+        bot.id,
+        (id) => store.presentations.privateOwner(id),
+        input.senderId,
+      )
+    )
+      throw new Conflict(
+        "The assistant is answering something private. Your message can run after it.",
+        "turn_private",
+      );
     if (current.steering) {
       if (current.steering.requestId === input.requestId) {
         known(input);
@@ -394,18 +418,27 @@ export function createSubmissionController({
     if (!current || current.stopping || !pending || pending.answering || !session)
       throw requestNotPending();
     pending.answering = true;
+    let refused = false;
     try {
       await session.answerQuestion(pending.providerId, answers);
-      if (turnEngine.active(botId) !== current || current.stopping) throw requestNotPending();
-      current.questions.delete(requestId);
-      if (!current.questions.size)
-        current.activity.state = nativeVault.hasPending(botId) ? "blocked" : "working";
-    } finally {
-      pending.answering = false;
+    } catch {
+      // Every driver forgets a question as it answers it, so this one cannot be tried again.
+      refused = true;
     }
+    pending.answering = false;
+    if (turnEngine.active(botId) !== current || current.stopping) throw requestNotPending();
+    if (refused) turnEngine.dropQuestion(current, requestId);
+    else current.questions.delete(requestId);
+    if (!current.questions.size && current.activity.state === "waiting")
+      current.activity.state = nativeVault.hasPending(botId) ? "blocked" : "working";
     structural(botId, undefined, true);
     rosterChanged();
     if (current.terminal) turnEngine.terminal(current, current.terminal);
+    if (refused)
+      throw new Conflict(
+        "The assistant is no longer waiting for this answer. Send it as a message instead.",
+        "request_not_pending",
+      );
   }
 
   async function stop(botId: string, runId?: string): Promise<void> {
@@ -437,6 +470,7 @@ export function createSubmissionController({
     deliverBotMessage,
     submit,
     lookupSubmission,
+    sendQueued,
     steer,
     answerRequest,
     stop,

@@ -37,6 +37,70 @@ final class ProtocolTests: XCTestCase {
     XCTAssertEqual(LinkCodec.decode(huge), .ignored(reason: "frame larger than 8 MiB"))
   }
 
+  /// An older server sends neither field; the Mac keeps what it already knows.
+  func testWelcomeCarriesTheAssistantsAndLatestVersionOnlyWhenTheServerSendsThem() {
+    XCTAssertEqual(LinkCodec.decode(#"{"type":"welcome","protocol":1}"#), .welcome(protocolVersion: 1))
+    XCTAssertEqual(
+      LinkCodec.decode(
+        #"{"type":"welcome","protocol":1,"latestVersion":"1.1","assistants":[{"id":"patch","name":"Patch"}]}"#),
+      .welcome(protocolVersion: 1, latestVersion: "1.1", assistants: [KnownAssistant(id: "patch", name: "Patch")]))
+    XCTAssertEqual(
+      LinkCodec.decode(#"{"type":"welcome","protocol":1,"assistants":[]}"#), .welcome(protocolVersion: 1, assistants: []))
+  }
+
+  func testAssistantListsKeepOnlyUsableEntries() {
+    let long = String(repeating: "a", count: StateLimits.maxAssistantIdLength + 1)
+    let frame = #"{"type":"assistants","assistants":[{"id":"patch"},{"id":""},{"name":"x"},{"id":"\#(long)"},5,"#
+      + #"{"id":"kit","name":"Kit"},{"id":"patch","name":"Again"}]}"#
+    XCTAssertEqual(
+      LinkCodec.decode(frame), .assistants([KnownAssistant(id: "patch", name: "patch"), KnownAssistant(id: "kit", name: "Kit")]))
+    XCTAssertEqual(LinkCodec.decode(#"{"type":"assistants"}"#), .ignored(reason: "assistants without a list"))
+  }
+
+  func testAnAccessRequestNamesAKnownActionAndAssistantOrIsIgnored() {
+    let good = #"{"type":"access_requested","assistantId":"patch","assistantName":"Patch","action":"write_file","scheduled":true}"#
+    XCTAssertEqual(
+      LinkCodec.decode(good),
+      .accessRequested(
+        AccessRequest(assistantId: "patch", assistantName: "Patch", action: "write_file", ability: .filesWrite, scheduled: true)))
+    for bad in [
+      #"{"type":"access_requested","action":"run","scheduled":false}"#,
+      #"{"type":"access_requested","assistantId":"","action":"run","scheduled":false}"#,
+      #"{"type":"access_requested","assistantId":"patch","action":"everything","scheduled":false}"#,
+      #"{"type":"access_requested","assistantId":"patch","action":"run"}"#,
+    ] {
+      guard case .ignored = LinkCodec.decode(bad) else {
+        XCTFail("\(bad) was not ignored")
+        continue
+      }
+    }
+  }
+
+  func testVersionsCompareNumberByNumber() {
+    let cases: [(String, String, Bool)] = [
+      ("1.10", "1.9", true), ("2.0", "1.99.99", true), ("1.1", "1.1.0", false), ("1.1.1", "1.1", true),
+      ("1.1", "1.2", false), ("1.1", "1.0 beta", false), ("nightly", "1.0", false), ("1..1", "1.0", false),
+    ]
+    for (latest, current, newer) in cases {
+      XCTAssertEqual(AppVersion.isNewer(latest, than: current), newer, "\(latest) over \(current)")
+    }
+  }
+
+  func testTheMenuBarTellsConnectedOfflinePausedAndStoppedApart() {
+    func state(_ status: LinkStatus, linked: Bool = true, paused: Bool = false, active: Int = 0) -> MenuBarState {
+      MenuBarState(status: status, linked: linked, paused: paused, activeCount: active)
+    }
+    XCTAssertEqual(state(.linked), .connected)
+    XCTAssertEqual(state(.linked, active: 1), .working)
+    XCTAssertEqual(state(.linked, paused: true), .paused)
+    for status in [LinkStatus.connecting, .sleeping, .retrying(at: Date(), reason: "x"), .unlinked(reason: nil)] {
+      XCTAssertEqual(state(status), .offline, "\(status)")
+    }
+    XCTAssertEqual(state(.stopped(reason: "x"), paused: true), .stopped)
+    let symbols = [MenuBarState.connected, .working, .offline, .paused, .stopped].map(\.symbol)
+    XCTAssertEqual(Set(symbols).count, symbols.count, "two states share an icon")
+  }
+
   func testMalformedInvokeKeepsItsIdAndTheReason() {
     let cases: [(String, String)] = [
       (#""scheduled":false,"action":"run""#, "no assistantId"),

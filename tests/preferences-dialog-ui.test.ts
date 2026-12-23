@@ -103,6 +103,29 @@ it("drops last-known Mac names when another member opens settings and their read
   expect(container.textContent).not.toContain("One’s Mac");
 });
 
+it("puts everyday settings first and the technical ones under Advanced", async () => {
+  props.onChooseMain = vi.fn();
+  props.onIntegrations = vi.fn();
+  await render();
+  const shown = [
+    ...container.querySelectorAll(".sheet-body .settings-heading, .sheet-body .row-label"),
+  ].map((item) => item.textContent);
+  const order = [
+    "Main assistant",
+    "Display",
+    "Notifications on all your devices",
+    "Home sections",
+    "Advanced",
+    "Model accounts",
+    "Computer",
+    "Integrations & MCP",
+    "Signed-in devices",
+    "Sign out",
+  ].map((name) => shown.indexOf(name));
+  expect(order).not.toContain(-1);
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+});
+
 describe("home sections", () => {
   it("keeps Add usable: an empty name explains itself, and a typed one adds the section", async () => {
     await render();

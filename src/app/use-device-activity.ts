@@ -22,7 +22,12 @@ function report(current: () => Report, generation: number) {
       const waiting = next;
       next = undefined;
       if (waiting.generation !== accountGeneration()) continue;
-      const body = { deviceId: deviceId(), ...waiting.current() };
+      const body = {
+        deviceId: deviceId(),
+        ...waiting.current(),
+        // Reminder times are shown in the zone this device is in.
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      };
       // Activity is a hint: a failed report only means this device's alerts follow the old rule a while longer.
       await request("PUT /devices/activity", { body, keepalive: true }).catch(() => {});
     }

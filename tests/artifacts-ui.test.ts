@@ -84,7 +84,7 @@ describe("conversation artifacts", () => {
     );
     await render(window);
     expect(container.querySelector(".artifacts-button")?.getAttribute("aria-label")).toBe(
-      "Artifacts (3)",
+      "Outputs (3)",
     );
     await open();
     expect(String(fetchFile.mock.calls[0][0])).toBe("/api/bots/ranch/files?before=p9");
@@ -106,7 +106,7 @@ describe("conversation artifacts", () => {
       [...container.querySelectorAll(".artifact-item strong")].map((item) => item.textContent),
     ).toEqual(["fence-survey.pdf", "brands.csv", "gate.png"]);
     expect(container.querySelector(".artifacts-button")?.getAttribute("aria-label")).toBe(
-      "Artifacts (3)",
+      "Outputs (3)",
     );
     expect(container.textContent).not.toContain("Loading files from earlier");
   });
@@ -165,7 +165,7 @@ describe("conversation artifacts", () => {
     ];
     await render();
     expect(container.querySelector(".artifacts-button")?.getAttribute("aria-label")).toBe(
-      "Artifacts (3)",
+      "Outputs (3)",
     );
     await open();
     const items = container.querySelectorAll(".artifact-item");
@@ -445,7 +445,7 @@ describe("conversation artifacts", () => {
   it("distinguishes empty, loading, unavailable, and another assistant’s stale conversation", async () => {
     await render();
     await open();
-    expect(container.textContent).toContain("No artifacts yet");
+    expect(container.textContent).toContain("No outputs yet");
     await render(null);
     expect(container.textContent).toContain(
       "Artifacts are unavailable while this conversation reloads.",

@@ -15,10 +15,12 @@
         "timezone": "America/Chicago",
         "quietHours": null,
         "missedPolicy": "skip",
-        "script": null,
+        "script": "water.sh",
+        "scriptOwner": "Last saved by Local member one.",
         "noAgent": false,
         "roomIds": [],
         "running": false,
+        "allowUnattendedActions": false,
         "recipientIds": ["local-one"]
       },
       {
@@ -39,6 +41,7 @@
         "script": null,
         "noAgent": false,
         "running": false,
+        "allowUnattendedActions": true,
         "nextRunAt": "2026-10-02T12:00:00.000Z",
         "lastRunAt": "2026-10-01T12:00:00.000Z",
         "lastStatus": "succeeded",
@@ -52,24 +55,42 @@
         "days": 7,
         "sessions": 1,
         "inputTokens": 0,
+        "cachedInputTokens": 0,
         "outputTokens": 0,
+        "bySource": [],
         "actualCost": null,
         "estimatedCost": null,
         "partial": true,
-        "notice": "No token usage recorded in this window. Turn counts come from local history, and subscription and CLI providers do not report dollar costs."
+        "notice": "No token usage recorded in this window. Earlier unmetered turns are omitted. These providers did not report dollar costs."
       },
       {
         "botId": "household",
         "days": 7,
         "sessions": 4,
         "inputTokens": 48000,
+        "cachedInputTokens": 120000,
         "outputTokens": 9100,
+        "bySource": [
+          {
+            "source": "chat",
+            "inputTokens": 48000,
+            "cachedInputTokens": 120000,
+            "outputTokens": 9100,
+            "turns": 1,
+            "estimatedCost": 0.42
+          }
+        ],
         "actualCost": null,
-        "estimatedCost": null,
+        "estimatedCost": 0.42,
         "partial": true,
-        "notice": "Token totals come from metered native harness turns. Earlier unmetered turns are omitted, and subscription and CLI providers do not report dollar costs."
+        "notice": "Token totals come from metered turns. Earlier unmetered turns are omitted. Estimates are the provider's own and can differ from an invoice."
       }
     ],
-    "unavailableBots": ["archive"]
+    "unavailableBots": ["archive"],
+    "backgroundLimit": {
+      "monthlyTokens": 5000000,
+      "usedTokens": 0,
+      "canChange": true
+    }
   }
 }

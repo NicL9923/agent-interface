@@ -6,6 +6,7 @@ import {
   localRemove,
   localSave,
   signInHintKey,
+  themeKey,
 } from "./storage";
 
 /**
@@ -106,6 +107,9 @@ function end() {
 function notify() {
   for (const listener of [...listeners]) listener();
 }
+
+/** Whether the account record still reads `text`, as when public/boot.js started its read. */
+export const accountRecordIs = (text: string) => stored() === text;
 
 /** Compares the stored record with the one this tab acts under, ending the generation on change. */
 export function checkAccount() {
@@ -287,6 +291,8 @@ function parseHint(value: unknown, at = Date.now()): SignInHint | null {
 export const readHint = () => parseHint(localRead(signInHintKey));
 
 export function rememberSignIn() {
+  // The saved theme belongs to the sign-in it was shown under, so it starts and ends with one.
+  localRemove(themeKey);
   localSave(signInHintKey, {
     until: Date.now() + SESSION_MAX_AGE_MS - MARGIN_MS,
     bots: [],
@@ -308,4 +314,5 @@ export function rememberChats(user: string, ids: string[]) {
 
 export function forgetSignIn() {
   localRemove(signInHintKey);
+  localRemove(themeKey);
 }

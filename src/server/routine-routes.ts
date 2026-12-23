@@ -1,8 +1,9 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { MAX_MESSAGE_TEXT, type ApiBody } from "../shared/api.js";
 import { routineRoomId } from "../shared/collaboration.js";
-import type { RequireCapability, Runtime } from "../shared/types.js";
+import type { RequireCapability, Routine, Runtime } from "../shared/types.js";
+import { assertScriptRoutineAllowed } from "./admin-gate.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { routineById, visibleTo, type Roster } from "./bot-access.js";
@@ -30,9 +31,11 @@ export function installRoutineRoutes(
     store: Store;
     roster: Roster;
     requireCapability: RequireCapability;
+    /** A household administrator, who may let a shared assistant's routine act unattended. */
+    canManageHousehold: (req: FastifyRequest) => boolean;
   },
 ) {
-  const { config, runtime, store, roster, requireCapability } = collaborators;
+  const { config, runtime, store, roster, requireCapability, canManageHousehold } = collaborators;
   // A save names its assistant before its body is parsed: a malformed one goes to the default runtime, then fails validation.
   const namedBot = (body: unknown) => {
     const botId = (body as { botId?: unknown } | undefined)?.botId;
@@ -72,19 +75,115 @@ export function installRoutineRoutes(
     skills: z.array(z.string().trim().min(1).max(500)).max(100).optional(),
     model: z.string().trim().max(500).nullable().optional(),
     provider: z.string().trim().max(200).nullable().optional(),
-    enabledToolsets: z.array(z.string().trim().min(1).max(200)).max(100).nullable().optional(),
     script: z.string().trim().max(2000).nullable().optional(),
     noAgent: z.boolean().optional(),
     contextFrom: z.array(z.string().trim().min(1).max(200)).max(100).nullable().optional(),
     timezone: ianaTimezone.nullable().optional(),
     quietHours: quietHoursSchema.nullable().optional(),
     missedPolicy: z.enum(["skip", "run_once"]).nullable().optional(),
+    allowUnattendedActions: z.boolean().optional(),
   });
+  /**
+   * Whether a change to each saved field changes what a routine does or where its results go.
+   * Every field is listed, so a new one does not compile until someone decides.
+   */
+  const changesAllowance: Record<keyof z.infer<typeof routineSchema>, boolean> = {
+    // The model reads the name too, with the previous run it is given and in a group chat.
+    name: true,
+    prompt: true,
+    script: true,
+    noAgent: true,
+    skills: true,
+    contextFrom: true,
+    model: true,
+    provider: true,
+    roomIds: true,
+    recipientIds: true,
+    // A save cannot move a routine to another assistant.
+    botId: false,
+    // When it runs, not what it does.
+    schedule: false,
+    timezone: false,
+    quietHours: false,
+    missedPolicy: false,
+    enabled: false,
+    allowUnattendedActions: false,
+  };
+  /** How two saved values compare: a client's empty value and a missing one are the same thing. */
+  const value = (field: unknown) =>
+    JSON.stringify(Array.isArray(field) && !field.length ? null : field || null);
+  /** Both apps pause with a whole save. One that changes nothing else only stops the script. */
+  const onlyPauses = (input: ApiBody<"POST /routines">, current: Routine | undefined) =>
+    !!current &&
+    !input.enabled &&
+    (
+      [
+        "name",
+        "prompt",
+        "schedule",
+        "timezone",
+        "quietHours",
+        "missedPolicy",
+        "script",
+        "noAgent",
+        "model",
+        "provider",
+        "skills",
+        "contextFrom",
+        "allowUnattendedActions",
+      ] as const
+    ).every((key) => input[key] === undefined || value(input[key]) === value(current[key]));
+  /** What a save changes about what the routine does or where its results go. */
+  const rewrites = (input: ApiBody<"POST /routines">, current: Routine) => {
+    const saved: Record<string, unknown> = {
+      ...current,
+      // Someone who has left the household is told nothing, so dropping them changes nothing.
+      recipientIds: store.routines.getRoutineRecipients(current.botId, current.id).filter((id) => {
+        const user = store.accounts.getUser(id);
+        return user && allowedIdentity(config, user);
+      }),
+    };
+    const unordered = (field: unknown) =>
+      Array.isArray(field) ? field.map(String).sort((a, b) => a.localeCompare(b)) : field;
+    return Object.entries(changesAllowance).some(([key, matters]) => {
+      const next = input[key as keyof typeof input];
+      return (
+        matters &&
+        next !== undefined &&
+        value(unordered(key === "name" ? input.name.trim() : next)) !== value(unordered(saved[key]))
+      );
+    });
+  };
+  /**
+   * Only the assistant's owner or a household administrator turns unattended actions on. Anyone
+   * else who changes what such a routine does, or where it goes, turns it off: what was allowed has
+   * changed. So does changing a routine that an allowed one reads from, which this returns true for
+   * so the save can end it as it writes.
+   */
+  const applyAllowanceRule = (
+    req: FastifyRequest,
+    input: ApiBody<"POST /routines">,
+    current: Routine | undefined,
+  ) => {
+    const assistant = store.presentations.presentation(input.botId);
+    const owns = assistant.shared === false && assistant.ownerId === signedIn(req).id;
+    if (owns || canManageHousehold(req)) return false;
+    const allowed = current?.allowUnattendedActions === true;
+    if (input.allowUnattendedActions && !allowed)
+      throw httpError(
+        403,
+        "Only a household administrator can let a shared assistant's routine sign in and make changes.",
+      );
+    if (!current || !rewrites(input, current)) return false;
+    if (allowed) input.allowUnattendedActions = false;
+    return true;
+  };
   const saveRoutine = async (
-    userId: string,
+    req: FastifyRequest,
     input: ApiBody<"POST /routines">,
     routineId?: string,
   ) => {
+    const userId = signedIn(req).id;
     const all =
       routineId || input.contextFrom?.some((ref) => ref !== "self")
         ? await runtime.routines(input.botId)
@@ -102,7 +201,6 @@ export function installRoutineRoutes(
       "skills",
       "model",
       "provider",
-      "enabledToolsets",
       "script",
       "noAgent",
       "contextFrom",
@@ -179,6 +277,11 @@ export function installRoutineRoutes(
         : undefined;
       if (routineId && (!current || current.botId !== input.botId))
         throw httpError(404, "Routine not found");
+      // An omitted script stays, so what decides is whether the saved routine will run one.
+      const needsScriptRight =
+        !!(input.script === undefined ? current?.script : input.script)?.trim() &&
+        !onlyPauses(input, current);
+      if (needsScriptRight) assertScriptRoutineAllowed(config, store, req);
       if (input.roomIds !== undefined) {
         const rooms = await routineRooms(runtime, store, userId, input, current?.roomIds);
         if (rooms === undefined) delete input.roomIds;
@@ -191,7 +294,18 @@ export function installRoutineRoutes(
       if (input.enabled) {
         await assertDeliveryPrivate(runtime, store, input.botId, nextRooms);
       }
-      return runtime.saveRoutine(input, routineId);
+      // Last, once the save is known to be allowed and its rooms are settled.
+      const revokeReaders = applyAllowanceRule(req, input, current);
+      return runtime.saveRoutine(
+        input,
+        routineId,
+        needsScriptRight || revokeReaders
+          ? {
+              ...(needsScriptRight && { scriptAuthorId: userId }),
+              ...(revokeReaders && { revokeReaders }),
+            }
+          : undefined,
+      );
     });
     if (routineId) store.routines.adoptLegacyRecipients(all);
     store.routines.routineRecipients(input.botId, routine.id, input.recipientIds);
@@ -207,7 +321,7 @@ export function installRoutineRoutes(
       body: routineSchema,
       before: async (req) => requireCapability("routines", namedBot(req.body)),
     },
-    async (req, input) => saveRoutine(signedIn(req).id, input),
+    async (req, input) => saveRoutine(req, input),
   );
   // A save names its assistant, so a trial of another assistant's routine with the same ID never blocks it.
   apiRoute(
@@ -225,7 +339,7 @@ export function installRoutineRoutes(
         );
       },
     },
-    async (req, input) => saveRoutine(signedIn(req).id, input, req.params.id),
+    async (req, input) => saveRoutine(req, input, req.params.id),
   );
   apiRoute(app, "DELETE /routines/:id", {}, async (req) => {
     // The ID names its assistant only once the routines are read, so the default runtime answers first.

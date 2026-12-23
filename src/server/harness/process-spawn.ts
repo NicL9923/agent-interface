@@ -1,17 +1,12 @@
-import {
-  execFile,
-  spawn,
-  type ChildProcess,
-  type ChildProcessWithoutNullStreams,
-} from "node:child_process";
+import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { Effect, Option, type Scope } from "effect";
+import { childEnv } from "../child-env.js";
+import { execFileAsync as runFile, spawn } from "../child-process.js";
 import { sleepUnref, withTimeout } from "../effect-support.js";
 
-const runFile = promisify(execFile);
 const TRUSTED_INTERNAL_ENV_KEYS = new Set(["WILDBOTS_PI_MCP_CONFIG", "WILDBOTS_PI_APPROVAL"]);
 
 export const OS_USERNAME_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
@@ -44,23 +39,23 @@ export const reservedHarnessEnvironment = (key: string) =>
     key,
   );
 
-/** Returns only safe, non-reserved string entries from a process environment for cross-user spawns. */
-export function filterHarnessEnv(env?: NodeJS.ProcessEnv): Record<string, string> {
+/**
+ * Returns only safe, non-reserved entries of values chosen for a session, for cross-user spawns. It
+ * takes chosen values only: the server's own environment does not type-check here.
+ */
+export function filterHarnessEnv(env?: Readonly<Record<string, string>>): Record<string, string> {
   const clean: Record<string, string> = {};
   if (!env) return clean;
   for (const [key, value] of Object.entries(env)) {
-    if (
-      typeof value !== "string" ||
-      !envName.test(key) ||
-      reservedHarnessEnvironment(key) ||
-      value.includes("\0")
-    ) {
+    if (!envName.test(key) || reservedHarnessEnvironment(key) || value.includes("\0")) {
       continue;
     }
     clean[key] = value;
   }
   return clean;
 }
+
+const aclEnvironment = () => childEnv({ inherit: "nothing", values: { PATH: "/usr/bin:/bin" } });
 
 /**
  * Creates a service-owned `0o700` staging directory outside `spec.cwd` and grants access
@@ -75,7 +70,7 @@ export async function createCrossUserStagingDir(
   const dir = await mkdtemp(join(tmpdir(), prefix));
   const perms = options.writableByUser ? "rwx" : "r-x";
   await runFile("/usr/bin/setfacl", ["-m", `u:${osUser}:${perms}`, "--", dir], {
-    env: { PATH: "/usr/bin:/bin" },
+    env: aclEnvironment(),
   });
   return dir;
 }
@@ -84,7 +79,7 @@ export async function createCrossUserStagingDir(
 export async function grantStagingFileReadAcl(filePath: string, osUser: string): Promise<void> {
   validateHarnessOsUser(osUser);
   await runFile("/usr/bin/setfacl", ["-m", `u:${osUser}:r--`, "--", filePath], {
-    env: { PATH: "/usr/bin:/bin" },
+    env: aclEnvironment(),
   });
 }
 
@@ -289,24 +284,6 @@ export function acquireProcess<P extends ChildProcess>(
   );
 }
 
-/**
- * Effect-scoped version of `spawnHarnessProcess`: guarantees full process-group or cross-user
- * supervisor teardown when the owning `Scope` closes.
- */
-export function acquireHarnessProcess(
-  command: string,
-  args: readonly string[],
-  options: HarnessProcessOptions,
-): Effect.Effect<ChildProcessWithoutNullStreams, unknown, Scope.Scope> {
-  return Effect.acquireRelease(
-    Effect.try({
-      try: () => spawnHarnessProcess(command, args, options),
-      catch: (error) => error,
-    }),
-    ({ close }) => Effect.promise(() => close().catch(() => {})),
-  ).pipe(Effect.map(({ child }) => child));
-}
-
 export function spawnHarnessProcess(
   command: string,
   args: readonly string[],
@@ -315,21 +292,23 @@ export function spawnHarnessProcess(
   const otherUser = otherHarnessUser(options.osUser);
   const explicit = explicitEnvironment(options.env, options.trustedInternalEnv);
   const unset = new Set(options.unsetEnv ?? []);
-  const ambient = Object.fromEntries(
-    locale.filter((key) => !unset.has(key)).map((key) => [key, process.env[key]]),
-  );
   const { homedir, username, shell } = userInfo();
-  const env = otherUser
-    ? { PATH: systemPath, ...ambient, ...explicit }
-    : {
-        PATH: `${homedir}/.local/bin:${systemPath}`,
-        HOME: homedir,
-        USER: username,
-        LOGNAME: username,
-        SHELL: shell ?? "/bin/sh",
-        ...ambient,
-        ...explicit,
-      };
+  // Another account takes only the language settings; this account's folders mean nothing to it.
+  const env = childEnv(
+    otherUser
+      ? { inherit: "locale", unset: [...unset], values: { PATH: systemPath, ...explicit } }
+      : {
+          unset: [...unset],
+          values: {
+            PATH: `${homedir}/.local/bin:${systemPath}`,
+            HOME: homedir,
+            USER: username,
+            LOGNAME: username,
+            SHELL: shell ?? "/bin/sh",
+            ...explicit,
+          },
+        },
+  );
   const argv = otherUser
     ? [
         "-n",

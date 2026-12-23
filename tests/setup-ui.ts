@@ -7,6 +7,16 @@ import { browserLocks } from "./helpers/web-locks";
 // Only files that run in jsdom have a document; server tests skip all of this.
 if (typeof document !== "undefined") {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  // The menu library reads the platform once, as it loads, and files in a worker share that one copy. Loading it here as a Mac keeps the
+  // answer the same whichever file runs first. A Mac is the only place where releasing the right button over an item picks it.
+  const platformKey = Symbol.for("agent-interface.test.menuPlatform");
+  if (!Reflect.get(globalThis, platformKey)) {
+    Reflect.set(globalThis, platformKey, true);
+    Object.defineProperty(navigator, "platform", { configurable: true, value: "MacIntel" });
+    await import("@base-ui/react/context-menu");
+    // jsdom's own value sits on the prototype.
+    Reflect.deleteProperty(navigator, "platform");
+  }
   // jsdom has no canvas. Its getContext already returns null, but logs "Not implemented" each
   // time; this returns the same null quietly. Tests that need a context still stub their own.
   HTMLCanvasElement.prototype.getContext = (() =>

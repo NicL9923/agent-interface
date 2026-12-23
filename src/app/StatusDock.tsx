@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Icon } from "../components/Icon";
+import { renderTurns } from "./render-turns";
 
 /**
  * The notices above the composer, most pressing first: a send whose outcome is unknown, an
@@ -35,7 +36,7 @@ export function StatusDock({ items }: { items: readonly DockItem[] }) {
   );
 }
 
-/** Waiting approvals, questions and secure requests in the open chat. */
+/** Waiting approvals, questions and secure requests in the open chat, counted in Today's words. */
 export function DecisionsNotice({
   count,
   onReview,
@@ -49,11 +50,11 @@ export function DecisionsNotice({
     <div className="dock-row dock-decisions-row flex items-center gap-2.5 rounded-xl border border-attention bg-raised py-2 pr-2 pl-3.5 text-[0.8125rem] [&>.icon]:text-attention">
       <Icon name="bell" size={17} />
       <span className="min-w-0 flex-1">
-        <strong>{count === 1 ? "1 decision waiting" : `${count} decisions waiting`}</strong>
+        <strong>{count === 1 ? "1 thing needs you" : `${count} things need you`}</strong>
       </span>
       <button
         type="button"
-        className={`shrink-0 px-3.5 py-1.5 text-[0.8125rem]${disconnected ? "" : " primary"}`}
+        className={`min-h-11 min-w-20 shrink-0 px-3.5 py-1.5 text-[0.8125rem]${disconnected ? "" : " primary"}`}
         onClick={onReview}
       >
         Review
@@ -71,6 +72,8 @@ export function reviewFirstDecision(root: ParentNode = document) {
     );
   if (!card) return false;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const transcript = card.closest(".transcript");
+  if (transcript) renderTurns(transcript);
   card.scrollIntoView?.({ block: "center", behavior: reduced ? "auto" : "smooth" });
   // The card itself takes focus, so a screen reader reads what is being decided before its buttons.
   if (!card.hasAttribute("tabindex")) card.setAttribute("tabindex", "-1");

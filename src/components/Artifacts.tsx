@@ -1,5 +1,6 @@
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
+import { CloseButton } from "./ui/close-button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -94,8 +95,8 @@ export function ArtifactsButton({
     <>
       <Button
         className="icon-button artifacts-button"
-        aria-label={`Artifacts (${count})`}
-        title="Browse artifacts"
+        aria-label={`Outputs (${count})`}
+        title="Browse outputs"
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
@@ -110,7 +111,7 @@ export function ArtifactsButton({
             </span>
           )}
         </span>
-        <span className="artifacts-button-label">Artifacts</span>
+        <span className="artifacts-button-label">Outputs</span>
       </Button>
       {open && (
         <ArtifactsPanel
@@ -254,19 +255,17 @@ function ArtifactsView({
       onCancel={onClose}
       onClose={onClose}
     >
-      <header className="artifacts-header flex shrink-0 items-center justify-between gap-4 px-[26px] pt-[22px] pb-4 phone:[padding:18px_max(18px,env(safe-area-inset-right))_16px_max(18px,env(safe-area-inset-left))] [@media(max-height:520px)_and_(width>620px)]:px-[18px] [@media(max-height:520px)_and_(width>620px)]:py-3">
+      <header className="artifacts-header flex shrink-0 items-center gap-4 px-[26px] pt-[22px] pb-4 phone:[padding:18px_max(18px,env(safe-area-inset-right))_16px_max(18px,env(safe-area-inset-left))] [@media(max-height:520px)_and_(width>620px)]:px-[18px] [@media(max-height:520px)_and_(width>620px)]:py-3">
+        <CloseButton label="Close outputs" onClick={onClose} />
         <div className="min-w-0">
           <p className="eyebrow m-0 mb-1.5 [overflow-wrap:anywhere] [@media(max-height:520px)_and_(width>620px)]:hidden">
             {bot.name}
           </p>
           <h2 id={titleId} className="m-0 text-2xl">
-            Artifacts{" "}
+            Outputs{" "}
             <span className="ml-[5px] text-sm font-normal text-muted-text">{artifacts.length}</span>
           </h2>
         </div>
-        <Button className="icon-button" aria-label="Close artifacts" onClick={onClose}>
-          <Icon name="close" />
-        </Button>
       </header>
       <div className="artifacts-toolbar grid shrink-0 grid-cols-[minmax(0,1fr)_minmax(130px,200px)] gap-3.5 border-b border-line px-[26px] pb-5 phone:grid-cols-[minmax(0,1fr)_minmax(110px,0.65fr)] phone:gap-2.5 phone:pr-[max(18px,env(safe-area-inset-right))] phone:pb-4 phone:pl-[max(18px,env(safe-area-inset-left))] [@media(max-height:520px)_and_(width>620px)]:px-[18px] [@media(max-height:520px)_and_(width>620px)]:pb-3 @max-[24rem]:grid-cols-[minmax(0,1fr)] [&_input]:mt-1.5 [&_input]:w-full [&_input]:min-w-0 [&_label]:m-0 [&_label]:min-w-0 [&_label]:text-sm [&_select]:mt-1.5 [&_select]:w-full [&_select]:min-w-0">
         <label htmlFor={searchId}>
@@ -323,7 +322,7 @@ function ArtifactsView({
       ) : !artifacts.length ? (
         <div className="artifacts-empty m-auto min-h-0 max-w-[460px] overflow-auto px-6 py-8 text-center [&>.icon]:mx-auto [&>.icon]:mb-5 [&>.icon]:text-muted-text [&_h3]:m-0 [&_h3]:mb-3 [&_h3]:text-lg [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text">
           <Icon name="file" size={36} />
-          <h3>No artifacts yet</h3>
+          <h3>No outputs yet</h3>
           <p>Generated outputs and files shared in this conversation will appear here.</p>
         </div>
       ) : !filtered.length ? (

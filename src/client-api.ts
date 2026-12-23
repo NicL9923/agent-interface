@@ -17,6 +17,7 @@ import {
   onAccountEnd,
   type AccountMark,
 } from "./app/account-epoch";
+import { takeStartupRead } from "./app/startup-read";
 export { AccountChanged };
 let csrf = "";
 export function setCsrf(value: string) {
@@ -56,12 +57,19 @@ onAccountEnd(() => {
 });
 /** Routes that carry no account, which a tab may read while it waits for another tab's sign-in. */
 const accountFree = new Set(["/auth/config"]);
+export type ApiInit = RequestInit & {
+  /**
+   * Another path that may hold this read's body, such as a page asked for two ways. A path with no body
+   * of its own yet offers that one's validator, and takes its body if the server says nothing differs.
+   */
+  sameBodyAs?: string;
+};
 /**
  * Every request belongs to the account this tab acts under (see account-epoch.ts). One made after
  * another tab signed in or out never goes, and an answer that arrives after the change is discarded
  * as an abort, whatever it says: the cookie it carried may not be the cookie in use now.
  */
-export async function api<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
+export async function api<T>(path: string, init: ApiInit = {}, retried = false): Promise<T> {
   const mark = accountFree.has(path) ? null : accountMark();
   try {
     const value = await send<T>(path, init, retried);
@@ -101,7 +109,7 @@ export class ApiError extends Error {
     super(message);
   }
 }
-async function send<T>(path: string, init: RequestInit, retried: boolean): Promise<T> {
+async function send<T>(path: string, init: ApiInit, retried: boolean): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type"))
     headers.set("Content-Type", "application/json");
@@ -112,7 +120,9 @@ async function send<T>(path: string, init: RequestInit, retried: boolean): Promi
   else init.signal?.addEventListener("abort", abort, { once: true });
   const get = !init.method || init.method === "GET";
   const timer = setTimeout(() => controller.abort(), get ? 20_000 : 60_000);
-  const cached = get ? responses.get(path) : undefined;
+  const cached = get
+    ? (responses.get(path) ?? (init.sameBodyAs ? responses.get(init.sameBodyAs) : undefined))
+    : undefined;
   const scope = generation,
     started = ++reads;
   if (cached?.etag) headers.set("If-None-Match", cached.etag);
@@ -125,7 +135,9 @@ async function send<T>(path: string, init: RequestInit, retried: boolean): Promi
       cache: "no-store",
     });
   try {
-    let response = await request();
+    // The page's first bootstrap may already be on its way, started by boot.js before this code loaded.
+    const early = get && !cached ? takeStartupRead(path, controller.signal, request) : undefined;
+    let response = await (early ?? request());
     if (get && response.status === 304) {
       if (cached?.etag) {
         if (scope === generation) remember(path, { ...cached, started });
@@ -215,6 +227,7 @@ type Fields<K extends ApiRoute> = (keyof ApiParams<K> extends never
 export type RequestOptions<K extends ApiRoute> = Fields<K> & {
   signal?: AbortSignal;
   keepalive?: boolean;
+  sameBodyAs?: ApiInit["sameBodyAs"];
 };
 /**
  * Calls a route from the shared map, typed by its method and path: `request("GET /bots/:id/draft",
@@ -224,12 +237,13 @@ export function request<K extends ApiRoute>(
   route: K,
   ...[options]: {} extends RequestOptions<K> ? [RequestOptions<K>?] : [RequestOptions<K>]
 ) {
-  const { params, body, query, signal, keepalive } = (options ?? {}) as {
+  const { params, body, query, signal, keepalive, sameBodyAs } = (options ?? {}) as {
     params?: ApiParams<K>;
     body?: unknown;
     query?: ApiQuery<K>;
     signal?: AbortSignal;
     keepalive?: boolean;
+    sameBodyAs?: string;
   };
   const { method } = routeParts(route);
   const mediaType = routeMediaTypes[route];
@@ -239,6 +253,7 @@ export function request<K extends ApiRoute>(
     ...(mediaType ? { headers: { "Content-Type": mediaType } } : {}),
     signal,
     keepalive,
+    sameBodyAs,
   });
 }
 /**

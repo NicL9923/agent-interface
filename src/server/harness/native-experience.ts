@@ -4,6 +4,7 @@ import {
   HISTORY_PAGE_SIZE,
   SEARCH_PAGE_SIZE,
   type HistoryPage,
+  type SearchCursor,
   type SearchHit,
   type UsageSummary,
 } from "../../shared/discovery.js";
@@ -34,7 +35,8 @@ export function searchNativeTranscripts(
   store: Store,
   bots: readonly Pick<ManagedBotRecord, "id" | "name">[],
   query: string,
-  before?: { time: string; bot: string; seq: number },
+  before: (SearchCursor & { bot: string }) | undefined,
+  readable: (botId: string, seq: number) => boolean,
 ): SearchHit[] {
   const names = new Map(bots.map((bot) => [bot.id, bot.name]));
   const hits = store.transcripts.search([...names.keys()], query, {
@@ -42,6 +44,7 @@ export function searchNativeTranscripts(
     chronological: true,
     before,
     highlight: false,
+    readable,
   });
   return hits.map((hit) => ({
     botId: hit.botId,
@@ -51,6 +54,7 @@ export function searchNativeTranscripts(
     snippet: store.secrets.redactForBot(hit.botId, hit.snippet),
     messageId: hit.messageId,
     seq: hit.seq,
+    order: hit.order,
     ...(hit.createdAt ? { updatedAt: hit.createdAt } : {}),
   }));
 }
@@ -177,21 +181,27 @@ export function createNativeExperienceHandler({
     const sessions = store.transcripts.countAssistantTurns([botId], cutoff);
     const unmetered = store.usage.countUnmeteredRuns(botId, cutoff);
     const metered = store.usage.summarize(botId, cutoff);
-    const partial = unmetered > 0;
-    const notice =
+    const { cachedInputTokens, estimatedCost, unpricedTurns } = store.usage.extras(botId, cutoff);
+    const partial = unmetered > 0 || (estimatedCost !== null && unpricedTurns > 0);
+    const notice = [
       metered.turns === 0
-        ? "No token usage recorded in this window. Turn counts come from local history, and subscription and CLI providers do not report dollar costs."
-        : partial
-          ? "Token totals come from metered native harness turns. Earlier unmetered turns are omitted, and subscription and CLI providers do not report dollar costs."
-          : "Token totals come from metered native harness turns. Subscription and CLI providers do not report dollar costs.";
+        ? "No token usage recorded in this window."
+        : "Token totals come from metered turns.",
+      ...(unmetered > 0 ? ["Earlier unmetered turns are omitted."] : []),
+      estimatedCost === null
+        ? "These providers did not report dollar costs."
+        : "Estimates are the provider's own and can differ from an invoice.",
+    ].join(" ");
     return {
       botId,
       days,
       sessions,
       inputTokens: metered.inputTokens,
+      cachedInputTokens,
       outputTokens: metered.outputTokens,
+      bySource: store.usage.bySource(botId, cutoff),
       actualCost: null,
-      estimatedCost: null,
+      estimatedCost,
       partial,
       notice,
     };
@@ -229,7 +239,7 @@ export function createNativeExperienceHandler({
 
       case "search": {
         const before = input.before && { ...input.before, bot: bot.id };
-        const results = searchNativeTranscripts(store, [bot], input.query, before);
+        const results = searchNativeTranscripts(store, [bot], input.query, before, input.readable);
         return results as ExperienceResult<R["operation"]>;
       }
 

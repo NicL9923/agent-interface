@@ -1,3 +1,4 @@
+import type { MessageOrigin } from "../../shared/types.js";
 import { createHash, randomUUID } from "node:crypto";
 import { Cause, Effect, Exit, Fiber, Scope } from "effect";
 import { fromPromise, makeManagedScope, type ManagedScope } from "../effect-support.js";
@@ -10,6 +11,7 @@ import {
   type HarnessEvent,
   type HarnessSession,
   type HarnessSessionSpec,
+  type SessionAccess,
 } from "./driver.js";
 import { buildStructuredHandoff, PRE_ROTATION_FLUSH_FRACTION } from "./session-context.js";
 
@@ -25,6 +27,8 @@ export interface OpenSessionMetadata {
    * sessions preserve KV caches and receive updates as per-turn deltas.
    */
   fingerprintPrompt?: string;
+  /** The hand-off the turn answers. Absent, its session holds only what everyone may read. */
+  turnOrigin?: MessageOrigin;
   /** Hashes of the volatile memory/skills and tasks sections currently rendered into `spec.systemPrompt`. */
   dynamicHashes?: {
     memoryHash: string;
@@ -32,6 +36,10 @@ export interface OpenSessionMetadata {
   };
   /** Marks non-interactive turns (routines, group turns, bot-to-bot handoffs). Defaults to `false`. */
   scheduled?: boolean;
+  /** See `SessionAccess`. Absent means the session may not act. */
+  mayAct?: boolean;
+  /** See `SessionAccess`. Absent means others may read what the session writes. */
+  ownerOnly?: boolean;
   /** Opaque revision tag for the credential backing the session so revocation/re-auth forces rotation. */
   credentialRevision?: string;
 }
@@ -52,6 +60,8 @@ export interface LiveSessionInfo {
   seenRunIds: ReadonlySet<string>;
   contextTokens?: number;
   contextWindow?: number;
+  /** How many times the provider has compacted this session. */
+  compactions: number;
 }
 
 export interface HarnessSessionCoordinatorOptions {
@@ -79,6 +89,11 @@ type LiveSession<T> = {
   harness: HarnessDriverId;
   model: string;
   fingerprint: string;
+  tuning: string;
+  /** The provider compacted this turn, so the turn must not record what it sent as still known. */
+  compacted?: boolean;
+  /** How many times the provider has compacted this session. */
+  compactions: number;
   openMode: SessionOpenMode;
   /** True when a warmed resumed session has not yet been exercised by a real turn. */
   unverifiedResume: boolean;
@@ -106,11 +121,24 @@ type Slot<T> = {
   phase: SlotPhase<T>;
 };
 
+const sessionAccess = (metadata: OpenSessionMetadata | undefined): SessionAccess => ({
+  scheduled: metadata?.scheduled ?? false,
+  mayAct: metadata?.mayAct ?? false,
+  ownerOnly: metadata?.ownerOnly ?? false,
+});
+/**
+ * Settings a provider session can take on when it is resumed. A change reopens the process but
+ * keeps the conversation the provider already holds. Everything else in the spec starts clean.
+ */
+const sessionTuning = ({ reasoning, speed }: Omit<HarnessSessionSpec, "sessionKey">) =>
+  JSON.stringify([reasoning, speed]);
+
 const sessionFingerprint = (
   driver: HarnessDriver,
   spec: Omit<HarnessSessionSpec, "sessionKey">,
-  fingerprintPrompt?: string,
-  scheduled = false,
+  fingerprintPrompt: string | undefined,
+  access: SessionAccess,
+  audience: ReturnType<Store["transcripts"]["promptAudience"]>,
   credentialRevision?: string,
 ) =>
   createHash("sha256")
@@ -119,10 +147,16 @@ const sessionFingerprint = (
         driver.id,
         {
           ...spec,
+          reasoning: undefined,
+          speed: undefined,
           ...(fingerprintPrompt !== undefined ? { systemPrompt: fingerprintPrompt } : {}),
           ...(spec.mcpServers ? { mcpServers: spec.mcpServers.map(mcpServerFingerprint) } : {}),
-          ...(scheduled ? { scheduled: true } : {}),
+          ...(access.scheduled ? { scheduled: true } : {}),
+          // Added only when withheld, so stored chat sessions keep their fingerprint.
+          ...(access.mayAct ? {} : { readOnly: true }),
           ...(credentialRevision !== undefined ? { credentialRevision } : {}),
+          // Always present, so no session an earlier release saved is resumed with what it held.
+          audience,
         },
       ]),
     )
@@ -212,6 +246,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       seenRunIds: new Set(live.seenRunIds),
       contextTokens: live.contextTokens,
       contextWindow: live.contextWindow,
+      compactions: live.compactions,
     };
   }
 
@@ -234,8 +269,10 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (!live) return;
     if (update.lastSeq !== undefined && update.lastSeq > live.lastSeq)
       live.lastSeq = update.lastSeq;
-    if (update.memoryHash !== undefined) live.syncedMemoryHash = update.memoryHash;
-    if (update.tasksHash !== undefined) live.syncedTasksHash = update.tasksHash;
+    if (!live.compacted) {
+      if (update.memoryHash !== undefined) live.syncedMemoryHash = update.memoryHash;
+      if (update.tasksHash !== undefined) live.syncedTasksHash = update.tasksHash;
+    }
     if (update.seenRunIds) live.seenRunIds = new Set(update.seenRunIds);
     if (update.persist && this.sessions) {
       const providerSessionId = live.session.providerSessionId ?? live.providerSessionId;
@@ -295,16 +332,19 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     await this.settleTransition(slot);
     if (this.slots.get(botId) !== slot || slot.active !== turn || this.closed) return;
 
-    const scheduled = metadata?.scheduled ?? false;
+    const access = sessionAccess(metadata);
     const fingerprint = sessionFingerprint(
       driver,
       spec,
       metadata?.fingerprintPrompt,
-      scheduled,
+      access,
+      this.transcripts.promptAudience(botId, metadata?.turnOrigin),
       metadata?.credentialRevision,
     );
+    const tuning = sessionTuning(spec);
     const live = this.liveOf(slot);
-    if (live?.fingerprint === fingerprint && !this.isOverBudget(live)) {
+    if (live?.fingerprint === fingerprint && live.tuning === tuning && !this.isOverBudget(live)) {
+      live.compacted = false;
       live.onEvent = onEvent;
       live.idleSince = undefined;
       if (live.unverifiedResume) {
@@ -345,7 +385,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         beforeSeq: turn.promptSeq,
         allowResume: !rotatingOverBudget,
         dynamicHashes: metadata?.dynamicHashes,
-        scheduled,
+        access,
+        turnOrigin: metadata?.turnOrigin,
       });
 
       if (slot.active !== turn || slot.epoch !== epoch || this.closed) {
@@ -360,7 +401,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.scope,
         opened.touchMcp,
         driver.id,
-        spec.model,
+        spec,
         fingerprint,
         opened.mode,
         false,
@@ -406,18 +447,20 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       return this.liveOf(existing)?.session;
     }
 
-    const scheduled = metadata?.scheduled ?? false;
+    const access = sessionAccess(metadata);
     const fingerprint = sessionFingerprint(
       driver,
       spec,
       metadata?.fingerprintPrompt,
-      scheduled,
+      access,
+      this.transcripts.promptAudience(botId),
       metadata?.credentialRevision,
     );
     const existingLive = this.liveOf(existing);
     if (
       existingLive &&
       existingLive.fingerprint === fingerprint &&
+      existingLive.tuning === sessionTuning(spec) &&
       !this.isOverBudget(existingLive)
     ) {
       existingLive.onEvent = onEvent;
@@ -465,7 +508,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         fallbackLastSeq: latestSeq,
         allowResume: !rotatingOverBudget,
         dynamicHashes: metadata?.dynamicHashes,
-        scheduled,
+        access,
       });
 
       if (slot.epoch !== epoch || this.closed) {
@@ -480,7 +523,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.scope,
         opened.touchMcp,
         driver.id,
-        spec.model,
+        spec,
         fingerprint,
         opened.mode,
         opened.mode === "resumed",
@@ -616,7 +659,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     fallbackLastSeq,
     allowResume,
     dynamicHashes,
-    scheduled,
+    access,
+    turnOrigin,
   }: {
     botId: string;
     driver: HarnessDriver;
@@ -626,7 +670,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     fallbackLastSeq?: number;
     allowResume: boolean;
     dynamicHashes?: { memoryHash: string; tasksHash: string };
-    scheduled: boolean;
+    access: SessionAccess;
+    turnOrigin?: MessageOrigin;
   }): Promise<{
     session: HarnessSession;
     scope: Scope.Closeable;
@@ -689,7 +734,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         mcpServers,
         touch: touchMcp,
         revoke: revokeMcp,
-      } = materializeMcpServers(spec.mcpServers, resumeSessionKey, { scheduled });
+      } = materializeMcpServers(spec.mcpServers, resumeSessionKey, access);
       try {
         const { session, scope } = await acquireScopedSession(
           {
@@ -726,14 +771,12 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     // prompt appended during a failed resume is not embedded here and then sent again as the turn.
     const handoffBeforeSeq =
       beforeSeq ?? (fallbackLastSeq !== undefined ? fallbackLastSeq + 1 : undefined);
-    const systemPrompt = this.handoff(botId, handoffBeforeSeq, spec.systemPrompt);
+    const systemPrompt = this.handoff(botId, handoffBeforeSeq, spec.systemPrompt, turnOrigin);
     const {
       mcpServers,
       touch: touchMcp,
       revoke: revokeMcp,
-    } = materializeMcpServers(spec.mcpServers, sessionKey, {
-      scheduled,
-    });
+    } = materializeMcpServers(spec.mcpServers, sessionKey, access);
     const { session, scope } = await acquireScopedSession(
       {
         ...spec,
@@ -778,7 +821,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     scope: Scope.Closeable,
     touchMcp: () => void,
     harness: HarnessDriverId,
-    model: string,
+    spec: Omit<HarnessSessionSpec, "sessionKey">,
     fingerprint: string,
     openMode: SessionOpenMode,
     unverifiedResume: boolean,
@@ -796,7 +839,8 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       scope,
       touchMcp,
       harness,
-      model,
+      model: spec.model,
+      tuning: sessionTuning(spec),
       fingerprint,
       openMode,
       unverifiedResume,
@@ -806,6 +850,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       lastSeq,
       seenRunIds: new Set(seenRunIds),
       preRotationFlushed: false,
+      compactions: 0,
       onEvent,
       idleSince,
       contextTokens,
@@ -815,6 +860,20 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     const unsubscribe = session.events((event) => {
       if (this.liveOf(slot) !== entry) return;
       const active = slot.active;
+      // In a turn or between turns, so the next one sends everything again.
+      if (event.type === "context.compacted") {
+        entry.compacted = true;
+        entry.compactions += 1;
+        entry.syncedMemoryHash = "";
+        entry.syncedTasksHash = "";
+        if (this.sessions?.getSession(botId)?.baseFingerprint === entry.fingerprint) {
+          this.sessions.updateSessionProgress(botId, {
+            syncedMemoryHash: "",
+            syncedTasksHash: "",
+            updatedAt: this.now(),
+          });
+        }
+      }
       if (event.type === "session.closed") {
         void this.dispose(botId, slot, epoch + 1).catch(() => {});
         entry.onEvent(active, event);
@@ -968,8 +1027,10 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     botId: string,
     beforeSeq: number | undefined,
     prompt?: string,
+    turnOrigin?: MessageOrigin,
   ): string | undefined {
     const summary = this.sessions?.getSummary(botId);
-    return buildStructuredHandoff(this.transcripts, summary, botId, beforeSeq, prompt);
+    const history = this.transcripts.forPrompt(botId, turnOrigin);
+    return buildStructuredHandoff(history, summary, beforeSeq, prompt);
   }
 }

@@ -6,14 +6,15 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { ApnsError, isDeadApnsToken } from "../src/server/apns.js";
-import { authCredentialBody, hash, localDevUser, secureCookie } from "../src/server/auth.js";
+import { hash } from "../src/server/auth.js";
+import { authCredentialBody, localDevUser, secureCookie } from "../src/server/sign-in.js";
 import { loadConfig } from "../src/server/config.js";
 import { createDirectVoiceService } from "../src/server/direct-voice.js";
 import { fileKeys, fileSigner, generateFileKey } from "../src/server/file-signer.js";
 import { LiveActivities } from "../src/server/live-activity.js";
 import { createMemoryMcpTools } from "../src/server/memory-learning.js";
 import { BackgroundWorker, inQuietHours } from "../src/server/notifications.js";
-import { fileRef, messageIdSchema, modelIdSchema } from "../src/server/schemas.js";
+import { fileRef, messageIdSchema } from "../src/server/schemas.js";
 import { MEMORY_LIMITS } from "../src/server/store-memory.js";
 import { Store } from "../src/server/store.js";
 import { WidgetRefresh } from "../src/server/widget-refresh.js";
@@ -90,6 +91,7 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       "bot_channels",
       "bot_harness_sessions",
       "bot_learning_settings",
+      "bot_maintenance_cursors",
       "bot_memory_entries",
       "bot_memory_revisions",
       "bot_names",
@@ -122,13 +124,22 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       "transcript_messages",
       "transcript_sync",
       "turn_usage",
+      "usage_cost_sessions",
     ];
     const softDeleted = ["check_in_jobs", "morning_brief_jobs"];
-    const cascadeDeleted = ["run_settlements", "today_briefs", "today_cards", "today_pending"];
+    const cascadeDeleted = [
+      "run_settlements",
+      "today_briefs",
+      "today_cards",
+      "today_pending",
+      "transcript_search",
+    ];
     const versionRetained = ["bot_conversation_versions"];
+    // Kept for the people it names, with the assistant detached.
+    const detached = ["reminders"];
 
     expect(botIdTables).toEqual(
-      [...hardDeleted, ...softDeleted, ...cascadeDeleted, ...versionRetained].sort(),
+      [...hardDeleted, ...softDeleted, ...cascadeDeleted, ...versionRetained, ...detached].sort(),
     );
 
     // Exercise real forgetBot cleanup across the newly fixed paths and verify rows are gone.
@@ -156,8 +167,22 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       .prepare("INSERT INTO today_backfill(bot_id,through_seq) VALUES(?,?)")
       .run("doomed", 100);
 
+    store.transcripts.appendMessages(
+      "doomed",
+      [{ id: "m1", role: "user", text: "Fence posts" }],
+      "local",
+    );
+    const indexed = () =>
+      store.db
+        .prepare(
+          "SELECT count(*) AS c FROM transcript_search WHERE transcript_search MATCH 'fence'",
+        )
+        .get();
+    expect(indexed()).toEqual({ c: 1 });
+
     const beforeVersion = store.queue.version("doomed");
     store.forgetBot("doomed");
+    expect(indexed()).toEqual({ c: 0 });
 
     for (const table of [
       "action_confirmations",
@@ -811,7 +836,7 @@ describe("Task 3: push delivery, quiet hours, APNs pruning, and deviceId normali
 });
 
 describe("Task 4: schema and route/store limit alignment", () => {
-  it("enforces MAX_MIME_LENGTH, messageIdSchema, and modelIdSchema bounds", () => {
+  it("enforces MAX_MIME_LENGTH, and messageIdSchema bounds", () => {
     const validId = "abc.def";
     expect(fileRef.safeParse({ id: validId, name: "a.txt", mime: "" }).success).toBe(false);
     expect(
@@ -825,10 +850,6 @@ describe("Task 4: schema and route/store limit alignment", () => {
     expect(messageIdSchema.safeParse("").success).toBe(false);
     expect(messageIdSchema.safeParse("m".repeat(512)).success).toBe(true);
     expect(messageIdSchema.safeParse("m".repeat(513)).success).toBe(false);
-
-    expect(modelIdSchema.safeParse("").success).toBe(false);
-    expect(modelIdSchema.safeParse("m".repeat(500)).success).toBe(true);
-    expect(modelIdSchema.safeParse("m".repeat(501)).success).toBe(false);
   });
 
   it("aligns memory, card state, morning brief, task, confirmation, channel, and voice limits", async () => {

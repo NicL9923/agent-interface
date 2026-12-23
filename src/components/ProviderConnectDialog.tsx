@@ -19,6 +19,7 @@ import { harnessLabel } from "../app/harness";
 import { useResource } from "../app/use-resource";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
+import { CloseButton } from "./ui/close-button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
 import { FormMessage } from "./ui/form-message";
@@ -28,6 +29,13 @@ import { ProviderIcon } from "./ProviderIcon";
 type MethodOption =
   | { kind: "host_cli"; source: "cli_login"; useHostHome: true; title: string; detail: string }
   | { kind: "fresh_cli"; source: "cli_login"; useHostHome: false; title: string; detail: string }
+  | {
+      kind: "own_account" | "shared_account";
+      source: "cli_login";
+      forShared: boolean;
+      title: string;
+      detail: string;
+    }
   | { kind: "stored_key"; source: "stored_key"; title: string; detail: string }
   | { kind: "host_env"; source: "host_env"; title: string; detail: string };
 
@@ -57,10 +65,25 @@ function buildMethodOptions(
   method: ProviderMethodInfo | undefined,
   harness: NativeHarnessKind,
   canManageHousehold: boolean,
+  signInAccounts: ProviderAccountsOverview["signInAccounts"],
 ): MethodOption[] {
   const sources = method?.sources ?? defaultSourcesFor(harness);
   const options: MethodOption[] = [];
-  if (sources.includes("cli_login")) {
+  if (sources.includes("cli_login") && signInAccounts) {
+    // Assistants run as their own accounts, so the sign-in is made in one of those.
+    for (const forShared of [false, true]) {
+      if (!method?.accountSignIn || !signInAccounts[forShared ? "shared" : "mine"]) continue;
+      options.push({
+        kind: forShared ? "shared_account" : "own_account",
+        source: "cli_login",
+        forShared,
+        title: forShared ? "Sign in for shared assistants" : "Sign in for my assistants",
+        detail: forShared
+          ? "Uses your subscription for the assistants everyone can see."
+          : "Uses your subscription for your own assistants.",
+      });
+    }
+  } else if (sources.includes("cli_login")) {
     if (canManageHousehold && method?.hostLoginDetected) {
       options.push({
         kind: "host_cli",
@@ -162,6 +185,8 @@ export function ProviderConnectDialog({
   const [scope, setScope] = useState<ProviderAccountScope>("personal");
   const [label, setLabel] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [code, setCode] = useState("");
+  const [sentFlowId, setSentFlowId] = useState("");
   const [envVar, setEnvVar] = useState("");
   const flowStorageKey = providerFlowStorageKey(userId, existingAccount?.id ?? harness);
   const [flow, setFlow] = useState<ProviderLoginFlow | undefined>(() =>
@@ -235,7 +260,12 @@ export function ProviderConnectDialog({
 
   const method = overview?.methods.find((item) => item.harness === harness);
   const canManageHousehold = overview?.canManageHousehold ?? false;
-  const options = buildMethodOptions(method, harness, canManageHousehold);
+  const options = buildMethodOptions(method, harness, canManageHousehold, overview?.signInAccounts);
+  const noSubscriptionAccount = Boolean(
+    overview?.signInAccounts &&
+    method?.sources.includes("cli_login") &&
+    !options.some((item) => item.source === "cli_login"),
+  );
   const selectedOption = options.find((item) => item.kind === methodKey) ?? options[0];
 
   const defaultsKey = `${loading}|${harness}|${method?.hostLoginDetected ?? ""}|${method?.defaultEnvVar ?? ""}`;
@@ -289,7 +319,6 @@ export function ProviderConnectDialog({
         if (!controller.signal.aborted) setBusy(false);
       });
     return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [existingAccount, flow, retrySignIn]);
 
   // Poll pending login flow until settled.
@@ -358,9 +387,8 @@ export function ProviderConnectDialog({
           source: selectedOption.source,
           scope: effectiveScope,
           label: label.trim() || defaultLabelFor(harness, selectedOption),
-          ...(selectedOption.source === "cli_login"
-            ? { useHostHome: selectedOption.useHostHome }
-            : {}),
+          ...("useHostHome" in selectedOption ? { useHostHome: selectedOption.useHostHome } : {}),
+          ...("forShared" in selectedOption ? { forShared: selectedOption.forShared } : {}),
           ...(selectedOption.source === "stored_key" ? { apiKey: apiKey.trim() } : {}),
           ...(selectedOption.source === "host_env" ? { envVar: envVar.trim() } : {}),
         },
@@ -379,6 +407,27 @@ export function ProviderConnectDialog({
             "Account was saved, but sign-in could not start. Check your CLI setup or try again.",
         );
       }
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const sendCode = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!flow || busy || !code.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await request("POST /provider-accounts/flows/:flowId/code", {
+        params: { flowId: flow.flowId },
+        body: { code: code.trim() },
+      });
+      setCode("");
+      setSentFlowId(flow.flowId);
+      persistFlow(next);
+      setFlow(next);
     } catch (cause) {
       setError((cause as Error).message);
     } finally {
@@ -444,7 +493,13 @@ export function ProviderConnectDialog({
         if (busy) event.preventDefault();
       }}
     >
-      <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
+      <header className="flex items-center gap-3 border-b border-line px-4 py-3.5">
+        <CloseButton
+          label="Close provider connection"
+          className="bg-surface"
+          disabled={busy}
+          onClick={onClose}
+        />
         <div className="provider-connect-heading flex min-w-0 items-center gap-2.5">
           <ProviderIcon harness={harness} size={20} />
           <h2 id={titleId} className="m-0 text-[1.0625rem]">
@@ -453,15 +508,6 @@ export function ProviderConnectDialog({
               : `Connect ${harnessLabel(harness)}`}
           </h2>
         </div>
-        <Button
-          type="button"
-          className="icon-button"
-          aria-label="Close provider connection"
-          disabled={busy}
-          onClick={onClose}
-        >
-          <Icon name="close" size={20} />
-        </Button>
       </header>
       <div className="provider-connect-body flex max-h-[calc(min(680px,88dvh)-68px)] flex-col gap-3.5 overflow-y-auto p-4 [&_p]:m-0 [&_p]:text-[0.9375rem] [&_p]:leading-normal">
         {loading && !overview && (
@@ -485,7 +531,9 @@ export function ProviderConnectDialog({
               {flow.status === "pending"
                 ? flow.kind === "device_code"
                   ? "Enter this code to sign in"
-                  : "Run this command on your WildBots host"
+                  : flow.kind === "paste_code"
+                    ? "Sign in, then paste the code"
+                    : "Run this command on your WildBots host"
                 : flow.status === "approved"
                   ? "Connected"
                   : "Sign-in did not complete"}
@@ -524,6 +572,30 @@ export function ProviderConnectDialog({
               >
                 Open sign-in page <Icon name="external" size={16} />
               </a>
+            )}
+            {flow.kind === "paste_code" && flow.status === "pending" && (
+              <form className="grid gap-2" onSubmit={(event) => void sendCode(event)}>
+                <label className="grid gap-1.5 text-sm font-semibold">
+                  Code from the sign-in page
+                  <Input
+                    type="text"
+                    required
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    value={code}
+                    disabled={busy || sentFlowId === flow.flowId}
+                    onChange={(event) => setCode(event.target.value)}
+                  />
+                </label>
+                <Button
+                  type="submit"
+                  className="primary"
+                  disabled={busy || sentFlowId === flow.flowId || !code.trim()}
+                >
+                  {sentFlowId === flow.flowId ? "Checking the code…" : "Send code"}
+                </Button>
+              </form>
             )}
             {flow.kind === "device_code" && flow.status === "pending" && (
               <p className="muted">
@@ -593,6 +665,12 @@ export function ProviderConnectDialog({
                   ))}
                 </NativeSelect>
               </label>
+            )}
+            {noSubscriptionAccount && (
+              <FormMessage tone="notice">
+                A subscription sign-in is not available for your assistants here yet. Ask whoever
+                runs the server, or use an API key.
+              </FormMessage>
             )}
             <div
               className="provider-method-list grid gap-2"
@@ -695,11 +773,15 @@ export function ProviderConnectDialog({
             )}
             {selectedOption && (
               <p role="status" className="m-0 text-sm">
-                {selectedOption.source === "cli_login"
-                  ? "Owned by you. Your personal assistants and household assistants can use this sign-in."
-                  : effectiveScope === "household"
-                    ? "Owned by the household. Available to all assistants."
-                    : "Owned by you. Available to your personal assistants."}
+                {"forShared" in selectedOption
+                  ? selectedOption.forShared
+                    ? "Owned by you. Shared assistants can use this sign-in."
+                    : "Owned by you. Your own assistants can use this sign-in."
+                  : selectedOption.source === "cli_login"
+                    ? "Owned by you. Your personal assistants and household assistants can use this sign-in."
+                    : effectiveScope === "household"
+                      ? "Owned by the household. Available to all assistants."
+                      : "Owned by you. Available to your personal assistants."}
               </p>
             )}
             <div className="provider-connect-actions flex flex-wrap justify-end gap-2 pt-1">
@@ -709,7 +791,8 @@ export function ProviderConnectDialog({
               <Button type="submit" className="primary" disabled={busy || !selectedOption}>
                 {busy
                   ? "Connecting…"
-                  : selectedOption?.kind === "fresh_cli"
+                  : selectedOption?.kind === "fresh_cli" ||
+                      (selectedOption && "forShared" in selectedOption)
                     ? "Start sign-in"
                     : selectedOption?.kind === "host_cli"
                       ? "Connect host sign-in"

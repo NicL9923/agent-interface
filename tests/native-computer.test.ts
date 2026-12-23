@@ -1,9 +1,5 @@
-import { createServer as createHttpServer } from "node:http";
-import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { once } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
-import { WebSocketServer } from "ws";
-import { rawDataText } from "../src/server/raw-data-text.js";
 import { InvalidInput } from "../src/shared/errors.js";
 import type { ComputerAttachment, ComputerStatus } from "../src/shared/computer.js";
 import {
@@ -11,10 +7,11 @@ import {
   createNativeComputerService,
   type BrowserPageBridge,
 } from "../src/server/harness/native-computer.js";
-import { createNativeVaultHandler } from "../src/server/harness/native-vault.js";
+import { createNativeVaultService } from "../src/server/harness/native-vault.js";
 import { createComputerMcpTools, ComputerLeaseLock } from "../src/server/mcp/computer-tools.js";
 import { createVaultMcpTools, generateTotpCode } from "../src/server/mcp/vault-tools.js";
 import { Store } from "../src/server/store.js";
+import { fakeDesktop } from "./helpers/fake-desktop.js";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -26,6 +23,7 @@ const botCtx = {
   ownerId: "one",
   shared: false,
   scheduled: false,
+  mayAct: true,
   sessionKey: "alpha-chat",
 };
 
@@ -47,121 +45,40 @@ describe("native shared computer service and vault browser tools", () => {
     }
   });
 
-  it("bridges raw TCP RFB frames over connectComputerDisplay and tracks human vs bot control", async () => {
-    // Fake Xtigervnc loopback TCP echo server.
-    const tcp = createTcpServer((socket) => {
-      socket.on("error", () => {});
-      socket.write(Buffer.from("RFB 003.008\n"));
-      socket.on("data", (chunk) => socket.write(chunk));
-    });
-    tcp.listen(0, "127.0.0.1");
-    await once(tcp, "listening");
-    const vncPort = (tcp.address() as AddressInfo).port;
-    cleanups.push(() => new Promise<void>((resolve) => tcp.close(() => resolve())));
-
-    // Fake Chrome DevTools Protocol HTTP + WebSocket server.
-    const cdpCommands: { method: string; params: Record<string, unknown> }[] = [];
-    const wss = new WebSocketServer({ noServer: true });
-    const http = createHttpServer((req, res) => {
-      const port = (http.address() as AddressInfo).port;
-      res.setHeader("Content-Type", "application/json");
-      if (req.url === "/json/version") {
-        res.end(JSON.stringify({ Browser: "FakeChrome/1.0" }));
-      } else if (req.url === "/json/list") {
-        res.end(
-          JSON.stringify([
-            {
-              id: "page-1",
-              type: "page",
-              url: "https://shop.example.test/login",
-              title: "Shop Login",
-              webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/page/page-1`,
-            },
-          ]),
-        );
-      } else {
-        res.statusCode = 404;
-        res.end();
-      }
-    });
-    http.on("upgrade", (req, socket, head) => {
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        ws.on("message", (raw) => {
-          const msg = JSON.parse(rawDataText(raw)) as {
-            id: number;
-            method: string;
-            params?: Record<string, unknown>;
+  it("bridges raw RFB frames over connectComputerDisplay and tracks human vs bot control", async () => {
+    // Fake Xtigervnc that echoes, behind a fake DevTools pipe.
+    const desktop = await fakeDesktop(
+      (method, params) => {
+        if (method === "Page.captureScreenshot")
+          return {
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==",
           };
-          cdpCommands.push({ method: msg.method, params: msg.params ?? {} });
-          if (msg.method === "Page.captureScreenshot") {
-            ws.send(
-              JSON.stringify({
-                id: msg.id,
-                result: {
-                  data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==",
-                },
-              }),
-            );
-          } else if (msg.method === "Runtime.evaluate") {
-            const expr = typeof msg.params?.expression === "string" ? msg.params.expression : "";
-            if (expr.includes("links")) {
-              ws.send(
-                JSON.stringify({
-                  id: msg.id,
-                  result: {
-                    result: {
-                      value: JSON.stringify({
-                        url: "https://shop.example.test/login",
-                        title: "Shop Login",
-                        text: "Sign in",
-                        links: [],
-                        inputs: [],
-                        buttons: [],
-                      }),
-                    },
-                  },
-                }),
-              );
-            } else {
-              ws.send(
-                JSON.stringify({
-                  id: msg.id,
-                  result: {
-                    result: {
-                      value: JSON.stringify({
-                        url: "https://shop.example.test/login",
-                        title: "Shop Login",
-                      }),
-                    },
-                  },
-                }),
-              );
-            }
-          } else {
-            ws.send(JSON.stringify({ id: msg.id, result: {} }));
-          }
-        });
-      });
-    });
-    http.listen(0, "127.0.0.1");
-    await once(http, "listening");
-    const cdpPort = (http.address() as AddressInfo).port;
-    cleanups.push(async () => {
-      for (const client of wss.clients) client.terminate();
-      await new Promise<void>((resolve) => wss.close(() => resolve()));
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-    });
-
-    const computer = createNativeComputerService(
-      {
-        stateDirectory: "/tmp/fake-computer",
-        vncPort,
-        cdpPort,
-        display: ":99",
-        geometry: "1280x800",
+        if (method !== "Runtime.evaluate") return undefined;
+        const expression = typeof params.expression === "string" ? params.expression : "";
+        const page = { url: "https://shop.example.test/login", title: "Shop Login" };
+        return {
+          result: {
+            value: JSON.stringify(
+              expression.includes("links")
+                ? { ...page, text: "Sign in", links: [], inputs: [], buttons: [] }
+                : page,
+            ),
+          },
+        };
       },
-      { externalProcesses: true },
+      {
+        onDisplay: (socket) => {
+          socket.write(Buffer.from("RFB 003.008\n"));
+          socket.on("data", (chunk) => socket.write(chunk));
+        },
+      },
     );
+    cleanups.push(desktop.close);
+    const cdpCommands = desktop.browser.commands;
+
+    const computer = createNativeComputerService(desktop.config, {
+      externalProcesses: desktop.external,
+    });
     cleanups.push(() => computer.close());
 
     const status = (await computer.computerRequest({
@@ -184,8 +101,8 @@ describe("native shared computer service and vault browser tools", () => {
     expect(attachment.path).toBe("/api/display/ws");
     expect(attachment.viewerId).toMatch(/^[A-Za-z0-9_-]{16,200}$/);
 
-    // Verify RFB TCP bridge receives handshake and echoes binary frames.
-    const bridge = computer.connectComputerDisplay(attachment);
+    // The bridge receives the handshake and echoes binary frames.
+    const bridge = computer.connectComputerDisplay(attachment, "one");
     const received: Buffer[] = [];
     await new Promise<void>((resolve, reject) => {
       bridge.on("error", reject);
@@ -198,7 +115,7 @@ describe("native shared computer service and vault browser tools", () => {
     expect(received.map((b) => b.toString("utf8"))).toEqual(["RFB 003.008\n", "RFB 003.008\n"]);
     bridge.terminate();
 
-    // Bot tools work via CDP while idle.
+    // Bot tools work over the DevTools pipe while idle.
     const tools = createComputerMcpTools({
       backend: computer.backend,
       lock: new ComputerLeaseLock(),
@@ -218,7 +135,12 @@ describe("native shared computer service and vault browser tools", () => {
       actorName: "Alice",
       viewerId: attachment.viewerId,
     })) as ComputerStatus;
-    expect(taken.control).toEqual({ kind: "human", name: "Alice", mine: true });
+    expect(taken.control).toEqual({
+      kind: "human",
+      name: "Alice",
+      mine: true,
+      viewerId: attachment.viewerId,
+    });
 
     const blockedClick = await tools.callTool(botCtx, "computer_click", { x: 10, y: 10 });
     expect(blockedClick.isError).toBe(true);
@@ -240,38 +162,29 @@ describe("native shared computer service and vault browser tools", () => {
     });
   });
 
-  it("terminates active display bridges on close() so the TCP server observes disconnect", async () => {
+  it("terminates active display bridges on close() so the display server observes disconnect", async () => {
     let resolveServerDisconnect!: () => void;
     const serverDisconnected = new Promise<void>((resolve) => {
       resolveServerDisconnect = resolve;
     });
-    const tcp = createTcpServer((socket) => {
-      socket.on("error", () => {});
-      socket.once("close", () => resolveServerDisconnect());
-      socket.write(Buffer.from("RFB 003.008\n"));
-    });
-    tcp.listen(0, "127.0.0.1");
-    await once(tcp, "listening");
-    const vncPort = (tcp.address() as AddressInfo).port;
-    cleanups.push(() => new Promise<void>((resolve) => tcp.close(() => resolve())));
-
-    const computer = createNativeComputerService(
-      {
-        stateDirectory: "/tmp/fake-computer-close",
-        vncPort,
-        cdpPort: 1,
-        display: ":98",
-        geometry: "1280x800",
+    const desktop = await fakeDesktop(undefined, {
+      onDisplay: (socket) => {
+        socket.once("close", () => resolveServerDisconnect());
+        socket.write(Buffer.from("RFB 003.008\n"));
       },
-      { externalProcesses: true },
-    );
+    });
+    cleanups.push(desktop.close);
+
+    const computer = createNativeComputerService(desktop.config, {
+      externalProcesses: desktop.external,
+    });
 
     const attachment = (await computer.computerRequest({
       action: "observe",
       actorId: "one",
       actorName: "Alice",
     })) as ComputerAttachment;
-    const bridge = computer.connectComputerDisplay(attachment);
+    const bridge = computer.connectComputerDisplay(attachment, "one");
     cleanups.push(() => bridge.terminate());
     await once(bridge, "open");
 
@@ -282,7 +195,7 @@ describe("native shared computer service and vault browser tools", () => {
     await Promise.race([
       serverDisconnected,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("TCP server did not observe disconnect")), 1_000),
+        setTimeout(() => reject(new Error("Display server did not observe disconnect")), 1_000),
       ),
     ]);
   });
@@ -321,14 +234,16 @@ describe("native shared computer service and vault browser tools", () => {
       });
     mkBot("alpha");
     mkBot("beta");
-    const vaultHandler = createNativeVaultHandler(store, (id) =>
-      store.managedBots.getManagedBot(id)!,
-    );
+    const vaultHandler = createNativeVaultService({
+      store,
+      requireBot: (id) => store.managedBots.getManagedBot(id)!,
+    }).handle;
 
     const secretPassword = "ultra-secret-login-pw-777";
     const rfc6238Seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"; // "12345678901234567890"
     const { id: loginId } = (await vaultHandler({
       operation: "add_login",
+      canManageHousehold: true,
       profile: "alpha",
       actor: "one",
       login: {
@@ -387,6 +302,7 @@ describe("native shared computer service and vault browser tools", () => {
 
     const tools = createVaultMcpTools({
       secrets: store.secrets,
+      assertSession: () => {},
       browserBridge: bridge,
       now: () => 59_000,
     });
@@ -457,6 +373,7 @@ describe("native shared computer service and vault browser tools", () => {
     // Household-scoped login is visible and fillable across bots without duplicating secrets.
     const { id: householdLoginId } = (await vaultHandler({
       operation: "add_login",
+      canManageHousehold: true,
       profile: "alpha",
       actor: "one",
       login: {
@@ -487,7 +404,7 @@ describe("native shared computer service and vault browser tools", () => {
     });
     activeOrigin = "https://ha.example.test";
     const betaFill = await tools.callTool(
-      { botId: "beta", ownerId: "one", shared: true },
+      { botId: "beta", ownerId: "one", shared: true, mayAct: true },
       "vault_login_fill",
       { login_id: householdLoginId },
     );

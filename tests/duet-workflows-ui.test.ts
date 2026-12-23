@@ -8,6 +8,7 @@ import { TodayPanel } from "../src/components/TodayPanel";
 import { OutputsPanel } from "../src/components/OutputsPanel";
 import { BrainDumpDialog } from "../src/components/BrainDumpDialog";
 import { ChannelCreateDialog } from "../src/components/ChannelCreateDialog";
+import type { ReminderList } from "../src/shared/reminders";
 import { BotDetails } from "../src/app/BotDetails";
 import type { TodayOverview } from "../src/shared/experience";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
@@ -195,7 +196,11 @@ it("retains draft edits across Today refreshes and retries only the unanswered a
   expect(container.textContent).toContain("Feedback from phone");
 });
 
-const today: TodayOverview = {
+// Tests here answer every read with one object, so it also carries Today's empty reminders.
+const today: TodayOverview & ReminderList = {
+  you: "one",
+  members: [],
+  reminders: [],
   generatedAt: "2026-11-26T14:00:00Z",
   since: "2026-11-25T14:00:00Z",
   frontier: "1",
@@ -300,6 +305,23 @@ it("names the assignment audience and keeps edits local to the task", async () =
   );
 });
 
+it("assigns a new task to a remaining assistant when the chosen one is removed", async () => {
+  vi.mocked(api).mockResolvedValue(today);
+  vi.mocked(write).mockResolvedValue({ task });
+  const barn: Bot = { ...mainBot, id: "barn", name: "Barn" };
+  const panel = (bots: Bot[]) =>
+    createElement(TodayPanel, { bootstrap: { ...bootstrap, bots }, onOpen: vi.fn() });
+  await render(panel([mainBot, barn]));
+  await click("+ New task");
+  await render(panel([barn]));
+  await typeInto(
+    container.querySelector<HTMLInputElement>('[aria-label="Task title"]')!,
+    task.title,
+  );
+  await click("Assign to Barn");
+  expect(write).toHaveBeenCalledWith("/tasks", { botId: "barn", title: task.title, notify: true });
+});
+
 it.each([
   ["Reopen", { reopen: true }],
   ["Ask to resume", { resume: true }],
@@ -329,7 +351,7 @@ it("separates the check-in schedule from quiet notifications and a timed alarm",
   );
   await click("Reschedule");
   expect(container.textContent).toContain("Check-ins pause during quiet hours");
-  expect(container.textContent).toContain("separate alarm");
+  expect(container.textContent).toContain("add a reminder");
   const local = new Date("2026-11-27T13:00:00Z");
   await typeInto(
     container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!,
@@ -354,8 +376,9 @@ it("shows one next action for a due question and browses the rest of the open ta
   await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
   const summary = container.querySelector(".today-summary")!;
   expect(summary.textContent).toContain("51 open tasks");
-  expect(summary.textContent).toContain("0 decisions");
-  expect(summary.textContent).toContain("1 follow-up due");
+  // A due question is one thing needing you, not also a follow-up.
+  expect(summary.textContent).toContain("1 thing needs you");
+  expect(summary.textContent).toContain("0 follow-ups due");
   const card = container.querySelector("article")!;
   expect(card.querySelector("button")?.textContent).toBe("Reply");
   expect(card.textContent).not.toContain("Delete");
@@ -365,7 +388,7 @@ it("shows one next action for a due question and browses the rest of the open ta
   await click("Show more open tasks");
   expect(container.textContent).toContain("Last task");
   expect(container.querySelectorAll("h3")).toHaveLength(0);
-  expect(container.querySelector("h2")?.textContent).toContain("Next actions");
+  expect(container.querySelector("h2")?.textContent).toContain("Needs you 1");
 });
 
 it("reviews individual proposals from the brief, keeping source navigation and external handoff separate", async () => {
@@ -387,7 +410,7 @@ it("reviews individual proposals from the brief, keeping source navigation and e
   });
   const onOpenMessage = vi.fn();
   await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn(), onOpenMessage }));
-  expect(container.querySelector(".today-summary")?.textContent).toContain("2 decisions");
+  expect(container.querySelector(".today-summary")?.textContent).toContain("2 things need you");
   expect(container.textContent).toContain("Your plans for Friday.");
   expect(container.querySelectorAll('a[href^="mailto:"]')).toHaveLength(1);
   expect(container.querySelector("ins")?.textContent).toContain("Friday");
@@ -409,7 +432,7 @@ it("reviews individual proposals from the brief, keeping source navigation and e
     { botId: "sage", messageId: "brief-1", cardId: "vet" },
     "PUT",
   );
-  expect(container.querySelector(".today-summary")?.textContent).toContain("1 decision");
+  expect(container.querySelector(".today-summary")?.textContent).toContain("1 thing needs you");
   expect(container.querySelector('a[href^="mailto:"]')).toBeNull();
   expect(container.textContent).toContain("Visit clinic");
   await click("Open source");
@@ -506,7 +529,7 @@ it("keeps acknowledged changes if an old poll finishes after the next refresh fa
   );
 });
 
-it("moves a follow-up ahead of decisions when due even if the server returns an unchanged overview", async () => {
+it("counts a follow-up when due, below what needs you, even if the server returns an unchanged overview", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-11-26T13:59:59Z"));
   vi.mocked(api).mockResolvedValue({
@@ -529,9 +552,9 @@ it("moves a follow-up ahead of decisions when due even if the server returns an 
   });
   await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
   const summary = container.querySelector(".today-summary")!;
-  expect(summary.textContent).toContain("2 decisions");
+  expect(summary.textContent).toContain("2 things need you");
   expect(summary.textContent).toContain("0 follow-ups due");
-  expect(summary.textContent).toContain("1 recap result");
+  expect(summary.textContent).toContain("1 new result");
   expect(container.querySelector("article")?.textContent).toContain("Review plan");
   await click("Reschedule");
   const picker = container.querySelector<HTMLInputElement>('input[type="datetime-local"]')!;
@@ -541,14 +564,13 @@ it("moves a follow-up ahead of decisions when due even if the server returns an 
     "2026-12-01T16:10",
   );
   expect(summary.textContent).toContain("1 follow-up due");
-  const first = container.querySelector("article")!;
-  expect(first.textContent).toContain("Check fence");
-  expect(first.textContent).toContain("Follow-up due");
+  expect(container.querySelector("article")?.textContent).toContain("Review plan");
   await click("1 follow-up due", summary);
-  expect(document.activeElement).toBe(first);
-  await click("2 decisions", summary);
-  expect(document.activeElement?.textContent).toContain("Review plan");
-  await click("1 recap result", summary);
+  expect(document.activeElement?.textContent).toContain("Check fence");
+  expect(document.activeElement?.textContent).toContain("Follow-up due");
+  await click("2 things need you", summary);
+  expect(document.activeElement?.textContent).toBe("Needs you 2");
+  await click("1 new result", summary);
   expect(document.activeElement?.textContent).toContain("Since you were away");
 });
 
@@ -732,7 +754,7 @@ it("creates a topic channel from ChannelCreateDialog and toggles Morning Brief i
       conversation: null,
       connectionLost: false,
       editPreferences: vi.fn(),
-      onMain: vi.fn(),
+      applyPreferences: vi.fn(),
       onCheckIns: vi.fn(),
       onMorningBrief,
       onSettings: vi.fn(),

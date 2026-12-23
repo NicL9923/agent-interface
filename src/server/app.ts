@@ -1,3 +1,5 @@
+import { createGoogleConnections, type GoogleConnections } from "./google/connections.js";
+import { installGoogleRoutes } from "./google/routes.js";
 import Fastify, { type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import multipart from "@fastify/multipart";
@@ -14,6 +16,8 @@ import { installBotRoutes, BotDirectory } from "./bot-routes.js";
 import { installConversationRoutes } from "./conversation-routes.js";
 import { installQueueRoutes } from "./queue-routes.js";
 import { installPushRoutes } from "./push-routes.js";
+import { installSessionRoutes } from "./session-routes.js";
+import { recheckStreams } from "./event-stream.js";
 import { BackgroundWorker } from "./notifications.js";
 import type { ApnsSender } from "./apns.js";
 import type { LiveActivitySender } from "./live-activity.js";
@@ -23,6 +27,7 @@ import { registerVoiceRoutes } from "./voice.js";
 import { installTalkRoutes } from "./talk.js";
 import { installDiscoveryRoutes } from "./discovery.js";
 import { installAccountUsageRoutes } from "./account-usage.js";
+import { isHouseholdAdmin, sharedSignInAdmin } from "./shared-sign-in.js";
 import { installExperienceRoutes } from "./experience.js";
 import { installComputerRoutes, type Terminals } from "./computer.js";
 import { SystemTerminal } from "./terminal.js";
@@ -31,6 +36,8 @@ import { installCollaborationRoutes } from "./collaboration.js";
 import { installRoutineRoutes } from "./routine-routes.js";
 import { installMemoryRoutes } from "./memory-routes.js";
 import { installTaskRoutes } from "./task-routes.js";
+import { installReminderRoutes } from "./reminder-routes.js";
+import { installListRoutes } from "./list-routes.js";
 import { installConfirmationRoutes } from "./confirmation-routes.js";
 import { installDeliverableRoutes } from "./deliverables.js";
 import { installChannelRoutes } from "./channel-routes.js";
@@ -42,7 +49,7 @@ import { installSnapshotInvalidation, runtimeSnapshots } from "./runtime-snapsho
 import { GroupWatch } from "./group-watch.js";
 import { GroupCatalogWatch } from "./group-catalog-watch.js";
 import { loggerOptions } from "./logging.js";
-import { EventLoopMonitor, installRequestLog } from "./request-log.js";
+import { EventLoopMonitor, installRequestLog, type EventLoopHistogram } from "./request-log.js";
 import { errorHandler, httpError } from "./http-error.js";
 import {
   defaultMetadataProbe,
@@ -51,6 +58,8 @@ import {
   type MetadataProbe,
   type StatFs,
 } from "./health.js";
+import type { AccountProbe } from "./isolation.js";
+import { chromeSandbox } from "./harness/chrome-sandbox.js";
 import { installEtags } from "./etag.js";
 import { installCompression } from "./compression.js";
 import { installSecurityHeaders } from "./security-headers.js";
@@ -95,8 +104,12 @@ export async function createApp(
     /** The file the deploy tooling writes to name the previous release's assets; tests name theirs. Without a clientRoot it is dist/previous-release.json. */
     previousRelease?: string;
     metadataProbe?: MetadataProbe;
+    /** Starts a program as an assistant's account for readiness; tests choose the result. */
+    isolationProbe?: AccountProbe;
     /** Measures free disk space for readiness; tests choose the result. */
     statfs?: StatFs;
+    /** Replaces Node's event-loop delay histogram; tests choose the delays it holds. */
+    eventLoopHistogram?: EventLoopHistogram;
     /** Replaces interface discovery for direct routes, so tests choose the addresses. */
     directAddresses?: () => DirectAddress[];
     /** The native harnesses new assistants can use, for `/api/bootstrap`. */
@@ -105,6 +118,8 @@ export async function createApp(
     closeServices?: () => Promise<void>;
     /** Model provider sign-ins and keys for native harnesses. Without it the routes answer 409. */
     providerAccounts?: ProviderAccountsService;
+    /** Household members' Google connections; the WildBots MCP server's tools share it. */
+    google?: GoogleConnections;
     /** Replaces the host system terminal bridge, so tests choose supervisor availability. */
     terminals?: Terminals;
   } = {},
@@ -117,6 +132,7 @@ export async function createApp(
     routerOptions: { maxParamLength: 8192 },
   });
   installShutdown(app);
+  store.transcripts.searchIndex.reportTo(app.log);
   const preCloseHandlers: (() => void | Promise<void>)[] = [];
   // Run before @fastify/websocket closes sockets with no code or reason, so direct listeners
   // stop accepting first and WebSocket clients receive explicit 1001 restart close frames.
@@ -149,7 +165,7 @@ export async function createApp(
     const cap = (await runtime.capabilities(botId))[key];
     if (!cap?.supported) throw httpError(409, cap?.reason ?? `${key} is unavailable`);
   };
-  const directory = new BotDirectory(runtime, store);
+  const directory = new BotDirectory(runtime, store, sharedSignInAdmin({ store, config }));
   app.get("/api/health", async () => ({ ok: true }));
   // Listeners open in start(), after the primary origin listens; until then the app is told of none.
   const directRoutes =
@@ -165,8 +181,7 @@ export async function createApp(
   apiRoute(app, "GET /native/routes", {}, async () => ({ routes: directRoutes?.routes() ?? [] }));
   installClientErrorRoutes(app);
   const canManageIntegrations = (req: FastifyRequest) =>
-    (config.localDevAuth && !config.production) ||
-    Boolean(config.integrationAdmins?.includes(signedIn(req).email.toLowerCase()));
+    isHouseholdAdmin(config, signedIn(req).email);
   await installIntegrationsRoutes(app, runtime, {
     origin: config.origin,
     canManage: canManageIntegrations,
@@ -175,6 +190,12 @@ export async function createApp(
       const pres = store.presentations.presentation(botId);
       return pres.shared === false && pres.ownerId === userId;
     },
+  });
+  installGoogleRoutes(app, {
+    config,
+    store,
+    google: options.google ?? createGoogleConnections(store),
+    canManageHousehold: canManageIntegrations,
   });
   installProviderAccountRoutes(app, {
     service: options.providerAccounts,
@@ -186,9 +207,12 @@ export async function createApp(
   const macs = installMacLink(app, config, store);
   preCloseHandlers.push(() => macs.close());
   await installExperienceRoutes(app, runtime, store, roster);
-  await installDiscoveryRoutes(app, runtime, store, roster);
+  await installDiscoveryRoutes(app, config, runtime, store, roster, {
+    canManageHousehold: canManageIntegrations,
+  });
   await installAccountUsageRoutes(app, runtime, store, {
     providerAccounts: options.providerAccounts,
+    canManageHousehold: canManageIntegrations,
   });
   const collaboration = await installCollaborationRoutes(app, runtime, store, roster);
   const groups = new GroupWatch(runtime);
@@ -252,10 +276,22 @@ export async function createApp(
     catalogs,
     streams,
   });
-  installRoutineRoutes(app, { config, runtime, store, roster, requireCapability });
+  installRoutineRoutes(app, {
+    config,
+    runtime,
+    store,
+    roster,
+    requireCapability,
+    canManageHousehold: canManageIntegrations,
+  });
   installMemoryRoutes(app, { store, memory: store.memory, roster });
   installTaskRoutes(app, { runtime, store });
-  installConfirmationRoutes(app, { runtime, store });
+  installReminderRoutes(app, { config, store });
+  installListRoutes(app, { store });
+  installConfirmationRoutes(app, { runtime, store, roster });
+  installSessionRoutes(app, { store });
+  const unwatchSessions = store.accounts.onSessionEnded(() => recheckStreams(streams));
+  app.addHook("onClose", async () => unwatchSessions());
   installDeliverableRoutes(app, { runtime, store, roster });
   installChannelRoutes(app, { runtime, store, roster, directory });
   // The worker owns the aggregate so a push and this read agree; handlers run after it exists.
@@ -340,9 +376,11 @@ export async function createApp(
     log: app.log,
     metadataProbe: options.metadataProbe ?? defaultMetadataProbe(config),
     statfs: options.statfs,
+    isolationProbe: options.isolationProbe,
     terminal: terminals,
+    sandboxProbe: config.production ? chromeSandbox : undefined,
   });
-  const eventLoop = new EventLoopMonitor(app.log);
+  const eventLoop = new EventLoopMonitor(app.log, { histogram: options.eventLoopHistogram });
   installHealthRoutes(app, health, eventLoop);
   const appScope = makeManagedScope("sequential");
   appScope.addFinalizer(() => store.close());

@@ -24,7 +24,11 @@ async function fixture(scenario?: string, options: GrokDriverOptions = {}) {
   const driver = createGrokDriver({
     command: process.execPath,
     args: [executable],
-    env: { GROK_FIXTURE_LOG: log, GROK_FIXTURE_SCENARIO: scenario, GROK_DISABLE_AUTOUPDATER: "0" },
+    env: {
+      GROK_FIXTURE_LOG: log,
+      ...(scenario ? { GROK_FIXTURE_SCENARIO: scenario } : {}),
+      GROK_DISABLE_AUTOUPDATER: "0",
+    },
     ...options,
   });
   const messages = async () =>
@@ -273,6 +277,8 @@ it("streams split UTF-8 text, thought, tools and usage while sending system cont
       name: "Lookup",
       arguments: '{"key":"color"}',
     },
+    // An update while the tool still runs only tells the watchdog it is alive.
+    { type: "activity", turnId: "one" },
     { type: "tool.completed", turnId: "one", callId: "lookup", name: "Lookup", output: "Done" },
     { type: "usage.reported", turnId: "one", contextTokens: 0, contextWindow: 500_000 },
     { type: "usage.reported", turnId: "one", inputTokens: 31, outputTokens: 8 },
@@ -390,6 +396,35 @@ it("sends cancel only for the active turn and can start another after cancellati
       params: { sessionId: "grok-mock-session", _meta: { cancelTrigger: "ctrl_c" } },
     },
   ]);
+});
+
+it("ends the turn and closes the session when Grok ignores a cancel", async () => {
+  const { open } = await fixture(undefined, { cancelSettleGraceMs: 50 });
+  const session = await open();
+  const { events, wait } = watch(session);
+  await session.startTurn({ turnId: "deaf", text: "Deaf" });
+  await wait("text.delta", "deaf");
+
+  await session.interrupt("deaf");
+
+  await expect(wait("turn.completed", "deaf")).resolves.toMatchObject({
+    text: "Still going",
+    stopReason: "interrupted",
+  });
+  await expect(wait("session.closed")).resolves.toMatchObject({ unexpected: false });
+  expect(events.filter(({ type }) => type === "turn.failed")).toEqual([]);
+  await expect(session.startTurn({ turnId: "next", text: "Stream" })).rejects.toThrow("closed");
+});
+
+it("reports a command that exited nonzero as failed, even when Grok calls it completed", async () => {
+  const { open } = await fixture();
+  const session = await open();
+  const { wait } = watch(session);
+  await session.startTurn({ turnId: "exit", text: "Exit" });
+  await expect(wait("tool.completed", "exit")).resolves.toMatchObject({
+    output: "boom",
+    error: "Command exited with code 2",
+  });
 });
 
 it("fails the active turn and reports a bounded diagnostic when the child dies unexpectedly", async () => {

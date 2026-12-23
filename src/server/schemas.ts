@@ -27,7 +27,6 @@ import { MAX_MIME_LENGTH } from "../shared/uploads.js";
 // the client bundle; the checks at the end keep each schema and its type in step.
 export const id = z.string().min(1).max(200);
 export const messageIdSchema = z.string().min(1).max(512);
-export const modelIdSchema = z.string().min(1).max(500);
 export const fileRef = z.object({
   id: z
     .string()

@@ -41,6 +41,23 @@ import XCTest
     XCTAssertNotEqual(page.runs[1].key, page.runs[2].key)
   }
 
+  func testMissedRunsAndFailedGroupPostsSaySoWithoutBeingOpened() throws {
+    var missed = run("one", "2026-10-02T07:00:00Z", status: .missed)
+    missed.skipReason = "WildBots was not running when it was due, so it did not run."
+    XCTAssertTrue(RoutineRunRules.flagged(missed))
+    XCTAssertEqual(RoutineRunRules.label(missed), "Didn't run")
+    XCTAssertEqual(RoutineRunRules.preview(missed), "WildBots was not running when it was due, so it did not run.")
+
+    let json = #"{"runs":[{"id":"a","routineId":"brief","routineName":"Morning brief","startedAt":"2026-10-02T07:00:00Z","status":"succeeded","previewOnly":false,"preview":"Rain.","failedRooms":[{"id":"kitchen","name":"Kitchen"},{"id":"","name":"a group chat"}]}]}"#
+    let posted = try XCTUnwrap(JSONDecoder().decode(RoutineRunPage.self, from: Data(json.utf8)).runs.first)
+    XCTAssertEqual(RoutineRunRules.label(posted), "Finished, group post failed")
+    XCTAssertTrue(RoutineRunRules.flagged(posted))
+    XCTAssertEqual(RoutineRunRules.preview(posted), "Couldn't post to Kitchen, a group chat.")
+    // The chat shows the run's message, and the card stays to name the chats that missed it.
+    let message = Message(id: "routine-run-a", role: "assistant", text: "[Cron delivery: Morning brief]\nRain.", createdAt: "2026-10-02T07:00:10Z")
+    XCTAssertTrue(RoutineRunRules.delivered([posted], messages: [message]).isEmpty)
+  }
+
   func testPreferencesKeepHiddenRoutinesAndOlderServersOmitThem() throws {
     let old = try JSONDecoder().decode(Preferences.self, from: Data(#"{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]}"#.utf8))
     XCTAssertNil(old.hiddenRoutineRuns)
@@ -152,5 +169,32 @@ import XCTest
       run("tie", "2026-10-02T12:00:00Z"), run("first", "2026-10-02T07:00:00Z")])
     XCTAssertEqual(slots.map { $0.map(\.id) }, [["first", "early"], [], ["between"], ["tie", "late"]])
     XCTAssertEqual(RoutineRunRules.place(turnTimes: [], runs: [run("a", "2026-10-02T07:00:00Z")]).map(\.count), [1])
+  }
+
+  func testAStreamingReplyDoesNotPlaceTheRunsAgain() {
+    let placement = RoutineRunPlacement()
+    let runs = [run("a", "2026-10-02T07:00:00Z"), run("b", "2026-10-02T11:00:00Z")]
+    var chat = Conversation(botId: "ranch", messages: [
+      Message(id: "ask", role: "user", text: "Morning", createdAt: "2026-10-02T09:00:00Z"),
+      Message(id: "reply-inflight", role: "assistant", text: "Look", createdAt: "2026-10-02T09:00:05Z"),
+    ], earlier: 0, activity: Activity(state: .working), files: [])
+    let turns: [String?] = ["2026-10-02T09:00:00Z"]
+    let first = placement.slots(runs: runs, conversation: chat, hidden: [], turnTimes: turns)
+    XCTAssertEqual(first.map { $0.map(\.id) }, [["a"], ["b"]])
+    for text in ["Looking", "Looking at the", "Looking at the weather"] {
+      chat.messages[1].text = text
+      XCTAssertEqual(placement.slots(runs: runs, conversation: chat, hidden: [], turnTimes: turns), first)
+    }
+    XCTAssertEqual(placement.placements, 1, "Streamed text places nothing again")
+
+    // Each input that can move or remove a run places them again.
+    chat.messages.append(Message(id: "routine-run-b", role: "assistant", text: "[Cron delivery: Morning brief]\nRain.", createdAt: "2026-10-02T11:00:10Z"))
+    XCTAssertEqual(placement.slots(runs: runs, conversation: chat, hidden: [], turnTimes: turns).map { $0.map(\.id) }, [["a"], []], "A saved delivery")
+    let more = runs + [run("c", "2026-10-02T12:00:00Z")]
+    XCTAssertEqual(placement.slots(runs: more, conversation: chat, hidden: [], turnTimes: turns).map { $0.map(\.id) }, [["a"], ["c"]], "A new run")
+    XCTAssertEqual(placement.slots(runs: more, conversation: chat, hidden: ["brief"], turnTimes: turns), [], "A hidden routine")
+    let later = turns + ["2026-10-02T11:30:00Z"]
+    XCTAssertEqual(placement.slots(runs: more, conversation: chat, hidden: [], turnTimes: later).map { $0.map(\.id) }, [["a"], [], ["c"]], "A new turn")
+    XCTAssertEqual(placement.placements, 5)
   }
 }

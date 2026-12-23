@@ -1,6 +1,7 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { fileNames, transcriptSearchSchema } from "./transcript-search.js";
 
 // Each entry upgrades the database by one PRAGMA user_version. Keep them additive so the
 // previous release still runs if a deploy rolls back without restoring the database:
@@ -84,6 +85,17 @@ const additions = `
   -- when the sign-in carried no proof time.
   CREATE TABLE IF NOT EXISTS native_session_confirmations(hash TEXT PRIMARY KEY REFERENCES native_sessions(hash) ON DELETE CASCADE,confirmed_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS native_code_confirmations(hash TEXT PRIMARY KEY REFERENCES native_codes(hash) ON DELETE CASCADE,confirmed_at INTEGER NOT NULL);
+  -- What each sign-in, web or native, is called in its person's list, and when it was last used.
+  CREATE TABLE IF NOT EXISTS session_details(hash TEXT PRIMARY KEY,name TEXT,used_at INTEGER NOT NULL);
+  -- Which web session last registered or checked each Web Push subscription, so that signing that
+  -- session out from elsewhere also stops its notifications.
+  CREATE TABLE IF NOT EXISTS web_push_sessions(endpoint TEXT PRIMARY KEY,session_hash TEXT NOT NULL);
+  -- Which Unix account holds a CLI sign-in, for sign-ins made while assistants run as their own
+  -- accounts. The token stays in that account; this is only where to run the CLI.
+  CREATE TABLE IF NOT EXISTS credential_logins(credential_id TEXT PRIMARY KEY,os_user TEXT NOT NULL);
+  -- A confirmed sign-out someone was told about. The row goes when the account works again, so each
+  -- incident alerts once, whatever its saved state did in between.
+  CREATE TABLE IF NOT EXISTS credential_incidents(credential_id TEXT PRIMARY KEY,since INTEGER NOT NULL);
   -- Which household member sent each group chat message through this app, by group event ID.
   CREATE TABLE IF NOT EXISTS group_senders(room_id TEXT NOT NULL,event_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),created_at INTEGER NOT NULL,PRIMARY KEY(room_id,event_id));
   -- Single-use web push notification actions, by token hash, each bound to one person, approval and decision.
@@ -244,6 +256,7 @@ const additions = `
   );
   CREATE INDEX IF NOT EXISTS transcript_files ON transcript_messages(bot_id,seq)
     WHERE files_json IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS transcript_run ON transcript_messages(bot_id,run_id);
   CREATE INDEX IF NOT EXISTS transcript_assistant_updated ON transcript_messages(bot_id,updated_at)
     WHERE role='assistant' AND interim IS NOT 1;
   CREATE TABLE IF NOT EXISTS transcript_sync(
@@ -373,7 +386,29 @@ const additions = `
   CREATE UNIQUE INDEX IF NOT EXISTS native_routine_single_flight ON native_routine_runs(routine_id) WHERE status='running';
   CREATE INDEX IF NOT EXISTS native_routine_run_history ON native_routine_runs(routine_id,started_at);
   CREATE INDEX IF NOT EXISTS native_routine_runs_started ON native_routine_runs(started_at);
+  -- Runs whose time passed while nothing could start them. The run row itself reads as suppressed,
+  -- which the previous release shows as skipped, with the reason.
+  CREATE TABLE IF NOT EXISTS native_missed_runs(run_id TEXT PRIMARY KEY NOT NULL REFERENCES native_routine_runs(id) ON DELETE CASCADE);
+  -- Settled runs whose alert is not saved yet, written with the run so a failed alert is tried again.
+  CREATE TABLE IF NOT EXISTS native_unannounced_runs(run_id TEXT PRIMARY KEY NOT NULL REFERENCES native_routine_runs(id) ON DELETE CASCADE);
+  -- Runs whose output may repeat their owner's mail or calendar, so a group chat never gets it as context.
+  CREATE TABLE IF NOT EXISTS native_owner_only_runs(run_id TEXT PRIMARY KEY NOT NULL REFERENCES native_routine_runs(id) ON DELETE CASCADE);
+  -- Group chats a run could not post to.
+  CREATE TABLE IF NOT EXISTS native_run_room_failures(run_id TEXT NOT NULL REFERENCES native_routine_runs(id) ON DELETE CASCADE,room_id TEXT NOT NULL,room_name TEXT NOT NULL,PRIMARY KEY(run_id,room_id));
   -- END native_routines
+  -- BEGIN reminders
+  -- One alert at an exact time. fired_at is set in the transaction that queues its notification.
+  CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY NOT NULL,recipient_id TEXT NOT NULL REFERENCES users(id),creator_id TEXT NOT NULL REFERENCES users(id),bot_id TEXT,text TEXT NOT NULL,due_at INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,fired_at INTEGER,done_at INTEGER,cancelled_at INTEGER);
+  CREATE INDEX IF NOT EXISTS reminders_waiting ON reminders(fired_at, due_at);
+  -- The timezone each member's device last reported, for showing them times.
+  CREATE TABLE IF NOT EXISTS member_timezones(user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id),timezone TEXT NOT NULL,updated_at INTEGER NOT NULL);
+  -- END reminders
+  -- BEGIN lists
+  -- Shared by the whole household. Removed and deleted rows stay until retention, for Undo.
+  CREATE TABLE IF NOT EXISTS household_lists(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,created_by TEXT REFERENCES users(id),created_at INTEGER NOT NULL,deleted_at INTEGER);
+  CREATE TABLE IF NOT EXISTS household_list_items(id TEXT PRIMARY KEY NOT NULL,list_id TEXT NOT NULL REFERENCES household_lists(id) ON DELETE CASCADE,text TEXT NOT NULL,added_by TEXT REFERENCES users(id),added_bot_id TEXT,added_at INTEGER NOT NULL,checked_by TEXT REFERENCES users(id),checked_bot_id TEXT,checked_at INTEGER,removed_at INTEGER);
+  CREATE INDEX IF NOT EXISTS household_list_items_list ON household_list_items(list_id);
+  -- END lists
   -- BEGIN memory_skills
   -- Each bot's memory entries and skills, versioned. A pending_review item has never been approved: its only
   -- content is a pending proposal, and it is deleted when its last proposal is rejected.
@@ -562,6 +597,21 @@ const additions = `
     summary_markdown TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   );
+  -- Where background review of each chat has got to: rows up to these sequences are done.
+  -- The last running cost each provider session reported, to tell what one turn added.
+  CREATE TABLE IF NOT EXISTS usage_cost_sessions(
+    session_id TEXT PRIMARY KEY,
+    bot_id TEXT NOT NULL,
+    total_usd REAL NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS bot_maintenance_cursors(
+    bot_id TEXT PRIMARY KEY NOT NULL,
+    learned_seq INTEGER NOT NULL,
+    checkpoint_seq INTEGER NOT NULL,
+    learning_failures INTEGER NOT NULL DEFAULT 0,
+    checkpoint_failures INTEGER NOT NULL DEFAULT 0
+  );
   -- END persistent_harness_sessions
   -- BEGIN turn_usage
   CREATE TABLE IF NOT EXISTS turn_usage(
@@ -584,8 +634,6 @@ const additions = `
 `;
 // FTS reads its content directly from the source table, including during rebuilds.
 // Maintain only the names with triggers so rollback writes keep the same index.
-const fileNames = (column: string) => `(SELECT group_concat(json_extract(value,'$.name'), ' ')
-  FROM json_each(CASE WHEN json_valid(${column}) THEN ${column} END) WHERE type='object')`;
 const transcriptSearch = `
   CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(
     text, reasoning, tool_name, file_names, content='transcript_messages', content_rowid='row_id'
@@ -659,10 +707,29 @@ function migrateRoutineReceipts(db: DatabaseSync) {
       'No detailed receipt was saved. Check the routine history before starting another run.'
     FROM routine_trials`);
 }
+// Routines that existed before the setting keep signing in as they did. New ones start without it,
+// as do check-ins and morning briefs, which run on mail and calendars nobody has read yet.
+// Older releases write native_routines by named columns, so the addition allows rollback.
+function migrateRoutineAllowance(db: DatabaseSync) {
+  if (!addColumn(db, "native_routines", "unattended_actions", "INTEGER NOT NULL DEFAULT 0")) return;
+  db.exec(`UPDATE native_routines SET unattended_actions=1 WHERE NOT EXISTS (
+    SELECT 1 FROM check_in_jobs j WHERE j.bot_id=native_routines.bot_id AND j.job_id=native_routines.id
+  ) AND NOT EXISTS (
+    SELECT 1 FROM morning_brief_jobs j WHERE j.bot_id=native_routines.bot_id AND j.job_id=native_routines.id
+  )`);
+}
+// Older releases insert turn_usage by named columns, so these additions allow rollback.
+function migrateUsageDetail(db: DatabaseSync) {
+  addColumn(db, "turn_usage", "cached_input_tokens", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "turn_usage", "source", "TEXT");
+  addColumn(db, "turn_usage", "cost_usd", "REAL");
+}
+/** Returns whether the column was added now. */
 function addColumn(db: DatabaseSync, table: string, column: string, definition: string) {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-  if (!columns.some((existing) => existing.name === column))
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  if (columns.some((existing) => existing.name === column)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
 }
 // A release briefly versioned bot_visibility_periods and bot_names as migration 3. Those tables
 // are now additions, so such a database returns to version 2, which the previous release opens.
@@ -731,8 +798,7 @@ class CachedDatabase extends DatabaseSync {
 
 /**
  * The one SQLite connection every store repository shares, with its one transaction helper.
- * Transactions do not nest: a repository method that runs inside another's transaction
- * must not open its own.
+ * A transaction opened inside another joins it, and commits or rolls back with the outer one.
  */
 export class StoreDatabase {
   readonly db: DatabaseSync;
@@ -766,8 +832,14 @@ export class StoreDatabase {
           INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');`);
       });
     }
+    migrateUsageDetail(this.db);
+    this.transaction(() => this.db.exec(transcriptSearchSchema));
     migrateTrackedTasks(this.db);
     migrateRoutineReceipts(this.db);
+    this.transaction(() => migrateRoutineAllowance(this.db));
+    // Rollback-safe: older releases neither read nor write it.
+    addColumn(this.db, "action_confirmations", "approve_label", "TEXT");
+    addColumn(this.db, "action_confirmations", "origin_json", "TEXT");
     // Provider account metadata. Rollback-safe: older releases ignore these nullable columns.
     addColumn(this.db, "bot_credentials", "source", "TEXT");
     addColumn(this.db, "bot_credentials", "use_host_home", "INTEGER");
@@ -779,6 +851,7 @@ export class StoreDatabase {
     // Rollback-safe: older releases neither read nor write it.
     addColumn(this.db, "bot_harness_sessions", "seen_run_ids", "TEXT NOT NULL DEFAULT '[]'");
     addColumn(this.db, "native_group_messages", "files_json", "TEXT");
+    addColumn(this.db, "reminders", "snoozed_at", "INTEGER");
     this.migrateManagedBotsTable();
     this.migrateTranscriptSyncTable();
     this.db.exec("UPDATE managed_bots SET owner_id='' WHERE shared=1 AND owner_id<>''");
@@ -1034,13 +1107,15 @@ export class StoreDatabase {
     this.db.close();
   }
   transaction<T>(fn: () => T): T {
+    if (this.db.isTransaction) return fn();
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const r = fn();
       this.db.exec("COMMIT");
       return r;
     } catch (e) {
-      this.db.exec("ROLLBACK");
+      // SQLite ends the transaction itself on some errors, such as a full disk.
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw e;
     }
   }

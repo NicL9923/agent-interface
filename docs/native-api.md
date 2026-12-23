@@ -47,6 +47,13 @@ clear if offline. When switching accounts while a prior token exists, send logou
 token first (waiting up to 5 seconds) and isolate each sign-in's HTTP client so late responses
 never mutate the new session.
 
+`GET /api/sessions` lists the caller's signed-in browsers and apps. Ending others (`DELETE
+/api/sessions/:id`, `POST /api/sessions/sign-out-others`) needs a recent confirmation, closes their
+streams and removes their push registrations; the current session ends only through logout.
+A browser push registration follows the sign-in that last checked it. It outlives that sign-in's
+expiry and ends when it is signed out.
+`X-WildBots-Device: iPhone|iPad|Mac` names the app's device.
+
 ## Authenticated operations and error codes
 
 Native clients send `Authorization: Bearer TOKEN` with no cookies and no `Origin` header (bearer
@@ -80,7 +87,8 @@ truncated downloads as failed).
   longer than 512 characters arrives cut to a preview with `compacted: true` (a JSON object result
   stays an object with its outcome and link fields, so folded receipts read the same). Handoff, T3
   Code thread, agent-exchange, and running calls always arrive whole. Without it, every call is whole.
-  Web and iOS send it on every page read and notification prefetch.
+  `toolCalls` also stays whole unless the read adds `livePreviews=1`. Web and iOS send both on
+  every page read and notification prefetch.
 - `GET /api/bots/:id/tool-calls/:callId` (`?messageId=MESSAGE_ID`, which names the message holding
   the call when a provider reuses call IDs) answers one saved call whole, redacted exactly as a
   conversation read would show it. A call the conversation does not hold answers `404`
@@ -114,6 +122,10 @@ line as liveness. Streams end on sign-out or visibility loss.
   turn reads go immediately on landing and suppress redundant `data: change` notices for covered
   updates (`TURN_HOLD_MS` = 1500 ms fallback). Keep refetching on emitted `data: change` notices
   for approvals, requests, files, drafts, and read positions.
+- `?livePreviews=1`: settled calls in `turn` messages and in every live event's `toolCalls` arrive
+  as previews, as `compactTools=1` cuts them; read one whole with `tool-calls/:callId`, leaving out
+  `messageId` for a call no saved message holds yet. Without it, a long turn's events grow with
+  the square of its calls. Web and iOS send it.
 - `?drafts=1`: emits `event: draft` with the caller's new draft revision number (never text) on
   committed draft edits or send clears.
 - `?queue=1`: emits `event: queue` (`data: queue`) on committed `bot_queue` mutations.
@@ -178,6 +190,12 @@ elsewhere). Private agent exchanges inside shared transcripts are redacted.
   `409 routine_rooms_unknown` if rooms/routines cannot be read; `409 routine_ambiguous` when two
   visible assistants share a routine ID). Omit `roomIds` when absent from the read so hidden rooms
   are preserved.
+- Routine scripts run on the server. Saving a routine that will run one, or turning it on with
+  `PATCH /api/routines/:id/state`, needs a terminal administrator (`403 script_admin_required`) who
+  confirmed within 2 h (`401 reauthentication_required`; confirm as for the
+  [terminal](#system-terminal), then retry). Pausing, deleting, removing the script and a save
+  that only turns it off stay open. An omitted `script` is unchanged; `null` removes it. Reads add
+  `scriptOwner`, a sentence to show beside the script.
 
 ## Direct routes
 
@@ -236,12 +254,19 @@ sign-in.
 
 - `GET /api/bootstrap` returns available `harnesses` (`HarnessOption[]`); each `Bot` carries its
   `harness` and any per-bot `capabilities` overrides. Send `harness` on `PATCH /api/bots/:id` only
-  when changing it (switching harnesses starts a fresh session).
+  when changing it (switching harnesses starts a fresh session). `harnesses` and the runtime status
+  are the last known answers, so no read waits on a CLI version check after the first ever start;
+  stale ones are asked again behind the reply. `POST /api/connection/retry` waits for new answers.
 - **Queue (`queueManagement` capability):** `GET /api/bots/:id/queue`,
   `PATCH /api/bots/:id/queue/:itemId`, `POST /api/bots/:id/queue/:itemId/reorder`,
   `POST /api/bots/:id/queue/:itemId/send-now`, and `DELETE /api/bots/:id/queue/:itemId`. Mutations
-  return the updated queue (or `409` if already claimed). Watch live updates via `?queue=1` on
-  `/api/bots/:id/events` (3 s fallback poll while active).
+  return the updated queue (or `409` if already claimed). `send-now` also sends at once when the
+  assistant is idle. An item private to another member carries `restricted: true`, and changing it
+  answers `409 queue_item_private`. Steering another member's private reply answers
+  `409 turn_private`. The queue carries `paused` (`failures` after two failed replies in a row,
+  `interrupted` after a cut-off reply) while its next message waits for a person. Watch live updates via `?queue=1` on
+  `/api/bots/:id/events`: while that stream is live, web and iOS read the queue on each notice, on
+  connect and every 2 min; the 3 s poll runs only while it is down.
 - **Drafts (`SavedDraft` in `src/shared/types.ts`):** `GET /api/bots/:id/draft` and
   `PUT /api/bots/:id/draft` (`{ text, attachments, baseRevision? }`). Stale `baseRevision` returns
   `409 draft_conflict` with the current `draft`; identical content is idempotent. Sending with
@@ -251,7 +276,9 @@ sign-in.
   in `ios/AgentInterface/DraftAndSubmissionModels.swift`. Divergent edits pause sends and saves
   until resolved. Flush on hide/switch, retry with 1–30 s backoff, and listen to `?drafts=1`
   with 30 s fallback.
-- **Search** returns newest first. Pass `nextCursor` as `cursor` with the same filters.
+- **Search** matches word stems and accents, and returns messages holding every word first, then
+  ones holding some, newest first among equals. Very common words list only their newest 1,000
+  matches. Pass `nextCursor` as `cursor` with the same filters.
   `routinesUnavailable` indicates partial results. History pages contain up to 100 messages.
 - **Today** returns up to 50 unreviewed email and event cards in `readyDrafts`. A revised
   email can include its `previous` draft. Send `{ botId, messageId, cardId }` to
@@ -275,18 +302,18 @@ sign-in.
 All routes below require authentication and follow the exact request/response schemas in
 `src/shared/api.ts` (and fixtures in `ios/AgentInterfaceTests/Contract/*.json`).
 
-| Area                | Routes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Notes                                                                                                                                                                                                                                                                                                                                                                      |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Today & discovery   | `GET /api/today` (`?since`, `?pending=1`), `PUT /api/today/seen`, `PUT /api/today/reviewed`, `GET /api/search` (`?q`, `?botId`), `GET /api/bots/:botId/history/:sessionId`, `GET` / `POST /api/saved`, `DELETE /api/saved/:id`, `GET /api/automations`, `GET /api/usage/accounts` (`?refresh=1`)                                                                                                                                                                                                                                  | `GET /api/today` omits `generatedAt` from ETag (304 on unchanged recap); `?pending=1` returns slow bots (>2 s) as `pending: true`. `GET /api/usage/accounts` caches 60 s (15 s on error/refresh); then it answers from the last good read, kept across restarts and over a failed read, with `refreshing: true` while a background read replaces it (`?refresh=1` blocks). |
-| Models & inference  | `GET /api/models`, `GET` / `PATCH /api/bots/:id/inference`, `GET` / `PUT /api/bots/:id/skills`, `PUT /api/bots/:id/avatar`, `POST /api/bots/:id/uploads`                                                                                                                                                                                                                                                                                                                                                                          | `InferenceSettings` returns `reasoning`, `speed` (`normal` / `fast` active native tiers; `auto` / `ultrafast` legacy persisted values), and `options?: InferenceOptions` (`src/shared/types.ts`).                                                                                                                                                                          |
-| Provider accounts   | `GET` / `POST /api/provider-accounts`, `PATCH` / `DELETE /api/provider-accounts/:id`, `POST /api/provider-accounts/:id/check`, `POST /api/provider-accounts/:id/sign-in`, `POST /api/provider-accounts/:id/sign-out`, `POST /api/provider-accounts/providers/:harness/update`, `GET` / `DELETE /api/provider-accounts/flows/:flowId`                                                                                                                                                                                              | Manages provider credentials, login flows, and CLI updates (`?refresh=1` on `GET /api/provider-accounts` refreshes status and clears the model cache).                                                                                                                                                                                                                     |
-| Memory & learning   | `GET /api/bots/:id/memory`, `PUT` / `PATCH` / `DELETE /api/bots/:id/memory/:target`, `GET /api/bots/:id/learning`, `GET /api/bots/:id/learning/revisions`, `PUT /api/bots/:id/learning/settings`, `POST /api/bots/:id/learning/proposals/:revisionId/approve`, `POST /api/bots/:id/learning/proposals/:revisionId/reject`, `POST /api/bots/:id/learning/revisions/:revisionId/undo`                                                                                                                                               | Memory docs use SHA-256 optimistic `revision` guards (`409` on conflict) and report `refresh.state` as `"pending"` or `"next_turn"` (edits take effect at the assistant's next turn boundary).                                                                                                                                                                             |
-| Voice & Live Talk   | `POST /api/bots/:id/voice/transcribe`, `POST /api/bots/:id/voice/speak`, `GET /api/voice/audio/:audioId`, `PUT /api/bots/:id/voice`, `POST /api/bots/:id/talk/session`, `POST /api/bots/:id/talk/ask`                                                                                                                                                                                                                                                                                                                             | See [Live Talk protocol](#live-talk-protocol) below. Transcription accepts multipart `audio` up to 8 MiB; read-aloud caps at 12,000 chars.                                                                                                                                                                                                                                 |
-| Reply cards         | `GET` / `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state`                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Per-account checklist/itinerary state.                                                                                                                                                                                                                                                                                                                                     |
-| Routines            | `GET` / `POST /api/routines`, `PUT` / `DELETE /api/routines/:id`, `PATCH /api/routines/:id/state`, `POST /api/routines/:id/stop`, `GET /api/routines/templates`, `POST /api/routines/preview`, `POST /api/routines/:id/run`, `GET /api/routines/:id/runs/:requestId`, `GET /api/bots/:botId/routine-runs`, `GET /api/bots/:botId/routines/:routineId/results`, `GET /api/bots/:botId/routines/:routineId/results/:resultId`                                                                                                       | Persist `requestId` before `POST /api/routines/:id/run`; recheck with `GET /api/routines/:id/runs/:requestId` without auto-replaying.                                                                                                                                                                                                                                      |
-| Group chats         | `GET` / `POST /api/groups`, `GET` / `PATCH` / `DELETE /api/groups/:roomId`, `GET /api/groups/:roomId/log` (`?since`, `?state=1`), `POST /api/groups/:roomId/messages`, `POST /api/groups/:roomId/stop`, `POST /api/groups/:roomId/context`                                                                                                                                                                                                                                                                                        | Routine posts arrive as `message.user` with `actor.id` starting with `cron:` / `cron-notice:`. Purpose max 500 chars, notes max 4,096 UTF-8 bytes.                                                                                                                                                                                                                         |
-| Tasks & channels    | `GET` / `POST /api/tasks`, `PATCH` / `DELETE /api/tasks/:id`, `GET /api/confirmations`, `POST /api/bots/:id/confirmations/:confirmationId`, `GET /api/deliverables`, `GET` / `POST /api/channels`                                                                                                                                                                                                                                                                                                                                 | Tracked SQLite tasks (`working`, `needs_input`, `ready_for_review`, `done`), external action confirmations, generated deliverables, and main-assistant topic channels.                                                                                                                                                                                                     |
-| Vault & integration | `GET /api/bots/:id/vault`, `POST /api/bots/:id/vault/logins`, `PATCH` / `DELETE /api/bots/:id/vault/logins/:itemId`, `POST /api/bots/:id/vault/secrets`, `DELETE /api/bots/:id/vault/secrets/:name`, `POST /api/bots/:id/secure-requests/:requestId`, `GET /api/integrations`, `POST /api/integrations/:id/check`, `POST /api/integrations/:id/connect`, `POST /api/integrations/:id/disconnect`, `POST /api/integrations/mcp`, `GET` / `DELETE /api/integrations/flows/:flowId`, `POST /api/integrations/flows/:flowId/callback` | See [Passwords and logins](PasswordsAndLogins.md) and [Integrations](Integrations.md).                                                                                                                                                                                                                                                                                     |
+| Area                | Routes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Notes                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Today & discovery   | `GET /api/today` (`?since`, `?pending=1`), `PUT /api/today/seen`, `PUT /api/today/reviewed`, `GET /api/search` (`?q`, `?botId`), `GET /api/bots/:botId/history/:sessionId`, `GET` / `POST /api/saved`, `DELETE /api/saved/:id`, `GET /api/automations`, `PUT /api/usage/background-limit`, `GET /api/usage/accounts` (`?refresh=1`)                                                                                                                                                                                                                                                                                                                                                               | `GET /api/today` omits `generatedAt` from ETag (304 on unchanged recap); `?pending=1` returns slow bots (>2 s) as `pending: true`. `GET /api/usage/accounts` caches 60 s (15 s on error/refresh), then answers from the last good read, kept across restarts and over a failed read, with `refreshing: true` while a background read replaces it (`?refresh=1` blocks). |
+| Models & inference  | `GET /api/models`, `GET` / `PATCH /api/bots/:id/inference`, `GET` / `PUT /api/bots/:id/skills`, `PUT /api/bots/:id/avatar`, `POST /api/bots/:id/uploads`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `InferenceSettings` returns `reasoning`, `speed` (`normal` / `fast` active native tiers; `auto` / `ultrafast` legacy persisted values), and `options?: InferenceOptions` (`src/shared/types.ts`).                                                                                                                                                                       |
+| Provider accounts   | `GET` / `POST /api/provider-accounts`, `PATCH` / `DELETE /api/provider-accounts/:id`, `POST /api/provider-accounts/:id/check`, `POST /api/provider-accounts/:id/sign-in`, `POST /api/provider-accounts/:id/sign-out`, `POST /api/provider-accounts/providers/:harness/update`, `GET` / `DELETE /api/provider-accounts/flows/:flowId`                                                                                                                                                                                                                                                                                                                                                              | Manages provider credentials, login flows, and CLI updates (`?refresh=1` on `GET /api/provider-accounts` refreshes status and clears the model cache).                                                                                                                                                                                                                  |
+| Memory & learning   | `GET /api/bots/:id/memory`, `PUT` / `PATCH` / `DELETE /api/bots/:id/memory/:target`, `GET /api/bots/:id/learning`, `GET /api/bots/:id/learning/revisions`, `PUT /api/bots/:id/learning/settings`, `POST /api/bots/:id/learning/proposals/:revisionId/approve`, `POST /api/bots/:id/learning/proposals/:revisionId/reject`, `POST /api/bots/:id/learning/revisions/:revisionId/undo`                                                                                                                                                                                                                                                                                                               | Memory docs use SHA-256 optimistic `revision` guards (`409` on conflict) and report `refresh.state` as `"pending"` or `"next_turn"` (edits take effect at the assistant's next turn boundary).                                                                                                                                                                          |
+| Voice & Live Talk   | `POST /api/bots/:id/voice/transcribe`, `POST /api/bots/:id/voice/speak`, `GET /api/voice/audio/:audioId`, `PUT /api/bots/:id/voice`, `POST /api/bots/:id/talk/session`, `POST /api/bots/:id/talk/ask`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | See [Live Talk protocol](#live-talk-protocol) below. Transcription accepts multipart `audio` up to 8 MiB; read-aloud caps at 12,000 chars.                                                                                                                                                                                                                              |
+| Reply cards         | `GET` / `PUT /api/bots/:id/messages/:messageId/cards/:cardId/state`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Per-account checklist/itinerary state.                                                                                                                                                                                                                                                                                                                                  |
+| Routines            | `GET` / `POST /api/routines`, `PUT` / `DELETE /api/routines/:id`, `PATCH /api/routines/:id/state`, `POST /api/routines/:id/stop`, `GET /api/routines/templates`, `POST /api/routines/preview`, `POST /api/routines/:id/run`, `GET /api/routines/:id/runs/:requestId`, `GET /api/bots/:botId/routine-runs`, `GET /api/bots/:botId/routines/:routineId/results`, `GET /api/bots/:botId/routines/:routineId/results/:resultId`                                                                                                                                                                                                                                                                       | Persist `requestId` before `POST /api/routines/:id/run`; recheck with `GET /api/routines/:id/runs/:requestId` without auto-replaying.                                                                                                                                                                                                                                   |
+| Group chats         | `GET` / `POST /api/groups`, `GET` / `PATCH` / `DELETE /api/groups/:roomId`, `GET /api/groups/:roomId/log` (`?since`, `?state=1`), `POST /api/groups/:roomId/messages`, `POST /api/groups/:roomId/stop`, `POST /api/groups/:roomId/context`                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Routine posts arrive as `message.user` with `actor.id` starting with `cron:` / `cron-notice:`. Purpose max 500 chars, notes max 4,096 UTF-8 bytes.                                                                                                                                                                                                                      |
+| Tasks & channels    | `GET` / `POST /api/tasks`, `PATCH` / `DELETE /api/tasks/:id`, `GET /api/confirmations`, `POST /api/bots/:id/confirmations/:confirmationId`, `GET /api/deliverables`, `GET` / `POST /api/channels`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Tracked SQLite tasks (`working`, `needs_input`, `ready_for_review`, `done`), external action confirmations, generated deliverables, and main-assistant topic channels.                                                                                                                                                                                                  |
+| Vault & integration | `GET /api/bots/:id/vault`, `POST /api/bots/:id/vault/logins`, `PATCH` / `DELETE /api/bots/:id/vault/logins/:itemId`, `POST /api/bots/:id/vault/secrets`, `DELETE /api/bots/:id/vault/secrets/:name`, `POST /api/bots/:id/secure-requests/:requestId`, `GET /api/integrations`, `POST /api/integrations/:id/check`, `POST /api/integrations/:id/connect`, `POST /api/integrations/:id/disconnect`, `POST /api/integrations/mcp`, `GET` / `DELETE /api/integrations/flows/:flowId`, `POST /api/integrations/flows/:flowId/callback`, `GET /api/google`, `PUT` / `DELETE /api/google/client`, `POST /api/google/:service/connect`, `POST /api/google/:service/disconnect`, `POST /api/google/finish` | See [Passwords and logins](PasswordsAndLogins.md) and [Integrations](Integrations.md).                                                                                                                                                                                                                                                                                  |
 
 ### Live Talk protocol
 
@@ -339,11 +366,25 @@ that overlapped an in-flight save, and discard queued/in-flight state on account
   `400 check_in_hours`, `409 main_required`.
 - `PUT /api/preferences/morning-brief`: `{ "enabled", "timeOfDay": "HH:MM", "timezone" }`.
   Refusals: `400 morning_brief_time`, `409 main_required`.
+- Both accept an optional `allowUnattendedActions`, and both preference objects report it. Leaving
+  it out keeps the saved value.
 - Managed main-assistant routines carry `managed: "check-in"` or `"morning-brief"` (routine
   edit/pause/delete return `409 check_in_managed` or `409 morning_brief_managed`; non-own-chat
   delivery returns `409 routine_chats`).
 - Transcript `message_bot` handoffs and incoming agent envelopes link to another assistant's chat
   when their target/sender matches a visible assistant in bootstrap `bots` (fan-outs link none).
+
+## Google connections
+
+`GET /api/google` returns `GoogleStatus` ([google.ts](../src/shared/google.ts)); `setup` is present
+only for a household administrator, who alone may `PUT` or `DELETE /api/google/client`. The secret
+is never returned.
+
+`POST /api/google/:service/connect` returns the Google sign-in `url`. A native client opens it in
+the system browser with the `agentinterface` callback scheme, which returns
+`agentinterface://google/callback?flow=…&key=…` or `?error=access_denied`. It then finishes with
+`POST /api/google/finish` `{ "flowId", "key" }` under its own session.
+[Integrations](Integrations.md#google-calendar-and-gmail) describes what a connection allows.
 
 ## Native notifications
 
@@ -379,6 +420,29 @@ deep-link `url` (`/?bot=ID`, optional `&routine=ID`, or `/?view=today`; reject e
   server expires presence after 45 s). Open or already-read chats silence notifications everywhere
   (except routine results and security alerts) and trigger iOS background `clear.tags` pushes.
 
+### Reminders
+
+One alert at an exact time, sent through this outbox without running an assistant.
+`GET /api/reminders` returns `{ you, members, reminders }`: everything open and addressed to you,
+plus what you set for others that has not alerted. `POST /api/reminders` takes
+`{ text, at, recipientId? }` (`at` needs `Z` or an offset). `POST /api/reminders/:id/snooze`
+(`{ at }`) and `/done` are the recipient's; `/cancel` is the recipient's or creator's; `/restore`
+undoes done or cancel. Anyone else gets `404`. The notification opens
+`/?view=today&reminder=ID`, is Time Sensitive on iOS, is never batched, and waits out quiet hours
+only when someone else set it. One that came due during downtime says it is late.
+
+### Household lists
+
+Every member sees the same lists. `GET /api/lists` returns `{ lists: [{ id, name, items }] }`;
+items carry `addedBy` (`{ person?, assistant? }`), `addedAt` and, once checked,
+`checked: { by, at }`. Changes name one item, so concurrent edits both land, and answer
+`{ list }`. `POST /api/lists` takes `{ name }` and returns the existing list of that name.
+`POST /api/lists/:id/items` takes `{ items: [{ id?, text }] }` (max 60) and also returns `added`,
+a count; send a UUID `id` per item so a retry adds nothing. `PATCH` on
+`/api/lists/:id/items/:itemId` takes `{ checked }`, `DELETE` removes it, `/clear` removes checked
+ones and returns `cleared` IDs, `/items/restore` takes `{ ids }`. `DELETE /api/lists/:id` and
+`/restore` delete and undo. Clients poll every 5 seconds.
+
 ### Device activity
 
 Notifications route only to the signed-in person's active devices. Each installation generates a
@@ -391,6 +455,8 @@ member takes over that subscription (`409` if `keys` differ).
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | `PUT /api/devices/activity` | `{ "deviceId": "UUID", "state": "active", "idleMs": 0..299999 }` or `{ "deviceId": "UUID", "state": "inactive" }` |
 
+Either body may add `timezone` (IANA name), used to show this member reminder times.
+
 Send `active` every 15 s while foreground/focused and touched within 5 minutes, computing `idleMs`
 at send time (at most one request in flight plus one queued latest); send `inactive` on hide, blur,
 5-minute idle, sign-out, or account switch. A device is active while its heartbeat is <45 s old,
@@ -399,7 +465,7 @@ returns `409` until the prior session signs out or expires.
 
 When any active device can receive notifications, only active devices get alerts (other iOS devices
 get a priority-5 badge-only push; other browsers wait until next open). When no active device can
-receive, every device gets the alert; security alerts always go to every device. Configure
+receive, every device gets the alert; security alerts and reminders always go to every device. Configure
 `APNS_TEAM_ID`, `APNS_KEY_ID`, `APNS_TOPIC`, `APNS_PRIVATE_KEY_FILE`, and `APNS_ENVIRONMENT`
 together (ES256 cached tokens, HTTP/2 over TLS, 4 KB max payload, 15 s timeout).
 
@@ -412,9 +478,12 @@ Native desktop streaming uses a nonpersistent `WKWebView` without a web session 
    `{ path: "/api/computer/desktop/ws?ticket=...", expiresAt, viewerId }`.
 2. Load `ORIGIN/native/computer#path=ENCODED_PATH&control=0`. The socket requires no bearer token
    or cookie and closes when the issuing native session ends.
-3. `POST /api/computer/control` (`{ action: "take" | "release", viewerId }`) toggles control;
-   update `control=1` or `0` in the fragment without reconnecting, or supply a new `path` to
-   reconnect.
+3. `POST /api/computer/control` (`{ action: "take" | "release", viewerId, override? }`) toggles
+   control; update `control=1` or `0` in the fragment without reconnecting, or supply a new `path`
+   to reconnect. While another member holds control, `take` returns `409 computer_control_held`
+   unless `override` is `true`; send it only after the person confirms. The socket drops keyboard,
+   pointer and clipboard input from any viewer but the holder's. `GET /api/computer` includes
+   `control.viewerId` for the holder only.
 4. The `computer` script message handler receives `{ type: "connected" }`,
    `{ type: "disconnected", reason: "closed" | "lost" }`, or
    `{ type: "failed", reason: "invalid_ticket" | "viewer_unavailable" | "rejected" }`.
@@ -465,7 +534,8 @@ member), and handoffs after admission.
   `release`; bounds in `CLIENT_ERROR_LIMITS` in `src/shared/api.ts`). Logged as warnings, not
   stored; 20 reports per person per 10 minutes (`429` -> drop, do not retry). Never send tokens or
   URL queries (`withoutUrlQueries`).
-- **Linked Macs:** `GET /api/mac/devices` and `DELETE /api/mac/devices/:id` manage linked Macs;
+- **Linked Macs:** `GET /api/mac/devices` and `DELETE /api/mac/devices/:id` manage linked Macs
+  (show "Update available" when a device has the optional `availableVersion`);
   see [WildBots for Mac](MacLink.md#protocol-version-1) for enrollment and WebSocket protocol v1.
 - **Live Activity (`src/shared/live-activity.ts`):**
   - `GET /api/native/live-activity` (`?deviceId=UUID&local=1`), `PUT /api/native/live-activity`

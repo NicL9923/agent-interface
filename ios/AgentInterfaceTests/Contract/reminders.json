@@ -1,0 +1,46 @@
+{
+  "request": "GET /api/reminders",
+  "response": {
+    "you": "local-one",
+    "members": [
+      {
+        "id": "local-one",
+        "name": "Local member one"
+      },
+      {
+        "id": "local-two",
+        "name": "Local member two"
+      }
+    ],
+    "reminders": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "text": "Move the sprinkler",
+        "at": "2026-10-02T22:00:00.000Z",
+        "state": "scheduled",
+        "recipient": {
+          "id": "local-one",
+          "name": "Local member one"
+        },
+        "creator": {
+          "id": "local-one",
+          "name": "Local member one"
+        }
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "text": "Bring in the mail",
+        "at": "2026-10-03T14:00:00.000Z",
+        "state": "scheduled",
+        "recipient": {
+          "id": "local-two",
+          "name": "Local member two"
+        },
+        "creator": {
+          "id": "local-one",
+          "name": "Local member one"
+        }
+      }
+    ]
+  }
+}

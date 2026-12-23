@@ -125,15 +125,32 @@ export interface ExplicitLoginRequest {
   label: string;
   purpose: string;
   profile: string;
-  /** The member whose task asked. Only they may answer or cancel. */
-  requestedBy?: { id: string; name?: string };
+  requestedBy?: SecureRequester;
 }
+/** The member whose task asked. Only they may answer or cancel. */
+export type SecureRequester = { id: string; name?: string };
 export type SecureRequest = SecureRequestOwner &
   (
     | { method: "vault.save_login"; origin: string; site: string; explicit?: ExplicitLoginRequest }
-    | { method: "vault.code"; site?: string; hint?: string }
-    | { method: "secret"; envVar: string; prompt: string }
+    /**
+     * `site` is the host of `origin`, the only address the code is entered on. `description`
+     * and `hint` are the assistant's own words.
+     */
+    | {
+        method: "vault.code";
+        site?: string;
+        origin?: string;
+        description?: string;
+        hint?: string;
+        requestedBy?: SecureRequester;
+      }
+    | { method: "secret"; envVar: string; prompt: string; requestedBy?: SecureRequester }
   );
+/** The one member who may answer or cancel a request, when it belongs to one. */
+export function secureRequester(request: SecureRequest | undefined): SecureRequester | undefined {
+  if (request?.method === "vault.save_login") return request.explicit?.requestedBy;
+  return request?.requestedBy;
+}
 export type SecureRequestAnswer = SecureRequestOwner &
   (
     | { method: SecureRequestMethod; cancel: true }
@@ -142,13 +159,13 @@ export type SecureRequestAnswer = SecureRequestOwner &
     | { method: "vault.code" | "secret"; value: string }
   );
 export type VaultRequest =
-  | { operation: "overview"; profile: string; canManageHousehold?: boolean }
+  | { operation: "overview"; profile: string; canManageHousehold: boolean }
   | {
       operation: "add_login";
       profile: string;
       login: AddVaultLogin;
       actor?: string;
-      canManageHousehold?: boolean;
+      canManageHousehold: boolean;
     }
   | {
       operation: "update_login";
@@ -156,21 +173,21 @@ export type VaultRequest =
       itemId: string;
       login: UpdateVaultLogin;
       actor?: string;
-      canManageHousehold?: boolean;
+      canManageHousehold: boolean;
     }
   | {
       operation: "remove_login";
       profile: string;
       itemId: string;
       scope?: VaultItemScope;
-      canManageHousehold?: boolean;
+      canManageHousehold: boolean;
     }
   | {
       operation: "add_secret";
       profile: string;
       secret: AddVaultSecret;
       actor?: string;
-      canManageHousehold?: boolean;
+      canManageHousehold: boolean;
     }
   | {
       operation: "remove_secret";
@@ -178,7 +195,7 @@ export type VaultRequest =
       name: string;
       id?: string;
       scope?: VaultItemScope;
-      canManageHousehold?: boolean;
+      canManageHousehold: boolean;
     }
   /** actor is the signed-in member, added by the server. */
   | {

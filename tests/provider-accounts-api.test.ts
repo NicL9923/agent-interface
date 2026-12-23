@@ -568,11 +568,13 @@ it("connects the host's existing CLI login in one step for admins, keeps it hidd
     headers: s.admin,
   });
   expect(out.statusCode).toBe(409);
-  // A CLI sign-in belongs to one person.
-  expect(
-    (await create(s, s.admin, { harness: "codex", source: "cli_login", scope: "household" }))
-      .statusCode,
-  ).toBe(400);
+  const shared = await create(s, s.admin, {
+    harness: "codex",
+    source: "cli_login",
+    scope: "household",
+  });
+  expect(shared.statusCode).toBe(400);
+  expect(shared.json().error).toContain("A CLI sign-in belongs to one person.");
 });
 
 it("lets only admins point at a server key variable that looks like a key and is not reserved", async () => {

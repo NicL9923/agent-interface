@@ -16,6 +16,29 @@ function createStore() {
 }
 
 describe("retention pruning and bounded routine runs", () => {
+  it("removes only unreferenced participants, even with receipts and events that have no run", () => {
+    const store = createStore();
+    const db = store.db;
+    const now = Date.now();
+    const submission = db.prepare(
+      "INSERT INTO submissions(request_id,bot_id,sender_id,payload,receipt,created_at) VALUES(?,'bot','u1','{}',?,?)",
+    );
+    submission.run("with-run", JSON.stringify({ status: "accepted", runId: "sent" }), now);
+    submission.run("without-run", JSON.stringify({ status: "accepted" }), now);
+    const event = db.prepare("INSERT INTO notification_events(id,value,created_at) VALUES(?,?,?)");
+    event.run("with-run", JSON.stringify({ runId: "announced" }), now);
+    event.run("without-run", JSON.stringify({ botId: "bot" }), now);
+    for (const run of ["sent", "announced", "orphan", "other-orphan"])
+      db.prepare("INSERT INTO participants(run_id,user_id) VALUES(?,'u1')").run(run);
+
+    store.retention.pruneRetention(now);
+
+    expect(db.prepare("SELECT run_id FROM participants ORDER BY run_id").all()).toEqual([
+      { run_id: "announced" },
+      { run_id: "sent" },
+    ]);
+  });
+
   it("prunes aged notification_events after 30 days while keeping newer events", () => {
     const store = createStore();
     const now = Date.UTC(2026, 11, 21, 12, 0, 0);
@@ -119,7 +142,7 @@ describe("retention pruning and bounded routine runs", () => {
         .all() as { id: string }[]
     ).map((row) => row.id);
     expect(remaining.sort()).toEqual(["a-1", "a-3", "a-4", "a-run", "b-2", "b-3", "b-4"]);
-    expect(store.nativeRoutines.contextOutput("b1", routineB.id)).toBe("b-out-2");
+    expect(store.nativeRoutines.contextOutput("b1", routineB.id)?.text).toBe("b-out-2");
   });
 
   it("prunes settled bot_queue rows past 90 days while keeping the newest completed/interrupted row per bot", () => {
@@ -288,12 +311,14 @@ describe("retention pruning and bounded routine runs", () => {
     addConf("c-pending", "pending", now - 150 * day, null);
 
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "b1",
       inputTokens: 10,
       outputTokens: 5,
       recordedAt: now - 180 * day - 1,
     });
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "b1",
       inputTokens: 20,
       outputTokens: 10,

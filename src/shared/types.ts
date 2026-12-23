@@ -6,7 +6,7 @@ import {
 import type { ActionConfirmation } from "./confirmations.js";
 import type { TopicChannel } from "./channels.js";
 import type { ExperienceRequester } from "./experience.js";
-import type { SearchHit } from "./discovery.js";
+import type { SearchCursor, SearchHit } from "./discovery.js";
 import type {
   IntegrationRequest,
   IntegrationCatalog,
@@ -265,6 +265,8 @@ export interface CheckInSettings {
   everyHours: number;
   /** The IANA timezone the main assistant reads as night, when it stays silent. */
   timezone: string;
+  /** As on a routine: may sign in and change things unattended. Left out of a save, it stays. */
+  allowUnattendedActions?: boolean;
 }
 export interface MorningBriefSettings {
   enabled: boolean;
@@ -272,6 +274,8 @@ export interface MorningBriefSettings {
   timeOfDay: string;
   /** The IANA timezone the daily schedule runs in. */
   timezone: string;
+  /** As on a routine: may sign in and change things unattended. Left out of a save, it stays. */
+  allowUnattendedActions?: boolean;
 }
 export const reasoningLevels = [
   "none",
@@ -412,6 +416,8 @@ export interface Bot {
   availableMcpServers?: string[];
   shared: boolean;
   ownerId?: string;
+  /** Created as a topic channel under a main assistant, so it can't be chosen as one. */
+  topicChannel?: boolean;
   avatar?: Avatar;
   /** The Realtime voice it speaks with in live Talk. Unset means the default, marin. */
   voice?: TalkVoice;
@@ -490,6 +496,10 @@ export interface MessageOrigin {
   handle?: string;
   routineId?: string;
   runId?: string;
+  /** For a relayed hand-off: the assistants that sent the earlier ones. */
+  via?: string[];
+  /** Members whose private assistant this came from. Nobody else reads it. */
+  privateTo?: string[];
 }
 export interface ToolCall {
   id: string;
@@ -500,6 +510,8 @@ export interface ToolCall {
   error?: string;
   startedAt?: string;
   completedAt?: string;
+  /** Set on the calls of a hand-off's turn, so each is read by the same rule as its messages. */
+  origin?: MessageOrigin;
   /**
    * Set when a conversation read asked for previews (`compactTools=1`) and cut this settled call's long
    * `arguments` or `result` to one. `GET /bots/:id/tool-calls/:callId` answers the call whole.
@@ -511,6 +523,8 @@ export interface Activity {
   detail?: string;
   runId?: string;
   updatedAt?: string;
+  /** A short ID for a failed or cut-off reply, to quote when asking what went wrong. */
+  reference?: string;
 }
 export interface AttentionRequest {
   id: string;
@@ -526,6 +540,8 @@ export interface AttentionRequest {
   }[];
   secure?: SecureRequest;
   computer?: ComputerHandoff;
+  /** Set on what a hand-off's turn asks for, and never sent to clients. */
+  origin?: MessageOrigin;
 }
 export interface Conversation {
   attention?: AttentionRequest[];
@@ -542,6 +558,8 @@ export interface Conversation {
     earlier: number;
     /** The earlier messages the app still needs: those with files, and the prompts their replies answer. */
     context: Message[];
+    /** Where the window starts in this app's saved history, from a runtime that keeps it there. */
+    beforeSeq?: number;
     /** The window's `before`, when the runtime ended it just before that message and left out everything after. */
     before?: string;
   };
@@ -632,9 +650,9 @@ export interface Routine {
   skills?: string[];
   model?: string | null;
   provider?: string | null;
-  /** null inherits profile tools; [] is a native zero-tool allowlist. */
-  enabledToolsets?: string[] | null;
   script?: string | null;
+  /** Who answers for the script, as a sentence to show. Read only; only routines with a script have it. */
+  scriptOwner?: string;
   noAgent?: boolean;
   /** Native job IDs in this profile, plus "self" for continuity. */
   contextFrom?: string[] | null;
@@ -649,8 +667,20 @@ export interface Routine {
   timezone?: string | null;
   quietHours?: { start: string; end: string } | null;
   missedPolicy?: "skip" | "run_once" | null;
+  /**
+   * Lets unattended runs fill saved logins and use connected tools that change things. Left out
+   * when saving keeps the current choice; a new routine starts without it.
+   */
+  allowUnattendedActions?: boolean;
   /** Kept by WildBots for a feature, not edited as a routine: "check-in" or "morning-brief". */
   managed?: "check-in" | "morning-brief";
+}
+/** Who a routine save is for, decided by the server and never read from the request body. */
+export interface RoutineSaveContext {
+  /** Set when the save passed the script check, to record who answers for the script. */
+  scriptAuthorId?: string;
+  /** Ends the unattended permission of the routines that read this one, as it is written. */
+  revokeReaders?: boolean;
 }
 export interface Bootstrap {
   user: User;
@@ -710,6 +740,8 @@ export interface RuntimeEvent {
   routineId?: string;
   sessionId?: string;
   kind: "completed" | "approval" | "failed" | "interrupted" | "activity";
+  /** A routine run that never started. Its kind is "interrupted", which older clients understand. */
+  missed?: boolean;
   title: string;
   body?: string;
   occurredAt: string;
@@ -754,17 +786,19 @@ export interface Runtime {
     text: string,
   ) => Promise<{ data: Buffer; mime: string; provider?: string }>;
   experienceRequest?: ExperienceRequester;
-  /** One page across the caller's visible assistants, newest first. */
+  /** One page across the caller's visible assistants, most relevant then newest first. */
   searchTranscripts?: (
     botIds: readonly string[],
     query: string,
-    before?: { time: string; bot: string; seq: number },
+    before: (SearchCursor & { bot: string }) | undefined,
+    /** Which saved messages the person searching may read. Others never match. */
+    readable: (botId: string, seq: number) => boolean,
   ) => Promise<SearchHit[]>;
   vaultRequest?: (input: VaultRequest) => Promise<VaultResponse>;
   computerRequest?: (
     input: ComputerRequest,
   ) => Promise<ComputerStatus | ComputerAttachment | ComputerHandoffResult>;
-  connectComputerDisplay?: (attachment: ComputerAttachment) => DisplayBridge;
+  connectComputerDisplay?: (attachment: ComputerAttachment, actorId: string) => DisplayBridge;
   inferenceSettings?: (
     botId: string,
     update?: InferenceSettingsUpdate,
@@ -823,6 +857,11 @@ export interface Runtime {
   lookupSubmission: (requestId: string, botId?: string) => Promise<SubmissionReceipt | null>;
   steer: (input: Submission) => Promise<SubmissionReceipt>;
   answerRequest: (botId: string, id: string, answers: Record<string, string>) => Promise<void>;
+  /**
+   * A person asked for the next queued message now. Sends it when the assistant is idle, past any
+   * pause; does nothing while a reply runs.
+   */
+  sendQueued: (botId: string) => Promise<void>;
   upload: (botId: string, input: { name: string; mime: string; data: Buffer }) => Promise<FileRef>;
   /**
    * The body never yields more than maxBytes; a larger file is refused with file_too_large. `botId` is the assistant
@@ -834,7 +873,11 @@ export interface Runtime {
   skills: (botId: string) => Promise<Skill[]>;
   setSkills: (botId: string, ids: string[]) => Promise<void>;
   routines: (botId?: string) => Promise<Routine[]>;
-  saveRoutine: (input: Omit<Routine, "id">, id?: string) => Promise<Routine>;
+  saveRoutine: (
+    input: Omit<Routine, "id">,
+    id?: string,
+    context?: RoutineSaveContext,
+  ) => Promise<Routine>;
   deleteRoutine: (id: string, botId: string) => Promise<void>;
   /** Events after `cursor` from one event source (see `eventSources`), the default runtime without one. */
   discoverEvents: (cursor: string, source?: string) => Promise<RuntimeDiscovery>;

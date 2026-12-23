@@ -6,7 +6,7 @@ import type { CSSProperties } from "react";
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState } from "react";
 import type RFB from "@novnc/novnc";
 import type { Terminal } from "@xterm/xterm";
-import { ApiError, pollWhileVisible, request, write } from "../client-api";
+import { ApiError, pollWhileVisible, request } from "../client-api";
 import { isChunkFailure, useRaise } from "../app/chunk-failure";
 import type { ComputerStatus } from "../shared/computer";
 import { desktopKeys, keysymsFor, limitPaste, pasteLimit } from "../lib/desktop-keys";
@@ -16,11 +16,8 @@ import { chunkInput, terminalOptions } from "../lib/terminal-input";
 import { attachedMessage, terminalResumeUrl, type TerminalPosition } from "../lib/terminal-stream";
 import { useMediaQuery } from "../app/use-browser";
 import { ComputerHelp } from "./ComputerHelp";
-import { useGoogleButton } from "./google-identity";
-import { useAction } from "../app/use-action";
-import { useResource } from "../app/use-resource";
+import { ConfirmIdentity, needsConfirmation } from "./ConfirmIdentity";
 import { Icon } from "./Icon";
-import type { AuthConfig } from "./SignIn";
 import { cn } from "../lib/utils";
 import "@xterm/xterm/css/xterm.css";
 
@@ -44,8 +41,6 @@ function failure(cause: unknown, fallback: string) {
       ? cause.message
       : fallback;
 }
-const reauthenticate = (cause: unknown) =>
-  cause instanceof ApiError && cause.code === "reauthentication_required";
 function retryable(cause: unknown) {
   return !(cause instanceof ApiError && [401, 403].includes(cause.status));
 }
@@ -174,7 +169,7 @@ function useReconnecting(
     };
     latest.current.connect(attachment).catch((cause) => {
       if (controller.signal.aborted) return;
-      if (reauthenticate(cause) && latest.current.onReauthenticate) {
+      if (needsConfirmation(cause) && latest.current.onReauthenticate) {
         latest.current.onReauthenticate();
         return;
       }
@@ -447,7 +442,11 @@ export function ComputerPanel({
         hidden={tab !== "terminal"}
       >
         {open && terminalOpened && terminal?.available && terminalStep === "confirm" ? (
-          <ConfirmIdentity onConfirmed={() => setTerminalStep("shell")} />
+          <ConfirmIdentity
+            icon="terminal"
+            detail="The terminal is a real shell on the WildBots host. Sign in again to open it. This lasts 2 hours."
+            onConfirmed={() => setTerminalStep("shell")}
+          />
         ) : open && terminalOpened && terminal?.available && terminalStep === "shell" ? (
           <TerminalView
             target={terminal.target}
@@ -497,83 +496,6 @@ function Unavailable({
   );
 }
 
-function ConfirmIdentity({ onConfirmed }: { onConfirmed: () => void }) {
-  const [attempt, setAttempt] = useState(0);
-  const auth = useResource<AuthConfig>("/auth/config", {
-    deps: [attempt],
-    errorMessage: (cause) => failure(cause, "Can't check sign-in options. Try again."),
-  });
-  const config = auth.data;
-  // Local test accounts confirm as the signed-in member; the server checks it is the same one.
-  const local = useResource<{ user: { id: string } }>(config?.localDevAuth ? "/bootstrap" : null);
-  const member = local.data ? (/^local-(one|two)$/.exec(local.data.user.id)?.[1] ?? null) : null;
-  const button = useRef<HTMLDivElement>(null);
-  const confirmed = useRef(onConfirmed);
-  useInsertionEffect(() => {
-    confirmed.current = onConfirmed;
-  });
-  const confirming = useAction();
-  const { busy } = confirming;
-  const confirm = (body: { credential: string } | { member: string }) =>
-    confirming.run(
-      async ({ current }) => {
-        await write("/auth/confirm", body);
-        if (current()) confirmed.current();
-      },
-      {
-        onError: (cause) =>
-          failure(cause, "Couldn't confirm it's you. Check your connection and try again."),
-      },
-    );
-  const google = useGoogleButton(
-    button,
-    config?.googleClientId,
-    attempt,
-    (credential) => void confirm({ credential }),
-  );
-  const googleLoading = google.loading;
-  const error = auth.error || confirming.error || google.error;
-
-  return (
-    <div className="computer-unavailable computer-confirm m-auto flex max-w-[480px] flex-col items-center gap-3 px-6 py-9 text-center [overflow-wrap:anywhere] [&_h3]:m-0 [&_h3]:text-xl [&_h3]:font-semibold [&_p]:m-0 [&_p]:text-[0.8125rem] [&_p]:leading-[1.7] [&_p]:text-muted-text">
-      <span className="computer-empty-icon mb-0 inline-grid h-[70px] w-[70px] place-items-center rounded-[20px] bg-accent-soft text-brand">
-        <Icon name="terminal" size={34} />
-      </span>
-      <h3>Confirm it's you</h3>
-      <p>
-        The terminal is a real shell on the WildBots host. Sign in again to open it. This lasts 2
-        hours.
-      </p>
-      <div
-        ref={button}
-        className="computer-google min-h-0 max-w-full"
-        aria-busy={googleLoading || busy}
-      />
-      {!config && !error && <p role="status">Checking sign-in…</p>}
-      {googleLoading && <p role="status">Loading Google sign-in…</p>}
-      {busy && <p role="status">Confirming…</p>}
-      {member && (
-        <Button className="primary" disabled={busy} onClick={() => void confirm({ member })}>
-          Confirm local member {member}
-        </Button>
-      )}
-      {error && (
-        <div className="computer-confirm-error flex flex-col items-center gap-2.5 [&_p]:!text-attention">
-          <p role="alert">{error}</p>
-          <Button
-            onClick={() => {
-              confirming.setError("");
-              setAttempt((value) => value + 1);
-            }}
-          >
-            Try again
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function DesktopView({
   leaseBar,
   status,
@@ -591,6 +513,10 @@ function DesktopView({
   const screen = useRef<HTMLDivElement>(null);
   const rfb = useRef<RFB | null>(null);
   const [controlling, setControlling] = useState(false);
+  const [viewerId, setViewerId] = useState<string>();
+  const [askOverride, setAskOverride] = useState(false);
+  const [wasMine, setWasMine] = useState(false);
+  const [displacedBy, setDisplacedBy] = useState("");
   const [aspect, setAspect] = useState(1.6);
   const [submitting, setSubmitting] = useState(false);
   const [textOpen, setTextOpen] = useState(false);
@@ -629,6 +555,7 @@ function DesktopView({
       if (signal.aborted || !screen.current) return;
       if (!ticket.viewerId) throw new Error("The desktop did not provide an attachment identity.");
       viewerIdRef.current = ticket.viewerId;
+      setViewerId(ticket.viewerId);
       client = new RemoteFrameBuffer(screen.current, socketUrl(ticket.path));
       rfb.current = client;
       client.viewOnly = true;
@@ -688,8 +615,21 @@ function DesktopView({
 
   // Losing ownership must immediately remove local input, even before the server fences it.
   const ownsControl = status.control.kind === "human" && !!status.control.mine;
-  if (!ownsControl && controlling) {
+  const heldByOther = status.control.kind === "human" && !status.control.mine;
+  const holder = status.control.name || "A household member";
+  // The same person can move control to another of their screens; only that one has the input.
+  const inputElsewhere =
+    !!status.control.viewerId && !!viewerId && status.control.viewerId !== viewerId;
+  if ((!ownsControl || inputElsewhere) && controlling) {
     setControlling(false);
+  }
+  if (wasMine !== ownsControl) {
+    setWasMine(ownsControl);
+    setDisplacedBy(!ownsControl && heldByOther ? holder : "");
+  }
+  if (!heldByOther && (askOverride || displacedBy)) {
+    setAskOverride(false);
+    setDisplacedBy("");
   }
   if ((!ownsControl || !controlling) && (textOpen || typedText || note)) {
     setTextOpen(false);
@@ -697,10 +637,10 @@ function DesktopView({
     setNote("");
   }
   useEffect(() => {
-    if (!ownsControl && rfb.current) {
+    if ((!ownsControl || inputElsewhere) && rfb.current) {
       rfb.current.viewOnly = true;
     }
-  }, [ownsControl]);
+  }, [ownsControl, inputElsewhere]);
   useEffect(() => {
     touch.current?.setTrackpad(trackpad);
     storeTrackpad(trackpad);
@@ -749,19 +689,21 @@ function DesktopView({
     else setNote("This device's clipboard is empty.");
   };
 
-  const control = async (requestedAction?: "take" | "release") => {
+  const control = async (requestedAction?: "take" | "release", override?: boolean) => {
     if (submitting || connection !== "connected" || !viewerIdRef.current || !rfb.current) return;
     const epoch = attachmentEpoch.current;
     const client = rfb.current;
     const action = requestedAction || (controlling ? "release" : "take");
     setSubmitting(true);
     setError("");
+    setAskOverride(false);
+    setDisplacedBy("");
     // A failed release also returns this client to watch mode. Never replay a takeover.
     client.viewOnly = true;
     setControlling(false);
     try {
       const next = await request("POST /computer/control", {
-        body: { action, viewerId: viewerIdRef.current },
+        body: { action, viewerId: viewerIdRef.current, ...(override ? { override } : {}) },
       });
       if (epoch !== attachmentEpoch.current || client !== rfb.current) return;
       onStatus(next);
@@ -770,10 +712,18 @@ function DesktopView({
       client.viewOnly = !taken;
       if (taken) client.focus();
     } catch (cause) {
-      if (epoch === attachmentEpoch.current)
-        setError(
-          failure(cause, "Couldn't confirm control. You are watching. Try Take over again."),
-        );
+      if (epoch !== attachmentEpoch.current) return;
+      if (cause instanceof ApiError && cause.code === "computer_control_held") {
+        // Someone took it since the last status check. Show who, and ask before overriding.
+        const next = await request("GET /computer").catch(() => undefined);
+        if (epoch !== attachmentEpoch.current) return;
+        if (next) {
+          onStatus(next);
+          setAskOverride(true);
+          return;
+        }
+      }
+      setError(failure(cause, "Couldn't confirm control. You are watching. Try Take over again."));
     } finally {
       // A newer attachment already reset it, and may have a request of its own under way.
       if (epoch === attachmentEpoch.current) setSubmitting(false);
@@ -785,19 +735,19 @@ function DesktopView({
   useEffect(() => {
     if (!take || taken.current === take || connection !== "connected" || submitting) return;
     taken.current = take;
-    if (!controlling && !(status.control.kind === "human" && !status.control.mine)) {
+    // Never takes it from another member; that is only ever the person's own choice.
+    if (!controlling && !heldByOther) {
       queueMicrotask(() => {
         void control("take");
       });
     }
   });
 
-  const heldElsewhere = status.control.kind === "human";
   const hint = controlling
     ? "Assistants are paused while you use the desktop."
-    : heldElsewhere && !status.control.mine
-      ? "Take over is available after they hand back."
-      : heldElsewhere
+    : heldByOther
+      ? "You are watching."
+      : ownsControl
         ? "Take over to use it here."
         : "Take over to use the mouse and keyboard.";
   const toolbar = (
@@ -837,12 +787,9 @@ function DesktopView({
         {!controlling && (
           <Button
             className="primary"
-            disabled={
-              connection !== "connected" ||
-              submitting ||
-              (status.control.kind === "human" && !status.control.mine)
-            }
-            onClick={() => void control("take")}
+            disabled={connection !== "connected" || submitting}
+            aria-expanded={heldByOther ? askOverride : undefined}
+            onClick={() => (heldByOther ? setAskOverride(true) : void control("take"))}
           >
             {submitting ? "Updating control…" : "Take over"}
           </Button>
@@ -853,6 +800,32 @@ function DesktopView({
   return (
     <div className="computer-view flex min-h-0 flex-1 flex-col">
       {ownsControl && leaseBar ? createPortal(toolbar, leaseBar) : toolbar}
+      {askOverride && heldByOther && (
+        <div
+          className="computer-override-confirmation flex shrink-0 flex-wrap items-center gap-2 bg-rail px-6 py-2.5 text-xs phone:px-3.5 phone:py-3 [&>span]:min-w-[180px] [&>span]:flex-1 [&>span]:[overflow-wrap:anywhere] phone:[&>span]:min-w-0 phone:[&>span]:basis-full [&_button]:min-h-[44px] [&_button]:text-xs phone:[&_button]:flex-1"
+          role="alert"
+        >
+          <span>{holder} has control. Taking over stops their keyboard and mouse.</span>
+          <Button disabled={submitting} onClick={() => setAskOverride(false)}>
+            Keep watching
+          </Button>
+          <Button
+            className="danger"
+            disabled={connection !== "connected" || submitting}
+            onClick={() => void control("take", true)}
+          >
+            Take over anyway
+          </Button>
+        </div>
+      )}
+      {displacedBy && !askOverride && (
+        <p
+          className="computer-notice m-0 shrink-0 bg-rail px-6 py-2.5 text-xs leading-normal text-attention [overflow-wrap:anywhere] phone:px-3.5"
+          role="status"
+        >
+          {displacedBy} took over. You are watching.
+        </p>
+      )}
       {((!ownsControl && error) || status.reason) && (
         <p
           className="computer-notice m-0 shrink-0 bg-rail px-6 py-2.5 text-xs leading-normal text-attention [overflow-wrap:anywhere] phone:px-3.5"
@@ -879,6 +852,7 @@ function DesktopView({
         <div
           className="computer-screen min-h-0 min-w-0 flex-1"
           ref={screen}
+          role="group"
           aria-label={
             controlling ? "Shared desktop. You have control." : "Shared desktop. Watching."
           }

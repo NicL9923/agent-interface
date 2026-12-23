@@ -1,13 +1,17 @@
+import { assistantAccount } from "../../../.agents/tools/assistant-account.mjs";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
-import type {
-  CredentialRecord,
-  ManagedBotRecord,
-  NativeHarnessKind,
+import {
+  credentialSourceOf,
+  type CredentialRecord,
+  type ManagedBotRecord,
+  type NativeHarnessKind,
 } from "../../shared/harness.js";
 import type { FileRef } from "../../shared/types.js";
 import type { HarnessFallbackConfig } from "../config.js";
 import { assertCredentialPolicy } from "../credential-policy.js";
 import {
+  loginAccountOf,
+  loginAccounts,
   resolveCredentialEnv as resolveSharedCredentialEnv,
   type CredentialEnv,
 } from "../credential-env.js";
@@ -21,6 +25,7 @@ import {
   type HarnessDriverId,
   type HarnessEvent,
   type HarnessMcpServerSpec,
+  type UsageCost,
   type HarnessSession,
   type HarnessSessionSpec,
 } from "./driver.js";
@@ -37,19 +42,23 @@ export interface LaunchTarget {
   unset?: string[];
   osUser: string | undefined;
   credentialRevision?: string;
+  /** The saved account this launch signs in with. */
+  credentialId?: string;
   isFallback: boolean;
 }
 
 export interface TurnUsageAccumulator {
   reported: boolean;
   inputTokens: number;
+  cachedInputTokens: number;
   outputTokens: number;
   contextTokens?: number;
   contextWindow?: number;
+  cost?: UsageCost;
 }
 
 export function createTurnUsage(): TurnUsageAccumulator {
-  return { reported: false, inputTokens: 0, outputTokens: 0 };
+  return { reported: false, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
 }
 
 export function applyUsageEvent(
@@ -60,6 +69,19 @@ export function applyUsageEvent(
   const isDelta = event.mode === "delta";
   if (sanitized.inputTokens !== undefined) {
     usage.inputTokens = isDelta ? usage.inputTokens + sanitized.inputTokens : sanitized.inputTokens;
+    usage.reported = true;
+  }
+  if (sanitized.cachedInputTokens !== undefined) {
+    usage.cachedInputTokens = isDelta
+      ? usage.cachedInputTokens + sanitized.cachedInputTokens
+      : sanitized.cachedInputTokens;
+    usage.reported = true;
+  }
+  const { cost } = event;
+  if (cost && Number.isFinite(cost.usd) && cost.usd >= 0) {
+    // A running total replaces itself. Separate costs add up across a turn's reports.
+    const earlier = isDelta && !cost.runningSession ? (usage.cost?.usd ?? 0) : 0;
+    usage.cost = { ...cost, usd: cost.usd + earlier };
     usage.reported = true;
   }
   if (sanitized.outputTokens !== undefined) {
@@ -92,6 +114,8 @@ export interface SessionSpecInput {
   sessionKey?: string;
   resumeSessionId?: string;
   fullPermissions?: boolean;
+  /** A call that only reads its prompt. It never gets permissions or MCP servers. */
+  noTools?: boolean;
 }
 
 /** Per-attempt state shared with MCP, which can run ahead of driver tool events. */
@@ -99,48 +123,75 @@ export interface CollectedTurn {
   botId: string;
   files: FileRef[];
   toolDispatched?: boolean;
+  /** The household member whose message a group turn is answering. */
+  requester?: string;
+}
+
+/** The provider could not resume the session, and nothing ran: a fresh session can try again. */
+export class ResumeFailedError extends Error {
+  override readonly name = "ResumeFailedError";
+}
+
+/** Runs a turn once more on a fresh session when the provider could not resume the old one. */
+export async function retryingLostSession<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (!(error instanceof ResumeFailedError)) throw error;
+    return run();
+  }
 }
 
 class NonReplayableTurnError extends Error {}
 
-export interface CollectSessionTurnInput {
-  session: HarnessSession;
+/** The answer to any question a harness asks in a turn that has no person watching. */
+export const UNATTENDED_ANSWER =
+  "No person is present in this run, so nobody can answer. Do not take any step that cannot be " +
+  "undone. Finish what you safely can, then say plainly what you need from a person.";
+
+export interface TurnInput {
   turnId: string;
-  promptText: string;
+  text: string;
   signal: AbortSignal;
-  subscribe: (listener: (event: HarnessEvent) => void) => () => void;
-  onUsage: (usage: TurnUsageAccumulator) => void;
-  onFailure?: () => void;
-  onAbort?: () => void;
-  redactText?: (text: string) => string;
+}
+
+export interface TurnPolicy {
   botId: string;
   registry: Map<string, CollectedTurn>;
+  onUsage: (usage: TurnUsageAccumulator) => void;
+  redactText?: (text: string) => string;
+  requester?: string;
+  /** Hears every event of this turn, for a caller that watches whether it is still working. */
+  observe?: (event: HarnessEvent) => void;
+  /** Where events come from, when the session's listener is already taken (a pooled session). */
+  subscribe?: (listener: (event: HarnessEvent) => void) => () => void;
 }
 
 /**
- * Executes one non-interactive turn on an already-opened harness session, collecting text,
- * turn-scoped token usage, and one-shot/group artifacts while handling aborts, errors, and
- * `turn.completed` with `stopReason === "error"`.
+ * Runs one turn that nobody is watching (one-shot, routine or group) on an open session: collects
+ * the reply, usage and files, and answers questions. Throws when the turn fails or is aborted, and
+ * the caller then has to discard the session. Direct chats have their own event loop.
  */
-export async function collectSessionTurn({
-  session,
-  turnId,
-  promptText,
-  signal,
-  subscribe,
-  onUsage,
-  onFailure,
-  onAbort,
-  redactText = (value) => value,
-  botId,
-  registry,
-}: CollectSessionTurnInput): Promise<{ text: string; files: FileRef[] }> {
+export async function runTurn(
+  session: HarnessSession,
+  { turnId, text: promptText, signal }: TurnInput,
+  {
+    botId,
+    registry,
+    requester,
+    onUsage,
+    redactText = (value) => value,
+    observe,
+    subscribe = (listener) => session.events(listener),
+  }: TurnPolicy,
+): Promise<{ text: string; files: FileRef[] }> {
   signal.throwIfAborted();
   let text = "";
   let finished = false;
   let failure: string | undefined;
-  const turn: CollectedTurn = { botId, files: [] };
+  const turn: CollectedTurn = { botId, files: [], requester };
   let interrupted = false;
+  let resumeFailed = false;
   const usage = createTurnUsage();
   let usageFlushed = false;
   const flushUsage = () => {
@@ -160,44 +211,77 @@ export async function collectSessionTurn({
     resolveDone();
   };
   const handleAbort = () => {
-    onAbort?.();
     finishTurn();
     void session.interrupt(turnId).catch(() => undefined);
   };
   signal.addEventListener("abort", handleAbort, { once: true });
+  const fail = (reason: string) => {
+    failure = reason;
+    finishTurn();
+  };
   const unsubscribe = subscribe((event) => {
     if (finished || ("turnId" in event && event.turnId !== turnId)) return;
-    if (event.type === "tool.started" || event.type === "tool.completed") {
-      turn.toolDispatched = true;
-    } else if (event.type === "text.delta") {
-      text += event.delta;
-    } else if (event.type === "usage.reported") {
-      applyUsageEvent(usage, event);
-    } else if (event.type === "turn.completed") {
-      if (event.stopReason === "interrupted") {
-        interrupted = true;
-        failure = "The harness interrupted the reply.";
-        onFailure?.();
-      } else if (event.stopReason === "error") {
-        failure = "The harness reported a turn failure.";
-        onFailure?.();
-      } else if (event.text !== undefined) {
-        text = event.text;
+    observe?.(event);
+    switch (event.type) {
+      case "text.delta":
+        text += event.delta;
+        return;
+      case "tool.started":
+      case "tool.completed":
+        turn.toolDispatched = true;
+        return;
+      case "question.asked": {
+        const answers = Object.fromEntries(
+          event.questions.map(({ id }) => [id, UNATTENDED_ANSWER]),
+        );
+        void session.answerQuestion(event.requestId, answers).catch(() => {
+          if (finished) return;
+          fail("The harness asked a question that could not be answered.");
+          void session.interrupt(turnId).catch(() => undefined);
+        });
+        return;
       }
-      finishTurn();
-    } else if (event.type === "turn.failed") {
-      failure = event.message || "The harness reported a turn failure.";
-      onFailure?.();
-      finishTurn();
-    } else if (event.type === "session.closed") {
-      failure = event.reason || "Session closed unexpectedly.";
-      finishTurn();
+      case "usage.reported":
+        applyUsageEvent(usage, event);
+        return;
+      case "turn.completed":
+        if (event.stopReason === "interrupted") {
+          interrupted = true;
+          fail("The harness interrupted the reply.");
+        } else if (event.stopReason === "error") {
+          fail("The harness reported a turn failure.");
+        } else {
+          if (event.text !== undefined) text = event.text;
+          finishTurn();
+        }
+        return;
+      case "turn.failed":
+        resumeFailed = event.resumeFailed === true;
+        fail(event.message || "The harness reported a turn failure.");
+        return;
+      case "session.closed":
+        failure = event.reason || "Session closed unexpectedly.";
+        finishTurn();
+        return;
+      // Nothing to collect: reasoning is never posted, and both lifecycle events are the runtime's own.
+      case "reasoning.delta":
+      case "question.dropped":
+      case "activity":
+      case "turn.started":
+      case "context.compacted":
+      case "session.ready":
+        return;
+      default:
+        event satisfies never;
     }
   });
   try {
     if (!finished) {
       registry.set(session.id, turn);
-      await session.startTurn({ turnId, text: promptText });
+      // A driver may hold startTurn open and ignore an interrupt, so only `done` settles the turn.
+      // A startTurn that rejects first still fails it at once.
+      const started = session.startTurn({ turnId, text: promptText });
+      await Promise.race([done, started.then(() => done)]);
     }
     await done;
     signal.throwIfAborted();
@@ -207,6 +291,9 @@ export async function collectSessionTurn({
       throw new NonReplayableTurnError(errorText(error) ?? "The harness turn failed.", {
         cause: error,
       });
+    }
+    if (!signal.aborted && resumeFailed) {
+      throw new ResumeFailedError(errorText(error) ?? "The harness turn failed.", { cause: error });
     }
     throw error;
   } finally {
@@ -226,6 +313,7 @@ export interface LaunchPolicyOptions {
   drivers: Partial<Record<HarnessDriverId, HarnessDriver>>;
   authRoot: string;
   sharedOsUser?: string;
+  memberOsUsers?: Readonly<Record<string, string>>;
   fallback?: HarnessFallbackConfig;
   fallbackCooldownMs?: number;
   clock?: () => number;
@@ -238,6 +326,7 @@ export function createLaunchPolicy({
   drivers,
   authRoot,
   sharedOsUser,
+  memberOsUsers,
   fallback,
   fallbackCooldownMs = DEFAULT_FALLBACK_COOLDOWN_MS,
   clock = Date.now,
@@ -258,18 +347,31 @@ export function createLaunchPolicy({
     return driver;
   };
 
+  /** The account the configuration gives a member, so no assistant record has to name it. */
+  const accounts = loginAccounts({ sharedOsUser, memberOsUsers });
+
+  function memberOsUser(userId: string): string | undefined {
+    const member = userId ? store.accounts.getUser(userId) : undefined;
+    return member ? memberOsUsers?.[member.email.toLowerCase()] : undefined;
+  }
+
   function effectiveOsUserFor(
-    bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared">,
+    bot: Pick<ManagedBotRecord, "ownerOsUser" | "shared" | "ownerId">,
   ): string | undefined {
-    if (!bot.shared && sharedOsUser) {
-      if (!bot.ownerOsUser || bot.ownerOsUser === sharedOsUser) {
-        throw new Conflict(
-          "Personal assistants require a dedicated owner Unix account while Unix user isolation is enabled.",
-        );
-      }
-      return bot.ownerOsUser;
+    const account = assistantAccount(
+      {
+        shared: bot.shared,
+        savedAccount: bot.ownerOsUser,
+        ownerEmail: bot.ownerId ? store.accounts.getUser(bot.ownerId)?.email : undefined,
+      },
+      { sharedOsUser, memberOsUsers },
+    );
+    if (!account && !bot.shared && sharedOsUser) {
+      throw new Conflict(
+        "Personal assistants require a dedicated owner Unix account while Unix user isolation is enabled.",
+      );
     }
-    return bot.ownerOsUser || (bot.shared && sharedOsUser ? sharedOsUser : undefined);
+    return account;
   }
 
   function credentialFor(bot: ManagedBotRecord): CredentialRecord {
@@ -282,7 +384,27 @@ export function createLaunchPolicy({
     if (credential.kind === "subscription" && credential.source === undefined && !effectiveUser)
       throw new InvalidInput("Set the Unix account that owns this subscription login.");
     if (effectiveUser) otherHarnessUser(effectiveUser);
+    const refusal = signInRefusal(credential, effectiveUser);
+    if (refusal) throw new Conflict(refusal, "not_configured");
     return credential;
+  }
+
+  /**
+   * Why a CLI sign-in cannot serve an assistant running as `account`: one kept in another account,
+   * or by the server, which no assistant account can reach.
+   */
+  function signInRefusal(
+    credential: CredentialRecord,
+    account: string | undefined,
+  ): string | undefined {
+    if (!accounts || credentialSourceOf(credential) !== "cli_login") return undefined;
+    const holds = loginAccountOf(credential, store.managedBots.loginAccount(credential.id));
+    if (holds === undefined)
+      return "This sign-in was made before assistants had their own accounts. Sign in again in Settings.";
+    if (holds === account) return undefined;
+    return holds === accounts.shared
+      ? "This sign-in belongs to shared assistants. Connect one for your own assistants in Settings."
+      : "This sign-in belongs to one person's assistants. Connect one for these assistants in Settings.";
   }
 
   function resolveCredentialEnv(
@@ -292,6 +414,7 @@ export function createLaunchPolicy({
     return resolveSharedCredentialEnv(credential, harness, {
       authRoot,
       secrets: store.secrets,
+      ...(accounts ? { loginAccount: (id) => store.managedBots.loginAccount(id) } : {}),
     });
   }
 
@@ -332,7 +455,8 @@ export function createLaunchPolicy({
           credential,
           { kind: "configure" },
         );
-        return true;
+        const account = target.shared ? sharedOsUser : memberOsUser(target.ownerId);
+        return !signInRefusal(credential, account);
       } catch {
         return false;
       }
@@ -350,7 +474,11 @@ export function createLaunchPolicy({
       (credential) =>
         target.shared &&
         credential.kind === "subscription" &&
-        (credential.ownerId === undefined || credential.source === undefined),
+        (credential.ownerId === undefined ||
+          credential.source === undefined ||
+          // A sign-in made in the shared account is there for shared assistants to use.
+          (accounts?.shared !== undefined &&
+            store.managedBots.loginAccount(credential.id) === accounts.shared)),
       (credential) => !target.shared && credential.kind === "api_key" && owned(credential),
       (credential) => credential.kind === "api_key" && credential.ownerId === undefined,
     ];
@@ -401,6 +529,7 @@ export function createLaunchPolicy({
       unset,
       osUser: effectiveOsUserFor(bot),
       credentialRevision: credentialRevisionFor(credential),
+      credentialId: credential?.id,
       isFallback: false,
     };
   }
@@ -452,6 +581,7 @@ export function createLaunchPolicy({
     let unset: string[] = [];
     if (credential) {
       if (!credential.allowedHarnesses.includes(fallback.harness)) return undefined;
+      if (signInRefusal(credential, requiredOsUser)) return undefined;
       if (
         credential.kind === "subscription" &&
         requiredOsUser &&
@@ -481,6 +611,7 @@ export function createLaunchPolicy({
       osUser:
         requiredOsUser ?? (credential?.kind === "subscription" ? credential.osUser : undefined),
       credentialRevision: credentialRevisionFor(credential),
+      credentialId: credential?.id,
       isFallback: true,
     };
   }
@@ -578,6 +709,7 @@ export function createLaunchPolicy({
     sessionKey,
     resumeSessionId,
     fullPermissions = true,
+    noTools,
   }: SessionSpecInput): HarnessSessionSpec | Omit<HarnessSessionSpec, "sessionKey"> {
     const caps = target.driver.capabilities;
     const base: Omit<HarnessSessionSpec, "sessionKey"> = {
@@ -592,8 +724,9 @@ export function createLaunchPolicy({
       systemPrompt,
       env: mergedEnvFor(bot, target.env, target.unset),
       unsetEnv: target.unset,
-      mcpServers: caps.supportsMcp ? mcpServers : undefined,
-      fullPermissions,
+      mcpServers: caps.supportsMcp && !noTools ? mcpServers : undefined,
+      fullPermissions: fullPermissions && !noTools,
+      ...(noTools && { noTools }),
     };
     return sessionKey !== undefined ? { ...base, sessionKey } : base;
   }
@@ -602,6 +735,7 @@ export function createLaunchPolicy({
     driverFor,
     requireDriver,
     effectiveOsUserFor,
+    memberOsUser,
     credentialFor,
     resolveCredentialEnv,
     bumpCredentialRevision,

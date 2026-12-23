@@ -30,6 +30,7 @@ import { badgeFor, rosterOnce } from "./badge.js";
 import { digestCopy } from "../shared/event-copy.js";
 import { isTimeInQuietHours } from "../shared/quiet-hours.js";
 import { defaultEventSource } from "./store-events.js";
+import { fireDueReminders } from "./reminders.js";
 export type PushSender = (
   subscription: webpush.PushSubscription,
   payload: string,
@@ -122,6 +123,8 @@ interface DeliveryTarget {
   dead(error: unknown): boolean;
   drop(): void;
   describe(error: unknown): string;
+  /** The channel this delivery counts toward, so one channel's success cannot hide another's outage. */
+  channel: FailureTracker;
   /** What a device left quiet still gets: the badge, for an iPhone or iPad. */
   quiet?(): Promise<void>;
 }
@@ -160,7 +163,8 @@ export class BackgroundWorker {
   lastTickAt?: number;
   readonly loop: FailureTracker;
   readonly discovery: FailureTracker;
-  readonly push: FailureTracker;
+  readonly webPush: FailureTracker;
+  readonly apns: FailureTracker;
   readonly clears: FailureTracker;
   readonly live: LiveActivities;
   readonly widgets: WidgetRefresh;
@@ -183,7 +187,8 @@ export class BackgroundWorker {
   ) {
     this.loop = new FailureTracker(log, "Background worker");
     this.discovery = new FailureTracker(log, "WildBots event discovery");
-    this.push = new FailureTracker(log, "Push delivery");
+    this.webPush = new FailureTracker(log, "Web Push delivery");
+    this.apns = new FailureTracker(log, "APNs delivery");
     this.clears = new FailureTracker(log, "Notification clearing");
     if (!sendApns && config.apns) {
       const sender = createApnsSender(config.apns)!;
@@ -289,6 +294,13 @@ export class BackgroundWorker {
   private async processOutbox() {
     try {
       this.store.events.enqueueKnownEvents();
+      // Before delivery, so a due reminder goes out in this same pass. Its failure holds up nothing else.
+      let reminders: { error: unknown } | undefined;
+      try {
+        fireDueReminders(this.store);
+      } catch (error) {
+        reminders = { error };
+      }
       const expired = this.store.notifications.expireNotifications();
       if (expired)
         this.log.info({ expired }, "Expired notifications that stayed undelivered for a day");
@@ -305,6 +317,7 @@ export class BackgroundWorker {
       } catch (error) {
         this.clears.failure(error);
       }
+      if (reminders) throw reminders.error;
       this.loop.success();
     } catch (error) {
       this.loop.failure(error);
@@ -391,18 +404,26 @@ export class BackgroundWorker {
     const roster = rosterOnce(this.runtime);
     for (const item of this.store.notifications.deliveryGroups()) {
       try {
+        // The groups were read before any was sent, and a send takes a while.
+        const pending = () => item.items.every((row) => this.store.notifications.isPending(row.id));
+        item.items = item.items.filter((row) => this.store.notifications.isPending(row.id));
         const user = this.store.accounts.getUser(item.user_id);
         if (!user || !allowedIdentity(this.config, user)) continue;
-        // Security alerts are never batched, so the group payload carries their kind.
-        const security = JSON.parse(item.payload).kind === "security";
+        // Security alerts and reminders are never batched, so the group payload carries their kind.
+        const { kind, held } = JSON.parse(item.payload) as { kind?: string; held?: boolean };
+        const security = kind === "security";
+        // A reminder is a person's own request for an exact moment. It is about no assistant or chat,
+        // and only one someone else set waits out quiet hours.
+        const direct = security || kind === "reminder";
         if (
           !security &&
+          !(kind === "reminder" && !held) &&
           inQuietHours(this.store.personalState.preferences(item.user_id).notifications)
         )
           continue;
         // An assistant made private after this was queued, held by quiet hours or a digest, stays with its owner.
         // News the person is reading in the chat, or already read there on any device, needs no alert.
-        if (!security)
+        if (!direct)
           item.items = item.items.filter((row) => {
             const due =
               visibleTo(this.store, JSON.parse(row.payload).botId, item.user_id) &&
@@ -442,7 +463,7 @@ export class BackgroundWorker {
         const stillVisible = () =>
           item.items.every(
             (row) =>
-              security ||
+              direct ||
               (visibleTo(this.store, JSON.parse(row.payload).botId, item.user_id) &&
                 !this.store.notifications.seenInChat(row.id)),
           );
@@ -458,6 +479,7 @@ export class BackgroundWorker {
             deliver: async () => {
               await this.send!(subscription, accountPayload);
             },
+            channel: this.webPush,
             dead: webPushDead,
             drop: () => this.store.notifications.unsubscribe(item.user_id, subscription.endpoint),
             describe: (error) =>
@@ -469,6 +491,7 @@ export class BackgroundWorker {
             deliver: async () => {
               await this.sendApns!(device, accountPayload);
             },
+            channel: this.apns,
             dead: isDeadApnsToken,
             drop: () => this.store.devices.removeNativeDevice(item.user_id, device.deviceId),
             describe: (error) => {
@@ -491,7 +514,7 @@ export class BackgroundWorker {
           if (marked(target.endpoint)) return "sent";
           if (marked(skippedEndpoint(target.endpoint)) || marked(deadEndpoint(target.endpoint)))
             return "done";
-          if (!stillVisible()) {
+          if (!pending() || !stillVisible()) {
             revoked = true;
             return "revoked";
           }
@@ -505,7 +528,7 @@ export class BackgroundWorker {
             await target.deliver();
             for (const row of item.items)
               this.store.notifications.markDelivered(row.id, target.endpoint);
-            this.push.success();
+            target.channel.success();
             return "sent";
           } catch (error) {
             if (target.dead(error)) {
@@ -515,7 +538,7 @@ export class BackgroundWorker {
               return "dead";
             }
             failed = target.describe(error);
-            this.push.failure(failed);
+            target.channel.failure(failed);
             return "failed";
           }
         };
@@ -539,10 +562,9 @@ export class BackgroundWorker {
         };
         // Only the devices the person is using get the alert, when one of them can take it. With none in
         // use, or none of those reachable, every device does, as before. Security alerts reach every
-        // device, since the one in use could be the one the alert is about.
-        const active = security
-          ? new Set<string>()
-          : this.store.devices.activeDevices(item.user_id);
+        // device, since the one in use could be the one the alert is about, and so do reminders, which
+        // must not be missed because of a stale sense of which device is in use.
+        const active = direct ? new Set<string>() : this.store.devices.activeDevices(item.user_id);
         const focusedSet = new Set(
           targets.filter((target) => target.deviceId !== undefined && active.has(target.deviceId)),
         );

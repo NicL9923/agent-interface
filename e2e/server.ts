@@ -412,6 +412,7 @@ export async function startE2eServer(options: E2eServerOptions = {}): Promise<E2
     stop: unscripted("stop"),
     steer: unscripted("steer"),
     answerRequest: unscripted("answerRequest"),
+    sendQueued: unscripted("sendQueued"),
     download: unscripted("download"),
     skills: unscripted("skills"),
     setSkills: unscripted("setSkills"),

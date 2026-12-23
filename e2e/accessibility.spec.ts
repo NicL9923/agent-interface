@@ -456,7 +456,6 @@ test("Today keeps summary jumps and task deletion usable at 200% text", async ({
         body: JSON.stringify({
           botId: boot.bots[0].id,
           title,
-          status: "needs_input",
           followUpAt: "2025-01-01T00:00:00Z",
         }),
       })
@@ -467,7 +466,7 @@ test("Today keeps summary jumps and task deletion usable at 200% text", async ({
   await page.addStyleTag({ content: "html { font-size: 200% !important; }" });
   const summary = page.getByRole("group", { name: "Household activity" });
   await expect(summary.getByRole("button", { name: "1 follow-up due" })).toBeVisible();
-  await expect(page.getByRole("heading", { level: 2, name: "Next actions" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: /^Follow-ups due/ })).toBeVisible();
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     const fits = await summary

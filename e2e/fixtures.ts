@@ -162,7 +162,7 @@ export const test = base.extend<
   ],
   // Every page the test opens must stay free of uncaught errors, console errors and CSP violation reports.
   pageHealth: [
-    async ({ context, allowConsoleError, browserName }, use) => {
+    async ({ context, allowConsoleError, browserName, baseURL }, use) => {
       if (browserName === "webkit")
         await context.addInitScript(() => {
           // Playwright WebKit has no push service; leave the app and its error handling real.
@@ -174,7 +174,17 @@ export const test = base.extend<
         });
       const problems: string[] = [];
       const watch = (page: Page) => {
-        page.on("pageerror", (error) => problems.push(`Uncaught error: ${error.message}`));
+        page.on("pageerror", (error) => {
+          // WebKit reports a request that leaving the page cut off as an access control error. The app's own
+          // address is never subject to access control, so this can only be that. It drops the first "http:/".
+          if (
+            browserName === "webkit" &&
+            error.message.startsWith(`/${new URL(baseURL!).host}/`) &&
+            error.message.endsWith(" due to access control checks.")
+          )
+            return;
+          problems.push(`Uncaught error: ${error.message}`);
+        });
         page.on("console", (message) => {
           // Linux WebKit ignores this Chromium viewport extension and reports the ignored key as an error.
           if (
@@ -244,6 +254,11 @@ export async function chooseDark(page: Page) {
 export async function tapNotification(page: Page, url: string) {
   await page.evaluate(async (address) => {
     const worker = (await navigator.serviceWorker.ready).active!;
+    // An active worker sees this page only once it has claimed it.
+    if (!navigator.serviceWorker.controller)
+      await new Promise((resolve) =>
+        navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }),
+      );
     await new Promise<void>((resolve) => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => resolve();

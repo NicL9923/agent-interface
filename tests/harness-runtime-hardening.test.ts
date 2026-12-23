@@ -18,6 +18,8 @@ import { createNativeVaultService } from "../src/server/harness/native-vault.js"
 import { createPromptBuilder } from "../src/server/harness/prompt-builder.js";
 import { createHarnessRuntime } from "../src/server/harness/runtime.js";
 import { createStageLogger } from "../src/server/harness/runtime-log.js";
+import { createTurnFailures } from "../src/server/harness/turn-failure.js";
+import { quietLog } from "../src/server/logging.js";
 import { HarnessSessionCoordinator } from "../src/server/harness/session-coordinator.js";
 import {
   createTurnEngine,
@@ -139,6 +141,7 @@ function createEnv(
     fallbackCooldownMs?: number;
     defaultMcpServers?: (bot: { id: string }) => HarnessMcpServerSpec[];
     sharedOsUser?: string;
+    memberOsUsers?: Record<string, string>;
     grantAcl?: (path: string, user: string, permissions: string) => Promise<void>;
     onTurnUsage?: (entry: {
       botId: string;
@@ -168,6 +171,7 @@ function createEnv(
     fallbackCooldownMs: options.fallbackCooldownMs,
     defaultMcpServers: options.defaultMcpServers,
     sharedOsUser: options.sharedOsUser,
+    memberOsUsers: options.memberOsUsers,
     grantAcl: options.grantAcl,
     onTurnUsage: options.onTurnUsage,
   });
@@ -239,6 +243,48 @@ function submitReq(botId: string, requestId: string, text: string, senderId = "a
     senderName: senderId === "bob" ? "Bob" : "Alice",
   };
 }
+
+describe("separate Unix accounts", () => {
+  it("launches each assistant as the configured account without storing it", async () => {
+    const granted: string[] = [];
+    const { store, codex, runtime } = createEnv({
+      sharedOsUser: "wildbots-shared",
+      memberOsUsers: { "alice@example.net": "wildbots-alice" },
+      grantAcl: async (_path, user) => {
+        granted.push(user);
+      },
+    });
+    // A sign-in lives in the account that made it: one for Alice's assistants, one for shared ones.
+    store.managedBots.setLoginAccount("codex-cred", "wildbots-alice");
+    store.managedBots.upsertCredential({
+      ...store.managedBots.getCredential("codex-cred")!,
+      id: "codex-shared",
+      label: "Shared Codex",
+    });
+    store.managedBots.setLoginAccount("codex-shared", "wildbots-shared");
+    const personal = await createBot(runtime, { name: "Diary", shared: false });
+    const household = await createBot(runtime, {
+      name: "Household",
+      credentialId: "codex-shared",
+    });
+    for (const [botId, requestId] of [
+      [personal.id, "as-alice"],
+      [household.id, "as-shared"],
+    ] as const)
+      await runtime.submit(submitReq(botId, requestId, "hello"));
+    await vi.waitFor(() => expect(codex.opened).toHaveLength(2));
+
+    expect(
+      codex.opened.map((session) => session.spec.osUser).sort((a, b) => a!.localeCompare(b!)),
+    ).toEqual(["wildbots-alice", "wildbots-shared"]);
+    expect(new Set(granted)).toEqual(new Set(["wildbots-alice", "wildbots-shared"]));
+    expect(store.managedBots.getManagedBot(personal.id)!.ownerOsUser).toBe("");
+    expect(store.managedBots.getManagedBot(household.id)!.ownerOsUser).toBe("");
+    await expect(
+      createBot(runtime, { name: "Bob's", shared: false, ownerId: "bob" }),
+    ).rejects.toThrow(/no Unix account of their own/);
+  });
+});
 
 describe("routine scripts and routine validation", () => {
   it("runs routine scripts without server secrets and redacts their output wherever it lands", async () => {
@@ -390,6 +436,7 @@ describe("routine scripts and routine validation", () => {
         grants.push(`${user}:${path}`);
       },
     });
+    store.managedBots.setLoginAccount("codex-cred", "wildbots-shared-test");
     const bot = await createBot(runtime);
     const routine = await runtime.saveRoutine({
       botId: bot.id,
@@ -471,6 +518,59 @@ describe("routine scripts and routine validation", () => {
       start: "22:00",
       end: "07:00",
     });
+  });
+
+  it.each([
+    ["a script-only routine", { prompt: "", noAgent: true }],
+    ["a routine with instructions", { prompt: "Summarize", noAgent: false }],
+  ])("keeps the script of %s when an update omits it, and clears it on null", async (_, body) => {
+    const { store, runtime } = createEnv();
+    const bot = await createBot(runtime);
+    const base = { botId: bot.id, name: "Report", schedule: "every 1h", enabled: true };
+    const created = await runtime.saveRoutine(
+      { ...base, ...body, script: "reports/morning.sh" },
+      undefined,
+      { scriptAuthorId: "alice" },
+    );
+    expect(created.scriptOwner).toBe("Last saved by Alice.");
+
+    // The routine route leaves out whatever did not change.
+    const renamed = await runtime.saveRoutine(
+      { ...base, name: "Renamed", prompt: body.prompt },
+      created.id,
+    );
+    expect(renamed.script).toBe("reports/morning.sh");
+    expect(renamed.scriptOwner).toBe("Last saved by Alice.");
+    expect(store.nativeRoutines.get(created.id)!.scriptCommand).toBe("reports/morning.sh");
+
+    const cleared = await runtime.saveRoutine(
+      { ...base, prompt: "Just ask", script: null },
+      created.id,
+    );
+    expect(cleared.script).toBeNull();
+    expect(cleared.scriptOwner).toBeUndefined();
+  });
+
+  it("says whose assistant runs a script nobody was recorded for", async () => {
+    const { runtime } = createEnv();
+    const shared = await createBot(runtime, { name: "Household" });
+    const personal = await createBot(runtime, { name: "Diary", shared: false });
+    const save = (botId: string) =>
+      runtime.saveRoutine({
+        botId,
+        name: "Old",
+        prompt: "",
+        script: "old.sh",
+        noAgent: true,
+        schedule: "every 1h",
+        enabled: true,
+      });
+    expect((await save(shared.id)).scriptOwner).toBe(
+      "Shared assistant. Who added this script was not recorded.",
+    );
+    expect((await save(personal.id)).scriptOwner).toBe(
+      "Alice's assistant. Who added this script was not recorded.",
+    );
   });
 });
 
@@ -694,7 +794,7 @@ describe("persistent session continuity", () => {
     const r2 = await runtime.submit(submitReq(bot.id, "req-fb-2", "Second question"));
     await vi.waitFor(() => expect(fbSession.turns).toHaveLength(2));
     expect(claude.opened).toHaveLength(1);
-    expect(fbSession.turns[1]!.text).toBe("Second question");
+    expect(fbSession.turns[1]!.text).toBe("Alice: Second question");
     expect(fbSession.turns[1]!.text).not.toContain("Fallback answer to first question.");
     fbSession.emit({
       type: "turn.completed",
@@ -768,7 +868,7 @@ describe("persistent session continuity", () => {
     // Turn 4 with no further changes receives NO redundant delta.
     const r4 = await runtime.submit(submitReq(bot.id, "req-d4", "Thanks"));
     await vi.waitFor(() => expect(s1.turns).toHaveLength(4));
-    expect(s1.turns[3]!.text).toBe("Thanks");
+    expect(s1.turns[3]!.text).toBe("Alice: Thanks");
     s1.emit({ type: "turn.completed", turnId: r4.runId!, text: "Welcome!" });
   });
 
@@ -919,7 +1019,7 @@ describe("persistent session continuity", () => {
     // Turn 3 must NOT re-inject the already-seen routine delivery.
     const r3 = await runtime.submit(submitReq(bot.id, "req-oob-3", "Reset it"));
     await vi.waitFor(() => expect(s1.turns).toHaveLength(3));
-    expect(s1.turns[2]!.text).toBe("Reset it");
+    expect(s1.turns[2]!.text).toBe("Alice: Reset it");
     s1.emit({ type: "turn.completed", turnId: r3.runId!, text: "Reset done." });
     await vi.waitFor(async () => {
       const conv = await runtime.conversation(bot.id);
@@ -1747,19 +1847,21 @@ describe("maintenance timeouts, idle turn watchdog, and crash fallback", () => {
       runOneShotPrompt: (_bot, _prefix, promptText, signal) => {
         signals.push(signal);
         calls += 1;
-        // Wedge the very first call (learning review) by ignoring signal and never resolving.
+        // Wedge the very first call by ignoring signal and never resolving.
         if (calls === 1) return new Promise<string>(() => {});
-        if (promptText.toLowerCase().includes("summary")) return Promise.resolve("Saved summary.");
-        return Promise.resolve('{"actions":[]}');
+        expect(promptText).toContain("<summary>");
+        return Promise.resolve(
+          '<summary>Saved summary.</summary><changes>{"memoryOps":[],"skillOps":[]}</changes>',
+        );
       },
     });
 
     scheduler.schedule(bot.id, { forceFlush: true });
-    await vi.waitFor(() => {
-      expect(signals.length).toBeGreaterThanOrEqual(2);
-    });
-    // The hung first pass was aborted by passTimeoutMs, and checkpoint summary still ran.
+    await scheduler.settled(bot.id);
+    // The hung pass was aborted by passTimeoutMs and left nothing marked as reviewed.
     expect(signals[0]!.aborted).toBe(true);
+    expect(store.sessions.getSummary(bot.id)).toBeUndefined();
+    scheduler.schedule(bot.id, { forceFlush: true });
     await vi.waitFor(() => {
       expect(store.sessions.getSummary(bot.id)?.summaryMarkdown).toBe("Saved summary.");
     });
@@ -1946,6 +2048,7 @@ describe("maintenance timeouts, idle turn watchdog, and crash fallback", () => {
       notifyTurnFollowers: () => {},
       rosterChanged: () => {},
       logStage: createStageLogger(),
+      failures: createTurnFailures({ log: quietLog, redact: (_, text) => text }),
       idleTimeoutMs: 100,
     });
 

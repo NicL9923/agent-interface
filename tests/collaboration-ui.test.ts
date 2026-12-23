@@ -961,23 +961,26 @@ describe("group conversation", () => {
     expect(regions).toHaveLength(1);
     expect(container.querySelectorAll('section[aria-label="Group conversation"]')).toHaveLength(0);
 
-    for (const selector of [
-      ".group-copy",
-      ".group-quote",
-      ".group-reply",
-      ".group-view-thread",
-      ".group-thread-context",
-      ".group-thread-filter-pill",
-    ]) {
+    for (const selector of [".group-thread-context", ".group-thread-filter-pill"]) {
       const button = container.querySelector<HTMLButtonElement>(selector)!;
       expect(button, selector).not.toBeNull();
       expect(button.className, selector).toContain("coarse:min-h-[44px]");
     }
-    for (const selector of [".group-copy", ".group-quote"]) {
-      expect(container.querySelector<HTMLButtonElement>(selector)!.className, selector).toContain(
-        "coarse:min-w-[44px]",
-      );
+    // A group message has the same action row as a one-to-one reply: icon buttons, each with a name.
+    const actions = container.querySelector('[data-event-id="e1"] [aria-label="Message actions"]')!;
+    expect(actions.classList).toContain("message-actions");
+    for (const [selector, name] of [
+      [".group-copy", "Copy message"],
+      [".group-quote", "Quote "],
+      [".group-reply", "Reply in thread to "],
+    ] as const) {
+      const button = actions.querySelector<HTMLButtonElement>(selector)!;
+      expect(button.getAttribute("aria-label"), selector).toContain(name);
+      expect(button.textContent, selector).toBe("");
+      expect(button.className, selector).toContain("coarse:h-[44px]");
+      expect(button.className, selector).toContain("coarse:w-[44px]");
     }
+    expect(actions.querySelector(".group-view-thread")!.className).toContain("coarse:h-[44px]");
   });
 
   it("does not re-render transcript rows while typing in the group composer", async () => {

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM tool script without .d.ts
 import { parsePnpmLock } from "../.agents/tools/check-all.mjs";
 import { satisfiesEngine } from "../scripts/node-engine.mjs";
+import { ARCHIVES } from "../scripts/pinned-bun.mjs";
 
 const REPO_ROOT = resolve(__dirname, "..");
 
@@ -34,14 +35,18 @@ function readPackageJson(): PackageJsonPins {
 }
 
 describe("repository version pin and cross-platform lockfile guards", () => {
-  it("pins .bun-version with a valid SHA-256 checksum in .github/bun-checksums.json", () => {
+  it("has a SHA-256 for every platform the pinned Bun is downloaded on", () => {
     const bunVersion = readRepoFile(".bun-version").trim();
     expect(bunVersion).toMatch(EXACT_SEMVER_RE);
     const checksums = JSON.parse(readRepoFile(".github/bun-checksums.json")) as Record<
       string,
-      unknown
+      Record<string, unknown>
     >;
-    expect(checksums[bunVersion]).toEqual(expect.stringMatching(SHA256_HEX_RE));
+    expect(checksums[bunVersion]).toEqual(
+      Object.fromEntries(
+        Object.keys(ARCHIVES).map((platform) => [platform, expect.stringMatching(SHA256_HEX_RE)]),
+      ),
+    );
   });
 
   it("aligns @playwright/test with .github/playwright-image-digests.json and .github/workflows/checks.yml", () => {

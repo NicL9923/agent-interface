@@ -21,6 +21,7 @@ const fixture = fileURLToPath(
 const dirs: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   resetAntigravityQuotaHit();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -383,6 +384,8 @@ writeFileSync(${JSON.stringify(envDump)}, JSON.stringify({
 console.log("antigravity 1.5.16");
 `,
     );
+    vi.stubEnv("SSL_CERT_FILE", undefined);
+    vi.stubEnv("SSL_CERT_DIR", undefined);
     const driver = createAntigravityDriver({
       command: process.execPath,
       args: [script],
@@ -393,8 +396,6 @@ console.log("antigravity 1.5.16");
         DISPLAY: ":1",
         WAYLAND_DISPLAY: "wayland-0",
         NIX_SSL_CERT_FILE: tempCaFile,
-        SSL_CERT_FILE: undefined,
-        SSL_CERT_DIR: undefined,
       },
     });
     expect(await driver.probe()).toEqual({ available: true, version: "1.5.16" });
@@ -1350,6 +1351,96 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           resumeFailed: true,
         },
         { type: "session.closed", reason: "session not found", unexpected: true },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("does not call a respawn that fails before the resume request a resume failure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-agy-respawn-sign-in-"));
+    dirs.push(dir);
+    const script = join(dir, "mock-agy-sign-in.mjs");
+    writeFileSync(
+      script,
+      `
+import { existsSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) {
+  process.stdout.write("agy 1.5.28\\n");
+  process.exit(0);
+}
+const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+let activePromptId = null;
+// Every process after the first is refused at initialize, before any resume request.
+const marker = ${JSON.stringify(join(dir, "started"))};
+const respawn = existsSync(marker);
+createInterface({ input: process.stdin }).on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize" && respawn) {
+    send({ id: msg.id, error: { code: -32000, message: "service unavailable" } });
+  } else if (msg.method === "initialize") {
+    writeFileSync(marker, "1");
+    send({ id: msg.id, result: { protocolVersion: 1, authMethods: [{ id: "oauth-personal" }] } });
+  } else if (msg.method === "authenticate") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.method === "session/new") {
+    send({ id: msg.id, result: { sessionId: "sess-ephemeral", configOptions: [] } });
+  } else if (msg.method === "session/set_model") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.method === "session/resume" || msg.method === "session/load") {
+    send({ id: msg.id, error: { code: -32001, message: "session not found" } });
+  } else if (msg.method === "session/prompt") {
+    activePromptId = msg.id;
+  } else if (msg.method === "session/cancel") {
+    if (activePromptId !== null) {
+      const id = activePromptId;
+      activePromptId = null;
+      send({ id, result: { stopReason: "cancelled" } });
+    }
+  }
+});
+`,
+      "utf8",
+    );
+
+    const driver = createAntigravityDriver({
+      command: process.execPath,
+      args: [script],
+      geminiDir: join(dir, "profile"),
+    });
+    const session = await driver.openSession({
+      botId: "bot-1",
+      sessionKey: "sess-respawn-fail",
+      cwd: dir,
+      model: "gemini-4-neon",
+      fullPermissions: true,
+    });
+    const events: HarnessEvent[] = [];
+    session.events((event) => events.push(event));
+
+    try {
+      await session.startTurn({ turnId: "t1", text: "hi" });
+      await session.interrupt("t1");
+      await vi.waitFor(() =>
+        expect(
+          events.some((e) => e.type === "turn.completed" && e.stopReason === "interrupted"),
+        ).toBe(true),
+      );
+      expect(events.some((e) => e.type === "session.closed")).toBe(false);
+
+      // The provider session is still good, so nothing may drop its ID.
+      await session.startTurn({ turnId: "t2", text: "after interrupt" });
+      await vi.waitFor(() => expect(events.some((e) => e.type === "session.closed")).toBe(true));
+      expect(events.slice(-2)).toEqual([
+        {
+          type: "turn.failed",
+          turnId: "t2",
+          message: "service unavailable",
+          recoverable: false,
+        },
+        { type: "session.closed", reason: "service unavailable", unexpected: true },
       ]);
     } finally {
       await session.close();

@@ -161,6 +161,13 @@ describe("retry a failed turn", () => {
       messages: [prompt("q1", "Check the gate", { files: [file] })],
     };
   });
+  it("shows the ID to quote for a failed reply", async () => {
+    conversation.activity.reference = "9f3a1c2e";
+    await render();
+    const recovery = container.querySelector(".recovery-activity")!;
+    expect(recovery.textContent).toContain("Reference 9f3a1c2e");
+  });
+
   it("shows the failure reason and explains what Retry sends before the person acts", async () => {
     conversation.activity.detail = "The gate service did not answer.";
     await render();
@@ -1113,7 +1120,9 @@ describe("find in chat", () => {
       find().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
     );
     expect(count()).toBe("1 of 3");
-    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=old&compactTools=1");
+    expect(api).toHaveBeenCalledWith(
+      "/bots/shared/conversation?start=old&compactTools=1&livePreviews=1",
+    );
     await act(async () =>
       find().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
     );
@@ -1139,11 +1148,11 @@ describe("find in chat", () => {
     };
     vi.mocked(api).mockImplementation(
       async <T>(path: string, ...rest: unknown[]) =>
-        (path === "/bots/shared/conversation?start=q&compactTools=1"
+        (path === "/bots/shared/conversation?start=q&compactTools=1&livePreviews=1"
           ? new Promise((resolve) => {
               finish = resolve;
             })
-          : path === "/bots/shared/conversation?start=old&compactTools=1"
+          : path === "/bots/shared/conversation?start=old&compactTools=1&livePreviews=1"
             ? older
             : previous(path, ...(rest as []))) as T,
     );
@@ -1160,11 +1169,15 @@ describe("find in chat", () => {
     // The refresh answers after the match was asked for: it neither moves the window nor uses up the target.
     await act(async () => finish({ ...conversation }));
     await advance(0);
-    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=old&compactTools=1");
+    expect(api).toHaveBeenCalledWith(
+      "/bots/shared/conversation?start=old&compactTools=1&livePreviews=1",
+    );
     expect(
       vi
         .mocked(api)
-        .mock.calls.filter(([path]) => path === "/bots/shared/conversation?start=q&compactTools=1"),
+        .mock.calls.filter(
+          ([path]) => path === "/bots/shared/conversation?start=q&compactTools=1&livePreviews=1",
+        ),
     ).toHaveLength(1);
     expect(container.querySelector('[data-message-id="old"]')?.hasAttribute("data-found")).toBe(
       true,
@@ -1206,7 +1219,9 @@ describe("opening a message", () => {
       messages: [prompt("m2", "Older question"), answer("m3", "Older answer")],
     };
     await render();
-    expect(api).toHaveBeenCalledWith("/bots/shared/conversation?start=m2&compactTools=1");
+    expect(api).toHaveBeenCalledWith(
+      "/bots/shared/conversation?start=m2&compactTools=1&livePreviews=1",
+    );
     expect(container.querySelector('[data-message-id="m2"]')?.hasAttribute("data-found")).toBe(
       true,
     );
@@ -1643,6 +1658,33 @@ describe("scroll intent", () => {
       height.mockRestore();
       view.mockRestore();
     }
+  });
+
+  // Skipped turns stand at a guessed height, and WebKit lays one out only once it is on screen. A reader
+  // who moves before the chat has sized itself must not meet the guesses.
+  it.each([
+    ["wheels", () => new WheelEvent("wheel", { deltaY: -40 })],
+    ["puts a finger down", () => new Event("touchstart")],
+    ["presses Page Up", () => new KeyboardEvent("keydown", { key: "PageUp", bubbles: true })],
+  ])("lays every turn out as soon as the reader %s, and only once", async (_input, event) => {
+    conversation = { ...conversation, messages: [prompt("q", "Hello"), answer("a", "Hi")] };
+    await render();
+    const transcript = container.querySelector<HTMLElement>(".transcript")!;
+    // Room to scroll, which a key needs before it counts as moving the transcript.
+    Object.defineProperties(transcript, {
+      scrollHeight: { configurable: true, get: () => 2000 },
+      clientHeight: { configurable: true, get: () => 300 },
+    });
+    transcript.scrollTop = 1700;
+    const sizing = () => transcript.hasAttribute("data-render-turns");
+    const move = () => act(async () => void transcript.dispatchEvent(event()));
+    expect(sizing()).toBe(false);
+    await move();
+    expect(sizing()).toBe(true);
+    await advance(400);
+    expect(sizing()).toBe(false);
+    await move();
+    expect(sizing()).toBe(false);
   });
 
   // A phone's keyboard or a taller composer shrinks the view and moves no content. A browser keeps
@@ -3316,7 +3358,7 @@ describe("reply file chips", () => {
     // Its row is scrolled into the list's view, which on a phone shows only the first rows.
     await waitForUi(() => expect(scrolled).toEqual(["p3"]));
     expect(dialog.querySelector(".artifact-detail h3")!.textContent).toBe("p3.png");
-    await act(async () => labelled("Close artifacts").click());
+    await act(async () => labelled("Close outputs").click());
     expect(container.querySelector(".artifacts-dialog")).toBeNull();
     // "+N more" opens the whole list on its first file.
     await act(async () => more.click());

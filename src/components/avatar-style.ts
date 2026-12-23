@@ -1,7 +1,7 @@
 import type { Accessory, Avatar, AvatarEyewear, AvatarHeadwear, AvatarVibe } from "../shared/types";
 
 // Pure, DOM-free style and color derivation engine for both geometric and wisp avatars.
-// Designed for 1-to-1 parity with Swift; OKLCH math matches src/app/bot-tint.ts.
+// Designed for 1-to-1 parity with Swift; src/app/bot-tint.ts fills bubbles with this OKLCH math.
 
 export type GeometricAvatar = Extract<Avatar, { mode: "geometric" }>;
 export type WispAvatar = Extract<Avatar, { mode: "wisp" }>;
@@ -10,8 +10,11 @@ const HEX_PATTERN = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
 const WISP_DARK_INK = "#141413";
 const WISP_LIGHT_INK = "#FAF9F5";
 
+/** Whether a color is `#RGB` or `#RRGGBB`. */
+export const isHexColor = (color: string) => HEX_PATTERN.test(color);
+
 function parseHex(color: string): [number, number, number] | null {
-  if (!HEX_PATTERN.test(color)) return null;
+  if (!isHexColor(color)) return null;
   let digits = color.slice(1);
   if (digits.length === 3) digits = digits.replace(/./g, "$&$&");
   const value = Number.parseInt(digits, 16);

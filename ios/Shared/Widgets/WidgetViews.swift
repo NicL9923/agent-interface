@@ -253,7 +253,7 @@ struct AssistantsWidgetView: View {
     case .systemLarge: list(ordered, snapshot, limit: 7, header: true)
     case .accessoryCircular: circular(snapshot, hero: ordered[0])
     case .accessoryRectangular: rectangular(snapshot, ordered)
-    case .accessoryInline: Label(stale ? "Open WildBots to refresh" : snapshot.summary, systemImage: summarySymbol(snapshot))
+    case .accessoryInline: Label(stale ? "Open WildBots to refresh" : snapshot.summary, systemImage: snapshot.glance(at: date).symbol)
     default: list(ordered, snapshot, limit: 3, header: false)
     }
   }
@@ -328,7 +328,7 @@ struct AssistantsWidgetView: View {
       if header {
         HStack(spacing: 8) {
           AssistantGlyphView(color: tone.identity(nil)).frame(width: 20, height: 20)
-          Text(snapshot.summary).font(.headline).lineLimit(1)
+          Text(stale ? "Out of date" : snapshot.summary).font(.headline).lineLimit(1)
           Spacer(minLength: 0)
           if interactive {
             Button(intent: RefreshWidgetsIntent()) {
@@ -355,33 +355,34 @@ struct AssistantsWidgetView: View {
       }
     }.frame(maxWidth: .infinity, alignment: .leading).widgetURL(DeepLink.today)
   }
-  private func summarySymbol(_ snapshot: WidgetSnapshot) -> String {
-    snapshot.attentionCount > 0 ? ActivityPhase.waiting.symbol : snapshot.workingCount > 0 ? ActivityPhase.working.symbol : "checkmark.circle"
-  }
   private func circular(_ snapshot: WidgetSnapshot, hero: WidgetSnapshot.Assistant) -> some View {
-    let count = snapshot.attentionCount > 0 ? snapshot.attentionCount : snapshot.workingCount
+    let glance = snapshot.glance(at: date)
     return ZStack {
       AccessoryWidgetBackground()
       VStack(spacing: 0) {
-        if count > 0 {
-          Image(systemName: summarySymbol(snapshot)).font(.caption)
+        if let count = glance.count {
+          Image(systemName: glance.symbol).font(.caption)
           Text("\(count)").font(.title3.weight(.bold)).monospacedDigit()
+        } else if stale {
+          Image(systemName: glance.symbol).font(.title3)
         } else {
           AssistantGlyphView(color: .primary).frame(width: 26, height: 26)
         }
       }
-    }.widgetURL(snapshot.attentionCount > 0 || snapshot.workingCount > 0 ? DeepLink.bot(hero.id) : DeepLink.today)
-      .accessibilityElement(children: .ignore).accessibilityLabel(stale ? "Open WildBots to refresh" : snapshot.summary)
+    }.widgetURL(glance.count == nil ? DeepLink.today : DeepLink.bot(hero.id))
+      .accessibilityElement(children: .ignore).accessibilityLabel(glance.label)
   }
   private func rectangular(_ snapshot: WidgetSnapshot, _ ordered: [WidgetSnapshot.Assistant]) -> some View {
-    VStack(alignment: .leading, spacing: 1) {
-      ViewThatFits(in: .horizontal) {
-        Label(snapshot.summary, systemImage: summarySymbol(snapshot))
-        Label(snapshot.shortSummary, systemImage: summarySymbol(snapshot))
-      }.font(.headline).lineLimit(1)
+    let symbol = snapshot.glance(at: date).symbol
+    return VStack(alignment: .leading, spacing: 1) {
       if stale {
+        Label("Out of date", systemImage: symbol).font(.headline).lineLimit(1)
         Text("Open WildBots to refresh").font(.caption).lineLimit(2)
       } else {
+        ViewThatFits(in: .horizontal) {
+          Label(snapshot.summary, systemImage: symbol)
+          Label(snapshot.shortSummary, systemImage: symbol)
+        }.font(.headline).lineLimit(1)
         ForEach(ordered.prefix(2)) { assistant in
           Text("\(assistant.name) · \(assistant.status ?? "Ready")").font(.caption).lineLimit(1)
         }

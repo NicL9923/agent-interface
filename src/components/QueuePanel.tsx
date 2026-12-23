@@ -1,18 +1,26 @@
 import { useEffect, useId, useInsertionEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError, queueApi } from "../client-api";
 import { MAX_MESSAGE_TEXT, routeUrl } from "../shared/api";
-import type { BotQueue, QueuedMessage } from "../shared/queue";
+import type { BotQueue, QueuePauseReason, QueuedMessage } from "../shared/queue";
 import type { Bootstrap, Bot } from "../shared/types";
 import { botCapability } from "../app/harness";
+import { chatStream, LIVE_POLL_MS, useStreamUp } from "../app/stream-health";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { QUEUE_EVENT } from "../app/use-conversation";
 import { Icon, type IconName } from "./Icon";
 
-/** How often the queue is read while a turn runs or messages wait. */
+/**
+ * How often the queue is read while a turn runs or messages wait and the chat's stream is down. While it is
+ * up, the stream says when the queue changes, so a read every LIVE_POLL_MS is only the safety net.
+ */
 export const QUEUE_POLL_MS = 3000;
 const STARTED =
   "That message already started, so it can't be changed. The queue now shows what is still waiting.";
+const PAUSED: Record<QueuePauseReason, string> = {
+  failures: "Paused because the last two replies failed.",
+  interrupted: "Paused because the last reply was interrupted.",
+};
 /** Character threshold above which a queued message offers Show more / Show less. */
 export const LONG_QUEUED_TEXT_CHARS = 140;
 
@@ -94,11 +102,13 @@ function LiveQueue({
   canMoveToDraft: boolean;
 }) {
   const [waiting, setWaiting] = useState(false);
+  const live = useStreamUp(chatStream(bot.id));
   const queue = useResource<BotQueue>(routeUrl("GET /bots/:id/queue", { id: bot.id }), {
     load: (_, signal) => queueApi.read(bot.id, signal),
-    // A turn that ends starts the next queued message, so the queue is read again then.
-    deps: [active],
-    pollMs: active || waiting ? QUEUE_POLL_MS : undefined,
+    // A turn that ends starts the next queued message, so the queue is read again then. So it is when
+    // the stream connects, since a notice sent before that never arrives.
+    deps: [active, live],
+    pollMs: active || waiting ? (live ? LIVE_POLL_MS : QUEUE_POLL_MS) : undefined,
     wake: true,
     onData: (value) => setWaiting(value.items.length > 0),
   });
@@ -129,7 +139,9 @@ function LiveQueue({
     editing && (!queue.data || queue.data.items.some((item) => item.id === editing.id))
       ? editing
       : null;
-  const showingConfirmClearAll = confirmClearAll && items.length > 1;
+  // Another member's private message stays theirs to change.
+  const changeable = items.filter((item) => !item.restricted);
+  const showingConfirmClearAll = confirmClearAll && items.length > 1 && changeable.length > 0;
   // Moving an item moves its row, which can drop focus; it lands back on the same control,
   // or the other move button once that one stops applying.
   useEffect(() => {
@@ -148,6 +160,7 @@ function LiveQueue({
     )?.focus();
   }, [queue.data, activeEditing]);
   if (!items.length) return null;
+  const paused = queue.data?.paused;
 
   const change = (
     work: () => Promise<BotQueue>,
@@ -181,6 +194,12 @@ function LiveQueue({
       },
     );
   };
+  // An idle assistant sends at once; a running reply only lets the message jump the line.
+  const sendNow = (item: QueuedMessage) =>
+    change(
+      () => queueApi.sendNow(bot.id, item.id),
+      active ? "Moved to the front of the queue." : "Sending the message now.",
+    );
   const move = (item: QueuedMessage, index: number, direction: "up" | "down") =>
     change(
       () =>
@@ -211,7 +230,8 @@ function LiveQueue({
   const clearAll = () => {
     // Cancel from back to front so later messages do not race ahead while earlier ones are cleared.
     const targetBotId = bot.id;
-    const ids = [...items].reverse().map((entry) => entry.id);
+    const ids = changeable.map((entry) => entry.id).reverse();
+    const all = changeable.length === items.length;
     setConfirmClearAll(false);
     void action.run(async ({ current }) => {
       let latest: BotQueue | null = null;
@@ -250,7 +270,7 @@ function LiveQueue({
       setAnnouncement(
         skippedStarted > 0
           ? `Cleared ${cancelled} queued ${cancelled === 1 ? "message" : "messages"}. ${skippedStarted} already started.`
-          : `Cleared all ${cancelled} queued messages.`,
+          : `Cleared ${all ? "all " : ""}${cancelled} queued ${all || cancelled !== 1 ? "messages" : "message"}.`,
       );
     });
   };
@@ -270,11 +290,13 @@ function LiveQueue({
         >
           <Icon name="scroll" size={15} />
           {items.length === 1 ? "1 message queued" : `${items.length} messages queued`}
-          <span className="queue-hint truncate font-normal text-muted-text">
-            · sends after the current reply
-          </span>
+          {!paused && (
+            <span className="queue-hint truncate font-normal text-muted-text">
+              · sends after the current reply
+            </span>
+          )}
         </h2>
-        {items.length > 1 && (
+        {items.length > 1 && changeable.length > 0 && (
           <div className="queue-header-actions flex shrink-0 items-center gap-1">
             {showingConfirmClearAll ? (
               <>
@@ -284,7 +306,7 @@ function LiveQueue({
                   disabled={disabled || action.busy}
                   onClick={clearAll}
                 >
-                  Confirm clear ({items.length})
+                  Confirm clear ({changeable.length})
                 </button>
                 <button
                   type="button"
@@ -308,6 +330,21 @@ function LiveQueue({
           </div>
         )}
       </div>
+      {paused && (
+        <div className="queue-paused mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-attention">
+          <p className="m-0 min-w-0">{PAUSED[paused]}</p>
+          {changeable.length > 0 && (
+            <button
+              type="button"
+              className="queue-resume min-h-11 rounded-full px-3 py-1.5"
+              disabled={disabled || action.busy}
+              onClick={() => sendNow(changeable[0]!)}
+            >
+              Resume queue
+            </button>
+          )}
+        </div>
+      )}
       <ol className="queue-list m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
         {items.map((item, index) => {
           const original = item.text;
@@ -317,7 +354,7 @@ function LiveQueue({
           ];
           const attachmentCount = attachments.length;
           const preview = original.trim() || (attachmentCount ? "Attachments only" : "");
-          const alreadyNext = index === 0 && item.priority === "send_now";
+          const alreadyNext = active && index === 0 && item.priority === "send_now";
           // Editing one item never locks move/send/cancel controls on other queued items.
           const itemControlsDisabled = disabled || action.busy || draft !== null;
           const expanded = expandedIds.has(item.id);
@@ -430,92 +467,89 @@ function LiveQueue({
                       </ul>
                     )}
                   </div>
-                  <div className="queue-actions flex shrink-0 items-center gap-0.5 phone:w-full phone:justify-end">
-                    <button
-                      type="button"
-                      className="icon-button h-9 w-9"
-                      aria-label={`Edit queued message ${index + 1}`}
-                      title="Edit"
-                      ref={ref(`${item.id}:edit`)}
-                      disabled={itemControlsDisabled}
-                      onClick={() => setEditing({ id: item.id, text: original })}
-                    >
-                      <Icon name="pencil" size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-button h-9 w-9"
-                      aria-label={`Move queued message ${index + 1} up`}
-                      title="Move up"
-                      ref={ref(`${item.id}:up`)}
-                      disabled={itemControlsDisabled || index === 0}
-                      onClick={() => move(item, index, "up")}
-                    >
-                      <Icon name="chevron-up" size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-button h-9 w-9"
-                      aria-label={`Move queued message ${index + 1} down`}
-                      title="Move down"
-                      ref={ref(`${item.id}:down`)}
-                      disabled={itemControlsDisabled || index === items.length - 1}
-                      onClick={() => move(item, index, "down")}
-                    >
-                      <Icon name="chevron-down" size={16} />
-                    </button>
-                    <button
-                      type="button"
-                      className="queue-send flex min-h-9 items-center gap-1.5 rounded-[18px] px-3 py-1.5 text-[0.8125rem]"
-                      aria-label={`Send queued message ${index + 1} now`}
-                      disabled={itemControlsDisabled || alreadyNext}
-                      onClick={() =>
-                        change(
-                          () => queueApi.sendNow(bot.id, item.id),
-                          "Moved to the front of the queue.",
-                        )
-                      }
-                    >
-                      <Icon name="send" size={14} />
-                      <span>{alreadyNext ? "Next up" : "Send next"}</span>
-                    </button>
-                    {onMoveToDraft && (
+                  {!item.restricted && (
+                    <div className="queue-actions flex shrink-0 items-center gap-0.5 phone:w-full phone:justify-end">
                       <button
                         type="button"
-                        className="icon-button queue-to-draft h-9 w-9"
-                        aria-label={`Move queued message ${index + 1} to draft`}
-                        title="Move to draft"
-                        disabled={itemControlsDisabled || !canMoveToDraft}
-                        onClick={() => {
-                          const problem = moveProblem?.(item);
-                          if (problem) {
-                            action.setError(problem);
-                            return;
-                          }
-                          const targetBotId = bot.id;
-                          change(
-                            () => queueApi.cancel(targetBotId, item.id),
-                            "Saved the queued message for your draft.",
-                            { onDurableSuccess: () => onMoveToDraft(item, targetBotId) },
-                          );
-                        }}
+                        className="icon-button h-9 w-9"
+                        aria-label={`Edit queued message ${index + 1}`}
+                        title="Edit"
+                        ref={ref(`${item.id}:edit`)}
+                        disabled={itemControlsDisabled}
+                        onClick={() => setEditing({ id: item.id, text: original })}
                       >
-                        <Icon name="undo" size={16} />
+                        <Icon name="pencil" size={16} />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-button queue-cancel h-9 w-9 hover:enabled:text-danger"
-                      aria-label={`Cancel queued message ${index + 1}`}
-                      title="Cancel"
-                      disabled={itemControlsDisabled}
-                      onClick={() =>
-                        change(() => queueApi.cancel(bot.id, item.id), "Cancelled the message.")
-                      }
-                    >
-                      <Icon name="close" size={16} />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        className="icon-button h-9 w-9"
+                        aria-label={`Move queued message ${index + 1} up`}
+                        title="Move up"
+                        ref={ref(`${item.id}:up`)}
+                        disabled={itemControlsDisabled || index === 0}
+                        onClick={() => move(item, index, "up")}
+                      >
+                        <Icon name="chevron-up" size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button h-9 w-9"
+                        aria-label={`Move queued message ${index + 1} down`}
+                        title="Move down"
+                        ref={ref(`${item.id}:down`)}
+                        disabled={itemControlsDisabled || index === items.length - 1}
+                        onClick={() => move(item, index, "down")}
+                      >
+                        <Icon name="chevron-down" size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="queue-send flex min-h-9 items-center gap-1.5 rounded-[18px] px-3 py-1.5 text-[0.8125rem]"
+                        aria-label={`Send queued message ${index + 1} now`}
+                        disabled={itemControlsDisabled || alreadyNext}
+                        onClick={() => sendNow(item)}
+                      >
+                        <Icon name="send" size={14} />
+                        <span>{alreadyNext ? "Next up" : active ? "Send next" : "Send now"}</span>
+                      </button>
+                      {onMoveToDraft && (
+                        <button
+                          type="button"
+                          className="icon-button queue-to-draft h-9 w-9"
+                          aria-label={`Move queued message ${index + 1} to draft`}
+                          title="Move to draft"
+                          disabled={itemControlsDisabled || !canMoveToDraft}
+                          onClick={() => {
+                            const problem = moveProblem?.(item);
+                            if (problem) {
+                              action.setError(problem);
+                              return;
+                            }
+                            const targetBotId = bot.id;
+                            change(
+                              () => queueApi.cancel(targetBotId, item.id),
+                              "Saved the queued message for your draft.",
+                              { onDurableSuccess: () => onMoveToDraft(item, targetBotId) },
+                            );
+                          }}
+                        >
+                          <Icon name="undo" size={16} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-button queue-cancel h-9 w-9 hover:enabled:text-danger"
+                        aria-label={`Cancel queued message ${index + 1}`}
+                        title="Cancel"
+                        disabled={itemControlsDisabled}
+                        onClick={() =>
+                          change(() => queueApi.cancel(bot.id, item.id), "Cancelled the message.")
+                        }
+                      >
+                        <Icon name="close" size={16} />
+                      </button>
+                    </div>
+                  )}
                 </>
               )}
             </li>

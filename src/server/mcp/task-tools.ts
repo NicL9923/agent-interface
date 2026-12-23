@@ -26,7 +26,7 @@ function optionalText(args: Record<string, unknown>, key: string, max: number): 
   const value = args[key];
   if (value === undefined) return undefined;
   if (typeof value !== "string" || value.length > max)
-    throw new InvalidInput(`Provide a valid ${key}.`);
+    throw new InvalidInput(`Provide ${key} as text of at most ${max} characters.`);
   return value;
 }
 
@@ -34,7 +34,7 @@ const followUpAt = {
   type: ["string", "null"],
   format: "date-time",
   description:
-    "Agreed time to revisit this task in ISO 8601 with seconds and Z or a UTC offset. Omit to leave unchanged or pass null to clear. This does not set an alarm.",
+    "Agreed time to revisit this task in ISO 8601 with seconds and Z or a UTC offset. Omit to leave unchanged or pass null to clear. This alerts nobody; use reminder_create for an alert at an exact time.",
 };
 
 function followUpInput(args: Record<string, unknown>) {
@@ -47,6 +47,18 @@ function followUpInput(args: Record<string, unknown>) {
   throw new InvalidInput("Provide followUpAt as a zoned ISO timestamp or null.");
 }
 
+const title = {
+  type: "string",
+  minLength: 1,
+  maxLength: 200,
+  description: "What is to be done, in a few words. At most 200 characters.",
+};
+const notes = {
+  type: "string",
+  maxLength: 10_000,
+  description: "Who owes what and the evidence. At most 10000 characters.",
+};
+
 const definitions: readonly McpToolDefinition[] = [
   {
     name: "task_list",
@@ -55,7 +67,11 @@ const definitions: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        status: { type: "string", enum: ["open", ...TASK_STATUSES] },
+        status: {
+          type: "string",
+          enum: ["open", ...TASK_STATUSES],
+          description: "Which tasks to list. Defaults to open.",
+        },
       },
       required: [],
       additionalProperties: false,
@@ -68,9 +84,13 @@ const definitions: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        title: { type: "string", minLength: 1, maxLength: 200 },
-        notes: { type: "string", maxLength: 10_000 },
-        status: { type: "string", enum: [...BOT_TASK_STATUSES] },
+        title,
+        notes,
+        status: {
+          type: "string",
+          enum: [...BOT_TASK_STATUSES],
+          description: "Where it stands. Defaults to working.",
+        },
         followUpAt,
       },
       required: ["title"],
@@ -84,13 +104,30 @@ const definitions: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        revision: { type: "integer", minimum: 1 },
-        taskId: { type: "string", minLength: 1, maxLength: 128 },
-        title: { type: "string", minLength: 1, maxLength: 200 },
-        notes: { type: "string", maxLength: 10_000 },
-        status: { type: "string", enum: [...TASK_STATUSES] },
+        revision: {
+          type: "integer",
+          minimum: 1,
+          description: "The task's revision as task_list last showed it.",
+        },
+        taskId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description: "The task's ID from task_list.",
+        },
+        title,
+        notes,
+        status: {
+          type: "string",
+          enum: [...TASK_STATUSES],
+          description: "New status. Only a household member can set done.",
+        },
         followUpAt,
-        summary: { type: "string", maxLength: 4_000 },
+        summary: {
+          type: "string",
+          maxLength: 4_000,
+          description: "The result to sign off, for ready_for_review. At most 4000 characters.",
+        },
       },
       required: ["taskId", "revision"],
       additionalProperties: false,

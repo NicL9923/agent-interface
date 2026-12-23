@@ -76,6 +76,47 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(edits.saved, other)
   }
 
+  /// The cases of tests/web-guards-ui.test.ts and tests/experience-ui.test.ts: what the drivers send is
+  /// the questions joined, and Today names the request by what is asked.
+  func testHomeSaysWhyAnAssistantStopped() throws {
+    func page(_ state: String, detail: String = "", attention: String = "[]", confirmations: String = "[]") throws -> Conversation {
+      try JSONDecoder().decode(Conversation.self, from: Data(##"{"botId":"b","messages":[],"files":[],"activity":{"state":"\##(state)","detail":"\##(detail)"},"attention":\##(attention),"confirmations":\##(confirmations)}"##.utf8))
+    }
+    let question = ##"[{"id":"q","kind":"clarify","title":"Question","detail":"","questions":[{"id":"1","prompt":"Which beds?"}]}]"##
+    let asked = try XCTUnwrap(HomeReason(page("waiting", attention: question)))
+    XCTAssertEqual(ActivityLabel.text(.waiting, asked), "Needs your help: Which beds?")
+    let approval = ##"[{"id":"c","botId":"b","title":"Send the invoice","summary":"","status":"pending"}]"##
+    XCTAssertEqual(ActivityLabel.text(.blocked, try XCTUnwrap(HomeReason(page("blocked", confirmations: approval)))), "Needs your help: Send the invoice")
+    let failed = try XCTUnwrap(HomeReason(page("failed", detail: "The sign-in ran out.")))
+    XCTAssertEqual(ActivityLabel.text(.failed, failed), "Failed: The sign-in ran out.")
+    XCTAssertNil(try HomeReason(page("working", detail: "Reading files")))
+
+    let bot = Bot(id: "b", name: "Bank", model: "m", shared: true, activity: .failed)
+    var reasons = HomeReasons()
+    let wanted = try XCTUnwrap(HomeReasons.wanted(bot, state: .failed))
+    reasons.record(try page("failed", detail: "The sign-in ran out."), for: wanted)
+    XCTAssertFalse(reasons.needsRead(wanted))
+    XCTAssertEqual(reasons.reason(wanted), failed)
+    let later = try XCTUnwrap(HomeReasons.wanted(bot, state: .blocked))
+    XCTAssertTrue(reasons.needsRead(later), "a new state is read again")
+    XCTAssertNil(reasons.reason(later), "an old reason never labels a new state")
+    XCTAssertNil(HomeReasons.wanted(bot, state: .working))
+  }
+
+  func testAQuestionRequestSaysEachQuestionOnceAndNamesItselfByTheFirst() {
+    let questions = [Question(id: "q1", prompt: "Which beds?"), Question(id: "q2", prompt: "Order now or later?")]
+    var request = Attention(id: "a", kind: "clarify", title: "Question", detail: "Which beds?\nOrder now or later?", questions: questions)
+    XCTAssertEqual(request.questionDetail, "")
+    request.detail = "The seed catalog closes Friday.\nWhich beds?"
+    XCTAssertEqual(request.questionDetail, "The seed catalog closes Friday.\nWhich beds?", "Detail that adds something stays whole")
+    XCTAssertEqual(request.questionSummary, "Which beds? (and 1 more)")
+    request.questions = [questions[0]]
+    XCTAssertEqual(request.questionSummary, "Which beds?")
+    request.questions = nil
+    XCTAssertEqual(request.questionSummary, "Question")
+    XCTAssertEqual(request.questionDetail, request.detail)
+  }
+
   func testTodayHeadlinesKeepTheServersPlainWordsAndApprovalSecretsInChat() {
     let approval = TodayEvent(id: "a", botId: "b", kind: "approval", title: "Approval requested", body: "Run secret-token=123", occurredAt: "2026-10-01")
     XCTAssertEqual(EventCopy.headline(approval), "Needs your approval to continue.")
@@ -90,7 +131,7 @@ final class ExperienceTests: XCTestCase {
   /// server's outcome titles, so the two copies of the headline rules cannot drift.
   func testTodayHeadlinesMatchTheWebForEveryOutcomeTitle() throws {
     struct Case: Decodable {
-      struct Event: Decodable { var kind: String; var title: String; var body: String?; var routineId: String? }
+      struct Event: Decodable { var kind: String; var title: String; var body: String?; var routineId: String?; var missed: Bool? }
       var name: String; var event: Event; var headline: String
     }
     struct Vectors: Decodable { var outcomes: [Case]; var legacy: [Case]; var other: [Case] }
@@ -99,7 +140,7 @@ final class ExperienceTests: XCTestCase {
     let cases = vectors.outcomes + vectors.legacy + vectors.other
     XCTAssertGreaterThan(vectors.outcomes.count, 0)
     for item in cases {
-      let event = TodayEvent(id: "e", botId: "b", kind: item.event.kind, title: item.event.title, body: item.event.body, occurredAt: "2026-10-01", routineId: item.event.routineId)
+      let event = TodayEvent(id: "e", botId: "b", kind: item.event.kind, title: item.event.title, body: item.event.body, occurredAt: "2026-10-01", routineId: item.event.routineId, missed: item.event.missed)
       XCTAssertEqual(EventCopy.headline(event), item.headline, item.name)
     }
   }
@@ -263,6 +304,9 @@ final class ExperienceTests: XCTestCase {
   @MainActor func testConfirmationDecisionPostsTheServersVerbToTheBotScopedRoute() async throws {
     let server = FakeServer { _ in .init(body: #"{"confirmation":{"id":"c/1"}}"#) }
     let api = server.api(token: "fixture-token")
+    let worded = try JSONDecoder().decode(ActionConfirmation.self, from: Data(
+      #"{"id":"h","botId":"ranch","kind":"external_write","title":"Send this to Barn?","summary":"","status":"pending","approveLabel":"Send it"}"#.utf8))
+    XCTAssertEqual(worded.approvalLabel, "Send it")
     let item = ActionConfirmation(id: "c/1", botId: "ranch", kind: "send_email", title: "Send", summary: "Invoice", status: "pending")
     let context = RequestContext(api: api, scope: UUID().uuidString, isCurrent: { true })
     try await context.decideConfirmation(item, decision: .approved)
@@ -320,23 +364,26 @@ extension ExperienceTests {
     let deadline = try XCTUnwrap(ServerDate.parse("2026-10-01T14:00:00Z"))
     let before = TodayAgenda(value, now: deadline.addingTimeInterval(-1))
     XCTAssertEqual(before.nextFollowUp, deadline)
-    XCTAssertEqual(before.decisionCount, 7)
+    // The blocked assistant, the confirmation, the memory change, two drafts and three tasks.
+    XCTAssertEqual(before.needCount, 8)
     XCTAssertEqual(before.resultCount, 2)
     XCTAssertNil(before.completedCount)
-    XCTAssertEqual(before.due.map(\.id), ["review"])
-    XCTAssertEqual(before.decisions.map(\.id), ["ask", "retry"])
+    XCTAssertEqual(before.decisionTasks.map(\.id), ["review", "ask", "retry"], "Due tasks waiting on you lead")
+    XCTAssertEqual(before.followUps.map(\.id), [])
+    XCTAssertEqual(before.dueIDs, ["review"])
     XCTAssertEqual(before.remaining.map(\.id), ["working", "work"])
     let at = TodayAgenda(value, now: deadline)
-    XCTAssertEqual(at.decisionCount, 7)
-    XCTAssertEqual(at.due.map(\.id), ["review", "work"])
+    XCTAssertEqual(at.needCount, 8)
+    XCTAssertEqual(at.decisionTasks.map(\.id), ["review", "ask", "retry"])
+    XCTAssertEqual(at.followUps.map(\.id), ["work"])
+    XCTAssertEqual(at.followUpCount, 1)
     XCTAssertEqual(at.remaining.map(\.id), ["working"])
     XCTAssertNil(at.nextFollowUp)
     var earlierWork = value
     earlierWork.tasks?[1].followUpAt = "2026-10-01T12:00:00Z"
     let due = TodayAgenda(earlierWork, now: deadline)
-    XCTAssertEqual(due.due.first?.id, "work")
-    XCTAssertEqual(due.firstDecision, .task("ask"))
-    XCTAssertEqual(due.dueCount, 2)
+    XCTAssertEqual(due.followUps.first?.id, "work")
+    XCTAssertEqual(due.followUpCount, 1, "The due review task counts once, as needing you")
   }
 
   @MainActor func testTodayContinuesOpenTasksAndCountsDueQuestionsOnce() async throws {
@@ -348,9 +395,11 @@ extension ExperienceTests {
     """#
     let value = try JSONDecoder().decode(TodayOverview.self, from: Data(source.utf8))
     let agenda = TodayAgenda(value, now: try XCTUnwrap(ServerDate.parse(value.generatedAt)))
-    XCTAssertEqual(agenda.due.map(\.id), ["ask"])
-    XCTAssertEqual(agenda.decisionCount, 0)
-    XCTAssertNil(agenda.firstDecision)
+    XCTAssertEqual(agenda.decisionTasks.map(\.id), ["ask"])
+    XCTAssertEqual(agenda.dueIDs, ["ask"])
+    // The server counts it only as due, so it is added back once as needing you.
+    XCTAssertEqual(agenda.needCount, 1)
+    XCTAssertEqual(agenda.followUpCount, 0)
     XCTAssertEqual(agenda.openCount, 51)
     XCTAssertEqual(agenda.completedCount, 3)
     XCTAssertFalse(agenda.caughtUp)
@@ -362,6 +411,27 @@ extension ExperienceTests {
     XCTAssertEqual(server.lastRequest?.url?.query, "status=open&offset=50")
     XCTAssertEqual(expanded.tasks.map(\.id), ["ask", "last"])
     XCTAssertNil(expanded.nextOffset)
+  }
+
+  /// A failure waits on no answer, so it is a problem and never one of the things that need you.
+  func testFailedAndUnreachableAssistantsAreProblemsNotDecisions() throws {
+    let value = try JSONDecoder().decode(TodayOverview.self, from: Data(#"""
+      {"generatedAt":"2026-10-01T13:00:00Z","since":"2026-10-01T12:00:00Z","frontier":"1","hasMore":false,"events":[],
+       "unavailableBots":["away"],
+       "items":[
+         {"botId":"failed","botName":"Failed","activity":{"state":"failed"},"attention":[],"files":[]},
+         {"botId":"stopped","botName":"Stopped","activity":{"state":"interrupted"},"attention":[],"files":[]},
+         {"botId":"away","botName":"Away","activity":{"state":"working"},"attention":[],"files":[],"error":"Not reachable"},
+         {"botId":"asked","botName":"Asked","activity":{"state":"failed"},"attention":[{"id":"a","kind":"clarify","title":"Which?","detail":""}],"files":[]},
+         {"botId":"blocked","botName":"Blocked","activity":{"state":"blocked"},"attention":[],"files":[]},
+         {"botId":"busy","botName":"Busy","activity":{"state":"thinking"},"attention":[],"files":[]}]}
+      """#.utf8))
+    let agenda = TodayAgenda(value, now: try XCTUnwrap(ServerDate.parse(value.generatedAt)))
+    XCTAssertEqual(agenda.problems.map(\.botId), ["failed", "stopped", "away"])
+    XCTAssertEqual(agenda.requests.map(\.botId), ["asked", "blocked"])
+    XCTAssertEqual(agenda.working.map(\.botId), ["busy"])
+    XCTAssertEqual(agenda.needCount, 2)
+    XCTAssertFalse(agenda.caughtUp)
   }
 
   func testFollowUpHintUsesTheCheckInZoneAndIndependentNotificationQuietHours() throws {

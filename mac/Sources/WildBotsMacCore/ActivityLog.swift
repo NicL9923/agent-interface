@@ -16,10 +16,12 @@ public struct ActivityEntry: Codable, Equatable, Sendable, Identifiable {
   /// The error message, or a short non-content summary such as an exit code.
   public var note: String?
   public var durationMs: Int?
+  /// Set for an assistant the server refused before anything reached this Mac.
+  public var requestedAbility: Ability?
 
   public init(
     id: String, at: Date, assistantId: String, assistantName: String?, scheduled: Bool, action: String, detail: String,
-    outcome: String, note: String? = nil, durationMs: Int? = nil
+    outcome: String, note: String? = nil, durationMs: Int? = nil, requestedAbility: Ability? = nil
   ) {
     self.id = id
     self.at = at
@@ -31,6 +33,7 @@ public struct ActivityEntry: Codable, Equatable, Sendable, Identifiable {
     self.outcome = outcome
     self.note = note
     self.durationMs = durationMs
+    self.requestedAbility = requestedAbility
   }
 }
 
@@ -55,24 +58,45 @@ public final class ActivityLog: @unchecked Sendable {
   public var entries: [ActivityEntry] { lock.withLock { Array(cache.suffix(limit).reversed()) } }
 
   public func append(_ entry: ActivityEntry) {
+    lock.withLock { appendLocked(entry) }
+  }
+
+  /// Records that an assistant asked for access, unless a newer-than-a-day entry already offers
+  /// to allow the same thing. False when nothing was added.
+  @discardableResult
+  public func append(accessRequest request: AccessRequest, at: Date = Date()) -> Bool {
     lock.withLock {
-      cache.append(entry)
-      let encoder = JSONEncoder()
-      encoder.dateEncodingStrategy = .iso8601
-      encoder.outputFormatting = [.sortedKeys]
-      guard let line = try? encoder.encode(entry) else { return }
-      if cache.count > limit + limit / 5 {
-        // Rewrite now and then rather than on every append.
-        cache.removeFirst(cache.count - limit)
-        let all = cache.compactMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
-        try? (all.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
-      } else if let handle = FileHandle(forWritingAtPath: url.path) ?? create() {
-        defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: line + Data("\n".utf8))
+      let offered = cache.contains {
+        $0.assistantId == request.assistantId && $0.allowSuggestion == request.ability
+          && at.timeIntervalSince($0.at) < 24 * 3600
       }
-      chmod(url.path, 0o600)
+      guard !offered else { return false }
+      appendLocked(
+        ActivityEntry(
+          id: "request-\(UUID().uuidString)", at: at, assistantId: request.assistantId,
+          assistantName: request.assistantName, scheduled: request.scheduled, action: request.action, detail: "",
+          outcome: ErrorCode.notAllowed.rawValue, note: "Nothing ran.", requestedAbility: request.ability))
+      return true
     }
+  }
+
+  private func appendLocked(_ entry: ActivityEntry) {
+    cache.append(entry)
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    encoder.outputFormatting = [.sortedKeys]
+    guard let line = try? encoder.encode(entry) else { return }
+    if cache.count > limit + limit / 5 {
+      // Rewrite now and then rather than on every append.
+      cache.removeFirst(cache.count - limit)
+      let all = cache.compactMap { try? encoder.encode($0) }.map { String(decoding: $0, as: UTF8.self) }
+      try? (all.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    } else if let handle = FileHandle(forWritingAtPath: url.path) ?? create() {
+      defer { try? handle.close() }
+      _ = try? handle.seekToEnd()
+      try? handle.write(contentsOf: line + Data("\n".utf8))
+    }
+    chmod(url.path, 0o600)
   }
 
   public func clear() {
@@ -100,6 +124,6 @@ extension ActivityEntry {
   /// An assistant the person has not allowed asked for something: the Activity list offers to allow it.
   public var allowSuggestion: Ability? {
     guard outcome == ErrorCode.notAllowed.rawValue else { return nil }
-    return ActionRequest.ability(for: action)
+    return requestedAbility ?? ActionRequest.ability(for: action)
   }
 }

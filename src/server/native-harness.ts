@@ -1,4 +1,9 @@
+import { isolationGaps } from "./isolation.js";
+import type { GoogleService } from "../shared/google.js";
+import { createGoogleConnections, type GoogleConnections } from "./google/connections.js";
+import { createGoogleMcpTools } from "./mcp/google-tools.js";
 import { join } from "node:path";
+import { Conflict } from "../shared/errors.js";
 import type { HarnessOption, RealtimeSessionInput, Runtime } from "../shared/types.js";
 import type { ManagedBotRecord } from "../shared/harness.js";
 import { DEFAULT_GROK_TALK_VOICE, DEFAULT_TALK_VOICE, isGrokTalkVoice } from "../shared/voice.js";
@@ -16,14 +21,20 @@ import {
 import { createNativeComputerService } from "./harness/native-computer.js";
 import { createStageLogger } from "./harness/runtime-log.js";
 import { quietLog, type Log } from "./logging.js";
+import { loginAccounts } from "./credential-env.js";
 import { createProviderAccounts, type ProviderAccountsService } from "./provider-accounts.js";
+import { signOutAlert } from "./provider-sign-out.js";
+import { sharedSignInAdmin } from "./shared-sign-in.js";
 import { createProviderUpdater } from "./provider-updates.js";
 import { createArtifactMcpTools } from "./mcp/artifact-tools.js";
 import { createComputerMcpTools } from "./mcp/computer-tools.js";
 import { createConfirmationMcpTools } from "./mcp/confirmation-tools.js";
 import { createMacMcpTools, type MacLinkRelay } from "./mcp/mac-tools.js";
 import { createTaskMcpTools } from "./mcp/task-tools.js";
+import { createReminderMcpTools } from "./mcp/reminder-tools.js";
+import { createListMcpTools } from "./mcp/list-tools.js";
 import { createTranscriptMcpTools } from "./mcp/transcript-tools.js";
+import { privateOwners } from "./turn-privacy.js";
 import { createVaultMcpTools } from "./mcp/vault-tools.js";
 import {
   assertBotSession,
@@ -49,6 +60,8 @@ export interface ServerRuntime {
   sweptQueueItems: number;
   /** Model provider sign-ins and keys, for `/api/provider-accounts`. */
   providerAccounts: ProviderAccountsService;
+  /** Household members' Google connections, shared by the routes and the read tools. */
+  google: GoogleConnections;
   /** Closes the WildBots MCP server. The runtime closes with the app. */
   close(): Promise<void>;
 }
@@ -57,6 +70,8 @@ export interface ServerRuntime {
 export function memoryToolProvider(
   memory: MemorySkillsRepository,
   ownerPersonalBots?: (ownerId: string) => string[],
+  /** Whether the calling turn holds something not everyone who reads this memory may. */
+  holdsPrivate?: (botId: string, sessionKey: string | undefined) => boolean,
 ): McpToolProvider {
   const tools = new Map(createMemoryMcpTools(memory).map((tool) => [tool.name, tool]));
   const definitions = [...tools.values()].map(({ name, description, inputSchema }) => ({
@@ -76,6 +91,16 @@ export function memoryToolProvider(
         ? [...definitions, sharedReadDef]
         : definitions,
     callTool: (ctx, name, args) => {
+      if (name.endsWith("_propose") && holdsPrivate?.(ctx.botId, ctx.sessionKey))
+        return {
+          content: [
+            {
+              type: "text",
+              text: "Not recorded: this request came from another member's private assistant, and everyone who uses this assistant reads its memory.",
+            },
+          ],
+          isError: true,
+        };
       if (name === "shared_memory_read") {
         if (!ownerPersonalBots || ctx.shared !== false || !ctx.ownerId)
           return {
@@ -87,10 +112,11 @@ export function memoryToolProvider(
             ],
             isError: true,
           };
-        const text = memory.renderSharedOwnerMemoryMarkdown(
+        const { markdown: text } = memory.sharedOwnerMemory(
           ctx.ownerId,
           ctx.botId,
           ownerPersonalBots(ctx.ownerId),
+          { charBudget: Number.POSITIVE_INFINITY },
         );
         return { content: [{ type: "text", text: text || "_No shared personal facts yet._" }] };
       }
@@ -107,7 +133,11 @@ export function memoryToolProvider(
  * sessions are reused across turns; a bearer-token MCP session is minted only when a harness
  * session is actually opened, and revoked when that session is disposed.
  */
-export function wildbotsServer(mcp: WildbotsMcp, bot: ManagedBotRecord): HarnessMcpServerSpec {
+export function wildbotsServer(
+  mcp: WildbotsMcp,
+  bot: ManagedBotRecord,
+  google: readonly GoogleService[] = [],
+): HarnessMcpServerSpec {
   const ownerId = bot.ownerId || undefined;
   return {
     name: "wildbots",
@@ -118,15 +148,19 @@ export function wildbotsServer(mcp: WildbotsMcp, bot: ManagedBotRecord): Harness
       botId: bot.id,
       ownerId,
       shared: bot.shared,
+      // Left out when empty, so stored sessions keep their fingerprint.
+      ...(google.length ? { google } : {}),
     }),
     // `scheduled` is the session's origin: interactive chats pass false, routines pass true.
-    open: ({ sessionKey, scheduled }) => {
+    open: ({ sessionKey, scheduled, mayAct, ownerOnly }) => {
       const session = mcp.createSessionSpec({
         botId: bot.id,
         ownerId,
         shared: bot.shared,
         sessionKey,
-        ...(scheduled === undefined ? {} : { scheduled }),
+        scheduled,
+        mayAct,
+        ownerOnly,
       });
       return {
         spec: session.spec,
@@ -147,15 +181,31 @@ export async function composeServerRuntime({
   files,
   drivers,
   log,
+  googleFetch,
 }: {
-  config: Pick<Config, "nativeHarness" | "computerDesktop">;
+  config: Pick<
+    Config,
+    | "nativeHarness"
+    | "computerDesktop"
+    | "householdEmails"
+    | "integrationAdmins"
+    | "localDevAuth"
+    | "production"
+  >;
   store: Store;
   files: FileSigner;
   drivers?: Partial<Record<HarnessDriverId, HarnessDriver>>;
   log?: Log;
+  /** Stands in for Google in tests. */
+  googleFetch?: typeof fetch;
 }): Promise<ServerRuntime> {
   if (!config.nativeHarness)
     throw new Error("WILDBOTS_WORKSPACE_ROOT is required when running with an in-memory database.");
+  const gaps = isolationGaps(config, store);
+  if (gaps.length)
+    throw new Error(
+      `Assistant accounts are only half set up, so WildBots will not start. ${gaps.join(" ")}`,
+    );
   let activeLog: Log = log ?? quietLog;
   const delegatingLog: Log = {
     info: (...args: Parameters<Log["info"]>) => activeLog.info(...args),
@@ -198,6 +248,8 @@ export async function composeServerRuntime({
         }
       : {}),
   };
+  // Built after the runtime, which only reports failures once turns run.
+  let signIns: ProviderAccountsService | undefined;
   const harnessRuntime = createHarnessRuntime({
     store,
     drivers: activeDrivers,
@@ -213,10 +265,16 @@ export async function composeServerRuntime({
         onHandoffChanged,
       }),
     sharedOsUser: config.nativeHarness.sharedOsUser,
+    memberOsUsers: config.nativeHarness.memberOsUsers,
+    administersSharedSignIn: sharedSignInAdmin({ store, config }),
     imageGenerationAvailable: Boolean(openAiImageKey),
     log: delegatingLog,
+    onAuthFailure: ({ credentialId }) => {
+      if (credentialId) void signIns?.confirmSignIn(credentialId);
+    },
   });
   const computer = harnessRuntime.computer!;
+  const google = createGoogleConnections(store, { fetchImpl: googleFetch });
   runtimeScope.addFinalizer(() => computer.close());
   try {
     const artifactsDir = join(config.nativeHarness.workspaceRoot, "artifacts");
@@ -230,6 +288,12 @@ export async function composeServerRuntime({
         file,
       });
     };
+    // For tools that wait for the computer or a person: the reply must still be running after it.
+    const assertReplying = (ctx: Parameters<typeof assertBotSession>[1]) => {
+      assertBotSession(store, ctx);
+      if (!harnessRuntime.turnRunning(ctx))
+        throw new Conflict("The reply that asked for this has ended.");
+    };
     const extraToolProviders: McpToolProvider[] = [
       createArtifactMcpTools({
         outputDir: artifactsDir,
@@ -239,29 +303,51 @@ export async function composeServerRuntime({
         trackPreparation: (botId, work) => harnessRuntime.trackBotWork(botId, work),
         onArtifactCreated,
       }),
-      memoryToolProvider(store.memory, (ownerId) => listOwnerPersonalBots(store, ownerId)),
+      memoryToolProvider(
+        store.memory,
+        (ownerId) => listOwnerPersonalBots(store, ownerId),
+        // Memory is read by everyone who sees the assistant, so it is written by the same rule.
+        (botId, sessionKey) =>
+          privateOwners(harnessRuntime.turnOrigin(botId, sessionKey), (id) =>
+            store.presentations.privateOwner(id),
+          ).some((owner) => owner !== store.presentations.privateOwner(botId)),
+      ),
       createTranscriptMcpTools({
         transcripts: store.transcripts,
         redact: (botId, value) => store.secrets.redactForBot(botId, value),
+        presentations: store.presentations,
+        turnOrigin: harnessRuntime.turnOrigin,
       }),
       createTaskMcpTools(store.tasks, harnessRuntime.taskSourceMessageId),
+      createReminderMcpTools({ store, config, requester: harnessRuntime.turnRequester }),
+      createListMcpTools({ store, requester: harnessRuntime.turnRequester }),
       createConfirmationMcpTools(store.confirmations, {
+        turnOrigin: harnessRuntime.turnOrigin,
         redactForBot: (botId, text) => store.secrets.redactForBot(botId, text),
       }),
       createMacMcpTools({ store, relay }),
+      createGoogleMcpTools(google),
       createVaultMcpTools({
         secrets: store.secrets,
-        assertSession: (ctx) => assertBotSession(store, ctx),
+        assertSession: assertReplying,
         browserBridge: computer.enabled ? computer.browserBridge : undefined,
         onRequestLogin: ({ origin, label, purpose, context }, signal) =>
           harnessRuntime.requestLogin({ botId: context.botId, origin, label, purpose }, signal),
-        onRequestCode: ({ site, hint, context }, signal) =>
-          harnessRuntime.requestCode({ botId: context.botId, site, hint }, signal),
+        onRequestCode: ({ origin, description, hint, context }, signal) =>
+          harnessRuntime.requestCode({ botId: context.botId, origin, description, hint }, signal),
       }),
       ...(computer.enabled
         ? [
             createComputerMcpTools({
               backend: computer.backend,
+              assertSession: assertReplying,
+              // A hostile email read by an unattended run must not be able to drive the browser.
+              lookOnly: (ctx) =>
+                ctx.scheduled === true &&
+                ctx.mayAct !== true &&
+                !ctx.shared &&
+                Boolean(ctx.ownerId) &&
+                google.connected(ctx.ownerId!).length > 0,
               onHandoffRequest: (ctx, card, signal) =>
                 computer.requestHandoff(
                   {
@@ -277,8 +363,10 @@ export async function composeServerRuntime({
         : []),
     ];
     const mcp = await createWildbotsMcpServer({
+      turnOrigin: harnessRuntime.turnOrigin,
       store,
       secrets: store.secrets,
+      turnRunning: (context) => harnessRuntime.turnRunning(context),
       onToolDispatch: ({ botId, sessionKey }) => {
         if (sessionKey) harnessRuntime.recordToolDispatch(botId, sessionKey);
       },
@@ -290,6 +378,7 @@ export async function composeServerRuntime({
           sourceSessionKey: source.sessionKey,
           targetBotId,
           message,
+          mayAct: source.mayAct === true,
         }),
       onArtifactCreated,
       ...(openAiImageKey
@@ -304,13 +393,22 @@ export async function composeServerRuntime({
       extraToolProviders,
     });
     runtimeScope.addFinalizer(() => mcp.close());
-    harnessRuntime.setDefaultMcpServers((bot) => [wildbotsServer(mcp, bot)]);
+    harnessRuntime.setDefaultMcpServers((bot) => [
+      wildbotsServer(
+        mcp,
+        bot,
+        !bot.shared && bot.ownerId ? google.connected(bot.ownerId) : undefined,
+      ),
+    ]);
     const sweptQueueItems = harnessRuntime.start();
     const providerAccounts = createProviderAccounts({
       store,
       drivers: activeDrivers,
       workspaceRoot: config.nativeHarness.workspaceRoot,
+      accounts: loginAccounts(config.nativeHarness),
       updater: createProviderUpdater(),
+      log: delegatingLog,
+      onSignedOut: signOutAlert({ store, config, drivers: activeDrivers, log: delegatingLog }),
       onChanged: (credential) =>
         void harnessRuntime.retireCredentialSessions(credential.id).catch((error: unknown) => {
           logStage(
@@ -320,6 +418,9 @@ export async function composeServerRuntime({
           );
         }),
     });
+    signIns = providerAccounts;
+    providerAccounts.startRoutineChecks();
+    runtimeScope.addFinalizer(() => providerAccounts.close());
     return {
       runtime: harnessRuntime,
       probeHarnesses: () => harnessRuntime.harnessOptions(),
@@ -331,6 +432,7 @@ export async function composeServerRuntime({
       },
       sweptQueueItems,
       providerAccounts,
+      google,
       close: async () => {
         await runtimeScope.close().catch((error: unknown) => {
           logStage(

@@ -81,6 +81,8 @@ beforeEach(() => {
       return Promise.resolve({ supported: false, canSend: false, rooms: [] }) as never;
     if (path === "/bots/shared/routine-runs")
       return Promise.resolve({ runs: [], unavailable: [] }) as never;
+    if (path === "/reminders")
+      return Promise.resolve({ you: "one", members: [], reminders: [] }) as never;
     if (path.startsWith("/bots/shared/conversation?")) {
       if (runtimeDown) return Promise.reject(new Error("The operation could not be completed"));
       return Promise.resolve(conversation) as never;
@@ -161,7 +163,9 @@ describe("setup and recovery interface", () => {
       await advance(20);
       expect(container.querySelector<HTMLElement>(".transcript")!.scrollTop).toBe(2000);
       expect(container.querySelector(".jump-latest")).toBeNull();
-      expect(api).toHaveBeenCalledWith("/bots/shared/conversation?turns=20&compactTools=1");
+      expect(api).toHaveBeenCalledWith(
+        "/bots/shared/conversation?turns=20&compactTools=1&livePreviews=1",
+      );
     } finally {
       size.mockRestore();
     }
@@ -207,8 +211,8 @@ describe("setup and recovery interface", () => {
       await renderApp();
       await changed();
       expect(paths.slice(0, 2)).toEqual([
-        "/bots/shared/conversation?turns=20&compactTools=1",
-        "/bots/shared/conversation?start=p1&compactTools=1",
+        "/bots/shared/conversation?turns=20&compactTools=1&livePreviews=1",
+        "/bots/shared/conversation?start=p1&compactTools=1&livePreviews=1",
       ]);
       const transcript = container.querySelector<HTMLElement>(".transcript")!;
       transcript.scrollTop = 300;
@@ -217,7 +221,9 @@ describe("setup and recovery interface", () => {
         (button) => button.textContent === "Show earlier messages",
       )!;
       await act(async () => earlier.click());
-      expect(paths).toContain("/bots/shared/conversation?before=p1&turns=20&compactTools=1");
+      expect(paths).toContain(
+        "/bots/shared/conversation?before=p1&turns=20&compactTools=1&livePreviews=1",
+      );
       expect(
         [...container.querySelectorAll("[data-message-id]")].map(
           (item) => (item as HTMLElement).dataset.messageId,
@@ -228,7 +234,7 @@ describe("setup and recovery interface", () => {
         "This is the start of your conversation with Shared.",
       );
       await changed();
-      expect(paths.at(-1)).toBe("/bots/shared/conversation?start=p0&compactTools=1");
+      expect(paths.at(-1)).toBe("/bots/shared/conversation?start=p0&compactTools=1&livePreviews=1");
     } finally {
       size.mockRestore();
       rects.mockRestore();
@@ -293,7 +299,9 @@ describe("setup and recovery interface", () => {
     expect(container.querySelector('[data-message-id="p1"]')).toBeNull();
     await act(async () => answer());
     await advance(0);
-    expect(paths.at(-1)).toBe("/bots/shared/conversation?start=p1&turns=20&compactTools=1");
+    expect(paths.at(-1)).toBe(
+      "/bots/shared/conversation?start=p1&turns=20&compactTools=1&livePreviews=1",
+    );
     expect(
       [...container.querySelectorAll("[data-message-id]")].map(
         (item) => (item as HTMLElement).dataset.messageId,
@@ -338,8 +346,8 @@ describe("setup and recovery interface", () => {
       await scrolled(transcript);
       await act(async () => respond());
       expect(paths).toEqual([
-        "/bots/shared/conversation?turns=20&compactTools=1",
-        "/bots/shared/conversation?start=p0&compactTools=1",
+        "/bots/shared/conversation?turns=20&compactTools=1&livePreviews=1",
+        "/bots/shared/conversation?start=p0&compactTools=1&livePreviews=1",
       ]);
       expect(container.querySelector('[data-message-id="p0"]')).not.toBeNull();
       expect(container.querySelector('[data-message-id="a2"]')).not.toBeNull();
@@ -1168,15 +1176,25 @@ it.each(["", "?bot=shared"])(
     expect(!!container.querySelector(".transcript")).toBe(!!query);
   },
 );
-it("offers a role discussion specific to an empty assistant and preserves an existing draft", async () => {
+it("offers example requests in an empty chat, adding to the draft without sending", async () => {
   conversation.messages = [];
   boot.bots[0].description = "Plan easy family dinners";
   await renderApp();
   await advance(20);
-  const button = container.querySelector<HTMLButtonElement>(".empty-state button")!;
-  expect(button.textContent).toContain(boot.bots[0].name);
-  await act(async () => button.click());
-  expect(container.querySelector("textarea")!.value).toContain("Plan easy family dinners");
+  expect(container.querySelector(".empty-state h2")!.textContent).toBe(
+    `What can ${boot.bots[0].name} help with?`,
+  );
+  expect(container.querySelector(".empty-state p")!.textContent).toBe("Plan easy family dinners");
+  const examples = [...container.querySelectorAll<HTMLButtonElement>(".empty-state button")];
+  expect(examples.map((example) => example.textContent)).toEqual([
+    "What can you help me with?",
+    "Help me plan my week.",
+    "Ask me what you need to know to help me well.",
+  ]);
+  await act(async () => examples[1]!.click());
+  expect(container.querySelector("textarea")!.value).toBe(
+    "My unsent draft\n\nHelp me plan my week.",
+  );
   expect(write).not.toHaveBeenCalledWith("/bots/shared/messages", expect.anything());
 });
 it("lets the next sign-in send after signing out while a send was unanswered", async () => {
@@ -1284,7 +1302,7 @@ describe("pushed conversation updates", () => {
     await advance(20);
     expect(FakeEventSource.created).toEqual([
       "/api/events?ping=10",
-      "/api/bots/shared/events?inflight=3&drafts=1&queue=1&ping=10",
+      "/api/bots/shared/events?inflight=3&drafts=1&queue=1&livePreviews=1&ping=10",
     ]);
     const stream = [...FakeEventSource.streams].find((stream) => stream.url.includes("/bots/"))!;
     // A change between the first read and the subscription would be lost, so connecting reloads.

@@ -103,6 +103,23 @@ struct SecureRequest: Codable, Equatable {
   var origin: String?
   var site: String?
   var hint: String?
+  /// What the assistant calls the site of a code request. The server-derived host is `site`.
+  var description: String?
+  /// The member whose task asked for a code. A login asked for by address carries it in `explicit`.
+  var requestedBy: ExplicitLoginRequest.Requester?
+  var requester: ExplicitLoginRequest.Requester? {
+    method == "vault.save_login" ? explicit?.requestedBy : requestedBy
+  }
+  func answerable(by userId: String?) -> Bool { requester == nil || requester?.id == userId }
+  /// What everyone but the requester reads in place of the form.
+  var waitingNotice: String {
+    let action = switch method {
+    case "vault.code": "enter or cancel this code"
+    case "secret": "enter or cancel this secret"
+    default: "save or cancel this login"
+    }
+    return "Waiting for \(requester?.name ?? "the household member who started this task"). Only they can \(action)."
+  }
   var backend: String?
   var displayName: String?
   var envVar: String?
@@ -745,9 +762,13 @@ struct SecureAttentionView: View {
   private var key: String { [store.scope ?? "", botId, request.id, request.secure?.binding ?? ""].joined(separator: "|") }
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      if let secure = request.secure, let explicit = secure.explicit, !explicit.answerable(by: store.bootstrap?.user.id) {
-        ExplicitLoginDetails(origin: secure.origin ?? "", request: explicit, assistantName: assistantName)
-        Text("Waiting for \(explicit.requestedBy?.name ?? "the household member who started this task"). Only they can save or cancel this login.")
+      if let secure = request.secure, !secure.answerable(by: store.bootstrap?.user.id) {
+        if let explicit = secure.explicit {
+          ExplicitLoginDetails(origin: secure.origin ?? "", request: explicit, assistantName: assistantName)
+        } else if secure.method == "vault.code" {
+          VerificationCodeDetails(request: secure)
+        }
+        Text(secure.waitingNotice)
           .font(.footnote).accessibilityIdentifier("secure.waiting")
         Text("Messages you send reach \(assistantName ?? "the assistant") after they answer.").font(.caption).foregroundStyle(.secondary)
       } else if let secure = request.secure {
@@ -760,8 +781,7 @@ struct SecureAttentionView: View {
           }
           TextField("Username or email", text: input.sendingIdentifier.map { .constant($0) } ?? $input.identifier).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("secure.identifier").disabled(input.busy || input.blocked)
         } else if secure.method == "vault.code" {
-          if let site = secure.site { Text(site).font(.subheadline.bold()) }
-          if let hint = secure.hint { Text(hint).font(.footnote) }
+          VerificationCodeDetails(request: secure)
         } else if secure.method == "secret" {
           Text(secure.envVar ?? "").font(.subheadline.bold())
           Text(secure.prompt ?? "").font(.footnote)
@@ -801,11 +821,33 @@ struct SecureAttentionView: View {
   }
   private func submit(cancel: Bool) {
     guard let api = store.api, let secure = request.secure, store.connected,
-      secure.explicit?.answerable(by: store.bootstrap?.user.id) != false else { input.clear(); return }
+      secure.answerable(by: store.bootstrap?.user.id) else { input.clear(); return }
     let binding = key, token = api.token
     input.submit(api: api, botId: botId, requestId: request.id, request: secure, key: binding, cancel: cancel, assistant: assistantName ?? "The assistant",
       current: { store.api === api && api.token == token && key == binding && !store.sessionExpired },
       refresh: { await store.refreshConversation() })
+  }
+}
+
+/// The address a code will be entered on, then the assistant's own words, labelled as such.
+struct VerificationCodeDetails: View {
+  var request: SecureRequest
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if let address = request.origin ?? request.site {
+        Text(address).font(.subheadline.bold()).textSelection(.enabled).accessibilityIdentifier("secure.codeHost")
+      }
+      if request.origin?.hasPrefix("http://") == true {
+        Text("This address does not use HTTPS.").font(.caption).foregroundStyle(.secondary)
+      }
+      if let description = request.description {
+        Text("The assistant's description: \(description)").font(.footnote).foregroundStyle(.secondary)
+          .accessibilityIdentifier("secure.codeDescription")
+      }
+      if let hint = request.hint {
+        Text("The assistant says: \(hint)").font(.footnote).foregroundStyle(.secondary)
+      }
+    }
   }
 }
 
@@ -820,12 +862,12 @@ struct ExplicitLoginDetails: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text("Save a login for \(request.label)").font(.subheadline.bold())
       LabeledContent("Address") {
         Text(origin).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("secure.origin")
       }
       Text("WildBots has not opened or checked this address." + (origin.hasPrefix("http://") ? " It does not use HTTPS." : ""))
         .font(.caption).foregroundStyle(.secondary)
+      LabeledContent("Name", value: request.label)
       LabeledContent("Asked by", value: asker)
       LabeledContent("Reason, in the assistant's words") { Text(request.purpose).font(.footnote) }
       Text("Saved in this assistant's encrypted WildBots vault until someone removes it in Logins. The assistant gets a handle and the username, never the password. WildBots fills the password only on pages at exactly this address.")
@@ -894,14 +936,13 @@ struct SettledReceiptRow: View {
 enum WaitingInput {
   static func closes(_ request: Attention, userId: String?) -> Bool {
     guard request.kind != "official" else { return false }
-    guard let requester = request.secure?.explicit?.requestedBy else { return true }
-    return requester.id == userId
+    return request.secure?.answerable(by: userId) ?? true
   }
   static func placeholder(_ conversation: Conversation?, userId: String?) -> String? {
     guard let conversation, conversation.activity.state == .blocked else { return nil }
     let requests = conversation.attention ?? []
     if requests.contains(where: { closes($0, userId: userId) }) { return "Or reply here instead…" }
-    if let owner = requests.compactMap({ $0.secure?.explicit?.requestedBy }).first {
+    if let owner = requests.compactMap({ $0.secure?.requester }).first {
       return "Your message waits for \(owner.name ?? "the person who asked")…"
     }
     return nil

@@ -58,7 +58,8 @@ enum DockItem: Hashable, Comparable {
   }
   /// What the dock says when the receipt carries no message of its own, as on the web.
   static let notAdmittedMessage = "Voice chat ended. Nothing was sent to the assistant."
-  static func decisionsLabel(_ count: Int) -> String { count == 1 ? "1 decision waiting" : "\(count) decisions waiting" }
+  /// Today's words, so the chat and Today say the same thing.
+  static func decisionsLabel(_ count: Int) -> String { count == 1 ? "1 thing needs you" : "\(count) things need you" }
 }
 
 /// The dock above the message box. Its own view, so the open conversation's changes render it and

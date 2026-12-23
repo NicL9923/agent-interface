@@ -1,5 +1,5 @@
 #!/bin/bash
-# Print the UDID of the newest-runtime iPhone simulator on a CI image; both iOS CI jobs use it.
+# Print the UDID of the newest-runtime iPhone simulator on a CI image, for ui-tests.yml.
 set -euo pipefail
 xcrun simctl list devices available --json | node -e '
 const fs = require("node:fs");

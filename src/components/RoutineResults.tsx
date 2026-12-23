@@ -1,6 +1,7 @@
 import { routeUrl } from "../shared/api";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
+import { CloseButton } from "./ui/close-button";
 import { NativeSelect } from "./ui/native-select";
 import { useState } from "react";
 import { request } from "../client-api";
@@ -9,6 +10,7 @@ import { useResource } from "../app/use-resource";
 import { FormMessage } from "./ui/form-message";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { formatWhen } from "../time";
+import { failedRoomsText } from "../shared/routine-runs";
 import { useMinute } from "./When";
 
 export function RoutineResults({
@@ -72,20 +74,14 @@ export function RoutineResults({
       aria-labelledby="routine-results-title"
       onCancel={onClose}
     >
-      <div className="panel-header flex items-start justify-between gap-3">
+      <div className="panel-header flex items-start gap-3">
+        <CloseButton label="Close routine results" onClick={onClose} />
         <h2
           id="routine-results-title"
           className="m-0 min-w-0 text-xl leading-[1.4] [overflow-wrap:anywhere]"
         >
           {routineName ? `${routineName} results` : "Routine results"}
         </h2>
-        <Button
-          className="min-h-[44px] flex-none"
-          onClick={onClose}
-          aria-label="Close routine results"
-        >
-          Close
-        </Button>
       </div>
       <p className="muted">Recent scheduled and manual runs saved by WildBots.</p>
       {error && <FormMessage tone="error">{error}</FormMessage>}
@@ -116,9 +112,12 @@ export function RoutineResults({
           Refresh results
         </Button>
       </div>
-      {selectedRun?.status === "skipped" && (
+      {selectedRun && failedRoomsText(selectedRun) && (
+        <p role="status">{failedRoomsText(selectedRun)}</p>
+      )}
+      {(selectedRun?.status === "skipped" || selectedRun?.status === "missed") && (
         <p role="status">
-          Skipped. {selectedRun.skipReason}{" "}
+          {selectedRun.status === "missed" ? "Didn't run." : "Skipped."} {selectedRun.skipReason}{" "}
           {selectedRun.nextRunAt && (
             <>Next run {formatWhen(selectedRun.nextRunAt, { inline: true, relative: false })}.</>
           )}

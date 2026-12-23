@@ -13,6 +13,8 @@ export interface McpToolContext {
   sessionKey?: string;
   /** False only for an attended WildBots chat. Omitted means unattended. */
   scheduled?: boolean;
+  /** Whether the session may fill saved logins and change things. Omitted means it may not. */
+  mayAct?: boolean;
 }
 
 export interface McpToolDefinition {
@@ -92,8 +94,11 @@ const MAX_WRITE_BYTES = 1_048_576;
 const MAX_BASE64_INPUT_CHARS = 8 * 1024 * 1024;
 
 const device = z.string().min(1).max(200).describe("A Mac's name from mac_list, or its ID.");
-const path = z.string().min(1).max(4096);
-const offset = z.number().int().min(0).optional();
+const path = z
+  .string()
+  .min(1)
+  .max(4096)
+  .describe("Absolute, ~/..., or relative to the first granted folder.");
 const macTools = new Map<
   string,
   { action: MacAction; definition: McpToolDefinition; schema: z.ZodObject }
@@ -112,7 +117,7 @@ macTool(
   "run",
   "Run a zsh command confined to the Mac's granted folders and a private temporary folder.",
   {
-    command: z.string().min(1).max(16_384),
+    command: z.string().min(1).max(16_384).describe("The zsh command, at most 16384 characters."),
     cwd: z
       .string()
       .min(1)
@@ -135,13 +140,13 @@ macTool(
   "Read a granted file as UTF-8 or base64. Returns the SHA-256 of the whole file.",
   {
     path,
-    offset,
+    offset: z.number().int().min(0).optional().describe("Byte to start at. Defaults to 0."),
     length: z.number().int().min(1).max(1_048_576).optional().describe("Defaults to 262144 bytes."),
   },
 );
 macTool("write_file", "Create or atomically replace a file in a granted folder. Up to 1 MiB.", {
   path,
-  content: z.string(),
+  content: z.string().describe("The whole file, at most 1 MiB."),
   encoding: z.enum(["utf8", "base64"]).optional().describe("Defaults to utf8."),
   expectedSha256: z
     .string()
@@ -151,7 +156,7 @@ macTool("write_file", "Create or atomically replace a file in a granted folder. 
 });
 macTool("list_dir", "List a directory in a granted folder.", {
   path: path.optional().describe("Defaults to the first granted folder."),
-  offset,
+  offset: z.number().int().min(0).optional().describe("Entries to skip. Defaults to 0."),
   limit: z.number().int().min(1).max(500).optional().describe("Defaults to 200 entries."),
 });
 macTool(
@@ -237,6 +242,7 @@ export function createMacMcpTools({
         assistantId: ctx.botId,
         ...(assistantName ? { assistantName } : {}),
         scheduled: ctx.scheduled !== false,
+        mayAct: ctx.mayAct === true,
         action,
         ...(invokeDevice === undefined ? {} : { device: invokeDevice }),
         args: actionArgs,

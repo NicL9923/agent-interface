@@ -241,9 +241,14 @@ describe("computer handoff card", () => {
 
   it("says who has control and when it is this person's turn to hand back", async () => {
     vi.mocked(api).mockResolvedValue(status({ kind: "human", name: "Jordan", mine: false }));
+    const opened = vi.fn();
+    window.addEventListener("wildbots:computer", opened);
     await render(card());
     expect(container.textContent).toContain("Jordan has control right now.");
-    expect(button("Take over").disabled).toBe(true);
+    // The card only opens the computer; taking it from someone is chosen there.
+    await click("Open computer");
+    expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({ take: false });
+    window.removeEventListener("wildbots:computer", opened);
     vi.mocked(api).mockResolvedValue(status({ kind: "human", name: "One", mine: true }));
     await render(createElement("div"));
     await render(card());
@@ -280,4 +285,17 @@ describe("computer handoff card", () => {
       "You chose Not now. Kitchen companion will continue without it.",
     );
   });
+});
+
+it("keeps another member's message from closing a code request that is not theirs", () => {
+  const code: SecureRequest = {
+    method: "vault.code",
+    epoch: "epoch",
+    sessionId: "session",
+    requestedBy: { id: "two", name: "Jordan" },
+  };
+  const request = secureRequest(code);
+  expect(messageCloses(request, "two")).toBe(true);
+  expect(messageCloses(request, "one")).toBe(false);
+  expect(waitingPlaceholder(conversation([request]), "one")).toBe("Your message waits for Jordan…");
 });

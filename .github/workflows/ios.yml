@@ -1,0 +1,75 @@
+name: iOS
+
+# Builds the app and its tests and runs the unit tests. `Checks` calls this when a change touches
+# `ios/**` or another input of the Swift tests (scripts/ci-changes.mjs). The contract and parity
+# classes must pass (ios/tools/ci-gate-tests.mjs). The other unit tests report without failing the
+# job until their flake rate here is known. UI tests and release validation stay on the Mac mini.
+#
+# `xcode-27` is a standard runner (arm64, 3 cores, 7 GB), free and unlimited for public
+# repositories. Never change it to a larger (`-large`, `-xlarge`) label: those are billed.
+# https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories
+# The image, checked 2026-12-22, has Xcode 27.0, 27.1 (its default), 27.2 and a 27.3 release
+# candidate, with matching iOS simulators:
+# https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Build and unit tests
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      # The newest final Xcode on this image. Releases are built on the Mac mini, which may be ahead.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DESTINATION: platform=iOS Simulator,OS=27.2,name=iPhone 18 Pro
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+      # No cache on purpose. The project has no third-party packages, and checkout gives every source
+      # a new modification time, so restored build products would mostly be rebuilt.
+      - name: Show the toolchain
+        run: xcodebuild -version
+      - name: Build the app and tests
+        id: build
+        run: |
+          xcodebuild build-for-testing -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
+            -destination "$DESTINATION" -derivedDataPath build/ios \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+      - name: Contract and parity tests
+        shell: bash
+        run: |
+          selection=($(node ios/tools/ci-gate-tests.mjs only))
+          xcodebuild test-without-building -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
+            -destination "$DESTINATION" -derivedDataPath build/ios -resultBundlePath build/gate.xcresult \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -collect-test-diagnostics never \
+            "${selection[@]}"
+      - name: Other unit tests (non-blocking)
+        id: rest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          skipped=($(node ios/tools/ci-gate-tests.mjs skip))
+          xcodebuild test-without-building -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
+            -destination "$DESTINATION" -derivedDataPath build/ios -resultBundlePath build/rest.xcresult \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -collect-test-diagnostics never \
+            -only-testing:AgentInterfaceTests "${skipped[@]}"
+      - name: Flag a non-blocking failure
+        if: ${{ steps.rest.outcome == 'failure' }}
+        run: echo "::warning title=iOS unit tests::Tests outside the gate failed. This does not block yet; see the result bundle."
+      - name: Keep the result bundles
+        if: ${{ failure() || steps.rest.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-unit-xcresult
+          path: build/*.xcresult
+          if-no-files-found: ignore
+          retention-days: 7

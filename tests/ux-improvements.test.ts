@@ -3,11 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import { Store } from "../src/server/store.js";
-import { createNativeVaultHandler } from "../src/server/harness/native-vault.js";
+import { createNativeVaultService } from "../src/server/harness/native-vault.js";
 import { createNativeComputerService } from "../src/server/harness/native-computer.js";
 import { botCapability } from "../src/app/harness.js";
 import { usesComputer } from "../src/components/ComputerHandoffCard.js";
 import { pinnedShortcutBots } from "../src/app/palette.js";
+import { initialPanel } from "../src/app/view.js";
 import { destinationOf } from "../src/app/worker-opens.js";
 import { ownPrompts } from "../src/app/prompt-recall.js";
 import { LARGE_PASTE_BYTES, largePasteFile } from "../src/app/large-paste.js";
@@ -16,14 +17,15 @@ import type { IntegrationRequest } from "../src/shared/integrations.js";
 import type { GroupRequest, GroupResponse } from "../src/shared/collaboration.js";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
+import { fakeDesktop } from "./helpers/fake-desktop.js";
 
 const origin = "https://app.example.invalid";
 const apps: Awaited<ReturnType<typeof createApp>>["app"][] = [];
-const cleanups: (() => void)[] = [];
+const cleanups: (() => unknown)[] = [];
 
 afterEach(async () => {
   for (const app of apps.splice(0)) await app.close();
-  for (const fn of cleanups.splice(0).reverse()) fn();
+  for (const fn of cleanups.splice(0).reverse()) await fn();
   vi.unstubAllGlobals();
 });
 
@@ -94,6 +96,11 @@ describe("UX improvement helpers", () => {
     expect(destinationOf("/?view=today")).toEqual({ view: "today" });
     expect(destinationOf("/?view=outputs")).toEqual({ view: "outputs" });
     expect(destinationOf("/?view=find")).toEqual({ view: "find" });
+    // A reconnect notification opens the model accounts.
+    expect(destinationOf("/?view=accounts")).toEqual({ view: "accounts" });
+    vi.stubGlobal("location", { origin, search: "?view=accounts" });
+    expect(initialPanel()).toEqual({ kind: "preferences", destination: { kind: "accounts" } });
+    vi.stubGlobal("location", { origin });
     expect(destinationOf("/?view=group&room=room-42")).toEqual({
       view: "group",
       roomId: "room-42",
@@ -407,14 +414,18 @@ describe("UX improvement server routes and services", () => {
       updatedAt: 1_790_000_000_000,
     };
     store.managedBots.upsertManagedBot(bot);
-    const handler = createNativeVaultHandler(store, (id) => {
-      const found = store.managedBots.getManagedBot(id);
-      if (!found) throw new Error("not found");
-      return found;
-    });
+    const handler = createNativeVaultService({
+      store,
+      requireBot: (id) => {
+        const found = store.managedBots.getManagedBot(id);
+        if (!found) throw new Error("not found");
+        return found;
+      },
+    }).handle;
 
     const added = (await handler({
       operation: "add_login",
+      canManageHousehold: true,
       profile: "b1",
       actor: "u1",
       login: {
@@ -428,6 +439,7 @@ describe("UX improvement server routes and services", () => {
 
     const updated = (await handler({
       operation: "update_login",
+      canManageHousehold: true,
       profile: "b1",
       actor: "u1",
       itemId: added.id,
@@ -438,7 +450,11 @@ describe("UX improvement server routes and services", () => {
       },
     })) as { id: string };
     expect(updated.id).toBe(added.id);
-    const overview = (await handler({ operation: "overview", profile: "b1" })) as {
+    const overview = (await handler({
+      operation: "overview",
+      profile: "b1",
+      canManageHousehold: true,
+    })) as {
       items: Array<{ id: string; label: string; identifier: string }>;
     };
     expect(overview.items[0]).toMatchObject({
@@ -447,19 +463,12 @@ describe("UX improvement server routes and services", () => {
       identifier: "new@example.com",
     });
 
-    const computer = createNativeComputerService(
-      {
-        display: ":99",
-        vncPort: 5999,
-        cdpPort: 9222,
-        geometry: "1280x800",
-        stateDirectory: "/tmp",
-      },
-      {
-        externalProcesses: true,
-        botName: (id) => (id === "b1" ? "Bot One" : id),
-      },
-    );
+    const desktop = await fakeDesktop();
+    cleanups.push(desktop.close);
+    const computer = createNativeComputerService(desktop.config, {
+      externalProcesses: desktop.external,
+      botName: (id) => (id === "b1" ? "Bot One" : id),
+    });
     const controller = new AbortController();
     const outcomePromise = computer.requestHandoff(
       { botId: "b1", sessionId: "s1", reason: "2FA prompt", whatToDo: "Enter the code" },

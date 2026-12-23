@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
+import { CloseButton } from "./ui/close-button";
 import { FormMessage } from "./ui/form-message";
 import { Icon } from "./Icon";
 import { ProviderIcon } from "./ProviderIcon";
@@ -68,16 +69,14 @@ export function UsagePanel({ bots, onClose }: { bots: Bot[]; onClose: () => void
       onCancel={onClose}
       onClose={onClose}
     >
-      <header className="usage-header flex items-start justify-between gap-3">
+      <header className="usage-header flex items-start gap-3">
+        <CloseButton label="Close usage" className="bg-surface" onClick={onClose} />
         <div>
           <p className="eyebrow">Your household's accounts</p>
           <h2 id="usage-title" className="mt-1 mb-2">
             Usage
           </h2>
         </div>
-        <Button className="icon-button" aria-label="Close usage" onClick={onClose}>
-          <Icon name="close" />
-        </Button>
       </header>
       <p className="muted usage-intro m-0 max-w-[58ch] text-sm">
         Plan limits and credits for the accounts your assistants use, as each provider reports them.

@@ -1,6 +1,7 @@
 // ActivityKit's Activity predates Sendable annotations; its update and end are safe from any task.
 @preconcurrency import ActivityKit
 import Foundation
+import UIKit
 
 struct LiveActivityStatus: Decodable {
   var available: Bool
@@ -57,13 +58,7 @@ struct LiveActivityStartRegistration: Encodable {
 
   /// An offline sign-out cannot revoke the old server session. A separate installation ID
   /// per account lets the next account register without taking over that old registration.
-  static func deviceId(for scope: String) -> String {
-    let key = "liveActivity.deviceId.\(scope)"
-    if let value = UserDefaults.standard.string(forKey: key) { return value }
-    let value = UUID().uuidString.lowercased()
-    UserDefaults.standard.set(value, forKey: key)
-    return value
-  }
+  static func deviceId(for scope: String) -> String { installId("liveActivity.deviceId.\(scope)") }
   private func statePath(scope: String) -> String {
     "/native/live-activity?deviceId=\(Self.deviceId(for: scope))"
   }
@@ -87,14 +82,14 @@ struct LiveActivityStartRegistration: Encodable {
         guard let self else { return }
         // A pushed start can land just after the app started its own, or for an account that has
         // since signed out here; either goes at once.
-        let others = self.running.filter { $0.id != activity.id }.map { (id: $0.id, scope: $0.attributes.scope) }
-        if Self.shouldEnd(scope: activity.attributes.scope, signedIn: self.signedInScope(), among: others) {
-          await activity.end(nil, dismissalPolicy: .immediate)
-          continue
-        }
-        self.observe(activity)
-        await self.register(activity)
+        _ = await self.adopt(activity, among: self.running.filter { $0.id != activity.id })
       }
+    }
+    // A launch before the first unlock can neither judge nor register what it finds.
+    NotificationCenter.default.addObserver(
+      forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in await self?.settle() }
     }
     if #available(iOS 18.0, *) {
       Task { [weak self] in
@@ -111,6 +106,30 @@ struct LiveActivityStartRegistration: Encodable {
   /// account is signed in, or when this account already has one.
   nonisolated static func shouldEnd(scope: String, signedIn: String?, among running: [(id: String, scope: String)]) -> Bool {
     signedIn != scope || running.contains { $0.scope == scope }
+  }
+  var signInAccess = SavedSignInAccess()
+  var serverHost: () -> String = { ServerAddressStore().read() }
+  /// Whether an activity of `scope` goes at once. While the sign-in cannot be read yet, only a
+  /// second one for the same account does.
+  func ends(scope: String, among others: [(id: String, scope: String)]) -> Bool {
+    if store?.scope == nil, signInAccess.unreadable(host: serverHost()) { return others.contains { $0.scope == scope } }
+    return Self.shouldEnd(scope: scope, signedIn: signedInScope(), among: others)
+  }
+  /// Ends an activity that does not belong here, and otherwise follows and registers it.
+  private func adopt(_ activity: Live, among others: [Live]) async -> Bool {
+    if ends(scope: activity.attributes.scope, among: others.map { (id: $0.id, scope: $0.attributes.scope) }) {
+      await activity.end(nil, dismissalPolicy: .immediate)
+      return false
+    }
+    observe(activity)
+    await register(activity)
+    return true
+  }
+  private func settle() async {
+    var kept: [Live] = []
+    for activity in running {
+      if await adopt(activity, among: kept) { kept.append(activity) }
+    }
   }
   /// The loaded account, or before it loads, the account the saved sign-in belongs to. Nil when
   /// nobody is signed in, when signing in, or when the session has expired (either reported or past

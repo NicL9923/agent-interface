@@ -28,7 +28,6 @@ beforeEach(async () => {
       script: "old.py",
       noAgent: false,
       contextFrom: ["self", "deleted-source"],
-      enabledToolsets: [],
     },
   ];
   save = vi.fn(async (input, id) => ({ ...input, id: id ?? "new" }));
@@ -52,7 +51,13 @@ beforeEach(async () => {
     close: async () => {},
   } as unknown as Runtime;
   ({ app } = await createApp(
-    loadConfig({ LOCAL_DEV_AUTH: "true", APP_ORIGIN: origin, APP_DATABASE: ":memory:" }),
+    // Saving a routine that runs a script needs a terminal administrator.
+    loadConfig({
+      LOCAL_DEV_AUTH: "true",
+      APP_ORIGIN: origin,
+      APP_DATABASE: ":memory:",
+      COMPUTER_TERMINAL_ADMINS: "one@localhost.invalid",
+    }),
     runtime,
     { background: false },
   ));
@@ -85,10 +90,16 @@ it("preserves unseen overrides and empty allowlists when editing or pausing", as
   expect(response.json()).toMatchObject({
     contextFrom: ["self", "deleted-source"],
     model: "retired-model",
-    enabledToolsets: [],
     script: "old.py",
   });
   expect(models).not.toHaveBeenCalled();
+});
+it("still accepts the toolsets field older iPhone builds send, and drops it", async () => {
+  for (const enabledToolsets of [null, ["web"]]) {
+    const response = await write({ ...base, enabledToolsets });
+    expect(response.statusCode).toBe(200);
+    expect(save.mock.lastCall![0]).toEqual(base);
+  }
 });
 it("accepts skill-only and script-only payloads and rejects a job with nothing to run", async () => {
   expect((await write({ ...base, prompt: "", skills: ["daily-plan"] })).statusCode).toBe(200);
@@ -109,7 +120,6 @@ it("allows explicit clears, validates chosen existing models, and never infers a
           provider: null,
           script: null,
           skills: [],
-          enabledToolsets: null,
           contextFrom: [],
         },
         "abc123",
@@ -121,7 +131,6 @@ it("allows explicit clears, validates chosen existing models, and never infers a
     provider: null,
     script: null,
     skills: [],
-    enabledToolsets: null,
     contextFrom: [],
   });
   expect(models).not.toHaveBeenCalled();

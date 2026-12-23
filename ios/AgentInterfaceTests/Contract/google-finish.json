@@ -1,0 +1,118 @@
+{
+  "request": "POST /api/google/finish",
+  "response": {
+    "configured": true,
+    "setup": {
+      "clientId": "1234-home.apps.googleusercontent.com",
+      "redirectUri": "http://127.0.0.1:3000/google/callback",
+      "steps": [
+        {
+          "title": "Make a Google Cloud project",
+          "detail": "Open the Google Cloud console and create a project. Any name works, such as WildBots home. Keep that project selected for every step below.",
+          "links": [
+            {
+              "label": "Create a project",
+              "url": "https://console.cloud.google.com/projectcreate"
+            }
+          ]
+        },
+        {
+          "title": "Turn on four services",
+          "detail": "Open each link and choose Enable.",
+          "links": [
+            {
+              "label": "Google Calendar API",
+              "url": "https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com"
+            },
+            {
+              "label": "Calendar MCP API",
+              "url": "https://console.cloud.google.com/flows/enableapi?apiid=calendarmcp.googleapis.com"
+            },
+            {
+              "label": "Gmail API",
+              "url": "https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com"
+            },
+            {
+              "label": "Gmail MCP API",
+              "url": "https://console.cloud.google.com/flows/enableapi?apiid=gmailmcp.googleapis.com"
+            }
+          ]
+        },
+        {
+          "title": "Describe the app",
+          "detail": "Under Branding, enter an app name and your email address. Under Audience, choose External. Choose Internal only if everyone here uses the same Google Workspace.",
+          "links": [
+            {
+              "label": "Branding",
+              "url": "https://console.cloud.google.com/auth/branding"
+            },
+            {
+              "label": "Audience",
+              "url": "https://console.cloud.google.com/auth/audience"
+            }
+          ]
+        },
+        {
+          "title": "Add the read-only permissions",
+          "detail": "Under Data access, choose Add or remove scopes, paste these lines, then Update and Save.",
+          "links": [
+            {
+              "label": "Data access",
+              "url": "https://console.cloud.google.com/auth/scopes"
+            }
+          ],
+          "copy": {
+            "label": "Copy permissions",
+            "text": "https://www.googleapis.com/auth/calendar.calendarlist.readonly\nhttps://www.googleapis.com/auth/calendar.events.readonly\nhttps://www.googleapis.com/auth/gmail.readonly"
+          }
+        },
+        {
+          "title": "Publish the app",
+          "detail": "Under Audience, choose Publish app until it says In production. Left in Testing, Google signs everyone out every 7 days. A household doesn't need Google's review: each person sees a warning that Google hasn't verified the app, chooses Advanced, then continues.",
+          "links": [
+            {
+              "label": "Audience",
+              "url": "https://console.cloud.google.com/auth/audience"
+            }
+          ]
+        },
+        {
+          "title": "Create the client",
+          "detail": "Create a client of type Web application. Tick Use this client for an AI-powered agent. Under Authorized redirect URIs, add this exact address.",
+          "links": [
+            {
+              "label": "Create a client",
+              "url": "https://console.cloud.google.com/auth/clients/create"
+            }
+          ],
+          "copy": {
+            "label": "Copy redirect address",
+            "text": "http://127.0.0.1:3000/google/callback"
+          }
+        },
+        {
+          "title": "Enter the client ID and secret below",
+          "detail": "Google shows the secret only once, so copy it straight away."
+        }
+      ]
+    },
+    "hasPersonalAssistant": true,
+    "services": [
+      {
+        "service": "calendar",
+        "name": "Google Calendar",
+        "access": "Reads your calendars and events. It can't add, change or delete anything.",
+        "status": "not_connected"
+      },
+      {
+        "service": "gmail",
+        "name": "Gmail",
+        "access": "Reads your email. It can't send, change or delete anything.",
+        "status": "connected",
+        "account": "one@gmail.example",
+        "detail": "Google will sign this out in 7 days. A household administrator can stop that by publishing the Google app."
+      }
+    ],
+    "message": "Gmail is connected as one@gmail.example."
+  }
+}

@@ -1,6 +1,21 @@
 import XCTest
 
 @MainActor final class AccessibilityAuditTests: XCTestCase {
+  /// Whether `label` is the fixture chat's one timestamp, the welcome message's
+  /// `2026-09-30T12:30:00Z` (DebugFixtures), as the app writes it: on a 12-hour or a 24-hour clock, or,
+  /// once that year is past, as the date with its year.
+  private static func isFixtureChatTime(_ label: String) -> Bool {
+    let sent = Date(timeIntervalSince1970: 1_790_771_400)
+    let written = ["MMM d, HH:mm", "MMM d, h:mm a", "MMM d, yyyy"].map { format in
+      let formatter = DateFormatter()
+      formatter.locale = Locale(identifier: "en_US_POSIX")
+      formatter.dateFormat = format
+      return formatter.string(from: sent)
+    }
+    // Systems put a narrow or non-breaking space before AM and PM.
+    return written.contains(label.replacingOccurrences(of: "\u{202F}", with: " ").replacingOccurrences(of: "\u{00A0}", with: " "))
+  }
+
   private func audit(_ app: XCUIApplication, screen: String, deferredContrast: String? = nil) throws {
     // Report every issue on this screen together. Keep navigation assertions fail-fast.
     let previous = continueAfterFailure
@@ -49,6 +64,7 @@ import XCTest
       // testHomeSummaryAndTodayHeadingScaleWithDynamicType checks their rendered growth
       // and visibility after scrolling. Keep clipping and all other audits active.
       case ("today", .dynamicType, "Since you were away", _),
+           ("today", .dynamicType, "Tasks", _),
            ("today", .dynamicType, _, "todayRecapSince"):
         return ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
       // #412: Today heading and notice scaling remain under investigation.
@@ -56,7 +72,8 @@ import XCTest
            ("today", .dynamicType, "Your assistants, at a glance", _),
            ("today", .dynamicType, "More results are waiting. Mark this page caught up to see them.", _): return true
       // #412: chat heading and timestamp still report partial scaling.
-      case ("chat", .dynamicType, "Ranch hand", _), ("chat", .dynamicType, "Sep 30, 07:30", _): return true
+      case ("chat", .dynamicType, "Ranch hand", _): return true
+      case ("chat", .dynamicType, _, _) where Self.isFixtureChatTime(label): return true
       // #412: system toolbar Done still reports contrast and partial scaling.
       case ("details", .contrast, _, "closeBotProfile"), ("details", .dynamicType, _, "closeBotProfile"): return true
       default:
@@ -68,7 +85,7 @@ import XCTest
 
   func testHomeSummaryAndTodayHeadingScaleWithDynamicType() throws {
     continueAfterFailure = false
-    func heights(_ size: String) -> (summary: CGFloat, heading: CGFloat, timestamp: CGFloat) {
+    func heights(_ size: String) -> (summary: CGFloat, tasks: CGFloat, heading: CGFloat, timestamp: CGFloat) {
       let app = XCUIApplication()
       app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
       app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
@@ -82,7 +99,14 @@ import XCTest
       XCTAssertTrue(summary.waitForExistence(timeout: 5))
       let summaryHeight = summary.frame.height
       app.buttons["openToday"].tapWhenReady()
-      app.buttons["1 recap result"].tapWhenReady()
+      let results = app.buttons["1 new result"]
+      XCTAssertTrue(results.waitForFrame())
+      let tasks = app.staticTexts["Tasks"].firstMatch
+      for _ in 0..<4 where !tasks.hasFrame { app.swipeUp() }
+      XCTAssertTrue(tasks.hasFrame, app.debugDescription)
+      let tasksHeight = tasks.frame.height
+      for _ in 0..<4 where !results.canTap { app.swipeDown() }
+      results.tapWhenReady()
       let heading = app.staticTexts["Since you were away"].firstMatch
       XCTAssertTrue(heading.waitForFrame())
       heading.waitForStableFrame()
@@ -98,12 +122,13 @@ import XCTest
       evidence.name = "Today recap at \(size)"
       evidence.lifetime = .keepAlways
       add(evidence)
-      return (summaryHeight, frame.height, timeFrame.height)
+      return (summaryHeight, tasksHeight, frame.height, timeFrame.height)
     }
     let normal = heights("UICTContentSizeCategoryL")
     let largest = heights("UICTContentSizeCategoryAccessibilityXXXL")
     XCTAssertGreaterThan(normal.summary, 0)
     XCTAssertGreaterThan(largest.summary, normal.summary, "The shared assistant summary must grow with Dynamic Type")
+    XCTAssertGreaterThan(largest.tasks, normal.tasks * 2, "The Tasks heading must grow with Dynamic Type")
     XCTAssertGreaterThan(normal.heading, 0)
     XCTAssertGreaterThan(largest.heading, normal.heading * 2.5, "The recap heading must grow beyond a two-line wrap")
     XCTAssertGreaterThan(normal.timestamp, 0)
@@ -132,11 +157,11 @@ import XCTest
     app.buttons["openToday"].tap()
     XCTAssertTrue(app.buttons["refreshToday"].waitForExistence(timeout: 10))
     // The toolbar appears before the overview loads. Audit the populated summary.
-    XCTAssertTrue(app.buttons["1 recap result"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["1 new result"].waitForExistence(timeout: 10))
     XCTAssertFalse(app.staticTexts["All clear"].exists)
-    XCTAssertTrue(app.staticTexts["0 decisions"].exists)
+    XCTAssertTrue(app.staticTexts["0 things need you"].exists)
     XCTAssertTrue(app.staticTexts["0 follow-ups due"].exists)
-    XCTAssertTrue(app.buttons["1 recap result"].isEnabled)
+    XCTAssertTrue(app.buttons["1 new result"].isEnabled)
     let summary = XCTAttachment(screenshot: app.screenshot())
     summary.name = "Today at accessibility XL"
     summary.lifetime = .keepAlways

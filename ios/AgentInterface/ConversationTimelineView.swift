@@ -334,15 +334,23 @@ extension ConversationView {
           .accessibilityElement(children: .combine).accessibilityIdentifier("conversationNotLoaded")
       } else { ProgressView("Opening your conversation…").frame(maxWidth: .infinity).padding(40) }
     } else if store.transcript?.messages.isEmpty == true && [.idle, .done].contains(store.activity) {
-      let description = bot.description.flatMap { $0.isEmpty ? nil : $0 } ?? "Tell \(bot.name) what you need help with."
+      let description = bot.description.flatMap { $0.isEmpty ? nil : $0 } ?? "Tap an example or type your own."
       VStack(spacing: 14) {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 112, name: bot.name, forceReducedMotion: true)
-        Text("Start with \(bot.name)'s role").font(.title2.bold())
+        Text("What can \(bot.name) help with?").font(.title2.bold())
         Text(description).foregroundStyle(.secondary)
-        Button("Discuss \(bot.name)'s role") {
-          store.editComposer { $0.text = RoleDiscussion.draft(appendingTo: $0.text, description: bot.description) }
-          composerFocused = true
-        }.buttonStyle(.bordered).disabled(!store.draftReady)
+        VStack(spacing: 8) {
+          ForEach(Array(ExampleRequest.all.enumerated()), id: \.offset) { index, example in
+            Button {
+              store.editComposer { $0.text = ExampleRequest.draft(adding: example, to: $0.text) }
+              composerFocused = true
+            } label: {
+              Text(example).frame(minHeight: 30)
+            }.buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.regular).disabled(!store.draftReady)
+              .accessibilityHint("Adds this to your message without sending it.")
+              .accessibilityIdentifier("exampleRequest.\(index)")
+          }
+        }
         if !store.supports(.chat) { Text(store.reason(.chat)).font(.footnote).foregroundStyle(.secondary) }
       }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 36).id("welcome")
     }
@@ -684,6 +692,7 @@ struct TranscriptUndoToast: View {
   var body: some View {
     UndoToastView(toast: toast, undo: { if let change = queue.undo(toast.id) { undo(change) } },
       dismiss: { queue.expire(toast.id) })
+      .endsWithTheAccount($queue)
       .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
       .task(id: toast.id) {
         AccessibilityNotification.Announcement(toast.announcement(voiceOver: voiceOver)).post()
@@ -1077,12 +1086,17 @@ enum ActivitySentence {
   }
 }
 
-/// What the "Discuss role" button adds to the draft. It appends, so typed text is kept, as on the web.
-enum RoleDiscussion {
-  static func draft(appendingTo text: String, description: String?) -> String {
-    let role = description.flatMap { $0.isEmpty ? nil : ": \($0)" } ?? ". Ask me what I need help with and how I like to work"
-    let line = "Let's discuss your role\(role)."
-    return text.isEmpty ? line : "\(text)\n\n\(line)"
+/// A few things to ask first. Tapping one fills the message box, so it can be changed before sending.
+enum ExampleRequest {
+  static let all = [
+    "What can you help me with?",
+    "Help me plan my week.",
+    "Ask me what you need to know to help me well.",
+  ]
+  /// Typed text is kept, with the example on its own paragraph after it, as on the web.
+  static func draft(adding example: String, to text: String) -> String {
+    let typed = String(text.reversed().drop(while: \.isWhitespace).reversed())
+    return typed.isEmpty ? example : "\(typed)\n\n\(example)"
   }
 }
 

@@ -26,7 +26,7 @@ styles, and conductor work across every shape.
 
 The 31 shapes drawn for this app include the 18 Classic outlines in
 `src/components/avatar-shapes.ts` and 13 object, creature, and seasonal definitions that use the
-same Open Bot Avatar format and pass its strict validator (`avatar-validate.ts --strict`). TARS is
+same Open Bot Avatar format and pass the upstream project's strict validator. TARS is
 four slabs mid-stride; Rocky is a rock carapace on four legs with a fifth limb raised for a fist
 bump.
 
@@ -64,8 +64,8 @@ draws the shape's outline path directly.
 ## Adding a shape
 
 1. Author the JSON in the
-   [Open Bot Avatar editor](https://dominikscholz.github.io/open-bot-avatar/) or by hand and run
-   `avatar-validate.ts --strict`.
+   [Open Bot Avatar editor](https://dominikscholz.github.io/open-bot-avatar/) or by hand and pass
+   that project's strict validator.
 2. Save it to `.agents/tools/avatar-shapes/definitions/<id>.json` and add it to `manifest.json`.
 3. Run `npm install --no-save paper@0.12.18`, then `node .agents/tools/avatar-shapes.mjs`.
 4. Add the ID to `avatarShapeGroups` in `src/shared/types.ts` and resolve compiler errors.

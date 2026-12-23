@@ -3,9 +3,10 @@ import UniformTypeIdentifiers
 
 final class ShareViewController: UIViewController {
   private let status = UILabel()
-  private let picker = UIButton(type:.system)
-  private let summarize = UIButton(type: .system)
-  private let save = UIButton(type:.system)
+  private let names = UILabel()
+  private let picker = UIButton(configuration: .tinted())
+  private let summarize = UIButton(configuration: .plain())
+  private let save = UIBarButtonItem(title: "Save", style: .done, target: nil, action: nil)
   private var selectedBotId: String?
   private var context: ShareContext?
   private var text = ""
@@ -13,27 +14,73 @@ final class ShareViewController: UIViewController {
   private var files: [String] = []
   private let captureId = UUID().uuidString.lowercased()
   private var loading = true
+  private var choices: UserDefaults? { UserDefaults(suiteName: ShareInbox.group) }
+  private func lastBotKey(_ scope: String) -> String { "share.lastBot.\(scope)" }
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .systemBackground
-    status.numberOfLines = 0
-    status.text = "Preparing a draft…"
-    let title = UILabel(); title.text = "Share with an assistant"; title.font = .preferredFont(forTextStyle: .title2)
-    summarize.isHidden = true
-    summarize.setTitle("Summarize snippet on device", for: .normal)
-    summarize.addTarget(self, action: #selector(toggleSummarize), for: .touchUpInside)
+    // Cancel and Save stay in the bar, where large text cannot push them off the screen.
+    let bar = UINavigationBar()
+    let item = UINavigationItem(title: "Share")
+    item.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancelShare))
+    save.target = self
+    save.action = #selector(saveDraft)
     save.isEnabled = false
-    save.setTitle("Save draft", for: .normal); save.addTarget(self, action: #selector(saveDraft), for: .touchUpInside)
-    let cancel = UIButton(type: .system); cancel.setTitle("Cancel", for: .normal); cancel.addTarget(self, action: #selector(cancelShare), for: .touchUpInside)
-    let stack = UIStackView(arrangedSubviews: [title, status, picker, summarize, save, cancel]); stack.axis = .vertical; stack.spacing = 20; stack.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(stack)
-    NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.leadingAnchor,constant:24), stack.trailingAnchor.constraint(equalTo:view.safeAreaLayoutGuide.trailingAnchor,constant:-24),stack.topAnchor.constraint(equalTo:view.safeAreaLayoutGuide.topAnchor,constant:24)])
+    item.rightBarButtonItem = save
+    bar.items = [item]
+    for label in [status, names] {
+      label.numberOfLines = 0
+      label.font = .preferredFont(forTextStyle: .body)
+      label.adjustsFontForContentSizeCategory = true
+    }
+    names.textColor = .secondaryLabel
+    status.text = "Preparing a draft…"
+    picker.configuration?.title = "Choose an assistant"
+    summarize.configuration?.title = "Summarize snippet on device"
+    for button in [picker, summarize] {
+      button.configuration?.titleLineBreakMode = .byWordWrapping
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    }
+    summarize.isHidden = true
+    summarize.addTarget(self, action: #selector(toggleSummarize), for: .touchUpInside)
+    let stack = UIStackView(arrangedSubviews: [picker, status, names, summarize])
+    stack.axis = .vertical
+    stack.spacing = 20
+    let scroll = UIScrollView()
+    for child in [bar, scroll, stack] { child.translatesAutoresizingMaskIntoConstraints = false }
+    view.addSubview(bar)
+    view.addSubview(scroll)
+    scroll.addSubview(stack)
+    let safe = view.safeAreaLayoutGuide
+    NSLayoutConstraint.activate([
+      bar.topAnchor.constraint(equalTo: safe.topAnchor),
+      bar.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: bar.bottomAnchor),
+      scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+      scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 20),
+      stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+      stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 20),
+      stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -20),
+    ])
     context = ShareInbox.context()
-    picker.setTitle("Choose an assistant",for:.normal)
     picker.showsMenuAsPrimaryAction = true
-    picker.menu = UIMenu(children:(context?.bots ?? []).map { bot in UIAction(title:bot.name) { [weak self] _ in self?.selectedBotId=bot.id;self?.picker.setTitle(bot.name,for:.normal) } })
+    picker.menu = UIMenu(children: (context?.bots ?? []).map { bot in UIAction(title: bot.name) { [weak self] _ in self?.choose(bot) } })
+    if let context, let bot = context.preselected(lastUsed: choices?.string(forKey: lastBotKey(context.scope))) { choose(bot) }
     Task { await prepare() }
   }
+  private func choose(_ bot: ShareContext.Assistant) {
+    selectedBotId = bot.id
+    picker.configuration?.title = "To \(bot.name)"
+  }
+  /// Shows a change in status and reads it out to VoiceOver.
+  private func say(_ message: String) {
+    status.text = message
+    UIAccessibility.post(notification: .announcement, argument: message)
+  }
+  private var nextStep: String { "Save, then open WildBots. Nothing is sent until you send it." }
   private func prepare() async {
     do {
       guard context != nil, let root = ShareInbox.root else { throw CocoaError(.fileNoSuchFile) }
@@ -57,7 +104,8 @@ final class ShareViewController: UIViewController {
           loaded,
           fileType: fileType,
           isImage: fileType.conforms(to: .image),
-          index: files.count + 1,
+          suggestedName: provider.suggestedName,
+          taken: files,
           directory: directory
         )
         files.append(name)
@@ -67,26 +115,29 @@ final class ShareViewController: UIViewController {
       save.isEnabled = true
       summarize.isHidden = !(OnDeviceIntelligence.isAvailable && text.count >= 240)
       let ready = files.isEmpty ? "Ready to save." : "\(files.count) \(files.count == 1 ? "attachment" : "attachments") ready."
-      status.text = "\(ready) Save, then open WildBots to review your draft. Nothing is sent automatically."
+      names.text = files.joined(separator: "\n")
+      say("\(ready) \(nextStep)")
     } catch {
       if let root = ShareInbox.root { try? FileManager.default.removeItem(at: root.appendingPathComponent(captureId, isDirectory: true)) }
       save.isEnabled = false
-      status.text = context == nil ? "Open WildBots and sign in before sharing." : "Could not prepare this share. Use a webpage, photo, PDF, or text, up to 10 items and 20 MB per file." }
+      say(context == nil ? "Open WildBots and sign in before sharing." : "Could not prepare this share. Use a webpage, photo, PDF, or text, up to 10 items and 20 MB per file.") }
   }
   /// A shared item as plain values, read where the provider delivers it: the item itself cannot cross to the main actor.
-  private enum Loaded: Sendable { case url(URL), text(String), png(Data), data(Data) }
+  private enum Loaded: Sendable { case url(URL), text(String), image(Data), data(Data) }
   /// Reads, prepares, and atomically writes a shared attachment off the main actor, keeping security-scoped access tightly around the read.
   private nonisolated static func stageAttachment(
     _ loaded: Loaded,
     fileType: UTType,
     isImage: Bool,
-    index: Int,
+    suggestedName: String?,
+    taken: [String],
     directory: URL
   ) async throws -> String {
     try await Task.detached(priority: .userInitiated) {
       let maxBytes = ShareImage.maxUploadBytes
       var data: Data
       var ext: String
+      var suggested = suggestedName
       switch loaded {
       case .text:
         throw CocoaError(.fileReadUnknown)
@@ -97,13 +148,17 @@ final class ShareViewController: UIViewController {
           throw CocoaError(.fileReadTooLarge)
         }
         data = try Data(contentsOf: url)
+        suggested = url.lastPathComponent
         ext = url.pathExtension.isEmpty ? fileType.preferredFilenameExtension ?? "bin" : url.pathExtension
-      case .png(let png):
-        data = png
-        ext = "png"
+      case .image(let encoded):
+        data = encoded
+        ext = fileType.preferredFilenameExtension ?? "bin"
       case .data(let bytes):
         data = bytes
-        ext = fileType.preferredFilenameExtension ?? "bin"
+        // A .csv handed over as bytes stays a .csv.
+        let own = (suggestedName as NSString?)?.pathExtension ?? ""
+        ext = !own.isEmpty && UTType(filenameExtension: own)?.conforms(to: fileType) == true
+          ? own : fileType.preferredFilenameExtension ?? "bin"
       }
       guard data.count <= maxBytes else { throw CocoaError(.fileReadTooLarge) }
       if isImage {
@@ -111,19 +166,20 @@ final class ShareViewController: UIViewController {
         data = prepared.data
         ext = prepared.ext
       }
-      let name = "shared-\(index).\(ext)"
+      let name = ShareInbox.fileName(suggested, ext: ext, index: taken.count + 1, taken: taken)
       try data.write(to: directory.appendingPathComponent(name), options: .atomic)
       return name
     }.value
   }
   private func load(_ provider: NSItemProvider, _ type: String) async throws -> Loaded {
-    try await withCheckedThrowingContinuation { continuation in provider.loadItem(forTypeIdentifier:type, options:nil) { item,error in
+    let types = provider.registeredTypeIdentifiers
+    return try await withCheckedThrowingContinuation { continuation in provider.loadItem(forTypeIdentifier:type, options:nil) { item,error in
       if let error { continuation.resume(throwing:error); return }
       switch item {
       case let url as URL: continuation.resume(returning:.url(url))
       case let string as String: continuation.resume(returning:.text(string))
       case let image as UIImage:
-        if let png = image.pngData() { continuation.resume(returning:.png(png)) } else { continuation.resume(throwing:CocoaError(.fileReadUnknown)) }
+        if let encoded = ShareImage.encode(image, registeredTypes: types) { continuation.resume(returning:.image(encoded)) } else { continuation.resume(throwing:CocoaError(.fileReadUnknown)) }
       case let bytes as Data: continuation.resume(returning:.data(bytes))
       default: continuation.resume(throwing:CocoaError(.fileReadUnknown))
       }
@@ -134,13 +190,13 @@ final class ShareViewController: UIViewController {
     if let original = originalText {
       text = original
       originalText = nil
-      summarize.setTitle("Summarize snippet on device", for: .normal)
-      status.text = "Restored original text. Save, then open WildBots to review your draft."
+      summarize.configuration?.title = "Summarize snippet on device"
+      say("Restored original text. \(nextStep)")
       return
     }
     let source = text
     summarize.isEnabled = false
-    status.text = "Summarizing on device…"
+    say("Summarizing on device…")
     Task { @MainActor [weak self] in
       let summary = await OnDeviceIntelligence.summarizeSharedSnippet(source)
       guard let self else { return }
@@ -148,22 +204,27 @@ final class ShareViewController: UIViewController {
       if let summary {
         self.originalText = source
         self.text = summary
-        self.summarize.setTitle("Restore original text", for: .normal)
-        self.status.text = "Summary ready. Save, then open WildBots to review your draft."
+        self.summarize.configuration?.title = "Restore original text"
+        self.say("Summary ready. \(self.nextStep)")
       } else {
-        self.status.text = "Kept original text. Save, then open WildBots to review your draft."
+        self.say("Kept original text. \(self.nextStep)")
       }
     }
   }
   @objc private func saveDraft() {
     guard !loading, let context, ShareInbox.context()?.scope == context.scope, let root = ShareInbox.root else {
-      status.text = "Open WildBots and sign in again before saving this share."
+      say("Open WildBots and sign in again before saving this share.")
       save.isEnabled = false
       return
     }
-    let capture = SharedCapture(id:captureId,scope:context.scope,botId:selectedBotId,text:text,files:files,createdAt:Date())
-    do { try JSONEncoder().encode(capture).write(to:root.appendingPathComponent(captureId + ".json"),options:.atomic);extensionContext?.completeRequest(returningItems:nil) }
-    catch { status.text = "Could not save this draft. Try again." }
+    var capture = SharedCapture(id:captureId,scope:context.scope,botId:selectedBotId,text:text,files:files,createdAt:Date())
+    capture.addsToDraft = selectedBotId != nil ? true : nil
+    do {
+      try JSONEncoder().encode(capture).write(to:root.appendingPathComponent(captureId + ".json"),options:.atomic)
+      if let selectedBotId { choices?.set(selectedBotId, forKey: lastBotKey(context.scope)) }
+      extensionContext?.completeRequest(returningItems:nil)
+    }
+    catch { say("Could not save this draft. Try again.") }
   }
   @objc private func cancelShare() {
     if let root = ShareInbox.root { try? FileManager.default.removeItem(at:root.appendingPathComponent(captureId)) }

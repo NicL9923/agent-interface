@@ -1,4 +1,4 @@
-import type { RoutineResult } from "./collaboration.js";
+import type { FailedRoom, RoutineResult } from "./collaboration.js";
 import type { Message, Preferences } from "./types.js";
 
 /**
@@ -32,6 +32,7 @@ export interface RoutineRun {
   error?: string;
   preview?: string;
   previewOnly: boolean;
+  failedRooms?: FailedRoom[];
 }
 export interface RoutineRunPage {
   runs: RoutineRun[];
@@ -60,6 +61,7 @@ export function routineRun(
     error: result.error,
     preview: result.preview,
     previewOnly: result.previewOnly,
+    failedRooms: result.failedRooms,
   };
 }
 
@@ -67,9 +69,18 @@ export function routineRun(
 export const runTime = (run: Pick<RoutineRun, "startedAt" | "finishedAt">) =>
   Date.parse(run.startedAt ?? run.finishedAt ?? "");
 
+/** What a run says about group chats it could not post to. */
+export const failedRoomsText = (run: Pick<RoutineRun, "failedRooms">) =>
+  run.failedRooms?.length
+    ? `Couldn't post to ${run.failedRooms.map((room) => room.name).join(", ")}.`
+    : undefined;
+
+type Delivered = Pick<RoutineRun, "status" | "deliveryFailed" | "failedRooms">;
+
 /** The words that go with the status dot, so the dot never carries meaning alone. */
-export function runStatusLabel(run: Pick<RoutineRun, "status" | "deliveryFailed">) {
+export function runStatusLabel(run: Delivered) {
   if (run.status === "succeeded" && run.deliveryFailed) return "Finished, not delivered";
+  if (run.status === "succeeded" && run.failedRooms?.length) return "Finished, group post failed";
   return {
     succeeded: "Succeeded",
     failed: "Failed",
@@ -81,8 +92,10 @@ export function runStatusLabel(run: Pick<RoutineRun, "status" | "deliveryFailed"
   }[run.status];
 }
 /** The dot's color class: a delivery failure warns like a run that needs a look. */
-export const runTone = (run: Pick<RoutineRun, "status" | "deliveryFailed">) =>
-  run.status === "succeeded" && run.deliveryFailed ? "warning" : run.status;
+export const runTone = (run: Delivered) =>
+  run.status === "succeeded" && (run.deliveryFailed || run.failedRooms?.length)
+    ? "warning"
+    : run.status;
 
 /** Whether this person hid a routine's runs from its assistant's chat. Shown by default. */
 export const runsHidden = (
@@ -240,6 +253,8 @@ export function deliveredRuns(runs: RoutineRun[], messages: DeliveredRunMessage[
     if (best) claimed.add(best.id);
   }
 
+  // The chat has the message, but only the run says which group chats missed it.
+  for (const run of runs) if (run.failedRooms?.length) claimed.delete(run.id);
   return claimed;
 }
 

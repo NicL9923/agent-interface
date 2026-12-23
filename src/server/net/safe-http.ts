@@ -713,7 +713,7 @@ export function createSafeOutboundFetch(
               const response = new Response(body, { status, headers });
               done(() => resolve(response));
             } catch (error) {
-              done(() => reject(error));
+              done(() => reject(error as Error));
             }
           });
         },

@@ -68,6 +68,22 @@ import XCTest
     XCTAssertEqual(control.items.map(\.id), ["a"])
     XCTAssertNil(control.error)
   }
+  func testClearAllAndResumeLeaveAnotherMembersPrivateMessage() async throws {
+    let decoded = try JSONDecoder().decode(
+      BotQueue.self,
+      from: Data(#"{"items":[{"id":"a","text":"Mine"},{"id":"b","text":"Private","restricted":true}]}"#.utf8))
+    XCTAssertEqual(MessageQueueRules.changeable(decoded.items).map(\.id), ["a"])
+    XCTAssertEqual(MessageQueueRules.clearTitle(decoded.items), "Clear 1 queued message?")
+    let server = FakeServer { _ in
+      FakeServer.Reply(status: 200, body: #"{"items":[{"id":"b","text":"Private","restricted":true}]}"#)
+    }
+    let control = MessageQueueController()
+    control.items = decoded.items
+    let ok = await control.clearAll(server.api(), botId: "ranch")
+    XCTAssertTrue(ok)
+    XCTAssertEqual(server.requests.compactMap { $0.url?.lastPathComponent }, ["a"])
+    XCTAssertEqual(control.items.map(\.id), ["b"])
+  }
   func testMoveQueuedMessageToDraftAppendsTextAndDeduplicatesAttachments() {
     let store = AppStore()
     store.selectedBotId = "ranch"
@@ -82,4 +98,28 @@ import XCTest
     XCTAssertEqual(store.draft.text, "Existing draft\n\nQueued follow-up")
     XCTAssertEqual(store.draft.attachments.map(\.id), ["f1", "f2"])
   }
+  func testPausedQueueSaysWhyAndClearsOnceSent() async {
+    let server = FakeServer { request in
+      let items = #"[{"id":"a","text":"Message a"}]"#
+      return request.httpMethod == "POST"
+        ? FakeServer.Reply(status: 200, body: #"{"items":[]}"#)
+        : FakeServer.Reply(status: 200, body: #"{"items":\#(items),"paused":"failures"}"#)
+    }
+    let control = MessageQueueController()
+    let api = server.api()
+    await control.load(api, botId: "ranch")
+    XCTAssertEqual(MessageQueueRules.pausedText(control.paused), "Paused because the last two replies failed.")
+    await control.change(api, botId: "ranch", done: "Sending the message now.") { try await api.sendQueuedNow("ranch", "a") }
+    XCTAssertNil(control.paused)
+    XCTAssertEqual(server.requests.last?.url?.lastPathComponent, "send-now")
+  }
+  func testPauseAndSendWordsMatchWeb() {
+    XCTAssertNil(MessageQueueRules.pausedText(nil))
+    XCTAssertEqual(MessageQueueRules.pausedText("interrupted"), "Paused because the last reply was interrupted.")
+    XCTAssertEqual(MessageQueueRules.pausedText("something-newer"), "Paused.")
+    XCTAssertEqual(MessageQueueRules.sendLabel(active: false, alreadyNext: false), "Send now")
+    XCTAssertEqual(MessageQueueRules.sendLabel(active: true, alreadyNext: false), "Send next")
+    XCTAssertEqual(MessageQueueRules.sendLabel(active: true, alreadyNext: true), "Next up")
+  }
+
 }

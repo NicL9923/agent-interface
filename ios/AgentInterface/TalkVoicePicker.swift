@@ -94,7 +94,7 @@ private struct VoiceChoice: Decodable { var voice: String }
     playing = voice
     sample = Task {
       do {
-        let data = try await api.data(path: TalkVoice.samplePath(voice), authenticated: false)
+        let data = try await api.file(TalkVoice.samplePath(voice), authenticated: false)
         guard generation == run else { return }
         let value = try AVAudioPlayer(data: data)
         let session = AVAudioSession.sharedInstance()

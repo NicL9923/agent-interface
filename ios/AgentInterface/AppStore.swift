@@ -9,7 +9,11 @@ import CryptoKit
 /// extensions; stored properties stay here because Swift keeps them in the class body.
 @MainActor @Observable
 final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding {
-  var host = UserDefaults.standard.string(forKey: DeviceDefaults.host) ?? ""
+  var host = ServerAddressStore().read()
+  @ObservationIgnored var serverAddress = ServerAddressStore()
+  @ObservationIgnored var signInAccess = SavedSignInAccess()
+  /// The device has not been unlocked since it restarted, so the saved sign-in cannot be read yet.
+  var awaitingUnlock = false
   var api: APIClient? {
     didSet {
       oldValue?.onSessionExpired = nil
@@ -193,10 +197,16 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   }
   var routineResult: RoutineResultDestination?
   var todayRequest: UUID?
+  /// Set by a reconnect notification, which opens Model accounts.
+  var modelAccountsRequested = false
   /// Opens Search & Saved (from Quick Actions or Spotlight).
   var searchRequest: UUID?
   /// Opens Search & Saved directly on the Saved tab (from Spotlight).
   var savedRequest: UUID?
+  /// Opens Automations, Outputs and Lists, as a link in a reply names them.
+  var automationsRequest: UUID?
+  var outputsRequest: UUID?
+  var listsRequest: UUID?
   /// Opens a specific group chat room (from Spotlight or deep link).
   var openGroupRoomId: String?
   /// A voice message to start in this assistant's chat, from the Talk to assistant control.
@@ -344,6 +354,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     super.init()
     uploads.store = self
     observeMemoryWarnings()
+    observeFirstUnlock()
     if Self.shouldHydrateBootSnapshotOnInit {
       hydrateBootSnapshotSynchronously()
     }
@@ -369,6 +380,13 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     if hydrateBootSnapshot {
       hydrateBootSnapshotSynchronously()
     }
+  }
+  private func observeFirstUnlock() {
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(unlocked), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+  }
+  @objc private func unlocked() {
+    if awaitingUnlock { Task { await restore() } }
   }
   /// A selector observer, which NotificationCenter drops when the store goes, unlike a block one.
   private func observeMemoryWarnings() {
@@ -531,6 +549,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var eventTask: Task<Void, Never>?
   @ObservationIgnored var eventBotId: String?
   @ObservationIgnored var streamHeardAt: ContinuousClock.Instant?
+  /// Rises when the conversation stream connects or says the queue changed, so the queue panel reads it.
+  var queueNotices = 0
   /// Ping cadence announced by the server (`?ping=10` tightens silence detection to 25s).
   @ObservationIgnored var streamPingInterval: Duration = .seconds(25)
   @ObservationIgnored var lastRosterDigest: String?
@@ -550,7 +570,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var leftForBackground = false
   /// What each system surface was last given; see `publishWidgetSnapshot`.
   @ObservationIgnored var publishedSurfaces = PublishedSurfaces()
-  /// The routine read `refreshRoutinesForAlarms` is waiting on, shared by asks for the same sign-in.
+  /// The routine read `refreshSavedRoutines` is waiting on, shared by asks for the same sign-in.
   @ObservationIgnored var routineAlarmRefresh: (scope: String, api: APIClient, task: Task<Void, Never>)?
   @ObservationIgnored var bootstrapRefreshing = false
   @ObservationIgnored var bootstrapRefreshTask: Task<Void, Never>?

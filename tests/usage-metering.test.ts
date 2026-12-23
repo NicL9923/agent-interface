@@ -86,6 +86,7 @@ describe("UsageRepository", () => {
 
     // Inside 24h (exact boundary and newer).
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "alpha",
       runId: "run-1",
       model: "gpt-5.4",
@@ -96,6 +97,7 @@ describe("UsageRepository", () => {
       recordedAt: FIXED_NOW - 1_000,
     });
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "alpha",
       runId: "run-2",
       model: "gpt-5.4",
@@ -105,6 +107,7 @@ describe("UsageRepository", () => {
     });
     // Just before 24h boundary (excluded from 24h, included in 7d and 30d).
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "alpha",
       runId: "run-3",
       inputTokens: 500,
@@ -113,6 +116,7 @@ describe("UsageRepository", () => {
     });
     // Between 7d and 30d (excluded from 24h and 7d, included in 30d).
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "alpha",
       runId: "run-4",
       inputTokens: 2_000,
@@ -121,6 +125,7 @@ describe("UsageRepository", () => {
     });
     // Older than 30d (excluded from all three windows).
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "alpha",
       runId: "run-5",
       inputTokens: 9_999,
@@ -129,6 +134,7 @@ describe("UsageRepository", () => {
     });
     // Different bot inside 24h must not bleed into alpha.
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "beta",
       runId: "run-b1",
       inputTokens: 50_000,
@@ -213,6 +219,7 @@ describe("UsageRepository", () => {
 
     for (const [index, tc] of cases.entries()) {
       store.usage.recordTurnUsage({
+        source: "chat",
         botId: `bot-${index}`,
         inputTokens: tc.inputTokens,
         outputTokens: tc.outputTokens,
@@ -255,6 +262,7 @@ describe("UsageRepository", () => {
 
     for (const entry of ignored) {
       store.usage.recordTurnUsage({
+        source: "chat",
         botId: "noop-bot",
         ...entry,
         recordedAt: FIXED_NOW,
@@ -269,6 +277,7 @@ describe("UsageRepository", () => {
 
     // Recording zero token deltas with a positive contextTokens snapshot must persist.
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "noop-bot",
       inputTokens: 0,
       outputTokens: 0,
@@ -288,18 +297,21 @@ describe("UsageRepository", () => {
     const store = openStore();
 
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "keep-me",
       inputTokens: 400,
       outputTokens: 100,
       recordedAt: FIXED_NOW,
     });
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "direct-delete",
       inputTokens: 700,
       outputTokens: 200,
       recordedAt: FIXED_NOW,
     });
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "forget-me",
       inputTokens: 900,
       outputTokens: 300,
@@ -326,6 +338,23 @@ describe("UsageRepository", () => {
       turns: 1,
     });
   });
+});
+
+it("keeps background work counted against the month after its assistant is deleted", () => {
+  const store = openStore();
+  store.usage.setBackgroundLimit(1000);
+  store.usage.recordTurnUsage({
+    botId: "scout",
+    runId: "run-1",
+    source: "learning",
+    inputTokens: 1000,
+    outputTokens: 1,
+    recordedAt: Date.now(),
+  });
+  store.forgetBot("scout");
+  expect(store.usage.backgroundPaused(Date.now())).toMatch(/monthly limit/);
+  // A later assistant with the same ID starts with a clean record.
+  expect(store.usage.summarize("scout", 0).turns).toBe(0);
 });
 
 describe("native experience buildUsage()", () => {
@@ -367,6 +396,7 @@ describe("native experience buildUsage()", () => {
     // Two turns inside 7d (one right on the 7d boundary).
     insertAssistantMessage(store, "ranch", "m1", "r1", recentTs);
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "ranch",
       runId: "r1",
       model: "gpt-5.4",
@@ -376,6 +406,7 @@ describe("native experience buildUsage()", () => {
     });
     insertAssistantMessage(store, "ranch", "m2", "r2", boundary7d);
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "ranch",
       runId: "r2",
       model: "gpt-5.4",
@@ -387,6 +418,7 @@ describe("native experience buildUsage()", () => {
     // One turn between 7d and 30d.
     insertAssistantMessage(store, "ranch", "m3", "r3", midWindowTs);
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "ranch",
       runId: "r3",
       model: "gpt-5.4",
@@ -398,6 +430,7 @@ describe("native experience buildUsage()", () => {
     // One turn older than 30d.
     insertAssistantMessage(store, "ranch", "m4", "r4", expiredTs);
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "ranch",
       runId: "r4",
       model: "gpt-5.4",
@@ -409,6 +442,7 @@ describe("native experience buildUsage()", () => {
     // Another bot's turn inside 7d must stay isolated.
     insertAssistantMessage(store, "other", "om1", "or1", recentTs);
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "other",
       runId: "or1",
       inputTokens: 77_000,
@@ -423,11 +457,12 @@ describe("native experience buildUsage()", () => {
       sessions: 2,
       inputTokens: 4_000,
       outputTokens: 1_000,
+      cachedInputTokens: 0,
+      bySource: expect.any(Array),
       actualCost: null,
       estimatedCost: null,
       partial: false,
-      notice:
-        "Token totals come from metered native harness turns. Subscription and CLI providers do not report dollar costs.",
+      notice: "Token totals come from metered turns. These providers did not report dollar costs.",
     });
 
     const thirtyDay = await experience({ operation: "usage", profile: "ranch", days: 30 });
@@ -437,11 +472,12 @@ describe("native experience buildUsage()", () => {
       sessions: 3,
       inputTokens: 10_000,
       outputTokens: 2_200,
+      cachedInputTokens: 0,
+      bySource: expect.any(Array),
       actualCost: null,
       estimatedCost: null,
       partial: false,
-      notice:
-        "Token totals come from metered native harness turns. Subscription and CLI providers do not report dollar costs.",
+      notice: "Token totals come from metered turns. These providers did not report dollar costs.",
     });
   });
 
@@ -457,17 +493,20 @@ describe("native experience buildUsage()", () => {
       sessions: 0,
       inputTokens: 0,
       outputTokens: 0,
+      cachedInputTokens: 0,
+      bySource: expect.any(Array),
       actualCost: null,
       estimatedCost: null,
       partial: false,
       notice:
-        "No token usage recorded in this window. Turn counts come from local history, and subscription and CLI providers do not report dollar costs.",
+        "No token usage recorded in this window. These providers did not report dollar costs.",
     });
 
     // Two assistant turns in transcript, only one metered.
     insertAssistantMessage(store, "mixed", "m1", "r1", FIXED_NOW - DAY_MS);
     insertAssistantMessage(store, "mixed", "m2", "r2", FIXED_NOW - 2 * DAY_MS);
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "mixed",
       runId: "r1",
       inputTokens: 3_000,
@@ -482,11 +521,13 @@ describe("native experience buildUsage()", () => {
       sessions: 2,
       inputTokens: 3_000,
       outputTokens: 750,
+      cachedInputTokens: 0,
+      bySource: expect.any(Array),
       actualCost: null,
       estimatedCost: null,
       partial: true,
       notice:
-        "Token totals come from metered native harness turns. Earlier unmetered turns are omitted, and subscription and CLI providers do not report dollar costs.",
+        "Token totals come from metered turns. Earlier unmetered turns are omitted. These providers did not report dollar costs.",
     });
   });
 
@@ -502,6 +543,7 @@ describe("native experience buildUsage()", () => {
     insertAssistantMessage(store, "routineOnly", "chat-1", "run-chat-1", FIXED_NOW - DAY_MS);
     insertAssistantMessage(store, "routineOnly", "routine-delivery-1", null, FIXED_NOW - DAY_MS);
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "routineOnly",
       runId: "run-chat-1",
       inputTokens: 1_000,
@@ -509,6 +551,7 @@ describe("native experience buildUsage()", () => {
       recordedAt: FIXED_NOW - DAY_MS,
     });
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "routineOnly",
       runId: "routine-oneshot-1",
       inputTokens: 500,
@@ -529,6 +572,7 @@ describe("native experience buildUsage()", () => {
     insertAssistantMessage(store, "backgroundMasked", "c1", "chat-run-1", FIXED_NOW - DAY_MS);
     insertAssistantMessage(store, "backgroundMasked", "c2", "chat-run-2", FIXED_NOW - DAY_MS);
     store.usage.recordTurnUsage({
+      source: "chat",
       botId: "backgroundMasked",
       runId: "chat-run-1",
       inputTokens: 800,
@@ -537,6 +581,7 @@ describe("native experience buildUsage()", () => {
     });
     for (const bg of ["group-1", "group-2", "maint-1"]) {
       store.usage.recordTurnUsage({
+        source: "chat",
         botId: "backgroundMasked",
         runId: bg,
         inputTokens: 100,

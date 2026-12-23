@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import UIKit
 import ImageIO
@@ -34,8 +35,43 @@ final class ShareInboxTests:XCTestCase {
     let jpeg=image.jpegData(compressionQuality:0.9)!;XCTAssertEqual(try ShareImage.prepare(jpeg).ext,"jpg")
     let data=NSMutableData();let destination=CGImageDestinationCreateWithData(data,UTType.heic.identifier as CFString,1,nil)!
     CGImageDestinationAddImage(destination,image.cgImage!,nil)
-    XCTAssertTrue(CGImageDestinationFinalize(destination));let converted=try ShareImage.prepare(data as Data);XCTAssertEqual(converted.ext,"png");XCTAssertNotNil(UIImage(data:converted.data))
+    XCTAssertTrue(CGImageDestinationFinalize(destination));let converted=try ShareImage.prepare(data as Data);XCTAssertEqual(converted.ext,"jpg");XCTAssertNotNil(UIImage(data:converted.data))
     XCTAssertThrowsError(try ShareImage.prepare(Data("not an image".utf8)))
+  }
+  func testASharedFileKeepsItsNameMadeSafe() {
+    func name(_ suggested: String?, _ ext: String = "pdf", taken: [String] = []) -> String {
+      ShareInbox.fileName(suggested, ext: ext, index: 1, taken: taken)
+    }
+    XCTAssertEqual(name("School calendar.pdf"), "School calendar.pdf")
+    XCTAssertEqual(name("School calendar"), "School calendar.pdf")
+    XCTAssertEqual(name("IMG_0042.HEIC", "jpg"), "IMG_0042.jpg", "The name says what was saved")
+    XCTAssertEqual(name("Report v1.2"), "Report v1.2.pdf", "A version number is not a file type")
+    XCTAssertEqual(name("../../etc/.hidden"), "hidden.pdf")
+    XCTAssertEqual(name("invoice\u{202E}fdp.exe"), "invoicefdp.pdf", "No direction override, and the saved type ends the name")
+    XCTAssertEqual(name("a\u{0}b\nc"), "abc.pdf")
+    XCTAssertEqual(name(nil), "shared-1.pdf")
+    XCTAssertEqual(name("  ...  "), "shared-1.pdf")
+    XCTAssertEqual(name("Plan.pdf", taken: ["plan.pdf", "Plan (2).pdf"]), "Plan (3).pdf")
+    XCTAssertLessThanOrEqual(name(String(repeating: "長", count: 500)).utf8.count, 200)
+    for hostile in ["..", ".", "/", "\\", "a/..", ""] {
+      let value = SharedCapture(id: UUID().uuidString, scope: "a", text: "", files: [name(hostile)], createdAt: Date())
+      XCTAssertTrue(ShareInbox.valid(value), hostile)
+    }
+  }
+  func testTheShareSheetStartsOnTheMainAssistantThenTheLastOneSharedTo() throws {
+    var context = ShareContext(scope: "a", bots: [.init(id: "ranch", name: "Ranch"), .init(id: "kitchen", name: "Kitchen")])
+    XCTAssertNil(context.preselected(lastUsed: nil), "Nothing to go on, so the person chooses")
+    XCTAssertNil(context.preselected(lastUsed: "removed"))
+    XCTAssertEqual(context.preselected(lastUsed: "kitchen")?.id, "kitchen")
+    context.mainBotId = "ranch"
+    XCTAssertEqual(context.preselected(lastUsed: "kitchen")?.id, "ranch")
+    context.mainBotId = "removed"
+    XCTAssertEqual(context.preselected(lastUsed: "kitchen")?.id, "kitchen")
+    context.bots = [.init(id: "only", name: "Only")]
+    XCTAssertEqual(context.preselected(lastUsed: nil)?.id, "only")
+    // A share saved by an older sheet asks as before.
+    let older = try JSONDecoder().decode(SharedCapture.self, from: Data(#"{"id":"x","scope":"a","text":"t","files":[],"createdAt":0}"#.utf8))
+    XCTAssertNil(older.addsToDraft)
   }
   func testActualAppGroupQueueHonorsAccountAndExpiration() throws {
     let root=try XCTUnwrap(ShareInbox.root);try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
@@ -342,5 +378,39 @@ final class ShareInboxTests:XCTestCase {
 
     XCTAssertTrue(fake.requests.isEmpty, "Zero uploads may fire after a destination change")
     store.suspend()
+  }
+}
+
+/// A share saved with its assistant already chosen joins that chat without another tap, and only an empty one.
+@MainActor final class ShareAutoAddTests: NativeContractTestCase {
+  private func show(_ text: String, in store: AppStore) throws -> (window: UIWindow, capture: SharedCapture) {
+    var capture = SharedCapture(id: UUID().uuidString, scope: try XCTUnwrap(store.scope), botId: "bot", text: text, files: [], createdAt: Date())
+    capture.addsToDraft = true
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = UIHostingController(rootView: ShareCaptureView(capture: capture).appStore(store))
+    window.isHidden = false
+    return (window, capture)
+  }
+
+  func testAnEmptyChatTakesTheShareAtOnceAndNothingIsSent() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    server.versionDrafts()  // An assistant with nothing in its draft.
+    value.draft = Draft(text: "", attachments: [], dirty: false)
+    let shown = try show("Shared link", in: value)
+    defer { shown.window.isHidden = true; ShareInbox.remove(shown.capture) }
+    try await until { value.draft.text == "Shared link" }
+    XCTAssertEqual(server.requestCount("/api/bots/bot/messages"), 0)
+  }
+
+  func testAChatWithAnUnfinishedMessageWaitsForTheAddButton() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    server.versionDrafts(text: "Half written", revision: 1)
+    value.draft = Draft(text: "", attachments: [], dirty: false)
+    let shown = try show("Shared link", in: value)
+    defer { shown.window.isHidden = true; ShareInbox.remove(shown.capture) }
+    try await until { value.draft.text == "Half written" }
+    try await Task.sleep(for: .seconds(1))  // Absence: nothing joins a message the person is writing.
+    XCTAssertEqual(value.draft.text, "Half written")
   }
 }

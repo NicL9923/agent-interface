@@ -40,6 +40,7 @@ import { CHECKING_CONNECTION, type useConversation } from "./use-conversation";
 import { useStableCallback } from "./use-stable-callback";
 import { useTurnRetry } from "./use-turn-retry";
 import { useReplyKeys } from "./reply-keys";
+import { renderTurns } from "./render-turns";
 import { AttentionList } from "./AttentionList";
 import { ActionConfirmationCard } from "../components/ActionConfirmationCard";
 import { botCapability } from "./harness";
@@ -189,7 +190,7 @@ export const Conversation = memo(function Conversation({
     () => continueTurns(settledTurns, live, conversation?.toolCalls),
     [settledTurns, live, conversation?.toolCalls],
   );
-  // Each reply's files, attributed from the same history as the Artifacts panel. A window that starts
+  // Each reply's files, attributed from the same history as the Outputs panel. A window that starts
   // after the beginning reads the files before it, only when it holds a reply with files of its own.
   const files = conversation?.files,
     loaded = !!conversation;
@@ -259,7 +260,7 @@ export const Conversation = memo(function Conversation({
       ),
     [blocks, activeAnchor],
   );
-  // The Artifacts panel opened from a chip, on one file or, from "+N more", on the first.
+  // The Outputs panel opened from a chip, on one file or, from "+N more", on the first.
   const [artifactFocus, setArtifactFocus] = useState<{ fileId?: string } | null>(null);
   const openFile = useStableCallback((fileId?: string) => setArtifactFocus({ fileId }));
   const jumpToArtifactMessage = useStableCallback((messageId: string) => {
@@ -371,6 +372,7 @@ export const Conversation = memo(function Conversation({
       Array.from(container.querySelectorAll<HTMLDetailsElement>(".turn-work")).at(-1) ??
       null;
     if (!target) return;
+    renderTurns(container);
     let node: HTMLElement | null = target;
     while (node && node !== container) {
       if (node instanceof HTMLDetailsElement) node.open = true;
@@ -719,20 +721,9 @@ export const Conversation = memo(function Conversation({
                       name={selected.name}
                       reducedMotion
                     />
-                    <h2>Start with {selected.name}'s role</h2>
-                    <p>
-                      {selected.description || `Tell ${selected.name} what you need help with.`}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onDraft(
-                          `Let's discuss your role${selected.description ? `: ${selected.description}` : ". Ask me what I need help with and how I like to work"}.`,
-                        )
-                      }
-                    >
-                      Discuss {selected.name}'s role
-                    </button>
+                    <h2>What can {selected.name} help with?</h2>
+                    <p>{selected.description || "Tap an example or type your own."}</p>
+                    <ExampleRequests onDraft={onDraft} />
                     {!chatCap.supported && <p className="muted">{chatCap.reason}</p>}
                   </div>
                 ) : null}
@@ -771,6 +762,11 @@ export const Conversation = memo(function Conversation({
                             {state === "interrupted" && (
                               <p className="recovery-guidance mt-2 text-sm leading-[1.55] text-muted-text [overflow-wrap:anywhere]">
                                 Review the last actions above before continuing.
+                              </p>
+                            )}
+                            {conversation?.activity.reference && (
+                              <p className="recovery-reference mt-2 text-xs text-muted-text [overflow-wrap:anywhere]">
+                                Reference {conversation.activity.reference}
                               </p>
                             )}
                           </>
@@ -929,6 +925,8 @@ type TurnProps = {
   disconnected: boolean;
   /** This is the latest turn and it is still working, so its work reads as live rather than finished. */
   live: boolean;
+  /** A finished turn above the latest one, which the browser may skip while it is off screen. */
+  settled: boolean;
   /** The person's sent message still shown from this device, and how far it got. Only the turn that holds it gets these. */
   outgoingId?: string;
   outgoing?: SentEcho["status"];
@@ -959,6 +957,28 @@ const runCards = (runs: RoutineRun[] | undefined, botId: string, actions: RunAct
       onHide={actions.onHide}
     />
   ));
+/** A few things to ask first. Tapping one fills the message box, so it can be changed first. */
+function ExampleRequests({ onDraft }: { onDraft: (text: string) => unknown }) {
+  return (
+    <div className="example-requests mb-3 flex flex-col items-center gap-2">
+      {[
+        "What can you help me with?",
+        "Help me plan my week.",
+        "Ask me what you need to know to help me well.",
+      ].map((example) => (
+        <button
+          type="button"
+          key={example}
+          className="min-h-[44px]"
+          onClick={() => onDraft(example)}
+        >
+          {example}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 // Memoized so typing in the composer does not re-render the whole transcript.
 const Turns = memo(function Turns({
   blocks,
@@ -972,7 +992,7 @@ const Turns = memo(function Turns({
   unavailable,
   disconnected,
   ...shared
-}: Omit<TurnProps, "block" | "live" | "outgoingId" | "outgoing" | "files"> & {
+}: Omit<TurnProps, "block" | "live" | "settled" | "outgoingId" | "outgoing" | "files"> & {
   replyFiles: Map<string, Artifact[]>;
   blocks: Turn[];
   dividers: TurnDividers;
@@ -1032,6 +1052,10 @@ const Turns = memo(function Turns({
             block={block}
             {...shared}
             live={running && index === blocks.length - 1}
+            settled={
+              index < blocks.length - 1 &&
+              !block.messages.some((message) => message.id.endsWith("-inflight"))
+            }
             unavailable={unavailable && block.messages.some(holdsCards)}
             disconnected={
               disconnected &&
@@ -1060,6 +1084,7 @@ const sameTurnProps = (a: TurnProps, b: TurnProps) =>
   a.sharedChat === b.sharedChat &&
   a.block.messages.every((message) => a.ownRows.has(message.id) === b.ownRows.has(message.id)) &&
   a.live === b.live &&
+  a.settled === b.settled &&
   a.outgoingId === b.outgoingId &&
   a.outgoing === b.outgoing &&
   a.onOpenFile === b.onOpenFile &&
@@ -1077,6 +1102,7 @@ const TurnView = memo(function TurnView({
   sharedChat,
   ownRows,
   live: running,
+  settled,
   outgoingId,
   outgoing,
   files: turnFiles,
@@ -1262,5 +1288,9 @@ const TurnView = memo(function TurnView({
     return message.id === foldAt ? [...afterFold, article] : [article];
   });
   if (foldAt === undefined) rows.push(...afterFold);
-  return <div className="conversation-turn">{rows}</div>;
+  return (
+    <div className="conversation-turn" data-settled={settled || undefined}>
+      {rows}
+    </div>
+  );
 }, sameTurnProps);

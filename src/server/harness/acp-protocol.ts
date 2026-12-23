@@ -8,6 +8,43 @@ export type AcpObject = Record<string, unknown>;
 
 export const ACP_CANCELLED = { outcome: "cancelled" } as const;
 export const ACP_PROMPT_TIMEOUT_MS = 60 * 60 * 1000;
+/** How long a provider has to settle a prompt after `session/cancel` before the turn is ended for it. */
+export const ACP_CANCEL_SETTLE_GRACE_MS = 1_000;
+
+/** True when a cancelled prompt is still unsettled after the grace window. */
+export async function acpCancelUnsettled(
+  settled: Promise<unknown>,
+  graceMs: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    settled.then(() => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), graceMs);
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * The error of a finished tool call, if it failed. A command that exited nonzero failed, even when
+ * the provider calls the call "completed".
+ */
+export function acpToolError(
+  state: AcpObject,
+  raw: AcpObject | undefined,
+  driverLabel: string,
+): string | undefined {
+  const exitCode = [raw?.exitCode, raw?.exit_code].find(
+    (code): code is number => typeof code === "number" && Number.isFinite(code),
+  );
+  const nonZeroExit = exitCode !== undefined && exitCode !== 0;
+  if (state.status !== "failed" && !nonZeroExit) return undefined;
+  return (
+    acpString(state.error ?? raw?.error) ??
+    (nonZeroExit ? `Command exited with code ${exitCode}` : `${driverLabel} tool failed`)
+  );
+}
 
 export function acpRecords(value: unknown): AcpObject[] {
   return Array.isArray(value) ? value.map(acpRecord).filter((item) => item !== undefined) : [];

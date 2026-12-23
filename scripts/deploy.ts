@@ -13,6 +13,8 @@ export const DEFAULT_HOST = "hermes-prod";
 export const DEFAULT_REMOTE_ROOT = "/home/nicolas/.local/share/agent-interface";
 export const DEFAULT_SERVICE = "agent-interface.service";
 export const DEFAULT_HEALTH_URL = "http://127.0.0.1:3000/api/health/ready";
+/** The summary job of .github/workflows/checks.yml, which fails when any check it ran failed. */
+export const REQUIRED_CHECK = "Required checks";
 /** flock's exit status when another deploy holds the host lock. */
 const LOCK_BUSY = 75;
 
@@ -36,6 +38,49 @@ export function resolveCommit(ref: string, repo: string): { sha: string; short: 
   return { sha, short: sha.slice(0, 8) };
 }
 
+type CheckRun = {
+  id: number;
+  status: string;
+  conclusion: string | null;
+  app: { slug: string } | null;
+};
+
+/** Why GitHub does not vouch for commit `sha`, or null when its latest required check passed. */
+export function checksProblem(sha: string, repo: string): string | null {
+  let runs: CheckRun[];
+  try {
+    const output = execFileSync(
+      "gh",
+      [
+        "api",
+        "--method",
+        "GET",
+        // gh fills in the owner and repository from the checkout's remote.
+        `repos/{owner}/{repo}/commits/${sha}/check-runs`,
+        "-f",
+        `check_name=${REQUIRED_CHECK}`,
+      ],
+      { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
+    );
+    runs = (JSON.parse(output) as { check_runs: CheckRun[] }).check_runs.filter(
+      // Only GitHub Actions' own run counts, not one another app posted under the same name.
+      (run) => run.app?.slug === "github-actions",
+    );
+  } catch (error) {
+    const { stderr, message } = error as Error & { stderr?: string };
+    return `could not be checked with gh: ${stderr?.trim() || message}`;
+  }
+  // A re-run gets a higher id, and its result replaces the earlier one.
+  const latest = runs.sort((a, b) => b.id - a.id)[0];
+  if (!latest)
+    return `has no "${REQUIRED_CHECK}" run on GitHub. Push it and let the Checks workflow finish.`;
+  if (latest.status !== "completed")
+    return `is still being checked: "${REQUIRED_CHECK}" is ${latest.status}.`;
+  if (latest.conclusion !== "success")
+    return `did not pass "${REQUIRED_CHECK}": it ended with ${latest.conclusion}.`;
+  return null;
+}
+
 export function createArchive(sha: string, repo: string, dest: string): void {
   execFileSync("git", ["archive", "--format=tar.gz", "-o", dest, sha], { cwd: repo });
 }
@@ -48,6 +93,7 @@ export function buildRemoteScript(options: {
   healthUrl: string;
   skipBackup: boolean;
   keepReleases: number;
+  waitForRepliesSeconds: number;
 }): string {
   const qRoot = shQuote(options.remoteRoot);
   const qRel = shQuote(options.releaseName);
@@ -71,17 +117,35 @@ SERVICE=${qSvc}
 HEALTH_URL=${qUrl}
 SKIP_BACKUP=${backupFlag}
 KEEP=${options.keepReleases}
+WAIT=${options.waitForRepliesSeconds}
 
-SWAPPED=0
+# Set once the new release has answered its health check. Nothing rolls it back after that.
+HEALTHY=0
+# The only place a rollback starts, and it runs once, however the script ends: a failure, a signal,
+# or a lost connection, which shows as a write that fails.
 cleanup() {
   status=$?
-  rm -f "$TARBALL" "$ROOT/current.next" "$ROOT/current.rollback"
-  # A release that failed before it went live leaves nothing behind.
-  if [ "$status" -ne 0 ] && [ "$SWAPPED" = "0" ] && [ -n "$REL_NAME" ]; then
+  # Nothing may cut this short, neither a second signal nor another write to a closed connection.
+  trap '' HUP INT TERM PIPE
+  set +e
+  # The link says whether the release went live, even if a signal arrived during the swap.
+  if [ "$ROOT/current" -ef "$REL_DIR" ]; then
+    if [ "$HEALTHY" = 0 ]; then
+      rollback
+      status=$?
+    fi
+  elif [ "$status" -ne 0 ] && [ -n "$REL_NAME" ]; then
+    # A release that failed before it went live leaves nothing behind.
     rm -rf "$REL_DIR"
   fi
+  rm -f "$TARBALL" "$ROOT/current.next" "$ROOT/current.rollback"
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 141' PIPE
 
 mkdir -p "$ROOT/releases" "$REL_DIR"
 PREV=""
@@ -118,30 +182,97 @@ pnpm run build:server:bun
 # bundle fails here, before the release goes live.
 WILDBOTS_RUNTIME_DIR="$ROOT/runtime" sh scripts/bun-launch.sh check
 
+# With separate assistant accounts the sudo rule names each Bun by path. Find a missing one here,
+# while the old release still serves, not after the swap when no assistant could start.
+if [ -f "$ROOT/shared/app.env" ]; then
+  ACCOUNTS="$(node -e '
+const fs = require("node:fs");
+const { parseEnv } = require("node:util");
+const env = parseEnv(fs.readFileSync(process.argv[1], "utf8"));
+const members = (env.WILDBOTS_MEMBER_OS_USERS || "").split(",").map((pair) => pair.split("=")[1]);
+const names = [env.WILDBOTS_SHARED_OS_USER, ...members].map((name) => (name || "").trim());
+console.log([...new Set(names.filter(Boolean))].join(" "));
+' "$ROOT/shared/app.env")"
+  for account in $ACCOUNTS; do
+    if ! (cd / && sudo -n -u "$account" -- "$(readlink -f "$BUN_BIN")" -e 0); then
+      echo "The app cannot run Bun $BUN_VERSION as $account. Run user-isolation.mjs apply on the host (docs/Hosting.md), then deploy again. Nothing was changed." >&2
+      exit 1
+    fi
+  done
+fi
+
 if [ -n "$PREV" ] && [ -d "$PREV/dist/client/assets" ]; then
   node -e 'console.log(JSON.stringify({ assets: process.argv[1] }))' "$PREV/dist/client/assets" > "$REL_DIR/dist/previous-release.json"
 fi
 
-if [ "$SKIP_BACKUP" = "0" ] && [ -n "$PREV" ] && [ -f "$PREV/.agents/tools/backup-app.mjs" ] && [ -f "$ROOT/shared/app.env" ]; then
+# The restart interrupts any reply in progress. Say so, or with --wait-for-replies hold the swap.
+running_work() {
   node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const { parseEnv } = require("node:util");
+const { DatabaseSync } = require("node:sqlite");
+const [envFile, prevDir] = process.argv.slice(1);
+const env = parseEnv(fs.readFileSync(envFile, "utf8"));
+if (!env.APP_DATABASE) process.exit(0);
+const file = path.resolve(prevDir, env.APP_DATABASE);
+const db = new DatabaseSync(file, { readOnly: true });
+let total = 0;
+for (const table of ["bot_queue", "native_routine_runs"])
+  total += db.prepare("SELECT count(*) AS n FROM " + table + " WHERE status=?").get("running").n;
+console.log(total);
+' "$ROOT/shared/app.env" "$PREV"
+}
+
+if [ -n "$PREV" ] && [ -f "$ROOT/shared/app.env" ]; then
+  WAIT_UNTIL=$((SECONDS + WAIT))
+  while true; do
+    if ! RUNNING="$(running_work)"; then
+      if [ "$WAIT" -gt 0 ]; then
+        echo "Could not check for replies in progress, so waiting is impossible; nothing was changed." >&2
+        exit 1
+      fi
+      echo "Warning: could not check for replies in progress." >&2
+      break
+    fi
+    [ "\${RUNNING:-0}" -gt 0 ] || break
+    if [ "$WAIT" -eq 0 ]; then
+      echo "Warning: the restart will interrupt $RUNNING reply or routine run(s) in progress." >&2
+      break
+    fi
+    if [ "$SECONDS" -ge "$WAIT_UNTIL" ]; then
+      echo "Still $RUNNING reply or routine run(s) in progress after \${WAIT}s; nothing was changed." >&2
+      exit 1
+    fi
+    echo "Waiting for $RUNNING reply or routine run(s) to finish..."
+    sleep 5
+  done
+fi
+
+# The incoming release's backup tool where it has one, filed apart from the daily history.
+BACKUP_TOOL="$REL_DIR/.agents/tools/backup-app.mjs"
+[ -f "$BACKUP_TOOL" ] || BACKUP_TOOL="$PREV/.agents/tools/backup-app.mjs"
+if [ "$SKIP_BACKUP" = "0" ] && [ -n "$PREV" ] && [ -f "$BACKUP_TOOL" ] && [ -f "$ROOT/shared/app.env" ]; then
+  WILDBOTS_BACKUP_SET=predeploy node -e '
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { parseEnv } = require("node:util");
-const [envFile, prevDir] = process.argv.slice(1);
+const [envFile, prevDir, tool] = process.argv.slice(1);
 const env = parseEnv(fs.readFileSync(envFile, "utf8"));
 if (env.APP_DATABASE && env.APP_BACKUP_DIR) {
   const db = path.resolve(prevDir, env.APP_DATABASE);
   const backupDir = path.resolve(prevDir, env.APP_BACKUP_DIR);
-  execFileSync(process.execPath, [path.join(prevDir, ".agents/tools/backup-app.mjs"), db, backupDir], { stdio: "inherit" });
+  execFileSync(process.execPath, [tool, db, backupDir], { stdio: "inherit" });
 }
-' "$ROOT/shared/app.env" "$PREV"
+' "$ROOT/shared/app.env" "$PREV" "$BACKUP_TOOL"
 fi
 
 wait_healthy() {
   for _ in $(seq 1 "$1"); do
     BODY="$(curl -fsS --max-time 2 "$HEALTH_URL" 2>/dev/null || true)"
     if printf '%s' "$BODY" | grep -q '"ok":true'; then
+      HEALTHY=1
       echo "Health check passed: $BODY"
       return 0
     fi
@@ -154,13 +285,15 @@ rollback() {
   echo "Deploy failed; rolling back to \${PREV:-nothing}" >&2
   if [ -z "$PREV" ] || [ ! -d "$PREV" ]; then
     echo "There is no previous release to roll back to." >&2
-    exit 1
+    return 1
   fi
-  ln -sfn "$PREV" "$ROOT/current.rollback"
-  mv -Tf "$ROOT/current.rollback" "$ROOT/current"
+  if ! { ln -sfn "$PREV" "$ROOT/current.rollback" && mv -Tf "$ROOT/current.rollback" "$ROOT/current"; }; then
+    echo "Could not point current back at $PREV; $SERVICE may be down." >&2
+    return 2
+  fi
   if ! systemctl --user restart "$SERVICE"; then
     echo "Rollback restart failed; $SERVICE may be down." >&2
-    exit 2
+    return 2
   fi
   # current points back to $PREV and restart succeeded; remove the failed release so it cannot
   # eat VPS disk or evict known-good releases from KEEP.
@@ -169,17 +302,17 @@ rollback() {
   fi
   if ! wait_healthy 30; then
     echo "Rolled back to $PREV, but it did not pass its health check; $SERVICE may be down." >&2
-    exit 2
+    return 2
   fi
-  exit 1
+  return 1
 }
 
 ln -sfn "$REL_DIR" "$ROOT/current.next"
 mv -Tf "$ROOT/current.next" "$ROOT/current"
-SWAPPED=1
-systemctl --user restart "$SERVICE" || rollback
+# From here, ending before the release is healthy rolls it back in cleanup.
+systemctl --user restart "$SERVICE" || exit 1
 
-wait_healthy 30 || rollback
+wait_healthy 30 || exit 1
 
 # Prune old releases, always keeping current, previous, and the newest KEEP releases.
 node - "$ROOT/releases" "$REL_DIR" "$PREV" "$KEEP" <<'NODE'
@@ -237,7 +370,9 @@ export function main(argv = process.argv.slice(2)): number {
       "health-url": { type: "string", default: DEFAULT_HEALTH_URL },
       "skip-backup": { type: "boolean", default: false },
       "keep-releases": { type: "string", default: "5" },
+      "wait-for-replies": { type: "string", default: "0" },
       "dry-run": { type: "boolean", default: false },
+      "allow-unchecked": { type: "boolean", default: false },
       repo: { type: "string", default: "." },
     },
   });
@@ -245,6 +380,11 @@ export function main(argv = process.argv.slice(2)): number {
   const keepReleases = Number(values["keep-releases"]);
   if (!Number.isInteger(keepReleases) || keepReleases < 2) {
     console.error("--keep-releases must be at least 2.");
+    return 2;
+  }
+  const waitForRepliesSeconds = Number(values["wait-for-replies"]);
+  if (!Number.isInteger(waitForRepliesSeconds) || waitForRepliesSeconds < 0) {
+    console.error("--wait-for-replies must be a whole number of seconds.");
     return 2;
   }
   if (
@@ -285,6 +425,18 @@ export function main(argv = process.argv.slice(2)): number {
     return 0;
   }
 
+  if (values["allow-unchecked"]) {
+    console.warn(`Warning: deploying ${short} without looking at its GitHub checks.`);
+  } else {
+    const problem = checksProblem(sha, repo);
+    if (problem) {
+      console.error(
+        `Commit ${short} ${problem}\nNothing was changed. Pass --allow-unchecked to deploy it anyway.`,
+      );
+      return 1;
+    }
+  }
+
   const tmp = mkdtempSync(join(tmpdir(), "wildbots-deploy-"));
   let uploaded = false;
   try {
@@ -318,6 +470,7 @@ export function main(argv = process.argv.slice(2)): number {
     healthUrl: values["health-url"],
     skipBackup: Boolean(values["skip-backup"]),
     keepReleases,
+    waitForRepliesSeconds,
   });
   // One deploy or rollback at a time per host: two that overlap could prune, roll back or delete
   // the release the other just made live. flock holds the lock until the whole script, cleanup and

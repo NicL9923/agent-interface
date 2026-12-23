@@ -136,7 +136,7 @@ import XCTest
 
     // Start an in-flight request before rotating sessions on resume.
     let releaseInFlight = server.hold(path: "/api/in-flight")
-    let inFlight = Task { try await api.data(path: "/api/in-flight") }
+    let inFlight = Task { try await api.data(path: "/api/in-flight", method: "GET") }
     try await until { server.requests.contains { $0.url?.path == "/api/in-flight" } }
 
     store.suspend()

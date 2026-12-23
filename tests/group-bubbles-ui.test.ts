@@ -6,7 +6,7 @@ import { api } from "../src/client-api";
 import { GroupRoomView } from "../src/components/GroupChats";
 import { defaultPreferences, type Bootstrap, type Preferences } from "../src/shared/types";
 import type { GroupState } from "../src/shared/collaboration";
-import { click, mountRoot } from "./ui-harness";
+import { mountRoot } from "./ui-harness";
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest({
     ...(await original<typeof import("../src/client-api")>()),
@@ -159,7 +159,9 @@ it("lays out every message in bubbles by default, each under its own speaker lin
   expect(row("I can help.").querySelector(".group-thread-context")!.textContent).toBe(
     "In thread with You: Who fixes the gate? @ranch",
   );
-  await click("Reply in thread", row("Spare battery"));
+  await act(async () =>
+    row("Spare battery").querySelector<HTMLButtonElement>(".group-reply")!.click(),
+  );
   expect(row("Spare battery").classList).toContain("selected");
   expect(container.querySelector(".group-thread strong")!.textContent).toBe("Replying in thread");
 });

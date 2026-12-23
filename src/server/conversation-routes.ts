@@ -1,3 +1,4 @@
+import { joinable } from "./turn-privacy.js";
 import type { FastifyInstance } from "fastify";
 import { Readable } from "node:stream";
 import { z } from "zod";
@@ -53,8 +54,9 @@ import { fileRef, id } from "./schemas.js";
 import type { Store } from "./store.js";
 import { withAdmission } from "./store-submissions.js";
 import { nameRequesters } from "./vault.js";
+import { earlierFileIndex } from "./context-files.js";
 import { shownMessages } from "./conversation-view.js";
-import { compactToolMessage } from "./tool-preview.js";
+import { compactToolCalls, compactToolMessage } from "./tool-preview.js";
 
 /**
  * The least time between two live updates on a legacy `?inflight=1` or `?inflight=2` stream.
@@ -125,6 +127,7 @@ export function installConversationRoutes(
   },
 ) {
   const { config, runtime, store, roster, streams, requireCapability } = collaborators;
+  const earlierFiles = earlierFileIndex(store);
   apiRoute(app, "GET /bots/:id/conversation", {}, async (req) => {
     // Without a window, as for the native app, the whole history is returned. `before` asks for an earlier page only.
     const query = z
@@ -133,6 +136,9 @@ export function installConversationRoutes(
         turns: z.coerce.number().int().min(0).max(MAX_HISTORY_TURNS).optional(),
         before: z.string().min(1).max(512).optional(),
         compactTools: z.literal("1").optional(),
+        // With compactTools, also previews the running turn's settled calls. A separate opt-in: installed
+        // apps that send compactTools alone expect `toolCalls` whole.
+        livePreviews: z.literal("1").optional(),
       })
       .refine((value) => value.start === undefined || value.before === undefined, {
         message: "Ask for a window from a start or before a message, not both.",
@@ -144,7 +150,7 @@ export function installConversationRoutes(
           : value,
       )
       .parse(req.query);
-    const { compactTools, ...window } = query;
+    const { compactTools, livePreviews, ...window } = query;
     const windowed =
       window.start !== undefined || window.turns !== undefined || window.before !== undefined;
     const { window: cut, ...result } = await runtime.conversation(
@@ -153,24 +159,32 @@ export function installConversationRoutes(
     );
     const redact = await redactAgents(store, roster, signedIn(req).id);
     if (result.toolCalls) result.toolCalls = result.toolCalls.map(redact.call);
-    // A runtime that already cut the window adds only the earlier messages still needed for files.
-    const context = cut?.context ?? [];
+    result.attention = redact.attention(result.attention);
+    // A runtime that already cut the window adds only the earlier messages still needed for files, or
+    // says where the window starts in the saved history, so their files are counted without them.
+    const indexed =
+      cut?.beforeSeq === undefined ? undefined : earlierFiles(req.params.id, cut.beforeSeq, redact);
+    const context = indexed ? [] : (cut?.context ?? []);
     const rows = [...context, ...result.messages];
-    const originalFileIds = new Set(
-      rows.flatMap((message) => message.files ?? []).map((file) => file.id),
-    );
+    const originalFileIds = new Set([
+      ...(indexed?.all ?? []),
+      ...rows.flatMap((message) => message.files ?? []).map((file) => file.id),
+    ]);
     const shown = shownMessages(store, req.params.id, redact, rows);
     result.attention = nameRequesters(
       result.attention,
       (userId) => store.accounts.getUser(userId)?.name,
     );
-    const visibleFileIds = new Set(
-      shown.flatMap((message) => message.files ?? []).map((file) => file.id),
-    );
+    const visibleFileIds = new Set([
+      ...(indexed?.visible ?? []),
+      ...shown.flatMap((message) => message.files ?? []).map((file) => file.id),
+    ]);
     result.files = result.files?.filter(
       (file) => !originalFileIds.has(file.id) || visibleFileIds.has(file.id),
     );
-    let earlier: number | undefined, earlierFiles: number | undefined, before: string | undefined;
+    let earlier: number | undefined,
+      earlierFileCount: number | undefined,
+      before: string | undefined;
     // Where the window starts among the shown messages, and the messages its files are counted over.
     let from = context.length,
       counted = shown;
@@ -197,7 +211,12 @@ export function installConversationRoutes(
     }
     // Signed file references scale with the window too. The rest load on demand.
     if (cut || windowed)
-      ({ files: result.files, earlierFiles } = windowFiles(counted, from, result.files));
+      ({ files: result.files, earlierFiles: earlierFileCount } = windowFiles(
+        counted,
+        from,
+        result.files,
+        indexed?.visible,
+      ));
     // A page's own files, each once: the client holds those of everything after it.
     if (before !== undefined) {
       const own = new Set(
@@ -214,14 +233,18 @@ export function installConversationRoutes(
       claims.some((claim) => claim.retryOf === message.id),
     );
     const retry = claims.find((claim) => claim.retryOf === retried?.id);
-    const confirmations = store.confirmations.listPendingForBots([req.params.id], 20);
-    // Previews only after redaction, which reads each call whole. The running turn's calls stay whole.
+    const confirmations = redact.confirmations(
+      store.confirmations.listPendingForBots([req.params.id], 20),
+    );
+    // Previews only after redaction, which reads each call whole.
+    if (compactTools && livePreviews && result.toolCalls)
+      result.toolCalls = compactToolCalls(result.toolCalls, result.messages);
     if (compactTools) result.messages = result.messages.map(compactToolMessage);
     return {
       ...result,
       ...(confirmations.length ? { confirmations } : {}),
       ...(retry ? { retry: { ...retry.receipt, retryOf: retry.retryOf } } : {}),
-      ...(earlier !== undefined ? { earlier, earlierFiles } : {}),
+      ...(earlier !== undefined ? { earlier, earlierFiles: earlierFileCount } : {}),
       ...(before !== undefined ? { before } : {}),
       draft: store.drafts.draft(signedIn(req).id, req.params.id),
       readPosition: store.personalState.personal("read_positions", signedIn(req).id, req.params.id),
@@ -343,6 +366,9 @@ export function installConversationRoutes(
     // ?state=1 pipelines any active live turn/reply immediately on connect so reopening or
     // warm-resuming an active chat renders live progress without waiting for the next token.
     const sendState = (req.query as { state?: string }).state === "1";
+    // ?livePreviews=1 sends settled tool calls as previews, read whole through `tool-calls/:callId`.
+    // Without it, a long turn's events grow with the square of its calls.
+    const previews = (req.query as { livePreviews?: string }).livePreviews === "1";
     // The privacy version the redaction below was built for. Every change to who owns or shares an
     // assistant advances it, so comparing versions replaces re-reading and comparing the private list.
     let seen = store.privacyVersion;
@@ -363,10 +389,16 @@ export function installConversationRoutes(
       ToolCall[],
       { privacy: number; calls: ToolCall[]; json: string }
     >();
-    const visibleTools = (calls: ToolCall[], project: (call: ToolCall) => ToolCall) => {
+    const visibleTools = (
+      calls: ToolCall[],
+      project: (call: ToolCall) => ToolCall,
+      rows: readonly Message[],
+    ) => {
       const cached = toolViews.get(calls);
       if (cached?.privacy === seen) return cached;
-      const visible = calls.map(project);
+      // Previews only after redaction, which reads each call whole.
+      const redacted = calls.map(project);
+      const visible = previews ? compactToolCalls(redacted, rows) : redacted;
       const view = { privacy: seen, calls: visible, json: deltas ? JSON.stringify(visible) : "" };
       if (isToolSnapshot(calls)) toolViews.set(calls, view);
       return view;
@@ -441,7 +473,11 @@ export function installConversationRoutes(
       // the server's own, and the reply it restores goes at once.
       if (!value) return { hasValue: false };
       const message = currentRedact.message(value.message);
-      const { calls: toolCalls, json } = visibleTools(value.toolCalls, currentRedact.call);
+      const { calls: toolCalls, json } = visibleTools(
+        value.toolCalls,
+        currentRedact.call,
+        turn?.turn.messages ?? [],
+      );
       if (deltas) {
         const reasoning = message.reasoning ?? "";
         const next = {
@@ -484,10 +520,11 @@ export function installConversationRoutes(
         }
       }
       if (turn) {
+        const rows = shownMessages(store, botId, currentRedact, turn.turn.messages);
         const event: TurnEvent = {
           botId: turn.botId,
           version: turn.version,
-          messages: shownMessages(store, botId, currentRedact, turn.turn.messages),
+          messages: previews ? rows.map(compactToolMessage) : rows,
           ...(turn.turn.after !== undefined ? { after: turn.turn.after } : {}),
           message,
           activity: turn.activity,
@@ -771,6 +808,20 @@ export function installConversationRoutes(
       explicitSteering || ACTIVE_ACTIVITY_STATES.has(conversation?.activity.state ?? "idle");
     // A busy send to a runtime that cannot steer but keeps a queue waits there for the next turn. Asking to steer
     // still needs steering, and so does a runtime that admits sends itself (`canonicalSubmit`).
+    // A send never joins a private turn in a shared chat: it waits for its own.
+    const runId = conversation?.activity.runId;
+    if (
+      steering &&
+      !explicitSteering &&
+      runId &&
+      !joinable(
+        store.transcripts.runOrigin(input.botId, runId),
+        input.botId,
+        (id) => store.presentations.privateOwner(id),
+        input.senderId,
+      )
+    )
+      steering = false;
     if (steering && !explicitSteering && !fast) {
       const capabilities = await runtime.capabilities(input.botId);
       if (!capabilities.steering.supported && capabilities.queueManagement.supported)
@@ -903,7 +954,11 @@ export function installConversationRoutes(
     async (req, { answers, answerFormat }) => {
       const p = req.params;
       const conversation = await runtime.conversation(p.id, { history: false });
-      const attention = conversation.attention?.find((x) => x.id === p.approvalId);
+      // Nobody answers a question they may not read.
+      const redact = await redactAgents(store, roster, signedIn(req).id);
+      const attention = redact
+        .attention(conversation.attention)
+        ?.find((x) => x.id === p.approvalId);
       if (!attention || attention.kind !== "clarify")
         throw httpError(409, "This request cannot be answered here or is no longer pending.");
       await runtime.answerRequest(

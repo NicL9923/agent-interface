@@ -1,6 +1,7 @@
 import { ApiError, request, responseScope } from "../../client-api";
 import { routeUrl } from "../../shared/api";
 import type { ToolCall } from "../../shared/types";
+import { savedRowId } from "../transcript-window";
 import { useResource } from "../use-resource";
 
 /**
@@ -20,11 +21,12 @@ function current() {
 }
 const key = (botId: string, messageId: string, callId: string) =>
   `${botId}\n${messageId}\n${callId}`;
+// A call read by its ID alone is not kept: a later turn may reuse the ID.
 
 /** The call already read whole this session, if any. */
 export function knownToolCall(botId: string, messageId: string, callId: string) {
   current();
-  return whole.get(key(botId, messageId, callId));
+  return savedRowId(messageId) === undefined ? undefined : whole.get(key(botId, messageId, callId));
 }
 
 /** Reads one call whole, once per session; callers opening it at the same time share the read. */
@@ -36,11 +38,12 @@ export function readToolCall(botId: string, messageId: string, callId: string): 
   const pending = reading.get(id);
   if (pending) return pending;
   const made = scope;
+  const saved = savedRowId(messageId);
   const read = request("GET /bots/:id/tool-calls/:callId", {
     params: { id: botId, callId },
-    query: { messageId },
+    query: { messageId: saved },
   }).then((call) => {
-    if (made === responseScope()) whole.set(id, call);
+    if (saved !== undefined && made === responseScope()) whole.set(id, call);
     return call;
   });
   reading.set(id, read);
@@ -76,7 +79,11 @@ export function useToolCallDetails(
   const known = wanted ? knownToolCall(botId!, messageId!, call.id) : undefined;
   const path =
     wanted && open && !known
-      ? routeUrl("GET /bots/:id/tool-calls/:callId", { id: botId!, callId: call.id }, { messageId })
+      ? routeUrl(
+          "GET /bots/:id/tool-calls/:callId",
+          { id: botId!, callId: call.id },
+          { messageId: savedRowId(messageId!) },
+        )
       : null;
   const offline = () => typeof navigator !== "undefined" && navigator.onLine === false;
   // The shared read is not aborted with the view: it fills the session's copy for the next opening.

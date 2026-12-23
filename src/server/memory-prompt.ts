@@ -68,7 +68,28 @@ function selectFacts(
     lines.push(line);
     kind = entry.kind;
   }
-  return { lines, omitted: rows.length - kept.size };
+  return { lines, omitted: rows.length - kept.size, shown: kept };
+}
+
+/** The memory section of a prompt, and which entries made it in. `canLookUp` says the reader has the
+ * memory tools, so a note about left-out entries may name one. */
+export function selectMemory(
+  entries: readonly PromptMemoryEntry[],
+  budget: number,
+  topic = "",
+  canLookUp = true,
+): { markdown: string; shown: ReadonlySet<PromptMemoryEntry> } {
+  if (!entries.length) return { markdown: "_No memory yet._", shown: new Set() };
+  const ordered = [
+    ...entries.filter((e) => e.kind === "user"),
+    ...entries.filter((e) => e.kind === "memory"),
+  ];
+  const { lines, omitted, shown } = selectFacts(ordered, budget - 80, topic, true);
+  if (omitted)
+    lines.push(
+      `\n_${omitted} more ${omitted === 1 ? "entry" : "entries"} not shown.${canLookUp ? " Use memory_search to find them." : ""}_`,
+    );
+  return { markdown: lines.join("\n"), shown };
 }
 
 export function formatMemoryMarkdown(
@@ -76,30 +97,24 @@ export function formatMemoryMarkdown(
   budget: number,
   topic = "",
 ): string {
-  if (!entries.length) return "_No memory yet._";
-  const ordered = [
-    ...entries.filter((e) => e.kind === "user"),
-    ...entries.filter((e) => e.kind === "memory"),
-  ];
-  const { lines, omitted } = selectFacts(ordered, budget - 80, topic, true);
-  if (omitted)
-    lines.push(
-      `\n_${omitted} more ${omitted === 1 ? "entry" : "entries"} not shown. Use memory_search to find them._`,
-    );
-  return lines.join("\n");
+  return selectMemory(entries, budget, topic).markdown;
 }
 
+export const skillLine = (skill: PromptSkill) =>
+  `- ${skill.slug}: ${oneLine(skill.title, MEMORY_LIMITS.skillTitleChars)}. ${oneLine(skill.description, 200)}`;
+
 /** Formats active skills as a one-line-each index, cut to `budget`. */
-export function formatSkillIndex(skills: readonly PromptSkill[], budget: number): string {
+export function formatSkillIndex(
+  skills: readonly PromptSkill[],
+  budget: number,
+  canLookUp = true,
+): string {
   if (!skills.length) return "_No skills yet._";
-  const lines = skills
-    .slice(0, budget)
-    .map(
-      (skill) =>
-        `- ${skill.slug}: ${oneLine(skill.title, MEMORY_LIMITS.skillTitleChars)}. ${oneLine(skill.description, 200)}`,
-    );
+  const lines = skills.slice(0, budget).map(skillLine);
   if (skills.length > budget)
-    lines.push(`_${skills.length - budget} more not shown. Use skill_list to see them all._`);
+    lines.push(
+      `_${skills.length - budget} more not shown.${canLookUp ? " Use skill_list to see them all." : ""}_`,
+    );
   return lines.join("\n");
 }
 
@@ -107,12 +122,16 @@ export function formatSkillIndex(skills: readonly PromptSkill[], budget: number)
  * Formats active personal facts (`kind = 'user'`) from sibling personal assistants, excluding keys
  * already defined by the target assistant and bounded by `charBudget`.
  */
-export function formatSharedOwnerMemoryMarkdown(
+export function selectSharedOwnerMemory(
   ownKeys: ReadonlySet<string>,
   siblingGroups: readonly (readonly PromptMemoryEntry[])[],
   charBudget = 4_000,
   topic = "",
-): string {
+): {
+  markdown: string;
+  eligible: readonly PromptMemoryEntry[];
+  shown: ReadonlySet<PromptMemoryEntry>;
+} {
   const seenKeys = new Set<string>(ownKeys);
   const eligible: PromptMemoryEntry[] = [];
   for (const group of siblingGroups) {
@@ -122,5 +141,6 @@ export function formatSharedOwnerMemoryMarkdown(
       eligible.push(entry);
     }
   }
-  return selectFacts(eligible, charBudget, topic, false).lines.join("\n");
+  const { lines, shown } = selectFacts(eligible, charBudget, topic, false);
+  return { markdown: lines.join("\n"), eligible, shown };
 }

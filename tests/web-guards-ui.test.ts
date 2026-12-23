@@ -44,6 +44,18 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     decidedAt: null,
   };
 
+  it("words the approving button as the server asked", async () => {
+    const ui = mountRoot();
+    await ui.render(
+      createElement(ActionConfirmationCard, {
+        item: { ...confirmation, kind: "external_write", approveLabel: "Send it" },
+      }),
+    );
+    const labels = [...ui.container.querySelectorAll("button")].map((b) => b.textContent?.trim());
+    expect(labels).toContain("Send it");
+    expect(labels).not.toContain("Approve external action");
+  });
+
   it("issues only one POST when both decision buttons fire in the same tick, and skips post-unmount callbacks", async () => {
     let resolvePost!: () => void;
     vi.mocked(request).mockImplementation((route) => {
@@ -166,6 +178,31 @@ describe("AttentionCard concurrency and unmount guards", () => {
     detail: "Choose when to run.",
     questions: [{ id: "q1", prompt: "When?" }],
   };
+
+  it("says each question once, keeping detail that adds something", async () => {
+    const ui = mountRoot();
+    const show = (detail: string) =>
+      ui.render(
+        createElement(AttentionCard, {
+          request: {
+            ...clarify,
+            detail,
+            questions: [
+              { id: "q1", prompt: "Which beds?" },
+              { id: "q2", prompt: "Order now or later?" },
+            ],
+          },
+          botId: "ranch",
+          report: vi.fn(),
+        }),
+      );
+    const times = (text: string) => ui.container.textContent!.split(text).length - 1;
+    // What the harness drivers send: the questions joined.
+    await show("Which beds?\nOrder now or later?");
+    expect([times("Which beds?"), times("Order now or later?")]).toEqual([1, 1]);
+    await show("The seed catalog closes Friday.\nWhich beds?");
+    expect(ui.container.textContent).toContain("The seed catalog closes Friday.");
+  });
 
   it("issues only one POST on double submit in one tick and ignores late resolution after unmount", async () => {
     let resolvePost!: () => void;

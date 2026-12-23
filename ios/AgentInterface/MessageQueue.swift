@@ -9,11 +9,40 @@ struct QueuedMessage: Codable, Identifiable, Equatable {
   var senderId: String?
   var createdAt: String?
   var priority: String? = nil
+  /// Another member's private message: its words are withheld and this person may not change it.
+  var restricted: Bool? = nil
 }
 
 /// Pure formatting helpers for queued messages, mirroring `src/components/QueuePanel.tsx`.
 enum MessageQueueRules {
   static let longTextCharacters = 140
+
+  /// Why the next message waits for a person, in the web's words. A reason from a newer server
+  /// still reads as paused.
+  static func pausedText(_ reason: String?) -> String? {
+    switch reason {
+    case nil: nil
+    case "failures": "Paused because the last two replies failed."
+    case "interrupted": "Paused because the last reply was interrupted."
+    default: "Paused."
+    }
+  }
+
+  /// The send button's words. `alreadyNext` only matters while a reply runs.
+  static func sendLabel(active: Bool, alreadyNext: Bool) -> String {
+    !active ? "Send now" : alreadyNext ? "Next up" : "Send next"
+  }
+
+  /// The messages this person may change. Another member's private one stays theirs.
+  static func changeable(_ items: [QueuedMessage]) -> [QueuedMessage] {
+    items.filter { $0.restricted != true }
+  }
+
+  static func clearTitle(_ items: [QueuedMessage]) -> String {
+    let count = changeable(items).count
+    let all = count == items.count ? "all " : ""
+    return "Clear \(all)\(count) queued \(count == 1 ? "message" : "messages")?"
+  }
 
   static func isLongText(_ text: String) -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,6 +69,8 @@ enum MessageQueueRules {
 /// A bot's queued messages, in the order they will run.
 struct BotQueue: Codable, Equatable {
   var items: [QueuedMessage]
+  /// Set while the next message waits for a person. See `QueuePauseReason` in src/shared/queue.ts.
+  var paused: String? = nil
 }
 /// `beforeItemId` is always sent: null moves the message to the end.
 struct QueueReorder: Encodable {
@@ -75,8 +106,14 @@ extension APIClient {
 
 @MainActor @Observable final class MessageQueueController {
   static let pollInterval = Duration.seconds(3)
+  /// While the chat's stream is live it says when the queue changes, so this is only the safety net.
+  static let livePollInterval = Duration.seconds(120)
+  static func readDue(since read: ContinuousClock.Instant, now: ContinuousClock.Instant, streaming: Bool) -> Bool {
+    !streaming || now - read >= livePollInterval
+  }
   static let started = "That message already started, so it can't be changed. The queue now shows what is still waiting."
   var items: [QueuedMessage] = []
+  var paused: String?
   var busy = false
   var error: String?
   @ObservationIgnored private(set) var scope: String?
@@ -91,6 +128,7 @@ extension APIClient {
     self.scope = scope
     self.botId = botId
     items = []
+    paused = nil
     error = nil
     busy = false
   }
@@ -107,8 +145,13 @@ extension APIClient {
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return }
     guard let queue = try? await api.queue(botId) else { return }
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return }
-    // Polled every few seconds: an unchanged queue writes nothing, so the composer above it never renders again.
+    // Read repeatedly: an unchanged queue writes nothing, so the composer above it never renders again.
+    show(queue)
+  }
+
+  private func show(_ queue: BotQueue) {
     if items != queue.items { items = queue.items }
+    if paused != queue.paused { paused = queue.paused }
   }
 
   /// Runs one change at a time. A 409 means the message already started, so the queue is read again.
@@ -125,9 +168,9 @@ extension APIClient {
     busy = true; error = nil
     defer { if generation == gen { busy = false } }
     do {
-      let next = try await work().items
+      let next = try await work()
       guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
-      items = next
+      show(next)
       AccessibilityNotification.Announcement(done).post()
       return true
     } catch let failure as APIError where failure.status == 409 {
@@ -151,35 +194,37 @@ extension APIClient {
   @discardableResult func clearAll(_ api: APIClient, botId: String, scope: String? = nil) async -> Bool {
     let targetScope = scope ?? self.scope
     let gen = generation
-    guard !busy, !items.isEmpty, isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+    let changeable = MessageQueueRules.changeable(items)
+    guard !busy, !changeable.isEmpty, isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
     busy = true; error = nil
     defer { if generation == gen { busy = false } }
-    let ids = items.reversed().map(\.id)
-    var latest: [QueuedMessage]?
+    let ids = changeable.reversed().map(\.id)
+    let all = changeable.count == items.count
+    var latest: BotQueue?
     var cancelled = 0
     var skippedStarted = 0
     for id in ids {
       guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
       do {
-        latest = try await api.cancelQueued(botId, id).items
+        latest = try await api.cancelQueued(botId, id)
         cancelled += 1
       } catch let failure as APIError where failure.status == 409 {
         skippedStarted += 1
         continue
       } catch {
         guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
-        if let latest { items = latest } else { await load(api, botId: botId, scope: targetScope) }
+        if let latest { show(latest) } else { await load(api, botId: botId, scope: targetScope) }
         guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
         self.error = error.localizedDescription
         return false
       }
     }
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
-    if let latest { items = latest } else { await load(api, botId: botId, scope: targetScope) }
+    if let latest { show(latest) } else { await load(api, botId: botId, scope: targetScope) }
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
     let announcement = skippedStarted > 0
       ? "Cleared \(cancelled) queued \(cancelled == 1 ? "message" : "messages"). \(skippedStarted) already started."
-      : "Cleared all \(cancelled) queued messages."
+      : "Cleared \(all ? "all " : "")\(cancelled) queued \(all || cancelled != 1 ? "messages" : "message")."
     AccessibilityNotification.Announcement(announcement).post()
     return true
   }
@@ -190,6 +235,8 @@ extension APIClient {
 struct MessageQueuePanel: View {
   var bot: Bot
   /// Called after moving a queued item into the composer draft so the composer can take focus.
+  /// Offers Undo for a message just cancelled.
+  var cancelled: (UndoToast) -> Void = { _ in }
   var onMoveToDraft: (() -> Void)? = nil
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
@@ -212,20 +259,25 @@ struct MessageQueuePanel: View {
       expandedIds = []
       confirmClearAll = false
     }
-    // A turn that starts or ends changes the queue, so the read starts over then.
-    .task(id: "\(bot.id)|\(store.active)|\(store.scope ?? "")|\(supported)") { await poll() }
+    // A turn that starts or ends changes the queue, so the read starts over then, as it does when the stream says so.
+    .task(id: "\(bot.id)|\(store.active)|\(store.scope ?? "")|\(supported)|\(store.queueNotices)") { await poll() }
     .onChange(of: control.items.count) { _, count in
       if count <= 1 { confirmClearAll = false }
     }
   }
   private func poll() async {
     control.bind(scope: store.scope, botId: bot.id)
-    guard supported, let api = store.api else { control.items = []; return }
+    guard supported, let api = store.api else { control.items = []; control.paused = nil; return }
     let scope = store.scope
     while !Task.isCancelled {
+      let read = store.now()
       await control.load(api, botId: bot.id, scope: scope)
       guard store.active || !control.items.isEmpty else { return }
-      try? await Task.sleep(for: MessageQueueController.pollInterval)
+      // Looks every few seconds whether the stream dropped, and reads only when a read is due.
+      repeat {
+        try? await Task.sleep(for: MessageQueueController.pollInterval)
+      } while !Task.isCancelled
+        && !MessageQueueController.readDue(since: read, now: store.now(), streaming: store.streamingChanges(of: bot.id))
     }
   }
   private var panel: some View {
@@ -234,10 +286,12 @@ struct MessageQueuePanel: View {
         HStack(spacing: 6) {
           Image(systemName: "text.line.first.and.arrowtriangle.forward").foregroundStyle(Palette.accent).accessibilityHidden(true)
           Text(control.items.count == 1 ? "1 message queued" : "\(control.items.count) messages queued").font(.footnote.weight(.semibold))
-          Text("· sends after the current reply").font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
+          if control.paused == nil {
+            Text("· sends after the current reply").font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
+          }
         }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
         Spacer(minLength: 4)
-        if control.items.count > 1 {
+        if control.items.count > 1 && !MessageQueueRules.changeable(control.items).isEmpty {
           Button { confirmClearAll = true } label: {
             // A 44pt target that keeps the header's compact line.
             Text("Clear all").padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
@@ -251,6 +305,19 @@ struct MessageQueuePanel: View {
             .accessibilityIdentifier("queue.clearAll")
         }
       }
+      if let reason = MessageQueueRules.pausedText(control.paused) {
+        WrapLayout(spacing: 8, lineSpacing: 2) {
+          Text(reason).font(.footnote).foregroundStyle(Palette.attention).accessibilityIdentifier("queue.paused")
+          if let first = MessageQueueRules.changeable(control.items).first {
+            Button { sendNow(first) } label: {
+              Text("Resume queue").font(.footnote.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(control.busy || !store.connected)
+            .accessibilityIdentifier("queue.resume")
+          }
+        }
+      }
       ForEach(Array(control.items.enumerated()), id: \.element.id) { index, item in
         if index > 0 { Divider() }
         if editingId == item.id { editor(item) } else { row(item, index) }
@@ -262,7 +329,7 @@ struct MessageQueuePanel: View {
       // Glass like the message box and status dock beside it, in the composer's one glass container.
       .glassSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
       .confirmationDialog(
-        "Clear all \(control.items.count) queued messages?",
+        MessageQueueRules.clearTitle(control.items),
         isPresented: $confirmClearAll,
         titleVisibility: .visible
       ) {
@@ -286,7 +353,7 @@ struct MessageQueuePanel: View {
     let preview = trimmed.isEmpty && !attachments.isEmpty ? "Attachments only" : item.text
     let expanded = expandedIds.contains(item.id)
     let longText = MessageQueueRules.isLongText(preview)
-    let alreadyNext = index == 0 && item.priority == "send_now"
+    let alreadyNext = store.active && index == 0 && item.priority == "send_now"
     return HStack(alignment: .top, spacing: 8) {
       VStack(alignment: .leading, spacing: 4) {
         Group {
@@ -334,27 +401,29 @@ struct MessageQueuePanel: View {
           }
         }
       }
-      Button { run("Moved to the front of the queue.") { try await $0.sendQueuedNow(bot.id, item.id) } } label: {
-        Label(alreadyNext ? "Next up" : "Send next", systemImage: "arrow.up").font(.footnote.weight(.semibold)).labelStyle(.titleAndIcon)
-          .frame(minHeight: 44).contentShape(Rectangle())
-      }.buttonStyle(.borderless).disabled(control.busy || !store.connected || alreadyNext)
-        .accessibilityLabel("Send queued message \(number) now")
-        .accessibilityIdentifier("queue.sendNow.\(item.id)")
-      Menu {
-        Button { draft = item.text; editingId = item.id; editorFocused = true } label: { Label("Edit", systemImage: "pencil") }
-        Button { move(index, up: true) } label: { Label("Move up", systemImage: "arrow.up.to.line") }.disabled(index == 0)
-        Button { move(index, up: false) } label: { Label("Move down", systemImage: "arrow.down.to.line") }
-          .disabled(index == control.items.count - 1)
-        Button { moveToDraft(item) } label: {
-          Label("Move to draft", systemImage: "arrow.uturn.backward")
-        }.disabled(!canMoveToDraft)
-        Button(role: .destructive) { run("Cancelled the message.") { try await $0.cancelQueued(bot.id, item.id) } } label: {
-          Label("Cancel message", systemImage: "xmark")
-        }
-      } label: {
-        Image(systemName: "ellipsis.circle").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
-      }.disabled(control.busy || !store.connected)
-        .accessibilityLabel("More for queued message \(number)").accessibilityIdentifier("queue.more.\(item.id)")
+      if item.restricted != true {
+        Button { sendNow(item) } label: {
+          Label(MessageQueueRules.sendLabel(active: store.active, alreadyNext: alreadyNext), systemImage: "arrow.up").font(.footnote.weight(.semibold)).labelStyle(.titleAndIcon)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.borderless).disabled(control.busy || !store.connected || alreadyNext)
+          .accessibilityLabel("Send queued message \(number) now")
+          .accessibilityIdentifier("queue.sendNow.\(item.id)")
+        Menu {
+          Button { draft = item.text; editingId = item.id; editorFocused = true } label: { Label("Edit", systemImage: "pencil") }
+          Button { move(index, up: true) } label: { Label("Move up", systemImage: "arrow.up.to.line") }.disabled(index == 0)
+          Button { move(index, up: false) } label: { Label("Move down", systemImage: "arrow.down.to.line") }
+            .disabled(index == control.items.count - 1)
+          Button { moveToDraft(item) } label: {
+            Label("Move to draft", systemImage: "arrow.uturn.backward")
+          }.disabled(!canMoveToDraft)
+          Button(role: .destructive) { cancel(item) } label: {
+            Label("Cancel message", systemImage: "xmark")
+          }
+        } label: {
+          Image(systemName: "ellipsis.circle").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
+        }.disabled(control.busy || !store.connected)
+          .accessibilityLabel("More for queued message \(number)").accessibilityIdentifier("queue.more.\(item.id)")
+      }
     }
   }
   private func editor(_ item: QueuedMessage) -> some View {
@@ -382,6 +451,16 @@ struct MessageQueuePanel: View {
       if !items.contains(where: { $0.id == item.id }) { editingId = nil }
     }
   }
+  private func cancel(_ item: QueuedMessage) {
+    guard let api = store.api, let scope = store.scope else { return }
+    let botId = bot.id
+    Task {
+      let ok = await control.change(api, botId: botId, scope: scope, done: "Cancelled the message.") {
+        try await api.cancelQueued(botId, item.id)
+      }
+      if ok { cancelled(.cancelledQueued(item, botId: botId, scope: scope)) }
+    }
+  }
   private func moveToDraft(_ item: QueuedMessage) {
     guard let api = store.api, canMoveToDraft, store.selectedBotId == bot.id else { return }
     if let problem = store.moveProblem(files: item.attachments ?? [], botId: bot.id) {
@@ -403,6 +482,12 @@ struct MessageQueuePanel: View {
       if store.selectedBotId == targetBotId && store.scope == targetScope {
         onMoveToDraft?()
       }
+    }
+  }
+  /// An idle assistant sends at once; a running reply only lets the message jump the line.
+  private func sendNow(_ item: QueuedMessage) {
+    run(store.active ? "Moved to the front of the queue." : "Sending the message now.") {
+      try await $0.sendQueuedNow(bot.id, item.id)
     }
   }
   private func move(_ index: Int, up: Bool) {

@@ -14,7 +14,10 @@ function readPresentation(row: PresentationRow | undefined) {
       }
     : {};
 }
-export type RosterPresentation = ReturnType<typeof readPresentation> & { voice?: TalkVoice };
+export type RosterPresentation = ReturnType<typeof readPresentation> & {
+  voice?: TalkVoice;
+  topicChannel?: true;
+};
 
 /**
  * Who may see each assistant, now and over time, its avatar and its names. Sharing writes carry
@@ -36,7 +39,11 @@ function receivedAt(
 }
 
 export class PresentationRepository {
-  constructor(private readonly database: StoreDatabase) {}
+  constructor(
+    private readonly database: StoreDatabase,
+    /** Runs once a private assistant is no longer only its owner's, in the same transaction. */
+    private readonly ownerLeft: (botId: string, ownerId: string) => void,
+  ) {}
   private get db() {
     return this.database.db;
   }
@@ -54,16 +61,23 @@ export class PresentationRepository {
     if (!botIds.length) return result;
     const rows = this.db
       .prepare(
-        `SELECT ids.value AS botId,p.owner_id AS ownerId,p.shared,p.avatar,v.voice
+        `SELECT ids.value AS botId,p.owner_id AS ownerId,p.shared,p.avatar,v.voice,
+           c.bot_id IS NOT NULL AS channel
          FROM json_each(?) ids
          LEFT JOIN bot_presentation p ON p.bot_id=ids.value
-         LEFT JOIN bot_voices v ON v.bot_id=ids.value`,
+         LEFT JOIN bot_voices v ON v.bot_id=ids.value
+         LEFT JOIN bot_channels c ON c.bot_id=ids.value`,
       )
-      .all(JSON.stringify(botIds)) as (PresentationRow & { botId: string; voice: string | null })[];
+      .all(JSON.stringify(botIds)) as (PresentationRow & {
+      botId: string;
+      voice: string | null;
+      channel: number;
+    })[];
     for (const row of rows)
       result.set(row.botId, {
         ...readPresentation(row),
         ...(isTalkVoice(row.voice) ? { voice: row.voice } : {}),
+        ...(row.channel ? { topicChannel: true as const } : {}),
       });
     return result;
   }
@@ -79,6 +93,16 @@ export class PresentationRepository {
     return this.privacyChanges
       .filter((change) => change.version > version)
       .map((change) => change.botId);
+  }
+  /** The member this assistant is private to, or nothing for one the household can see. */
+  privateOwner(botId: string): string | undefined {
+    return (
+      (
+        this.db
+          .prepare("SELECT owner_id AS ownerId FROM bot_presentation WHERE bot_id=? AND shared=0")
+          .get(botId) as { ownerId: string | null } | undefined
+      )?.ownerId ?? undefined
+    );
   }
   /** Private assistants and their owners. */
   privateBots(): { botId: string; ownerId: string }[] {
@@ -163,6 +187,7 @@ export class PresentationRepository {
         )
         .run(botId, now, after);
     }
+    if (before && before !== after) this.ownerLeft(botId, before);
     const version = ++this.privacyVersion;
     this.versions.set(botId, version);
     if (

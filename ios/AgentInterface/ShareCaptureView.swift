@@ -80,6 +80,11 @@ struct ShareCaptureView: View {
   }
 
   private var held: Bool { !botId.isEmpty && store.holdsAdditions(botId) }
+  /// The share sheet already chose the assistant, and everything needed to add it is here.
+  private var addsNow: Bool {
+    capture.addsToDraft == true && !needsCaptureSave && botId == capture.botId
+      && Self.addToDraftState(store: store, botId: botId, hasFiles: !capture.files.isEmpty, busy: busy, waitingForSend: waitingForSend).enabled
+  }
   var body: some View {
     NavigationStack {
       Form {
@@ -129,6 +134,11 @@ struct ShareCaptureView: View {
       #endif
     }
       .onChange(of: held) { _, held in if !held && waitingForSend { waitingForSend = false; Task { await importDraft() } } }
+      .onChange(of: addsNow, initial: true) { _, ready in
+        guard ready else { return }
+        capture.addsToDraft = nil
+        Task { await importDraft(onlyIntoEmptyDraft: true) }
+      }
       .onChange(of: botId) { _, _ in waitingForSend = false }
   }
   private func persist() throws {
@@ -140,10 +150,11 @@ struct ShareCaptureView: View {
   }
   private func saveForLater() {
     capture.botId = botId.isEmpty ? nil : botId
+    capture.addsToDraft = nil
     do { try persist(); dismiss() }
     catch { self.error = capture.text.count > 50_000 ? "Shared text can contain up to 50,000 characters. Shorten it before saving." : "Could not save your edits. Keep this screen open and try Later again." }
   }
-  private func importDraft() async {
+  private func importDraft(onlyIntoEmptyDraft: Bool = false) async {
     let targetBotId = botId
     let expectedGeneration = store.generation
     guard capture.text.count <= 50_000 else { error="Shared text can contain up to 50,000 characters. Shorten it before adding.";return }
@@ -154,6 +165,10 @@ struct ShareCaptureView: View {
     }
     await store.select(targetBotId)
     guard store.generation==expectedGeneration,store.scope==expectedScope,store.selectedBotId==targetBotId,botId==targetBotId,store.draftReady else { error="Reconnect before importing this draft.";return }
+    if onlyIntoEmptyDraft, !store.draft.text.isEmpty || !store.draft.attachments.isEmpty {
+      notice = "That chat already has a draft. Choose Add to draft to add this to it."
+      return
+    }
     guard store.draft.attachments.count + capture.files.count <= 10,store.draft.text.utf16.count + capture.text.utf16.count + 2 <= AppStore.maxMessageLength else { error="The combined draft is too large. Keep up to 10 attachments and 50,000 characters.";return }
     do {
       if !capture.text.isEmpty {
@@ -188,6 +203,7 @@ struct ShareCaptureView: View {
         capture.files.removeFirst();try persist()
       }
       ShareInbox.remove(capture);dismiss()
+      store.conversationRequest = UUID()
     } catch { self.error = needsCaptureSave ? "Could not save the imported text update. Keep this screen open and try again." : error.localizedDescription }
   }
 }

@@ -20,8 +20,8 @@ extension BotSettingsView {
       Section { unavailable(.botConfiguration) }
       instructionsSection
       interactiveSection
-      harnessSection
       modelSection
+      advancedSections
       capabilities(.skills)
     }.householdListBackground().accessibilityIdentifier("settings.behavior")
       .disabled(busy || !detailLoaded)
@@ -34,12 +34,28 @@ extension BotSettingsView {
 
   /// Creation's second step: everything about the assistant's role, in one form.
   @ViewBuilder var roleSections: some View {
-    descriptionSection
     instructionsSection
     interactiveSection
-    harnessSection
     modelSection
+    advancedSections
     sharingSection
+  }
+
+  private var harnessChoices: [Harness.Choice] {
+    Harness.choices(store.bootstrap?.harnesses, saved: bot == nil ? nil : savedForm.harness)
+  }
+  /// Simple view leaves the harness out while there is nothing to choose between.
+  private var offersHarness: Bool { advanced || harnessChoices.filter(\.available).count > 1 }
+
+  /// The technical fields, closed unless something there needs attention, so a problem is never hidden.
+  @ViewBuilder var advancedSections: some View {
+    if offersHarness {
+      let changed = bot != nil && savedForm.harness != nil && form.harness != savedForm.harness
+      let unavailableHarness = form.harness.map { id in harnessChoices.first { $0.id == id }?.available == false } ?? false
+      let open = showAdvanced ?? (changed || unavailableHarness)
+      disclosureSection("Advanced", open: open, identifier: "advancedSettings") { showAdvanced = !open }
+      if open { harnessSection }
+    }
   }
 
   var interactiveEnabled: Bool { form.instructions.contains(NativeInteractiveReplyInstructions) }
@@ -51,36 +67,33 @@ extension BotSettingsView {
           .trimmingCharacters(in: .whitespacesAndNewlines)
       }.disabled(busy || interactiveEnabled)
     } footer: {
-      Text("Adds instructions for checklists, itineraries and calendar proposals. Save changes to apply them.").foregroundStyle(Palette.muted)
+      // A new assistant has nothing saved yet; Create applies everything at once.
+      Text("Adds instructions for checklists, itineraries and calendar proposals." + (bot == nil ? "" : " Save changes to apply them.")).foregroundStyle(Palette.muted)
     }
   }
 
-  /// The harness that runs this assistant's turns. Simple view leaves it out while only one harness
-  /// is available. SwiftUI pickers cannot disable one option, so the picker lists what can be
-  /// chosen and the footer names the rest.
+  /// The harness that runs this assistant's turns. SwiftUI pickers cannot disable one option, so the
+  /// picker lists what can be chosen and the footer names the rest.
   @ViewBuilder var harnessSection: some View {
     let saved = bot == nil ? nil : savedForm.harness
-    let choices = Harness.choices(store.bootstrap?.harnesses, saved: saved)
-    let available = choices.filter(\.available)
-    let notSetUp = choices.filter { !$0.available }
-    if advanced || available.count > 1 {
-      Section {
-        Picker("Harness", selection: Binding(
-          get: { form.harness ?? "antigravity" },
-          set: { form.harness = $0; error = nil })) {
-          ForEach(available) { Text($0.label).tag($0.id) }
-        }.accessibilityIdentifier("harnessPicker")
-          .disabled(busy || !store.supports(.botConfiguration))
-      } header: { settingsHeader("Harness") } footer: {
-        VStack(alignment: .leading, spacing: 4) {
-          Text(saved != nil && form.harness != saved
-            ? "Switching starts a fresh session on the new harness. The chat history stays."
-            : "The agent that runs this assistant's turns. Each harness offers its own models.")
-          if !notSetUp.isEmpty {
-            Text("Not set up yet: \(notSetUp.map(\.label).formatted(.list(type: .and))).")
-          }
-        }.foregroundStyle(Palette.muted)
-      }
+    let available = harnessChoices.filter(\.available)
+    let notSetUp = harnessChoices.filter { !$0.available }
+    Section {
+      Picker("Harness", selection: Binding(
+        get: { form.harness ?? "antigravity" },
+        set: { form.harness = $0; error = nil })) {
+        ForEach(available) { Text($0.label).tag($0.id) }
+      }.accessibilityIdentifier("harnessPicker")
+        .disabled(busy || !store.supports(.botConfiguration))
+    } header: { settingsHeader("Harness") } footer: {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(saved != nil && form.harness != saved
+          ? "Switching starts a fresh session on the new harness. The chat history stays."
+          : "The agent that runs this assistant's turns. Each harness offers its own models.")
+        if !notSetUp.isEmpty {
+          Text("Not set up yet: \(notSetUp.map(\.label).formatted(.list(type: .and))).")
+        }
+      }.foregroundStyle(Palette.muted)
     }
   }
 

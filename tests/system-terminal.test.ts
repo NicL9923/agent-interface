@@ -13,16 +13,17 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { SystemTerminal } from "../src/server/terminal.js";
+import { pinnedBun } from "./helpers/pinned-bun";
 
 const HOST = fileURLToPath(new URL("../src/server/terminal-host.ts", import.meta.url));
 const hasTmux = spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
-const hasBun = spawnSync("bun", ["--version"], { stdio: "ignore" }).status === 0;
 
 it(
   "preserves shell across reconnects, resizes, interrupts, scrubs env, and handles large pastes",
   { timeout: 30_000 },
   async ({ skip }) => {
-    if (!hasTmux || !hasBun) skip("Real terminal acceptance requires tmux and bun");
+    if (!hasTmux) skip("Real terminal acceptance requires tmux");
+    const bun = await pinnedBun(skip);
 
     const directory = mkdtempSync(join(tmpdir(), "computer-terminal-"));
     const socket = join(directory, "tmux.sock");
@@ -41,7 +42,7 @@ it(
     ];
 
     const server = spawn(
-      "bun",
+      bun,
       [
         "run",
         "--no-env-file",
@@ -73,7 +74,7 @@ it(
     };
 
     const attach = (envOverride?: NodeJS.ProcessEnv) => {
-      const proc = spawn("bun", baseArgs, {
+      const proc = spawn(bun, baseArgs, {
         stdio: ["pipe", "pipe", "pipe"],
         env: envOverride ?? {
           ...process.env,
@@ -183,7 +184,7 @@ it(
       }
       await waitOutput(second, `PASTE_HASH=${expectedHash}`, 15_000);
 
-      execFileSync("bun", [...baseArgs, "--end"], { timeout: 5_000 });
+      execFileSync(bun, [...baseArgs, "--end"], { timeout: 5_000 });
       await new Promise((r) => second.once("exit", r));
       const hasSession = spawnSync("tmux", ["-S", socket, "has-session", "-t", `=${session}`], {
         stdio: "ignore",

@@ -13,13 +13,19 @@ public struct SandboxConfig: Equatable, Sendable {
   public var appDataDir: String
   /// The active developer directory from `xcode-select`, when it lies outside the usual places.
   public var developerDir: String?
+  /// The exported public CA bundle: that one file, read only.
+  public var certificateBundle: String?
 
-  public init(home: String, grantedFolders: [String], tempDir: String, appDataDir: String, developerDir: String? = nil) {
+  public init(
+    home: String, grantedFolders: [String], tempDir: String, appDataDir: String, developerDir: String? = nil,
+    certificateBundle: String? = nil
+  ) {
     self.home = home
     self.grantedFolders = grantedFolders
     self.tempDir = tempDir
     self.appDataDir = appDataDir
     self.developerDir = developerDir
+    self.certificateBundle = certificateBundle
   }
 }
 
@@ -32,7 +38,6 @@ public enum SandboxPolicy {
     "/opt/homebrew", "/usr/local", "/Library/Developer", "/Library/Frameworks", "/System/Library",
     "/System/Cryptexes", "/private/var/select",
   ]
-  static let homeToolPaths = [".cargo", ".rustup", ".nvm", ".pyenv", ".local/bin", ".gitconfig", ".config/git"]
 
   public static func build(_ config: SandboxConfig) -> String {
     var lines: [String] = [
@@ -55,14 +60,20 @@ public enum SandboxPolicy {
     tools.append("(regex #\"^/Applications/Xcode[^/]*\\.app(/|$)\")")
     if let developer = config.developerDir { tools.append("(subpath \(quote(developer)))") }
     lines.append("(allow file-read* file-map-executable \(tools.joined(separator: " ")))")
-    let homeTools = homeToolPaths.map { "(subpath \(quote(config.home + "/" + $0)))" }
+    let homeToolPaths = ToolFolders.readable.map { config.home + "/" + $0 }
+    let homeTools = homeToolPaths.map { "(subpath \(quote($0)))" }
     lines.append("(allow file-read* file-map-executable \(homeTools.joined(separator: " ")))")
+    if let bundle = config.certificateBundle {
+      lines.append("; Apple's public system roots, exported by the app (#516).")
+      lines.append("(allow file-read* (literal \(quote(bundle))))")
+    }
 
     lines.append("")
     lines.append("; Stat (never list) the folders above granted folders and the home tool paths, so")
     lines.append("; tools that check their ancestors, such as Git looking for a repository, work.")
     var ancestors = Set<String>()
-    for path in config.grantedFolders + [config.tempDir, config.home] {
+    let bundlePaths = config.certificateBundle.map { [$0] } ?? []
+    for path in config.grantedFolders + [config.tempDir, config.home] + homeToolPaths + bundlePaths {
       var parts = pathComponents(path)
       while !parts.isEmpty {
         parts.removeLast()

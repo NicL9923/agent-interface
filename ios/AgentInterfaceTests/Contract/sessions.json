@@ -1,0 +1,31 @@
+{
+  "request": "GET /api/sessions",
+  "response": {
+    "sessions": [
+      {
+        "id": "00000000000000000000000000000001",
+        "name": "WildBots on iPhone",
+        "kind": "ios",
+        "signedInAt": "2026-10-01T12:00:00.000Z",
+        "lastUsedAt": "2026-10-01T12:00:00.000Z",
+        "current": true
+      },
+      {
+        "id": "00000000000000000000000000000002",
+        "name": "Chrome on Windows",
+        "kind": "web",
+        "signedInAt": "2026-10-01T12:00:00.000Z",
+        "lastUsedAt": "2026-10-01T09:15:00.000Z",
+        "current": false
+      },
+      {
+        "id": "00000000000000000000000000000003",
+        "name": "WildBots on iPad",
+        "kind": "ios",
+        "signedInAt": "2026-10-01T12:00:00.000Z",
+        "lastUsedAt": "2026-10-01T08:00:00.000Z",
+        "current": false
+      }
+    ]
+  }
+}

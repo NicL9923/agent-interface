@@ -25,9 +25,12 @@ import {
   BILLING_FLIP_ENVIRONMENT,
   resolveCredentialEnv,
   usesIsolatedHome,
+  type LoginAccounts,
+  loginAccountOf,
 } from "./credential-env.js";
 import {
   HARNESS_DRIVER_IDS,
+  isAuthenticationFailure,
   normalizeHarnessId,
   type HarnessAuthContext,
   type HarnessAuthStatus,
@@ -38,6 +41,8 @@ import {
 import { reservedHarnessEnvironment } from "./harness/process-spawn.js";
 import { httpError } from "./http-error.js";
 import { keyHintOf, providerKeyScope, providerKeySecretName } from "./provider-keys.js";
+import { quietLog, type Log } from "./logging.js";
+import { holdsSharedSignIn } from "./shared-sign-in.js";
 import {
   API_KEY_MAX_LENGTH,
   API_KEY_MIN_LENGTH,
@@ -69,6 +74,11 @@ export interface ProviderAccountsOptions {
   updater?: ProviderUpdater;
   /** Called after an account's auth changes, so cached catalogs and warm sessions refresh. */
   onChanged?: (credential: CredentialRecord) => void;
+  /** Told once per incident that a failed reply or the daily check confirmed a sign-out. */
+  onSignedOut?: (credential: CredentialRecord, since: number) => void;
+  log?: Log;
+  /** The Unix accounts assistants run as, when isolation is on: CLI sign-ins are kept there. */
+  accounts?: LoginAccounts;
 }
 
 type FlowRecord = {
@@ -77,6 +87,8 @@ type FlowRecord = {
   harness: NativeHarnessKind;
   expiresAt: number;
   cancel?: () => Promise<void>;
+  /** Hands a pasted sign-in code to the waiting CLI. Cleared once used. */
+  submit?: (code: string) => void;
   /** When a host-command flow last asked the CLI whether sign-in finished. */
   checkedAt?: number;
 };
@@ -86,9 +98,14 @@ const DEFAULT_PROBE_TTL_MS = 60_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 4_000;
 /** A host-command flow polls the CLI at most this often while someone watches it. */
 const HOST_COMMAND_POLL_MS = 3_000;
+/** The daily check of accounts routines use. It looks hourly, so one that could not tell is retried. */
+const ROUTINE_CHECK_EVERY_MS = 24 * 60 * 60_000;
+const ROUTINE_SWEEP_MS = 60 * 60_000;
+const ROUTINE_FIRST_SWEEP_MS = 5 * 60_000;
 /** A settled flow stays readable this long, so the person who started it sees how it ended. */
 const SETTLED_FLOW_KEEP_MS = 5 * 60_000;
 const keyEnvName = /_API_KEY$|_TOKEN$/;
+const MAX_SIGN_IN_CODE = 4096;
 const SOURCE_LABELS: Record<CredentialSource, string> = {
   cli_login: "sign-in",
   stored_key: "API key",
@@ -130,22 +147,33 @@ export function createProviderAccounts({
   probeTimeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
   updater,
   onChanged,
+  onSignedOut,
+  accounts,
+  log = quietLog,
 }: ProviderAccountsOptions) {
   const authRoot = join(resolve(workspaceRoot), "auth");
   const flows = new Map<string, FlowRecord>();
   const starting = new Set<string>();
   const probes = new Map<string, { at: number; value: Promise<HarnessProbeResult> }>();
   const hostLogins = new Map<string, { at: number; value: Promise<HarnessAuthStatus> }>();
-  const accountChecks = new Map<string, { at: number; value: Promise<HarnessAuthStatus> }>();
+  const accountChecks = new Map<
+    string,
+    { at: number; value: Promise<{ askedAt: number; status: HarnessAuthStatus }> }
+  >();
   const registered = HARNESS_DRIVER_IDS.flatMap((id) => (drivers[id] ? [drivers[id]] : []));
 
   const harnessOf = (credential: CredentialRecord): NativeHarnessKind =>
     credential.allowedHarnesses[0];
   const driverOf = (credential: CredentialRecord) => drivers[harnessOf(credential)];
+  /** The record names who connected it, but this sign-in belongs to the household's admins. */
+  const sharedSignIn = (credential: CredentialRecord) =>
+    holdsSharedSignIn(store, accounts?.shared, credential);
   const visible = (credential: CredentialRecord, actor: ProviderAccountActor) =>
-    credential.ownerId === undefined || credential.ownerId === actor.userId;
+    sharedSignIn(credential)
+      ? actor.canManageHousehold
+      : credential.ownerId === undefined || credential.ownerId === actor.userId;
   const manageable = (credential: CredentialRecord, actor: ProviderAccountActor) =>
-    credential.ownerId === undefined
+    sharedSignIn(credential) || credential.ownerId === undefined
       ? actor.canManageHousehold
       : credential.ownerId === actor.userId;
 
@@ -163,17 +191,109 @@ export function createProviderAccounts({
     return credential;
   }
 
+  /** The account a CLI sign-in was made in from here. */
+  const keptIn = (credential: CredentialRecord) =>
+    accounts ? store.managedBots.loginAccount(credential.id) : undefined;
+
+  /** That account, or the one a sign-in from before provider accounts names. */
+  const holderOf = (credential: CredentialRecord) =>
+    accounts && credentialSourceOf(credential) === "cli_login"
+      ? loginAccountOf(credential, keptIn(credential))
+      : undefined;
+
+  function memberAccount(actor: ProviderAccountActor): string | undefined {
+    const email = store.accounts.getUser(actor.userId)?.email.toLowerCase();
+    return email ? accounts?.members[email] : undefined;
+  }
+
+  /** The account a new sign-in goes in, refusing one that could not work. */
+  function accountForSignIn(
+    actor: ProviderAccountActor,
+    driver: HarnessDriver,
+    forShared: boolean,
+  ): string {
+    if (forShared && !actor.canManageHousehold)
+      throw forbidden("Only a household admin can sign in for shared assistants.");
+    const account = forShared ? accounts?.shared : memberAccount(actor);
+    if (!account)
+      throw new Conflict(
+        forShared
+          ? "Shared assistants have no account of their own on this server yet."
+          : "Your assistants have no account of their own on this server yet. Ask whoever runs it to add one.",
+      );
+    if (!driver.accountAuth)
+      throw new InvalidInput(
+        `${driver.displayName} cannot sign in for these assistants here. Use an API key.`,
+      );
+    // One CLI keeps one sign-in per account, so a second entry would silently replace the first.
+    const taken = store.managedBots
+      .listCredentials()
+      .some((other) => other.allowedHarnesses.includes(driver.id) && holderOf(other) === account);
+    if (taken)
+      throw new Conflict(
+        `${forShared ? "Shared assistants" : "Your assistants"} already have a ${driver.displayName} sign-in. Use Sign in on that account, or delete it first.`,
+      );
+    return account;
+  }
+
+  /** The sign-in calls for wherever this context's login is kept. */
+  function signInActions(driver: HarnessDriver, ctx: HarnessAuthContext) {
+    const { osUser } = ctx;
+    if (osUser) {
+      const account = driver.accountAuth;
+      const scoped = { ...ctx, osUser };
+      return {
+        status: account && (() => account.status(scoped)),
+        startLogin: account && (() => account.startLogin(scoped)),
+        logout: account && (() => account.logout(scoped)),
+      };
+    }
+    const auth = driver.auth;
+    return {
+      status: auth?.status && (() => auth.status!(ctx)),
+      startLogin: auth?.startLogin && (() => auth.startLogin!(ctx)),
+      logout: auth?.logout && (() => auth.logout!(ctx)),
+    };
+  }
+
+  /** Signs out in the account itself; its token cannot be removed from here any other way. */
+  async function signOutOfAccount(credential: CredentialRecord) {
+    const driver = driverOf(credential);
+    if (!driver) return;
+    const { logout, status } = signInActions(driver, authContext(credential));
+    try {
+      await logout?.();
+    } catch {
+      const now = await status?.().catch(() => undefined);
+      if (now?.state !== "signed_out")
+        throw new Conflict("Sign out did not finish, so this sign-in is still there. Try again.");
+    }
+  }
+
   function toAccount(credential: CredentialRecord, actor: ProviderAccountActor): ProviderAccount {
     const source = credentialSourceOf(credential);
+    const holds = holderOf(credential);
+    const signInFor =
+      holds === undefined
+        ? undefined
+        : holds === accounts?.shared
+          ? "shared"
+          : holds === memberAccount(actor)
+            ? "mine"
+            : undefined;
+    const household = credential.ownerId === undefined || sharedSignIn(credential);
     return {
       id: credential.id,
       label: credential.label,
       vendor: credential.vendor,
       harnesses: [...credential.allowedHarnesses],
       source,
-      ...(source === "cli_login" ? { useHostHome: credential.useHostHome !== false } : {}),
-      scope: credential.ownerId === undefined ? "household" : "personal",
-      mine: credential.ownerId === actor.userId,
+      ...(source === "cli_login"
+        ? { useHostHome: !keptIn(credential) && credential.useHostHome !== false }
+        : {}),
+      ...(signInFor ? { signInFor } : {}),
+      scope: household ? "household" : "personal",
+      mine: !household && credential.ownerId === actor.userId,
       // A credential from before health checks has been serving assistants; it reads as connected.
       state: credential.lastState ?? "connected",
       ...(credential.lastDetail ? { detail: credential.lastDetail } : {}),
@@ -192,8 +312,10 @@ export function createProviderAccounts({
     const { env, unset } = resolveCredentialEnv(credential, harnessOf(credential), {
       authRoot,
       secrets: store.secrets,
+      ...(accounts ? { loginAccount: (id) => store.managedBots.loginAccount(id) } : {}),
     });
-    return { cacheKey: credential.id, env, unsetEnv: unset };
+    const osUser = holderOf(credential);
+    return { cacheKey: credential.id, env, unsetEnv: unset, ...(osUser ? { osUser } : {}) };
   }
 
   function changed(credential: CredentialRecord) {
@@ -202,7 +324,20 @@ export function createProviderAccounts({
     onChanged?.(credential);
   }
 
-  function record(credential: CredentialRecord, status: HarnessAuthStatus): CredentialRecord {
+  /** Counts answers in the order they were asked for, which is not the order they arrive in. */
+  let asked = 0;
+  const savedAnswer = new Map<string, number>();
+  const superseded = (id: string, askedAt: number) => askedAt < (savedAnswer.get(id) ?? 0);
+
+  /** Saves what a check found, unless one asked for later has already been saved. */
+  function record(
+    credential: CredentialRecord,
+    status: HarnessAuthStatus,
+    askedAt = ++asked,
+  ): CredentialRecord {
+    const previous = store.managedBots.getCredential(credential.id) ?? credential;
+    if (superseded(credential.id, askedAt)) return previous;
+    savedAnswer.set(credential.id, askedAt);
     const updated =
       store.managedBots.recordCredentialHealth(
         credential.id,
@@ -213,14 +348,26 @@ export function createProviderAccounts({
         },
         now(),
       ) ?? credential;
-    if (credential.lastState !== status.state) changed(updated);
+    if (previous.lastState !== status.state) changed(updated);
     return updated;
+  }
+
+  async function checkAndRecord(credential: CredentialRecord) {
+    const askedAt = ++asked;
+    const status = await check(credential);
+    return { status, saved: record(credential, status, askedAt) };
   }
 
   /** Asks the vendor whether this account works now, without changing it. */
   async function check(credential: CredentialRecord): Promise<HarnessAuthStatus> {
     const driver = driverOf(credential);
     if (!driver) return { state: "unavailable", detail: "This harness is not installed." };
+    // The server's own login and folders are out of reach of every assistant account.
+    if (accounts && credentialSourceOf(credential) === "cli_login" && !holderOf(credential))
+      return {
+        state: "signed_out",
+        detail: "Assistants now run in their own accounts. Sign in again.",
+      };
     let ctx: HarnessAuthContext;
     try {
       ctx = authContext(credential);
@@ -240,11 +387,16 @@ export function createProviderAccounts({
         if (probeVendor === "custom") return { state: "connected" };
         return await driver.auth.validateKey(key, undefined, probeVendor);
       }
-      if (driver.auth?.status) return await driver.auth.status(ctx);
+      const { status } = signInActions(driver, ctx);
+      if (status) return await status();
+      if (ctx.osUser) return { state: "unavailable", detail: "This sign-in cannot be checked." };
       const [catalog] = await driver.listModels(ctx);
-      return catalog?.authenticated
-        ? { state: "connected" }
-        : { state: "signed_out", detail: catalog?.warning };
+      if (catalog?.authenticated) return { state: "connected" };
+      // A catalog that could not load for any other reason says nothing about the sign-in.
+      return isAuthenticationFailure(catalog?.warning) ||
+        /authentication required/i.test(catalog?.warning ?? "")
+        ? { state: "signed_out", detail: catalog?.warning }
+        : { state: "unavailable", detail: catalog?.warning };
     } catch (error) {
       return {
         state: "unavailable",
@@ -293,6 +445,7 @@ export function createProviderAccounts({
     // The host's own CLI login is only surfaced to household admins, checked with host API keys stripped.
     const [hostStatus, update] = await Promise.all([
       includeHostLogin &&
+      !accounts &&
       probed.available &&
       method.sources.includes("cli_login") &&
       driver.auth?.status
@@ -323,6 +476,7 @@ export function createProviderAccounts({
       ...(probed.reason ? { cliReason: probed.reason } : {}),
       sources: [...method.sources],
       defaultEnvVar: method.envVar,
+      ...(accounts ? { accountSignIn: Boolean(driver.accountAuth) } : {}),
       ...(hostStatus
         ? {
             hostLoginDetected: hostStatus.state === "connected",
@@ -455,20 +609,30 @@ export function createProviderAccounts({
         expiresAt: new Date(ttlEnd).toISOString(),
       },
     };
-    const login = driver.auth?.startLogin
-      ? await driver.auth.startLogin(authContext(credential))
-      : undefined;
-    if (login?.kind === "device_code") {
-      const expiresAt = Math.min(login.expiresAt ?? ttlEnd, ttlEnd);
+    const ctx = authContext(credential);
+    const { startLogin } = signInActions(driver, ctx);
+    const login = await startLogin?.().catch((error: unknown) => {
+      if (!ctx.osUser) throw error;
+      throw new Conflict(errorMessage(error, "Sign-in could not start."));
+    });
+    if (login?.kind === "device_code" || login?.kind === "paste_code") {
+      const expiresAt = Math.min(
+        (login.kind === "device_code" ? login.expiresAt : undefined) ?? ttlEnd,
+        ttlEnd,
+      );
       entry.expiresAt = expiresAt;
       entry.cancel = () => login.cancel();
+      if (login.kind === "paste_code") entry.submit = (code) => login.submit(code);
       entry.flow = {
         ...base,
-        kind: "device_code",
+        kind: login.kind,
         status: "pending",
         url: login.url,
-        userCode: login.userCode,
-        message: `Open the link and enter the code to sign in to ${driver.displayName}.`,
+        ...(login.kind === "device_code" ? { userCode: login.userCode } : {}),
+        message:
+          login.kind === "device_code"
+            ? `Open the link and enter the code to sign in to ${driver.displayName}.`
+            : `Open the link, sign in to ${driver.displayName}, then paste the code it shows you.`,
         expiresAt: new Date(expiresAt).toISOString(),
       };
       void login.completion.then(
@@ -500,8 +664,7 @@ export function createProviderAccounts({
     entry.checkedAt = now();
     const credential = store.managedBots.getCredential(entry.flow.accountId);
     if (!credential) return settle(entry, "error", "This account was deleted.");
-    const status = await check(credential);
-    record(credential, status);
+    const { status } = await checkAndRecord(credential);
     if (status.state === "connected") settle(entry, "approved", "Signed in.");
   }
 
@@ -510,6 +673,73 @@ export function createProviderAccounts({
       if (entry.flow.accountId !== accountId) continue;
       void entry.cancel?.().catch(() => undefined);
       flows.delete(flowId);
+    }
+  }
+
+  // --- Watching for sign-outs ------------------------------------------------------------------
+
+  const verifying = new Map<string, Promise<boolean>>();
+  const failureCheckedAt = new Map<string, number>();
+  const routineCheckedAt = new Map<string, number>();
+  let routineTimers: NodeJS.Timeout[] = [];
+
+  /**
+   * Runs the account check and keeps its answer only when it is one: connected, or signed out. A
+   * network error or a rate limit reads as unavailable and changes nothing. False when it could
+   * not tell.
+   */
+  async function verify(id: string): Promise<boolean> {
+    const before = store.managedBots.getCredential(id);
+    if (!before || pendingFor(id)) return false;
+    // An older sign-in that names no Unix account was made somewhere this check cannot look.
+    if (
+      before.source === undefined &&
+      credentialSourceOf(before) === "cli_login" &&
+      !holderOf(before)
+    )
+      return false;
+    const lastSaved = savedAnswer.get(id);
+    const askedAt = ++asked;
+    const status = await check(before);
+    if (status.state === "unavailable") return false;
+    const current = store.managedBots.getCredential(id);
+    // Deleted, changed or answered by a later check meanwhile, as by a reconnect. A check asked
+    // for earlier and saved since is older than this one.
+    if (
+      !current ||
+      current.updatedAt !== before.updatedAt ||
+      superseded(id, askedAt) ||
+      (current.checkedAt !== before.checkedAt && savedAnswer.get(id) === lastSaved)
+    )
+      return false;
+    const saved = record(current, status, askedAt);
+    if (status.state !== "connected")
+      store.transaction(() => {
+        const since = now();
+        if (store.managedBots.openCredentialIncident(id, since)) onSignedOut?.(saved, since);
+      });
+    return true;
+  }
+
+  function verifyOnce(id: string): Promise<boolean> {
+    let running = verifying.get(id);
+    if (!running) {
+      running = verify(id)
+        .catch((error: unknown) => {
+          log.warn({ credentialId: id, err: String(error) }, "Sign-in check failed");
+          return false;
+        })
+        .finally(() => verifying.delete(id));
+      verifying.set(id, running);
+    }
+    return running;
+  }
+
+  async function checkRoutineAccounts(): Promise<void> {
+    for (const id of store.nativeRoutines.credentialIdsInUse()) {
+      const last = routineCheckedAt.get(id);
+      if (last !== undefined && now() - last < ROUTINE_CHECK_EVERY_MS) continue;
+      if (await verifyOnce(id)) routineCheckedAt.set(id, now());
     }
   }
 
@@ -535,25 +765,34 @@ export function createProviderAccounts({
                 now() - credential.checkedAt < probeTtlMs;
               if (fresh) return credential;
               if (refresh) accountChecks.delete(credential.id);
-              const status = await withDeadline(
-                cached(accountChecks, credential.id, () => check(credential)).catch(
-                  (): HarnessAuthStatus | undefined => undefined,
-                ),
+              const answer = await withDeadline(
+                cached(accountChecks, credential.id, async () => {
+                  const askedAt = ++asked;
+                  return { askedAt, status: await check(credential) };
+                }).catch(() => undefined),
                 probeTimeoutMs,
                 () => undefined,
               );
-              return status ? record(credential, status) : credential;
+              return answer ? record(credential, answer.status, answer.askedAt) : credential;
             }),
           )
         : visibleCredentials;
-      const accounts = checkedCredentials.map((credential) => toAccount(credential, actor));
+      const listed = checkedCredentials.map((credential) => toAccount(credential, actor));
       const methods = await Promise.all(
         registered.map((driver) => methodFor(driver, actor.canManageHousehold, refresh)),
       );
       return {
-        accounts,
+        accounts: listed,
         methods,
         canManageHousehold: actor.canManageHousehold,
+        ...(accounts
+          ? {
+              signInAccounts: {
+                mine: Boolean(memberAccount(actor)),
+                shared: actor.canManageHousehold && Boolean(accounts.shared),
+              },
+            }
+          : {}),
       };
     },
 
@@ -595,6 +834,7 @@ export function createProviderAccounts({
           source,
           env: ctx.env,
           unsetEnv: ctx.unsetEnv,
+          ...(ctx.osUser ? { osUser: ctx.osUser } : {}),
         };
       } catch {
         return {
@@ -623,9 +863,15 @@ export function createProviderAccounts({
         throw new InvalidInput(
           "A CLI sign-in belongs to one person. Household assistants can still use it.",
         );
-      if (input.source === "cli_login" && input.useHostHome === true && !actor.canManageHousehold)
+      const account =
+        input.source === "cli_login" && accounts
+          ? accountForSignIn(actor, driver, input.forShared === true)
+          : undefined;
+      // Under isolation the server's own login serves no assistant, so the choice does not apply.
+      const hostHome = !account && input.useHostHome === true;
+      if (input.source === "cli_login" && hostHome && !actor.canManageHousehold)
         throw forbidden("Only a household admin can use the server's own CLI sign-in.");
-      if (input.source === "cli_login" && input.useHostHome !== true && harness === "antigravity")
+      if (input.source === "cli_login" && !account && !hostHome && harness === "antigravity")
         throw new InvalidInput(
           "Antigravity CLI sign-in uses the server's own login. Ask a household admin to connect the server sign-in, or use a Gemini API key.",
         );
@@ -653,15 +899,18 @@ export function createProviderAccounts({
       };
 
       if (input.source === "cli_login") {
-        const useHostHome = input.useHostHome === true;
-        let credential = store.managedBots.upsertCredential({
-          ...base,
-          kind: "subscription",
-          useHostHome,
+        let credential = store.transaction(() => {
+          const saved = store.managedBots.upsertCredential({
+            ...base,
+            kind: "subscription",
+            useHostHome: hostHome,
+          });
+          if (account) store.managedBots.setLoginAccount(id, account);
+          return saved;
         });
-        if (useHostHome) {
-          // The host CLI may already be signed in: connect it in one step.
-          credential = record(credential, await check(credential));
+        if (hostHome || account) {
+          // The CLI may already be signed in there: connect it in one step.
+          ({ saved: credential } = await checkAndRecord(credential));
           if (credential.lastState === "connected")
             return { account: toAccount(credential, actor) };
         } else {
@@ -689,7 +938,7 @@ export function createProviderAccounts({
           kind: "api_key",
           envVar: envVar!,
         });
-        credential = record(credential, await check(credential));
+        ({ saved: credential } = await checkAndRecord(credential));
         return { account: toAccount(credential, actor) };
       }
 
@@ -758,6 +1007,7 @@ export function createProviderAccounts({
         throw new Conflict(`Move ${names.join(", ")} to another account before deleting this one.`);
       }
       cancelFlows(id);
+      if (keptIn(credential)) await signOutOfAccount(credential);
       store.transaction(() => {
         store.managedBots.deleteCredential(id);
         store.secrets.deleteSecret(providerKeyScope(credential), providerKeySecretName(id));
@@ -772,15 +1022,25 @@ export function createProviderAccounts({
 
     async checkAccount(actor: ProviderAccountActor, id: string): Promise<ProviderAccount> {
       const credential = visibleAccount(id, actor);
-      const status = await check(credential);
-      return toAccount(record(credential, status), actor);
+      return toAccount((await checkAndRecord(credential)).saved, actor);
     },
 
     async startSignIn(actor: ProviderAccountActor, id: string): Promise<ProviderLoginFlow> {
       const credential = managedAccount(id, actor);
       if (credentialSourceOf(credential) !== "cli_login")
         throw new InvalidInput("Only a CLI sign-in account signs in. Replace its key instead.");
-      if (!usesIsolatedHome(credential, harnessOf(credential)) && !actor.canManageHousehold)
+      if (accounts) {
+        if (!holderOf(credential)) {
+          // A sign-in from before accounts moves to one now; its old folder stays for a rollback.
+          const driver = driverOf(credential);
+          if (!driver) throw new Conflict("This harness is not installed on the server.");
+          const users = store.managedBots.botsUsingCredential(id);
+          const forShared =
+            actor.canManageHousehold && users.length > 0 && users.every((bot) => bot.shared);
+          store.managedBots.setLoginAccount(id, accountForSignIn(actor, driver, forShared));
+          changed(credential);
+        }
+      } else if (!usesIsolatedHome(credential, harnessOf(credential)) && !actor.canManageHousehold)
         throw forbidden("Only a household admin can sign in to the server's own CLI login.");
       return startFlow(credential, actor);
     },
@@ -790,20 +1050,24 @@ export function createProviderAccounts({
       const harness = harnessOf(credential);
       if (credentialSourceOf(credential) !== "cli_login")
         throw new InvalidInput("Delete or replace this API key instead.");
-      if (!usesIsolatedHome(credential, harness))
+      const inAccount = keptIn(credential) !== undefined;
+      if (!inAccount && !usesIsolatedHome(credential, harness))
         throw new Conflict(
           "This account uses the server's own CLI login. Sign out on the server, or delete this account.",
         );
       cancelFlows(id);
-      const driver = drivers[harness];
-      if (driver?.auth?.logout) {
-        try {
-          await driver.auth.logout(authContext(credential));
-        } catch {
-          // A CLI that cannot log out still loses the login when its home is cleared.
+      if (inAccount) await signOutOfAccount(credential);
+      else {
+        const driver = drivers[harness];
+        if (driver?.auth?.logout) {
+          try {
+            await driver.auth.logout(authContext(credential));
+          } catch {
+            // A CLI that cannot log out still loses the login when its home is cleared.
+          }
         }
+        await rm(accountAuthRoot(authRoot, id), { recursive: true, force: true });
       }
-      await rm(accountAuthRoot(authRoot, id), { recursive: true, force: true });
       const updated = record(credential, {
         state: "signed_out",
         detail: "Signed out.",
@@ -818,6 +1082,25 @@ export function createProviderAccounts({
       return entry.flow;
     },
 
+    /** Passes the code the vendor showed to the CLI that is waiting for it. */
+    submitCode(
+      actor: ProviderAccountActor,
+      flowId: string,
+      input: string | undefined,
+    ): ProviderLoginFlow {
+      const entry = starterFlow(flowId, actor);
+      const code = typeof input === "string" ? input.trim() : "";
+      if (!code || code.length > MAX_SIGN_IN_CODE || /[\s\p{Cc}]/u.test(code))
+        throw new InvalidInput("Paste the whole code.");
+      const submit = entry.submit;
+      if (entry.flow.status !== "pending" || !submit)
+        throw new Conflict("This sign-in is not waiting for a code.");
+      entry.submit = undefined;
+      entry.flow = { ...entry.flow, message: "Checking the code." };
+      submit(code);
+      return entry.flow;
+    },
+
     async cancelFlow(actor: ProviderAccountActor, flowId: string): Promise<ProviderLoginFlow> {
       const entry = starterFlow(flowId, actor);
       if (entry.flow.status === "pending") {
@@ -828,8 +1111,35 @@ export function createProviderAccounts({
       return entry.flow;
     },
 
-    /** Cancels every pending sign-in, as on shutdown. */
+    /** Checks an account after a reply was refused for its sign-in. Never rejects. */
+    async confirmSignIn(credentialId: string): Promise<void> {
+      if (!verifying.has(credentialId)) {
+        const last = failureCheckedAt.get(credentialId);
+        // A run of failures is one question, asked once.
+        if (last !== undefined && now() - last < probeTtlMs) return;
+        failureCheckedAt.set(credentialId, now());
+      }
+      await verifyOnce(credentialId);
+    },
+
+    checkRoutineAccounts,
+
+    startRoutineChecks() {
+      const sweep = () =>
+        void checkRoutineAccounts().catch((error: unknown) => {
+          log.warn({ err: String(error) }, "Daily sign-in check failed");
+        });
+      routineTimers = [
+        setTimeout(sweep, ROUTINE_FIRST_SWEEP_MS),
+        setInterval(sweep, ROUTINE_SWEEP_MS),
+      ];
+      for (const timer of routineTimers) timer.unref?.();
+    },
+
+    /** Stops the daily check and cancels every pending sign-in, as on shutdown. */
     async close() {
+      for (const timer of routineTimers) clearTimeout(timer);
+      routineTimers = [];
       await Promise.allSettled(
         [...flows.values()].map((entry) => entry.cancel?.() ?? Promise.resolve()),
       );

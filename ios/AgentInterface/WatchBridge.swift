@@ -32,16 +32,19 @@ enum WatchContext: Codable, Equatable, Sendable {
   private var onMessage: (@MainActor ([String: Any]) async -> [String: Any])?
   private let defaults: UserDefaults
   private let savedScope: @MainActor () -> String?
+  private let signInUnreadable: @MainActor () -> Bool
   private var pendingContext: WatchContext? {
     didSet { persistPendingContext() }
   }
 
   init(
     defaults: UserDefaults = .standard,
-    savedScope: @escaping @MainActor () -> String? = { WatchBridge.credentialBackedSavedScope() }
+    savedScope: @escaping @MainActor () -> String? = { WatchBridge.credentialBackedSavedScope() },
+    signInUnreadable: @escaping @MainActor () -> Bool = { SavedSignInAccess().unreadable(host: ServerAddressStore().read()) }
   ) {
     self.defaults = defaults
     self.savedScope = savedScope
+    self.signInUnreadable = signInUnreadable
     super.init()
     if let data = defaults.data(forKey: Self.pendingKey),
       let decoded = try? JSONDecoder().decode(WatchContext.self, from: data)
@@ -83,6 +86,10 @@ enum WatchContext: Codable, Equatable, Sendable {
   /// is replayed ONLY when its account scope still matches the current signed-in scope; otherwise
   /// any stale snapshot is replaced by an authoritative `.signedOut` clear.
   func authoritativeContextToFlush() -> WatchContext? {
+    // A sign-out asked for goes as it is. Before the first unlock nothing else can be judged, and
+    // reading it as signed out would clear the Watch.
+    if pendingContext == .signedOut { return .signedOut }
+    if signInUnreadable() { return nil }
     let currentScope = savedScope()
     if let pendingContext {
       switch pendingContext {
@@ -251,7 +258,7 @@ private final class SentReply: @unchecked Sendable {
     now: Date = Date(),
     token: (String) -> String? = { SecureToken.read(host: $0) }
   ) -> Bool {
-    guard let host = defaults.string(forKey: DeviceDefaults.host), let server = try? ConnectionAddress.parse(host),
+    guard let server = try? ConnectionAddress.parse(ServerAddressStore(defaults: defaults).read()),
       // Another server's scope never matches, so its Keychain item is not read.
       AppStore.scope(scope, matchesServer: server)
     else { return false }

@@ -40,6 +40,8 @@ enum Defaults {
   private(set) var screenLocked = SystemWatcher.screenIsLocked
   private(set) var screenPermission = ScreenAccess.current
   private(set) var holdingAwake = false
+  /// The newest release the server knows of; nil from an older server.
+  private(set) var latestVersion: String?
 
   // Options
   private(set) var notifyUnattended: Bool
@@ -69,6 +71,7 @@ enum Defaults {
   @ObservationIgnored private let watcher = SystemWatcher()
   @ObservationIgnored private let awake = AwakeKeeper()
   @ObservationIgnored private let browser = SignInBrowser()
+  @ObservationIgnored private let folderBook = FolderBook()
 
   init() throws {
     environment = try HostEnvironment.current()
@@ -97,7 +100,9 @@ enum Defaults {
       connector: URLSessionLinkConnector(), credentials: credentials, dispatcher: dispatcher, journal: journal,
       appVersion: MacInfo.appVersion, state: { box.current.macState },
       onStatus: { status in Task { @MainActor in AppModel.shared?.statusChanged(status) } },
-      onRevoked: { Task { @MainActor in AppModel.shared?.revoked() } })
+      onRevoked: { Task { @MainActor in AppModel.shared?.revoked() } },
+      onAssistants: { list in Task { @MainActor in AppModel.shared?.assistantsListed(list) } },
+      onLatestVersion: { version in Task { @MainActor in AppModel.shared?.latestVersion = version } })
     credential = credentials.load()
     activity = activityLog.entries
     rebuildSnapshot()
@@ -109,10 +114,16 @@ enum Defaults {
   func start() {
     AppModel.shared = self
     watcher.onLockChange = { [weak self] locked in self?.setLocked(locked) }
-    watcher.onWakeOrNetwork = { [weak self] in
+    watcher.onNetwork = { [weak self] in
       guard let self else { return }
       Task { await self.link.nudge() }
     }
+    watcher.onWake = { [weak self] in
+      guard let self else { return }
+      Task { await self.link.resumeAfterSleep() }
+    }
+    watcher.onSleep = { [weak self] in self?.closeLinkBeforeSleep() }
+    watcher.onVolumesChanged = { [weak self] in self?.tick() }
     watcher.onTick = { [weak self] in self?.tick() }
     watcher.start()
     if notifyUnattended { Notifier.requestPermission() }
@@ -129,6 +140,26 @@ enum Defaults {
       done.signal()
     }
     _ = done.wait(timeout: .now() + .milliseconds(250))
+  }
+
+  /// macOS waits for this before it sleeps, so the server hears the link close.
+  private func closeLinkBeforeSleep() {
+    guard let link else { return }
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+      await link.suspendForSleep()
+      done.signal()
+    }
+    _ = done.wait(timeout: .now() + .milliseconds(500))
+  }
+
+  /// The newer version to install, if the server knows of one.
+  var updateVersion: String? {
+    latestVersion.flatMap { AppVersion.isNewer($0, than: MacInfo.appVersion) ? $0 : nil }
+  }
+
+  var menuBarState: MenuBarState {
+    MenuBarState(status: status, linked: isLinked, paused: policy.paused, activeCount: activeCount)
   }
 
   // MARK: Linking
@@ -202,6 +233,11 @@ enum Defaults {
       await link.stop()
       await link.start()
     }
+  }
+
+  /// Only offers them for adding: nothing is allowed until the person switches it on.
+  private func assistantsListed(_ assistants: [KnownAssistant]) {
+    updatePolicy { $0.knownAssistants = assistants }
   }
 
   private func statusChanged(_ status: LinkStatus) {
@@ -307,18 +343,13 @@ enum Defaults {
   }
 
   private func rebuildSnapshot() {
-    var handles: [FolderHandle] = []
-    var errors: [String: String] = [:]
-    for folder in policy.folders {
-      do { handles.append(try FolderHandle(name: folder.name, path: folder.path)) } catch {
-        errors[folder.path] = (error as? ActionError)?.message ?? error.localizedDescription
-      }
-    }
-    folderErrors = errors
+    let opened = folderBook.refresh(policy.folders)
+    folderErrors = opened.errors
     // A folder that cannot be opened is left out, so nothing resolves against a stale path.
     var effective = policy
-    effective.folders = policy.folders.filter { errors[$0.path] == nil }
-    snapshot.current = LiveSnapshot(policy: effective, folders: handles, screenLocked: screenLocked, screenPermission: screenPermission)
+    effective.folders = policy.folders.filter { opened.errors[$0.path] == nil }
+    snapshot.current = LiveSnapshot(
+      policy: effective, folders: opened.handles, screenLocked: screenLocked, screenPermission: screenPermission)
   }
 
   // MARK: System
@@ -352,10 +383,10 @@ enum Defaults {
       screenPermission = permission
       changed = true
     }
-    if changed {
-      rebuildSnapshot()
-      Task { await link.sendState() }
-    }
+    // Tries unavailable folders again, such as a drive mounted after login.
+    let unavailable = folderErrors
+    rebuildSnapshot()
+    if changed || folderErrors != unavailable { Task { await link.sendState() } }
     launchAtLogin = LoginItem.enabled
     updateAwake()
   }

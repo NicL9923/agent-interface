@@ -29,6 +29,9 @@ export function streamUp(name: string) {
   return streams.get(name)?.up === true;
 }
 
+/** `streamUp`, rendering again when it changes. */
+export const useStreamUp = (name: string) => useSyncExternalStore(subscribe, () => streamUp(name));
+
 function downSince(names: readonly string[]) {
   let earliest: number | undefined;
   for (const name of names) {

@@ -215,7 +215,7 @@ import UIKit
       if terminalDown { app.launchEnvironment["AGENT_INTERFACE_UI_TERMINAL_UNAVAILABLE"] = "1" }
       app.launch()
       XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10)); app.openSettingsFromProfileMenu()
-      let row = app.descendants(matching: .any)["sharedComputer"]
+      let row = app.revealInSettings("sharedComputer")
       XCTAssertTrue(row.waitForExistence(timeout: 10))
       let detail = desktopDown ? "The fixture desktop is stopped." : "Ranch hand is using the computer"
       expectation(for: NSPredicate(format: "label CONTAINS %@", detail), evaluatedWith: row); waitForExpectations(timeout: 10)
@@ -388,7 +388,7 @@ import UIKit
     app.buttons["openToday"].tap()
     XCTAssertTrue(app.staticTexts["Since you were away"].waitForExistence(timeout: 10))
     // The fixture's one assistant is done and asks for nothing, so Today leaves out the empty section.
-    XCTAssertFalse(app.staticTexts["Needs your attention"].exists)
+    XCTAssertFalse(app.staticTexts["todayHeading.Needs you"].exists)
     try capture("today")
     home(app)
     app.buttons["bot.ranch"].tap()
@@ -396,7 +396,7 @@ import UIKit
     try capture("conversation-light")
     app.openBotProfile("Ranch hand")
     app.buttons["conversationFiles"].tap()
-    XCTAssertTrue(app.staticTexts["No artifacts yet"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["No outputs yet"].waitForExistence(timeout: 5))
     try capture("artifacts-empty")
     app.buttons["Close"].tap()
     XCUIDevice.shared.orientation = .landscapeLeft
@@ -464,9 +464,7 @@ import UIKit
     let app = launch(["HOME"])
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10))
     app.openSettingsFromProfileMenu()
-    let accountsRow = app.buttons["modelAccounts"]
-    if !accountsRow.waitForExistence(timeout: 3) { scroll(app, to: accountsRow) }
-    accountsRow.tapWhenReady()
+    app.revealInSettings("modelAccounts").tapWhenReady()
     let updateButton = app.buttons["updateProviderCli.codex"]
     if !updateButton.waitForExistence(timeout: 5) { scroll(app, to: updateButton) }
     XCTAssertTrue(updateButton.waitForExistence(timeout: 5), app.debugDescription)

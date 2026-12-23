@@ -1,0 +1,11 @@
+[Unit]
+Description=WildBots local database backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=@APP_BASE@/current
+EnvironmentFile=@APP_BASE@/shared/app.env
+ExecStart=@NODE@ @APP_BASE@/current/.agents/tools/backup-app.mjs ${APP_DATABASE} ${APP_BACKUP_DIR}
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes

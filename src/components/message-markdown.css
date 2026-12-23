@@ -437,15 +437,50 @@
     margin-top: 6px;
     font-size: 0.75rem;
   }
+  .markdown-table-copy {
+    position: relative;
+  }
+  .markdown-table-copy > summary {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--raised);
+    cursor: pointer;
+    list-style: none;
+  }
+  .markdown-table-copy > summary::-webkit-details-marker {
+    display: none;
+  }
+  .markdown-table-copy > div {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 3;
+    display: flex;
+    min-width: 12rem;
+    flex-direction: column;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--raised);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 18%);
+  }
   .markdown-table-actions button {
     min-height: 32px;
     padding: 4px 10px;
     font-size: 0.75rem;
+    text-align: left;
+    border: 0;
+    background: transparent;
   }
   .markdown-table-actions .markdown-copy-status {
     padding: 0;
   }
   @media (pointer: coarse) {
+    .markdown-table-copy > summary,
     .markdown-table-actions button {
       min-height: 44px;
     }

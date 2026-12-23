@@ -1,0 +1,25 @@
+{
+  "request": "GET /api/bots/pantry/queue",
+  "response": {
+    "conversationVersion": 4,
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "botId": "pantry",
+        "requestId": "contract-paused-Restock rice",
+        "senderId": "local-one",
+        "senderName": "Local member one",
+        "text": "Restock rice",
+        "position": 2,
+        "status": "queued",
+        "conversationVersion": 2,
+        "createdAt": "2026-10-01T12:00:00.000Z",
+        "updatedAt": 1790856000000,
+        "files": [],
+        "priority": "normal",
+        "attachments": []
+      }
+    ],
+    "paused": "interrupted"
+  }
+}

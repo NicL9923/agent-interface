@@ -381,6 +381,8 @@ import XCTest
     /// Receipts for `GET /submissions/:id`, one per check; the last one repeats.
     var checks: [String] = ["uncertain"]
     var idempotency = true
+    /// The conversation's ETag. Set, a read that names it is answered 304, as the app server does.
+    var etag: String?
   }
   /// The fake app server's routes. Nonisolated: URLSession calls it off the main actor.
   nonisolated private static func answer(_ request: URLRequest, _ box: Box) -> FakeServer.Reply {
@@ -401,13 +403,14 @@ import XCTest
         return .init(body: json(["requestId": request.url!.lastPathComponent, "status": status]))
       }
       if path == "/api/bots/bot/conversation" {
+        if let etag = box.etag, request.value(forHTTPHeaderField: "If-None-Match") == etag { return .init(status: 304, body: "") }
         let start = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "start" }?.value
         let from = start.flatMap { id in box.messages.firstIndex { $0["id"] as? String == id } } ?? max(0, box.messages.count - 2)
         var body: [String: Any] = ["botId": "bot", "sessionId": "session", "messages": Array(box.messages[from...]), "earlier": from,
           "activity": ["state": box.state, "runId": box.runId], "approvals": [], "files": [],
           "draft": ["text": "Keep my words", "attachments": [], "revision": 1]]
         if let claim = box.claim, box.state == "failed" { body["retry"] = claim }
-        return .init(body: json(body))
+        return .init(body: json(body), headers: box.etag.map { ["ETag": $0] } ?? [:])
       }
       return .init()
     }
@@ -625,6 +628,25 @@ import XCTest
     XCTAssertEqual(checks(server, id), count)
   }
 
+  /// The roster is published while the person is elsewhere, as every 45 s refresh does. Coming back, the server
+  /// answers 304, so the shown copy is the cached one: it must still name the failed run Retry resends.
+  func testRetryAfterLeavingAFailedChatSendsTheSameIDWhenTheServerAnswers304() async throws {
+    let box = Box(); failedTurn(box); box.etag = #"W/"failed-turn""#
+    let (value, server) = try await store(box)
+    value.widgetSnapshotURL = FileManager.default.temporaryDirectory.appendingPathComponent("retry-\(UUID().uuidString).json")
+    defer { WidgetSyncCache.clear() }
+    await value.select(nil)
+    value.bootstrap?.bots[0].activity = .failed
+    value.publishWidgetSnapshot()
+    await value.select("bot")
+    // The draft is read alongside the conversation, so look for the conversation's own last read.
+    XCTAssertEqual(server.requests.last { $0.url?.path == "/api/bots/bot/conversation" }?.value(forHTTPHeaderField: "If-None-Match"),
+      #"W/"failed-turn""#, "Coming back asks whether the failed chat changed, and hears it did not")
+    await value.retry()
+    XCTAssertEqual(try sends(server).first?["requestId"] as? String,
+      RetryTurn.requestId(botId: "bot", retryOf: "p", runId: "run-1"))
+  }
+
   func testTheClearPushBadgeIsReadBesideAps() {
     XCTAssertEqual(AppBadge.cleared(["aps": ["content-available": 1], "clear": ["tags": ["a"]], "badge": 3]), 3)
     XCTAssertEqual(AppBadge.cleared(["badge": 0]), 0)
@@ -653,11 +675,11 @@ import XCTest
     let request = value.conversationRequest
     await value.openConversation(botId: "bot", atMessage: "m2")
     XCTAssertNotEqual(value.conversationRequest, request, "The open chat comes to the front")
-    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2&compactTools=1")
+    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2&compactTools=1&livePreviews=1")
     XCTAssertEqual(value.conversation?.messages.map(\.id), ["m2", "m3", "m4", "m5", "m6"])
     XCTAssertEqual(value.focusedMessage?.messageId, "m2")
     await value.refreshConversation()
-    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2&compactTools=1", "Later reads keep the window that holds it")
+    XCTAssertEqual(server.lastRequest?.url?.query, "start=m2&compactTools=1&livePreviews=1", "Later reads keep the window that holds it")
 
     // A loaded message is focused without another read; a missing one is not focused.
     let reads = server.requests.count

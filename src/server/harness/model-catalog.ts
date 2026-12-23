@@ -22,6 +22,7 @@ import type { CredentialEnv } from "../credential-env.js";
 import { formatModelSlugName } from "../../shared/model-name.js";
 import { PROVIDER_METHODS } from "../provider-methods.js";
 import { assertCredentialSelectableBy } from "../credential-policy.js";
+import type { SharedSignInAdmin } from "../shared-sign-in.js";
 import type { Store } from "../store.js";
 import {
   normalizeHarnessId,
@@ -69,8 +70,11 @@ function unavailableSection(driver: HarnessDriver, reason: string): ModelProvide
 function isOtherMemberPersonal(
   credential: CredentialRecord | undefined,
   viewerId: string | undefined,
+  administers: SharedSignInAdmin | undefined,
 ): boolean {
-  return Boolean(credential?.ownerId && credential.ownerId !== viewerId);
+  return Boolean(
+    credential?.ownerId && credential.ownerId !== viewerId && !administers?.(credential, viewerId),
+  );
 }
 
 function connectionFor(
@@ -78,13 +82,14 @@ function connectionFor(
   credential: CredentialRecord | undefined,
   authenticated: boolean,
   viewerId?: string,
+  administersSharedSignIn?: SharedSignInAdmin,
 ): ModelProviderConnection {
   if (!credential)
     return {
       state: "needs_account",
       sources: [...PROVIDER_METHODS[harness].sources],
     };
-  const redactOwner = isOtherMemberPersonal(credential, viewerId);
+  const redactOwner = isOtherMemberPersonal(credential, viewerId, administersSharedSignIn);
   return {
     state: authenticated ? "connected" : "signed_out",
     ...(redactOwner
@@ -115,6 +120,8 @@ export interface ModelCatalogOptions {
     harness?: NativeHarnessKind,
   ) => CredentialEnv;
   rosterChanged: () => void;
+  /** Opens the shared assistants' sign-in to household administrators. */
+  administersSharedSignIn?: SharedSignInAdmin;
 }
 
 export function createModelCatalog({
@@ -130,9 +137,13 @@ export function createModelCatalog({
   pickCredential,
   resolveCredentialEnv,
   rosterChanged,
+  administersSharedSignIn,
 }: ModelCatalogOptions) {
-  let cachedProbes: { at: number; options: HarnessOption[] } | undefined;
+  /** The last round's answers. A round restored from the store has `at: -Infinity`, so it is stale. */
+  let cachedProbes: { at: number; options: HarnessOption[] } | undefined = restoredProbes();
   let pendingProbes: Promise<HarnessOption[]> | undefined;
+  /** Raised when a round in flight is abandoned, so its answer cannot replace a newer one. */
+  let probeGeneration = 0;
 
   /** What each listing taught about a model, so names and inference options answer without a spawn. */
   const knownModels = new Map<string, ModelInfo>();
@@ -147,29 +158,70 @@ export function createModelCatalog({
     }
   }
 
+  /**
+   * The answers saved by an earlier run, so opening the app after a restart does not wait on every
+   * CLI's version check. A harness with no saved answer makes the first read wait for a true one.
+   */
+  function restoredProbes() {
+    if (probeTtlMs <= 0) return undefined;
+    try {
+      const saved = JSON.parse(store.managedBots.harnessProbes() ?? "[]") as HarnessOption[];
+      const byId = new Map(saved.map((option) => [option.id, option]));
+      const options = registered.flatMap((driver) => byId.get(driver.id) ?? []);
+      return options.length === registered.length ? { at: -Infinity, options } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   function clearProbeCache() {
+    probeGeneration += 1;
     cachedProbes = undefined;
     pendingProbes = undefined;
   }
 
-  function probeAll(): Promise<HarnessOption[]> {
-    if (probeTtlMs > 0 && cachedProbes && clock() - cachedProbes.at < probeTtlMs) {
-      return Promise.resolve(cachedProbes.options);
-    }
-    pendingProbes ??= Promise.all(
+  /** Asks every harness, or joins the round already asking. */
+  function refreshProbes(): Promise<HarnessOption[]> {
+    if (pendingProbes) return pendingProbes;
+    const generation = probeGeneration;
+    const current = () => generation === probeGeneration && !isClosed();
+    pendingProbes = Promise.all(
       registered.map(async (driver): Promise<HarnessOption> => {
         const { available, reason } = await probe(driver);
         return { id: driver.id, available, reason };
       }),
-    )
-      .then((options) => {
-        if (!isClosed() && probeTtlMs > 0) cachedProbes = { at: clock(), options };
-        return options;
-      })
-      .finally(() => {
-        pendingProbes = undefined;
-      });
+    ).then((options) => {
+      if (!current()) return options;
+      pendingProbes = undefined;
+      if (probeTtlMs > 0) {
+        cachedProbes = { at: clock(), options };
+        try {
+          store.managedBots.saveHarnessProbes(JSON.stringify(options));
+        } catch {
+          // Only the next start's first read is affected.
+        }
+      }
+      return options;
+    });
     return pendingProbes;
+  }
+
+  /**
+   * The last known answers at once, asking again behind the reply when they are stale. Waits only
+   * when nothing is known yet, or when the caller needs an answer no older than the cache window.
+   */
+  function probeAll({ current = false } = {}): Promise<HarnessOption[]> {
+    if (!cachedProbes) return refreshProbes();
+    if (clock() - cachedProbes.at < probeTtlMs) return Promise.resolve(cachedProbes.options);
+    const refreshing = refreshProbes();
+    return current ? refreshing : Promise.resolve(cachedProbes.options);
+  }
+
+  /** Asks again now, for an explicit reconnect. Other readers keep the last answers meanwhile. */
+  function reprobe(): Promise<HarnessOption[]> {
+    probeGeneration += 1;
+    pendingProbes = undefined;
+    return refreshProbes();
   }
 
   function authContext(
@@ -177,8 +229,8 @@ export function createModelCatalog({
     harness: NativeHarnessKind,
   ): HarnessAuthContext | undefined {
     if (!credential) return undefined;
-    const { env, unset } = resolveCredentialEnv(credential, harness);
-    return { cacheKey: credential.id, env, unsetEnv: unset };
+    const { env, unset, osUser } = resolveCredentialEnv(credential, harness);
+    return { cacheKey: credential.id, env, unsetEnv: unset, ...(osUser ? { osUser } : {}) };
   }
 
   /** One harness's catalog for one account, tagged with the harness and connection state. */
@@ -193,7 +245,7 @@ export function createModelCatalog({
     try {
       ctx = authContext(credential, harness);
     } catch (error) {
-      const redactOwner = isOtherMemberPersonal(credential, viewerId);
+      const redactOwner = isOtherMemberPersonal(credential, viewerId, administersSharedSignIn);
       return [
         {
           id: driver.id,
@@ -231,7 +283,13 @@ export function createModelCatalog({
         ...provider,
         harness,
         authenticated: preview ? false : provider.authenticated,
-        connection: connectionFor(harness, credential, provider.authenticated, viewerId),
+        connection: connectionFor(
+          harness,
+          credential,
+          provider.authenticated,
+          viewerId,
+          administersSharedSignIn,
+        ),
         models: preview
           ? provider.models.map((model) => ({ ...model, available: false }))
           : provider.models,
@@ -246,7 +304,10 @@ export function createModelCatalog({
     current?: Pick<ManagedBotRecord, "harness" | "credentialId">,
     viewerId?: string,
   ): Promise<ModelProvider[]> {
-    const probes = new Map((await probeAll()).map((option) => [option.id, option]));
+    // A picker the person just opened is worth a true answer, unlike app open.
+    const probes = new Map(
+      (await probeAll({ current: true })).map((option) => [option.id, option]),
+    );
     const sections = await Promise.allSettled(
       registered.map(async (driver) => {
         const probed = probes.get(driver.id);
@@ -274,7 +335,7 @@ export function createModelCatalog({
                 `${driver.displayName} is still loading its models. Try again in a moment.`,
               ),
               connection: {
-                ...connectionFor(driver.id, credential, false, viewerId),
+                ...connectionFor(driver.id, credential, false, viewerId, administersSharedSignIn),
                 state: "unavailable" as const,
                 reason: `${driver.displayName} is still loading its models. Try again in a moment.`,
               },
@@ -350,7 +411,11 @@ export function createModelCatalog({
       const botCredential = bot?.credentialId
         ? store.managedBots.getCredential(bot.credentialId)
         : undefined;
-      const redactBotCredential = isOtherMemberPersonal(botCredential, viewerId);
+      const redactBotCredential = isOtherMemberPersonal(
+        botCredential,
+        viewerId,
+        administersSharedSignIn,
+      );
       return {
         providers: await allCatalogs(target, refresh, bot, viewerId),
         provider: bot?.provider ?? "",
@@ -366,13 +431,18 @@ export function createModelCatalog({
       if (!driverId || !driver) throw new InvalidInput("Choose a registered native harness.");
       let credential: CredentialRecord | undefined;
       if (options.credentialId !== undefined) {
-        assertCredentialSelectableBy(store, options.credentialId, viewerId);
+        assertCredentialSelectableBy(
+          store,
+          options.credentialId,
+          viewerId,
+          administersSharedSignIn,
+        );
         credential = pickCredential({ harness: driverId, ...target }, options.credentialId);
         if (credential?.id !== options.credentialId)
           throw new InvalidInput("Choose a provider account that supports this harness.");
       } else credential = pickCredential({ harness: driverId, ...target }, bot?.credentialId);
       const same = bot?.harness === driverId;
-      const redactOwner = isOtherMemberPersonal(credential, viewerId);
+      const redactOwner = isOtherMemberPersonal(credential, viewerId, administersSharedSignIn);
       return {
         providers: await catalogFor(driver, credential, refresh, viewerId),
         provider: same ? bot.provider : "",
@@ -385,7 +455,7 @@ export function createModelCatalog({
       const credential = bot.credentialId
         ? store.managedBots.getCredential(bot.credentialId)
         : undefined;
-      const redactOwner = isOtherMemberPersonal(credential, viewerId);
+      const redactOwner = isOtherMemberPersonal(credential, viewerId, administersSharedSignIn);
       return {
         providers: await catalogFor(requireDriver(bot), credential, refresh, viewerId),
         provider: bot.provider,
@@ -447,6 +517,7 @@ export function createModelCatalog({
 
   return {
     probeAll,
+    reprobe,
     clearProbeCache,
     modelNameFor,
     inferenceOptionsFor,

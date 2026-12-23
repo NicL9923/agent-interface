@@ -63,4 +63,22 @@ describe("transcript reading position", () => {
     expect(firstMessageBelow(container, 250)?.dataset.messageId).toBe("before");
     expect(firstMessageBelow(container, 700)).toBeUndefined();
   });
+
+  it("lets a turn wholly above or below the point answer for its rows", () => {
+    const container = document.createElement("div");
+    container.innerHTML =
+      '<div class="conversation-turn"><article data-message-id="skipped"></article></div><div class="conversation-turn"><article data-message-id="shown"></article></div>';
+    const [skipped, shown] = container.querySelectorAll<HTMLElement>(".conversation-turn");
+    // A skipped turn stands at a guessed height, and its rows can reach past it.
+    const rects = [
+      [skipped, { top: -400, bottom: 0, height: 400 }],
+      [skipped.firstElementChild!, { bottom: 900 }],
+      [shown, { top: 0, bottom: 500, height: 500 }],
+      [shown.firstElementChild!, { bottom: 200 }],
+    ] as const;
+    for (const [element, rect] of rects) element.getBoundingClientRect = () => rect as DOMRect;
+    const measured = vi.spyOn(skipped.firstElementChild!, "getBoundingClientRect");
+    expect(firstMessageBelow(container, 100)?.dataset.messageId).toBe("shown");
+    expect(measured).not.toHaveBeenCalled();
+  });
 });

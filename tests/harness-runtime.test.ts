@@ -340,9 +340,7 @@ describe("native harness runtime", () => {
     expect(first).toMatchObject({ status: "accepted", steered: true, runId: start.runId });
     expect(second).toEqual(first);
     expect(await runtime.lookupSubmission(input.requestId, planner.id)).toEqual(first);
-    expect(session.steers).toEqual([
-      { turnId: start.runId, senderName: "Sam", text: "Use SQLite", attachments: [] },
-    ]);
+    expect(session.steers).toEqual([{ turnId: start.runId, text: "Use SQLite", attachments: [] }]);
     expect(runtime.turn(planner.id)?.turn.messages.at(-1)).toMatchObject({
       id: first.messageId,
       role: "user",
@@ -446,7 +444,7 @@ describe("native harness runtime", () => {
     expect(session.turns.map(({ text }) => text)).toEqual(["one"]);
   });
 
-  it("answers only a pending question for the requested bot and keeps that turn open until the answer", async () => {
+  it("answers only a pending question for the requested bot", async () => {
     const { runtime, planner, writer, codex } = await setup();
     const start = await runtime.submit(submission(planner.id, "question"));
     const session = await nextSession(codex, start.runId);
@@ -472,9 +470,8 @@ describe("native harness runtime", () => {
     await expect(
       runtime.answerRequest(planner.id, "unknown", { size: "small" }),
     ).rejects.toMatchObject({ code: "request_not_pending" });
-    session.emit({ type: "turn.completed", turnId, text: "Selected" });
-    expect(runtime.inflight(planner.id)?.activity.state).toBe("waiting");
     await runtime.answerRequest(planner.id, question.id, { size: "small" });
+    session.emit({ type: "turn.completed", turnId, text: "Selected" });
     expect(session.answers).toEqual([
       { requestId: "provider-request", answers: { size: "small" } },
     ]);
@@ -484,6 +481,110 @@ describe("native harness runtime", () => {
     expect((await runtime.conversation(planner.id)).messages.at(-1)).toMatchObject({
       text: "Selected",
     });
+  });
+
+  const askSize = (session: { emit(event: HarnessEvent): void }, turnId: string) =>
+    session.emit({
+      type: "question.asked",
+      turnId,
+      requestId: "size",
+      prompt: "What size?",
+      questions: [{ id: "size", question: "What size?" }],
+    });
+
+  it("ends a reply whose harness finished without waiting for its question, and says so", async () => {
+    const { runtime, planner, codex } = await setup();
+    const { runId } = await runtime.submit(submission(planner.id, "question"));
+    const session = await nextSession(codex, runId);
+    askSize(session, runId!);
+    session.emit({ type: "turn.completed", turnId: runId!, text: "Carrying on." });
+
+    const after = await runtime.conversation(planner.id);
+    expect(runtime.inflight(planner.id)).toBeUndefined();
+    expect(after.attention ?? []).toEqual([]);
+    expect(after.messages.slice(-2)).toMatchObject([
+      { role: "assistant", text: "Carrying on." },
+      {
+        role: "system",
+        text: expect.stringContaining('stopped waiting for an answer to "What size?"'),
+      },
+    ]);
+    const next = await runtime.submit(submission(planner.id, "next"));
+    expect(next.runId).toBeDefined();
+  });
+
+  it("closes a question the harness no longer accepts and keeps the reply going", async () => {
+    const { runtime, planner, codex } = await setup();
+    const { runId } = await runtime.submit(submission(planner.id, "question"));
+    const session = await nextSession(codex, runId);
+    askSize(session, runId!);
+    session.answerQuestion = () => Promise.reject(new Error("No pending question"));
+    const [question] = (await runtime.conversation(planner.id)).attention!;
+
+    await expect(
+      runtime.answerRequest(planner.id, question.id, { size: "1" }),
+    ).rejects.toMatchObject({
+      code: "request_not_pending",
+      message: expect.stringContaining("no longer waiting"),
+    });
+    expect(runtime.inflight(planner.id)?.activity.state).toBe("working");
+    expect((await runtime.conversation(planner.id)).attention ?? []).toEqual([]);
+    session.emit({ type: "turn.completed", turnId: runId!, text: "Done." });
+    expect((await runtime.conversation(planner.id)).messages.at(-1)).toMatchObject({
+      role: "system",
+    });
+  });
+
+  it("drops a question card the moment the harness withdraws it", async () => {
+    const { runtime, planner, codex } = await setup();
+    const { runId } = await runtime.submit(submission(planner.id, "question"));
+    const session = await nextSession(codex, runId);
+    askSize(session, runId!);
+    session.emit({ type: "question.dropped", turnId: runId!, requestId: "size" });
+
+    expect(runtime.inflight(planner.id)?.activity.state).toBe("working");
+    expect((await runtime.conversation(planner.id)).attention ?? []).toEqual([]);
+  });
+
+  it("does not call an answer late when the reply finishes while it is being delivered", async () => {
+    const { runtime, planner, codex } = await setup();
+    const { runId } = await runtime.submit(submission(planner.id, "question"));
+    const session = await nextSession(codex, runId);
+    askSize(session, runId!);
+    let delivered!: () => void;
+    session.answerQuestion = () => new Promise<void>((resolve) => (delivered = resolve));
+    const [question] = (await runtime.conversation(planner.id)).attention!;
+    const answering = runtime.answerRequest(planner.id, question.id, { size: "1" });
+    session.emit({ type: "turn.completed", turnId: runId!, text: "Done." });
+    delivered();
+    await answering;
+
+    expect(runtime.inflight(planner.id)).toBeUndefined();
+    expect((await runtime.conversation(planner.id)).messages.at(-1)).toMatchObject({
+      role: "assistant",
+      text: "Done.",
+    });
+  });
+
+  it("does not record a steer into a reply that was stopped while the harness was taking it", async () => {
+    const { runtime, planner, codex } = await setup();
+    const start = await runtime.submit(submission(planner.id, "replying"));
+    const session = await nextSession(codex, start.runId);
+    let taken!: () => void;
+    const asked = new Promise<void>((resolve) => {
+      session.steer = () => {
+        resolve();
+        return new Promise<void>((done) => (taken = done));
+      };
+    });
+    const steering = runtime.steer(submission(planner.id, "late", "Use SQLite instead"));
+    await asked;
+    const stopping = runtime.stop(planner.id, start.runId);
+    taken();
+    await expect(steering).rejects.toMatchObject({ statusCode: 409, code: "run_changed" });
+    await stopping;
+    const { messages } = await runtime.conversation(planner.id);
+    expect(messages.map((message) => message.text)).not.toContain("Use SQLite instead");
   });
 
   it("stops only the current run and refuses stale and idle stop requests", async () => {
@@ -628,18 +729,25 @@ describe("native harness runtime", () => {
       questions: [],
     });
     await runtime.submit(submission(planner.id, "second", "Next task"));
-    session.emit({ type: "turn.completed", turnId, text: "Original reply" });
     expect(codex.opened).toHaveLength(1);
     const question = (await runtime.conversation(planner.id)).attention![0];
     await runtime.answerRequest(planner.id, question.id, {});
-    const second = await runtime.lookupSubmission("second");
-    const next = await nextSession(codex, second?.runId);
+    session.emit({ type: "turn.completed", turnId, text: "Original reply" });
+    const second = await vi.waitFor(
+      async () => {
+        const receipt = await runtime.lookupSubmission("second");
+        expect(receipt?.runId).toBeDefined();
+        return receipt!;
+      },
+      { interval: 5 },
+    );
+    const next = await nextSession(codex, second.runId);
     expect(next.id).not.toBe(session.id);
     expect(session.closed).toBe(true);
     expect(codex.opened[1].spec.systemPrompt).toContain("Original reply");
     expect(codex.opened[1].spec.systemPrompt).toContain("Original prompt");
     expect(codex.opened[1].spec.systemPrompt).not.toContain("Next task");
-    const secondId = second!.runId!;
+    const secondId = second.runId!;
     next.emit({ type: "usage.reported", turnId: secondId, contextTokens: 75, contextWindow: 100 });
     await runtime.submit(submission(planner.id, "third"));
     next.emit({ type: "turn.completed", turnId: secondId });
@@ -2582,16 +2690,14 @@ describe("native harness provider accounts", () => {
         const stages = new Set(warn.mock.calls.map(([ctx]) => ctx?.stage));
         expect(stages.has("usage.record")).toBe(true);
         expect(stages.has("usage.hook")).toBe(true);
-        expect(stages.has("maintenance.learning_review")).toBe(true);
-        expect(stages.has("maintenance.checkpoint_summary")).toBe(true);
+        expect(stages.has("maintenance.review")).toBe(true);
         expect(stages.has("maintenance.pruning_consolidation")).toBe(true);
       });
 
       for (const stage of [
         "usage.record",
         "usage.hook",
-        "maintenance.learning_review",
-        "maintenance.checkpoint_summary",
+        "maintenance.review",
         "maintenance.pruning_consolidation",
       ]) {
         const call = warn.mock.calls.find(([ctx]) => ctx?.stage === stage);

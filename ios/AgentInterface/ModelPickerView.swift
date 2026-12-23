@@ -852,8 +852,8 @@ struct ProviderAccountsView: View {
         Text(stateLabel(account.state))
           .font(.caption2.weight(.semibold))
           .padding(.horizontal, 8).padding(.vertical, 3)
-          .foregroundStyle(account.state == "connected" ? Palette.accent : Palette.muted)
-          .overlay(Capsule().stroke(account.state == "connected" ? Palette.accent : Palette.line, lineWidth: 1))
+          .foregroundStyle(account.state == "connected" ? Palette.accent : Palette.danger)
+          .overlay(Capsule().stroke(account.state == "connected" ? Palette.accent : Palette.danger, lineWidth: 1))
       }
       HStack(spacing: 10) {
         Text(account.harnesses.map(Harness.label).joined(separator: ", "))
@@ -899,6 +899,8 @@ struct ProviderAccountsView: View {
     }
   }
   private func sourceSummary(_ account: ProviderAccount) -> String {
+    if account.signInFor == "shared" { return "Subscription for shared assistants" }
+    if account.signInFor == "mine" { return "Subscription for your own assistants" }
     if account.source == "cli_login" { return account.useHostHome == true ? "Host CLI login" : "CLI subscription" }
     if account.source == "stored_key" { return account.keyHint.map { "API key · ••••\($0)" } ?? "Stored API key" }
     return account.envVar.map { "Host env · \($0)" } ?? "Host environment"
@@ -1044,7 +1046,11 @@ struct ProviderConnectSheet: View {
   @Environment(\.openURL) private var openURL
   @State private var overview: ProviderAccountsOverview?
   @State private var choice: String?
-  private var source: String { choice == "host_cli" ? "cli_login" : choice ?? "" }
+  private var accountChoice: ProviderAccountChoice? { choice.flatMap(ProviderAccountChoice.init) }
+  private var source: String { choice == "host_cli" || accountChoice != nil ? "cli_login" : choice ?? "" }
+  @State private var code = ""
+  /// The sign-in whose code has been sent, so it is not sent twice.
+  @State private var sentFlowId: String?
   private var effectiveScope: String {
     source == "cli_login" || overview?.canManageHousehold != true ? "personal" : scope
   }
@@ -1117,6 +1123,16 @@ struct ProviderConnectSheet: View {
             if let url = safeExternalURL(flow.url) {
               Button("Open sign-in page") { openURL(url) }
             }
+            if flow.kind == "paste_code" && flow.status == "pending" {
+              TextField("Code from the sign-in page", text: $code)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .disabled(sentFlowId == flow.flowId)
+                .accessibilityIdentifier("providerSignInCode")
+              Button(sentFlowId == flow.flowId ? "Checking the code…" : "Send code") {
+                Task { await sendCode() }
+              }.disabled(busy || sentFlowId == flow.flowId
+                || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
             Button("Check again") { Task { await check(accountId: flow.accountId) } }.disabled(busy)
           }
         } else {
@@ -1155,7 +1171,14 @@ struct ProviderConnectSheet: View {
 
   @ViewBuilder private func connectionForm(_ method: ProviderMethodInfo) -> some View {
     Section("Connection method") {
-      if method.sources.contains("cli_login") {
+      if let accounts = overview?.signInAccounts {
+        // Assistants run as their own accounts, so the sign-in is made in one of those.
+        ForEach(ProviderAccountChoice.available(method, accounts)) { option($0.rawValue, $0.title) }
+        if method.sources.contains("cli_login") && ProviderAccountChoice.available(method, accounts).isEmpty {
+          Text("A subscription sign-in is not available for your assistants here yet. Ask whoever runs the server, or use an API key.")
+            .font(.footnote).foregroundStyle(Palette.muted)
+        }
+      } else if method.sources.contains("cli_login") {
         if overview?.canManageHousehold == true && method.hostLoginDetected == true {
           option("host_cli", "Use existing host sign-in")
         }
@@ -1183,11 +1206,11 @@ struct ProviderConnectSheet: View {
             Text("Household").tag("household")
           }.pickerStyle(.segmented)
         }
-        Text(source == "cli_login"
+        Text(accountChoice?.audience ?? (source == "cli_login"
           ? "Owned by you. Your personal assistants and household assistants can use this sign-in."
-          : effectiveScope == "household" ? "Owned by the household. Available to all assistants." : "Owned by you. Available to your personal assistants.")
+          : effectiveScope == "household" ? "Owned by the household. Available to all assistants." : "Owned by you. Available to your personal assistants."))
           .font(.footnote).accessibilityIdentifier("providerAudience")
-        Button(choice == "cli_login" ? "Start sign-in" : "Connect") { Task { await connect() } }
+        Button(choice == "cli_login" || accountChoice != nil ? "Start sign-in" : "Connect") { Task { await connect() } }
           .disabled(source == "stored_key" && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
             source == "host_env" && envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (method.defaultEnvVar ?? "").isEmpty)
       }
@@ -1225,7 +1248,7 @@ struct ProviderConnectSheet: View {
     phase = .submitting; error = nil
     struct Body: Encodable {
       var harness: String; var source: String; var scope: String
-      var label: String?; var apiKey: String?; var envVar: String?; var useHostHome: Bool?
+      var label: String?; var apiKey: String?; var envVar: String?; var useHostHome: Bool?; var forShared: Bool?
     }
     let trimmedLabel = String(label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Harness.maxAccountLabel))
     let resolvedEnv = envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -1238,7 +1261,8 @@ struct ProviderConnectSheet: View {
       label: trimmedLabel.isEmpty ? defaultLabel(for: source) : trimmedLabel,
       apiKey: source == "stored_key" ? apiKey.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
       envVar: source == "host_env" ? resolvedEnv : nil,
-      useHostHome: source == "cli_login" ? (choice == "host_cli") : nil
+      useHostHome: source == "cli_login" && accountChoice == nil ? (choice == "host_cli") : nil,
+      forShared: accountChoice.map { $0 == .shared }
     )
     let result: CreateProviderAccountResponse? = await store.run(error: $error) {
       try await $0.api.write("/provider-accounts", body, method: "POST")
@@ -1258,6 +1282,20 @@ struct ProviderConnectSheet: View {
     } else {
       phase = .idle
     }
+  }
+  private func sendCode() async {
+    guard case .polling(let active) = phase else { return }
+    struct Body: Encodable { var code: String }
+    let body = Body(code: code.trimmingCharacters(in: .whitespacesAndNewlines))
+    error = nil
+    let next: ProviderLoginFlow? = await store.run(error: $error) {
+      try await $0.api.write(
+        "/provider-accounts/flows/\(APIClient.component(active.flowId))/code", body, method: "POST")
+    }
+    guard let next, phase.acceptsPollUpdate(for: active.flowId) else { return }
+    code = ""
+    sentFlowId = next.flowId
+    phase = .polling(next)
   }
   private func pollPendingFlow() async {
     guard let flowId = phase.pollingFlowId else { return }

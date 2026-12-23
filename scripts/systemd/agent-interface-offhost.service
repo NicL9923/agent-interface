@@ -1,0 +1,11 @@
+[Unit]
+Description=WildBots encrypted off-host backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=@APP_BASE@/current
+ExecStart=@NODE@ @APP_BASE@/current/.agents/tools/offhost-backup.mjs run --env @APP_BASE@/shared/app.env
+TimeoutStartSec=2h
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes

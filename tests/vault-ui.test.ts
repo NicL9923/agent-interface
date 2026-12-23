@@ -329,7 +329,7 @@ const explicit: SecureRequest = {
     requestedBy: { id: "one", name: "One" },
   },
 };
-const explicitCard = (ownerId = "one", secure = explicit) =>
+const explicitCard = (ownerId = "one", secure: SecureRequest = explicit) =>
   createElement(SecureRequestCard, {
     request: secure,
     requestId: "native-request",
@@ -402,6 +402,33 @@ it("warns that an http destination does not use HTTPS and cancels without the de
     method: "vault.save_login",
     cancel: true,
   });
+});
+
+it("shows the address a code will be entered on and labels the assistant's own words", async () => {
+  const code: SecureRequest = {
+    method: "vault.code",
+    epoch: "epoch",
+    sessionId: "session",
+    origin: "https://login.bank.invalid",
+    site: "login.bank.invalid",
+    description: "Grocery pickup",
+    hint: "Sent by text",
+    requestedBy: { id: "one", name: "One" },
+  };
+  await render(explicitCard("one", code));
+  for (const text of [
+    "Website: https://login.bank.invalid",
+    "The assistant's description: Grocery pickup",
+    "The assistant says: Sent by text",
+  ])
+    expect(container.textContent).toContain(text);
+  expect(container.querySelector('input[type="password"]')).not.toBeNull();
+
+  await render(explicitCard("two", code));
+  expect(container.textContent).toContain(
+    "Waiting for One. Only they can enter or cancel this code.",
+  );
+  expect(container.querySelector("form")).toBeNull();
 });
 
 it("focuses the add form, matches the identifier label, and returns to Add login on cancel", async () => {
@@ -637,4 +664,21 @@ it("returns focus to the Edit button after a saved edit", async () => {
   await submit();
   expect(write).toHaveBeenCalled();
   expect(document.activeElement).toBe(button("Edit"));
+});
+it("lets only the requesting member answer or cancel a secret", async () => {
+  const secret: SecureRequest = {
+    method: "secret",
+    epoch: "epoch",
+    sessionId: "session",
+    envVar: "WEATHER_KEY",
+    prompt: "Weather API key",
+    requestedBy: { id: "one", name: "One" },
+  };
+  await render(card(secret, "two"));
+  expect(container.textContent).toContain(
+    "Waiting for One. Only they can enter or cancel this secret.",
+  );
+  expect(container.querySelector("form")).toBeNull();
+  await render(card(secret, "one"));
+  expect(container.querySelector('input[type="password"]')).not.toBeNull();
 });

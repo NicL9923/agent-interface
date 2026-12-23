@@ -5,6 +5,7 @@ import WebSocket from "ws";
 import { loadConfig } from "../src/server/config.js";
 import { MacBroker, type MacState } from "../src/server/mac-link.js";
 import { ComputerLeaseLock, createComputerMcpTools } from "../src/server/mcp/computer-tools.js";
+import { Conflict } from "../src/shared/errors.js";
 import {
   createMacMcpTools,
   type McpToolContext,
@@ -18,6 +19,7 @@ const one = {
   ownerId: "local-one",
   shared: false,
   scheduled: false,
+  mayAct: true,
   sessionKey: "patch-chat",
 };
 const two = {
@@ -238,6 +240,47 @@ describe("direct Mac MCP tools", () => {
       }),
     ).toMatchObject(fail("unattended_not_allowed"));
     expect(socket.requests).toEqual([]);
+  });
+
+  it.each([
+    ["mac_run", { command: "rm -rf build" }],
+    ["mac_write_file", { path: "notes.txt", content: "changed" }],
+  ])("refuses %s in a run that may not act, whatever the Mac allows", async (name, args) => {
+    const { tools, own, broker } = macFixture();
+    const socket = new MacSocket(broker, own, {
+      ...macState(one.botId),
+      grants: [
+        {
+          assistantId: one.botId,
+          abilities: ["files_read", "files_write", "run"],
+          unattended: true,
+        },
+      ],
+    });
+    socket.respond("run", { exitCode: 0 });
+    socket.respond("write_file", { created: false });
+    socket.respond("read_file", { content: "the notes" });
+    socket.respond("list_dir", { entries: [] });
+
+    for (const mayAct of [false, undefined]) {
+      const refused = await tools.callTool({ ...one, scheduled: true, mayAct }, name, args);
+      expect(refused).toMatchObject(fail("changes_not_allowed"));
+      expect(JSON.stringify(refused.structuredContent)).toContain(
+        "Let this routine sign in and make changes",
+      );
+    }
+    expect(socket.requests).toEqual([]);
+
+    // Reading stays available, and a routine that may act can still change things.
+    const watching = { ...one, scheduled: true, mayAct: false };
+    await tools.callTool(watching, "mac_read_file", { path: "notes.txt" });
+    await tools.callTool(watching, "mac_list_dir", {});
+    await tools.callTool({ ...one, scheduled: true, mayAct: true }, name, args);
+    expect(socket.requests.map((request) => request.action)).toEqual([
+      "read_file",
+      "list_dir",
+      name.slice("mac_".length),
+    ]);
   });
 
   it("reports offline devices and immediately refuses a revoked target", async () => {
@@ -505,6 +548,29 @@ describe("shared computer MCP tools", () => {
     expect(skipped).not.toHaveBeenCalled();
   });
 
+  it("runs no queued action for a session that ended while it waited for the computer", async () => {
+    const lock = new ComputerLeaseLock();
+    const busy = deferred<void>();
+    const first = lock.run(() => busy.promise);
+    const execute = vi.fn(async () => ({ running: true }));
+    let ended = false;
+    const tools = createComputerMcpTools({
+      lock,
+      backend: { execute },
+      assertSession: () => {
+        if (ended) throw new Conflict("This assistant's session is no longer available.");
+      },
+    });
+    const click = tools.callTool(one, "computer_click", { x: 0, y: 0 });
+    ended = true;
+    busy.resolve();
+    await first;
+    expect(await click).toMatchObject(
+      fail("failed", "This assistant's session is no longer available."),
+    );
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("blocks clicks during handoff, drops stale queued input, and accepts fresh input after handback", async () => {
     const active = deferred<void>();
     const firstAction = deferred<void>();
@@ -552,6 +618,35 @@ describe("shared computer MCP tools", () => {
     expect(await staleClick).toMatchObject(fail("control_changed"));
     expect((await tools.callTool(two, "computer_click", { x: 5, y: 6 })).isError).toBeUndefined();
     expect(clicks).toEqual([[two.botId, { x: 5, y: 6 }]]);
+  });
+
+  it("does not show a handoff card for a reply that ended while it waited for the computer", async () => {
+    const busy = deferred<void>();
+    let ended = false;
+    let shown = false;
+    const tools = createComputerMcpTools({
+      lock: new ComputerLeaseLock(),
+      backend: {
+        async execute() {
+          await busy.promise;
+          return {};
+        },
+      },
+      assertSession: () => {
+        if (ended) throw new Error("The reply that asked for this has ended.");
+      },
+      async onHandoffRequest() {
+        shown = true;
+        return "handed_back";
+      },
+    });
+    const status = tools.callTool(two, "computer_status", {});
+    const handoff = tools.callTool(one, "computer_request_handoff", handoffInput);
+    ended = true;
+    busy.resolve();
+    await status;
+    expect(await handoff).toMatchObject({ isError: true });
+    expect(shown).toBe(false);
   });
 
   it("releases handoff when the request is cancelled and the card callback has finished", async () => {

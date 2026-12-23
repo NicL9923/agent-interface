@@ -13,6 +13,7 @@ import {
   validBotId,
 } from "../../shared/types.js";
 import { assertCredentialPolicy } from "../credential-policy.js";
+import { googleServicesFor } from "../google/connections.js";
 import type { Store } from "../store.js";
 import type { RosterBot } from "../store-bots.js";
 import {
@@ -233,12 +234,14 @@ export function createBotManager({
       !sharingOrOwnerChanged &&
       (credential.source === undefined || Boolean(sharedOsUser)) &&
       previous?.ownerOsUser &&
-      (input.shared || !sharedOsUser || previous.ownerOsUser !== sharedOsUser)
+      previous.ownerOsUser !== sharedOsUser
         ? previous.ownerOsUser
         : "";
     const explicitOsUser = input.ownerOsUser?.trim() || "";
+    // Only an account someone chose is stored. The configured shared and member accounts are
+    // applied at launch, so turning isolation off leaves no assistant pointing at them.
     const resolvedOwnerOsUser = input.shared
-      ? explicitOsUser || credential.osUser || carryPreviousOsUser || sharedOsUser || ""
+      ? explicitOsUser || credential.osUser || carryPreviousOsUser || ""
       : explicitOsUser ||
         credential.osUser ||
         carryPreviousOsUser ||
@@ -250,9 +253,9 @@ export function createBotManager({
           "Personal assistants cannot run under the shared household Unix account.",
         );
       }
-      if (!resolvedOwnerOsUser) {
+      if (!resolvedOwnerOsUser && !launchPolicy.memberOsUser(ownerId)) {
         throw new InvalidInput(
-          "Set the owner's Unix account before saving a personal assistant while Unix user isolation is enabled.",
+          "This person has no Unix account of their own on the WildBots host yet. An administrator can add one.",
         );
       }
     }
@@ -283,15 +286,24 @@ export function createBotManager({
     if (!previous && input.enabledMcpServers === undefined)
       next.enabledMcpServers = mcpServersFor(next).map(({ name }) => name);
     launchPolicy.credentialFor(next);
-    if (
-      active(botId) &&
+    const audienceChanges =
       previous &&
       (next.ownerId !== previous.ownerId ||
         next.ownerOsUser !== previous.ownerOsUser ||
-        next.shared !== previous.shared)
-    )
+        next.shared !== previous.shared);
+    if (audienceChanges && active(botId))
       throw new Conflict(
         "Wait for the current reply to finish before changing its owner or sharing.",
+      );
+    // A routine's result lands in this assistant's chat, and it may hold the owner's mail.
+    if (
+      audienceChanges &&
+      !previous.shared &&
+      googleServicesFor(store, previous.ownerId).length &&
+      store.nativeRoutines.list(botId).some((routine) => routine.lastStatus === "running")
+    )
+      throw new Conflict(
+        "Wait for the routine that is running to finish before changing its owner or sharing.",
       );
     const saved = store.transaction(() => {
       const persisted = store.managedBots.upsertManagedBot(next);
@@ -300,12 +312,7 @@ export function createBotManager({
       }
       return store.managedBots.getManagedBot(persisted.id) ?? persisted;
     });
-    if (
-      previous &&
-      (next.ownerId !== previous.ownerId ||
-        next.ownerOsUser !== previous.ownerOsUser ||
-        next.shared !== previous.shared)
-    ) {
+    if (audienceChanges) {
       await coordinator.retireSession(botId).catch((error: unknown) => {
         logStage(
           "warn",

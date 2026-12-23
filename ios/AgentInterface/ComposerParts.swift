@@ -245,9 +245,9 @@ final class ComposerUITextView: UITextView {
   private static func imageData(_ item: [String: Any]) -> Data? {
     for type in [UTType.png, .jpeg, .gif, .webP, .heic, .tiff] {
       if let data = item[type.identifier] as? Data { return data }
-      if let image = item[type.identifier] as? UIImage { return image.pngData() }
+      if let image = item[type.identifier] as? UIImage { return ShareImage.encode(image, registeredTypes: [type.identifier]) }
     }
-    return item.values.lazy.compactMap { ($0 as? UIImage)?.pngData() }.first
+    return item.values.lazy.compactMap { ($0 as? UIImage).flatMap { ShareImage.encode($0, registeredTypes: []) } }.first
   }
 }
 

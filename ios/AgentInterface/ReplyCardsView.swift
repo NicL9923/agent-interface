@@ -469,6 +469,9 @@ struct InteractiveReplyCard: View {
             }.buttonStyle(TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.8)).accessibilityIdentifier("checklist.\(card.id).\(item.id)").accessibilityValue(edits.draft.checkedIds.contains(item.id) ? "Checked" : "Unchecked").disabled(!connected || edits.status == .loading || (edits.status == .failed && edits.pendingSave == nil))
           } else { itineraryItem(item) }
         }
+        if card.type == "checklist", store != nil {
+          SaveToListButton(items: (card.items ?? []).filter { !edits.draft.checkedIds.contains($0.id) }.compactMap(\.text))
+        }
         if ReplyCards.hasProgress(card: card, state: edits.draft), store != nil {
           Button {
             store?.addOutputDraft(ReplyCards.progressText(card: card, state: edits.draft), source: source, announcement: "Added your update to your draft.")

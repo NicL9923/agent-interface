@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import UniformTypeIdentifiers
 
 struct SharedCapture: Codable, Identifiable {
   var id: String
@@ -8,6 +9,9 @@ struct SharedCapture: Codable, Identifiable {
   var text: String
   var files: [String]
   var createdAt: Date
+  /// Saved with an assistant already chosen, so the app adds it to that chat's draft without asking again
+  /// when the draft is empty. Nothing is sent. Cleared once tried, or by Later.
+  var addsToDraft: Bool? = nil
 }
 /// Shared text that already joined an assistant's draft. The app keeps these per account, so a share
 /// retried after the app stopped before saving its emptied inbox copy adds its text once. A receipt
@@ -33,6 +37,14 @@ struct ShareContext: Codable {
   struct Assistant: Codable, Identifiable { var id: String; var name: String }
   var scope: String
   var bots: [Assistant]
+  var mainBotId: String? = nil
+  /// The assistant the share sheet starts on: the main one, else the one last shared to, else the only one.
+  func preselected(lastUsed: String?) -> Assistant? {
+    for id in [mainBotId, lastUsed] {
+      if let bot = bots.first(where: { $0.id == id }) { return bot }
+    }
+    return bots.count == 1 ? bots[0] : nil
+  }
 }
 enum ShareInbox {
   static let group = "group.dev.agentinterface.shared"
@@ -87,6 +99,27 @@ enum ShareInbox {
       else { continue }
       try? manager.removeItem(at: entry)
     }
+  }
+  /// The name a shared item keeps: what the other app called it, made safe to store beside the draft and
+  /// to show in a chat, with the extension of what was actually saved. `taken` are this share's other names.
+  static func fileName(_ suggested: String?, ext: String, index: Int, taken: [String]) -> String {
+    var stem = suggested?.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+    // Control and direction-changing characters can make a name read as something else.
+    stem.unicodeScalars.removeAll { CharacterSet.controlCharacters.contains($0) }
+    let own = (stem as NSString).pathExtension
+    if !own.isEmpty, UTType(filenameExtension: own)?.isDeclared == true { stem = (stem as NSString).deletingPathExtension }
+    stem = String(stem.drop(while: { $0 == "." || $0.isWhitespace }).prefix(100))
+    while stem.utf8.count > 180 { stem.removeLast() }
+    stem = stem.trimmingCharacters(in: .whitespacesAndNewlines)
+    if stem.isEmpty { stem = "shared-\(index)" }
+    let cleaned = String(ext.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(10))
+    let suffix = cleaned.isEmpty ? "bin" : cleaned
+    var name = "\(stem).\(suffix)", number = 2
+    while taken.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+      name = "\(stem) (\(number)).\(suffix)"
+      number += 1
+    }
+    return name
   }
   static func valid(_ value: SharedCapture) -> Bool {
     UUID(uuidString: value.id) != nil && value.files.count <= 10 && value.text.count <= 50000 && value.files.allSatisfy { !$0.isEmpty && !$0.contains("/") && !$0.contains("\\") && $0 != "." && $0 != ".." }

@@ -4,6 +4,7 @@ import type { BrowserPageBridge } from "../harness/native-computer.js";
 import {
   normalizeVaultOrigin,
   type CodeInputOutcome,
+  type CodeInputRequest,
   type LoginInputOutcome,
 } from "../harness/native-vault.js";
 import { visibleScopes, type SecretRepository } from "../store-secrets.js";
@@ -35,24 +36,35 @@ interface StoredLogin {
 }
 
 const emptySchema = z.strictObject({});
-const fillLoginSchema = z.strictObject({
-  login_id: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/, "Provide a valid login_id."),
-  submit: z.boolean().optional(),
-});
-const fillTotpSchema = z.strictObject({
-  login_id: z.string().regex(/^[A-Za-z0-9_-]{1,200}$/, "Provide a valid login_id."),
-  submit: z.boolean().optional(),
-});
+const loginId = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{1,200}$/, "Provide a login_id from vault_list_logins.")
+  .describe("A saved login's ID from vault_list_logins.");
+const submit = z.boolean().optional().describe("Also submit the form. Defaults to false.");
+const origin = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .describe("The site's address, such as https://example.com.");
+const fillLoginSchema = z.strictObject({ login_id: loginId, submit });
+const fillTotpSchema = z.strictObject({ login_id: loginId, submit });
 const requestLoginSchema = z.strictObject({
-  origin: z.string().trim().min(1).max(2048),
-  label: z.string().trim().min(1).max(200),
-  purpose: z.string().trim().min(1).max(1000),
+  origin,
+  label: z.string().trim().min(1).max(200).describe("Name for the saved login."),
+  purpose: z.string().trim().min(1).max(1000).describe("Why you need it, shown to the person."),
 });
 const requestCodeSchema = z.strictObject({
-  origin: z.string().trim().min(1).max(2048),
-  site: z.string().trim().min(1).max(200).optional(),
-  hint: z.string().trim().min(1).max(500).optional(),
-  submit: z.boolean().optional(),
+  origin,
+  site: z.string().trim().min(1).max(200).optional().describe("Site name shown to the person."),
+  hint: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe("Where the code arrives, such as a text message."),
+  submit,
 });
 
 const vaultTool = (name: string, description: string, schema: z.ZodObject): McpToolDefinition => ({
@@ -178,15 +190,18 @@ export function createVaultMcpTools({
   secrets: SecretRepository;
   /** Serializes browser input with computer actions and handoffs. */
   lock?: ComputerLeaseLock;
-  /** Throws when the assistant's session is no longer valid. Checked after a person answers. */
-  assertSession?: (ctx: McpBotContext) => void;
+  /**
+   * Throws when the assistant's session is no longer valid or its reply has ended. Checked again
+   * once the computer is ours, since a fill may wait for it or for a person to answer.
+   */
+  assertSession: (ctx: McpBotContext) => void;
   browserBridge?: BrowserPageBridge;
   onRequestLogin?: (
     input: { origin: string; label: string; purpose: string; context: McpBotContext },
     signal: AbortSignal,
   ) => Promise<LoginInputOutcome>;
   onRequestCode?: (
-    input: { site?: string; hint?: string; context: McpBotContext },
+    input: CodeInputRequest & { context: McpBotContext },
     signal: AbortSignal,
   ) => Promise<CodeInputOutcome>;
   now?: () => number;
@@ -241,6 +256,11 @@ export function createVaultMcpTools({
           return toolResult({ ok: true, value: { logins } });
         }
 
+        if ((name === "vault_login_fill" || name === "vault_totp_fill") && ctx.mayAct !== true)
+          return toolFailure(
+            "not_allowed",
+            "Nobody is present in this unattended run, and it is not allowed to sign in. The assistant's owner can turn on Let this routine sign in and make changes in the routine's settings.",
+          );
         if (name === "vault_login_fill") {
           if (!browserBridge)
             return toolFailure("browser_unavailable", "The shared browser is not configured.");
@@ -256,6 +276,7 @@ export function createVaultMcpTools({
           // Read the login again once the computer is ours: a fill that waited behind another
           // action must use the login as it is now, and not one deleted or changed meanwhile.
           const outcome = await lock.run(async (lease) => {
+            assertSession(ctx);
             const current = loadLogins(ctx).find((item) => item.id === parsed.data.login_id);
             if (!current?.password) return undefined;
             const filled = await browserBridge.fillLoginFields(
@@ -306,6 +327,7 @@ export function createVaultMcpTools({
           // The login is read again and the code made only once the computer is ours, so a fill
           // that waited its turn neither uses a deleted login nor types a code that has expired.
           const outcome = await lock.run(async (lease) => {
+            assertSession(ctx);
             const current = loadLogins(ctx).find((item) => item.id === parsed.data.login_id);
             if (!current) return { missing: "login_not_found" as const };
             if (!current.otpSecret?.trim()) return { missing: "no_otp" as const };
@@ -386,9 +408,10 @@ export function createVaultMcpTools({
           const origin = normalizeVaultOrigin(parsed.data.origin);
           const outcome = await onRequestCode(
             {
-              site: parsed.data.site
+              origin,
+              description: parsed.data.site
                 ? secrets.redactForBot(ctx.botId, parsed.data.site)
-                : new URL(origin).host,
+                : undefined,
               hint: parsed.data.hint
                 ? secrets.redactForBot(ctx.botId, parsed.data.hint)
                 : undefined,
@@ -400,7 +423,7 @@ export function createVaultMcpTools({
             return toolResult({ ok: true, value: { status: "cancelled" } });
           // A person may answer long after the request; the assistant could have changed since.
           const filled = await lock.run((lease) => {
-            assertSession?.(ctx);
+            assertSession(ctx);
             return browserBridge.fillTotpField(
               {
                 expectedOrigins: [origin],

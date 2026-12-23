@@ -32,7 +32,8 @@
     "checkIns": {
       "enabled": true,
       "everyHours": 2,
-      "timezone": "America/Chicago"
+      "timezone": "America/Chicago",
+      "allowUnattendedActions": false
     }
   }
 }

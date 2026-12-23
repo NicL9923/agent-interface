@@ -34,12 +34,20 @@ export interface HarnessMcpServerSpec {
    * `touch` (extending ephemeral credentials while the session stays active) and `revoke`
    * callbacks invoked when that harness session is disposed.
    */
-  open?: (context: { sessionKey: string; scheduled?: boolean }) => {
+  open?: (context: { sessionKey: string } & SessionAccess) => {
     spec: HarnessMcpServerSpec;
     touch?: () => void;
     revoke?: () => void;
   };
 }
+
+/**
+ * Who a session works for. `mayAct` lets it fill saved logins and use custom MCP tools that change
+ * things: true only when a person started the work or a routine's owner allowed it. `ownerOnly`
+ * lets it read its owner's connected Google account: true only when nobody else reads what the
+ * session writes. Every session opener states all three, so no path gains one by omission.
+ */
+export type SessionAccess = { scheduled: boolean; mayAct: boolean; ownerOnly: boolean };
 
 export function mcpServerFingerprint(server: HarnessMcpServerSpec): Record<string, unknown> {
   if (server.fingerprint !== undefined) {
@@ -70,7 +78,7 @@ function stripMcpLifecycle(server: HarnessMcpServerSpec): HarnessMcpServerSpec {
 export function materializeMcpServers(
   servers: readonly HarnessMcpServerSpec[] | undefined,
   sessionKey: string,
-  options?: { scheduled?: boolean },
+  access: SessionAccess,
 ): { mcpServers: HarnessMcpServerSpec[] | undefined; touch: () => void; revoke: () => void } {
   if (!servers) return { mcpServers: undefined, touch: () => {}, revoke: () => {} };
   const touchers: (() => void)[] = [];
@@ -101,10 +109,7 @@ export function materializeMcpServers(
   try {
     const mcpServers = servers.map((server) => {
       if (!server.open) return stripMcpLifecycle(server);
-      const opened = server.open({
-        sessionKey,
-        ...(options?.scheduled !== undefined ? { scheduled: options.scheduled } : {}),
-      });
+      const opened = server.open({ sessionKey, ...access });
       if (opened.touch) touchers.push(opened.touch);
       if (opened.revoke) revokers.push(opened.revoke);
       return stripMcpLifecycle(opened.spec);
@@ -142,6 +147,11 @@ export interface HarnessSessionSpec {
   unsetEnv?: string[];
   /** When true, run without interactive tool/command approval prompts. */
   fullPermissions: boolean;
+  /**
+   * The session only reads its prompt and answers: the driver turns off every tool it can. Set with
+   * no `mcpServers` and without `fullPermissions`.
+   */
+  noTools?: true;
 }
 
 export interface HarnessAttachment {
@@ -218,6 +228,22 @@ export function resolveLinuxCaBundlePath(
 const QUOTA_OR_RATE_LIMIT_PATTERN =
   /\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|RATE_LIMIT(?:_EXCEEDED)?|(?:HTTP|code|status)["':=\s]*429|429\s+(?:status|too many)|resource has been exhausted|check quota|exceeded your (?:current )?quota|quota\s+(?:for\s+this\s+period|exceeded|exhausted|limit|reached|will reset)|reached your .*quota|usage[_\s-]?limit|rate[_\s-]?limit(?:ed|s)?|too many requests)\b/i;
 
+const AUTHENTICATION_FAILURE_PATTERN =
+  /\b(?:(?:HTTP|status|code|error)["':=\s]*401|401\s+unauthorized|unauthorized|authentication(?:_|\s+)(?:error|failed)|invalid[\s_-]+(?:x-)?api[\s_-]?key|invalid_grant|not (?:logged|signed) in|(?:please )?(?:run \/login|log ?in again|sign in again)|(?:refresh|access|oauth|auth) token (?:is |has )?(?:been )?(?:revoked|expired|invalid))\b/i;
+
+/** True when a harness or provider error message says the account's sign-in was refused. */
+export function isAuthenticationFailure(text: string | undefined): boolean {
+  return Boolean(text && AUTHENTICATION_FAILURE_PATTERN.test(text));
+}
+
+/**
+ * True when a sign-in status command says in words that nobody is signed in. A command that fails
+ * for any other reason, such as no network, says nothing about the sign-in.
+ */
+export function saysSignedOut(output: string): boolean {
+  return /\bnot (?:logged|signed) in\b/i.test(output);
+}
+
 /** True when a harness or provider error message indicates quota exhaustion or rate limiting. */
 export function isQuotaOrRateLimitMessage(text: string | undefined): boolean {
   return Boolean(text && QUOTA_OR_RATE_LIMIT_PATTERN.test(text));
@@ -228,9 +254,11 @@ export interface UsageCountsInput {
   outputTokens?: number | null;
   contextTokens?: number | null;
   contextWindow?: number | null;
+  cachedInputTokens?: number | null;
 }
 
 export interface SanitizedUsage {
+  cachedInputTokens?: number;
   inputTokens?: number;
   outputTokens?: number;
   contextTokens?: number;
@@ -254,8 +282,10 @@ export function sanitizeUsage(input: UsageCountsInput): SanitizedUsage {
   const outputTokens = sanitizeNonNegativeInt(input.outputTokens);
   const contextTokens = sanitizeNonNegativeInt(input.contextTokens);
   const contextWindow = sanitizePositiveInt(input.contextWindow);
+  const cachedInputTokens = sanitizeNonNegativeInt(input.cachedInputTokens);
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -266,7 +296,6 @@ export interface HarnessTurnInput {
   turnId: string;
   text: string;
   attachments?: HarnessAttachment[];
-  senderName?: string;
 }
 
 export interface HarnessQuestion {
@@ -277,9 +306,27 @@ export interface HarnessQuestion {
   multiple?: boolean;
 }
 
+/** A provider's own estimate of what it used. */
+export interface UsageCost {
+  usd: number;
+  /** Set when `usd` is the running total of a provider session rather than this turn's cost. */
+  runningSession?: { id: string; resumed: boolean };
+}
+
 export type HarnessEvent =
   | { type: "session.ready"; providerSessionId: string }
   | { type: "turn.started"; turnId: string }
+  /** The provider summarized its own context, so it may no longer hold what it was sent earlier. */
+  /**
+   * The provider compacted the session's context, so what it was told may be gone. A fact about
+   * the session: report it whenever it happens, with the running turn's id when there is one.
+   */
+  | { type: "context.compacted"; turnId?: string }
+  /**
+   * The harness was heard from but there is nothing to show: command output, a tool progress report,
+   * an item WildBots does not map. It only tells the watchdog that the turn is still working.
+   */
+  | { type: "activity"; turnId: string }
   | { type: "text.delta"; turnId: string; delta: string }
   | { type: "reasoning.delta"; turnId: string; delta: string }
   | {
@@ -306,14 +353,24 @@ export type HarnessEvent =
       questions: HarnessQuestion[];
     }
   | {
+      /** The harness withdrew a question, so no answer to it can be delivered any more. */
+      type: "question.dropped";
+      turnId: string;
+      requestId: string;
+    }
+  | {
       type: "usage.reported";
       turnId: string;
       /** Cumulative turn totals by default; `"delta"` adds input/output tokens to the turn total. */
       mode?: "cumulative" | "delta";
+      /** Input not read from the provider's cache, including cache writes. */
       inputTokens?: number;
+      /** Input read from the provider's cache, where the provider tells them apart. */
+      cachedInputTokens?: number;
       outputTokens?: number;
       contextTokens?: number;
       contextWindow?: number;
+      cost?: UsageCost;
     }
   | {
       type: "turn.completed";
@@ -384,6 +441,15 @@ export type HarnessLoginFlow =
       cancel(): Promise<void>;
     }
   | {
+      /** The person signs in at the link and pastes back the code the vendor shows them. */
+      kind: "paste_code";
+      url: string;
+      submit(code: string): void;
+      /** Resolves once the CLI reports the account signed in. Rejects with a user-facing reason. */
+      completion: Promise<HarnessAuthStatus>;
+      cancel(): Promise<void>;
+    }
+  | {
       kind: "host_command";
       /** The exact command the person runs on the server host. */
       command: string;
@@ -403,15 +469,16 @@ export interface HarnessDriverAuth {
   ): Promise<HarnessAuthStatus>;
 }
 
-/** Applies a session's env and `unsetEnv` on top of an inherited base environment. */
-export function launchEnvironment(
-  base: NodeJS.ProcessEnv,
-  overrides: Record<string, string> | undefined,
-  unset: readonly string[] | undefined,
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...base };
-  for (const key of unset ?? []) delete env[key];
-  return { ...env, ...overrides };
+export type HarnessAccountContext = HarnessAuthContext & { osUser: string };
+
+/**
+ * A CLI sign-in kept in one Unix account's own home. Separate from `HarnessDriverAuth` so that a
+ * driver without it cannot silently answer for the server's account instead.
+ */
+export interface HarnessAccountAuth {
+  status(ctx: HarnessAccountContext): Promise<HarnessAuthStatus>;
+  startLogin(ctx: HarnessAccountContext): Promise<HarnessLoginFlow>;
+  logout(ctx: HarnessAccountContext): Promise<void>;
 }
 
 /** Per-model reasoning metadata for a catalog entry, omitting empty lists. */
@@ -518,6 +585,23 @@ export interface HarnessDriver {
   /** Drops a cached catalog for one account key, or every key when omitted. */
   invalidateModels?(cacheKey?: string): void;
   auth?: HarnessDriverAuth;
+  accountAuth?: HarnessAccountAuth;
   openSession(spec: HarnessSessionSpec): Promise<HarnessSession>;
   close?(): Promise<void>;
+}
+
+/** Hands an event to one listener. A listener that throws is reported and never stops the reader. */
+export function deliverHarnessEvent(
+  listener: (event: HarnessEvent) => void,
+  event: HarnessEvent,
+): void {
+  try {
+    listener(event);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    process.emitWarning(
+      `A listener failed on ${event.type}: ${reason.slice(0, 300)}`,
+      "HarnessListenerWarning",
+    );
+  }
 }

@@ -33,15 +33,10 @@ export function limiter(limit: number) {
   };
   return <R>(fn: () => Promise<R>): Promise<R> =>
     new Promise<R>((resolve, reject) => {
-      // A call that throws before it returns a promise still frees its slot.
       const run = () => {
         running++;
-        let called: Promise<R>;
-        try {
-          called = fn();
-        } catch (error) {
-          called = Promise.reject(error);
-        }
+        // A call that throws before it returns a promise rejects this one, so it still frees its slot.
+        const called = new Promise<R>((settle) => settle(fn()));
         called.then(resolve, reject).finally(next);
       };
       if (running < Math.max(1, limit)) run();

@@ -98,6 +98,7 @@ esac
     });
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("6 of 6 checks failed:");
-    expect(result.stderr).toContain("ENOENT");
+    // Node names the error code; Bun says the same in words.
+    expect(result.stderr).toMatch(/ENOENT|Executable not found/);
   });
 });

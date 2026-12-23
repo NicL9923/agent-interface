@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import type {
@@ -31,6 +31,22 @@ class ProbeOnlyDriver implements HarnessDriver {
   };
   probes = 0;
   result: HarnessProbeResult | Error = { available: true, version: "1.0.0" };
+  /** Set by `stall()`: probes wait on it, as they do while a CLI is slow to print its version. */
+  private held?: Promise<void>;
+
+  /** Later probes answer at once; the ones already waiting keep waiting. */
+  resume() {
+    this.held = undefined;
+  }
+
+  stall() {
+    let release!: () => void;
+    this.held = new Promise<void>((resolve) => (release = resolve));
+    return () => {
+      this.held = undefined;
+      release();
+    };
+  }
 
   constructor(readonly id: HarnessDriverId) {
     this.displayName = id;
@@ -38,8 +54,11 @@ class ProbeOnlyDriver implements HarnessDriver {
 
   async probe() {
     this.probes += 1;
-    if (this.result instanceof Error) throw this.result;
-    return this.result;
+    // The answer is the one that was true when the probe started.
+    const result = this.result;
+    await this.held;
+    if (result instanceof Error) throw result;
+    return result;
   }
 
   async listModels() {
@@ -253,11 +272,101 @@ describe("createHarnessRuntime harnessOptions", () => {
 
     grok.result = { available: true };
     advance(1);
-    expect(await runtime.harnessOptions()).toEqual([
-      { id: "codex", available: true, reason: undefined },
-      { id: "grok", available: true, reason: undefined },
-    ]);
+    await runtime.harnessOptions();
     expect([codex.probes, grok.probes]).toEqual([2, 2]);
+    await vi.waitFor(async () =>
+      expect(await runtime.harnessOptions()).toEqual([
+        { id: "codex", available: true, reason: undefined },
+        { id: "grok", available: true, reason: undefined },
+      ]),
+    );
+    expect([codex.probes, grok.probes]).toEqual([2, 2]);
+  });
+
+  it("answers with the last known results while a slow CLI is being asked again", async () => {
+    const { codex, grok, compose, advance } = await setup();
+    grok.result = { available: false, reason: "Grok is not signed in." };
+    const runtime = compose();
+    const known = await runtime.harnessOptions();
+
+    grok.result = { available: true };
+    const release = codex.stall();
+    advance(30_000);
+    // Neither read waits: the codex probe stays unanswered until `release`.
+    expect(await runtime.harnessOptions()).toEqual(known);
+    expect(await runtime.status()).toEqual({ connected: true, code: "ready" });
+    expect([codex.probes, grok.probes]).toEqual([2, 2]);
+
+    release();
+    await vi.waitFor(async () =>
+      expect((await runtime.harnessOptions())[1]).toMatchObject({ id: "grok", available: true }),
+    );
+  });
+
+  it("answers from the results saved before a restart, and asks again behind the reply", async () => {
+    const { codex, grok, compose } = await setup();
+    grok.result = { available: false, reason: "Grok is not signed in." };
+    const before = compose();
+    const known = await before.harnessOptions();
+    await before.close();
+
+    grok.result = { available: true };
+    const release = codex.stall();
+    const after = compose();
+    expect(await after.harnessOptions()).toEqual(known);
+    expect([codex.probes, grok.probes]).toEqual([2, 2]);
+    release();
+    await vi.waitFor(async () =>
+      expect((await after.harnessOptions())[1]).toMatchObject({ available: true }),
+    );
+  });
+
+  it("waits for a true answer on the first ever start, and for a harness added since the last one", async () => {
+    const { codex, grok, compose } = await setup();
+    let release = codex.stall();
+    let answered = false;
+    const first = compose({ drivers: { codex } });
+    const read = first.harnessOptions().then((options) => {
+      answered = true;
+      return options;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(answered).toBe(false);
+    release();
+    expect(await read).toEqual([{ id: "codex", available: true, reason: undefined }]);
+    await first.close();
+
+    release = grok.stall();
+    answered = false;
+    const second = compose();
+    const both = second.harnessOptions().then((options) => {
+      answered = true;
+      return options;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(answered).toBe(false);
+    release();
+    expect(await both).toHaveLength(2);
+  });
+
+  it("keeps what a reconnect found when an older probe answers after it", async () => {
+    const { codex, compose, advance } = await setup();
+    codex.result = { available: false, reason: "Codex is not installed." };
+    const runtime = compose();
+    await runtime.harnessOptions();
+
+    // A background refresh starts and stalls, then the CLI is installed and the person reconnects.
+    const release = codex.stall();
+    advance(30_000);
+    await runtime.harnessOptions();
+    codex.result = { available: true };
+    codex.resume();
+    await runtime.reconnect!();
+    // Only now does the abandoned round answer, with what was true before the install.
+    release();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect((await runtime.harnessOptions())[0]).toMatchObject({ available: true });
   });
 
   it("reports a probe that throws as unavailable instead of failing the read", async () => {

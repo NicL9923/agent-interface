@@ -27,6 +27,8 @@ are locked in `pnpm-lock.yaml`. Node and Bun pins live in [`.node-version`](../.
   and APNs uses built-in cryptography and HTTP/2 with no extra npm dependency.
 - **Testing:** Vitest (with `jsdom` for UI tests) and Playwright (Chromium and WebKit).
 
+A weekly audit fails on high or critical advisories and lists every advisory in one issue.
+
 ## Command-line type checking
 
 `pnpm run typecheck` and `pnpm run build` run the pinned Oxc `tsrs --noEmit` against

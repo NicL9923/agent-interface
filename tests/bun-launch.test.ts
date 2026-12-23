@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { pinnedBun } from "./helpers/pinned-bun";
 
 const LAUNCHER = fileURLToPath(new URL("../scripts/bun-launch.sh", import.meta.url));
 let appBase: string;
@@ -99,13 +100,12 @@ it("launches the terminal supervisor with the pinned Bun from /", () => {
   );
 });
 
-it("ignores a bunfig.toml in the caller's cwd when launching the terminal supervisor", ({
+it("ignores a bunfig.toml in the caller's cwd when launching the terminal supervisor", async ({
   skip,
 }) => {
-  const probe = spawnSync("bun", ["--no-env-file", "-p", "process.execPath"], {
-    encoding: "utf8",
-  });
-  if (probe.error || probe.status !== 0) skip("Bun is absent from PATH");
+  const bun = await pinnedBun(skip);
+  const probe = spawnSync(bun, ["--no-env-file", "-p", "process.execPath"], { encoding: "utf8" });
+  expect(probe.status, probe.stderr).toBe(0);
   const realBun = probe.stdout.trim();
   const dir = release("release-real", "1.4.5");
   const bunLink = join(appBase, "runtime", "bun-v1.4.5", "bun");

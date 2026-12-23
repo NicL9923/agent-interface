@@ -16,6 +16,7 @@ import { memberNames, roomFaces, roomPreview, type PendingGroup } from "./home-r
 import { isUnread, type ReadThrough } from "./unread";
 import { AccountMenu, initials } from "./AccountMenu";
 import { mainBot, pinnedBots } from "../shared/main-assistant";
+import { useHomeReasons, type HomeReason } from "./use-home-reasons";
 
 const BOT_ITEM_BASE =
   "bot-item flex w-full items-center rounded-[14px] border-0 text-left hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] [&.selected]:bg-accent-soft [&.selected:hover:enabled]:bg-accent-soft [&>span:nth-child(2)]:min-w-0 [&>span:nth-child(2)]:flex-1 [&_small]:mt-[5px] [&_small]:block [&_small]:truncate [&_small]:text-[0.6875rem] [&_small]:text-muted-text [&_small.bot-activity]:flex [&_small.bot-activity]:items-center [&_small.bot-activity]:gap-1.5 [&_small.bot-activity]:font-medium [&_small.bot-activity]:text-brand [&_small.bot-activity.state-blocked]:text-attention [&_small.bot-activity.state-failed]:text-danger [&_small.bot-activity.state-interrupted]:text-muted-text [&_small.bot-activity.state-waiting]:text-muted-text [&_strong]:block [&_strong]:truncate [&_strong]:text-sm [&_strong]:font-semibold";
@@ -60,6 +61,9 @@ export const Sidebar = memo(function Sidebar({
   boot,
   botId,
   shownBotId,
+  openBotId,
+  openReasonText,
+  openReasonNeeds,
   readThrough,
   groups = noGroups,
   view,
@@ -72,6 +76,7 @@ export const Sidebar = memo(function Sidebar({
   onSelectBot,
   onView,
   onAutomations,
+  automationsOpen = false,
   onNewBot,
   onSettings,
   onUsage,
@@ -90,6 +95,10 @@ export const Sidebar = memo(function Sidebar({
   botId: string;
   /** The chat on screen now, which is never marked unread. */
   shownBotId?: string;
+  /** The assistant whose chat is loaded or loading, and why it stopped if it did. */
+  openBotId?: string;
+  openReasonText?: string;
+  openReasonNeeds?: boolean;
   readThrough: ReadThrough;
   /** Group chats listed beside the assistants. Without any, home shows assistants alone. */
   groups?: HomeGroups;
@@ -103,6 +112,8 @@ export const Sidebar = memo(function Sidebar({
   onSelectBot: (id: string) => void;
   onView: (view: View) => void;
   onAutomations?: (tab: "automations") => void;
+  /** The page on screen is Automations, which shares its view with Search. */
+  automationsOpen?: boolean;
   onNewBot: () => void;
   onSettings: () => void;
   onUsage: () => void;
@@ -153,7 +164,15 @@ export const Sidebar = memo(function Sidebar({
   );
   const activity = (bot: Bot): ActivityState =>
     connectionLost ? "disconnected" : bot.id === botId ? state : bot.activity;
+  // A phone's home shows no page, so nothing there is the current one. `data-here` still marks where
+  // the person came from, for focus to return to.
+  const covering = mobile && open;
   const current = (bot: Bot) => bot.id === botId && view === "conversation";
+  const reasonFor = useHomeReasons(boot.bots, activity, {
+    botId: openBotId,
+    reason:
+      openReasonText === undefined ? undefined : { text: openReasonText, needs: !!openReasonNeeds },
+  });
   const unread = (bot: Bot) => isUnread(bot, shownBotId, readThrough);
   // Rows compare what they show, so a refresh that rebuilds every bot re-renders only the ones that changed.
   const menuPrefs = useMemo(
@@ -169,6 +188,7 @@ export const Sidebar = memo(function Sidebar({
   );
   const rowProps = (bot: Bot) => {
     const botState = activity(bot);
+    const reason = reasonFor(bot);
     return {
       bot,
       botKey: JSON.stringify(bot),
@@ -177,6 +197,9 @@ export const Sidebar = memo(function Sidebar({
       selected: current(bot),
       unread: unread(bot),
       activity: botState,
+      reason: reason?.text,
+      needs: !!reason?.needs,
+      covering,
       working: !connectionLost && botState !== "idle" && botState !== "done",
       mobile,
       offline,
@@ -196,6 +219,7 @@ export const Sidebar = memo(function Sidebar({
         faces={faces}
         facesKey={JSON.stringify(faces.map(({ member, bot }) => [member, bot?.avatar, bot?.name]))}
         selected={view === "group" && groups.roomId === room.room_id}
+        covering={covering}
         mobile={mobile}
         onSelect={groups.onSelect}
       />
@@ -262,9 +286,9 @@ export const Sidebar = memo(function Sidebar({
         )}
         <span className="home-bar-actions ml-auto flex gap-2">
           <Button
-            className="home-round relative grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border border-line bg-raised p-0 text-ink hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-accent-soft"
+            className="home-round relative grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border border-line bg-raised p-0 text-ink hover:enabled:bg-accent-soft aria-[current=page]:border-brand aria-[current=page]:bg-accent-soft"
             aria-label="Search & saved"
-            aria-pressed={view === "find"}
+            {...here(view === "find" && !automationsOpen, covering)}
             onClick={() => onView("find")}
           >
             <Icon name="search" />
@@ -280,6 +304,30 @@ export const Sidebar = memo(function Sidebar({
       </header>
       <UpdateNotice update={update} />
       <div className="home-scroll relative -mx-4 min-h-0 flex-1 overflow-auto overscroll-contain px-4 pt-0 pb-4 phone:-mx-[18px] phone:px-[18px] phone:pb-6">
+        <div className="@container">
+          <nav
+            className="home-links grid grid-cols-2 gap-1 pt-0.5 pb-3.5 @max-[15rem]:grid-cols-1 @min-[30rem]:grid-cols-4 phone:pb-3 [&_button]:inline-flex [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5 @max-[18.5rem]:[&_.icon]:hidden [&_button]:rounded-full [&_button]:px-2 [&_button]:py-[7px] [&_button]:text-[0.8125rem] [&_button]:text-muted-text phone:[&_button]:min-h-11 coarse:[&_button]:min-h-11 phone:[&_button]:text-sm [&_button[aria-current='page']]:border-transparent [&_button[aria-current='page']]:bg-accent-soft [&_button[aria-current='page']]:text-ink [&_button[aria-current='page']_.icon]:text-brand"
+            aria-label="Household"
+          >
+            <Button {...here(view === "today", covering)} onClick={() => onView("today")}>
+              <Icon name="today" size={16} /> Today
+            </Button>
+            <Button {...here(view === "outputs", covering)} onClick={() => onView("outputs")}>
+              <Icon name="file-text" size={16} /> Outputs
+            </Button>
+            <Button {...here(view === "lists", covering)} onClick={() => onView("lists")}>
+              <Icon name="check" size={16} /> Lists
+            </Button>
+            {onAutomations && (
+              <Button
+                {...here(view === "find" && automationsOpen, covering)}
+                onClick={() => onAutomations("automations")}
+              >
+                <Icon name="sliders" size={16} /> Automations
+              </Button>
+            )}
+          </nav>
+        </div>
         {suggestMain && (
           <section
             className="home-main-suggestion mt-1.5 mb-3.5 grid gap-2.5 rounded-2xl border border-dashed border-[color-mix(in_srgb,var(--accent)_40%,transparent)] bg-[color-mix(in_srgb,var(--accent-soft)_35%,transparent)] p-3.5 [&_p]:m-0 [&_p]:text-sm [&_p]:leading-[1.5] [&_p]:text-ink"
@@ -299,7 +347,7 @@ export const Sidebar = memo(function Sidebar({
         )}
         {pinned.length > 0 && (
           <ul
-            className="home-pinned m-0 grid list-none justify-center gap-2 px-0 pt-1.5 pb-[18px] [grid-template-columns:repeat(auto-fit,minmax(0,6rem))] phone:gap-3 phone:pt-2 phone:pb-[22px] phone:[grid-template-columns:repeat(auto-fit,minmax(0,6.5rem))] [&>li]:flex [&>li]:min-w-0"
+            className="home-pinned m-0 flex list-none flex-wrap justify-center gap-x-2 gap-y-1 px-0 pt-0 pb-3 [&>li]:flex [&>li]:max-w-[min(6.5rem,46%)] [&>li]:min-w-0 [&>li]:flex-[1_1_min(5rem,42%)]"
             aria-label="Pinned assistants"
           >
             {pinned.map((bot) => (
@@ -345,28 +393,6 @@ export const Sidebar = memo(function Sidebar({
             </ul>
           </section>
         )}
-        <nav
-          className="home-links flex flex-wrap gap-2 px-1 pt-0 pb-3.5 phone:pb-3 [&_button]:inline-flex [&_button]:items-center [&_button]:gap-[7px] [&_button]:rounded-full [&_button]:px-[13px] [&_button]:py-[7px] [&_button]:text-[0.8125rem] [&_button]:text-muted-text phone:[&_button]:min-h-10 phone:[&_button]:text-sm [&_button[aria-current='page']]:border-transparent [&_button[aria-current='page']]:bg-accent-soft [&_button[aria-current='page']]:text-ink [&_button[aria-current='page']_.icon]:text-brand"
-          aria-label="Household"
-        >
-          <Button
-            aria-current={view === "today" ? "page" : undefined}
-            onClick={() => onView("today")}
-          >
-            <Icon name="today" size={16} /> Today
-          </Button>
-          <Button
-            aria-current={view === "outputs" ? "page" : undefined}
-            onClick={() => onView("outputs")}
-          >
-            <Icon name="file-text" size={16} /> Outputs
-          </Button>
-          {onAutomations && (
-            <Button onClick={() => onAutomations("automations")}>
-              <Icon name="sliders" size={16} /> Automations
-            </Button>
-          )}
-        </nav>
         {sections.map((section) => (
           <section className={BOT_SECTION_CLASS} key={section.id} aria-label={section.name}>
             <h2>{section.name}</h2>
@@ -424,11 +450,37 @@ type RowProps = {
   selected: boolean;
   unread: boolean;
   activity: ActivityState;
+  /** Why it needs this person or failed, when known. */
+  reason?: HomeReason["text"];
+  needs: boolean;
+  /** A phone's home, where no page is showing. */
+  covering: boolean;
   working: boolean;
   mobile: boolean;
   offline: boolean;
   handlers: RowHandlers;
 };
+
+/**
+ * Marks the page on screen. A phone's home shows none, so nothing there is the current page;
+ * `data-here` still marks where the person came from, for focus to return to.
+ */
+const here = (on: boolean, covering: boolean) => ({
+  "aria-current": on && !covering ? ("page" as const) : undefined,
+  "data-here": on || undefined,
+});
+
+/** The state in words, followed by why when the assistant stopped for this person. */
+function StateLine({ activity, reason, needs }: Pick<RowProps, "activity" | "reason" | "needs">) {
+  const shown = needs ? "blocked" : activity;
+  return (
+    <small className={`bot-activity state-${shown}`}>
+      <span className="line-clamp-2 min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+        {reason ? `${stateLabels[shown]}: ${reason}` : stateLabels[shown]}
+      </span>
+    </small>
+  );
+}
 
 /** Props equal but for the ones whose content a key prop already stands for. */
 function sameExcept<P extends object>(...covered: (keyof P)[]) {
@@ -474,13 +526,14 @@ const avatarState = (activity: ActivityState) =>
   activity === "done" || activity === "blocked" ? "idle" : activity;
 
 const BotRow = memo(function BotRow(props: RowProps) {
-  const { bot, selected, unread, activity, working, mobile, handlers } = props;
+  const { bot, selected, unread, activity, working, mobile, handlers, covering } = props;
+  const { reason, needs } = props;
   return (
     <li>
       <RowMenu {...props}>
         <Button
           className={`${BOT_ROW_CLASS}${selected ? " selected" : ""}${unread ? " unread" : ""}`}
-          aria-current={selected ? "page" : undefined}
+          {...here(selected, covering)}
           {...intent(bot.id, selected)}
           onClick={() => handlers.onSelectBot(bot.id)}
         >
@@ -505,11 +558,13 @@ const BotRow = memo(function BotRow(props: RowProps) {
                 </span>
               )}
             </span>
-            <small className={working ? `bot-activity state-${activity}` : undefined}>
-              {working
-                ? stateLabels[activity]
-                : bot.lastMessage?.text || (bot.shared ? "Shared assistant" : "Personal assistant")}
-            </small>
+            {working ? (
+              <StateLine activity={activity} reason={reason} needs={needs} />
+            ) : (
+              <small>
+                {bot.lastMessage?.text || (bot.shared ? "Shared assistant" : "Personal assistant")}
+              </small>
+            )}
           </span>
         </Button>
       </RowMenu>
@@ -519,12 +574,13 @@ const BotRow = memo(function BotRow(props: RowProps) {
 
 const ChannelRow = memo(
   function ChannelRow(props: RowProps & { topic?: string }) {
-    const { bot, topic, selected, unread, activity, working, offline, handlers } = props;
+    const { bot, topic, selected, unread, activity, working, offline, handlers, covering } = props;
+    const { reason, needs } = props;
     return (
       <li>
         <Button
           className={`${BOT_ITEM_BASE} channel-row min-h-10 gap-[13px] px-2 py-1.5${selected ? " selected" : ""}${unread ? " unread" : ""}`}
-          aria-current={selected ? "page" : undefined}
+          {...here(selected, covering)}
           {...intent(bot.id, selected)}
           onClick={() => handlers.onSelectBot(bot.id)}
         >
@@ -544,11 +600,12 @@ const ChannelRow = memo(
                 </span>
               )}
             </span>
-            {working && (
-              <small className={`bot-activity state-${activity}`}>
-                {offline ? "Offline" : stateLabels[activity]}
-              </small>
-            )}
+            {working &&
+              (offline ? (
+                <small className={`bot-activity state-${activity}`}>Offline</small>
+              ) : (
+                <StateLine activity={activity} reason={reason} needs={needs} />
+              ))}
           </span>
         </Button>
       </li>
@@ -561,14 +618,16 @@ type PinnedRowProps = RowProps & { isMain: boolean };
 const samePinnedRow = sameExcept<PinnedRowProps>("bot", "preferences");
 
 const PinnedRow = memo(function PinnedRow(props: PinnedRowProps) {
-  const { bot, isMain, selected, unread, activity, mobile, offline, handlers } = props;
+  const { bot, isMain, selected, unread, activity, mobile, offline, handlers, covering } = props;
+  const { reason, needs } = props;
   const showActivity = activity !== "idle" && activity !== "done" && activity !== "disconnected";
+  const shown = needs ? "blocked" : activity;
   return (
     <li>
       <RowMenu {...props}>
         <Button
-          className={`${BOT_ITEM_BASE} pinned-bot flex w-full flex-col items-center gap-2 rounded-2xl border-0 px-1 py-2 select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] phone:gap-2.5 ${selected ? "selected bg-accent-soft phone:bg-transparent" : "bg-transparent"}${unread ? " unread [&_.pinned-name]:font-bold [&_.pinned-name]:text-ink" : ""}`}
-          aria-current={selected ? "page" : undefined}
+          className={`${BOT_ITEM_BASE} pinned-bot flex w-full flex-col items-center gap-2 rounded-2xl border-0 px-1 py-2 [&_small.pinned-activity]:text-center [&_small.pinned-activity]:whitespace-normal select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none] hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_55%,transparent)] phone:gap-2.5 ${selected ? "selected bg-accent-soft phone:bg-transparent" : "bg-transparent"}${unread ? " unread [&_.pinned-name]:font-bold [&_.pinned-name]:text-ink" : ""}`}
+          {...here(selected, covering)}
           {...intent(bot.id, selected)}
           onClick={() => handlers.onSelectBot(bot.id)}
         >
@@ -576,7 +635,7 @@ const PinnedRow = memo(function PinnedRow(props: PinnedRowProps) {
             <Avatar
               avatar={bot.avatar}
               state={avatarState(activity)}
-              size={mobile ? 92 : 60}
+              size={mobile ? 68 : 52}
               name={bot.name}
               botId={bot.id}
               offline={offline}
@@ -599,10 +658,15 @@ const PinnedRow = memo(function PinnedRow(props: PinnedRowProps) {
               </>
             )}
             <small
-              className={`pinned-activity mt-0 min-h-[1.3em] justify-center leading-[1.3] whitespace-normal [overflow-wrap:anywhere] phone:text-[0.8125rem] ${showActivity ? `bot-activity state-${activity}` : ""}${activity === "disconnected" ? " text-muted-text" : ""}`}
+              className={`pinned-activity mt-0 min-h-[1.3em] justify-center leading-[1.3] whitespace-normal [overflow-wrap:anywhere] phone:text-[0.8125rem] ${showActivity ? `bot-activity state-${shown}` : ""}${activity === "disconnected" ? " text-muted-text" : ""}`}
             >
-              {showActivity ? stateLabels[activity] : null}
+              {showActivity ? stateLabels[shown] : null}
             </small>
+            {reason && (
+              <span className="pinned-reason line-clamp-2 max-w-full text-[0.6875rem] leading-[1.35] text-muted-text [overflow-wrap:anywhere] phone:text-xs">
+                {reason}
+              </span>
+            )}
           </span>
         </Button>
       </RowMenu>
@@ -617,15 +681,24 @@ type RoomRowProps = {
   facesKey: string;
   selected: boolean;
   mobile: boolean;
+  /** A phone's home, where no page is showing. */
+  covering: boolean;
   onSelect: (id: string) => void;
 };
 
-const RoomRow = memo(function RoomRow({ room, faces, selected, mobile, onSelect }: RoomRowProps) {
+const RoomRow = memo(function RoomRow({
+  room,
+  faces,
+  selected,
+  mobile,
+  covering,
+  onSelect,
+}: RoomRowProps) {
   return (
     <li>
       <Button
         className={`${BOT_ROW_CLASS} room-row${selected ? " selected" : ""}`}
-        aria-current={selected ? "page" : undefined}
+        {...here(selected, covering)}
         onClick={() => onSelect(room.room_id)}
       >
         <RoomFaces faces={faces} cluster={mobile ? 52 : 44} />

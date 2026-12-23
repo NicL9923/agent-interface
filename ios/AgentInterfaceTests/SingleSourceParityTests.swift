@@ -286,6 +286,12 @@ import XCTest
     XCTAssertTrue(cleared?["timezone"] is NSNull)
     XCTAssertTrue(cleared?["quietHours"] is NSNull)
     XCTAssertTrue(cleared?["missedPolicy"] is NSNull)
+
+    // A routine read from an older server saves without the key; a chosen value is sent.
+    XCTAssertNil(cleared?["allowUnattendedActions"])
+    routine.allowUnattendedActions = false
+    let chosen = try JSONSerialization.jsonObject(with: JSONEncoder().encode(routine)) as? [String: Any]
+    XCTAssertEqual(chosen?["allowUnattendedActions"] as? Bool, false)
   }
 
   func testAppBadgeCountsOpenChatConfirmations() throws {

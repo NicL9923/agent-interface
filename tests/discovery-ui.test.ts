@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { DiscoveryPanel } from "../src/components/DiscoveryPanel";
 import { ApiError, api, write } from "../src/client-api";
 import type { Bootstrap, Message } from "../src/shared/types";
-import { mountRoot, typeInto, click } from "./ui-harness";
+import { mountRoot, typeInto, click, stubNativeDialogs } from "./ui-harness";
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest(
     await (async (importOriginal) => ({
@@ -707,6 +707,48 @@ it("distinguishes saved replies, dates and exact message pointers from full conv
     expect.objectContaining({ messageId: "a", offset: 200 }),
   );
 });
+it("puts a removed saved item back where it was, and says when it can't", async () => {
+  const item = (id: string, title: string) => ({
+    id,
+    botId: "ranch",
+    kind: "session" as const,
+    sessionId: "history",
+    messageId: id,
+    title,
+    createdAt: "2026-10-28T12:00:00Z",
+  });
+  vi.mocked(api).mockResolvedValue([item("a", "Fence"), item("b", "Gate"), item("c", "Barn")]);
+  const notify = vi.fn<(message: string, undo?: () => void) => void>();
+  await act(async () =>
+    root.render(
+      createElement(DiscoveryPanel, { bootstrap: discoveryBoot, onRoutine: vi.fn(), notify }),
+    ),
+  );
+  await click("Saved items", container.querySelector(".view-tabs")!);
+  const titles = () =>
+    [...container.querySelectorAll(".saved-row strong")].map((title) => title.textContent);
+  const removeGate = () =>
+    act(async () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Remove Gate"]')!.click(),
+    );
+  await removeGate();
+  expect(titles()).toEqual(["Fence", "Barn"]);
+  expect(notify).toHaveBeenLastCalledWith("Removed Gate", expect.any(Function));
+
+  vi.mocked(write).mockResolvedValueOnce(item("b2", "Gate"));
+  await act(async () => notify.mock.lastCall![1]!());
+  expect(write).toHaveBeenLastCalledWith(
+    "/saved",
+    expect.objectContaining({ kind: "session", messageId: "b", title: "Gate" }),
+  );
+  expect(titles()).toEqual(["Fence", "Gate", "Barn"]);
+
+  await removeGate();
+  vi.mocked(write).mockRejectedValueOnce(new Error("The server is busy."));
+  await act(async () => notify.mock.lastCall![1]!());
+  expect(notify).toHaveBeenLastCalledWith("Couldn't restore Gate. The server is busy.");
+  expect(titles()).toEqual(["Fence", "Barn"]);
+});
 it("explains deliberate pause and preserves unknown and partial usage in the compact table", async () => {
   vi.mocked(api).mockResolvedValue({
     routines: [
@@ -753,6 +795,40 @@ it("explains deliberate pause and preserves unknown and partial usage in the com
   expect(rows[0].textContent).not.toContain("(partial)");
   expect(rows[1].textContent).toContain("$1.23 (partial)");
   expect(rows[1].textContent).toContain("Unknown");
+});
+
+it("asks an administrator to confirm before resuming a script routine, then resumes it", async () => {
+  stubNativeDialogs();
+  vi.mocked(api).mockImplementation(async (path) =>
+    path === "/auth/config"
+      ? { localDevAuth: true }
+      : path === "/bootstrap"
+        ? { user: { id: "local-one" } }
+        : path === "/automations"
+          ? {
+              routines: [{ id: "r1", botId: "ranch", name: "Backup", enabled: false }],
+              usage: [],
+              unavailableBots: [],
+            }
+          : [],
+  );
+  let confirmed = false;
+  vi.mocked(write).mockImplementation(async (path) => {
+    if (path === "/auth/confirm") confirmed = true;
+    else if (!confirmed)
+      throw new ApiError("Confirm it's you to change it.", 401, "reauthentication_required");
+    return { ok: true };
+  });
+  await act(async () =>
+    root.render(createElement(DiscoveryPanel, { bootstrap: discoveryBoot, onRoutine: vi.fn() })),
+  );
+  await click("Automations", container.querySelector(".view-tabs")!);
+  await click("Resume");
+  expect(container.textContent).toContain("Confirm it's you");
+  await click("Confirm local member one");
+  expect(container.textContent).not.toContain("Confirm it's you");
+  const resumes = vi.mocked(write).mock.calls.filter(([path]) => path === "/routines/r1/state");
+  expect(resumes).toHaveLength(2);
 });
 
 it("keeps history save and paging errors in the pinned heading", async () => {
@@ -951,4 +1027,97 @@ it("keeps the last successful usage period on failure and refreshes it after Sto
   await pick(7);
   expect(container.textContent).toContain("Try again");
   verify(30);
+});
+
+function usageOverview(canChange: boolean, paused?: string) {
+  const bySource = (source: string, inputTokens: number) => ({
+    source,
+    inputTokens,
+    cachedInputTokens: 10,
+    outputTokens: 5,
+    turns: 1,
+    estimatedCost: null,
+  });
+  return {
+    routines: [],
+    usage: [
+      {
+        botId: "ranch",
+        sessions: 1,
+        inputTokens: 300,
+        cachedInputTokens: 20,
+        outputTokens: 10,
+        bySource: [bySource("chat", 100), bySource("learning", 200)],
+        actualCost: null,
+        estimatedCost: null,
+        partial: false,
+      },
+      {
+        botId: "other",
+        sessions: 1,
+        inputTokens: 50,
+        cachedInputTokens: 10,
+        outputTokens: 5,
+        bySource: [bySource("chat", 50)],
+        actualCost: null,
+        estimatedCost: null,
+        partial: false,
+      },
+    ],
+    unavailableBots: [],
+    backgroundLimit: {
+      monthlyTokens: paused ? 1_000_000 : null,
+      usedTokens: 1_234,
+      ...(paused ? { paused } : {}),
+      canChange,
+    },
+  };
+}
+
+async function openAutomations() {
+  await act(async () =>
+    root.render(createElement(DiscoveryPanel, { bootstrap: discoveryBoot, onRoutine: vi.fn() })),
+  );
+  await click("Automations", container.querySelector(".view-tabs")!);
+}
+
+it("shows usage by what started it and lets an admin set the monthly limit", async () => {
+  vi.mocked(api).mockResolvedValue(usageOverview(true));
+  vi.mocked(write).mockResolvedValue({ ok: true });
+  await openAutomations();
+
+  const sources = [...container.querySelectorAll(".usage-sources li")].map((li) => li.textContent);
+  expect(sources).toEqual([
+    "Learning and memory200 input, 10 cached, 5 output",
+    "Chat150 input, 20 cached, 10 output",
+  ]);
+
+  const select = container.querySelector<HTMLSelectElement>(
+    'select[aria-label="Monthly limit for background work"]',
+  )!;
+  expect(select.value).toBe("");
+  await act(async () => {
+    select.value = "5000000";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(write).toHaveBeenCalledWith(
+    "/usage/background-limit",
+    { monthlyTokens: 5_000_000 },
+    "PUT",
+  );
+});
+
+it("says that background work is paused and does not offer members the setting", async () => {
+  vi.mocked(api).mockResolvedValue(
+    usageOverview(false, "Background work reached the monthly limit. It starts again on May 1."),
+  );
+  await openAutomations();
+
+  expect(container.querySelector('[role="status"]')?.textContent).toContain(
+    "starts again on May 1",
+  );
+  expect(container.textContent).toContain("1,000,000 tokens");
+  expect(
+    container.querySelector('select[aria-label="Monthly limit for background work"]'),
+  ).toBeNull();
 });

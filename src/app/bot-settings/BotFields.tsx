@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { Textarea } from "../../components/ui/textarea";
@@ -14,20 +14,39 @@ import type { Bootstrap, Bot, ModelCatalog } from "../../shared/types";
 import { ProviderConnectDialog } from "../panels";
 import { harnessChoices, type BotForm } from "../harness";
 
+/** The row that opens a `<details className="group">`, with a chevron so it reads as openable. */
+export function DisclosureSummary({ children }: { children: ReactNode }) {
+  return (
+    <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-3 rounded-lg font-semibold [&::-webkit-details-marker]:hidden">
+      {children}
+      <Icon
+        name="chevron"
+        size={16}
+        className="ml-auto text-muted-text group-open:rotate-90 motion-safe:transition-transform"
+      />
+    </summary>
+  );
+}
+
 export function DescriptionField({
   form,
   setForm,
+  label = "Description",
+  placeholder,
 }: {
   form: BotForm;
   setForm: (form: BotForm) => void;
+  label?: string;
+  placeholder?: string;
 }) {
   return (
     <label htmlFor="assistant-description">
-      <span id="assistant-description-label">Description</span>
+      <span id="assistant-description-label">{label}</span>
       <Textarea
         id="assistant-description"
         aria-labelledby="assistant-description-label"
         rows={2}
+        placeholder={placeholder}
         value={form.description}
         onChange={(e) => setForm({ ...form, description: e.target.value })}
       />
@@ -61,6 +80,11 @@ export function SharingField({
   );
 }
 
+/** Simple view leaves the harness out while there is nothing to choose between. */
+const offersHarness = (bootstrap: Bootstrap, saved: string | undefined) =>
+  bootstrap.preferences.presentation === "advanced" ||
+  harnessChoices(bootstrap.harnesses, saved).filter((choice) => choice.available).length >= 2;
+
 /**
  * The harness that runs this assistant's turns. Simple view leaves it out while fewer than two
  * harnesses are available, so nothing new appears there to decide.
@@ -80,8 +104,7 @@ export function HarnessField({
   disabled: boolean;
 }) {
   const choices = harnessChoices(bootstrap.harnesses, saved);
-  const advanced = bootstrap.preferences.presentation === "advanced";
-  if (!advanced && choices.filter((choice) => choice.available).length < 2) return null;
+  if (!offersHarness(bootstrap, saved)) return null;
   const chosen = choices.find((choice) => choice.id === form.harness);
   const note =
     chosen && !chosen.available
@@ -173,6 +196,16 @@ export function BehaviorFields({
     matchingAccounts.find((account) => account.id === form.credentialId) ??
     (existingCredential && existingCredential.id === form.credentialId ? existingCredential : null);
 
+  const showsHarness = offersHarness(bootstrap, savedHarness);
+  const showsAccount = isNative && (matchingAccounts.length > 0 || !!existingCredential);
+  const chosenHarness = harnessChoices(bootstrap.harnesses, savedHarness).find(
+    (choice) => choice.id === form.harness,
+  );
+  const needsAttention =
+    harnessChanged ||
+    chosenHarness?.available === false ||
+    (!!selectedAccount && selectedAccount.state !== "connected");
+
   return (
     <>
       <label htmlFor="assistant-instructions">
@@ -202,23 +235,11 @@ export function BehaviorFields({
             : "Enable interactive replies"}
         </Button>
         <p className="muted">
-          Adds instructions for checklists, itineraries and calendar proposals. Save changes to
-          apply them.
+          Adds instructions for checklists, itineraries and calendar proposals.
+          {/* A new assistant has nothing saved yet; Create applies everything at once. */}
+          {profile !== undefined && " Save changes to apply them."}
         </p>
       </div>
-      <HarnessField
-        form={form}
-        setForm={(next) => {
-          if (next.harness !== form.harness) {
-            setForm({ ...next, credentialId: undefined });
-          } else {
-            setForm(next);
-          }
-        }}
-        saved={savedHarness}
-        bootstrap={bootstrap}
-        disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
-      />
       <ModelSelector
         value={{
           provider: form.provider || "",
@@ -278,42 +299,61 @@ export function BehaviorFields({
         onFavoritesSaved={onFavoritesSaved}
         onConnectProvider={(targetHarness) => setConnectHarness(targetHarness)}
       />
-      {isNative && (matchingAccounts.length > 0 || existingCredential) && (
-        <div className="harness-setting">
-          <label htmlFor="assistant-model-account">
-            <span id="assistant-model-account-label">Model account</span>
-            <NativeSelect
-              id="assistant-model-account"
-              aria-labelledby="assistant-model-account-label"
-              value={form.credentialId ?? ""}
-              disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
-              onChange={(event) => {
-                setForm({ ...form, credentialId: event.target.value || undefined });
-                onModelChange();
-              }}
-            >
-              <option value="">Default available account</option>
-              {existingCredential &&
-                !matchingAccounts.some((account) => account.id === existingCredential.id) && (
-                  <option value={existingCredential.id}>
-                    {existingCredential.label} ({existingCredential.state.replace("_", " ")})
-                  </option>
-                )}
-              {matchingAccounts.map((account) => (
-                <option key={account.id} value={account.id}>
-                  {account.label}
-                  {account.scope === "household" ? " · Household" : " · Personal"}
-                  {account.state !== "connected" ? ` (${account.state.replace("_", " ")})` : ""}
-                </option>
-              ))}
-            </NativeSelect>
-          </label>
-          <p className="muted">
-            {selectedAccount
-              ? `Using ${selectedAccount.label} (${selectedAccount.state.replace("_", " ")}).`
-              : "Choose which connected account runs turns for this assistant."}
-          </p>
-        </div>
+      {(showsHarness || showsAccount) && (
+        // Closed unless something here needs attention, so a problem is never hidden.
+        <details className="advanced-fields group" open={needsAttention}>
+          <DisclosureSummary>Advanced</DisclosureSummary>
+          <HarnessField
+            form={form}
+            setForm={(next) => {
+              if (next.harness !== form.harness) {
+                setForm({ ...next, credentialId: undefined });
+              } else {
+                setForm(next);
+              }
+            }}
+            saved={savedHarness}
+            bootstrap={bootstrap}
+            disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
+          />
+          {showsAccount && (
+            <div className="harness-setting">
+              <label htmlFor="assistant-model-account">
+                <span id="assistant-model-account-label">Model account</span>
+                <NativeSelect
+                  id="assistant-model-account"
+                  aria-labelledby="assistant-model-account-label"
+                  value={form.credentialId ?? ""}
+                  disabled={busy || !bootstrap.capabilities.botConfiguration.supported}
+                  onChange={(event) => {
+                    setForm({ ...form, credentialId: event.target.value || undefined });
+                    onModelChange();
+                  }}
+                >
+                  <option value="">Default available account</option>
+                  {existingCredential &&
+                    !matchingAccounts.some((account) => account.id === existingCredential.id) && (
+                      <option value={existingCredential.id}>
+                        {existingCredential.label} ({existingCredential.state.replace("_", " ")})
+                      </option>
+                    )}
+                  {matchingAccounts.map((account) => (
+                    <option key={account.id} value={account.id}>
+                      {account.label}
+                      {account.scope === "household" ? " · Household" : " · Personal"}
+                      {account.state !== "connected" ? ` (${account.state.replace("_", " ")})` : ""}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+              <p className="muted">
+                {selectedAccount
+                  ? `Using ${selectedAccount.label} (${selectedAccount.state.replace("_", " ")}).`
+                  : "Choose which connected account runs turns for this assistant."}
+              </p>
+            </div>
+          )}
+        </details>
       )}
       {connectHarness && (
         <Suspense fallback={null}>

@@ -1,8 +1,9 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import type { Readable, Writable } from "node:stream";
 import { Deferred, Effect, Exit, Fiber, Option, Scope } from "effect";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
 import type {
@@ -39,29 +40,31 @@ import {
   buildFillTotpExpression,
   MAX_SNAPSHOT_TEXT,
 } from "./browser-eval.js";
-import { CdpClient, type CdpEventSubscribe, type CdpSend } from "./cdp-client.js";
+import { CdpClient, CdpPipe, type CdpEventSubscribe, type CdpSend } from "./cdp-client.js";
+import {
+  chromeSandbox,
+  findChromeBinary,
+  sandboxBlockedMessage,
+  type SandboxProbe,
+} from "./chrome-sandbox.js";
 import {
   acquireBrowserEgressProxy,
   browserEgressChromeArgs,
   type BrowserEgressProxy,
 } from "./browser-egress-proxy.js";
-import { acquireProcess } from "./process-spawn.js";
-import { TcpRfbBridge } from "./rfb-bridge.js";
+import { childEnv } from "../child-env.js";
+import { spawn } from "../child-process.js";
+import { acquireProcess, terminateChildProcessEffect } from "./process-spawn.js";
+import { RfbBridge } from "./rfb-bridge.js";
 
 export {
   buildBrowserSnapshotExpression,
   buildFillLoginExpression,
   buildFillTotpExpression,
 } from "./browser-eval.js";
-export { CdpClient, type CdpEventSubscribe, type CdpSend } from "./cdp-client.js";
-export { TcpRfbBridge } from "./rfb-bridge.js";
+export { CdpClient, CdpPipe, type CdpEventSubscribe, type CdpSend } from "./cdp-client.js";
+export { RfbBridge } from "./rfb-bridge.js";
 
-const DEFAULT_CHROME_BINS = [
-  "/usr/bin/google-chrome",
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
 const DEFAULT_VNC_BIN = "/usr/bin/Xtigervnc";
 const BLOCKED_BROWSER_HOST_MESSAGE =
   "The shared browser cannot navigate to local or private network addresses.";
@@ -123,9 +126,34 @@ export async function assertSafeBrowserUrlAsync(
   return href;
 }
 
-function isTcpPortOpen(port: number, host = "127.0.0.1"): Promise<boolean> {
+/** The display server's socket in the state directory. Only the server's account can open it. */
+export const vncSocketPath = (stateDirectory: string) => join(stateDirectory, "vnc.sock");
+
+/**
+ * Without an authority file, any account on the host can open the X display and drive the browser,
+ * whatever guards VNC and DevTools. Chrome finds this cookie as `$HOME/.Xauthority`.
+ */
+function writeDisplayCookie(path: string, display: string) {
+  const field = (value: Buffer) => {
+    const length = Buffer.alloc(2);
+    length.writeUInt16BE(value.length);
+    return Buffer.concat([length, value]);
+  };
+  const record = Buffer.concat([
+    // FamilyWild: the cookie answers for this display number under any host name.
+    Buffer.from([0xff, 0xff]),
+    field(Buffer.alloc(0)),
+    field(Buffer.from(display.slice(1))),
+    field(Buffer.from("MIT-MAGIC-COOKIE-1")),
+    field(randomBytes(16)),
+  ]);
+  writeFileSync(path, record, { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+function isSocketOpen(path: string): Promise<boolean> {
   return new Promise((resolve) => {
-    const socket = createConnection({ host, port });
+    const socket = createConnection({ path });
     const done = (open: boolean) => {
       socket.destroy();
       resolve(open);
@@ -154,12 +182,6 @@ function waitForEffect(
   return withTimeout(poll, timeoutMs, { unref: true }).pipe(
     Effect.map((result) => Option.getOrElse(result, () => false)),
   );
-}
-
-function findChromeBinary(configured?: string): string | undefined {
-  if (configured && existsSync(configured)) return configured;
-  for (const candidate of DEFAULT_CHROME_BINS) if (existsSync(candidate)) return candidate;
-  return undefined;
 }
 
 function parseKeySpec(keySpec: string): {
@@ -256,7 +278,8 @@ export interface NativeComputerService {
   computerRequest(
     input: ComputerRequest,
   ): Promise<ComputerStatus | ComputerAttachment | ComputerHandoffResult>;
-  connectComputerDisplay(attachment: ComputerAttachment): TcpRfbBridge;
+  /** `actorId` is who holds this connection: input passes only while they have control with it. */
+  connectComputerDisplay(attachment: ComputerAttachment, actorId: string): RfbBridge;
   requestHandoff(
     input: { botId: string; sessionId: string; reason: string; whatToDo: string },
     signal: AbortSignal,
@@ -279,17 +302,23 @@ type HandoffState =
   | { kind: "settled" };
 
 /**
- * Native Shared Computer service: supervises `Xtigervnc` + Chrome/Chromium CDP on loopback,
- * bridges raw RFB directly into `/api/computer/desktop/ws`, enforces human vs. bot control,
- * and powers the `wildbots` MCP computer & vault browser tools.
+ * Native Shared Computer service: supervises `Xtigervnc` on an owner-only Unix socket and
+ * Chrome/Chromium driven over its DevTools pipe (no debugging port), bridges raw RFB into
+ * `/api/computer/desktop/ws`, enforces human vs. bot control, and powers the `wildbots` MCP
+ * computer & vault browser tools.
  */
 export function createNativeComputerService(
   config: ComputerDesktopConfig | undefined,
   options: {
     allowPrivateHosts?: boolean;
     allowedPrivateHosts?: readonly string[];
-    /** Tests can inject an external VNC/CDP pair without spawning Xtigervnc or Chrome. */
-    externalProcesses?: boolean;
+    /**
+     * Tests can stand in for Xtigervnc (listening at `vncSocketPath`) and Chrome (the other end of
+     * `browser`) without spawning either.
+     */
+    externalProcesses?: { browser: CdpPipe };
+    /** Answers whether Chrome can sandbox itself here; tests choose the answer. */
+    sandboxProbe?: (binary: string) => Promise<SandboxProbe>;
     /** Resolves an internal bot ID to its display name for status banners. */
     botName?: (botId: string) => string | undefined;
     /** Called when a handoff is created or settled so live streams refresh. */
@@ -300,7 +329,7 @@ export function createNativeComputerService(
     lookup?: DnsLookup;
     /** Startup wait timeout for Xtigervnc in ms (defaults to 8s). */
     vncReadyTimeoutMs?: number;
-    /** Startup wait timeout for Chrome CDP in ms (defaults to 10s). */
+    /** Startup wait timeout for Chrome's DevTools pipe in ms (defaults to 10s). */
     chromeReadyTimeoutMs?: number;
     /** SIGTERM -> SIGKILL grace timeout during close() in ms (defaults to 2s). */
     shutdownGraceMs?: number;
@@ -308,7 +337,12 @@ export function createNativeComputerService(
     disconnectGraceMs?: number;
   } = {},
 ): NativeComputerService {
-  const cdp = config ? new CdpClient(config.cdpPort) : undefined;
+  let browser: CdpPipe | undefined;
+  const cdp = config
+    ? new CdpClient(() => options.externalProcesses?.browser ?? browser)
+    : undefined;
+  const sandboxProbe = options.sandboxProbe ?? chromeSandbox;
+  let sandboxBlocked = false;
   const serviceScope = makeManagedScope("sequential");
   let starting: Promise<void> | undefined;
   let closed = false;
@@ -320,7 +354,12 @@ export function createNativeComputerService(
   let chromeReady = false;
   const isManagedChromeAlive = () =>
     Boolean(
-      chromeReady && chromeProc && chromeProc.exitCode === null && chromeProc.signalCode === null,
+      chromeReady &&
+      browser &&
+      !browser.closed &&
+      chromeProc &&
+      chromeProc.exitCode === null &&
+      chromeProc.signalCode === null,
     );
   let egressProxy: BrowserEgressProxy | undefined;
   let control: ControlLease = { kind: "idle" };
@@ -331,7 +370,7 @@ export function createNativeComputerService(
   const chromeReadyTimeoutMs = options.chromeReadyTimeoutMs ?? 10_000;
   const shutdownGraceMs = options.shutdownGraceMs ?? 2_000;
   const disconnectGraceMs = options.disconnectGraceMs ?? 30_000;
-  const activeDisplayBridges = new Map<string, Set<TcpRfbBridge>>();
+  const activeDisplayBridges = new Map<string, Set<RfbBridge>>();
   const disconnectReleaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const clearDisconnectTimer = (viewerId: string) => {
     const timer = disconnectReleaseTimers.get(viewerId);
@@ -451,29 +490,53 @@ export function createNativeComputerService(
         const profileDir = join(cfg.stateDirectory, "browser-profile");
         mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
+        // Asked before anything starts. A sandbox is never traded away for a working browser:
+        // only COMPUTER_CHROME_SANDBOX=false launches without one.
+        if (cfg.chromeSandbox && chromeBin && !isManagedChromeAlive()) {
+          const probe = yield* fromPromise(() => sandboxProbe(chromeBin));
+          sandboxBlocked = probe.state === "blocked";
+          if (sandboxBlocked) return yield* Effect.fail(new Conflict(sandboxBlockedMessage));
+        }
+
+        const vncSocket = vncSocketPath(cfg.stateDirectory);
         if (!isManagedVncAlive()) {
-          if (yield* fromPromise(() => isTcpPortOpen(cfg.vncPort)))
+          // The kernel's limit on a Unix socket path.
+          if (Buffer.byteLength(vncSocket) > 107)
             return yield* Effect.fail(
               new Conflict(
-                "The shared display port is already in use. Stop the other process before starting the shared display.",
+                "The shared desktop's folder path is too long for a socket. Shorten COMPUTER_DESKTOP_DIR.",
+              ),
+            );
+          if (yield* fromPromise(() => isSocketOpen(vncSocket)))
+            return yield* Effect.fail(
+              new Conflict(
+                "The shared display socket is already in use. Stop the other process before starting the shared display.",
               ),
             );
           if (closed)
             return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
+          const xauthority = join(cfg.stateDirectory, ".Xauthority");
+          writeDisplayCookie(xauthority, cfg.display);
           const proc = yield* acquireProcess(
             () =>
               spawn(
                 vncBin,
                 [
                   cfg.display,
+                  "-auth",
+                  xauthority,
+                  // VNC listens only on a socket this account alone can open. "-1" matters:
+                  // TigerVNC otherwise serves TCP as well.
+                  "-rfbunixpath",
+                  vncSocket,
+                  "-rfbunixmode",
+                  "0600",
                   "-rfbport",
-                  String(cfg.vncPort),
-                  "-localhost",
-                  "yes",
+                  "-1",
                   "-SecurityTypes",
                   "None",
-                  // Loopback-only display with no password; disable TigerVNC's IP blacklist so
-                  // short TCP readiness probes or client reconnects can never lock out 127.0.0.1.
+                  // Disable TigerVNC's blacklist so short readiness probes or client reconnects
+                  // can never lock the server out.
                   "-BlacklistThreshold",
                   "0",
                   "-BlacklistTimeout",
@@ -486,7 +549,7 @@ export function createNativeComputerService(
                 ],
                 {
                   stdio: "ignore",
-                  env: { ...process.env, HOME: cfg.stateDirectory },
+                  env: childEnv({ values: { HOME: cfg.stateDirectory } }),
                 },
               ),
             { graceMs: shutdownGraceMs },
@@ -501,7 +564,7 @@ export function createNativeComputerService(
             }
           });
           const ready = yield* waitForEffect(
-            () => isTcpPortOpen(cfg.vncPort),
+            () => isSocketOpen(vncSocket),
             vncReadyTimeoutMs,
             () => closed || proc.exitCode !== null || proc.signalCode !== null,
           );
@@ -509,7 +572,9 @@ export function createNativeComputerService(
             return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
           if (!ready)
             return yield* Effect.fail(
-              new Conflict("Could not start the shared desktop display server."),
+              new Conflict(
+                "Could not start the shared desktop display server. It needs TigerVNC 1.12 or newer.",
+              ),
             );
           vncReady = true;
         }
@@ -517,14 +582,9 @@ export function createNativeComputerService(
         if (cdp && chromeBin && !isManagedChromeAlive()) {
           if (closed)
             return yield* Effect.fail(new Conflict("The shared desktop service is closed."));
-          // Never adopt or shut down another browser. Even a non-CDP listener can prevent
-          // Chrome from binding its debugging port while the browser process stays alive.
-          if (yield* fromPromise(() => isTcpPortOpen(cfg.cdpPort)))
-            return yield* Effect.fail(
-              new Conflict(
-                "The shared browser's debugging port is already in use. Stop the other process before starting the shared browser.",
-              ),
-            );
+          // A browser whose pipe closed can no longer be driven, and still holds the profile.
+          if (chromeProc)
+            yield* terminateChildProcessEffect(chromeProc, { graceMs: shutdownGraceMs });
           if (!egressProxy) {
             const proxy = yield* acquireBrowserEgressProxy({
               allowPrivateHosts,
@@ -549,11 +609,15 @@ export function createNativeComputerService(
               spawn(
                 chromeBin,
                 [
-                  `--remote-debugging-port=${cfg.cdpPort}`,
+                  // DevTools over fds 3 and 4, which only this server holds.
+                  "--remote-debugging-pipe",
+                  // The pipe alone marks the browser as automated, and sites then turn away the
+                  // household's own sign-ins.
+                  "--disable-blink-features=AutomationControlled",
                   `--user-data-dir=${profileDir}`,
                   "--no-first-run",
                   "--no-default-browser-check",
-                  "--no-sandbox",
+                  ...(cfg.chromeSandbox ? [] : ["--no-sandbox"]),
                   "--disable-gpu",
                   "--disable-dev-shm-usage",
                   "--window-position=0,0",
@@ -562,14 +626,15 @@ export function createNativeComputerService(
                   "about:blank",
                 ],
                 {
-                  stdio: "ignore",
-                  env: {
-                    ...process.env,
-                    DISPLAY: cfg.display,
-                    HOME: cfg.stateDirectory,
-                    XDG_CONFIG_HOME: xdgConfig,
-                    XDG_CACHE_HOME: xdgCache,
-                  },
+                  stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+                  env: childEnv({
+                    values: {
+                      DISPLAY: cfg.display,
+                      HOME: cfg.stateDirectory,
+                      XDG_CONFIG_HOME: xdgConfig,
+                      XDG_CACHE_HOME: xdgCache,
+                    },
+                  }),
                 },
               ),
             { graceMs: shutdownGraceMs },
@@ -577,7 +642,15 @@ export function createNativeComputerService(
           proc.on("error", () => {});
           chromeReady = false;
           chromeProc = proc;
+          const [, , , toBrowser, fromBrowser] = proc.stdio;
+          if (!toBrowser || !fromBrowser)
+            return yield* Effect.fail(new Conflict("Could not start the shared browser."));
+          const connection = new CdpPipe(toBrowser as Writable, fromBrowser as Readable);
+          browser = connection;
+          // Closing first lets Chrome save and exit on its own before it is signalled.
+          yield* Effect.addFinalizer(() => Effect.sync(() => connection.close()));
           proc.once("exit", () => {
+            connection.close();
             if (chromeProc === proc) chromeProc = undefined;
           });
           const ready = yield* waitForEffect(
@@ -629,9 +702,9 @@ export function createNativeComputerService(
         };
       }
       const [running, browserReady] = await Promise.all([
-        // Avoid opening raw TCP probe sockets against our managed Xtigervnc on every status poll.
+        // Avoid opening probe sockets against our managed Xtigervnc on every status poll.
         options.externalProcesses
-          ? isTcpPortOpen(config.vncPort)
+          ? isSocketOpen(vncSocketPath(config.stateDirectory))
           : Promise.resolve(isManagedVncAlive()),
         cdp && (options.externalProcesses || isManagedChromeAlive())
           ? cdp.isReady()
@@ -639,7 +712,13 @@ export function createNativeComputerService(
       ]);
       const reportedControl: ComputerStatus["control"] =
         control.kind === "human"
-          ? { kind: "human", name: control.actorName, mine: control.actorId === actorId }
+          ? {
+              kind: "human",
+              name: control.actorName,
+              mine: control.actorId === actorId,
+              // Tells that member's other screens which one has the input.
+              ...(control.actorId === actorId ? { viewerId: control.viewerId } : {}),
+            }
           : control.kind === "bot"
             ? control.botId
               ? {
@@ -654,6 +733,7 @@ export function createNativeComputerService(
         running,
         browserReady,
         label: "Household computer",
+        ...(sandboxBlocked ? { reason: sandboxBlockedMessage } : {}),
         control: reportedControl,
         terminal: { available: false, target: "" },
       };
@@ -701,6 +781,11 @@ export function createNativeComputerService(
       case "take": {
         if (!config || !configured)
           throw new Conflict("The shared desktop is not configured on this host.");
+        if (control.kind === "human" && control.actorId !== input.actorId && !input.override)
+          throw new Conflict(
+            `${control.actorName} has control of the computer. To take it from them, choose Take over anyway.`,
+            "computer_control_held",
+          );
         if (control.kind === "human") clearDisconnectTimer(control.viewerId);
         clearDisconnectTimer(input.viewerId);
         control = {
@@ -746,13 +831,17 @@ export function createNativeComputerService(
     }
   }
 
-  function connectComputerDisplay(attachment: ComputerAttachment): TcpRfbBridge {
+  function connectComputerDisplay(attachment: ComputerAttachment, actorId: string): RfbBridge {
     if (!config || !configured)
       throw new Conflict("The shared desktop is not configured on this host.");
     if (closed || (!options.externalProcesses && !isManagedVncAlive()))
       throw new Conflict("The shared display is no longer running.");
-    const bridge = new TcpRfbBridge("127.0.0.1", config.vncPort);
     const viewerId = attachment.viewerId;
+    const bridge = new RfbBridge(
+      vncSocketPath(config.stateDirectory),
+      () =>
+        control.kind === "human" && control.viewerId === viewerId && control.actorId === actorId,
+    );
     if (viewerId) {
       clearDisconnectTimer(viewerId);
       let bridges = activeDisplayBridges.get(viewerId);
@@ -794,13 +883,43 @@ export function createNativeComputerService(
   }
 
   /**
+   * The browser page, for as long as the assistant holds the computer. A person taking control
+   * stops what is under way: nothing more is sent, so a click or a password fill that has not
+   * happened yet never does, even if they hand control straight back.
+   */
+  async function withBotPage<T>(
+    client: CdpClient,
+    botId: string | undefined,
+    signal: AbortSignal | undefined,
+    fn: (send: CdpSend, onEvent: CdpEventSubscribe) => Promise<T>,
+  ): Promise<T> {
+    return runWithBotLease(botId, signal, (stillHeld) =>
+      client.withPage((send, onEvent) => {
+        const stopped = () =>
+          new Conflict(
+            "A person took control of the household computer, so this stopped part way. Wait until they hand it back, then take a fresh screenshot or page snapshot.",
+          );
+        return fn(async (method, params) => {
+          if (stillHeld()) return send(method, params);
+          // What is already under way is closed off: a key comes up, a page request is answered,
+          // and a held button is let go outside the page, where it clicks nothing.
+          if (params?.type === "mouseReleased") await send(method, { ...params, x: -1, y: -1 });
+          else if (params?.type === "keyUp" || method.startsWith("Fetch."))
+            return send(method, params);
+          throw stopped();
+        }, onEvent);
+      }, signal),
+    );
+  }
+
+  /**
    * Defense-in-depth serialization beneath `ComputerLeaseLock`, also enforcing the
    * post-`ensureRunning()` human-control check and lease-scoped cleanup for direct callers.
    */
   async function runWithBotLease<T>(
     botId: string | undefined,
     signal: AbortSignal | undefined,
-    fn: () => Promise<T>,
+    fn: (stillHeld: () => boolean) => Promise<T>,
   ): Promise<T> {
     if (signal?.aborted) throw new Error("Aborted");
     if (closed) throw new Conflict("The shared desktop service is closed.");
@@ -818,7 +937,7 @@ export function createNativeComputerService(
       const leaseId = `lease_${randomBytes(8).toString("hex")}`;
       control = { kind: "bot", leaseId, ...(botId ? { botId } : {}) };
       try {
-        return await fn();
+        return await fn(() => control.kind === "bot" && control.leaseId === leaseId);
       } finally {
         if (control.kind === "bot" && control.leaseId === leaseId) {
           control = { kind: "idle" };
@@ -858,103 +977,101 @@ export function createNativeComputerService(
         }
         return { ...current, ...(url ? { url } : {}), ...(title ? { title } : {}) };
       }
-      return runWithBotLease(ctx.botId, signal, () =>
-        cdp.withPage(async (send, onEvent) => {
-          switch (action.name) {
-            case "computer_screenshot": {
-              const shot = await send("Page.captureScreenshot", { format: "png" });
-              const pngBase64 = typeof shot.data === "string" ? shot.data : "";
-              const [width, height] = config.geometry.split("x").map(Number);
-              return { pngBase64, width, height };
-            }
-            case "computer_click": {
-              const button = action.args.button ?? "left";
-              const buttons = button === "left" ? 1 : button === "right" ? 2 : 4;
-              await send("Input.dispatchMouseEvent", {
-                type: "mouseMoved",
-                x: action.args.x,
-                y: action.args.y,
-              });
-              await send("Input.dispatchMouseEvent", {
-                type: "mousePressed",
-                x: action.args.x,
-                y: action.args.y,
-                button,
-                buttons,
-                clickCount: 1,
-              });
-              await send("Input.dispatchMouseEvent", {
-                type: "mouseReleased",
-                x: action.args.x,
-                y: action.args.y,
-                button,
-                buttons: 0,
-                clickCount: 1,
-              });
-              return { clicked: { x: action.args.x, y: action.args.y, button } };
-            }
-            case "computer_type": {
-              await send("Input.insertText", { text: action.args.text });
-              return { typed: action.args.text.length };
-            }
-            case "computer_key": {
-              const parsed = parseKeySpec(action.args.key);
-              await send("Input.dispatchKeyEvent", {
-                type: parsed.text ? "keyDown" : "rawKeyDown",
-                key: parsed.key,
-                code: parsed.code,
-                modifiers: parsed.modifiers,
-                ...(parsed.text ? { text: parsed.text, unmodifiedText: parsed.text } : {}),
-              });
-              await send("Input.dispatchKeyEvent", {
-                type: "keyUp",
-                key: parsed.key,
-                code: parsed.code,
-                modifiers: parsed.modifiers,
-              });
-              return { pressed: action.args.key };
-            }
-            case "computer_scroll": {
-              const [w, h] = config.geometry.split("x").map(Number);
-              await send("Input.dispatchMouseEvent", {
-                type: "mouseWheel",
-                x: Math.floor((w || 1280) / 2),
-                y: Math.floor((h || 800) / 2),
-                deltaX: action.args.deltaX ?? 0,
-                deltaY: action.args.deltaY,
-              });
-              return { scrolled: { deltaX: action.args.deltaX ?? 0, deltaY: action.args.deltaY } };
-            }
-            case "browser_navigate": {
-              const initialPolicy: BrowserUrlPolicy = { allowPrivateHosts, allowedPrivateHosts };
-              const url = await assertSafeBrowserUrlAsync(
-                action.args.url,
-                initialPolicy,
-                options.lookup,
-              );
-              const initialHost = new URL(url).hostname;
-              const hopPolicy: BrowserUrlPolicy = {
-                allowPrivateHosts,
-                allowedPrivateHosts: matchesAllowedPrivateHost(initialHost, allowedPrivateHosts)
-                  ? allowedPrivateHosts
-                  : [],
-              };
-              await send("Page.enable");
-              return await navigateGuarded(send, onEvent, url, hopPolicy);
-            }
-            case "browser_snapshot": {
-              const evalResult = await send("Runtime.evaluate", {
-                expression: buildBrowserSnapshotExpression(MAX_SNAPSHOT_TEXT),
-                returnByValue: true,
-              });
-              const value = (evalResult.result as { value?: string } | undefined)?.value;
-              return value
-                ? (JSON.parse(value) as Record<string, unknown>)
-                : { url: "", title: "", text: "" };
-            }
+      return withBotPage(cdp, ctx.botId, signal, async (send, onEvent) => {
+        switch (action.name) {
+          case "computer_screenshot": {
+            const shot = await send("Page.captureScreenshot", { format: "png" });
+            const pngBase64 = typeof shot.data === "string" ? shot.data : "";
+            const [width, height] = config.geometry.split("x").map(Number);
+            return { pngBase64, width, height };
           }
-        }, signal),
-      );
+          case "computer_click": {
+            const button = action.args.button ?? "left";
+            const buttons = button === "left" ? 1 : button === "right" ? 2 : 4;
+            await send("Input.dispatchMouseEvent", {
+              type: "mouseMoved",
+              x: action.args.x,
+              y: action.args.y,
+            });
+            await send("Input.dispatchMouseEvent", {
+              type: "mousePressed",
+              x: action.args.x,
+              y: action.args.y,
+              button,
+              buttons,
+              clickCount: 1,
+            });
+            await send("Input.dispatchMouseEvent", {
+              type: "mouseReleased",
+              x: action.args.x,
+              y: action.args.y,
+              button,
+              buttons: 0,
+              clickCount: 1,
+            });
+            return { clicked: { x: action.args.x, y: action.args.y, button } };
+          }
+          case "computer_type": {
+            await send("Input.insertText", { text: action.args.text });
+            return { typed: action.args.text.length };
+          }
+          case "computer_key": {
+            const parsed = parseKeySpec(action.args.key);
+            await send("Input.dispatchKeyEvent", {
+              type: parsed.text ? "keyDown" : "rawKeyDown",
+              key: parsed.key,
+              code: parsed.code,
+              modifiers: parsed.modifiers,
+              ...(parsed.text ? { text: parsed.text, unmodifiedText: parsed.text } : {}),
+            });
+            await send("Input.dispatchKeyEvent", {
+              type: "keyUp",
+              key: parsed.key,
+              code: parsed.code,
+              modifiers: parsed.modifiers,
+            });
+            return { pressed: action.args.key };
+          }
+          case "computer_scroll": {
+            const [w, h] = config.geometry.split("x").map(Number);
+            await send("Input.dispatchMouseEvent", {
+              type: "mouseWheel",
+              x: Math.floor((w || 1280) / 2),
+              y: Math.floor((h || 800) / 2),
+              deltaX: action.args.deltaX ?? 0,
+              deltaY: action.args.deltaY,
+            });
+            return { scrolled: { deltaX: action.args.deltaX ?? 0, deltaY: action.args.deltaY } };
+          }
+          case "browser_navigate": {
+            const initialPolicy: BrowserUrlPolicy = { allowPrivateHosts, allowedPrivateHosts };
+            const url = await assertSafeBrowserUrlAsync(
+              action.args.url,
+              initialPolicy,
+              options.lookup,
+            );
+            const initialHost = new URL(url).hostname;
+            const hopPolicy: BrowserUrlPolicy = {
+              allowPrivateHosts,
+              allowedPrivateHosts: matchesAllowedPrivateHost(initialHost, allowedPrivateHosts)
+                ? allowedPrivateHosts
+                : [],
+            };
+            await send("Page.enable");
+            return await navigateGuarded(send, onEvent, url, hopPolicy);
+          }
+          case "browser_snapshot": {
+            const evalResult = await send("Runtime.evaluate", {
+              expression: buildBrowserSnapshotExpression(MAX_SNAPSHOT_TEXT),
+              returnByValue: true,
+            });
+            const value = (evalResult.result as { value?: string } | undefined)?.value;
+            return value
+              ? (JSON.parse(value) as Record<string, unknown>)
+              : { url: "", title: "", text: "" };
+          }
+        }
+      });
     },
   };
 
@@ -990,17 +1107,15 @@ export function createNativeComputerService(
     async currentOrigin(signal, botId) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      return runWithBotLease(botId, signal, () =>
-        cdp.withPage(async (send) => {
-          const res = await evaluateInIsolatedWorld(
-            send,
-            "JSON.stringify({ url: location.href, origin: location.origin })",
-          );
-          const value = (res.result as { value?: string } | undefined)?.value;
-          const parsed = value ? (JSON.parse(value) as { url?: string; origin?: string }) : {};
-          return { url: parsed.url ?? "", origin: parsed.origin ?? "" };
-        }, signal),
-      );
+      return withBotPage(cdp, botId, signal, async (send) => {
+        const res = await evaluateInIsolatedWorld(
+          send,
+          "JSON.stringify({ url: location.href, origin: location.origin })",
+        );
+        const value = (res.result as { value?: string } | undefined)?.value;
+        const parsed = value ? (JSON.parse(value) as { url?: string; origin?: string }) : {};
+        return { url: parsed.url ?? "", origin: parsed.origin ?? "" };
+      });
     },
     async fillLoginFields(
       { expectedOrigins, identifier, password, submit = false, botId },
@@ -1008,64 +1123,60 @@ export function createNativeComputerService(
     ) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      return runWithBotLease(botId, signal, () =>
-        cdp.withPage(async (send) => {
-          // Re-check origin atomically inside an isolated world before injecting the password so a
-          // race/redirect or tampered page prototype can NEVER leak a credential to another origin!
-          const res = await evaluateInIsolatedWorld(
-            send,
-            buildFillLoginExpression({
-              expectedOrigins,
-              identifier,
-              password,
-              submit,
-            }),
+      return withBotPage(cdp, botId, signal, async (send) => {
+        // Re-check origin atomically inside an isolated world before injecting the password so a
+        // race/redirect or tampered page prototype can NEVER leak a credential to another origin!
+        const res = await evaluateInIsolatedWorld(
+          send,
+          buildFillLoginExpression({
+            expectedOrigins,
+            identifier,
+            password,
+            submit,
+          }),
+        );
+        const raw = (res.result as { value?: string } | undefined)?.value;
+        const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        const origin = typeof parsed.origin === "string" ? parsed.origin : "";
+        if (parsed.error === "origin_mismatch") {
+          throw new Conflict(
+            `The browser is on ${origin || "an unknown origin"}, not ${expectedOrigins[0]}. Navigate to the saved login's site first.`,
           );
-          const raw = (res.result as { value?: string } | undefined)?.value;
-          const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-          const origin = typeof parsed.origin === "string" ? parsed.origin : "";
-          if (parsed.error === "origin_mismatch") {
-            throw new Conflict(
-              `The browser is on ${origin || "an unknown origin"}, not ${expectedOrigins[0]}. Navigate to the saved login's site first.`,
-            );
-          }
-          return {
-            origin,
-            filledUsername: Boolean(parsed.filledUsername),
-            filledPassword: Boolean(parsed.filledPassword),
-            submitted: Boolean(parsed.submitted),
-          };
-        }, signal),
-      );
+        }
+        return {
+          origin,
+          filledUsername: Boolean(parsed.filledUsername),
+          filledPassword: Boolean(parsed.filledPassword),
+          submitted: Boolean(parsed.submitted),
+        };
+      });
     },
     async fillTotpField({ expectedOrigins, code, submit = false, botId }, signal) {
       if (!config || !configured || !cdp)
         throw new Conflict("The shared browser is not configured on this host.");
-      return runWithBotLease(botId, signal, () =>
-        cdp.withPage(async (send) => {
-          const res = await evaluateInIsolatedWorld(
-            send,
-            buildFillTotpExpression({
-              expectedOrigins,
-              code,
-              submit,
-            }),
+      return withBotPage(cdp, botId, signal, async (send) => {
+        const res = await evaluateInIsolatedWorld(
+          send,
+          buildFillTotpExpression({
+            expectedOrigins,
+            code,
+            submit,
+          }),
+        );
+        const raw = (res.result as { value?: string } | undefined)?.value;
+        const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        const origin = typeof parsed.origin === "string" ? parsed.origin : "";
+        if (parsed.error === "origin_mismatch") {
+          throw new Conflict(
+            `The browser is on ${origin || "an unknown origin"}, not ${expectedOrigins[0]}. Navigate to the saved login's site first.`,
           );
-          const raw = (res.result as { value?: string } | undefined)?.value;
-          const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-          const origin = typeof parsed.origin === "string" ? parsed.origin : "";
-          if (parsed.error === "origin_mismatch") {
-            throw new Conflict(
-              `The browser is on ${origin || "an unknown origin"}, not ${expectedOrigins[0]}. Navigate to the saved login's site first.`,
-            );
-          }
-          return {
-            origin,
-            filledCode: Boolean(parsed.filledCode),
-            submitted: Boolean(parsed.submitted),
-          };
-        }, signal),
-      );
+        }
+        return {
+          origin,
+          filledCode: Boolean(parsed.filledCode),
+          submitted: Boolean(parsed.submitted),
+        };
+      });
     },
   };
 

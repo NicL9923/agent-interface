@@ -1,20 +1,15 @@
-import {
-  execFile,
-  spawn,
-  spawnSync,
-  type ChildProcessWithoutNullStreams,
-} from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { childEnv } from "./child-env.js";
+import { execFileAsync, spawn, spawnSync } from "./child-process.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import type { Config } from "./config.js";
 import { httpError } from "./http-error.js";
 import { resolvePosixUser } from "./posix-user.js";
 
-const execFileAsync = promisify(execFile);
 const host = fileURLToPath(
   new URL(
     import.meta.url.endsWith(".ts") ? "./terminal-host.ts" : "./terminal-host.js",
@@ -23,6 +18,18 @@ const host = fileURLToPath(
 );
 // Cache tmux liveness briefly so rapid status polls do not spawn a subprocess on every request.
 const AVAILABILITY_TTL_MS = 2_000;
+
+/** The host builds the human shell's own environment; it needs only these two from here. */
+const terminalHostEnvironment = () =>
+  childEnv({
+    inherit: "nothing",
+    values: Object.fromEntries(
+      (["PATH", "LANG"] as const).flatMap((name) => {
+        const value = process.env[name];
+        return value === undefined ? [] : [[name, value]];
+      }),
+    ),
+  });
 
 export class SystemTerminal {
   private readonly children = new Set<ChildProcessWithoutNullStreams>();
@@ -37,7 +44,7 @@ export class SystemTerminal {
       await execFileAsync(
         "tmux",
         ["-N", "-S", join(this.config.stateDirectory, "tmux.sock"), "show-options", "-s"],
-        { timeout: 2000 },
+        { env: childEnv(), timeout: 2000 },
       );
       return true;
     } catch {
@@ -78,8 +85,9 @@ export class SystemTerminal {
       existsSync(config.cwd) &&
       (config.runtime.startsWith("/")
         ? existsSync(config.runtime)
-        : spawnSync(config.runtime, ["--version"], { timeout: 2000 }).status === 0) &&
-      spawnSync("tmux", ["-V"], { timeout: 2000 }).status === 0,
+        : spawnSync(config.runtime, ["--version"], { env: childEnv(), timeout: 2000 }).status ===
+          0) &&
+      spawnSync("tmux", ["-V"], { env: childEnv(), timeout: 2000 }).status === 0,
     );
     if (this.dependencies && config) {
       mkdirSync(config.stateDirectory, { recursive: true, mode: 0o700 });
@@ -110,7 +118,7 @@ export class SystemTerminal {
           "-F",
           "#{session_name}",
         ],
-        { timeout: 2000, encoding: "utf8" },
+        { env: childEnv(), timeout: 2000, encoding: "utf8" },
       );
       return stdout.split("\n").filter((name) => /^member-[a-f0-9]{32}$/.test(name));
     } catch {
@@ -137,7 +145,7 @@ export class SystemTerminal {
     const args = this.arguments(this.sessionId(userId));
     const child = spawn(this.config!.runtime, args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { PATH: process.env.PATH, LANG: process.env.LANG },
+      env: terminalHostEnvironment(),
     });
     this.children.add(child);
     child.once("close", () => this.children.delete(child));
@@ -155,7 +163,7 @@ export class SystemTerminal {
     const args = this.arguments(sessionId);
     const child = spawn(this.config!.runtime, [...args, "--end"], {
       stdio: "ignore",
-      env: { PATH: process.env.PATH, LANG: process.env.LANG },
+      env: terminalHostEnvironment(),
     });
     await new Promise<void>((resolve, reject) => {
       let settled = false;

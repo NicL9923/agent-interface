@@ -49,6 +49,10 @@ extension ConversationView {
           if store.activity == .interrupted {
             Text("Review the last actions above before continuing.").font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4)
           }
+          if let reference = store.conversation?.activity.reference {
+            Text("Reference \(reference)").font(.caption).foregroundStyle(Palette.muted).textSelection(.enabled)
+              .padding(.top, 4).accessibilityIdentifier("recoveryReference")
+          }
         } else {
           ShimmerText(
             text: ActivitySentence.text(name: bot.name, state: store.activity, detail: store.conversation?.activity.detail),

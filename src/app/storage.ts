@@ -1,4 +1,4 @@
-import type { FileRef, SavedDraft } from "../shared/types";
+import type { FileRef, Preferences, SavedDraft } from "../shared/types";
 import type { ConversationPage } from "../shared/api";
 /** A conversation page as the server answers it, with this person's draft and read position. */
 export type SavedConversation = ConversationPage;
@@ -90,6 +90,11 @@ export const formReplyKey = (user: string, bot: string, message: string, card: s
 export const signInHintKey = "agent-interface:sign-in-hint";
 /** Which account every tab of this browser acts for. See account-epoch.ts. */
 export const authEpochKey = "agent-interface:auth-epoch";
+/**
+ * The theme this device last showed and its account, so public/boot.js can apply it before the bundle
+ * loads. boot.js applies it only while the account record names the same account.
+ */
+export const themeKey = "agent-interface:theme";
 export const notificationPromptKey = (user: string) =>
   `agent-interface:notifications-prompt:v2:${user}`;
 /**
@@ -232,4 +237,9 @@ export function clearSavedDraft(user: string, submission: Pending) {
   const key = draftKey(user, submission.botId);
   const saved = localRead<Draft>(key);
   if (saved) localSave(key, sentCopy(saved, submission));
+}
+
+export function rememberTheme(user: string, theme: Preferences["theme"]) {
+  const saved = localRead<{ user?: string; theme?: string }>(themeKey);
+  if (saved?.user !== user || saved.theme !== theme) localSave(themeKey, { user, theme });
 }

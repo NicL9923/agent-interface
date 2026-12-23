@@ -221,6 +221,33 @@ export function useTalk(botId: string, name: string): Talk {
           else if (now - current.heard >= TALK_IDLE_MS) end("Talk ended after five quiet minutes.");
         }, 10_000);
       };
+      /** The conversation itself is the same over either transport; only how an event is sent differs. */
+      const startLoop = (send: (event: Record<string, unknown>) => void) =>
+        (current.loop = new TalkLoop(
+          {
+            send,
+            ask: (requestId, text, signal, heard) =>
+              request("POST /bots/:id/talk/ask", {
+                params: { id: botId },
+                body: { requestId, request: text, ...(heard.length ? { heard: [...heard] } : {}) },
+                signal,
+              }),
+            phase: (phase) => {
+              if (!stale()) setStatus(phase);
+            },
+            captions: (next) => {
+              if (!stale()) setCaptions(next);
+            },
+            activity: () => {
+              current.heard = Date.now();
+            },
+            problem: (message) => {
+              if (!stale()) setError(message);
+            },
+            newId: () => crypto.randomUUID(),
+          },
+          name,
+        ));
       if (session.provider === "xai" || session.wsUrl) {
         if (typeof WebSocket === "undefined" || typeof AudioContext === "undefined") {
           fail("Grok Voice needs a browser with WebSocket and Web Audio support.");
@@ -244,33 +271,9 @@ export function useTalk(botId: string, name: string): Talk {
           playingNodes.clear();
           current.nextPlayTime = 0;
         };
-        const loop = (current.loop = new TalkLoop(
-          {
-            send: (event) => {
-              if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
-            },
-            ask: (requestId, text, signal, heard) =>
-              request("POST /bots/:id/talk/ask", {
-                params: { id: botId },
-                body: { requestId, request: text, ...(heard.length ? { heard: [...heard] } : {}) },
-                signal,
-              }),
-            phase: (phase) => {
-              if (!stale()) setStatus(phase);
-            },
-            captions: (next) => {
-              if (!stale()) setCaptions(next);
-            },
-            activity: () => {
-              current.heard = Date.now();
-            },
-            problem: (message) => {
-              if (!stale()) setError(message);
-            },
-            newId: () => crypto.randomUUID(),
-          },
-          name,
-        ));
+        const loop = startLoop((event) => {
+          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(event));
+        });
         socket.onopen = () => {
           if (stale()) return;
           if (session.sessionUpdateJson) socket.send(session.sessionUpdateJson);
@@ -361,33 +364,9 @@ export function useTalk(botId: string, name: string): Talk {
       };
       for (const track of current.stream.getAudioTracks()) pc.addTrack(track, current.stream);
       const channel = (current.channel = pc.createDataChannel("oai-events"));
-      const loop = (current.loop = new TalkLoop(
-        {
-          send: (event) => {
-            if (channel.readyState === "open") channel.send(JSON.stringify(event));
-          },
-          ask: (requestId, text, signal, heard) =>
-            request("POST /bots/:id/talk/ask", {
-              params: { id: botId },
-              body: { requestId, request: text, ...(heard.length ? { heard: [...heard] } : {}) },
-              signal,
-            }),
-          phase: (phase) => {
-            if (!stale()) setStatus(phase);
-          },
-          captions: (next) => {
-            if (!stale()) setCaptions(next);
-          },
-          activity: () => {
-            current.heard = Date.now();
-          },
-          problem: (message) => {
-            if (!stale()) setError(message);
-          },
-          newId: () => crypto.randomUUID(),
-        },
-        name,
-      ));
+      const loop = startLoop((event) => {
+        if (channel.readyState === "open") channel.send(JSON.stringify(event));
+      });
       channel.onopen = () => {
         if (!stale()) {
           current.heard = Date.now();

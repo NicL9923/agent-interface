@@ -104,3 +104,18 @@ export function compactToolMessage(message: Message): Message {
     },
   };
 }
+
+/**
+ * The running turn's calls with the settled ones previewed, for a client that asked. A call whose
+ * saved row is read whole, such as one in another assistant's turn, stays whole here too.
+ */
+export function compactToolCalls(calls: ToolCall[], rows: readonly Message[]): ToolCall[] {
+  const whole = new Set(
+    rows.flatMap((row) => (row.toolCall && readsWhole(row, row.toolCall) ? [row.toolCall.id] : [])),
+  );
+  return calls.map((call) =>
+    whole.has(call.id)
+      ? call
+      : compactToolMessage({ id: "", role: "assistant", text: "", toolCall: call }).toolCall!,
+  );
+}

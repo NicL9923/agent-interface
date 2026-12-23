@@ -361,6 +361,7 @@ it("sends 1001 restart close frames to computer and Mac link sockets and settles
       invocationId: "inv-shutdown-1",
       assistantId: "patch",
       scheduled: true,
+      mayAct: true,
       action: "run",
       args: { command: "sleep 60", timeoutSeconds: 60 },
     });

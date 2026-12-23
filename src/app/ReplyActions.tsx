@@ -41,6 +41,13 @@ export type TranscriptTools = {
 };
 export const TranscriptTools = createContext<TranscriptTools | null>(null);
 
+/** One icon button in the row of actions under a message, in any chat. */
+export const messageActionClass =
+  "reply-action inline-grid h-8 w-8 place-items-center rounded-lg border-0 p-0 text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:h-[44px] coarse:w-[44px]";
+/** The row those buttons sit in: shown on hover or focus with a mouse, always with touch. */
+export const messageActionsClass =
+  "message-actions flex gap-0.5 fine:opacity-0 fine:transition-opacity fine:duration-120 motion-reduce:transition-none [.message:hover_&]:fine:opacity-100 [.group-message:hover_&]:fine:opacity-100 fine:focus-within:opacity-100";
+
 const canShare = () => typeof navigator !== "undefined" && typeof navigator.share === "function";
 
 /**
@@ -139,17 +146,15 @@ function MessageActions({ message }: { message: Message }) {
         : spoken === "ready"
           ? "Play audio"
           : "Listen to reply";
-  const replyActionClass =
-    "reply-action inline-grid h-8 w-8 place-items-center rounded-lg border-0 p-0 text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:h-[44px] coarse:w-[44px]";
   return (
     <div
-      className="message-actions flex gap-0.5 fine:opacity-0 fine:transition-opacity fine:duration-120 motion-reduce:transition-none [.message:hover_&]:fine:opacity-100 fine:focus-within:opacity-100"
+      className={messageActionsClass}
       role="group"
       aria-label={reply ? "Reply actions" : "Message actions"}
     >
       <button
         type="button"
-        className={replyActionClass}
+        className={messageActionClass}
         onClick={() => void copy()}
         aria-label={copied ? "Copied" : `Copy ${noun}`}
         title={`Copy ${noun}`}
@@ -159,7 +164,7 @@ function MessageActions({ message }: { message: Message }) {
       {!reply && tools.reusePrompt && (
         <button
           type="button"
-          className={replyActionClass}
+          className={messageActionClass}
           onClick={() => tools.reusePrompt!(message)}
           aria-label="Reuse in composer"
           title="Reuse in composer"
@@ -172,7 +177,7 @@ function MessageActions({ message }: { message: Message }) {
           {/* Preparing can be cancelled too, so the button never dead-ends while audio loads. */}
           <button
             type="button"
-            className={replyActionClass}
+            className={messageActionClass}
             data-speech={spoken}
             onClick={() => tools.speech.toggle(message)}
             disabled={tools.unavailable && !spoken}
@@ -194,7 +199,7 @@ function MessageActions({ message }: { message: Message }) {
           {canShare() && (
             <button
               type="button"
-              className={replyActionClass}
+              className={messageActionClass}
               onClick={() => void share()}
               aria-label="Share reply"
               title="Share reply"
@@ -204,7 +209,7 @@ function MessageActions({ message }: { message: Message }) {
           )}
           <button
             type="button"
-            className={`${replyActionClass}${isSaved ? " is-saved text-brand" : ""}`}
+            className={`${messageActionClass}${isSaved ? " is-saved text-brand" : ""}`}
             onClick={() => tools.toggleSave?.(message)}
             disabled={saveBusy || saveBlocked}
             aria-pressed={isSaved}
@@ -238,7 +243,7 @@ function MessageActions({ message }: { message: Message }) {
           </button>
           <button
             type="button"
-            className={replyActionClass}
+            className={messageActionClass}
             onClick={() => tools.quote(message.text)}
             aria-label="Quote in reply"
             title="Quote in reply"
@@ -248,7 +253,7 @@ function MessageActions({ message }: { message: Message }) {
           {canRegenerate && (
             <button
               type="button"
-              className={replyActionClass}
+              className={messageActionClass}
               onClick={() => tools.regenerate!(message.id)}
               disabled={tools.regenerating || tools.unavailable}
               aria-label={tools.regenerating ? "Trying again…" : "Try again"}

@@ -18,14 +18,20 @@ refuse a request early, but it can never allow more than the Mac allows.
    your sign-in session is ended once the Mac is linked.
 3. Add folders under **Folders**. Assistants can read and write only inside them.
    Your home folder itself, `~/Library`, `/Applications`, `/opt`, volume roots and
-   the system folders cannot be added.
+   the system folders cannot be added. An unavailable folder, such as one on an
+   ejected drive, is retried until it returns. A different folder at its path is
+   refused until you add it again.
 4. Under **Assistants**, allow each personal assistant what it may do:
    - **Files**: read and list files, and separately **Write files**.
    - **Run commands**: a shell confined to your folders.
    - **Screenshot**: an image of the main display, including every visible app.
    - **Also when unattended**: allow the above in scheduled and messaging runs, when
-     nobody is in a WildBots chat with the assistant.
-     Nothing is allowed until you allow it.
+     nobody is in a WildBots chat with the assistant. There, commands and writes also need
+     the routine to be allowed to make changes.
+
+   Nothing is allowed until you allow it. The app offers your personal assistants,
+   and a refused request appears in **Activity** with an **Allow** button.
+
 5. Nothing else to turn on in WildBots: once the server has its link key, each personal
    assistant gets the `mac_*` tools (`mac_list`, `mac_run`, `mac_read_file`,
    `mac_write_file`, `mac_list_dir`, `mac_screenshot`) and sees only its owner's Macs.
@@ -33,16 +39,18 @@ refuse a request early, but it can never allow more than the Mac allows.
 Only your own personal assistants can use your Mac. Shared assistants, other
 members' assistants and personal assistants without a recorded owner are refused.
 
-The menu bar icon fills in while an assistant is working. **Pause assistants**
+The menu bar icon shows whether the Mac is connected, working, offline, paused or
+stopped. **Pause assistants**
 stops every running action and refuses new ones until you resume. **Activity**
 lists recent actions: which assistant, what it did, when, and the outcome.
 **Notify me when an assistant acts unattended** is on by default.
 
 **Keep this Mac awake while plugged in** stops idle sleep while the app is linked
 and on power. It cannot stop sleep when you close the lid without an external
-display, choose Sleep, or the battery runs low. A sleeping Mac is offline, and
-assistants are told so. Commands and files work while the screen is locked;
-screenshots do not. After a restart the app reconnects once you log in.
+display, choose Sleep, or the battery runs low. The app closes the link as the Mac
+goes to sleep, so assistants are told it is offline. Commands and files work while the screen is locked;
+screenshots do not. After a restart the app reconnects once you log in. The menu
+and WildBots Settings > Macs say when a newer app version is available.
 
 To unlink, choose **Unlink this Mac** in the app, or **Revoke** beside the Mac in
 WildBots Settings > Macs on the web or iPhone. Either one revokes the Mac on the
@@ -61,9 +69,11 @@ Settings.
   profiles, Mail, Messages and this app's own settings.
 - **Commands** run with `sandbox-exec` under a closed-by-default policy adapted from
   [Codex's macOS sandbox](https://github.com/openai/codex/tree/main/codex-rs/sandboxing/src)
-  (Apache-2.0). They can read the system and developer tool folders, read and write
-  your granted folders and a private temporary folder, which `TMPDIR` names, and
-  open network connections. They cannot write `/tmp`, read the rest of your home
+  (Apache-2.0). They can read the system and developer tool folders (see the
+  [sandbox notes](../mac/Sandbox/README.md)), read and write your granted folders and
+  a private temporary folder, which `TMPDIR` names, and open network connections.
+  HTTPS tools check certificates against a copy of Apple's system roots, so
+  certificates you added to the Mac are not trusted. They cannot write `/tmp`, read the rest of your home
   folder, connect to local Unix sockets such as `ssh-agent` or Docker, send Apple
   Events to other apps, reach other services by Mach lookup, or change this app's
   settings. Each command runs `/bin/zsh -f` with a clean environment and no startup
@@ -73,12 +83,14 @@ Settings.
   not run.
 - **Unattended** is a separate switch per assistant. The server marks every call that
   does not come from an attended WildBots chat as scheduled, and the Mac refuses those
-  unless that switch is on.
+  unless that switch is on. The server also refuses `run` and `write_file` unless the run
+  may make changes (**Let this routine sign in and make changes**), since what it reads
+  could try to steer it. Reading, listing and screenshots need only the Mac's switches.
 
 Limits worth knowing:
 
 - Assistants run in the server's native harness runtime, under one Unix account unless
-  per-owner isolation is on (see [Hosting](Hosting.md#per-owner--shared-unix-user-isolation-opt-in)).
+  separate accounts are on (see [Hosting](Hosting.md#separate-assistant-accounts)).
   Assistants' `mac_*` tool calls go in-process through `MacBroker` over each session's localhost
   `wildbots` MCP server, taking their assistant identity from the MCP session rather than from tool
   arguments. The Mac still only serves your personal assistants' grants,
@@ -120,8 +132,10 @@ have at most 5 linked Macs. The app then signs its native session out with
 
 `GET /api/mac/devices` lists the signed-in person's Macs:
 `{ "available": true, "devices": [{ "id", "name", "model", "osVersion",
-"appVersion", "createdAt", "lastSeenAt", "online", "state" }] }`. `available` is
-false with a `reason` when the server has no link key. `DELETE
+"appVersion", "availableVersion", "createdAt", "lastSeenAt", "online", "state" }] }`.
+`available` is false with a `reason` when the server has no link key.
+`availableVersion` is present only when `mac/version.json` in the running release is
+newer than the app's last reported version. `DELETE
 /api/mac/devices/:id` revokes one of your own Macs; another person's Mac answers 404. Web requests use the usual CSRF checks.
 
 ### Link socket
@@ -150,7 +164,14 @@ Mac to server:
 
 Server to Mac:
 
-- `{"type":"welcome","protocol":1}` after a valid hello.
+- `{"type":"welcome","protocol":1,"latestVersion":"1.1","assistants":[{"id":"patch","name":"Patch"}]}`
+  after a valid hello. `assistants` are the owner's personal assistants, at most 200.
+- `{"type":"assistants","assistants":[…]}` when that list has changed, checked with
+  each ping.
+- `{"type":"access_requested","assistantId":"patch","assistantName":"Patch","action":"run","scheduled":false}`
+  after refusing a call with `not_allowed`: once per Mac, assistant and ability until
+  it is granted or the server restarts. It carries no arguments, and the refusal
+  stands. The Mac lists it in Activity, at most once a day.
 - `{"type":"invoke","id":"…","assistantId":"patch","assistantName":"Patch","scheduled":false,"action":"run","args":{…},"timeoutMs":130000}`.
 - `{"type":"ack","id":"…"}` once a result is recorded, including a result the server
   cannot read, which fails its call instead of dropping the link. Error messages are
@@ -158,6 +179,8 @@ Server to Mac:
   it is acknowledged and sends it again after reconnecting.
 - `{"type":"revoked"}`, then close 4401. The Mac deletes its credential and stops
   running actions.
+
+`latestVersion`, `assistants` and these two messages are optional on both sides.
 
 The Mac pings every 20 seconds as well and drops a link that has been silent for 60.
 After 4403 or 4409 it waits for the person to reconnect; after 4404 it keeps trying.
@@ -168,6 +191,9 @@ The Mac journals each invocation ID before it starts work. An ID it has already
 accepted is never run again: it answers with the recorded result, or
 `in_progress`. If the app quit during an action, that action's result is
 `uncertain`. Unacknowledged results are kept for 7 days and accepted IDs for 30.
+An acknowledged result is discarded; a repeat of its ID answers `failed`, or
+`uncertain` if that was the result. A damaged journal stops the app, which offers to
+move it aside and keeps every ID it can still read, unmatched ones as `uncertain`.
 The Mac runs at most 4 actions at once and answers `busy` beyond that.
 It starts or refuses an invocation as it arrives and never queues one. The server
 sends invocations only over a live link and never holds one for a Mac that is
@@ -194,13 +220,12 @@ Mac refuses argument names an action does not take, and a result too large for a
 
 ### In-process broker and server error codes
 
-Assistants invoke Mac actions through the localhost `wildbots` MCP server
-(`src/server/mcp/wildbots-mcp.ts`), which binds each session's `botId` and calls the in-process
-`MacBroker` (`src/server/mac-link.ts`) directly. No external HTTP loopback endpoint is exposed.
+The localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`) binds each session's
+`botId` and calls `MacBroker` (`src/server/mac-link.ts`) in process. No HTTP endpoint is exposed.
 
 Server error codes returned by `MacBroker`: `link_unavailable`, `assistant_not_personal`,
 `no_mac`, `choose_mac` (with `macs`), `mac_offline` (with `lastSeenAt`), `not_allowed`,
-`unattended_not_allowed`, `mac_busy`, and `uncertain` when the Mac disconnected or timed out and
+`unattended_not_allowed`, `changes_not_allowed` (that run may not make changes), `mac_busy`, and `uncertain` when the Mac disconnected or timed out and
 did not report back before the deadline, so the action may have run. A dropped connection keeps
 the call waiting for the Mac to reconnect and resend its result until the deadline. The server
 never sends an invocation twice.

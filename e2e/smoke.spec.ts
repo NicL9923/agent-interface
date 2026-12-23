@@ -89,7 +89,7 @@ test("the sign-out question opens above Settings and holds focus", async ({ page
   // Declining returns to Settings, whose Sign out row is focused again.
   await question.getByRole("button", { name: "Stay signed in" }).click();
   await expect(question).toBeHidden();
-  await expect(page.getByRole("button", { name: "Sign out" })).toBeFocused();
+  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeFocused();
 });
 
 test("a member opens Usage from the profile menu", async ({ page }) => {

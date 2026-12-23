@@ -212,6 +212,35 @@ describe("routine runs in the conversation", () => {
     expect(cards()[0].textContent).toContain("Quiet hours");
     expect(cards()[0].querySelector('time[datetime="2026-10-07T09:30:00Z"]')).not.toBeNull();
   });
+  it("says a missed run did not run, and why, without opening it", async () => {
+    runs = [
+      run("c2", "cert", "Certificate check", "2026-10-06T09:30:00Z", {
+        status: "missed",
+        skipReason: "WildBots was not running when it was due, so it did not run.",
+      }),
+    ];
+    await render();
+    expect(summary("c2").querySelector(".routine-run-state")!.textContent).toBe("Didn't run");
+    expect(summary("c2").textContent).toContain("WildBots was not running");
+  });
+
+  it("keeps a delivered run in the chat when a group chat missed its post, and names it", async () => {
+    runs = [
+      run("b1", "brief", "Morning brief", "2026-10-06T09:00:00Z", {
+        finishedAt: "2026-10-06T09:00:15Z",
+        failedRooms: [
+          { id: "kitchen", name: "Kitchen" },
+          { id: "", name: "a group chat" },
+        ],
+      }),
+    ];
+    await render();
+    expect(summary("b1").querySelector(".routine-run-state")!.textContent).toBe(
+      "Finished, group post failed",
+    );
+    expect(summary("b1").textContent).toContain("Couldn't post to Kitchen, a group chat.");
+  });
+
   it("places each run among the turns by time and leaves out the one its delivery already shows", async () => {
     await render();
     // The brief's run is the delivered message; the transcript shows it once.

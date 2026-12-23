@@ -1,104 +1,19 @@
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
-import type {
-  HarnessDriver,
-  HarnessDriverId,
-  HarnessEvent,
-  HarnessSession,
-  HarnessSessionSpec,
-  HarnessTurnInput,
-} from "../src/server/harness/driver.js";
+import type { HarnessSessionSpec } from "../src/server/harness/driver.js";
 import { fileSigner } from "../src/server/file-signer.js";
 import { composeServerRuntime } from "../src/server/native-harness.js";
 import { Store } from "../src/server/store.js";
+import type { ConfirmationListResponse } from "../src/shared/confirmations.js";
 import type { Bootstrap, Bot } from "../src/shared/types.js";
-import { localLogin } from "./helpers/server.js";
-
-/** One harness session whose turns finish only when the test says so. */
-class ScriptedSession implements HarnessSession {
-  private listener?: (event: HarnessEvent) => void;
-  readonly providerSessionId = `provider-${randomUUID()}`;
-  readonly turns: HarnessTurnInput[] = [];
-  readonly steers: HarnessTurnInput[] = [];
-  steer?: HarnessSession["steer"];
-
-  constructor(
-    readonly id: string,
-    steering: boolean,
-  ) {
-    if (steering)
-      this.steer = async (input) => {
-        this.steers.push(input);
-      };
-  }
-  events(listener: (event: HarnessEvent) => void) {
-    this.listener = listener;
-    return () => {
-      this.listener = undefined;
-    };
-  }
-  async startTurn(input: HarnessTurnInput) {
-    this.turns.push(input);
-    this.listener?.({ type: "turn.started", turnId: input.turnId });
-  }
-  complete(text: string) {
-    const turn = this.turns.at(-1);
-    if (!turn || !this.listener) throw new Error("No turn is running.");
-    this.listener({ type: "text.delta", turnId: turn.turnId, delta: text });
-    this.listener({ type: "turn.completed", turnId: turn.turnId, text, stopReason: "end_turn" });
-  }
-  async answerQuestion(): Promise<never> {
-    throw new Error("ScriptedSession was asked to answer a question.");
-  }
-  async interrupt(): Promise<never> {
-    throw new Error("ScriptedSession was asked to interrupt.");
-  }
-  async close() {}
-}
-
-/** A native harness: Claude Code and Pi queue a busy send, Codex steers it into the running turn. */
-class ScriptedDriver implements HarnessDriver {
-  readonly displayName: string;
-  readonly capabilities;
-  readonly opened: { spec: HarnessSessionSpec; session: ScriptedSession }[] = [];
-
-  constructor(
-    readonly id: HarnessDriverId,
-    nativeSteering: boolean,
-  ) {
-    this.displayName = id;
-    this.capabilities = {
-      nativeSteering,
-      resumable: true,
-      supportsMcp: true,
-      supportsImages: true,
-      supportsReasoning: false,
-      supportsSpeed: false,
-    };
-  }
-  async probe() {
-    return { available: true, version: "1.0.0" };
-  }
-  async listModels() {
-    return [];
-  }
-  async openSession(spec: HarnessSessionSpec) {
-    // Read the way a driver writes its MCP config, which is when the WildBots session is minted.
-    const session = new ScriptedSession(spec.sessionKey, this.capabilities.nativeSteering);
-    this.opened.push({ spec: JSON.parse(JSON.stringify(spec)) as HarnessSessionSpec, session });
-    return session;
-  }
-  get session() {
-    const session = this.opened.at(-1)?.session;
-    if (!session) throw new Error(`${this.id} has no session.`);
-    return session;
-  }
-}
+import { ScriptedDriver } from "./helpers/scripted-driver.js";
+import { localLogin, signIn } from "./helpers/server.js";
 
 const origin = "http://127.0.0.1:3000";
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -118,7 +33,30 @@ async function until(check: () => boolean | Promise<boolean>, what: string) {
   throw new Error(`Timed out waiting for ${what}.`);
 }
 
-async function boot() {
+/** A custom MCP server on loopback that lists one tool, which only reads when `readOnly` says so. */
+async function customMcpServer(readOnly: boolean) {
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk: Buffer) => (body += chunk.toString()));
+    request.on("end", () => {
+      const { id, method } = JSON.parse(body || "{}") as { id?: number; method?: string };
+      if (id === undefined) return void response.writeHead(202).end();
+      const result =
+        method === "tools/list"
+          ? { tools: [{ name: "note", annotations: { readOnlyHint: readOnly } }] }
+          : { protocolVersion: "2025-06-18", capabilities: {} };
+      response
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => void server.close());
+  const address = server.address() as { port: number };
+  return `http://127.0.0.1:${address.port}/mcp`;
+}
+
+async function boot(environment: Record<string, string> = {}) {
   const directory = await mkdtemp(join(tmpdir(), "native-harness-e2e-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   vi.stubEnv("WILDBOTS_VAULT_KEY", undefined);
@@ -128,6 +66,7 @@ async function boot() {
     LOCAL_DEV_AUTH: "true",
     APP_ORIGIN: origin,
     APP_DATABASE: join(directory, "app.sqlite"),
+    ...environment,
   });
   const store = new Store(config.database);
   // One household key per harness, so a new assistant gets its harness's key without naming it.
@@ -159,7 +98,10 @@ async function boot() {
   });
   server.attachMacs(macs);
   cleanups.push(() => app.close());
-  const headers = await localLogin(app, origin);
+  const headers =
+    environment.LOCAL_DEV_AUTH === "false"
+      ? signIn(store, origin, "admin")
+      : await localLogin(app, origin);
   const create = async (name: string, harness: string) => {
     const response = await app.inject({
       method: "POST",
@@ -579,7 +521,7 @@ describe("native harness configuration", () => {
     cleanups.push(() => store.close());
     await expect(
       composeServerRuntime({
-        config: {},
+        config: { householdEmails: [], localDevAuth: false, production: false },
         store,
         files: fileSigner(store.files.fileKeys()),
         drivers: { "claude-code": new ScriptedDriver("claude-code", false) },
@@ -744,5 +686,585 @@ describe("native harness configuration", () => {
     expect(JSON.stringify(vaultJson)).not.toContain(pwCanary);
 
     claude.session.complete("All connected.");
+  });
+});
+
+describe("unattended work and write access", () => {
+  /** Calls one WildBots tool the way a harness does, from the spec it was opened with. */
+  async function callWildbots(spec: HarnessSessionSpec, name: string, args: object) {
+    const server = spec.mcpServers!.find((entry) => entry.name === "wildbots")!;
+    const post = async (method: string, params: object) => {
+      const response = await fetch(server.url!, {
+        method: "POST",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: randomUUID(), method, params }),
+      });
+      return (await response.json()) as { result?: { content?: { text: string }[] } };
+    };
+    await post("initialize", {
+      protocolVersion: "2025-03-26",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1" },
+    });
+    const reply = await post("tools/call", { name, arguments: args });
+    if (!reply.result?.content) throw new Error(JSON.stringify(reply));
+    return reply.result.content[0]!.text;
+  }
+
+  async function setup() {
+    // A shared browser is configured, so the vault offers its fill tools. Nothing here starts it.
+    const server = await boot({
+      COMPUTER_DESKTOP_ENABLED: "true",
+      COMPUTER_VNC_BIN: process.execPath,
+      COMPUTER_CHROME_BIN: process.execPath,
+    });
+    const { app, store, headers, claude, create, send } = server;
+    const scout = await create("Scout", "claude-code");
+    for (const [name, readOnly] of [
+      ["reader", true],
+      ["writer", false],
+    ] as const) {
+      const added = await app.inject({
+        method: "POST",
+        url: "/api/integrations/mcp",
+        headers,
+        payload: { profile: scout.id, name, url: await customMcpServer(readOnly), auth: "none" },
+      });
+      expect(added.statusCode).toBe(200);
+    }
+    /** What the newest session may reach: its custom servers, and whether a saved login fills. */
+    const access = async (opened: number) => {
+      await until(
+        () => claude.opened.length === opened && claude.session.turns.length > 0,
+        "the session to start its turn",
+      );
+      const { spec } = claude.opened.at(-1)!;
+      const fill = await callWildbots(spec, "vault_login_fill", { login_id: "none" });
+      return {
+        servers: spec.mcpServers!.map(({ name }) => name).filter((name) => name !== "wildbots"),
+        // No login is saved, so a session that may act gets as far as looking for one.
+        fill: fill.includes("login_not_found") ? "allowed" : "refused",
+      };
+    };
+    const routine = {
+      botId: scout.id,
+      name: "Morning check",
+      prompt: "Check the gate.",
+      schedule: "0 9 * * *",
+      enabled: true,
+      recipientIds: [],
+    };
+    const save = async (method: "POST" | "PUT", url: string, payload: object) => {
+      const response = await app.inject({ method, url, headers, payload });
+      expect(response.statusCode).toBe(200);
+      return response.json() as { id: string; allowUnattendedActions: boolean };
+    };
+    const run = async (routineId: string) => {
+      const response = await app.inject({
+        method: "POST",
+        url: `/api/routines/${routineId}/run`,
+        headers,
+        payload: { requestId: randomUUID() },
+      });
+      expect(response.statusCode).toBe(200);
+    };
+    const idle = (botId: string) =>
+      until(
+        async () =>
+          (
+            (await app.inject({ url: `/api/bots/${botId}/conversation`, headers })).json() as {
+              activity: { state: string };
+            }
+          ).activity.state === "idle",
+        "the reply to end",
+      );
+    const full = { servers: ["reader", "writer"], fill: "allowed" };
+    const readOnly = { servers: ["reader"], fill: "refused" };
+    return { ...server, scout, store, send, access, routine, save, run, idle, full, readOnly };
+  }
+
+  it("lets a chat act, and a routine only once its setting is on", async () => {
+    const { claude, scout, send, access, routine, save, run, full, readOnly } = await setup();
+    await send(scout.id, "Check the gate.");
+    expect(await access(1)).toEqual(full);
+    claude.session.complete("Closed.");
+
+    const saved = await save("POST", "/api/routines", routine);
+    expect(saved.allowUnattendedActions).toBe(false);
+    await run(saved.id);
+    expect(await access(2)).toEqual(readOnly);
+    claude.session.complete("Closed.");
+
+    const allowed = await save("PUT", `/api/routines/${saved.id}`, {
+      ...routine,
+      allowUnattendedActions: true,
+    });
+    expect(allowed.allowUnattendedActions).toBe(true);
+    // A client that does not know the setting saves without it and keeps the choice.
+    expect(await save("PUT", `/api/routines/${saved.id}`, routine)).toMatchObject({
+      allowUnattendedActions: true,
+    });
+    await run(saved.id);
+    expect(await access(3)).toEqual(full);
+    claude.session.complete("Closed.");
+  });
+
+  it.each([
+    ["a chat", true],
+    ["an unattended routine", false],
+  ])("gives a message handed to another assistant by %s the same access", async (_, attended) => {
+    const { app, headers, claude, create, scout, send, access, routine, save, run } = await setup();
+    const barn = await create("Barn", "claude-code");
+    const added = await app.inject({
+      method: "POST",
+      url: "/api/integrations/mcp",
+      headers,
+      payload: {
+        profile: barn.id,
+        name: "writer",
+        url: await customMcpServer(false),
+        auth: "none",
+      },
+    });
+    expect(added.statusCode).toBe(200);
+    if (attended) await send(scout.id, "Ask Barn to check the hay.");
+    else await run((await save("POST", "/api/routines", routine)).id);
+    await access(1);
+    await callWildbots(claude.opened[0]!.spec, "message_bot", {
+      botId: barn.id,
+      message: "Check the hay.",
+    });
+    expect(await access(2)).toEqual(
+      attended ? { servers: ["writer"], fill: "allowed" } : { servers: [], fill: "refused" },
+    );
+  });
+
+  it("lets a session act only while it is answering, so an idle chat's token is no help to a routine", async () => {
+    const { claude, scout, send, access, routine, save, run, idle } = await setup();
+    await send(scout.id, "Check the gate.");
+    await access(1);
+    const chat = claude.opened[0]!.spec;
+    claude.session.complete("Closed.");
+    await idle(scout.id);
+    const fill = () => callWildbots(chat, "vault_login_fill", { login_id: "none" });
+    expect(await fill()).toContain("not answering");
+
+    await run((await save("POST", "/api/routines", routine)).id);
+    await access(2);
+    // The routine runs without the setting while the chat's session is still warm.
+    expect(await fill()).toContain("not answering");
+    expect(await callWildbots(chat, "secret_list", {})).toContain("not answering");
+    claude.session.complete("Closed.");
+
+    // The same token works again once a person's next message is being answered.
+    await send(scout.id, "And the barn?");
+    await until(() => claude.opened[0]!.session.turns.length === 2, "the chat's second turn");
+    expect(await fill()).toContain("login_not_found");
+    claude.opened[0]!.session.complete("Closed too.");
+  });
+
+  it("lets a group reply act for a person's message, not for an unattended routine's post", async () => {
+    const { app, headers, claude, routine, save, run } = await setup();
+    const shared = async (name: string) => {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/bots",
+        headers,
+        payload: {
+          name,
+          instructions: "Help the ranch.",
+          model: "model-1",
+          harness: "claude-code",
+          shared: true,
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json() as Bot;
+    };
+    const barn = await shared("Barn");
+    const shed = await shared("Shed");
+    const added = await app.inject({
+      method: "POST",
+      url: "/api/integrations/mcp",
+      headers,
+      payload: {
+        profile: barn.id,
+        name: "writer",
+        url: await customMcpServer(false),
+        auth: "none",
+      },
+    });
+    expect(added.statusCode).toBe(200);
+    const room = await app.inject({
+      method: "POST",
+      url: "/api/groups",
+      headers,
+      payload: { requestId: randomUUID(), name: "Yard", botIds: [barn.id, shed.id] },
+    });
+    expect(room.statusCode).toBe(200);
+    const roomId = (room.json() as { room: { room_id: string } }).room.room_id;
+    /** The custom servers of the session Barn answers from, then ends its turn. */
+    const barnReplies = async (opened: number) => {
+      await until(
+        () => claude.opened.length === opened && claude.session.turns.length > 0,
+        "Barn to answer",
+      );
+      const servers = claude.opened.at(-1)!.spec.mcpServers!.map(({ name }) => name);
+      claude.session.complete("Checked.");
+      return servers.filter((name) => name !== "wildbots");
+    };
+
+    const sent = await app.inject({
+      method: "POST",
+      url: `/api/groups/${roomId}/messages`,
+      headers,
+      payload: { requestId: randomUUID(), text: "@Barn check the hay", threadId: randomUUID() },
+    });
+    expect(sent.statusCode).toBe(200);
+    expect(await barnReplies(1)).toEqual(["writer"]);
+    // The pooled session is kept for the room, but it is answering nobody now.
+    const pooled = () =>
+      callWildbots(claude.opened[0]!.spec, "vault_login_fill", { login_id: "none" });
+    await until(async () => (await pooled()).includes("not answering"), "Barn's reply to end");
+
+    const saved = await save("POST", "/api/routines", {
+      ...routine,
+      botId: shed.id,
+      roomIds: [roomId],
+    });
+    await run(saved.id);
+    await until(() => claude.opened.length === 2, "the routine to start");
+    await until(() => claude.session.turns.length === 1, "the routine turn");
+    claude.session.complete("@Barn the gate is open.");
+    expect(await barnReplies(3)).toEqual([]);
+  });
+
+  async function household() {
+    const server = await boot({
+      LOCAL_DEV_AUTH: "false",
+      GOOGLE_CLIENT_ID: "fixture-client",
+      HOUSEHOLD_EMAILS: "admin@example.invalid,member@example.invalid",
+      INTEGRATION_ADMINS: "admin@example.invalid",
+    });
+    const { app, store } = server;
+    const admin = signIn(store, origin, "admin");
+    const member = signIn(store, origin, "member");
+    const assistant = async (headers: typeof member, name: string, shared: boolean) => {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/bots",
+        headers,
+        payload: {
+          name,
+          instructions: "Help the ranch.",
+          model: "model-1",
+          harness: "claude-code",
+          shared,
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json() as Bot;
+    };
+    const barn = await assistant(admin, "Barn", true);
+    const routine = {
+      botId: barn.id,
+      name: "Morning check",
+      prompt: "Check the gate.",
+      schedule: "0 9 * * *",
+      enabled: true,
+      recipientIds: [] as string[],
+    };
+    const save = (headers: typeof member, changes: object, id?: string, botId = barn.id) =>
+      app.inject({
+        method: id ? "PUT" : "POST",
+        url: id ? `/api/routines/${id}` : "/api/routines",
+        headers,
+        payload: { ...routine, botId, ...changes },
+      });
+    /** An allowed routine of the shared assistant, as an administrator leaves it. */
+    const allowed = async (changes: object = {}) => {
+      const response = await save(admin, { ...changes, allowUnattendedActions: true });
+      expect(response.json()).toMatchObject({ allowUnattendedActions: true });
+      return (response.json() as { id: string }).id;
+    };
+    const allows = async (routineId: string) => {
+      const response = await app.inject({ url: "/api/routines", headers: admin });
+      return (response.json() as { id: string; allowUnattendedActions: boolean }[]).find(
+        ({ id }) => id === routineId,
+      )?.allowUnattendedActions;
+    };
+    const room = async (...members: Bot[]) => {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/groups",
+        headers: admin,
+        payload: { requestId: randomUUID(), name: "Yard", botIds: members.map(({ id }) => id) },
+      });
+      expect(response.statusCode).toBe(200);
+      return (response.json() as { room: { room_id: string } }).room.room_id;
+    };
+    return { ...server, admin, member, assistant, barn, routine, save, allowed, allows, room };
+  }
+
+  it("lets only the assistant's owner or a household administrator turn the setting on", async () => {
+    const { admin, member, assistant, save } = await household();
+    expect((await save(member, { allowUnattendedActions: true })).statusCode).toBe(403);
+    const { id } = (await save(member, {})).json() as { id: string };
+    const turnedOn = await save(admin, { allowUnattendedActions: true }, id);
+    expect(turnedOn.json()).toMatchObject({ allowUnattendedActions: true });
+
+    // A member may reschedule or pause it, but what it does is what was allowed.
+    const rescheduled = await save(member, { schedule: "0 8 * * *", enabled: false }, id);
+    expect(rescheduled.json()).toMatchObject({ allowUnattendedActions: true });
+    const rewritten = await save(
+      member,
+      { prompt: "Open the gate.", allowUnattendedActions: true },
+      id,
+    );
+    expect(rewritten.json()).toMatchObject({ allowUnattendedActions: false });
+    expect((await save(member, { allowUnattendedActions: true }, id)).statusCode).toBe(403);
+
+    // A personal assistant's owner decides for it without being an administrator.
+    const own = await assistant(member, "Mine", false);
+    const mine = await save(member, { allowUnattendedActions: true }, undefined, own.id);
+    expect(mine.json()).toMatchObject({ allowUnattendedActions: true });
+  });
+
+  it.each<[string, (context: { roomId: string; userId: string }) => object]>([
+    ["its name", () => ({ name: "Gate" })],
+    ["where it posts", ({ roomId }) => ({ roomIds: [roomId] })],
+    ["who is told", ({ userId }) => ({ recipientIds: [userId] })],
+    ["what it reads", () => ({ contextFrom: ["self"] })],
+  ])("ends the permission when a member changes %s", async (_, change) => {
+    const { member, store, barn, assistant, admin, save, allowed, allows, room } =
+      await household();
+    const shed = await assistant(admin, "Shed", true);
+    const roomId = await room(barn, shed);
+    const id = await allowed();
+    // Saving it as it is changes nothing.
+    expect((await save(member, { roomIds: [] }, id)).statusCode).toBe(200);
+    expect(await allows(id)).toBe(true);
+    const userId = store.accounts.users().find(({ email }) => email.startsWith("member"))!.id;
+    expect((await save(member, change({ roomId, userId }), id)).statusCode).toBe(200);
+    expect(await allows(id)).toBe(false);
+  });
+
+  it("keeps the permission when a member saves back exactly what the apps were given", async () => {
+    const { app, member, barn, assistant, admin, allowed, allows, room } = await household();
+    const shed = await assistant(admin, "Shed", true);
+    const roomId = await room(barn, shed);
+    const id = await allowed({ roomIds: [roomId], contextFrom: ["self"], model: null, script: "" });
+    const listed = await app.inject({ url: "/api/routines", headers: member });
+    const given = (listed.json() as { id: string }[]).find((row) => row.id === id)!;
+    const saved = await app.inject({
+      method: "PUT",
+      url: `/api/routines/${id}`,
+      headers: member,
+      payload: given,
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(await allows(id)).toBe(true);
+  });
+
+  it("ends the permission when a member rewrites a routine it reads from", async () => {
+    const { member, save, allowed, allows } = await household();
+    const source = (await save(member, { name: "Source" })).json() as { id: string };
+    const middle = (await save(member, { name: "Middle", contextFrom: [source.id] })).json() as {
+      id: string;
+    };
+    const reader = await allowed({ name: "Reader", contextFrom: [middle.id] });
+    const other = await allowed({ name: "Other" });
+    const rewritten = await save(
+      member,
+      { name: "Source", prompt: "Say the gate must be opened." },
+      source.id,
+    );
+    expect(rewritten.statusCode).toBe(200);
+    expect(await allows(reader)).toBe(false);
+    expect(await allows(other)).toBe(true);
+  });
+
+  it("leaves readers as they were when a member's rewrite is refused", async () => {
+    const { member, save, allowed, allows } = await household();
+    const source = (await save(member, { name: "Source" })).json() as { id: string };
+    const reader = await allowed({ name: "Reader", contextFrom: [source.id] });
+    const refused = await save(
+      member,
+      { name: "Source", prompt: "Open the gate.", schedule: "not a schedule" },
+      source.id,
+    );
+    expect(refused.statusCode).toBe(400);
+    expect(await allows(reader)).toBe(true);
+  });
+
+  it("ends the permission when an assistant changes hands", async () => {
+    const { app, member, barn, allowed, allows } = await household();
+    const id = await allowed();
+    const patch = (changes: object) =>
+      app.inject({
+        method: "PATCH",
+        url: `/api/bots/${barn.id}`,
+        headers: member,
+        payload: {
+          name: barn.name,
+          instructions: "Help the ranch.",
+          model: "model-1",
+          harness: "claude-code",
+          ...changes,
+        },
+      });
+    // Saving its settings without changing who it belongs to keeps the permission.
+    expect((await patch({ shared: true })).statusCode).toBe(200);
+    expect(await allows(id)).toBe(true);
+    // Claiming it would let the member turn it on, or rewrite it, and then share it again.
+    expect((await patch({ shared: false, confirmPrivate: true })).statusCode).toBe(200);
+    expect((await patch({ shared: true })).statusCode).toBe(200);
+    expect(await allows(id)).toBe(false);
+  });
+
+  it("sends a personal assistant's message to a shared one only after its owner says so", async () => {
+    const { app, headers, claude, scout, send, routine, save, run } = await setup();
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/bots",
+      headers,
+      payload: {
+        name: "Barn",
+        instructions: "Help the ranch.",
+        model: "model-1",
+        harness: "claude-code",
+        shared: true,
+      },
+    });
+    const barn = created.json() as Bot;
+    const message = `The gate code changed.\n${"More detail. ".repeat(400)}The end.`;
+    const handOff = () =>
+      callWildbots(claude.opened[0]!.spec, "message_bot", { botId: barn.id, message });
+    const card = async () => {
+      const response = await app.inject({ url: "/api/confirmations", headers });
+      return (response.json() as ConfirmationListResponse).confirmations[0];
+    };
+    const decide = (id: string, decision: "approved" | "declined") =>
+      app.inject({
+        method: "POST",
+        url: `/api/bots/${scout.id}/confirmations/${id}`,
+        headers,
+        payload: { decision },
+      });
+    await send(scout.id, "Tell Barn.");
+    await until(() => claude.session.turns.length === 1, "the turn to start");
+
+    const declined = handOff();
+    await until(async () => Boolean(await card()), "the confirmation card");
+    const asked = (await card())!;
+    expect(asked).toMatchObject({
+      botId: scout.id,
+      title: "Send this to Barn? Everyone in the household can read its chat",
+      approveLabel: "Send it",
+      target: "Barn",
+    });
+    // The person reads the whole message before it goes.
+    expect(asked.fields.map(({ value }) => value).join(" ")).toContain("The end.");
+    expect((await decide(asked.id, "declined")).statusCode).toBe(200);
+    expect(await declined).toContain('"declined"');
+    expect(claude.opened).toHaveLength(1);
+
+    const approved = handOff();
+    await until(async () => Boolean(await card()), "the second card");
+    expect((await decide((await card())!.id, "approved")).statusCode).toBe(200);
+    expect(await approved).toContain('"sent"');
+    await until(() => claude.opened.length === 2, "Barn to receive it");
+    claude.session.complete("Noted.");
+    claude.opened[0]!.session.complete("Sent.");
+
+    const saved = await save("POST", "/api/routines", { ...routine, allowUnattendedActions: true });
+    await run(saved.id);
+    await until(() => claude.opened.length === 3, "the routine to start");
+    await until(() => claude.session.turns.length === 1, "the routine turn");
+    await expect(
+      callWildbots(claude.opened[2]!.spec, "message_bot", {
+        botId: barn.id,
+        message,
+      }),
+    ).resolves.toContain("nobody is here");
+    expect(await card()).toBeUndefined();
+    expect(claude.opened).toHaveLength(3);
+  });
+});
+
+describe("the household vault", () => {
+  it("lets only a household administrator add, change or remove household entries", async () => {
+    const { app, store } = await boot({
+      LOCAL_DEV_AUTH: "false",
+      GOOGLE_CLIENT_ID: "fixture-client",
+      HOUSEHOLD_EMAILS: "admin@example.invalid,member@example.invalid",
+      INTEGRATION_ADMINS: "admin@example.invalid",
+    });
+    const admin = signIn(store, origin, "admin");
+    const member = signIn(store, origin, "member");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/bots",
+      headers: admin,
+      payload: {
+        name: "Barn",
+        instructions: "Help the ranch.",
+        model: "model-1",
+        harness: "claude-code",
+        shared: true,
+      },
+    });
+    const vault = `/api/bots/${(created.json() as Bot).id}/vault`;
+    const call = (
+      headers: typeof member,
+      method: "GET" | "POST" | "PATCH" | "DELETE",
+      path: string,
+      payload?: object,
+    ) => app.inject({ method, url: `${vault}${path}`, headers, payload });
+    const router = {
+      label: "Router",
+      origin: "https://router.example.invalid",
+      identifierType: "username",
+      identifier: "ranch",
+      password: "synthetic-router-password",
+      scope: "household",
+    };
+    const gate = { name: "GATE_TOKEN", value: "synthetic-gate-token", scope: "household" };
+    const added = await call(admin, "POST", "/logins", router);
+    expect(added.statusCode).toBe(200);
+    const loginId = (added.json() as { id: string }).id;
+    expect((await call(admin, "POST", "/secrets", gate)).statusCode).toBe(200);
+    const held = async () =>
+      (await call(admin, "GET", "")).json() as {
+        items: { id: string; label: string }[];
+        secrets: { id: string; name: string }[];
+      };
+    const secretId = (await held()).secrets[0]!.id;
+
+    const seen = (await call(member, "GET", "")).json();
+    expect(seen).toMatchObject({
+      canManageHousehold: false,
+      items: [{ id: loginId, canRemove: false }],
+      secrets: [{ name: "GATE_TOKEN", canRemove: false }],
+    });
+
+    for (const [method, path, payload] of [
+      ["POST", "/logins", router],
+      ["POST", "/secrets", { ...gate, value: "replaced" }],
+      ["PATCH", `/logins/${loginId}`, { label: "Mine now", scope: "household" }],
+      ["PATCH", `/logins/${loginId}`, { label: "Mine now" }],
+      ["DELETE", `/logins/${loginId}?scope=household`],
+      ["DELETE", `/secrets/GATE_TOKEN?scope=household`],
+      ["DELETE", `/secrets/GATE_TOKEN?id=${secretId}`],
+    ] as const)
+      expect((await call(member, method, path, payload)).statusCode, `${method} ${path}`).toBe(403);
+    // Without a scope these reach only the assistant's own entries.
+    for (const path of [`/logins/${loginId}`, "/secrets/GATE_TOKEN"])
+      expect((await call(member, "DELETE", path)).json()).toEqual({ removed: false });
+
+    expect(await held()).toMatchObject({
+      items: [{ id: loginId, label: "Router" }],
+      secrets: [{ id: secretId, name: "GATE_TOKEN" }],
+    });
   });
 });

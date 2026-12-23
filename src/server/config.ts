@@ -26,8 +26,8 @@ export interface DirectRoutesConfig {
 }
 export interface ComputerDesktopConfig {
   stateDirectory: string;
-  vncPort: number;
-  cdpPort: number;
+  /** False only by COMPUTER_CHROME_SANDBOX=false: Chrome then runs with `--no-sandbox`. */
+  chromeSandbox: boolean;
   display: string;
   geometry: string;
   vncBin?: string;
@@ -49,6 +49,8 @@ export interface Config {
   /** Unset in embedded and test servers, which stay silent; the entrypoint defaults to info. */
   logLevel?: LogLevel;
   backupDirectory?: string;
+  /** Where .agents/tools/offhost-backup.mjs sends bundles. Set means readiness expects them. */
+  offhostDestination?: string;
   integrationAdmins?: string[];
   computerTerminalAdmins?: string[];
   computerTerminal?: { stateDirectory: string; cwd: string; runtime: string };
@@ -66,6 +68,8 @@ export interface Config {
     fallback?: HarnessFallbackConfig;
     /** Optional dedicated Unix account (e.g. `wildbots-shared`) for shared assistants. */
     sharedOsUser?: string;
+    /** Each household member's own Unix account, by lowercase email, for personal assistants. */
+    memberOsUsers?: Record<string, string>;
     /** Opt-in flag enabling cross-user `sudo -n -u <osUser>` spawning in native harness drivers. */
     userIsolation?: boolean;
   };
@@ -86,6 +90,7 @@ export type LogLevel = (typeof logLevels)[number];
 
 export type EnvKeySection =
   | "core"
+  | "backup"
   | "auth"
   | "push"
   | "apns"
@@ -118,6 +123,14 @@ export const CONFIG_ENV_SPECS = [
   { key: "APP_BACKUP_DIR", section: "core" },
   { key: "LOG_LEVEL", section: "core" },
 
+  // Off-host backups (.agents/tools/offhost-backup.mjs)
+  { key: "OFFHOST_BACKUP_DESTINATION", section: "backup" },
+  { key: "OFFHOST_BACKUP_PUBLIC_KEY", section: "backup" },
+  { key: "OFFHOST_BACKUP_KEEP_DAILY", section: "backup" },
+  { key: "OFFHOST_BACKUP_KEEP_WEEKLY", section: "backup" },
+  { key: "OFFHOST_BACKUP_SIGNIN_PATHS", section: "backup" },
+  { key: "OFFHOST_BACKUP_EXTRA_PATHS", section: "backup" },
+
   // Authentication & administration
   { key: "LOCAL_DEV_AUTH", section: "auth" },
   { key: "GOOGLE_CLIENT_ID", section: "auth" },
@@ -149,12 +162,11 @@ export const CONFIG_ENV_SPECS = [
   { key: "COMPUTER_TERMINAL_RUNTIME", section: "computer" },
   { key: "COMPUTER_DESKTOP_ENABLED", section: "computer" },
   { key: "COMPUTER_DESKTOP_DIR", section: "computer" },
-  { key: "COMPUTER_VNC_PORT", section: "computer" },
-  { key: "COMPUTER_CDP_PORT", section: "computer" },
   { key: "COMPUTER_DISPLAY", section: "computer" },
   { key: "COMPUTER_GEOMETRY", section: "computer" },
   { key: "COMPUTER_VNC_BIN", section: "computer" },
   { key: "COMPUTER_CHROME_BIN", section: "computer" },
+  { key: "COMPUTER_CHROME_SANDBOX", section: "computer" },
   { key: "COMPUTER_ALLOWED_PRIVATE_HOSTS", section: "computer" },
 
   // Native agent harnesses & fallback
@@ -166,6 +178,7 @@ export const CONFIG_ENV_SPECS = [
   { key: "WILDBOTS_FALLBACK_CREDENTIAL", section: "harness" },
   { key: "WILDBOTS_USER_ISOLATION", section: "harness" },
   { key: "WILDBOTS_SHARED_OS_USER", section: "harness" },
+  { key: "WILDBOTS_MEMBER_OS_USERS", section: "harness" },
 
   // Secrets & Headnet Vault
   { key: "WILDBOTS_VAULT_KEY", section: "vault", secret: true },
@@ -222,6 +235,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     vapidSubject: env.VAPID_SUBJECT ?? "",
     logLevel: (env.LOG_LEVEL || undefined) as LogLevel | undefined,
     backupDirectory: env.APP_BACKUP_DIR || undefined,
+    offhostDestination: env.OFFHOST_BACKUP_DESTINATION || undefined,
     macLinkKey: env.MAC_LINK_KEY || undefined,
   };
   if (config.logLevel && !logLevels.includes(config.logLevel))
@@ -253,12 +267,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       (config.database === ":memory:" ? "" : join(dirname(config.database), "computer"));
     if (!stateDirectory.startsWith("/") || stateDirectory.includes("\0"))
       throw new Error("COMPUTER_DESKTOP_DIR must be an absolute path");
-    const vncPort = Number(env.COMPUTER_VNC_PORT || 5901);
-    const cdpPort = Number(env.COMPUTER_CDP_PORT || 9222);
-    if (!Number.isInteger(vncPort) || vncPort < 1024 || vncPort > 65535)
-      throw new Error("COMPUTER_VNC_PORT must be a port number between 1024 and 65535");
-    if (!Number.isInteger(cdpPort) || cdpPort < 1024 || cdpPort > 65535 || cdpPort === vncPort)
-      throw new Error("COMPUTER_CDP_PORT must be a distinct port number between 1024 and 65535");
+    if (env.COMPUTER_CHROME_SANDBOX && !["true", "false"].includes(env.COMPUTER_CHROME_SANDBOX))
+      throw new Error("COMPUTER_CHROME_SANDBOX must be true or false");
     const display = env.COMPUTER_DISPLAY?.trim() || ":99";
     if (!/^:\d{1,3}$/.test(display))
       throw new Error("COMPUTER_DISPLAY must be an X display such as :99");
@@ -285,8 +295,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ];
     config.computerDesktop = {
       stateDirectory,
-      vncPort,
-      cdpPort,
+      chromeSandbox: env.COMPUTER_CHROME_SANDBOX !== "false",
       display,
       geometry,
       ...(env.COMPUTER_VNC_BIN?.trim() ? { vncBin: env.COMPUTER_VNC_BIN.trim() } : {}),
@@ -428,11 +437,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         "WILDBOTS_SHARED_OS_USER must be a valid lowercase Unix username (e.g. wildbots-shared)",
       );
     }
-    const userIsolation = env.WILDBOTS_USER_ISOLATION === "true" || Boolean(sharedOsUser);
+    const memberOsUsers = parseMemberOsUsers(env.WILDBOTS_MEMBER_OS_USERS, sharedOsUser);
+    const userIsolation =
+      env.WILDBOTS_USER_ISOLATION === "true" || Boolean(sharedOsUser || memberOsUsers);
     config.nativeHarness = {
       workspaceRoot,
       ...(fallback ? { fallback } : {}),
       ...(sharedOsUser ? { sharedOsUser } : {}),
+      ...(memberOsUsers ? { memberOsUsers } : {}),
       ...(userIsolation ? { userIsolation } : {}),
     };
   }
@@ -488,7 +500,34 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return config;
 }
 
-export function allowedIdentity(config: Config, user: { id: string; email: string }) {
+/** `email=account` pairs. Two members on one account would not be isolated from each other. */
+function parseMemberOsUsers(raw: string | undefined, sharedOsUser: string | undefined) {
+  const accounts: Record<string, string> = {};
+  const taken = new Set(sharedOsUser ? [sharedOsUser, "root"] : ["root"]);
+  for (const pair of (raw ?? "").split(",").map((entry) => entry.trim())) {
+    if (!pair) continue;
+    const [email = "", account = "", ...rest] = pair.split("=").map((part) => part.trim());
+    const member = email.toLowerCase();
+    if (rest.length || !member.includes("@") || !account)
+      throw new Error("WILDBOTS_MEMBER_OS_USERS must be a list of email=account pairs");
+    assertValidOsUsername(
+      account,
+      `WILDBOTS_MEMBER_OS_USERS: ${account} is not a valid lowercase Unix username`,
+    );
+    if (Object.hasOwn(accounts, member))
+      throw new Error(`WILDBOTS_MEMBER_OS_USERS names ${member} twice`);
+    if (taken.has(account))
+      throw new Error(
+        `WILDBOTS_MEMBER_OS_USERS: ${member} needs an account of their own, not ${account}`,
+      );
+    taken.add(account);
+    accounts[member] = account;
+  }
+  return Object.keys(accounts).length ? accounts : undefined;
+}
+
+export type HouseholdConfig = Pick<Config, "householdEmails" | "localDevAuth" | "production">;
+export function allowedIdentity(config: HouseholdConfig, user: { id: string; email: string }) {
   return user.id.startsWith("local-")
     ? config.localDevAuth && !config.production && ["local-one", "local-two"].includes(user.id)
     : config.householdEmails.includes(user.email.toLowerCase());

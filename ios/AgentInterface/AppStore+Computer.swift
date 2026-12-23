@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// `override` takes the desktop from another member who holds it; it is left out otherwise.
+private struct ComputerControlRequest: Encodable {
+  var action: String
+  var viewerId: String
+  var override: Bool?
+}
+
 // The shared desktop's status and control.
 extension AppStore {
   /// A failed read keeps the last known status, like the web panel, which only notes it can't reach the computer.
@@ -16,14 +23,15 @@ extension AppStore {
   /// it; its status reaches the store only for that same client and account, and when `publish`
   /// still says so. Status reads are ordered against it: one started before or during it is
   /// dropped, so an older read never undoes it.
-  func controlComputer(_ action: String, viewerId: String, through client: APIClient, scope account: String?,
-    publish: @MainActor () -> Bool = { true }) async -> Result<ComputerStatus, Error>
+  func controlComputer(_ action: String, viewerId: String, override: Bool = false, through client: APIClient,
+    scope account: String?, publish: @MainActor () -> Bool = { true }) async -> Result<ComputerStatus, Error>
   {
     computerEpoch += 1
     computerWrites += 1
     defer { computerWrites -= 1; computerEpoch += 1 }
     do {
-      let next: ComputerStatus = try await client.write("/computer/control", ["action": action, "viewerId": viewerId])
+      let next: ComputerStatus = try await client.write(
+        "/computer/control", ComputerControlRequest(action: action, viewerId: viewerId, override: override ? true : nil))
       if api === client, scope == account, !sessionExpired, publish() { computerStatus = next }
       return .success(next)
     } catch { return .failure(error) }

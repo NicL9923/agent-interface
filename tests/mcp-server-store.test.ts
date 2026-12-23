@@ -297,6 +297,7 @@ describe("McpServerStore", () => {
       operation: "check",
       profile: "alpha",
       id: "mcp:crm",
+      canManageHousehold: true,
     }) as Promise<IntegrationConnection>;
     await probeStarted;
     mcpStore.remove(botScope, "crm");

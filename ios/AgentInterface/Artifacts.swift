@@ -262,7 +262,7 @@ struct ConversationFilesView: View {
         content(artifacts, filtered)
       }.onAppear { if let focus { proxy.scrollTo(focus, anchor: .center) } }
       .householdListBackground().accessibilityIdentifier("artifactsList").searchable(text: $search, isPresented: $searchPresented, prompt: "Find a filename")
-        .navigationTitle("Artifacts").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Outputs").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
         .navigationDestination(item: $inspectedText) { artifact in
           let jumpId = Artifacts.jumpMessageId(for: artifact, in: store.conversation, replyFiles: store.replyFiles)
@@ -310,7 +310,7 @@ struct ConversationFilesView: View {
       ProgressView("Loading your conversation’s files…").frame(maxWidth: .infinity)
     } else if artifacts.isEmpty {
       if !store.loadingEarlierFiles {
-        ContentUnavailableView { Label("No artifacts yet", systemImage: "doc") } description: {
+        ContentUnavailableView { Label("No outputs yet", systemImage: "doc") } description: {
           Text("Generated outputs and files shared in this conversation will appear here.").foregroundStyle(Palette.muted)
         }
       }
@@ -449,7 +449,7 @@ struct ArtifactTextPreviewView: View {
     error = nil; text = nil; truncated = false
     guard let api = store.api else { error = "Reconnect to preview this file."; return }
     do {
-      let data = try await api.data(path: artifact.file.managedPath)
+      let data = try await api.file(artifact.file.managedPath)
       guard !Task.isCancelled else { return }
       let limited = data.count > Artifacts.textPreviewLimit
       let slice = limited ? data.prefix(Artifacts.textPreviewLimit) : data
@@ -563,12 +563,12 @@ struct ReplyFilesView: View {
           Label { Text(artifact.file.name).lineLimit(1).truncationMode(.middle) } icon: {
             Image(systemName: Self.symbol(kind)).foregroundStyle(Palette.accent)
           }
-        }.accessibilityLabel("\(artifact.file.name), \(kind.typeName)").accessibilityHint("Opens it in Artifacts")
+        }.accessibilityLabel("\(artifact.file.name), \(kind.typeName)").accessibilityHint("Opens it in Outputs")
           .accessibilityIdentifier("replyFile-" + artifact.id)
       }
       if more > 0 {
         chip { open(nil) } label: { Text("+\(more) more").foregroundStyle(Palette.muted) }
-          .accessibilityLabel("\(more) more \(more == 1 ? "file" : "files")").accessibilityHint("Opens Artifacts")
+          .accessibilityLabel("\(more) more \(more == 1 ? "file" : "files")").accessibilityHint("Opens Outputs")
           .accessibilityIdentifier("replyFilesMore")
       }
     }.accessibilityElement(children: .contain).accessibilityLabel("Files from this reply")

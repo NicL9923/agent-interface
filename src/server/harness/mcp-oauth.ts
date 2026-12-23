@@ -1,3 +1,5 @@
+import type { StaticOAuthClient } from "./mcp-static-client.js";
+import { isGooglePersonalMcpUrl, validateMcpServerUrl } from "./mcp-server-url.js";
 import { createHash, randomBytes } from "node:crypto";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
@@ -127,11 +129,9 @@ export async function discoverMcpOAuth(
   redirectUri: string,
   existingOAuth?: StoredMcpOAuth,
   requestedScopes?: string,
+  staticClient?: StaticOAuthClient,
 ): Promise<StoredMcpOAuth> {
-  const safeMcpUrl = validateHttpEndpointUrl(mcpUrl, "MCP server URL", {
-    requireHttpsUnlessLoopback: true,
-    allowPrivate: true,
-  });
+  const safeMcpUrl = validateMcpServerUrl(mcpUrl, { requireHttpsUnlessLoopback: true });
   const parsedMcp = new URL(safeMcpUrl);
   const canonicalMcp = canonicalResourceUrl(safeMcpUrl);
   const allowPrivateFor = (candidateUrl: string): boolean => {
@@ -278,6 +278,12 @@ export async function discoverMcpOAuth(
     resourceScopes ||
     authScopes ||
     undefined;
+  // A provider that names offline_access gives no refresh token without it.
+  const offline =
+    resolvedScope &&
+    authScopes?.split(" ").includes("offline_access") &&
+    !resolvedScope.split(" ").includes("offline_access");
+  const scope = offline ? `${resolvedScope} offline_access` : resolvedScope;
 
   let resource = canonicalMcp;
   if (typeof resourceMeta?.resource === "string" && resourceMeta.resource.trim()) {
@@ -303,13 +309,17 @@ export async function discoverMcpOAuth(
     (existingOAuth?.issuer ?? "").replace(/\/+$/, "") === issuer &&
     existingOAuth?.tokenEndpoint === tokenEndpoint &&
     existingOAuth?.resource === resource;
-  let clientId = canReuseClient ? existingOAuth!.clientId : undefined;
-  let clientSecret = canReuseClient ? existingOAuth!.clientSecret : undefined;
+  let clientId = staticClient?.clientId ?? (canReuseClient ? existingOAuth!.clientId : undefined);
+  let clientSecret = staticClient
+    ? staticClient.clientSecret
+    : canReuseClient
+      ? existingOAuth!.clientSecret
+      : undefined;
 
   if (!clientId) {
     if (!registrationEndpoint) {
       throw new Conflict(
-        "This MCP server did not advertise an OAuth dynamic client registration endpoint.",
+        "This MCP server needs a client ID and secret created in advance. A household administrator can add them with the custom connection.",
       );
     }
     let regResponse: Response;
@@ -367,7 +377,7 @@ export async function discoverMcpOAuth(
     clientId,
     ...(clientSecret ? { clientSecret } : {}),
     redirectUri,
-    ...(resolvedScope ? { scope: resolvedScope } : {}),
+    ...(scope ? { scope } : {}),
   };
 }
 
@@ -438,6 +448,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     redirectUri,
     existing,
     requestedScopes,
+    staticClient,
   }: {
     bot: ManagedBotRecord;
     name: string;
@@ -446,6 +457,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     redirectUri: string;
     existing?: StoredMcpServer;
     requestedScopes?: string;
+    staticClient?: StaticOAuthClient;
   }): Promise<IntegrationFlow> {
     pruneExpiredFlows();
     const validRedirect = validateHttpEndpointUrl(redirectUri, "OAuth redirect URI", {
@@ -459,6 +471,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       validRedirect,
       baselineExisting?.oauth,
       requestedScopes,
+      staticClient,
     );
     // Re-verify the record state after async discovery so a concurrent bearer/OAuth save cannot be overwritten.
     // Only create a preliminary record when no record exists yet. Never mutate or carry old tokens
@@ -505,6 +518,11 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     authUrl.searchParams.set("state", state);
     authUrl.searchParams.set("resource", oauth.resource);
     if (oauth.scope) authUrl.searchParams.set("scope", oauth.scope);
+    // Google has no offline_access scope: without these it gives an hour and no refresh token.
+    if (authUrl.hostname === "accounts.google.com") {
+      authUrl.searchParams.set("access_type", "offline");
+      authUrl.searchParams.set("prompt", "consent");
+    }
 
     const expiresAtMs = nowMs() + OAUTH_FLOW_TTL_MS;
     const pendingFlow: PendingOAuthFlow = {
@@ -724,7 +742,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
   function cancelFlow(
     flowId: string | undefined,
     botId: string,
-    canManageHousehold?: boolean,
+    canManageHousehold: boolean,
   ): IntegrationFlow {
     const flow = flowId ? flowsById.get(flowId) : undefined;
     if (!flow || flow.botId !== botId) {
@@ -734,7 +752,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
         message: "No active browser sign-in flow was found for this assistant.",
       } satisfies IntegrationFlow;
     }
-    if (flow.scope.kind === "household" && canManageHousehold === false) {
+    if (flow.scope.kind === "household" && !canManageHousehold) {
       throw httpError(
         403,
         "Only a household integration administrator can change shared connections.",
@@ -753,7 +771,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     if (!server) return undefined;
     const oauth = server.oauth;
     if (server.auth !== "oauth" || !oauth?.refreshToken) return server;
-    if (!isSafeCredentialUrl(server.url)) return undefined;
+    if (!isSafeCredentialUrl(server.url) || isGooglePersonalMcpUrl(server.url)) return undefined;
     const startRevision = server.recordRevision!;
     const inflightKey = `${scope.kind}:${scope.id}:${server.name}:${startRevision}`;
     const existingRefresh = refreshInFlight.get(inflightKey);

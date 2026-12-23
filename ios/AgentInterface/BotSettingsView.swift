@@ -114,6 +114,10 @@ struct BotSettingsView: View {
   var bot: Bot? { initialBot ?? createdBot }
   var savedName: String { savedForm.name.isEmpty ? bot?.name ?? "New assistant" : savedForm.name }
   @State var creationStep = CreationStep.look
+  /// Creation's avatar editor, opened on request.
+  @State var showLook = false
+  /// Whether the person opened or closed Advanced; nil follows what needs attention.
+  @State var showAdvanced: Bool?
   @State var avatarFailure: String?
   @Environment(AppStore.self) var store
   @Environment(\.dismiss) var dismiss
@@ -535,7 +539,7 @@ enum SettingsConfirmation: Identifiable {
     case .personal: "It will disappear for the rest of the household, along with its conversation, routines and group chats."
     case .shareMain(let name, let checkIns, let morningBrief):
       Self.shareMainMessage(name: name, checkIns: checkIns, morningBrief: morningBrief)
-    case .shareLeftover(let name): "\(name) still has check-ins from when it was your main assistant. Sharing it turns them off, and everyone in the household will see its chat."
+    case .shareLeftover(let name): "\(name) still has check-ins or a morning brief from when it was your main assistant. Sharing it turns that off, and everyone in the household will see its chat."
     case .delete: "This deletes the assistant and its settings from WildBots."
     case .discard: "Your unsaved changes will be lost."
     case .leaveMemory: "Your unsaved memory edits will be lost. Save them before leaving if you want to keep them."

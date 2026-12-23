@@ -461,6 +461,17 @@ it("opens Today for a digest without carrying unrelated URL parameters", async (
   expect(openWindow).toHaveBeenCalledWith("https://app.example/?view=today");
 });
 
+it("keeps the model accounts address of a reconnect notification", async () => {
+  const { handlers, showNotification } = worker();
+  let done: Promise<void> | undefined;
+  const waitUntil = (value: Promise<void>) => {
+    done = value;
+  };
+  handlers.push({ data: { json: () => ({ url: "/?view=accounts&x=private" }) }, waitUntil });
+  await done;
+  expect(showNotification.mock.calls[0][1].data.url).toBe("https://app.example/?view=accounts");
+});
+
 describe("service worker badge and server API contract", () => {
   async function push(sw: ReturnType<typeof worker>, data: object) {
     let done: Promise<unknown> | undefined;

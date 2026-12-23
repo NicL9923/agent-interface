@@ -7,7 +7,8 @@ Browser work uses one control lock across chats, scheduled work, and subagents.
 
 Choose **Take over** before clicking or typing on the desktop. Assistants pause
 their computer actions while a person controls it. Choose **Hand back** when done.
-A second household member can watch, but cannot steal another person's control.
+A second household member can watch; their input does nothing. Taking control
+from them asks for **Take over anyway** first, and tells them.
 After a lost connection, the desktop reconnects in watch mode; take over explicitly
 to resume input. Closing the last desktop attachment normally hands control back.
 
@@ -31,17 +32,18 @@ desktop; in the iOS app, the bottom bar holds the keyboard and clipboard, and it
 
 An assistant can ask for a person from the conversation with its
 `computer_request_handoff` tool, for a CAPTCHA, a sign-in that needs a phone, a
-purchase confirmation or a choice only a person should make. The tool exists only
-when the household computer is configured. Its card shows the assistant's reason
+purchase confirmation or a choice only a person should make. The tool needs a configured household computer. Its card shows the assistant's reason
 and what it wants done. **Take over** opens the computer and takes control in one
-step, on the web and in the iOS app. Handing the computer back answers the
-request, whichever screen hands it back, including closing the last desktop view.
+step, on the web and in the iOS app. Handing the computer back from any screen, including closing the last desktop view, answers the request.
 **Not now** declines it, and sending a message instead closes it. If someone else
-has control, the card says who; if the computer is not running, it says why. A
+has control, the card says who and only opens the computer; if the computer is
+not running, it says why. A
 request nobody takes over closes after 10 minutes. Each result tells the
 assistant what happened; after a hand back it is told to look at the screen again
 before acting, because the person may have changed it. Any takeover answers every
 open handoff, since each asked a person to use the same computer.
+
+Taking control stops the assistant's action part way.
 
 While an assistant's running tool uses the browser or desktop, its live row in
 the conversation offers **Watch**, which opens the computer without taking control.
@@ -58,7 +60,8 @@ Only the shell is restricted. The shared desktop, including **Take over**, stays
 available to every household member. `COMPUTER_TERMINAL_ADMINS` lists who may open
 the shell. It defaults to the integration administrators, must be part of
 `HOUSEHOLD_EMAILS` in production, and an empty value turns the shell off for
-everyone. Other members see why the Terminal tab is unavailable.
+everyone. Other members see why the Terminal tab is unavailable. Routine scripts are host
+commands, so they need the same.
 
 Opening or reconnecting a shell needs a sign-in confirmed in the last 2 hours, in
 the browser or app that opens it. Signing in counts. After that, the Terminal tab
@@ -82,10 +85,12 @@ above it. See [the native API](native-api.md#system-terminal).
 ## Host setup
 
 Enable the native shared computer on the server with `COMPUTER_DESKTOP_ENABLED=true`.
-The server supervises a loopback `Xtigervnc` display and a persistent Chrome/Chromium
-profile controlled over the Chrome DevTools Protocol (CDP), and streams the desktop to
-web and iOS over `/api/computer/desktop/ws` using session-bound, single-use 30-second
-tickets. Neither VNC nor CDP needs a public firewall or Caddy port.
+The server supervises an `Xtigervnc` display and a persistent Chrome/Chromium
+profile, and streams the desktop to web and iOS over `/api/computer/desktop/ws`
+using session-bound, single-use 30-second tickets. Other host accounts reach
+neither: VNC uses an owner-only socket in `COMPUTER_DESKTOP_DIR`, the X display
+needs a cookie, and Chrome is driven over a private pipe. Neither has a port.
+Chrome needs its [sandbox](Hosting.md#browser-sandbox).
 
 By default, Chrome sends HTTP, HTTPS and WebSocket traffic from all tabs and workers
 through a loopback proxy. It checks all resolved addresses and connects to a checked
@@ -94,7 +99,7 @@ To allow specific LAN or tailnet devices (such as a KVM), set
 `COMPUTER_ALLOWED_PRIVATE_HOSTS` to a comma-separated list of hostnames, `*.domain`
 wildcards, or non-loopback private IP literals. Any page can then reach them, but
 loopback, link-local, multicast, cloud metadata addresses, and assistant navigations
-redirected there from public pages stay blocked. If the display or debugging port is in use,
+redirected there from public pages stay blocked. If the display's socket is in use,
 stop the other process first. The server leaves that process alone.
 
 Control and attachment requests require household authentication, and terminal

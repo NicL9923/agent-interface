@@ -1,11 +1,9 @@
-import { execFile, spawn } from "node:child_process";
+import { childEnv } from "./child-env.js";
+import { execFileAsync, spawn } from "./child-process.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { promisify } from "node:util";
 import type { HeadnetVaultClient, SecretScope } from "./store-secrets.js";
-
-const execFileAsync = promisify(execFile);
 
 const HEADNET_LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MAX_PROJECT_LEN = 64;
@@ -110,6 +108,9 @@ function isValidHeadnetSecretName(name: string): boolean {
   return name.length >= 1 && name.length <= MAX_NAME_LEN && HEADNET_LABEL_PATTERN.test(name);
 }
 
+/** The operator's password command may read a systemd credential. Nothing else of ours is passed. */
+const helperEnvironment = () => childEnv({ pass: ["CREDENTIALS_DIRECTORY"] });
+
 /**
  * Read-only `HeadnetVaultClient` adapter for WildBots `SecretRepository`.
  * Supports direct Headnet Vault HTTP JSON API (`/api/secrets/list`, `/api/secrets/reveal`)
@@ -155,6 +156,7 @@ export function createHeadnetVaultClient(
     }
     if (passwordCommand) {
       const { stdout } = await execFileImpl("/bin/sh", ["-c", passwordCommand], {
+        env: helperEnvironment(),
         timeout: timeoutMs,
         maxBuffer: 64 * 1024,
       });
@@ -203,7 +205,10 @@ export function createHeadnetVaultClient(
       const password = await obtainPassword();
       return new Promise((resolve, reject) => {
         const MAX_CLI_BYTES = 1024 * 1024;
-        const child = spawn(bin, cliArgs, { stdio: ["pipe", "pipe", "pipe"] });
+        const child = spawn(bin, cliArgs, {
+          env: helperEnvironment(),
+          stdio: ["pipe", "pipe", "pipe"],
+        });
         let stdout = "";
         let stderr = "";
         let overflowed = false;
@@ -241,6 +246,7 @@ export function createHeadnetVaultClient(
     }
     try {
       const { stdout } = await execFileImpl(bin, cliArgs, {
+        env: helperEnvironment(),
         timeout: timeoutMs,
         maxBuffer: 1024 * 1024,
       });

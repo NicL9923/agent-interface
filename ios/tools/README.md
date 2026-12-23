@@ -4,3 +4,4 @@
 - `render-icon.swift OUTPUT.png` draws the original geometric companion app icon using Core Graphics.
 - `sync-provider-icons.mjs` generates the iOS `ProviderIcons` asset catalog from `src/shared/provider-icon.ts` (`node --import tsx ios/tools/sync-provider-icons.mjs`).
 - `ci-simulator.sh` prints the UDID of the newest-runtime available iPhone simulator on a CI image.
+- `ci-gate-tests.mjs only|skip` selects the classes CI requires.

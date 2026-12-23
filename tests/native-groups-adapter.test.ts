@@ -31,6 +31,7 @@ function setup(
     prompt: string,
     signal: AbortSignal,
     roomId: string,
+    mayAct: boolean,
   ) => Promise<string> = async (bot) => `Reply from ${bot.name}`,
 ) {
   let clock = 1_790_000_000_000;
@@ -608,4 +609,37 @@ describe("native group adapter", () => {
     });
     expect(events.length).toBe(afterUnsub);
   });
+});
+
+it.each([
+  ["what that run was allowed", { mayAct: false }],
+  ["nothing when the post carries no allowance", {}],
+])("answers a routine post with %s, not the routine's later setting", async (_case, carried) => {
+  const allowed: boolean[] = [];
+  const { store, adapter } = setup(async (bot, _prompt, _signal, _room, mayAct) => {
+    allowed.push(mayAct);
+    return `Reply from ${bot.name}`;
+  });
+  await adapter.handle({
+    operation: "create",
+    roomId: "r-routine",
+    name: "Routine room",
+    members,
+    actorId: "one",
+  });
+  const routine = store.nativeRoutines.create({
+    botId: "alpha",
+    name: "Check",
+    kind: "interval",
+    scheduleExpr: "60000",
+    prompt: "Check.",
+    allowUnattendedActions: true,
+  });
+  adapter.deliverRoutine("r-routine", {
+    routineId: routine.id,
+    routineName: "Check",
+    text: "@Alpha look at this",
+    ...carried,
+  });
+  await vi.waitFor(() => expect(allowed).toEqual([false]));
 });

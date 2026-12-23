@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -155,5 +155,64 @@ describe("provider CLI updates", () => {
     expect(updated.method.cliVersion).toBe("2.1.335");
     expect(updated.method.update.updateAvailable).toBe(false);
     expect(invalidateModels).toHaveBeenCalled();
+  });
+
+  // npm 12 skips install scripts it was not told to allow, exits 0, and leaves `claude` unable to start.
+  const claudeAt = (prefix: string) =>
+    createProviderUpdater({
+      resolveBinary: async () => `${prefix}/node_modules/@anthropic-ai/claude-code/bin/claude.exe`,
+      runCommand: run,
+      fetchImpl: (async () => new Response("2.2.0")) as typeof fetch,
+    });
+  const run = vi.fn(async (_command: string, _args: string[]) => ({
+    stdout: "2.2.0 (Claude Code)",
+    stderr: "",
+  }));
+  const installs = () => run.mock.calls.filter(([command]) => command === "npm").map((c) => c[1]);
+
+  it("lets only Claude Code run its install script in a global npm install", async () => {
+    run.mockClear();
+    const updater = claudeAt("/usr/lib");
+    await updater.update("claude-code", "2.1.0");
+    expect(installs()).toEqual([
+      [
+        "install",
+        "-g",
+        "--allow-scripts=@anthropic-ai/claude-code",
+        "@anthropic-ai/claude-code@latest",
+      ],
+    ]);
+    expect((await updater.inspect("claude-code", "2.1.0")).manualCommand).toBe(
+      "npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@latest",
+    );
+  });
+
+  it("allows it in the package.json of a prefix install, where npm refuses the flag", async () => {
+    run.mockClear();
+    const prefix = mkdtempSync(join(tmpdir(), "wb-claude-prefix-"));
+    cleanups.push(() => rmSync(prefix, { recursive: true, force: true }));
+    writeFileSync(
+      join(prefix, "package.json"),
+      JSON.stringify({ name: "runtime", allowScripts: { sharp: true } }),
+    );
+    const updater = claudeAt(prefix);
+    await updater.update("claude-code", "2.1.0");
+    expect(installs()).toEqual([
+      ["install", "--prefix", prefix, "@anthropic-ai/claude-code@latest"],
+    ]);
+    expect(JSON.parse(readFileSync(join(prefix, "package.json"), "utf8"))).toEqual({
+      name: "runtime",
+      allowScripts: { sharp: true, "@anthropic-ai/claude-code": true },
+    });
+    expect((await updater.inspect("claude-code", "2.1.0")).manualCommand).toBe(
+      `npm pkg set "allowScripts.@anthropic-ai/claude-code=true" --json --prefix ${prefix} && ` +
+        `npm install --prefix ${prefix} @anthropic-ai/claude-code@latest`,
+    );
+
+    rmSync(join(prefix, "package.json"));
+    await updater.update("claude-code", "2.1.0");
+    expect(JSON.parse(readFileSync(join(prefix, "package.json"), "utf8"))).toEqual({
+      allowScripts: { "@anthropic-ai/claude-code": true },
+    });
   });
 });

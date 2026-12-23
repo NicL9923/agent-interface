@@ -169,6 +169,50 @@ describe("main assistant API", () => {
     expect(created.store.personalState.preferences("dad").mainBotId).toBe("dad-diary");
   });
 
+  it("refuses a topic channel as a new main assistant and keeps one that already is", async () => {
+    created.store.channels.register({
+      botId: "mom-notes",
+      parentBotId: "mom-main",
+      ownerId: "mom",
+      topic: "Trip",
+    });
+    expect((await main("mom-main")).statusCode).toBe(200);
+
+    const refused = await main("mom-notes");
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json()).toMatchObject({
+      code: "main_topic_channel",
+      error:
+        "Notes is a topic channel, so it can't be your main assistant. Choose an assistant instead.",
+    });
+    expect(created.store.personalState.preferences("mom").mainBotId).toBe("mom-main");
+
+    // A household whose main assistant is already a channel keeps working until they switch.
+    created.store.personalState.savePreferences("mom", {
+      ...created.store.personalState.preferences("mom"),
+      mainBotId: "mom-notes",
+    });
+    expect((await main("mom-notes")).statusCode).toBe(200);
+    expect(
+      (await checkIns({ enabled: true, everyHours: 2, timezone: "America/Chicago" })).statusCode,
+    ).toBe(200);
+    expect(
+      (await morningBrief({ enabled: true, timeOfDay: "07:30", timezone: "America/Chicago" }))
+        .statusCode,
+    ).toBe(200);
+    expect(jobs.map((job) => job.botId)).toEqual(["mom-notes", "mom-notes"]);
+
+    // Clients learn which assistants are channels, so they can leave them out of the picker.
+    const shown = (
+      await created.app.inject({ method: "GET", url: "/api/bootstrap", headers: mom })
+    ).json().bots as Bot[];
+    expect(shown.find((bot) => bot.id === "mom-notes")?.topicChannel).toBe(true);
+    expect(shown.find((bot) => bot.id === "mom-main")).not.toHaveProperty("topicChannel");
+
+    expect((await main(null)).statusCode).toBe(200);
+    expect((await main("mom-notes")).statusCode).toBe(409);
+  });
+
   it("manages check-ins and morning brief routines cleanly across updates, switches, and clear", async () => {
     // Refuses enabling before a main assistant is chosen.
     expect(
@@ -277,6 +321,9 @@ describe("main assistant API", () => {
     });
     expect(unconfirmed.statusCode).toBe(409);
     expect(unconfirmed.json().code).toBe("main_share_confirmation_required");
+    expect(unconfirmed.json().error).toBe(
+      "This is your main assistant. Sharing it ends that and turns off its check-ins and morning brief.",
+    );
 
     // Sharing with confirmation turns off check-ins & morning brief and removes their routines.
     const shared = await created.app.inject({

@@ -9,6 +9,8 @@ import type { PersonalRepository } from "./store-personal.js";
 import type { PresentationRepository } from "./store-presentation.js";
 import type { RoutineRepository } from "./store-routines.js";
 import type { SubmissionRepository } from "./store-submissions.js";
+import type { TranscriptRepository } from "./store-transcripts.js";
+import { withheld } from "./turn-privacy.js";
 import type { StoreDatabase } from "./store-database.js";
 
 /** Whether a stored subscription carries exactly these keys, which only the browser that made it holds. */
@@ -45,6 +47,7 @@ export interface NotificationCollaborators {
   presentation: PresentationRepository;
   routines: RoutineRepository;
   submissions: SubmissionRepository;
+  transcripts: Pick<TranscriptRepository, "runOrigin">;
 }
 
 type FollowSnapshot = { userId: string; followBots: Set<string> }[];
@@ -120,11 +123,19 @@ export class NotificationRepository {
           | { name: string }
           | undefined
       )?.name;
-    const copy = notificationCopy(
+    const whole = notificationCopy(
       { ...event, body: event.body && markdownPlain(event.body) },
       botName,
     );
-    for (const userId of waiting)
+    const origin = event.runId
+      ? this.areas.transcripts.runOrigin(event.botId, event.runId)
+      : undefined;
+    const ownerOf = (id: string) => this.areas.presentation.privateOwner(id);
+    for (const userId of waiting) {
+      // A reply to another member's private hand-off is announced without its words.
+      const copy = withheld(origin, ownerOf, userId)
+        ? notificationCopy({ ...event, body: undefined }, botName)
+        : whole;
       this.queueNotification(event.id, userId, {
         title: copy.title,
         body: copy.body,
@@ -134,6 +145,7 @@ export class NotificationRepository {
         botId: event.botId,
         queuedAt: Date.now(),
       });
+    }
   }
   /** Records what one client reports about one chat. Reading and leaving after reading both mark it read until now. */
   chatPresence(
@@ -336,6 +348,7 @@ export class NotificationRepository {
       .prepare("SELECT 1 FROM subscriptions WHERE user_id=? AND endpoint=?")
       .get(userId, endpoint);
   }
+  /** A browser whose sign-in expired still gets these: only signing out, there or from elsewhere, ends them. */
   subscriptions(userId: string) {
     return (
       this.db.prepare("SELECT value FROM subscriptions WHERE user_id=?").all(userId) as {
@@ -413,7 +426,8 @@ export class NotificationRepository {
         deliveredIds.has(item.id) ||
         payload.kind === "approval" ||
         payload.kind === "failed" ||
-        payload.kind === "security"
+        payload.kind === "security" ||
+        payload.kind === "reminder"
       ) {
         groups.push({ ...item, items: [item] });
         seen.add(item.id);
@@ -456,6 +470,10 @@ export class NotificationRepository {
   }
   markDelivered(id: string, endpoint: string) {
     this.db.prepare("INSERT OR IGNORE INTO delivered VALUES(?,?)").run(id, endpoint);
+  }
+  /** Still wanted: nothing has sent, dropped or withdrawn it since it was read for delivery. */
+  isPending(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM outbox WHERE id=? AND state='pending'").get(id);
   }
   finishDelivery(id: string, state: "delivered" | "suppressed" = "delivered") {
     this.db.prepare("UPDATE outbox SET state=? WHERE id=?").run(state, id);

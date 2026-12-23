@@ -351,7 +351,7 @@ it("confirms a signed-in app's person with a fresh PKCE-bound code for the same 
   // The confirmation page says what it is for; any other purpose is refused.
   const page = (await flow(app, "confirm")).response.body;
   expect(page).toContain(
-    "<h1>Confirm it's you</h1><p>Choose the same household account to open the terminal.</p>",
+    "<h1>Confirm it's you</h1><p>Choose the same household account to continue.</p>",
   );
   const query = (purpose: string) =>
     `/native/sign-in?state=${"s".repeat(32)}&code_challenge=${"c".repeat(43)}&code_challenge_method=S256&purpose=${purpose}`;

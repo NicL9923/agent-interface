@@ -1,9 +1,9 @@
 import Network
 import SwiftUI
 
-enum HomeDestination { case conversation, today, outputs, room, find }
+enum HomeDestination { case conversation, today, outputs, lists, room, find }
 /// The iPhone stack starts at home. On iPad its first list is the detail column's root.
-enum HomeRoute: Hashable { case chat, today, outputs, room, search }
+enum HomeRoute: Hashable { case chat, today, outputs, lists, room, search }
 
 /// Keeps the system prominent control while pairing its label with the app's accent color.
 struct AccentProminentButtonStyle: PrimitiveButtonStyle {
@@ -63,7 +63,7 @@ struct RootView: View {
   var body: some View {
     Group {
       if store.bootstrap == nil {
-        if store.connectingToHousehold { LaunchStateView() } else { ConnectionView() }
+        if store.connectingToHousehold || store.awaitingUnlock { LaunchStateView() } else { ConnectionView() }
       } else {
         household
       }
@@ -105,7 +105,7 @@ struct RootView: View {
     .onChange(of:store.scope) { _, scope in
       mainAction = nil; quickAction = nil; discovery = DiscoverySession(); scopeChanged(scope)
     }
-    .onChange(of: store.mainAssistant?.id) { _, _ in mainAction = nil; quickAction = nil }
+    .onChange(of: store.mainAssistant?.id) { _, _ in mainAction = nil; quickAction = nil; checkShares() }
     // Initial too: a notification or Siri can ask before this view first appears.
     .onChange(of: store.todayRequest, initial: true) { _, request in if request != nil { store.todayRequest = nil; destination = .today; path = [.today]; compactColumn = .detail } }
     .onChange(of: store.searchRequest, initial: true) { _, request in
@@ -113,6 +113,15 @@ struct RootView: View {
     }
     .onChange(of: store.savedRequest, initial: true) { _, request in
       if request != nil { destination = .find; path = [.search]; compactColumn = .detail }
+    }
+    .onChange(of: store.automationsRequest, initial: true) { _, request in
+      if request != nil { store.automationsRequest = nil; openDiscovery("automations") }
+    }
+    .onChange(of: store.outputsRequest, initial: true) { _, request in
+      if request != nil { store.outputsRequest = nil; destination = .outputs; path = [.outputs]; compactColumn = .detail }
+    }
+    .onChange(of: store.listsRequest, initial: true) { _, request in
+      if request != nil { store.listsRequest = nil; destination = .lists; path = [.lists]; compactColumn = .detail }
     }
     .onChange(of: store.openGroupRoomId, initial: true) { _, roomId in
       guard let roomId else { return }
@@ -167,13 +176,14 @@ struct RootView: View {
         openBot: { destination = .conversation; path = [.chat]; compactColumn = .detail },
         openToday: { destination = .today; path = [.today]; compactColumn = .detail },
         openOutputs: { destination = .outputs; path = [.outputs]; compactColumn = .detail },
+        openLists: { destination = .lists; path = [.lists]; compactColumn = .detail },
         mainAction: $mainAction,
         openRoom: { open($0) }, newGroup: { creatingGroup = true }, creatingGroup: creatingGroup,
         openDiscovery: openDiscovery)
     } detail: { detail }
   }
   @ViewBuilder private var detail: some View {
-    if let root = path.first, root == .search || root == .today || root == .outputs {
+    if let root = path.first, root == .search || root == .today || root == .outputs || root == .lists {
       // Keep the list alive while the source conversation is pushed above it.
       NavigationStack(path: Binding(get: { Array(path.dropFirst()) }, set: { steps in
         guard path.first == root else { return }
@@ -182,6 +192,7 @@ struct RootView: View {
         case .search: destination = .find
         case .today: destination = .today
         case .outputs: destination = .outputs
+        case .lists: destination = .lists
         default: destination = .conversation
         }
       })) {
@@ -301,6 +312,7 @@ struct RootView: View {
         openBot: { destination = .conversation; path = [.chat] },
         openToday: { path = [.today] },
         openOutputs: { path = [.outputs] },
+        openLists: { path = [.lists] },
         mainAction: $mainAction,
         openRoom: { open($0) }, newGroup: { creatingGroup = true }, creatingGroup: creatingGroup,
         openDiscovery: openDiscovery)
@@ -311,6 +323,7 @@ struct RootView: View {
     switch route {
     case .today: today
     case .outputs: OutputsView().id(store.publishableScope)
+    case .lists: HouseholdListsView().id(store.publishableScope)
     case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id) }
     case .search: DiscoveryView(session: discovery).id(ObjectIdentifier(discovery))
     case .chat:
@@ -360,6 +373,7 @@ struct RootView: View {
     case .usage: quickUsageRequested = true
     case .today: destination = .today; path = [.today]; compactColumn = .detail
     case .outputs: destination = .outputs; path = [.outputs]; compactColumn = .detail
+    case .lists: destination = .lists; path = [.lists]; compactColumn = .detail
     case .mainAction(let action): quickAction = action
     case .room(let id):
       if let room = store.groupCatalog?.rooms.first(where: { $0.id == id }) { open(room) }
@@ -371,8 +385,10 @@ struct RootView: View {
     }
   }
   private func checkShares() {
+    // A launch before the first unlock cannot say who is signed in, so the share sheet keeps its list.
+    guard !store.awaitingUnlock else { return }
     guard let scope=store.scope,!store.sessionExpired,let bootstrap=store.bootstrap else { ShareInbox.setContext(nil);sharedCapture=nil;return }
-    ShareInbox.setContext(ShareContext(scope:scope,bots:bootstrap.bots.map { ShareContext.Assistant(id:$0.id,name:$0.name) }))
+    ShareInbox.setContext(ShareContext(scope:scope,bots:bootstrap.bots.map { ShareContext.Assistant(id:$0.id,name:$0.name) },mainBotId:store.mainAssistant?.id))
     if sharedCapture == nil { sharedCapture=ShareInbox.pending(scope:scope).first }
   }
 }
@@ -397,6 +413,13 @@ private struct RootSheets: ViewModifier {
       .sheet(isPresented: $creatingGroup, onDismiss: groupDismissed) { NavigationStack { GroupCreateView(onCreated: groupCreated) }.appStore(store).coveringChat(store) }
       .sheet(isPresented: $preferencesOpen) { PreferencesView(close: { preferencesOpen = false }).appStore(store).coveringChat(store) }
       .sheet(isPresented: $usageOpen) { UsageView(close: { usageOpen = false }).appStore(store).coveringChat(store) }
+      .sheet(isPresented: $store.modelAccountsRequested) {
+        NavigationStack {
+          ProviderAccountsView().toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Done") { store.modelAccountsRequested = false } }
+          }
+        }.appStore(store).coveringChat(store)
+      }
       .sheet(item: $store.openedFile) { file in
         FilePreview(file: file).ignoresSafeArea().coveringChat(store)
           .zoomTransition(sourceID: file.sourceId, in: zoomNamespace)
@@ -515,6 +538,16 @@ struct NoticeBanner: View {
 struct ErrorBanner: View {
   var message: String
   var dismiss: (() -> Void)? = nil
+  /// False where the screen says its own errors, as the chat does.
+  var announces = true
+  @Environment(AppStore.self) private var store: AppStore?
+  /// Kept while the banner stays, so a row scrolled back into view says nothing again.
+  @State private var said: String?
+  private func announce() {
+    guard announces, said != message else { return }
+    said = message
+    if let store { store.announce(message) } else { AccessibilityNotification.Announcement(message).post() }
+  }
   var body: some View {
     HStack(alignment: .top, spacing: 10) {
       Image(systemName: "exclamationmark.circle")
@@ -527,6 +560,7 @@ struct ErrorBanner: View {
     }.foregroundStyle(Palette.danger).padding(12).background(
       Palette.danger.opacity(0.07), in: RoundedRectangle(cornerRadius: 10)
     ).accessibilityElement(children: .contain)
+      .onAppear(perform: announce).onChange(of: message) { _, _ in announce() }
   }
 }
 /// A small household of assistants, so the first screen shows who is waiting. Distinct names give
@@ -563,6 +597,7 @@ struct BotListView: View {
   var openBot: () -> Void
   var openToday: () -> Void
   var openOutputs: () -> Void
+  var openLists: () -> Void
   @Binding var mainAction: MainAction?
   var openRoom: (GroupRoom) -> Void
   var newGroup: () -> Void
@@ -580,6 +615,8 @@ struct BotListView: View {
   @State private var ignoringFocus = false
   @State private var signOutConfirm = false
   @State private var choosingMain = false
+  /// Why each stopped assistant stopped.
+  @State private var reasons = HomeReasons()
   private var pinnedMinimum: CGFloat { sizeClass == .compact ? pinColumn : pinColumn * 0.76 }
   /// The household's loss as home shows it, once it has waited out its grace period. Home never
   /// shows one chat's failed reads.
@@ -601,6 +638,7 @@ struct BotListView: View {
           }
         }
         if let bootstrap = store.bootstrap {
+          WrapLayout(spacing: 10, lineSpacing: 8) { householdLinks }
           let focused = store.focus.shown(bootstrap.bots)
           let filtering = focused.count < bootstrap.bots.count
           let bots = filtering && !ignoringFocus ? focused : bootstrap.bots
@@ -634,10 +672,6 @@ struct BotListView: View {
                 }
               }
             }
-          }
-          ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) { householdLinks }
-            VStack(alignment: .leading, spacing: 8) { householdLinks }
           }
           let assistantGroups = bootstrap.preferences.assistantGroups(rows.roster)
           let rooms = GroupRows.ordered(store.groupCatalog?.rooms ?? [])
@@ -724,6 +758,27 @@ struct BotListView: View {
       .signOutConfirmation(isPresented: $signOutConfirm, store: store)
       .undoToast($undo) { change in Task { await store.undo(change) } }
       .onChange(of: store.focus) { _, _ in ignoringFocus = false }
+      .task(id: wantedReasons) {
+        for wanted in wantedReasons where reasons.needsRead(wanted) {
+          let page = await store.homeReasonPage(wanted.botId)
+          if Task.isCancelled { return }
+          if let page { reasons.record(page, for: wanted) }
+        }
+      }
+      .onChange(of: store.scope) { _, _ in reasons = HomeReasons() }
+  }
+  /// The stopped assistants whose chat is not on screen; that one is already loaded.
+  private var wantedReasons: [HomeReasons.Wanted] {
+    (store.bootstrap?.bots ?? []).compactMap { bot in
+      bot.id == store.followedBotId ? nil : HomeReasons.wanted(bot, state: state(bot))
+    }
+  }
+  private func reason(_ bot: Bot, state activity: ActivityState) -> HomeReason? {
+    guard HomeReason.stopped(activity) else { return nil }
+    if bot.id == store.followedBotId {
+      return store.conversation.flatMap { $0.botId == bot.id ? HomeReason($0) : nil }
+    }
+    return reasons.reason(HomeReasons.wanted(bot, state: activity))
   }
   /// Says home is narrowed by the Focus, and lets everyone back for now.
   private func focusBanner(showing count: Int, of total: Int) -> some View {
@@ -799,6 +854,7 @@ struct BotListView: View {
   @ViewBuilder private var householdLinks: some View {
     Button(action: openToday) { Label("Today", systemImage: "calendar") }.buttonStyle(HomeLinkStyle(selected: destination == .today)).accessibilityIdentifier("openToday")
     Button(action: openOutputs) { Label("Outputs", systemImage: "doc.text") }.buttonStyle(HomeLinkStyle(selected: destination == .outputs)).accessibilityIdentifier("openOutputs")
+    Button(action: openLists) { Label("Lists", systemImage: "checklist") }.buttonStyle(HomeLinkStyle(selected: destination == .lists)).accessibilityIdentifier("openLists")
     Button { openDiscovery("automations") } label: { Label("Automations", systemImage: "calendar.badge.clock") }
       .buttonStyle(HomeLinkStyle(selected: false)).accessibilityIdentifier("openAutomations")
   }
@@ -810,6 +866,7 @@ struct BotListView: View {
   private func topicRow(_ topic: TopicChannel, bot: Bot) -> some View {
     let unread = store.unread(bot)
     let activity = state(bot)
+    let why = reason(bot, state: activity)
     let selected = selectionVisible && destination == .conversation && bot.id == store.selectedBotId
     return Button { open(bot) } label: {
       HStack(spacing: 8) {
@@ -817,13 +874,14 @@ struct BotListView: View {
         if unread { UnreadDot() }
         VStack(alignment: .leading, spacing: 3) {
           Text(topic.topic.isEmpty ? bot.name : topic.topic).font(.subheadline.weight(unread ? .bold : .medium))
-          if activity.captioned { ActivityLabel(state: activity) }
+          if activity.captioned { ActivityLabel(state: activity, reason: why) }
         }.frame(maxWidth: .infinity, alignment: .leading)
         if !typeSize.isAccessibilitySize, let at = bot.lastMessage?.at, let date = ServerDate.parse(at) {
           AssistantListDate(date: date)
         }
       }.padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.homeRow).accessibilityLabel("Topic channel, \(topic.topic)").accessibilityValue(unread ? "Unread" : "")
+    }.buttonStyle(.homeRow).accessibilityLabel("Topic channel, \(topic.topic)")
+      .accessibilityValue([unread ? "Unread" : nil, activity.captioned ? ActivityLabel.text(activity, why) : nil].compactMap { $0 }.joined(separator: ". "))
       .background(selected ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 12))
       .accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier("channel.\(bot.id)")
   }
@@ -853,6 +911,7 @@ struct BotListView: View {
   }
   private func pinnedTile(_ bot: Bot, isMain: Bool = false) -> some View {
     let activity = state(bot)
+    let why = reason(bot, state: activity)
     let unread = store.unread(bot)
     let selected = selectionVisible && destination == .conversation && bot.id == store.selectedBotId
     return Button { open(bot) } label: {
@@ -875,13 +934,17 @@ struct BotListView: View {
               .fixedSize(horizontal: true, vertical: false)
               .accessibilityHidden(true)
           }
-          if activity.captioned { ActivityLabel(state: activity) }
+          if activity.captioned { ActivityLabel(state: why?.needs == true ? .blocked : activity) }
+          if let why {
+            Text(why.text).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+              .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+          }
         }
       }.frame(maxWidth: .infinity).padding(.vertical, 10).padding(.horizontal, 4)
         .contentShape(RoundedRectangle(cornerRadius: 16))
     }.buttonStyle(.homeRow)
       .accessibilityLabel(isMain ? "\(bot.name), main assistant" : bot.name)
-      .accessibilityValue([unread ? "Unread" : nil, activity.captioned ? activity.label : nil].compactMap { $0 }.joined(separator: ". "))
+      .accessibilityValue([unread ? "Unread" : nil, activity.captioned ? ActivityLabel.text(activity, why) : nil].compactMap { $0 }.joined(separator: ". "))
       .background(selected ? Palette.accentSoft : Color.clear, in: RoundedRectangle(cornerRadius: 16))
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityIdentifier("bot.\(bot.id)")
@@ -889,6 +952,7 @@ struct BotListView: View {
   }
   private func row(_ bot: Bot) -> some View {
     let activity = state(bot)
+    let why = reason(bot, state: activity)
     let unread = store.unread(bot)
     return Button { open(bot) } label: {
       HStack(spacing: 12) {
@@ -911,7 +975,7 @@ struct BotListView: View {
               if let at = bot.lastMessage?.at, let date = ServerDate.parse(at) { AssistantListDate(date: date) }
             }
           }
-          if activity.captioned { ActivityLabel(state: activity) }
+          if activity.captioned { ActivityLabel(state: activity, reason: why) }
           else {
             Text(bot.lastMessage?.text.isEmpty == false ? bot.lastMessage!.text : bot.shared ? "Shared assistant" : "Personal assistant")
               .font(unread ? .subheadline.weight(.medium) : .subheadline)
@@ -1114,11 +1178,20 @@ struct AssistantListDate: View {
 /// An assistant's current activity in words, with a dot in the state's color.
 struct ActivityLabel: View {
   var state: ActivityState
+  var reason: HomeReason? = nil
+  /// The state in words, then why the assistant stopped. Something waiting on the person reads as
+  /// "Needs your help" whatever the roster calls it.
+  static func text(_ state: ActivityState, _ reason: HomeReason?) -> String {
+    guard let reason else { return state.label }
+    return "\((reason.needs ? .blocked : state).label): \(reason.text)"
+  }
+  private var shown: ActivityState { reason?.needs == true ? .blocked : state }
+  @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
   @State private var dim = false
   private var color: Color {
-    switch state {
+    switch shown {
     case .blocked: Palette.attention
     case .failed: Palette.danger
     case .waiting, .interrupted, .disconnected, .unknown: Palette.muted
@@ -1131,7 +1204,8 @@ struct ActivityLabel: View {
       // One repeating animation that Core Animation drives, not a timeline redrawn 20 times a second.
       Circle().fill(color).frame(width: 6, height: 6).opacity(dim ? 0.35 : 1)
         .repeatingMotion(breathes, value: $dim, animation: .easeInOut(duration: 0.9).repeatForever(autoreverses: true))
-      Text(state.label).fontWeight(.medium)
+      Text(Self.text(state, reason)).fontWeight(.medium).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+        .multilineTextAlignment(.leading)
     }.font(.caption).foregroundStyle(color)
   }
 }

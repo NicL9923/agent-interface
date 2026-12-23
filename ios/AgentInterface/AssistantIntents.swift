@@ -16,7 +16,7 @@ struct AskRequest: Equatable {
 }
 
 enum AssistantIntentError: Error, CustomLocalizedStringResourceConvertible {
-  case signedOut, missing, empty, tooLong, sendDisabled, sendTooLong, rateLimited, failed(String)
+  case signedOut, missing, empty, tooLong, sendDisabled, sendTooLong, rateLimited, routinesNotLoaded, failed(String)
   var localizedStringResource: LocalizedStringResource {
     switch self {
     case .signedOut: "Open WildBots and sign in first."
@@ -24,8 +24,9 @@ enum AssistantIntentError: Error, CustomLocalizedStringResourceConvertible {
     case .empty: "Say what you want to ask."
     case .tooLong: "That message is too long. WildBots accepts up to 50,000 characters."
     case .sendDisabled: "Turn on Shortcut message sending in WildBots Settings first."
-    case .sendTooLong: "Automated Shortcut messages can contain up to 4,000 characters."
+    case .sendTooLong: "Messages sent from Siri and Shortcuts can contain up to 4,000 characters."
     case .rateLimited: "Wait a few seconds before sending another automated message to this assistant."
+    case .routinesNotLoaded: "Open Automations once to load your routines."
     case .failed(let reason): LocalizedStringResource(stringLiteral: reason)
     }
   }
@@ -121,19 +122,47 @@ struct RoutineEntityQuery: EntityStringQuery {
     set { snapshotLocation.withLock { $0 = newValue } }
   }
   init() {}
-  private var all: [RoutineEntity] {
-    guard let snap = RoutineSnapshotStore.read(from: Self.snapshotURL) else { return [] }
+  private func all() async -> [RoutineEntity] {
+    guard let snap = await RoutineCatalog.current() else { return [] }
     return snap.routines.map { RoutineEntity($0, scope: snap.scope) }
   }
   func entities(for identifiers: [String]) async throws -> [RoutineEntity] {
-    let known = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let known = Dictionary(await all().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     return identifiers.compactMap { known[$0] }
   }
   func entities(matching string: String) async throws -> [RoutineEntity] {
     let words = string.trimmingCharacters(in: .whitespacesAndNewlines)
+    let all = await all()
     return words.isEmpty ? all : all.filter { $0.name.localizedStandardContains(words) || $0.botName.localizedStandardContains(words) }
   }
-  func suggestedEntities() async throws -> [RoutineEntity] { all }
+  func suggestedEntities() async throws -> [RoutineEntity] { await all() }
+}
+
+/// The routines Siri and Shortcuts offer: the saved list, or, when there is none for the signed-in account,
+/// as right after signing in again, one read with the app's own sign-in.
+@MainActor enum RoutineCatalog {
+  static var session: @MainActor () -> (scope: String, client: APIClient)? = { ShortcutSession.current() }
+
+  static func current() async -> RoutineSnapshot? {
+    let location = RoutineEntityQuery.snapshotURL
+    let saved = RoutineSnapshotStore.read(from: location)
+    guard let (scope, client) = session() else { return saved }
+    if let saved, saved.scope == scope { return saved }
+    let token = client.token
+    guard let routines: [Routine] = try? await client.get("/routines"),
+      // Signed out or into another account while the read was out: it is not theirs to save.
+      let after = session(), after.scope == scope, after.client.token == token
+    else { return nil }
+    let widgets = WidgetSnapshotStore.read(from: AssistantEntityQuery.snapshotURL)
+    let names = Dictionary(
+      (widgets?.scope == scope ? widgets?.assistants ?? [] : []).map { ($0.id, $0.name) },
+      uniquingKeysWith: { first, _ in first })
+    let value = RoutineSnapshot(scope: scope, updatedAt: Date(), routines: routines.map {
+      RoutineSnapshot.Item(id: $0.id, botId: $0.botId, botName: names[$0.botId] ?? "Assistant", name: $0.name, enabled: $0.enabled)
+    })
+    RoutineSnapshotStore.write(value, to: location)
+    return value
+  }
 }
 
 /// Resolves the active account scope and authenticated `APIClient` from one credential-bound
@@ -171,11 +200,12 @@ struct TryOnceIntent: AppIntent {
   init(routine: RoutineEntity) { self.routine = routine }
 
   @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
+    let snapshot = await RoutineCatalog.current()
     let session = ShortcutSession.current()
     let dialog = try await Self.execute(
       scopedRoutineId: routine.id,
       routineName: routine.name,
-      snapshot: RoutineSnapshotStore.read(from: RoutineEntityQuery.snapshotURL),
+      snapshot: snapshot,
       signedInScope: session?.scope,
       client: session?.client
     )
@@ -190,12 +220,12 @@ struct TryOnceIntent: AppIntent {
     client: APIClient?
   ) async throws -> String {
     guard let parsed = RoutineEntity.parseScopedId(scopedRoutineId),
-      let snapshot, let signedInScope,
-      parsed.scope == signedInScope, snapshot.scope == signedInScope,
+      let signedInScope, parsed.scope == signedInScope,
       let client
     else {
       throw AssistantIntentError.signedOut
     }
+    guard let snapshot, snapshot.scope == signedInScope else { throw AssistantIntentError.routinesNotLoaded }
     let routineId = parsed.routineId
     guard snapshot.routines.contains(where: { $0.id == routineId }) else {
       throw AssistantIntentError.missing
@@ -372,10 +402,15 @@ struct SendAssistantMessageIntent: AppIntent {
       now: now
     )
     guard let client else { throw AssistantIntentError.signedOut }
+    return try await Self.send(trimmed, to: botId, named: assistantName, using: client)
+  }
+
+  /// Sends one message and says whether the server took it.
+  @MainActor static func send(_ text: String, to botId: String, named assistantName: String, using client: APIClient) async throws -> String {
     let submission = PendingSubmission(
       requestId: UUID().uuidString.lowercased(),
       botId: botId,
-      text: trimmed,
+      text: text,
       attachments: [],
       reviewedInterruption: false,
       draftBaseRevision: 0
@@ -394,6 +429,71 @@ struct SendAssistantMessageIntent: AppIntent {
   }
 }
 
+/// "Tell <assistant> in WildBots": reads the message back and sends it once the person says yes.
+/// `SendAssistantMessageIntent` runs unattended in automations and stays off until turned on; this one
+/// cannot send without that yes, so it needs no setting. `AskAssistantIntent` still only drafts.
+struct TellAssistantIntent: AppIntent {
+  static var title: LocalizedStringResource { "Tell an assistant" }
+  static var description: IntentDescription {
+    IntentDescription("Reads your message back, then sends it to an assistant after you confirm.")
+  }
+  static var openAppWhenRun: Bool { false }
+  static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+  @Parameter(title: "Assistant") var assistant: ScopedAssistantEntity
+  @Parameter(title: "Message", requestValueDialog: "What should I tell them?") var message: String
+  static var parameterSummary: some ParameterSummary { Summary("Tell \(\.$assistant) \(\.$message)") }
+  init() {}
+  init(assistant: ScopedAssistantEntity, message: String) { self.assistant = assistant; self.message = message }
+
+  @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
+    let dialog = try await Self.execute(
+      scopedAssistantId: assistant.id,
+      assistantName: assistant.name,
+      message: message,
+      snapshot: { WidgetSnapshotStore.read(from: AssistantEntityQuery.snapshotURL) },
+      session: { ShortcutSession.current() },
+      confirm: { question in
+        let dialog = IntentDialog(stringLiteral: question)
+        if #available(iOS 18.0, *) {
+          try await requestConfirmation(actionName: .send, dialog: dialog)
+        } else {
+          try await requestConfirmation(result: .result(dialog: dialog), confirmationActionName: .send)
+        }
+      })
+    return .result(dialog: IntentDialog(stringLiteral: dialog))
+  }
+
+  /// `confirm` throws when the person says no. The account is checked before asking and again after,
+  /// since a sign-out or switch can happen while Siri waits for the answer.
+  @MainActor static func execute(
+    scopedAssistantId: String,
+    assistantName: String,
+    message: String,
+    snapshot: () -> WidgetSnapshot?,
+    session: () -> (scope: String, client: APIClient)?,
+    confirm: (String) async throws -> Void
+  ) async throws -> String {
+    func target() throws -> (botId: String, client: APIClient, shared: Bool) {
+      guard let parsed = ScopedAssistantEntity.parseScopedId(scopedAssistantId),
+        let snapshot = snapshot(), let session = session(),
+        parsed.scope == session.scope, snapshot.scope == session.scope
+      else { throw AssistantIntentError.signedOut }
+      guard let found = snapshot.assistants.first(where: { $0.id == parsed.botId }) else {
+        throw AssistantIntentError.missing
+      }
+      return (parsed.botId, session.client, found.shared == true)
+    }
+    let asked = try target()
+    let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { throw AssistantIntentError.empty }
+    guard trimmed.utf16.count <= ShortcutSendPolicy.maxMessageLength else { throw AssistantIntentError.sendTooLong }
+    let audience = asked.shared ? " Your household can see this chat." : ""
+    try await confirm("Send “\(trimmed)” to \(assistantName)?\(audience)")
+    let now = try target()
+    return try await SendAssistantMessageIntent.send(trimmed, to: now.botId, named: assistantName, using: now.client)
+  }
+}
+
 /// Phrases always include the app's name, which Siri requires and which keeps them from
 /// colliding with other apps' assistants.
 struct WildBotsShortcuts: AppShortcutsProvider {
@@ -409,6 +509,13 @@ struct WildBotsShortcuts: AppShortcutsProvider {
       intent: AskAssistantIntent(),
       phrases: ["Ask \(\.$assistant) in \(.applicationName)", "Ask \(\.$assistant) using \(.applicationName)"],
       shortTitle: "Ask assistant", systemImageName: "text.bubble")
+    AppShortcut(
+      intent: TellAssistantIntent(),
+      phrases: [
+        "Tell \(\.$assistant) in \(.applicationName)", "Tell \(\.$assistant) using \(.applicationName)",
+        "Send \(\.$assistant) a message in \(.applicationName)",
+      ],
+      shortTitle: "Tell assistant", systemImageName: "paperplane")
     AppShortcut(
       intent: OpenTodayIntent(),
       phrases: ["Open Today in \(.applicationName)", "What is new in \(.applicationName)", "Show my \(.applicationName) recap"],

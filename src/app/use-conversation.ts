@@ -49,6 +49,7 @@ import {
 } from "./scroll-follow";
 import type { Intent, ScrollMode } from "./scroll-follow";
 import { clearMessageParam, initialMessage } from "./view";
+import { renderTurns } from "./render-turns";
 
 /** Dispatched on `window` when the chat SSE stream receives a queue change notice for `botId`. */
 export const QUEUE_EVENT = "wildbots:queue";
@@ -56,6 +57,8 @@ export const QUEUE_EVENT = "wildbots:queue";
 const LATEST_DISTANCE = 100;
 /** How long a message opened from find or a link stays highlighted. */
 const FOUND_MS = 2400;
+/** How long after a chat shows its turns are all laid out once, if the reader has not moved first. */
+const SIZE_TURNS_MS = 300;
 
 /**
  * The first transcript message whose bottom is below `y`. Messages are laid out in document
@@ -69,11 +72,18 @@ export function firstMessageBelow(
   const items = container.querySelectorAll<HTMLElement>(
     `:is(${selector}):not(details:not([open]) *)`,
   );
+  // A turn that lies wholly above or below `y` answers for its messages. Measuring one inside a
+  // skipped turn would lay that turn out, and its rows can overflow the turn's guessed height.
+  const below = (item: HTMLElement) => {
+    const turn = item.closest(".conversation-turn")?.getBoundingClientRect();
+    if (turn?.height && (turn.bottom <= y || turn.top > y)) return turn.top > y;
+    return item.getBoundingClientRect().bottom > y;
+  };
   let low = 0,
     high = items.length;
   while (low < high) {
     const middle = (low + high) >> 1;
-    if (items[middle].getBoundingClientRect().bottom > y) high = middle;
+    if (below(items[middle])) high = middle;
     else low = middle + 1;
   }
   return items[low];
@@ -181,6 +191,8 @@ export function useConversation(
   const jumping = useRef(0);
   // Scroll events count only after the opened conversation is first placed.
   const restored = useRef(false);
+  // The transcript whose turns have all been laid out once.
+  const sizedTurns = useRef<Element>(null);
   // The message at the top of the view, held in place while history above it changes.
   const anchor = useRef<{ id: string; offset: number } | null>(null);
   const reveal = useRef<string | null>(null);
@@ -237,6 +249,7 @@ export function useConversation(
     if (endSpace.current) endSpace.current.style.height = "";
     anchor.current = null;
     reveal.current = null;
+    sizedTurns.current = null;
     seen.current = new Set();
     setAtLatest(!opening);
     setAtAttention(null);
@@ -338,7 +351,12 @@ export function useConversation(
         const joined = query === firstQuery ? prefetched : undefined;
         const result =
           (await joined?.catch(() => undefined)) ??
-          (await request("GET /bots/:id/conversation", { params: { id: botId }, query }));
+          (await request("GET /bots/:id/conversation", {
+            params: { id: botId },
+            query,
+            // Once open, a chat reads from its first message, which is usually the page it opened with.
+            sameBodyAs: query.start === undefined ? undefined : firstPage(botId),
+          }));
         if (!live) return;
 
         const from = versionBoot(result.version);
@@ -491,7 +509,7 @@ export function useConversation(
     // A turn stream: the server sends each whole live reply with its turn's saved messages, versioned, so a
     // change notice's read no longer gates the reply. A server that predates it sends change notices only.
     const stream = openManagedStream({
-      path: `/bots/${encodeURIComponent(botId)}/events?inflight=3&drafts=1&queue=1`,
+      path: `/bots/${encodeURIComponent(botId)}/events?inflight=3&drafts=1&queue=1&livePreviews=1`,
       onChange: () => enqueue({ type: "request_latest" }),
       onInflight: (value) => {
         if (!live || value.botId !== botId) return;
@@ -695,6 +713,7 @@ export function useConversation(
   const showFound = useCallback(
     (item: HTMLElement, mark = true, needle?: string, spot?: { gap: number; glide: boolean }) => {
       const element = scroll.current!;
+      renderTurns(element);
       // Search and saved links can point inside a collapsed run of bot messages.
       for (
         let parent = item.parentElement;
@@ -764,10 +783,30 @@ export function useConversation(
     atAttentionRef.current = atAttention;
   });
 
+  // The first message the last placement saw, which changes when earlier turns load above.
+  const placedFirst = useRef<string>(undefined);
+  // Every turn is laid out once, so the reader scrolls over real heights. Opening does not wait for
+  // it: it runs a moment later, or as the reader first touches, wheels or keys, before anything moves.
+  // WebKit lays a skipped turn out only once it is on screen, where its growth would push away what
+  // the reader was reading.
+  const sizeTurns = useCallback(() => {
+    const element = scroll.current;
+    if (!element || sizedTurns.current === element) return;
+    if (!element.querySelector(".conversation-turn")) return;
+    sizedTurns.current = element;
+    holdPlace();
+    renderTurns(element);
+    placeLatest.current();
+  }, [holdPlace]);
   // Placement runs before paint, so an opened, grown or extended transcript never flickers.
   useLayoutEffect(() => {
     const element = scroll.current;
     if (!element || !conversation || conversation.botId !== botId) return;
+    // Turns that arrive above the reader would stand at guessed heights, and the place held for them
+    // could be taken inside one. They take their real heights before anything is measured.
+    const first = conversation.messages[0]?.id;
+    if (restored.current && first !== placedFirst.current) renderTurns(element);
+    placedFirst.current = first;
     if (
       atAttentionRef.current &&
       ![
@@ -799,6 +838,7 @@ export function useConversation(
     if (opening) target.current = null;
     if (opened) showFound(opened);
     else if (card) {
+      renderTurns(element);
       element.scrollTop += card.getBoundingClientRect().top - element.getBoundingClientRect().top;
       mode.current = "free";
       holdPlace();
@@ -837,7 +877,9 @@ export function useConversation(
   const listen = (element: HTMLElement) => {
     const input = (event: Event) => {
       const intent = scrollIntent(event as WheelEvent);
-      if (intent) intend(intent);
+      if (!intent) return;
+      intend(intent);
+      sizeTurns();
     };
     // Keys are heard on the document, after React's handlers on the root, so a control inside the
     // transcript that took a key has already said so.
@@ -852,20 +894,26 @@ export function useConversation(
       // move up within a frame.
       if (scrolls === "scrolls" || (scrolls === "unknown" && mode.current === "anchored"))
         intend(intent);
+      if (scrolls === "scrolls") sizeTurns();
     };
     // A press on the scroll bar lands on the container itself, beyond its content box.
     const press = (event: PointerEvent) => {
       if (
         event.target === element &&
         (event.offsetX > element.clientWidth || event.offsetY > element.clientHeight)
-      )
+      ) {
         intend("drag");
+        sizeTurns();
+      }
     };
     const options = { passive: true };
+    // A finger laid down is ahead of the scroll it starts, which placing the transcript would stop.
+    element.addEventListener("touchstart", sizeTurns, options);
     for (const type of ["wheel", "touchmove"]) element.addEventListener(type, input, options);
     element.ownerDocument.addEventListener("keydown", key, options);
     element.addEventListener("pointerdown", press, options);
     return () => {
+      element.removeEventListener("touchstart", sizeTurns);
       for (const type of ["wheel", "touchmove"]) element.removeEventListener(type, input);
       element.ownerDocument.removeEventListener("keydown", key);
       element.removeEventListener("pointerdown", press);
@@ -888,7 +936,16 @@ export function useConversation(
     if (element && mode.current === "follow") element.scrollTop = element.scrollHeight;
     const stop = element ? listenLatest.current(element) : undefined;
     // Browser scroll anchoring is off, so late images above the reader are offset here too.
-    const onResize = () => placeLatest.current();
+    let width = node.offsetWidth;
+    const onResize = () => {
+      // A new width, as when a phone turns, wraps every turn again, and a skipped one still stands at
+      // its old height. A frame later, as laying them out here would resize what is being observed.
+      if (element && node.offsetWidth !== width) {
+        width = node.offsetWidth;
+        requestAnimationFrame(() => renderTurns(element));
+      }
+      placeLatest.current();
+    };
     let observer: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
       observer = new ResizeObserver(onResize);
@@ -1046,6 +1103,12 @@ export function useConversation(
         measure.current();
       });
   }, []);
+  const shownHere = conversation?.botId === botId;
+  useEffect(() => {
+    if (!shownHere) return;
+    const timer = setTimeout(sizeTurns, SIZE_TURNS_MS);
+    return () => clearTimeout(timer);
+  }, [botId, shownHere, sizeTurns]);
   // One object while nothing in it changes, so the memoized transcript skips a keystroke in the composer.
   const hasEarlier = (conversation?.earlier ?? 0) > 0;
   const complete = conversation?.earlier === 0;

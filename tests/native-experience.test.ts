@@ -583,15 +583,14 @@ it("pages one visible transcript search by UTC, assistant and sequence across ro
     ],
     "native",
   );
-  const prepare = vi.spyOn(store.db, "prepare");
+  const search = vi.spyOn(store.transcripts, "search");
   const page = async (cursor = "") => {
-    prepare.mockClear();
+    search.mockClear();
     const response = await app.inject({ url: "/api/search?q=haystack" + cursor, headers });
     expect(response.statusCode).toBe(200);
     expect(response.body).not.toContain("secret-canary");
-    expect(prepare.mock.calls.filter(([sql]) => sql.includes("transcript_fts MATCH"))).toHaveLength(
-      1,
-    );
+    // One search spans every visible assistant.
+    expect(search).toHaveBeenCalledTimes(1);
     return response.json();
   };
   const one = await page();
@@ -613,12 +612,14 @@ it("rejects a stale search scope before reading transcripts for an archived assi
   const { runtime, store } = await setup();
   const ranch = store.managedBots.getManagedBot("ranch")!;
   store.managedBots.upsertManagedBot({ ...ranch, id: "archived", archivedAt: Date.now() });
-  const prepare = vi.spyOn(store.db, "prepare");
-  await expect(runtime.searchTranscripts(["ranch", "archived"], "haystack")).rejects.toMatchObject({
+  const search = vi.spyOn(store.transcripts, "search");
+  await expect(
+    runtime.searchTranscripts!(["ranch", "archived"], "haystack", undefined, () => true),
+  ).rejects.toMatchObject({
     statusCode: 404,
     code: "assistant_not_found",
   });
-  expect(prepare.mock.calls.some(([sql]) => sql.includes("transcript_fts MATCH"))).toBe(false);
+  expect(search).not.toHaveBeenCalled();
 });
 
 it("paginates equal-time search hits without losing older replies when new ones arrive", async () => {

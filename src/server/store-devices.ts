@@ -181,10 +181,6 @@ export class DeviceRepository {
       .all(userId, now - deviceBeatTtl, now - deviceIdleMs, now, now) as { device_id: string }[];
     return new Set(rows.map((row) => row.device_id));
   }
-  /** Signing out ends that session's activity, and its hold on the device, at once. */
-  endSessionActivity(sessionHash: string) {
-    this.db.prepare("DELETE FROM device_activity WHERE session_hash=?").run(sessionHash);
-  }
   // END device activity
   /** Every registered device in this environment, with the person it belongs to. */
   allNativeDevices(environment: "sandbox" | "production", now = Date.now()) {

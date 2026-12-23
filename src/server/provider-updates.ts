@@ -1,10 +1,12 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { childEnv } from "./child-env.js";
+import { execFileAsync } from "./child-process.js";
 import {
   chmod,
   lstat,
   mkdir,
   mkdtemp,
+  readFile,
   realpath,
   rename,
   rm,
@@ -13,11 +15,8 @@ import {
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { promisify } from "node:util";
 import type { NativeHarnessKind } from "../shared/harness.js";
 import type { ProviderUpdateInfo, ProviderUpdateState } from "../shared/provider-accounts.js";
-
-const execFileAsync = promisify(execFile);
 
 const ANTIGRAVITY_MANIFEST_BASE =
   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
@@ -28,6 +27,13 @@ const PI_NPM_LATEST_URL = "https://registry.npmjs.org/@earendil-works/pi-coding-
 const CHECK_CACHE_TTL_MS = 15 * 60_000;
 const CHECK_TIMEOUT_MS = 4_000;
 const UPDATE_TIMEOUT_MS = 180_000;
+/**
+ * Claude Code links its native binary in an install script, which npm 12 skips unless it is
+ * allowed, while still exiting 0. No other CLI here needs one.
+ */
+const CLAUDE_PACKAGE = "@anthropic-ai/claude-code";
+/** For global installs. npm 10 and 11 accept it too; npm refuses it for a project install. */
+const ALLOW_CLAUDE_SCRIPT = `--allow-scripts=${CLAUDE_PACKAGE}`;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 
@@ -125,9 +131,42 @@ const BINARY_BY_HARNESS: Record<NativeHarnessKind, string> = {
   grok: "grok",
 };
 
+/** Where an installed CLI keeps its packages. Without these an update could not find them. */
+const updaterEnvironment = () =>
+  childEnv({
+    driver: "claude-code",
+    pass: [
+      "BUN_INSTALL",
+      "COREPACK_HOME",
+      "PNPM_HOME",
+      "npm_config_cache",
+      "npm_config_prefix",
+      "npm_config_registry",
+      "npm_config_userconfig",
+      "NPM_CONFIG_CACHE",
+      "NPM_CONFIG_PREFIX",
+      "NPM_CONFIG_REGISTRY",
+      "NPM_CONFIG_USERCONFIG",
+    ],
+  });
+
+/** Allows Claude Code's install script in a `--prefix` install, which takes it from package.json. */
+async function allowClaudeScript(prefixDir: string): Promise<void> {
+  const path = join(prefixDir, "package.json");
+  const manifest = await readFile(path, "utf8").then(
+    (text) => JSON.parse(text) as { allowScripts?: Record<string, boolean> },
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return {} as { allowScripts?: Record<string, boolean> };
+    },
+  );
+  manifest.allowScripts = { ...manifest.allowScripts, [CLAUDE_PACKAGE]: true };
+  await writeFile(path, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
 async function findExecutable(
   binary: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env = updaterEnvironment(),
 ): Promise<string | undefined> {
   try {
     const { stdout } = await execFileAsync("which", [binary], {
@@ -182,8 +221,9 @@ async function detectInstallStrategy(
         resolvedPath,
         ...(isGlobal ? {} : { prefixDir }),
         manualCommand: isGlobal
-          ? "npm install -g @anthropic-ai/claude-code@latest"
-          : `npm install --prefix ${prefixDir} @anthropic-ai/claude-code@latest`,
+          ? `npm install -g ${ALLOW_CLAUDE_SCRIPT} ${CLAUDE_PACKAGE}@latest`
+          : `npm pkg set "allowScripts.${CLAUDE_PACKAGE}=true" --json --prefix ${prefixDir} && ` +
+            `npm install --prefix ${prefixDir} ${CLAUDE_PACKAGE}@latest`,
       };
     }
     return {
@@ -356,7 +396,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
     options.runCommand ??
     (async (command: string, args: string[], opts?: { timeoutMs?: number }) => {
       const { stdout, stderr } = await execFileAsync(command, args, {
-        env: process.env,
+        env: updaterEnvironment(),
         timeout: opts?.timeoutMs ?? UPDATE_TIMEOUT_MS,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
@@ -457,14 +497,15 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
       if (strategy.installKind === "native") {
         await runCommand(strategy.commandPath, ["update"]);
       } else if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
+        await allowClaudeScript(strategy.prefixDir);
         await runCommand("npm", [
           "install",
           "--prefix",
           strategy.prefixDir,
-          "@anthropic-ai/claude-code@latest",
+          `${CLAUDE_PACKAGE}@latest`,
         ]);
       } else {
-        await runCommand("npm", ["install", "-g", "@anthropic-ai/claude-code@latest"]);
+        await runCommand("npm", ["install", "-g", ALLOW_CLAUDE_SCRIPT, `${CLAUDE_PACKAGE}@latest`]);
       }
       const { stdout } = await runCommand(strategy.commandPath, ["--version"], {
         timeoutMs: 10_000,

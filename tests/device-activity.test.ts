@@ -405,9 +405,9 @@ function household(options: { webDevice?: string | null } = {}) {
     clears: [] as { device: string; tags: string[] }[],
   };
   const fail = {
-    web: undefined as unknown,
-    native: undefined as unknown,
-    badge: undefined as unknown,
+    web: undefined as Error | undefined,
+    native: undefined as Error | undefined,
+    badge: undefined as Error | undefined,
   };
   const runtime = fakeRuntime({
     capabilities: async () =>

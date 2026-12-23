@@ -1,0 +1,6 @@
+{
+  "request": "POST /api/sessions/sign-out-others",
+  "response": {
+    "signedOut": 2
+  }
+}

@@ -1,15 +1,12 @@
 import { spawn } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect, Option } from "effect";
+import { Effect, Option, type Scope } from "effect";
 import {
-  cappedBackoff,
   forkPeriodic,
   fromPromise,
   makeJobs,
   makeManagedScope,
-  retryBackoff,
   runPromiseWithSignal,
-  runScoped,
   toPromise,
   withTimeout,
 } from "../src/server/effect-support.js";
@@ -18,6 +15,9 @@ import { acquireProcess } from "../src/server/harness/process-spawn.js";
 afterEach(() => {
   vi.useRealTimers();
 });
+
+const scoped = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>, signal?: AbortSignal) =>
+  runPromiseWithSignal(Effect.scoped(effect), signal);
 
 const isProcessAlive = (pid: number): boolean => {
   try {
@@ -39,10 +39,6 @@ describe("effect support", () => {
     ).rejects.toBe(error);
     const interrupted = new Error("interrupted");
     await expect(toPromise(Effect.interrupt, () => interrupted)).rejects.toBe(interrupted);
-  });
-
-  it("caps the deterministic backoff", () => {
-    expect([1, 2, 3, 6, 20].map((n) => cappedBackoff(n))).toEqual([1000, 2000, 4000, 30000, 30000]);
   });
 
   it("coalesces work, reruns, and drains jobs started during drain", async () => {
@@ -116,7 +112,7 @@ describe("effect support", () => {
     expect(requested).toBe(false);
   });
 
-  describe("ManagedScope and runScoped", () => {
+  describe("ManagedScope and scoped runs", () => {
     it("runs finalizers in reverse acquisition (LIFO) order and makes close idempotent", async () => {
       const order: string[] = [];
       const scope = makeManagedScope();
@@ -158,9 +154,9 @@ describe("effect support", () => {
       expect(order).toEqual(["worker", "runtime", "store"]);
     });
 
-    it("releases acquired resources on normal completion, failure, and abort in runScoped", async () => {
+    it("releases acquired resources on normal completion, failure, and abort of a scoped run", async () => {
       const released: string[] = [];
-      const value = await runScoped(
+      const value = await scoped(
         Effect.gen(function* () {
           const resource = yield* Effect.acquireRelease(Effect.succeed("db-handle"), (r) =>
             Effect.sync(() => {
@@ -181,7 +177,7 @@ describe("effect support", () => {
       released.length = 0;
       const boom = new Error("scoped failure");
       await expect(
-        runScoped(
+        scoped(
           Effect.gen(function* () {
             yield* Effect.acquireRelease(Effect.succeed("session"), (r) =>
               Effect.sync(() => {
@@ -196,7 +192,7 @@ describe("effect support", () => {
 
       released.length = 0;
       const controller = new AbortController();
-      const pending = runScoped(
+      const pending = scoped(
         Effect.gen(function* () {
           yield* Effect.acquireRelease(Effect.succeed("stream"), (r) =>
             Effect.sync(() => {
@@ -205,7 +201,7 @@ describe("effect support", () => {
           );
           return yield* Effect.never;
         }),
-        { signal: controller.signal },
+        controller.signal,
       );
       controller.abort(new Error("caller cancelled"));
       await expect(pending).rejects.toThrow("caller cancelled");
@@ -251,7 +247,7 @@ describe("effect support", () => {
       vi.useFakeTimers();
       let runs = 0;
       const controller = new AbortController();
-      const running = runScoped(
+      const running = scoped(
         Effect.gen(function* () {
           yield* forkPeriodic(
             50,
@@ -262,7 +258,7 @@ describe("effect support", () => {
           );
           return yield* Effect.never;
         }),
-        { signal: controller.signal },
+        controller.signal,
       );
 
       expect(runs).toBe(0);
@@ -297,7 +293,7 @@ describe("effect support", () => {
     });
   });
 
-  describe("withTimeout, retryBackoff, and AbortSignal bridging", () => {
+  describe("withTimeout and AbortSignal bridging", () => {
     it("returns Option.some before deadline and Option.none (interrupting child) on timeout", async () => {
       vi.useFakeTimers();
       const fast = await Effect.runPromise(withTimeout(Effect.succeed(42), "100 millis"));
@@ -327,51 +323,6 @@ describe("effect support", () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it("retries with capped exponential backoff and respects the while predicate", async () => {
-      vi.useFakeTimers();
-      let attempts = 0;
-      const retryPromise = Effect.runPromise(
-        retryBackoff(
-          Effect.suspend(() => {
-            attempts++;
-            if (attempts < 4) return Effect.fail(`transient-${attempts}`);
-            return Effect.succeed("recovered");
-          }),
-          { times: 3, base: "50 millis", factor: 2, cap: "120 millis" },
-        ),
-      );
-
-      // Attempt 1 runs immediately; delays are 50ms, 100ms, 120ms (capped from 200ms).
-      expect(attempts).toBe(1);
-      await vi.advanceTimersByTimeAsync(49);
-      expect(attempts).toBe(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(attempts).toBe(2);
-      await vi.advanceTimersByTimeAsync(100);
-      expect(attempts).toBe(3);
-      await vi.advanceTimersByTimeAsync(119);
-      expect(attempts).toBe(3);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await retryPromise).toBe("recovered");
-      expect(attempts).toBe(4);
-      expect(vi.getTimerCount()).toBe(0);
-
-      // Stops immediately on non-retryable error.
-      let fatalAttempts = 0;
-      await expect(
-        Effect.runPromise(
-          retryBackoff(
-            Effect.suspend(() => {
-              fatalAttempts++;
-              return Effect.fail(new Error("fatal"));
-            }),
-            { times: 5, base: "10 millis", while: (err) => err.message !== "fatal" },
-          ),
-        ),
-      ).rejects.toThrow("fatal");
-      expect(fatalAttempts).toBe(1);
-    });
-
     it("bridges AbortSignal cancellation into Effect fiber interruption and short-circuits already-aborted signals", async () => {
       const preAborted = new AbortController();
       preAborted.abort(new Error("already stopped"));
@@ -395,7 +346,7 @@ describe("effect support", () => {
             new Promise<void>((_resolve, reject) => {
               signal.addEventListener("abort", () => {
                 childSignalAborted = true;
-                reject(signal.reason);
+                reject(signal.reason as Error);
               });
             }),
         ).pipe(
@@ -417,7 +368,7 @@ describe("effect support", () => {
   describe("acquireProcess supervision", () => {
     it("tears down a child process (escalating SIGTERM -> SIGKILL) when its Effect Scope closes", async () => {
       let childPid = 0;
-      await runScoped(
+      await scoped(
         Effect.gen(function* () {
           const proc = yield* acquireProcess(
             () =>

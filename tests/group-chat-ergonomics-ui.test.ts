@@ -125,7 +125,7 @@ describe("GroupChats ergonomics and thread navigation", () => {
     await act(async () => copyBtn.click());
     expect(writeText).toHaveBeenCalledWith("North gate latch is secure now.");
     expect(copyBtn.getAttribute("aria-label")).toBe("Copied");
-    expect(copyBtn.textContent).toContain("Copied");
+    expect(container.textContent).toContain("Copied");
 
     await act(async () => vi.advanceTimersByTimeAsync(2100));
     expect(copyBtn.getAttribute("aria-label")).toBe("Copy message");
@@ -247,6 +247,39 @@ describe("GroupChats ergonomics and thread navigation", () => {
         .click();
     });
     expect(container.querySelector(".group-find-bar")).not.toBeNull();
+  });
+
+  it("finds the words as they read on screen, across every thread", async () => {
+    currentEvents = [
+      {
+        ...baseEvents[0]!,
+        payload: { text: "Swap the north **gate** battery", thread_id: "t-gate" },
+      },
+      ...baseEvents.slice(1),
+    ];
+    await renderGroup();
+    const press = (selector: string) =>
+      act(async () => container.querySelector<HTMLElement>(selector)!.click());
+    await press('button[aria-label="Find in group chat"]');
+    const findInput = container.querySelector<HTMLInputElement>(".group-find-bar input")!;
+    const count = () => container.querySelector(".group-find-bar .find-count")?.textContent;
+    const search = async (query: string) => {
+      await typeInto(findInput, query);
+      await act(async () => vi.advanceTimersByTimeAsync(50));
+    };
+
+    await search("north gate battery");
+    expect(count()).toBe("1 of 1");
+    await search("**");
+    expect(count()).toBe("No matches");
+
+    // A filtered thread does not hide matches in the others.
+    await search("");
+    await press('article[data-event-id="e1"] .group-view-thread');
+    expect(container.querySelector('article[data-event-id="e2"]')).toBeNull();
+    await search("feed delivery");
+    expect(count()).toBe("1 of 1");
+    expect(container.querySelector('article[data-event-id="e2"]')).not.toBeNull();
   });
 
   it("scrolls to and highlights thread root on clicking thread context, and filters to a single thread", async () => {

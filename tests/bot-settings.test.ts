@@ -241,6 +241,8 @@ describe("harness", () => {
     h.serveWrite("PATCH /bots/shared");
     await h.render({ bootstrap: native });
     await click("Behavior");
+    // The harness it runs on is not set up, so Advanced is already open to show why.
+    expect(field()!.closest("details")!.open).toBe(true);
     expect(options()).toEqual([
       ["antigravity", true],
       ["codex", false],
@@ -272,6 +274,9 @@ describe("harness", () => {
       "pi",
     ]);
     expect(field()!.value).toBe("codex");
+    const advanced = field()!.closest("details")!;
+    expect(advanced.querySelector("summary")!.textContent).toBe("Advanced");
+    expect(advanced.open).toBe(false);
     h.serveWrite("POST /bots", { ...bot, id: "ranch-hand", harness: "codex" });
     h.serveWrite("PUT /bots/ranch-hand/avatar");
     await click("Create");
@@ -495,7 +500,7 @@ describe("routines in Automation", () => {
     expect(h.container.querySelector(".routine-card")!.contains(document.activeElement)).toBe(true);
     await click("Edit", h.container.querySelector(".routine-card")!);
     await act(async () => h.container.querySelector<HTMLButtonElement>(".routine-preset")!.click());
-    expect(name().value).toBe("Morning brief");
+    expect(name().value).toBe("Ranch upkeep check");
     expect(document.activeElement).toBe(name());
     expect(editor().querySelectorAll(".routine-preview-control")).toHaveLength(1);
     expect(scroll).toHaveBeenCalledWith({ block: "start" });
@@ -604,6 +609,31 @@ describe("routines in Automation", () => {
     expect(write).toHaveBeenLastCalledWith(
       "/routines/r1",
       expect.objectContaining({ schedule, enabled: false }),
+      "PUT",
+    );
+  });
+
+  it("shows whether a routine may sign in and make changes, and saves the choice", async () => {
+    await h.open();
+    h.serve("/routines", [{ ...morning, allowUnattendedActions: false }]);
+    await click("Automation");
+    await click("Edit", h.container.querySelector(".routine-card")!);
+    const editor = h.container.querySelector(".routine-manager > form")!;
+    const label = [...editor.querySelectorAll("label")].find(
+      (item) => item.textContent?.trim() === "Let this routine sign in and make changes",
+    )!;
+    const box = label.querySelector("input")!;
+    expect(box.checked).toBe(false);
+    const help = editor.querySelector(`[id="${box.getAttribute("aria-describedby")}"]`)!;
+    expect(help.textContent).toContain("only a household administrator can turn this on");
+    await act(async () => box.click());
+    vi.mocked(write).mockResolvedValueOnce(preview);
+    await click("Preview schedule", editor);
+    vi.mocked(write).mockResolvedValueOnce({});
+    await click("Save routine", editor);
+    expect(write).toHaveBeenLastCalledWith(
+      "/routines/r1",
+      expect.objectContaining({ allowUnattendedActions: true }),
       "PUT",
     );
   });

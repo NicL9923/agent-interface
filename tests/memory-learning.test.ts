@@ -6,7 +6,6 @@ import { Roster } from "../src/server/bot-access.js";
 import { loadConfig } from "../src/server/config.js";
 import { errorHandler } from "../src/server/http-error.js";
 import {
-  buildLearningReviewPrompt,
   createMemoryMcpTools,
   PRUNE_INTERVAL_MS,
   pruningDue,
@@ -499,17 +498,18 @@ describe("learning review", () => {
       { op: "create", slug: "next", title: "Next", description: "D", body: "short body here" },
       learning,
     );
-    const prompt = buildLearningReviewPrompt([], [], repo.listSkills("ranch", "active"));
-    expect(prompt).toContain("body cut here");
-    const report = await runLearningReview(repo, "ranch", "t", [], async () =>
-      JSON.stringify({
+    let prompt = "";
+    const report = await runLearningReview(repo, "ranch", "t", [], async (asked) => {
+      prompt = asked;
+      return JSON.stringify({
         memoryOps: [],
         skillOps: [
           { op: "update", slug: "next", body: "replaced", reason: "r" },
           { op: "update", slug: "next", description: "Better.", reason: "r" },
         ],
-      }),
-    );
+      });
+    });
+    expect(prompt).toContain("body cut here");
     expect(report.rejected.map(({ reason }) => reason)).toEqual([
       "Its body was cut in the review, so it can't be replaced whole.",
     ]);

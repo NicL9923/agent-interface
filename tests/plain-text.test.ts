@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { markdownPlain, replyTitle, snippetPlain } from "../src/shared/plain-text";
-import { cpuMs } from "./helpers/cpu-time";
 
 it("reads Markdown as the words a person sees", () => {
   expect(
@@ -87,9 +86,31 @@ it("flattens a search snippet, and escaped line breaks become spaces", () => {
 /** The parser reads at most this many characters of any input (READ_CHARS times two in plain-text.ts). */
 const WINDOW = 2000;
 
-it("reads adversarial text in one pass", () => {
-  // The nested list's leaf sits inside the read window, so it is really parsed that deep. Nesting grows the parse's cost with its square,
-  // so these are 120 deep, not the 498 that fills the window: the test is about where reading stops, and a deeper list only makes it slower.
+/**
+ * A text that hands out its length and slices and nothing else, and records the longest slice taken.
+ * It counts what a reader takes from its input, so no clock is involved: a reader that scans the whole
+ * text, through any other method or a longer slice, fails here whatever the machine's speed.
+ */
+function metered(text: string) {
+  let longest = 0;
+  const value = new Proxy(
+    {},
+    {
+      get(_, key) {
+        if (key === "length") return text.length;
+        if (key !== "slice") throw new Error(`read the whole text through ${String(key)}`);
+        return (start: number, end?: number) => {
+          const part = text.slice(start, end);
+          longest = Math.max(longest, part.length);
+          return part;
+        };
+      },
+    },
+  ) as unknown as string;
+  return { value, longest: () => longest };
+}
+
+it("takes no more than its window from adversarial text of any length", () => {
   const texts = [
     ("- ".repeat(120) + "x\n").padEnd(50_000, "x"),
     ("> ".repeat(120) + "x\n").padEnd(50_000, "x"),
@@ -102,27 +123,24 @@ it("reads adversarial text in one pass", () => {
     "[".repeat(50_000),
     "](".repeat(25_000),
     " ".repeat(50_000) + "x",
+    "\\".repeat(50_000) + "!",
   ];
-  const read = (all: string[]) => () => {
-    for (const text of all) {
-      markdownPlain(text);
-      replyTitle(text);
+  for (const read of [markdownPlain, snippetPlain, replyTitle])
+    for (const text of texts) {
+      const input = metered(text);
+      read(input.value);
+      expect(input.longest()).toBe(WINDOW);
     }
-    snippetPlain("\\".repeat(all[0].length) + "!");
-  };
-  // The work must stop at the window, so 50,000 characters cost what the first 2,000 do. The budget is that ratio, which a slow
-  // machine leaves alone, rather than a number of seconds. A parser handed the whole text is quadratic on these and costs far more.
-  // Three runs of each size are enough to find the least CPU time.
-  const whole = cpuMs(read(texts), 3),
-    window = cpuMs(read(texts.map((text) => text.slice(0, WINDOW))), 3);
-  expect(whole).toBeLessThan(window * 4);
 });
 
 it("parses a list nested as deep as the read window holds without stalling", () => {
-  // The ratio above can't see a slowdown inside the window, so one text that fills it with nesting gets a ceiling of its own.
-  // One parse takes about 185 ms of CPU; 3 s of CPU is a hang, not a slow machine.
+  // The window bounds the input, not the cost of nesting inside it, which grows with its square. One parse takes about
+  // 185 ms of CPU; 3 s of CPU, which a busy machine does not inflate, is a hang.
   const deepest = ("- ".repeat(498) + "x\n").padEnd(WINDOW, "x");
-  expect(cpuMs(() => markdownPlain(deepest), 1)).toBeLessThan(3000);
+  const before = process.cpuUsage();
+  markdownPlain(deepest);
+  const { user, system } = process.cpuUsage(before);
+  expect((user + system) / 1000).toBeLessThan(3000);
 });
 
 it("skips a horizontal rule when titling a reply", () => {
@@ -152,11 +170,4 @@ it("titles a saved reply by the words a person reads first, never a code fence o
   );
   expect(replyTitle("| Item | Aisle |\n|---|---|\n| Milk | Dairy |")).toBe("Item · Aisle");
   expect(replyTitle("Call `__init__` first")).toBe("Call __init__ first");
-  // A long line of dashes is read once.
-  const line = "-".repeat(5_000) + " status";
-  // One title takes about a millisecond, too little to measure alone, so each run reads it 40 times.
-  const titles = (text: string) => () => {
-    for (let n = 0; n < 40; n++) replyTitle(text);
-  };
-  expect(cpuMs(titles(line), 3)).toBeLessThan(cpuMs(titles(line.slice(0, WINDOW)), 3) * 4);
 });

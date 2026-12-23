@@ -6,9 +6,10 @@
       {
         "id": "mac_contractFixtureDevice",
         "name": "Household MacBook",
+        "availableVersion": "1.0",
         "model": "Mac16,7",
         "osVersion": "27.0.1",
-        "appVersion": "1.0",
+        "appVersion": "0.9",
         "createdAt": "2026-10-01T12:00:00.000Z",
         "lastSeenAt": "2026-10-01T12:00:00.000Z",
         "online": false,

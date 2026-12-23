@@ -1,0 +1,11 @@
+[Unit]
+Description=WildBots outage check
+
+[Service]
+Type=oneshot
+WorkingDirectory=@APP_BASE@/current
+ExecStart=@NODE@ @APP_BASE@/current/.agents/tools/watch-app.mjs --env @APP_BASE@/shared/app.env --env @APP_BASE@/shared/alerts.env
+TimeoutStartSec=4min
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes

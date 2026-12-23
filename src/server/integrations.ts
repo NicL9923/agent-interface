@@ -84,6 +84,7 @@ export async function installIntegrationsRoutes(
       (await request({
         operation: "list",
         profile: selectedProfile,
+        canManageHousehold: options.canManage(req),
         ...(refresh === "1" ? { refresh: true } : {}),
       })) as IntegrationCatalog,
       req,
@@ -154,6 +155,8 @@ export async function installIntegrationsRoutes(
           token: z.string().min(1).max(20000).optional(),
           scope: scope.optional(),
           oauthScopes: z.string().max(1000).optional(),
+          clientId: z.string().max(500).optional(),
+          clientSecret: z.string().max(2000).optional(),
         })
         .strict(),
     },
@@ -178,6 +181,7 @@ export async function installIntegrationsRoutes(
     return request({
       operation: "flow",
       profile: selectedProfile,
+      canManageHousehold: options.canManage(req),
       flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
         .flowId,
     }) as Promise<IntegrationFlow>;
@@ -204,6 +208,7 @@ export async function installIntegrationsRoutes(
       return request({
         operation: "callback",
         ...input,
+        canManageHousehold: options.canManage(req),
         flowId: z.object({ flowId: z.string().regex(/^[A-Za-z0-9_-]{20,128}$/) }).parse(req.params)
           .flowId,
       }) as Promise<IntegrationFlow>;
@@ -227,6 +232,8 @@ export async function installIntegrationsRoutes(
     const result = (await request({
       operation: "callback",
       profile: "default",
+      // Nobody is signed in here: the flow's one-time state is its authority.
+      canManageHousehold: false,
       callbackUrl: `${options.origin}/integrations/mcp/callback?${params}`,
     })) as IntegrationFlow;
     const approved = result?.status === "approved";

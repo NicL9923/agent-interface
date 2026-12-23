@@ -5,6 +5,7 @@ import {
   type Capability,
   type ConversationListener,
   type FileRef,
+  type MessageOrigin,
   type HarnessOption,
   type RealtimeSessionInput,
   type Runtime,
@@ -15,6 +16,7 @@ import type { HarnessFallbackConfig } from "../config.js";
 import type { FileSigner } from "../file-signer.js";
 import type { Log } from "../logging.js";
 import type { SecretInputOutcome } from "../mcp/wildbots-mcp.js";
+import type { SharedSignInAdmin } from "../shared-sign-in.js";
 import type { Store } from "../store.js";
 import { createBotManager } from "./bot-manager.js";
 import { publicMessage, readConversationHistory } from "./conversation-history.js";
@@ -35,10 +37,13 @@ import { createNativeRoutinesService } from "./native-routines.js";
 import {
   createNativeVaultService,
   type CodeInputOutcome,
+  type CodeInputRequest,
   type LoginInputOutcome,
 } from "./native-vault.js";
 import { createPromptBuilder, listOwnerPersonalBots } from "./prompt-builder.js";
+import { quietLog } from "../logging.js";
 import { createStageLogger } from "./runtime-log.js";
+import { createTurnFailures, type TurnFailure } from "./turn-failure.js";
 import {
   DEFAULT_IDLE_SESSION_TTL_MS,
   DEFAULT_MAX_IDLE_SESSIONS,
@@ -81,7 +86,10 @@ export interface HarnessRuntimeOptions {
   files: FileSigner;
   defaultMcpServers?: (bot: ManagedBotRecord) => HarnessMcpServerSpec[];
   contextFraction?: number;
-  /** How long one round of harness probes stays cached for `status()` and `harnessOptions()`. Default 30s. */
+  /**
+   * How long one round of harness probes stays fresh. Older answers are still served at once by
+   * `status()` and `harnessOptions()` while a new round runs. Default 30s; 0 disables the cache.
+   */
   probeTtlMs?: number;
   /** Clock for probe caching and idle session reaping. Defaults to `Date.now`. */
   now?: () => number;
@@ -111,12 +119,17 @@ export interface HarnessRuntimeOptions {
     | ((onHandoffChanged: (botId: string) => void) => NativeComputerService);
   /** Optional dedicated Unix user (e.g. `wildbots-shared`) defaulted for shared bots when opted in. */
   sharedOsUser?: string;
+  memberOsUsers?: Readonly<Record<string, string>>;
+  /** Opens the shared assistants' sign-in to household administrators in the model pickers. */
+  administersSharedSignIn?: SharedSignInAdmin;
   /** Whether image generation (`image_generate`) is configured on this server. Default false. */
   imageGenerationAvailable?: boolean;
   /** Optional metering hook invoked once per completed/aborted turn that reported token usage. */
   onTurnUsage?: (entry: HarnessTurnUsage) => void;
   /** Optional structured logger (Pino-compatible) for background maintenance, metering, warming, and shutdown. */
   log?: Log;
+  /** Hears each attempt a provider refused for its sign-in, so the account can be checked again. */
+  onAuthFailure?: (failure: TurnFailure) => void;
 }
 
 const DEFAULT_GROUP_SESSION_IDLE_TTL_MS = 2 * 60_000;
@@ -142,8 +155,11 @@ export function createHarnessRuntime({
   voice,
   computer,
   sharedOsUser,
+  memberOsUsers,
+  administersSharedSignIn,
   imageGenerationAvailable = false,
   onTurnUsage,
+  onAuthFailure,
   log,
 }: HarnessRuntimeOptions) {
   let defaultMcpServerProvider = defaultMcpServers;
@@ -254,6 +270,7 @@ export function createHarnessRuntime({
     drivers,
     authRoot: workspaceFiles.authRoot,
     sharedOsUser,
+    memberOsUsers,
     fallback,
     fallbackCooldownMs,
     clock,
@@ -276,6 +293,7 @@ export function createHarnessRuntime({
     pickCredential: launchPolicy.pickCredential,
     resolveCredentialEnv: launchPolicy.resolveCredentialEnv,
     rosterChanged,
+    administersSharedSignIn,
   });
 
   const promptBuilder = createPromptBuilder({
@@ -304,10 +322,11 @@ export function createHarnessRuntime({
 
   async function prepareMcpServersFor(
     bot: ManagedBotRecord,
-    enabledNames: readonly string[] = bot.enabledMcpServers,
+    { mayAct }: { mayAct: boolean },
   ): Promise<HarnessMcpServerSpec[]> {
-    const allowed = new Set(enabledNames);
-    const custom = await nativeIntegrations.prepareMcpServersForBot(bot.id, enabledNames);
+    const allowed = new Set(bot.enabledMcpServers);
+    const enabled = await nativeIntegrations.prepareMcpServersForBot(bot.id, bot.enabledMcpServers);
+    const custom = mayAct ? enabled : await nativeIntegrations.readOnlyServers(enabled);
     return dedupeMcpServers([
       ...defaultMcpServerProvider(bot).filter(({ name }) => allowed.has(name)),
       ...custom,
@@ -338,8 +357,9 @@ export function createHarnessRuntime({
     isDeleting: (botId) => deleting.has(botId),
     getBot,
     driverFor: launchPolicy.driverFor,
+    // Maintenance runs with nobody present, so it keeps the default: it may not act.
     runOneShotPrompt: (bot, prefix, promptText, signal) =>
-      turnEngine.runOneShotPrompt(bot, prefix, promptText, signal),
+      turnEngine.runOneShotPrompt(bot, "learning", prefix, promptText, signal),
     logStage,
   });
 
@@ -367,15 +387,21 @@ export function createHarnessRuntime({
     rosterChanged,
     onTurnUsage,
     logStage,
+    failures: createTurnFailures({
+      log: log ?? quietLog,
+      redact: (botId, text) => store.secrets.redactForBot(botId, text),
+      onAuthFailure,
+    }),
   });
 
   const nativeGroups = createNativeGroupAdapter({
     store,
-    executeTurn: (bot, prompt, signal, roomId) =>
-      turnEngine.runGroupPrompt(roomId, bot, prompt, signal),
+    executeTurn: (bot, prompt, signal, roomId, mayAct, observe, runId, continuation) =>
+      turnEngine.runGroupPrompt(roomId, bot, prompt, signal, mayAct, observe, runId, continuation),
   });
 
   const nativeRoutines = createNativeRoutinesService({
+    log: log ?? quietLog,
     store,
     runtimeId,
     assertOpen,
@@ -449,8 +475,8 @@ export function createHarnessRuntime({
     signal: AbortSignal,
   ): Promise<SecretInputOutcome> {
     assertOpen();
-    const { epoch, sessionId } = secureSessionContext(input.botId);
-    return nativeVault.requestSecret({ ...input, epoch, sessionId }, signal);
+    const { epoch, sessionId, requestedBy } = secureSessionContext(input.botId);
+    return nativeVault.requestSecret({ ...input, epoch, sessionId, requestedBy }, signal);
   }
 
   function requestLogin(
@@ -463,12 +489,12 @@ export function createHarnessRuntime({
   }
 
   function requestCode(
-    input: { botId: string; site?: string; hint?: string },
+    input: CodeInputRequest & { botId: string },
     signal: AbortSignal,
   ): Promise<CodeInputOutcome> {
     assertOpen();
-    const { epoch, sessionId } = secureSessionContext(input.botId);
-    return nativeVault.requestCode({ ...input, epoch, sessionId }, signal);
+    const { epoch, sessionId, requestedBy } = secureSessionContext(input.botId);
+    return nativeVault.requestCode({ ...input, epoch, sessionId, requestedBy }, signal);
   }
 
   function setDefaultMcpServers(provider: (bot: ManagedBotRecord) => HarnessMcpServerSpec[]) {
@@ -476,10 +502,10 @@ export function createHarnessRuntime({
     defaultMcpServerProvider = provider;
   }
 
-  async function currentStatus() {
+  async function currentStatus(probes = modelCatalog.probeAll) {
     if (closed) return { connected: false, code: "closed" as const };
     if (!registered.length) return { connected: false, code: "not_configured" as const };
-    const results = await modelCatalog.probeAll();
+    const results = await probes();
     return closed
       ? { connected: false, code: "closed" as const }
       : {
@@ -492,11 +518,8 @@ export function createHarnessRuntime({
   }
 
   const runtime = {
-    status: currentStatus,
-    reconnect() {
-      modelCatalog.clearProbeCache();
-      return currentStatus();
-    },
+    status: () => currentStatus(),
+    reconnect: () => currentStatus(modelCatalog.reprobe),
     harnessOptions(): Promise<HarnessOption[]> {
       return modelCatalog.probeAll();
     },
@@ -561,7 +584,11 @@ export function createHarnessRuntime({
         : [];
       const attention =
         questionPending.length || securePending.length || handoffPending.length
-          ? [...questionPending, ...securePending, ...handoffPending]
+          ? [...questionPending, ...securePending, ...handoffPending].map((request) => ({
+              ...request,
+              // What a hand-off's turn asks for is read by the same rule as what it says.
+              ...(current?.handoffOrigin && { origin: current.handoffOrigin }),
+            }))
           : current
             ? []
             : undefined;
@@ -589,6 +616,7 @@ export function createHarnessRuntime({
     lookupSubmission: submissions.lookupSubmission,
     steer: submissions.steer,
     answerRequest: submissions.answerRequest,
+    sendQueued: submissions.sendQueued,
     stop: submissions.stop,
     watch(botId, listener) {
       const listeners = watching.get(botId) ?? new Set<ConversationListener>();
@@ -660,14 +688,14 @@ export function createHarnessRuntime({
       assertOpen();
       return nativeExperience(input);
     },
-    async searchTranscripts(botIds, query, before?) {
+    async searchTranscripts(botIds, query, before, readable) {
       assertOpen();
       const scope = new Set(botIds);
       const bots = store.managedBots
         .listRosterBots()
         .filter((bot) => scope.has(bot.id) && availableBot(bot));
       if (bots.length !== scope.size) throw missingBot();
-      return searchNativeTranscripts(store, bots, query, before);
+      return searchNativeTranscripts(store, bots, query, before, readable);
     },
     requestSecret,
     requestLogin,
@@ -685,8 +713,8 @@ export function createHarnessRuntime({
           ...(resolvedComputer.enabled
             ? {
                 connectComputerDisplay: (
-                  attachment: Parameters<NativeComputerService["connectComputerDisplay"]>[0],
-                ) => resolvedComputer.connectComputerDisplay(attachment),
+                  ...args: Parameters<NativeComputerService["connectComputerDisplay"]>
+                ) => resolvedComputer.connectComputerDisplay(...args),
               }
             : {}),
         }
@@ -722,6 +750,9 @@ export function createHarnessRuntime({
       return trackPreparation(botId, work());
     },
     recordArtifact: turnEngine.recordArtifact,
+    turnRunning({ botId, sessionKey }: { botId: string; sessionKey?: string }) {
+      return sessionKey !== undefined && turnEngine.toolTurn(botId, sessionKey) !== undefined;
+    },
     recordToolDispatch(botId: string, sessionKey: string) {
       const turn = turnEngine.toolTurn(botId, sessionKey);
       if (turn) turn.toolDispatched = true;
@@ -734,7 +765,24 @@ export function createHarnessRuntime({
       const prompts = turn.messages.filter((message) => message.role === "user");
       if (prompts.length === 1 && prompts[0].sender) return prompts[0].id;
     },
-    start: submissions.start,
+    /** The hand-off the calling session's turn answers, or nothing for any other turn. */
+    turnOrigin: (botId: string, sessionKey: string | undefined) => {
+      const turn = turnEngine.toolTurn(botId, sessionKey);
+      return turn && "handoffOrigin" in turn ? turn.handoffOrigin : undefined;
+    },
+    turnRequester: (botId: string, sessionKey: string) => {
+      // Only a turn answering one member's own messages speaks for them.
+      const turn = turnEngine.toolTurn(botId, sessionKey);
+      if (!turn) return;
+      // A group round speaks for the member whose message started it.
+      if (!("messages" in turn)) return turn.requester;
+      if (turn.steering) return;
+      const senders = new Set(
+        turn.messages.filter((message) => message.role === "user").map((m) => m.sender?.id),
+      );
+      if (senders.size === 1) return [...senders][0];
+    },
+    start,
     close() {
       return (closing ??= (async () => {
         closed = true;
@@ -745,6 +793,8 @@ export function createHarnessRuntime({
         for (const bot of store.managedBots.listManagedBots()) {
           const turn = turnEngine.active(bot.id);
           if (turn) turnEngine.finish(turn, "interrupted", "The harness runtime closed.");
+          // A turn still waiting to be saved gets one last try.
+          else if (getBot(bot.id)) turnEngine.saveOutcome(bot.id);
         }
         const results = await Promise.allSettled([
           nativeRoutines.stop(),
@@ -777,6 +827,7 @@ export function createHarnessRuntime({
       sourceSessionKey?: string;
       targetBotId: string;
       message: string;
+      mayAct?: boolean;
     }): Promise<void>;
     requestSecret(
       input: { botId: string; name: string; prompt: string },
@@ -787,14 +838,17 @@ export function createHarnessRuntime({
       signal: AbortSignal,
     ): Promise<LoginInputOutcome>;
     requestCode(
-      input: { botId: string; site?: string; hint?: string },
+      input: CodeInputRequest & { botId: string },
       signal: AbortSignal,
     ): Promise<CodeInputOutcome>;
     setDefaultMcpServers(provider: (bot: ManagedBotRecord) => HarnessMcpServerSpec[]): void;
     workspaceDirFor(botId: string): Promise<string>;
     trackBotWork<T>(botId: string, work: () => Promise<T>): Promise<T>;
+    turnRunning(context: { botId: string; sessionKey?: string }): boolean;
     recordToolDispatch(botId: string, sessionKey: string): void;
     taskSourceMessageId(botId: string, sessionKey: string): string | undefined;
+    turnRequester(botId: string, sessionKey: string): string | undefined;
+    turnOrigin(botId: string, sessionKey: string | undefined): MessageOrigin | undefined;
     recordArtifact(input: {
       botId: string;
       sessionKey?: string;
@@ -815,7 +869,13 @@ export function createHarnessRuntime({
     now: clock,
   });
 
-  if (autoStart) submissions.start();
+  /** Recovers what the last exit cut off, then lets queued work and routines run. */
+  function start() {
+    nativeGroups.reportInterrupted();
+    return submissions.start();
+  }
+
+  if (autoStart) start();
   return runtime;
 }
 

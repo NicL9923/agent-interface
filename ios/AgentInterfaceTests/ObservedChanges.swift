@@ -11,7 +11,7 @@ extension AppStore {
       "host": \.host, "api": \.api, "bootstrap": \.bootstrap, "scope": \.scope, "additions": \.additions,
       "haptic": \.haptic, "keyboardCommand": \.keyboardCommand, "searchFocusPending": \.searchFocusPending,
       "conversation": \.conversation, "transcript": \.transcript, "turns": \.turns, "replyFiles": \.replyFiles, "draftRevisions": \.draftRevisions, "echoes": \.echoes, "ownRows": \.ownRows,
-      "selectedBotId": \.selectedBotId, "routineResult": \.routineResult, "todayRequest": \.todayRequest, "searchRequest": \.searchRequest, "savedRequest": \.savedRequest, "openGroupRoomId": \.openGroupRoomId, "listenRequest": \.listenRequest, "focus": \.focus,
+      "selectedBotId": \.selectedBotId, "routineResult": \.routineResult, "todayRequest": \.todayRequest, "searchRequest": \.searchRequest, "savedRequest": \.savedRequest, "automationsRequest": \.automationsRequest, "outputsRequest": \.outputsRequest, "listsRequest": \.listsRequest, "modelAccountsRequested": \.modelAccountsRequested, "openGroupRoomId": \.openGroupRoomId, "listenRequest": \.listenRequest, "focus": \.focus,
       "draft": \.draft, "draftReady": \.draftReady, "submissions": \.submissions, "brainDumpDrafts": \.brainDumpDrafts,
       "error": \.error, "notice": \.notice, "leftBotId": \.leftBotId, "signingIn": \.signingIn, "loading": \.loading,
       "appUnavailable": \.appUnavailable, "interruptionReviewed": \.interruptionReviewed,
@@ -35,6 +35,10 @@ extension AppStore {
       // Narrow reads of the open conversation, so a streamed reply re-renders only the transcript.
       "waitingPlaceholder": \.waitingPlaceholder, "pendingDecisionCount": \.pendingDecisionCount,
       "lastVisibleMessageId": \.lastVisibleMessageId,
+      // The queue panel reads again when this rises.
+      "queueNotices": \.queueNotices,
+      // The launch screen waits on this until the device is first unlocked.
+      "awaitingUnlock": \.awaitingUnlock,
     ]
   }
   /// The names of the stored properties the Observation macro tracks, read from the backing storage it generates.

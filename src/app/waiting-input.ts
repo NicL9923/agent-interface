@@ -1,18 +1,16 @@
 import { useSyncExternalStore } from "react";
 import type { AttentionRequest, Conversation } from "../shared/types";
+import { secureRequester } from "../shared/vault";
 import { onAccountEnd } from "./account-epoch";
 
 /**
  * Whether a message this person sends closes the request, so the assistant reads it instead.
- * The server leaves a login the assistant asked for by address with the member whose task asked;
- * anyone else's message waits until they answer or cancel it.
+ * The server leaves a code, or a login the assistant asked for by address, with the member whose
+ * task asked; anyone else's message waits until they answer or cancel it.
  */
 export function messageCloses(request: AttentionRequest, userId: string) {
   if (request.kind === "official") return false;
-  const requester =
-    request.secure?.method === "vault.save_login"
-      ? request.secure.explicit?.requestedBy
-      : undefined;
+  const requester = secureRequester(request.secure);
   return !requester || requester.id === userId;
 }
 
@@ -21,13 +19,7 @@ export function waitingPlaceholder(conversation: Conversation | undefined | null
   if (conversation?.activity.state !== "blocked") return undefined;
   const requests = conversation.attention ?? [];
   if (requests.some((request) => messageCloses(request, userId))) return "Or reply here instead…";
-  const owner = requests
-    .map((request) =>
-      request.secure?.method === "vault.save_login"
-        ? request.secure.explicit?.requestedBy
-        : undefined,
-    )
-    .find(Boolean);
+  const owner = requests.map((request) => secureRequester(request.secure)).find(Boolean);
   return owner ? `Your message waits for ${owner.name ?? "the person who asked"}…` : undefined;
 }
 

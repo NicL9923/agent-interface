@@ -79,6 +79,7 @@ function runtimeDouble() {
     },
     lookupSubmission: async () => null,
     answerRequest: async () => {},
+    sendQueued: async () => {},
     upload: async () => ({ id: "file", name: "test", mime: "text/plain" }),
     download: async () => ({
       body: new Blob(["hello"]).stream(),

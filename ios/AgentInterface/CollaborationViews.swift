@@ -6,7 +6,7 @@ struct RoutineResultDestination: Identifiable {
 }
 struct RoutineResultRow: Decodable, Identifiable {
   var id: String; var title: String; var startedAt: String?; var preview: String?; var previewOnly: Bool
-  var status: String?; var skipReason: String?; var nextRunAt: String?
+  var status: String?; var skipReason: String?; var nextRunAt: String?; var failedRooms: [FailedRoom]?
 }
 struct RoutineOutput: Decodable { var messages: [Message]; var previewOnly: Bool }
 struct RoutineResultsView: View {
@@ -45,8 +45,11 @@ struct RoutineResultsView: View {
           }
         }
       }
-      if let row = rows.first(where: { $0.id == selected }), row.status == "skipped" {
-        Section("Skipped") {
+      if let rooms = RoutineRunRules.failedRoomsText(rows.first(where: { $0.id == selected })?.failedRooms) {
+        Section { Text(rooms) }
+      }
+      if let row = rows.first(where: { $0.id == selected }), row.status == "skipped" || row.status == "missed" {
+        Section(row.status == "missed" ? "Didn't run" : "Skipped") {
           if let reason = row.skipReason { Text(reason) }
           if let next = row.nextRunAt { Text("Next run \(When.format(next, inline: true, relative: false))") }
         }

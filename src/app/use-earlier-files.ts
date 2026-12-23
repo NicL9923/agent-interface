@@ -4,7 +4,7 @@ import { onAccountEnd } from "./account-epoch";
 import type { EarlierFiles } from "../shared/history";
 
 type Entry = { messages?: EarlierFiles["messages"]; failed?: boolean };
-// One read per assistant, session and window start, shared by the reply chips and the Artifacts panel
+// One read per assistant, session and window start, shared by the reply chips and the Outputs panel
 // so both attribute files from the same history. A few windows are kept; older ones are read again.
 const cache = new Map<string, Entry>();
 const listeners = new Set<() => void>();

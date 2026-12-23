@@ -156,8 +156,8 @@
       {
         "id": "sr_0000000000000001",
         "kind": "secure",
-        "title": "Save login for Grocer",
-        "detail": "Save the grocery login",
+        "title": "Save login for grocer.example.test",
+        "detail": "Enter your sign-in for grocer.example.test. WildBots fills the password only on that website.",
         "secure": {
           "epoch": "00000000-0000-4000-8000-000000000003",
           "sessionId": "00000000-0000-4000-8000-000000000004",
@@ -178,14 +178,20 @@
       {
         "id": "sr_0000000000000002",
         "kind": "secure",
-        "title": "Verification code for Grocer",
-        "detail": "Sent to the family phone",
+        "title": "Verification code for grocer.example",
+        "detail": "Enter the one-time code for grocer.example. WildBots enters it only on that website.",
         "secure": {
           "epoch": "00000000-0000-4000-8000-000000000003",
           "sessionId": "00000000-0000-4000-8000-000000000004",
           "method": "vault.code",
-          "site": "Grocer",
-          "hint": "Sent to the family phone"
+          "origin": "https://grocer.example",
+          "site": "grocer.example",
+          "description": "Grocer",
+          "hint": "Sent to the family phone",
+          "requestedBy": {
+            "id": "local-one",
+            "name": "Local member one"
+          }
         }
       },
       {
@@ -198,7 +204,11 @@
           "sessionId": "00000000-0000-4000-8000-000000000004",
           "method": "secret",
           "envVar": "GROCER_API_KEY",
-          "prompt": "Grocer API key"
+          "prompt": "Grocer API key",
+          "requestedBy": {
+            "id": "local-one",
+            "name": "Local member one"
+          }
         }
       }
     ],

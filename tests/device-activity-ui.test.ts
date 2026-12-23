@@ -153,7 +153,11 @@ it("keeps the inactive report alive after the page hides and tolerates a failed 
   await act(async () => document.dispatchEvent(new Event("visibilitychange")));
   expect(vi.mocked(write).mock.calls.at(-1)).toEqual([
     "/devices/activity",
-    { deviceId: deviceId(), state: "inactive" },
+    {
+      deviceId: deviceId(),
+      state: "inactive",
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    },
     "PUT",
     { keepalive: true },
   ]);

@@ -7,6 +7,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { pinnedBun } from "./helpers/pinned-bun";
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -17,39 +18,53 @@ const host = "127.0.0.1";
 // The one Bun pin, shared with CI and deploy.
 const bunVersion = readFileSync(join(root, ".bun-version"), "utf8").trim();
 
-it("reports how to install Bun when the build cannot find it on PATH", async () => {
-  await expect(
-    run(process.execPath, [build], { cwd: root, env: { PATH: "" }, timeout: 5_000 }),
-  ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Bun is missing from PATH") });
+/** An environment in which only `path` can supply a Bun: empty home, no override, no download. */
+const onlyBunsOn = (path: string, home: string) => ({
+  ...process.env,
+  PATH: path,
+  HOME: home,
+  XDG_CACHE_HOME: join(home, ".cache"),
+  WILDBOTS_BUN: "",
+  WILDBOTS_BUN_CACHE: "",
+  WILDBOTS_BUN_DOWNLOAD: "0",
 });
 
-it("fails loudly when Bun version mismatches .bun-version without wiping dist/server", async () => {
-  const release = await mkdtemp(join(root, "node_modules", ".wildbots-bun-ver-"));
-  const fakeBin = join(release, "bin");
+/** A release directory with just what the build script needs. */
+async function buildRelease(name: string) {
+  const release = await mkdtemp(join(root, "node_modules", name));
+  await mkdir(join(release, "scripts"), { recursive: true });
+  await mkdir(join(release, "dist", "server"), { recursive: true });
+  await Promise.all(
+    [build, "scripts/ascii-bundle.mjs", "scripts/pinned-bun.mjs", ".bun-version"].map((file) =>
+      cp(join(root, file), join(release, file)),
+    ),
+  );
+  return release;
+}
+
+async function fakeBun(release: string, folder: string, script: string) {
+  await mkdir(join(release, folder), { recursive: true });
+  writeFileSync(join(release, folder, "bun"), `#!/bin/sh\n${script}\n`);
+  chmodSync(join(release, folder, "bun"), 0o755);
+  return join(release, folder);
+}
+
+it("says which Bun it needs and which it found when the pinned one is unavailable", async () => {
+  const release = await buildRelease(".wildbots-bun-ver-");
   try {
-    await mkdir(join(release, "scripts"), { recursive: true });
-    await mkdir(join(release, "dist", "server"), { recursive: true });
-    await mkdir(fakeBin, { recursive: true });
-    await Promise.all([
-      cp(join(root, build), join(release, build)),
-      cp(join(root, "scripts/ascii-bundle.mjs"), join(release, "scripts/ascii-bundle.mjs")),
-      cp(join(root, ".bun-version"), join(release, ".bun-version")),
-    ]);
     await writeFile(join(release, "dist", "server", "keep.js"), "ok");
-    const fakeBun = join(fakeBin, "bun");
-    writeFileSync(fakeBun, '#!/bin/sh\necho "0.0.1"\n');
-    chmodSync(fakeBun, 0o755);
+    const other = await fakeBun(release, "other", 'echo "0.0.1"');
 
     await expect(
       run(process.execPath, [build], {
         cwd: release,
-        env: { ...process.env, PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}` },
+        env: onlyBunsOn(other, release),
         timeout: 5_000,
       }),
     ).rejects.toMatchObject({
       code: 1,
       stderr: expect.stringContaining(
-        `Expected Bun ${bunVersion} (from .bun-version), found 0.0.1.`,
+        `Bun ${bunVersion} (from .bun-version) is not installed. PATH has Bun 0.0.1`,
       ),
     });
     expect(await readFile(join(release, "dist", "server", "keep.js"), "utf8")).toBe("ok");
@@ -58,37 +73,28 @@ it("fails loudly when Bun version mismatches .bun-version without wiping dist/se
   }
 });
 
-it("cleans stale dist/server files before running bun build", async () => {
-  const release = await mkdtemp(join(root, "node_modules", ".wildbots-bun-clean-"));
-  const fakeBin = join(release, "bin");
+it("cleans stale dist/server files and builds with the pinned Bun, not the first on PATH", async () => {
+  const release = await buildRelease(".wildbots-bun-clean-");
   try {
-    await mkdir(join(release, "scripts"), { recursive: true });
-    await mkdir(join(release, "dist", "server"), { recursive: true });
-    await mkdir(fakeBin, { recursive: true });
-    await Promise.all([
-      cp(join(root, build), join(release, build)),
-      cp(join(root, "scripts/ascii-bundle.mjs"), join(release, "scripts/ascii-bundle.mjs")),
-      cp(join(root, ".bun-version"), join(release, ".bun-version")),
-    ]);
     await writeFile(join(release, "dist", "server", "stale.js"), "old");
     await writeFile(join(release, "dist", "server", "stale.js.map"), "{}");
-    const fakeBun = join(fakeBin, "bun");
-    writeFileSync(
-      fakeBun,
-      `#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "${bunVersion}"
-  exit 0
-fi
-mkdir -p dist/server
-printf 'export const ok = 1;\\n' > dist/server/index.js
-`,
+    const other = await fakeBun(
+      release,
+      "other",
+      '[ "$1" = "--version" ] && echo "0.0.1" && exit 0; exit 9',
     );
-    chmodSync(fakeBun, 0o755);
+    const pinned = await fakeBun(
+      release,
+      "pinned",
+      `[ "$1" = "--version" ] && echo "${bunVersion}" && exit 0
+mkdir -p dist/server
+printf 'export const ok = 1;\\n' > dist/server/index.js`,
+    );
 
     await run(process.execPath, [build], {
       cwd: release,
-      env: { ...process.env, PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}` },
+      // /bin and /usr/bin for the fake's own `mkdir`, after the fakes.
+      env: onlyBunsOn([other, pinned, "/usr/bin", "/bin"].join(delimiter), release),
       timeout: 5_000,
     });
     await expect(
@@ -167,14 +173,7 @@ it(
   "builds and starts the systemd server bundle under the pinned Bun",
   { timeout: 25_000 },
   async ({ skip }) => {
-    const { stdout } = await run("bun", ["--no-env-file", "-p", "process.execPath"], {
-      cwd: root,
-      timeout: 5_000,
-    }).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") skip("Bun is absent from PATH");
-      throw error;
-    });
-    const bun = stdout.trim();
+    const bun = await pinnedBun(skip);
     // Each run gets its own dist and database. Bun resolves dependencies from the worktree's pnpm install.
     const release = await mkdtemp(join(root, "node_modules", ".wildbots-bun-"));
     try {
@@ -182,8 +181,15 @@ it(
       await Promise.all([
         cp(join(root, build), join(release, build)),
         cp(join(root, "scripts/ascii-bundle.mjs"), join(release, "scripts/ascii-bundle.mjs")),
+        cp(join(root, "scripts/pinned-bun.mjs"), join(release, "scripts/pinned-bun.mjs")),
         cp(join(root, check), join(release, check)),
         cp(join(root, "src"), join(release, "src"), { recursive: true }),
+        cp(join(root, "mac/version.json"), join(release, "mac/version.json")),
+        // The server shares its account rule with the root isolation tool.
+        cp(
+          join(root, ".agents/tools/assistant-account.mjs"),
+          join(release, ".agents/tools/assistant-account.mjs"),
+        ),
         cp(join(root, ".bun-version"), join(release, ".bun-version")),
         cp(join(root, "package.json"), join(release, "package.json")),
         cp(join(root, "tsconfig.json"), join(release, "tsconfig.json")),
@@ -197,14 +203,19 @@ it(
       await expect(preflight(join(release, "missing-bun"))).rejects.toMatchObject({
         stderr: expect.stringContaining("Cannot run Bun at "),
       });
-      await expect(preflight(process.execPath)).rejects.toMatchObject({
+      const otherBun = await fakeBun(release, "other", 'echo "0.0.1"');
+      await expect(preflight(join(otherBun, "bun"))).rejects.toMatchObject({
         stderr: expect.stringContaining(`Expected Bun ${bunVersion}`),
       });
       await expect(preflight(bun)).rejects.toMatchObject({
         stderr: expect.stringContaining("Run pnpm run build:server:bun."),
       });
 
-      await run(process.execPath, [build], { cwd: release, timeout: 10_000 });
+      await run(process.execPath, [build], {
+        cwd: release,
+        env: { ...process.env, WILDBOTS_BUN: bun },
+        timeout: 10_000,
+      });
       expect(
         (
           await run(process.execPath, [check, "--server-only", bun], {

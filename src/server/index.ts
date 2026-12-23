@@ -26,6 +26,7 @@ const { app, directRoutes, macs } = await createApp(
     store,
     probeHarnesses: server.probeHarnesses,
     providerAccounts: server.providerAccounts,
+    google: server.google,
     closeServices: () => server.close(),
   },
 );

@@ -1,0 +1,50 @@
+{
+  "request": "GET /api/lists",
+  "response": {
+    "lists": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Costco",
+        "items": [
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "text": "Paper towels",
+            "addedBy": {
+              "person": "Local member one"
+            },
+            "addedAt": "2026-10-01T12:00:00.000Z",
+            "checked": {
+              "by": {
+                "person": "Local member one"
+              },
+              "at": "2026-10-01T12:00:00.000Z"
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "text": "Coffee",
+            "addedBy": {
+              "person": "Local member one"
+            },
+            "addedAt": "2026-10-01T12:00:00.000Z",
+            "checked": {
+              "by": {
+                "person": "Local member two",
+                "assistant": "Household"
+              },
+              "at": "2026-10-01T12:00:00.000Z"
+            }
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000004",
+            "text": "Batteries",
+            "addedBy": {
+              "person": "Local member one"
+            },
+            "addedAt": "2026-10-01T12:00:00.000Z"
+          }
+        ]
+      }
+    ]
+  }
+}

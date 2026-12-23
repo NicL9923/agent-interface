@@ -1,0 +1,4 @@
+# `xcode-27` is a GitHub-hosted label newer than actionlint knows; this only stops the warning.
+self-hosted-runner:
+  labels:
+    - xcode-27

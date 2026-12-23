@@ -130,9 +130,17 @@ describe("listModels", () => {
       levels: ["low", "medium", "high", "xhigh", "max"],
       default: "medium",
     };
-    const highReasoning = { levels: ["low", "medium", "high", "xhigh", "max"], default: "high" };
     const fast = { tiers: ["normal", "fast"], default: "normal" };
+    const tooOld = (id: string, name: string) => ({
+      id,
+      name,
+      available: false,
+      reasoning: mediumReasoning,
+      unavailableReason: `Update Claude Code to 2.1.354 or newer to use ${name}.`,
+    });
     expect(provider?.models).toEqual([
+      tooOld("claude-opus-5-6", "Claude Opus 5.6"),
+      tooOld("claude-sonnet-5-6", "Claude Sonnet 5.6"),
       {
         id: "claude-opus-5-5",
         name: "Claude Opus 5.5",
@@ -144,7 +152,7 @@ describe("listModels", () => {
         id: "claude-sonnet-5-5",
         name: "Claude Sonnet 5.5",
         available: true,
-        reasoning: highReasoning,
+        reasoning: mediumReasoning,
       },
       {
         id: "claude-haiku-5-5",
@@ -163,12 +171,13 @@ describe("listModels", () => {
       },
     ]);
     expect(provider?.warning).toContain("Claude Haiku 5.5, Claude Fable 5.2");
+    expect(provider?.warning).toContain("Claude Opus 5.6");
   });
 
   it("advertises per-model default reasoning levels", async () => {
     const [provider] = await driver().listModels();
     const byId = new Map(provider?.models.map((model) => [model.id, model]));
-    expect(byId.get("claude-sonnet-5-5")?.reasoning?.default).toBe("high");
+    expect(byId.get("claude-sonnet-5-6")?.reasoning?.default).toBe("medium");
     expect(byId.get("claude-opus-5-5")?.reasoning?.default).toBe("medium");
   });
 
@@ -440,10 +449,10 @@ describe("full permissions guard", () => {
 describe("turns", () => {
   it("streams reasoning and text, then reports usage and the final text", async () => {
     const { session, events } = await start();
-    await session.startTurn({ turnId: "t1", text: "hello", senderName: "Nic" });
+    await session.startTurn({ turnId: "t1", text: "hello" });
     await until(events, "turn.completed");
     const user = stdinFrames().find((frame) => frame.type === "user");
-    expect(user?.message.content).toEqual([{ type: "text", text: "Nic: hello" }]);
+    expect(user?.message.content).toEqual([{ type: "text", text: "hello" }]);
     expect(events.filter((event) => event.type !== "session.ready")).toEqual([
       { type: "turn.started", turnId: "t1" },
       { type: "reasoning.delta", turnId: "t1", delta: "Let me think." },
@@ -452,13 +461,22 @@ describe("turns", () => {
       {
         type: "usage.reported",
         turnId: "t1",
-        inputTokens: 105,
+        inputTokens: 15,
+        cachedInputTokens: 90,
         outputTokens: 7,
         contextTokens: 112,
         contextWindow: 1_000_000,
       },
       { type: "turn.completed", turnId: "t1", text: "Hello world", stopReason: "end_turn" },
     ]);
+  });
+
+  it("never sends chat text that the CLI would run as its own command", async () => {
+    const { session, events } = await start();
+    await session.startTurn({ turnId: "t1", text: "/compact" });
+    await until(events, "turn.completed");
+    const user = stdinFrames().find((frame) => frame.type === "user");
+    expect(user?.message.content).toEqual([{ type: "text", text: " /compact" }]);
   });
 
   it("sends images as base64 blocks and other files as path references", async () => {
@@ -640,6 +658,36 @@ describe("turns", () => {
     await expect(session.answerQuestion(asked.requestId, { q1: "Red" })).rejects.toThrow(
       /No pending/,
     );
+  });
+
+  it("reports a question the CLI withdraws", async () => {
+    const { session, events } = await start({}, { fullPermissions: true });
+    await session.startTurn({ turnId: "t1", text: "withdraw" });
+    const asked = await until(events, "question.asked");
+    expect(await until(events, "question.dropped")).toEqual({
+      type: "question.dropped",
+      turnId: "t1",
+      requestId: asked.requestId,
+    });
+    await expect(session.answerQuestion(asked.requestId, {})).rejects.toThrow(/No pending/);
+  });
+
+  it("reports a compaction that lands between turns", async () => {
+    const { session, events } = await start();
+    await session.startTurn({ turnId: "t-done", text: "compaction-later" });
+    await until(events, "turn.completed");
+    await until(events, "context.compacted");
+    expect(events).toContainEqual({ type: "context.compacted" });
+  });
+
+  it("reports when the CLI compacts its own context", async () => {
+    const { session, events } = await start();
+    await session.startTurn({ turnId: "t-compact", text: "compact" });
+    await until(events, "turn.completed");
+    expect(events).toContainEqual({ type: "context.compacted", turnId: "t-compact" });
+    expect(events.find((event) => event.type === "usage.reported")).toMatchObject({
+      cost: { usd: 0.25, runningSession: { id: session.providerSessionId, resumed: false } },
+    });
   });
 
   it("preserves U+2028 and U+2029 inside streamed JSONL text_delta frames", async () => {

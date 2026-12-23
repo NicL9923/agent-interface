@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, api, clearResponseCache } from "../src/client-api";
 import { ActionReceipt } from "../src/components/ActionReceipt";
 import { ToolCalls } from "../src/app/conversation/TurnDetails";
+import { liveRowId } from "../src/app/transcript-window";
 import type { Message, ToolCall } from "../src/shared/types";
 import { mountRoot } from "./ui-harness";
 
@@ -194,4 +195,31 @@ it("reads nothing for a previewed receipt shown outside a conversation, as in se
   });
   expect(reads()).toEqual([]);
   expect(note()).toBe("");
+});
+
+it("reads a call not yet placed in a saved row by its ID alone, afresh each time", async () => {
+  vi.mocked(api).mockResolvedValue(whole);
+  const unplaced = async () => {
+    await act(async () =>
+      root.render(
+        createElement(ToolCalls, {
+          messages: [{ ...row(preview), id: liveRowId(preview.id) }],
+          advanced: true,
+          disconnected: false,
+          recipient: "Ranch hand",
+          botId: "ranch",
+        }),
+      ),
+    );
+    await toggle();
+  };
+  await unplaced();
+  expect(reads()).toEqual(["/bots/ranch/tool-calls/call-1"]);
+  expect(resultText()).toBe(whole.result);
+  // A later turn may reuse the ID, so nothing read by ID alone is kept for the session.
+  await act(async () => root.unmount());
+  ({ root, container } = mountRoot());
+  clearResponseCache();
+  await unplaced();
+  expect(reads()).toHaveLength(2);
 });

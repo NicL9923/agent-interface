@@ -516,3 +516,28 @@ it("keeps the saves still waiting on screen over an answer from another route, u
   await s.answer();
   await expect(pin).resolves.toBe("saved");
 });
+
+it.each(["saved", "refused"])(
+  "drops a save the server %s after the account changed, showing its owner's choices to nobody else",
+  async (answer) => {
+    const reply = deferred();
+    const applied: Preferences[] = [],
+      failed = vi.fn();
+    let account = 1;
+    const queue = preferenceQueue({
+      send: () => reply.promise,
+      apply: (value) => applied.push(value),
+      failed,
+      account: () => account,
+    });
+    const saving = queue.edit((value) => ({ ...value, favorites: ["a"] }), base);
+    await Promise.resolve();
+    applied.length = 0;
+    account = 2;
+    if (answer === "saved") reply.resolve({ ...base, favorites: ["a"] });
+    else reply.reject(new Error("Refused"));
+    expect(await saving).toBe("dropped");
+    expect(applied).toEqual([]);
+    expect(failed).not.toHaveBeenCalled();
+  },
+);

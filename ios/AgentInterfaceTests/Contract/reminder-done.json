@@ -1,0 +1,19 @@
+{
+  "request": "POST /api/reminders/00000000-0000-4000-8000-000000000001/done",
+  "response": {
+    "reminder": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "text": "Move the sprinkler",
+      "at": "2026-10-02T23:00:00.000Z",
+      "state": "done",
+      "recipient": {
+        "id": "local-one",
+        "name": "Local member one"
+      },
+      "creator": {
+        "id": "local-one",
+        "name": "Local member one"
+      }
+    }
+  }
+}

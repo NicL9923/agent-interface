@@ -69,14 +69,17 @@ enum ScreenAccess {
   }
 }
 
-/// Watches the screen lock, wake from sleep, network changes and power source.
+/// Watches the screen lock, sleep and wake, network and volume changes, and the power source.
 @MainActor final class SystemWatcher {
   private var observers: [NSObjectProtocol] = []
   private let monitor = NWPathMonitor()
   private var timer: Timer?
   private var sawFirstPath = false
   var onLockChange: (Bool) -> Void = { _ in }
-  var onWakeOrNetwork: () -> Void = {}
+  var onNetwork: () -> Void = {}
+  var onSleep: () -> Void = {}
+  var onWake: () -> Void = {}
+  var onVolumesChanged: () -> Void = {}
   var onTick: () -> Void = {}
 
   nonisolated static var screenIsLocked: Bool {
@@ -95,7 +98,7 @@ enum ScreenAccess {
 
   private func networkChanged() {
     // The first update describes the current network, not a change.
-    if sawFirstPath { onWakeOrNetwork() } else { sawFirstPath = true }
+    if sawFirstPath { onNetwork() } else { sawFirstPath = true }
   }
 
   func start() {
@@ -112,7 +115,17 @@ enum ScreenAccess {
     for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
       observers.append(
         workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-          MainActor.assumeIsolated { self?.onWakeOrNetwork() }
+          MainActor.assumeIsolated { self?.onWake() }
+        })
+    }
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onSleep() }
+      })
+    for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+      observers.append(
+        workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.onVolumesChanged() }
         })
     }
     monitor.pathUpdateHandler = { [weak self] path in

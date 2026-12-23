@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { reasonOf } from "./app/use-home-reasons";
 import type { ActivityState, Bot, FileRef, Preferences, SubmissionReceipt } from "./shared/types";
 import { MAX_ATTACHMENTS } from "./shared/uploads";
 import { request } from "./client-api";
@@ -72,7 +73,7 @@ import { ChatHeader } from "./app/ChatHeader";
 import { Conversation } from "./app/Conversation";
 import { Composer, useOwnPrompts, useStopResponse, withTranscript } from "./app/Composer";
 import { mainEligible } from "./shared/main-assistant";
-import { chooseMain, saveCheckIns, saveMorningBrief } from "./app/main-assistant";
+import { saveCheckIns, saveMorningBrief } from "./app/main-assistant";
 import {
   findExchangeMatch,
   OPEN_CHAT_EVENT,
@@ -99,6 +100,7 @@ import {
   ComputerPanel,
   DiscoveryPanel,
   IntegrationsDialog,
+  ListsPanel,
   UsagePanel,
   GroupCreate,
   GroupRoomView,
@@ -112,6 +114,8 @@ import {
   useOnceActive,
 } from "./app/panels";
 import { signOutOf } from "./app/account-change";
+import { renderTurns } from "./app/render-turns";
+import { rememberTheme } from "./app/storage";
 
 /**
  * The app for one account generation at a time (see account-epoch.ts). A sign-in, sign-out, refused
@@ -349,6 +353,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       ? botId
       : undefined;
   useChatPresence(shownBotId, userId);
+  const openPage = conversation && conversation.botId === botId ? conversation : undefined;
+  const openReason = openPage ? reasonOf(openPage) : undefined;
   useDeviceActivity(userId);
   const shownLatest = useLatestMessageAt(
     boot?.bots.find((bot) => bot.id === shownBotId),
@@ -464,9 +470,14 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const outgoing =
     echoes.find((echo) => echo.request.botId === botId && echo.status !== "accepted") ?? null;
   const theme = boot?.preferences.theme || "system";
+  // The next launch paints the theme the server confirmed, not one still on its way.
+  const confirmedTheme = session.confirmedPreferences?.theme;
   useEffect(() => {
+    // Until bootstrap answers, the theme public/boot.js applied stays. Signed out, the system's.
+    if (!userId && !session.auth) return;
     document.documentElement.dataset.theme = userId ? theme : "system";
-  }, [theme, userId]);
+    if (userId && confirmedTheme) rememberTheme(userId, confirmedTheme);
+  }, [theme, confirmedTheme, userId, session.auth]);
   // The connecting and sign-in screens that follow this account show the theme a signed-out page has.
   useEffect(
     () => () => {
@@ -483,7 +494,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     if (!mobile || shownRail.current === railOpen) return;
     shownRail.current = railOpen;
     (railOpen
-      ? (document.querySelector<HTMLElement>(".bot-rail [aria-current='page']") ??
+      ? (document.querySelector<HTMLElement>(".bot-rail [data-here]") ??
         document.querySelector<HTMLElement>(".bot-rail .home-account"))
       : document.querySelector<HTMLElement>("[aria-label='Back to assistants']")
     )?.focus();
@@ -576,9 +587,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     setPanel({ kind: "settings", bot: "new", fromMain: true });
   };
   // A refusal that comes after the server saved the change still shows what it saved.
-  const setMain = useStableCallback((id: string | null) =>
-    chooseMain(id, session.applyPreferences),
-  );
   const setCheckIns = useStableCallback((change: Parameters<typeof saveCheckIns>[1]) =>
     saveCheckIns(boot?.preferences.checkIns, change, session.applyPreferences),
   );
@@ -683,14 +691,20 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     tab: "search" | "saved" | "automations";
     id: number;
   }>();
-  const searchMessages = useStableCallback((text: string) => {
-    setFindQuery((previous) => ({ text, id: (previous?.id ?? 0) + 1 }));
-    showView("find");
-  });
-  const openDiscoveryTab = useStableCallback((tab: "saved" | "automations") => {
+  const openDiscoveryTab = useStableCallback((tab: "search" | "saved" | "automations") => {
     setFindTabRequest((previous) => ({ tab, id: (previous?.id ?? 0) + 1 }));
     showView("find");
   });
+  const searchMessages = useStableCallback((text: string) => {
+    setFindQuery((previous) => ({ text, id: (previous?.id ?? 0) + 1 }));
+    openDiscoveryTab("search");
+  });
+  // Search asks for its own page, so an earlier visit to Automations can't answer for it.
+  const showFromHome = useStableCallback((next: View) =>
+    next === "find" ? openDiscoveryTab("search") : showView(next),
+  );
+  const [findTab, setFindTab] = useState(() => new URLSearchParams(location.search).get("tab"));
+  const automationsOpen = view === "find" && findTab === "automations";
   const setTheme = useStableCallback(
     (theme: Preferences["theme"]) =>
       void editPreferences((preferences) => ({ ...preferences, theme }), ["theme"]),
@@ -717,6 +731,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   const goTo = (destination: Destination) => {
     if ("view" in destination) {
       if (destination.view === "group") return selectRoom(destination.roomId);
+      if (destination.view === "accounts")
+        return setPanel({ kind: "preferences", destination: { kind: "accounts" } });
       return showView(destination.view);
     }
     if (destination.messageId) return openMessage(destination.botId, destination.messageId);
@@ -906,6 +922,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     if (!viewEl || view !== "conversation" || (mobile && railOpen)) return false;
     const turns = [...viewEl.querySelectorAll<HTMLElement>(".conversation-turn")];
     if (!turns.length) return false;
+    renderTurns(viewEl);
     const topEdge = viewEl.getBoundingClientRect().top + 16;
     const target =
       direction < 0
@@ -980,6 +997,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
   // On a phone, one step in from home is one history entry: a chat, group, Today or Search, or anything laid over home.
   // The system Back and the browser's Back take the step the on-screen Back takes, closing what covers the screen first.
   const covered = !!panel || overlay !== null || creatingGroup || choosingMain;
+  const outputsBack = useRef<(() => boolean) | null>(null);
   const stepBack = useStableCallback(() => {
     // A panel closes the way its own close does, so an edited form still asks. Back never discards its work.
     if (panel) {
@@ -1004,6 +1022,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       else setCreatingGroup(false);
       return true;
     }
+    if (view === "outputs" && outputsBack.current?.()) return true;
     back();
     // A list beneath this chat still occupies the phone's one step over home.
     return !!origin;
@@ -1050,6 +1069,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         boot={boot}
         botId={botId}
         shownBotId={shownBotId}
+        openBotId={openPage?.botId ?? shownBotId}
+        openReasonText={openReason?.text}
+        openReasonNeeds={openReason?.needs}
         readThrough={readThrough}
         groups={homeGroups}
         view={view}
@@ -1060,8 +1082,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         open={railOpen}
         update={update}
         onSelectBot={selectBot}
-        onView={showView}
+        onView={showFromHome}
         onAutomations={openDiscoveryTab}
+        automationsOpen={automationsOpen}
         onNewBot={newBot}
         onSettings={openPreferences}
         onUsage={openUsage}
@@ -1090,6 +1113,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         <ChatHeader
           offline={offlineShown}
           view={view}
+          automationsOpen={automationsOpen}
           boot={boot}
           selected={selected}
           room={rooms.find((room) => room.room_id === roomId)}
@@ -1130,6 +1154,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 bootstrap={boot}
                 search={findQuery}
                 tabRequest={findTabRequest}
+                onTabChange={setFindTab}
                 onOpenMessage={(id, messageId) => openFromList("find", id, messageId)}
                 onOpenBotDetails={(id) => openPanel({ kind: "details", botId: id })}
                 onEditBotRoutines={(bot) =>
@@ -1138,6 +1163,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 onRoutine={(id, routineId, resultId) =>
                   setPanel({ kind: "routine", botId: id, routineId, resultId })
                 }
+                notify={toast.show}
               />
             </Loading>
           </Activity>
@@ -1159,11 +1185,17 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             />
           </Loading>
         )}
+        {view === "lists" && (
+          <Loading key="lists" fill>
+            <ListsPanel key={boot.user.id} />
+          </Loading>
+        )}
         {(view === "outputs" || origins.includes("outputs")) && (
           <Activity mode={view === "outputs" ? "visible" : "hidden"}>
             <Loading fill>
               <OutputsPanel
                 key={boot.user.id}
+                backRef={outputsBack}
                 bootstrap={boot}
                 onOpenMessage={(id, messageId) => openFromList("outputs", id, messageId)}
               />
@@ -1176,6 +1208,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
               <TodayPanel
                 key={boot.user.id}
                 bootstrap={boot}
+                notify={toast.show}
                 onOpen={(id, routineId) => {
                   openFromList("today", id);
                   if (routineId) setPanel({ kind: "routine", botId: id, routineId });
@@ -1337,7 +1370,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             editPreferences={editPreferences}
             saveRefusal={saveRefusal}
             onFind={findInChat}
-            onMain={setMain}
+            applyPreferences={session.applyPreferences}
             onCheckIns={setCheckIns}
             onMorningBrief={setMorningBrief}
             onSettings={(bot) => open({ kind: "settings", bot })}
@@ -1439,7 +1472,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             <Loading>
               <MainAssistantPicker
                 boot={boot}
-                onChoose={setMain}
+                applyPreferences={session.applyPreferences}
                 onCreate={createPersonal}
                 onMakePersonal={(bot) => setPanel({ kind: "settings", bot })}
                 onClose={() => closePanels("braindump")}
@@ -1525,7 +1558,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
         <Loading>
           <MainAssistantPicker
             boot={boot}
-            onChoose={setMain}
+            applyPreferences={session.applyPreferences}
             onCreate={createPersonal}
             selectedId={setupBot}
             onMakePersonal={(bot) => setPanel({ kind: "settings", bot })}

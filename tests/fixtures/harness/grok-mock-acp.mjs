@@ -28,8 +28,15 @@ if (argv.includes("--version")) {
     console.log("grok 1.0.92 (abcdef) [stable]");
   }
 } else {
+  // The options of a no-tools session come first; their values are the test's to check.
+  const launch = argv.filter(
+    (arg, index) =>
+      !["--disallowed-tools", "--disable-web-search", "--no-memory", "--no-subagents"].includes(
+        arg,
+      ) && argv[index - 1] !== "--disallowed-tools",
+  );
   assert.deepEqual(
-    argv,
+    launch,
     argv.includes("--permission-mode")
       ? ["--no-auto-update", "--permission-mode", "default", "agent", "stdio"]
       : ["--no-auto-update", "agent", "stdio"],
@@ -54,7 +61,8 @@ async function serve() {
   let activeSession;
   let currentModelId = models[0].modelId;
   let prompt;
-  let pendingClientRequest;
+  let deaf = false;
+let pendingClientRequest;
   let contractAnswer;
   let authenticated = scenario !== "headless-auth";
   const modelState = () => ({ currentModelId, availableModels: models });
@@ -208,6 +216,13 @@ async function serve() {
           send(update("agent_message_chunk", text("working")));
         } else if (input === "Hold") {
           send(update("agent_message_chunk", text("Waiting")));
+        } else if (input === "Deaf") {
+          deaf = true;
+          send(update("agent_message_chunk", text("Still going")));
+        } else if (input === "Exit") {
+          send(update("tool_call", { toolCallId: "build", title: "Build", status: "pending" }));
+          send(update("tool_call_update", { toolCallId: "build", status: "completed", rawOutput: { output: "boom", exit_code: 2 } }));
+          complete("end_turn");
         } else if (input === "Crash") {
           process.stderr.write(`${"!".repeat(5000)}\nGrok fixture crashed\n`, () => {
             process.kill(process.pid, "SIGKILL");
@@ -307,7 +322,7 @@ async function serve() {
       case "session/cancel":
         assert.equal(id, undefined);
         assert.equal(params._meta.cancelTrigger, "ctrl_c");
-        complete("cancelled");
+        if (!deaf) complete("cancelled");
         continue;
       default:
         throw new Error(`Unexpected ACP method: ${method}`);

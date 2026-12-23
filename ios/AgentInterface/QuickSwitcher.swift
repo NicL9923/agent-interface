@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A place the quick switcher can open.
 enum QuickSwitchTarget: Hashable {
-  case bot(String), room(String), today, search, outputs, usage, settings
+  case bot(String), room(String), today, search, outputs, lists, usage, settings
   /// The typed words go into this assistant's draft, the main assistant's.
   case ask(String, String)
   case mainAction(MainAction)
@@ -21,6 +21,7 @@ enum QuickSwitch {
     Entry(target: .today, title: "Today", symbol: "calendar"),
     Entry(target: .search, title: "Search & saved", symbol: "magnifyingglass"),
     Entry(target: .outputs, title: "Outputs", symbol: "doc.text"),
+    Entry(target: .lists, title: "Lists", symbol: "checklist"),
     Entry(target: .usage, title: "Usage", symbol: "gauge.with.dots.needle.50percent"),
     Entry(target: .settings, title: "Settings", symbol: "gearshape"),
   ]
@@ -141,6 +142,7 @@ struct QuickSwitcher: View {
     case .bot(let id): "quickSwitch.\(id)"
     case .today: "quickSwitch.today"
     case .outputs: "quickSwitch.outputs"
+    case .lists: "quickSwitch.lists"
     case .room(let id): "quickSwitch.room.\(id)"
     case .search: "quickSwitch.search"
     case .usage: "quickSwitch.usage"

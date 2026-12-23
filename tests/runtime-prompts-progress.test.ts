@@ -729,6 +729,8 @@ describe("onTurnUsage metering across interactive, one-shot, and group turns", (
         model: "model-1",
         inputTokens: 350,
         outputTokens: 85,
+        cachedInputTokens: 0,
+        source: "chat",
         contextTokens: 1_200,
         contextWindow: 1_000_000,
       },
@@ -766,6 +768,8 @@ describe("onTurnUsage metering across interactive, one-shot, and group turns", (
       model: "model-1",
       inputTokens: 42,
       outputTokens: 13,
+      cachedInputTokens: 0,
+      source: "chat",
       contextTokens: 55,
       contextWindow: 200_000,
     });
@@ -824,6 +828,8 @@ describe("onTurnUsage metering across interactive, one-shot, and group turns", (
       model: "model-1",
       inputTokens: 500,
       outputTokens: 120,
+      cachedInputTokens: 0,
+      source: "routine",
       contextTokens: 620,
       contextWindow: 500_000,
     });
@@ -891,6 +897,8 @@ describe("onTurnUsage metering across interactive, one-shot, and group turns", (
       model: "model-1",
       inputTokens: 210,
       outputTokens: 64,
+      cachedInputTokens: 0,
+      source: "group",
       contextTokens: 274,
       contextWindow: 128_000,
     });

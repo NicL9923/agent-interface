@@ -140,7 +140,7 @@ import XCTest
     let first = try XCTUnwrap(WidgetSnapshotStore.read(from: url))
     XCTAssertEqual(first.assistants.first { $0.id == "kitchen" }?.approvalId, "cf-1")
     XCTAssertEqual(first.assistants.first { $0.id == "ranch" }?.runId, "run-7")
-    XCTAssertEqual(fake.requests.first { $0.url?.path == "/api/bots/ranch/conversation" }?.url?.query, "turns=0&compactTools=1")
+    XCTAssertEqual(fake.requests.first { $0.url?.path == "/api/bots/ranch/conversation" }?.url?.query, "turns=0&compactTools=1&livePreviews=1")
 
     // Transient conversation failure preserves the prior same-scope runId.
     stub.setConversation(status: 500, json: #"{"error":"boom"}"#)

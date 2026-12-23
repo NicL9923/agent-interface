@@ -329,7 +329,7 @@ beforeEach(() => {
             try {
               resolve(serve(call));
             } catch (error) {
-              reject(error);
+              reject(error as Error);
             }
           },
         });

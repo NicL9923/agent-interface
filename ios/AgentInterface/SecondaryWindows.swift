@@ -105,7 +105,7 @@ struct ComputerWindowView: View {
     defer { loading = false }
     do {
       let since = conversation == nil ? nil : applied
-      let response: (value: Conversation?, etag: String?) = try await api.changed("/bots/\(APIClient.component(botId))/conversation?turns=20&compactTools=1", since: since)
+      let response: (value: Conversation?, etag: String?) = try await api.changed("/bots/\(APIClient.component(botId))/conversation?turns=20&compactTools=1&livePreviews=1", since: since)
       guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
       // A 304 or an identical copy leaves the shown conversation alone, so the poll redraws nothing.
       if let fetched = response.value, fetched != conversation { conversation = fetched }
@@ -423,7 +423,7 @@ struct SecondaryConversationWindow: View {
     guard let api = store.api, let scope = store.scope, !store.sessionExpired else { return }
     Task {
       do {
-        let data = try await api.data(path: "/api/files/\(APIClient.component(file.id))")
+        let data = try await api.file("/api/files/\(APIClient.component(file.id))")
         guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
         // The file can be large; it is written away from the main actor.
         let url = try await AppStore.writePreview(data, named: file.name)
@@ -495,7 +495,7 @@ struct DraggableManagedFile: Transferable, Sendable {
           guard store.scope == scope, store.api === api, !store.sessionExpired else {
             throw APIError(message: "Sign in to drag this file.", status: 401)
           }
-          return try await api.data(path: "/api/files/\(APIClient.component(fileId))")
+          return try await api.file("/api/files/\(APIClient.component(fileId))")
         }.value
       },
       isStillAuthorized: checkAuthorized

@@ -722,7 +722,7 @@ describe("a failed conversation read", () => {
     expect(container.querySelector(".transcript h2")?.textContent).toBe(
       "This conversation hasn't loaded yet",
     );
-    expect(container.textContent).not.toContain("Start with Shared's role");
+    expect(container.textContent).not.toContain("What can Shared help with?");
     failure = undefined;
     await advance(READ_RETRY_MS[2]);
     expect(container.querySelector(".transcript [data-message-id]")).not.toBeNull();

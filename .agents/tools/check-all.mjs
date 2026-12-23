@@ -16,8 +16,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  accessSync,
-  constants as fsConstants,
   existsSync,
   linkSync,
   lstatSync,
@@ -30,10 +28,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { FAST_CHECKS } from "../../scripts/check-parallel.mjs";
+import { ensurePinnedBun } from "../../scripts/pinned-bun.mjs";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const FAST_CHECK_NAMES = {
@@ -427,32 +426,13 @@ export function findPodman(env = process.env) {
   return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : null;
 }
 
-function isExecutableFile(candidate) {
+/** The pinned Bun (see scripts/pinned-bun.mjs), downloaded on first use, or why it cannot be had. */
+export async function resolveBun(root, env = process.env) {
   try {
-    if (!statSync(candidate).isFile()) return false;
-    accessSync(candidate, fsConstants.X_OK);
-    return true;
-  } catch {
-    return false;
+    return { bin: await ensurePinnedBun({ root, env }) };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
   }
-}
-
-export function findBun(env = process.env, home = env.HOME || homedir()) {
-  const rawPath = env.PATH ?? "";
-  for (const dir of rawPath.split(delimiter).filter(Boolean)) {
-    const candidate = join(dir, "bun");
-    if (isExecutableFile(candidate)) {
-      return { bin: candidate, dir, fromHomeFallback: false };
-    }
-  }
-  if (home) {
-    const fallbackDir = join(home, ".bun", "bin");
-    const fallbackBin = join(fallbackDir, "bun");
-    if (isExecutableFile(fallbackBin)) {
-      return { bin: fallbackBin, dir: fallbackDir, fromHomeFallback: true };
-    }
-  }
-  return null;
 }
 
 // podman caps a container at 2048 tasks by default, and the cgroup counts every thread. WebKit's thread pools grow
@@ -774,17 +754,13 @@ export async function runBattery(
     );
   }
 
-  const bunInfo = findBun(env);
+  const bun = names.includes("bun") ? await resolveBun(root, env) : null;
   const explicitOnly = (options.only ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  if (explicitOnly.includes("bun") && names.includes("bun") && !bunInfo) {
-    const pinPath = join(root, ".bun-version");
-    const bunPin = existsSync(pinPath) ? readFileSync(pinPath, "utf8").trim() : "";
-    throw new Refusal(
-      `bun is not on PATH or ~/.bun/bin, and --only requested bun.${bunPin ? ` Install Bun ${bunPin} to run it.` : ""}`,
-    );
+  if (bun?.error && explicitOnly.includes("bun")) {
+    throw new Refusal(`--only requested bun, but ${bun.error}`);
   }
 
   const e2eSteps = names.includes("e2e") ? planE2e(root, env, options.checkTimeout, log) : [];
@@ -804,7 +780,7 @@ export async function runBattery(
       [{ name, check: name, argv, container: null }],
     ]),
   );
-  stepMap.bun = bunInfo
+  stepMap.bun = bun?.bin
     ? [
         {
           name: "bun:build",
@@ -819,7 +795,7 @@ export async function runBattery(
             "node",
             "scripts/bun-service-check.mjs",
             ...(names.includes("build") ? [] : ["--server-only"]),
-            bunInfo.bin,
+            bun.bin,
           ],
           container: null,
         },
@@ -837,10 +813,6 @@ export async function runBattery(
 
   const locksDir = join(cache, "locks");
   const childEnv = { ...env, NO_COLOR: "1" };
-  if (bunInfo?.fromHomeFallback) {
-    childEnv.PATH = childEnv.PATH ? `${bunInfo.dir}${delimiter}${childEnv.PATH}` : bunInfo.dir;
-    log(`bun: found ${bunInfo.bin} (from ~/.bun/bin)`);
-  }
   const results = [];
   const failed = new Set();
 
@@ -948,12 +920,9 @@ export async function runBattery(
     log(`[${completedCount + idx + 1}/${names.length}] ${check}`);
 
     if (check === "bun") {
-      if (!bunInfo) {
-        const pinPath = join(root, ".bun-version");
-        const bunPin = existsSync(pinPath) ? readFileSync(pinPath, "utf8").trim() : "";
-        const detail = "bun not found on PATH or ~/.bun/bin";
+      if (!bun.bin) {
         warnings.push(
-          `bun is not on PATH or ~/.bun/bin; skipped bun validation (build:server:bun, bun-service-check.mjs, smoke:bun).${bunPin ? ` Install Bun ${bunPin} to enable it.` : ""}`,
+          `skipped bun validation (build:server:bun, bun-service-check.mjs, smoke:bun): ${bun.error}`,
         );
         results.push({
           name: "bun",
@@ -962,14 +931,16 @@ export async function runBattery(
           queued: 0,
           seconds: 0,
           counts: {},
-          detail,
+          detail: bun.error,
         });
-        log(`bun: skipped (${detail})`);
+        log(`bun: skipped (${bun.error})`);
         continue;
       }
+      log(`bun: ${bun.bin}`);
       for (const step of stepMap.bun) {
         log(`${step.name}: started`);
-        const { result, tailLines, logFile } = await executeStep("bun", step, { ...childEnv }, 0);
+        const stepEnv = { ...childEnv, WILDBOTS_BUN: bun.bin };
+        const { result, tailLines, logFile } = await executeStep("bun", step, stepEnv, 0);
         results.push(result);
         if (result.status !== "pass") {
           failed.add("bun");

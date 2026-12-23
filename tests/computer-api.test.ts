@@ -302,6 +302,17 @@ it("revokes an attached stream when its session expires", async () => {
   expect((await closed)[0]).toBe(4401);
 });
 
+it("closes a signed-out device's socket at once, without waiting for it to send or a timer", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanups.push(async () => vi.useRealTimers());
+  const s = await setup(),
+    { path } = (await attachment(s)).json();
+  const ws = await s.app.injectWS(path, { headers: s.one }),
+    closed = once(ws, "close");
+  s.store.accounts.deleteSession(sessionHash(s.one));
+  expect((await closed)[0]).toBe(4401);
+});
+
 it("keeps a second same-member watch tab from surrendering another attached tab's control", async () => {
   const s = await setup();
   const base = (await s.app.listen({ port: 0, host: "127.0.0.1" })).replace("http:", "ws:");

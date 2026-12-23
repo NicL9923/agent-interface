@@ -15,10 +15,11 @@
   }
 }
 
-/* App breakpoints and accessibility media variants matching the design system. */
+/* App breakpoints and accessibility media variants matching the design system.
+   Later variants win, so tablet comes before phone: a phone matches both. */
+@custom-variant tablet (@media (max-width: 900px));
 @custom-variant phone (@media (max-width: 620px));
 @custom-variant desktop (@media (width > 620px));
-@custom-variant tablet (@media (max-width: 900px));
 @custom-variant coarse (@media (pointer: coarse));
 @custom-variant fine (@media (hover: hover) and (pointer: fine));
 @custom-variant high-contrast (@media (prefers-contrast: more));

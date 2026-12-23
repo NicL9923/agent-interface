@@ -23,6 +23,7 @@ import { signedIn } from "./auth.js";
 import { assistantNotFoundError, visible, type Roster } from "./bot-access.js";
 import { assertRoutinesStayPrivate, serialDelivery } from "./collaboration.js";
 import { assertCredentialSelectableBy } from "./credential-policy.js";
+import type { SharedSignInAdmin } from "./shared-sign-in.js";
 import { httpError } from "./http-error.js";
 import { avatar, botSaveRequest, id } from "./schemas.js";
 import { ALL_TALK_VOICES } from "../shared/voice.js";
@@ -43,6 +44,7 @@ export class BotDirectory {
   constructor(
     private readonly runtime: Runtime,
     private readonly store: Store,
+    readonly administersSharedSignIn?: SharedSignInAdmin,
   ) {}
   remember(bot: Bot) {
     this.details.set(bot.id, bot);
@@ -56,6 +58,7 @@ export class BotDirectory {
     if (!bot.credential) return bot;
     const stored = this.store.managedBots.getCredential(bot.credential.id);
     if (!stored?.ownerId || stored.ownerId === viewerId) return bot;
+    if (this.administersSharedSignIn?.(stored, viewerId)) return bot;
     const { credential: _, ...rest } = bot;
     return rest;
   }
@@ -285,7 +288,12 @@ export function installBotRoutes(
       const { confirmPrivate: _, confirmMainCleared: __, ...input } = body;
       const userId = signedIn(req).id;
       if (input.credentialId !== undefined)
-        assertCredentialSelectableBy(store, input.credentialId, userId);
+        assertCredentialSelectableBy(
+          store,
+          input.credentialId,
+          userId,
+          directory.administersSharedSignIn,
+        );
       const next = { shared: input.shared, ownerId: input.shared ? undefined : userId };
       // Its sharing is recorded before the runtime creates it, so a personal one is never briefly
       // public and a recreated ID never inherits an old record. An existing assistant's is never touched.
@@ -313,7 +321,12 @@ export function installBotRoutes(
     const id = req.params.id,
       userId = signedIn(req).id;
     if (input.credentialId !== undefined)
-      assertCredentialSelectableBy(store, input.credentialId, userId);
+      assertCredentialSelectableBy(
+        store,
+        input.credentialId,
+        userId,
+        directory.administersSharedSignIn,
+      );
     const previous = store.presentations.presentation(id);
     // Another member may have made it theirs since this request was let in.
     if (!visible(previous, userId)) throw assistantNotFoundError();

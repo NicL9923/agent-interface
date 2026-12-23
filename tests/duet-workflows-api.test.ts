@@ -387,6 +387,7 @@ describe("Tasks with human-only Done gate", () => {
     const mcp = await createWildbotsMcpServer({
       store,
       secrets: store.secrets,
+      turnRunning: () => true,
       extraToolProviders: [createTaskMcpTools(store.tasks)],
     });
     cleanups.push(() => mcp.close());
@@ -539,7 +540,13 @@ describe("MCP action confirmations for external side effects", () => {
     const mcp = await createWildbotsMcpServer({
       store,
       secrets: store.secrets,
-      extraToolProviders: [createConfirmationMcpTools(store.confirmations, { timeoutMs: 5_000 })],
+      turnRunning: () => true,
+      extraToolProviders: [
+        createConfirmationMcpTools(store.confirmations, {
+          turnOrigin: () => undefined,
+          timeoutMs: 5_000,
+        }),
+      ],
     });
     cleanups.push(() => mcp.close());
     store.managedBots.upsertCredential({
@@ -664,7 +671,13 @@ describe("MCP action confirmations for external side effects", () => {
     const mcp = await createWildbotsMcpServer({
       store,
       secrets: store.secrets,
-      extraToolProviders: [createConfirmationMcpTools(store.confirmations, { timeoutMs: 5_000 })],
+      turnRunning: () => true,
+      extraToolProviders: [
+        createConfirmationMcpTools(store.confirmations, {
+          turnOrigin: () => undefined,
+          timeoutMs: 5_000,
+        }),
+      ],
     });
     cleanups.push(() => mcp.close());
     store.managedBots.upsertCredential({
@@ -721,8 +734,10 @@ describe("MCP action confirmations for external side effects", () => {
     const mcp = await createWildbotsMcpServer({
       store,
       secrets: store.secrets,
+      turnRunning: () => true,
       extraToolProviders: [
         createConfirmationMcpTools(store.confirmations, {
+          turnOrigin: () => undefined,
           timeoutMs: 5_000,
           redactForBot: (botId, text) => store.secrets.redactForBot(botId, text),
         }),
@@ -918,6 +933,8 @@ describe("Card-emitting check-ins, Morning Brief & inline Today triage", () => {
       enabled: true,
       timeOfDay: "07:15",
       timezone: "America/Chicago",
+      // A new brief may only read until the member says otherwise.
+      allowUnattendedActions: false,
     });
     const briefRoutine = [...routines.values()].find((r) => r.name === "Morning brief");
     expect(briefRoutine?.schedule).toBe("15 7 * * *");

@@ -35,7 +35,8 @@ struct OpenTodayIntent: AppIntent {
 /// the app's own sign-in when run in the app process, while still compiling in the widget extension
 /// (which never holds a sign-in token).
 @MainActor enum CheckAssistantsRefresh {
-  static var handler: ((Duration) async -> Void)?
+  /// Returns whether the household was read in time.
+  static var handler: ((Duration) async -> Bool)?
 }
 
 enum CheckAssistantsError: Error, CustomLocalizedStringResourceConvertible {
@@ -58,29 +59,48 @@ struct CheckAssistantsIntent: AppIntent {
   static let refreshPatience: Duration = .seconds(4)
   @MainActor func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
     let url = AssistantEntityQuery.snapshotURL
-    if WidgetSnapshotStore.read(from: url).map({ Date().timeIntervalSince($0.generatedAt) > 60 }) ?? true {
-      await CheckAssistantsRefresh.handler?(Self.refreshPatience)
+    var read = true
+    if WidgetSnapshotStore.read(from: url).map({ Date().timeIntervalSince($0.generatedAt) > 60 }) ?? true,
+      let refresh = CheckAssistantsRefresh.handler
+    {
+      read = await refresh(Self.refreshPatience)
     }
     guard let snapshot = WidgetSnapshotStore.read(from: url) else { throw CheckAssistantsError.signedOut }
     let now = Date()
-    return .result(dialog: IntentDialog(stringLiteral: snapshot.spokenSummary(at: now)), view: AssistantStatusSnippet(snapshot: snapshot))
+    // A snapshot written in the last minute is current however this read went.
+    let unreachable = !read && now.timeIntervalSince(snapshot.generatedAt) > 60
+    return .result(
+      dialog: IntentDialog(stringLiteral: snapshot.spokenSummary(at: now, unreachable: unreachable)),
+      view: AssistantStatusSnippet(snapshot: snapshot, unreachable: unreachable))
   }
 }
 
 extension WidgetSnapshot {
-  /// What Siri says: each assistant that needs the person, then who is working, and how old the news is
-  /// when the snapshot is stale.
-  func spokenSummary(at now: Date) -> String {
+  /// What Siri says: each assistant that needs the person, then what went wrong or could not be checked,
+  /// then who is working. Old news says how old it is and never "All caught up". `unreachable` is a read
+  /// that just failed.
+  func spokenSummary(at now: Date, unreachable: Bool = false) -> String {
     func names(_ list: [Assistant]) -> String { ListFormatter.localizedString(byJoining: list.map(\.name)) }
     let ordered = self.ordered
-    let attention = ordered.filter(\.needsAttention), working = ordered.filter(\.isWorking)
-    var parts = attention.map { "\($0.name) \($0.activity == "waiting" ? "needs your approval" : "needs your input")." }
+    let old = unreachable || isStale(at: now)
+    var parts = ordered.filter(\.needsAttention)
+      .map { "\($0.name) \($0.activity == "waiting" ? "needs your approval" : "needs your input")." }
+    let failed = ordered.filter { $0.standing == .failed }
+    if !failed.isEmpty { parts.append("\(names(failed)) had a problem.") }
+    let interrupted = ordered.filter { $0.standing == .interrupted }
+    if !interrupted.isEmpty { parts.append("\(names(interrupted)) \(interrupted.count == 1 ? "was" : "were") interrupted.") }
+    let unchecked = ordered.filter { $0.standing == .unchecked }
+    if !unchecked.isEmpty { parts.append("Couldn’t check \(names(unchecked)).") }
+    let working = ordered.filter(\.isWorking)
     if !working.isEmpty { parts.append("\(names(working)) \(working.count == 1 ? "is" : "are") working.") }
-    if parts.isEmpty { parts = ["All caught up. Nobody needs you and nothing is running."] }
-    if isStale(at: now) {
+    if parts.isEmpty {
+      parts = [old ? "Nobody needed you and nothing was running then." : "All caught up. Nobody needs you and nothing is running."]
+    }
+    if old {
       let age = RelativeDateTimeFormatter().localizedString(for: generatedAt, relativeTo: now)
       parts.insert("WildBots last checked \(age), so this may be out of date.", at: 0)
     }
+    if unreachable { parts.insert("WildBots couldn’t be reached just now.", at: 0) }
     return parts.joined(separator: " ")
   }
 }
@@ -88,11 +108,16 @@ extension WidgetSnapshot {
 /// The card Siri, Shortcuts, and Control Center show under the answer: the same rows as the widget, at most five.
 struct AssistantStatusSnippet: View {
   var snapshot: WidgetSnapshot
+  var unreachable = false
   var body: some View {
-    let rows = snapshot.ordered.filter { $0.needsAttention || $0.isWorking }.prefix(5)
+    let rows = snapshot.ordered.filter { $0.standing != .quiet }.prefix(5)
     VStack(alignment: .leading, spacing: 8) {
       if rows.isEmpty {
-        Label("All caught up", systemImage: "checkmark.circle.fill").foregroundStyle(WidgetPalette.color(.done))
+        if unreachable || snapshot.isStale(at: Date()) {
+          Label("Out of date", systemImage: "clock.arrow.circlepath").foregroundStyle(.secondary)
+        } else {
+          Label("All caught up", systemImage: "checkmark.circle.fill").foregroundStyle(WidgetPalette.color(.done))
+        }
       }
       ForEach(Array(rows)) { assistant in
         HStack(spacing: 8) {

@@ -35,8 +35,9 @@ import UserNotifications
           #endif
           await store.restore()
           await store.refreshFocus()
-          CriticalAlarmManager.shared.reconcileOnLaunch(activeScope: store.scope)
-          await store.refreshRoutinesForAlarms()
+          // A locked launch knows no account yet, which must not read as signed out and cancel alarms.
+          if !store.awaitingUnlock { CriticalAlarmManager.shared.reconcileOnLaunch(activeScope: store.scope) }
+          await store.refreshSavedRoutines()
         }
         .onChange(of: scenePhase) { _, phase in
           if phase == .active {
@@ -51,7 +52,7 @@ import UserNotifications
               await store.refreshFocus()
               await NotificationController.shared.synchronizeSoon()
               await LiveActivityController.shared.foreground()
-              await store.refreshRoutinesForAlarms()
+              await store.refreshSavedRoutines()
             }
           } else {
             DeviceActivity.shared.backgrounded()
@@ -91,7 +92,7 @@ import UserNotifications
               await CrashReporter.shared.flush()
               await NotificationController.shared.synchronizeSoon()
               await LiveActivityController.shared.foreground()
-              await store.refreshRoutinesForAlarms()
+              await store.refreshSavedRoutines()
             }
           }
         }
@@ -273,7 +274,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   /// Live Activity or Shortcuts action kept one more session alive each time. Another sign-in or
   /// server retires the old client, whose token no longer answers, and builds the next.
   static func coldActionClient() -> APIClient? {
-    guard let host = UserDefaults.standard.string(forKey: DeviceDefaults.host), let url = try? ConnectionAddress.parse(host) else {
+    guard let url = try? ConnectionAddress.parse(ServerAddressStore().read()) else {
       retireColdClient()
       return nil
     }
@@ -358,12 +359,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       .map(\.request.identifier)
     if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
   }
-  var deviceId: String {
-    if let value = UserDefaults.standard.string(forKey: DeviceDefaults.pushDeviceId) { return value }
-    let value = UUID().uuidString.lowercased()
-    UserDefaults.standard.set(value, forKey: DeviceDefaults.pushDeviceId)
-    return value
-  }
+  var deviceId: String { installId(DeviceDefaults.pushDeviceId) }
   var hasPendingNavigation: Bool {
     pendingURL != nil || pendingBotId != nil || !pendingReplies.isEmpty
   }
@@ -596,16 +592,25 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       if let url = URL(string: pendingURL, relativeTo: origin)?.absoluteURL,
         url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port, url.path == "/",
         let view = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "view" })?.value,
-        view == "search" || view == "saved"
+        ["search", "find", "saved", "outputs", "lists", "accounts"].contains(view)
       {
         guard let store, store.bootstrap != nil else { return }
-        if view == "saved" { store.savedRequest = UUID() } else { store.searchRequest = UUID() }
+        let tab = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "tab" })?.value
+        if view == "accounts" { store.modelAccountsRequested = true }
+        else if view == "outputs" { store.outputsRequest = UUID() }
+        else if view == "lists" { store.listsRequest = UUID() }
+        else if view == "saved" || tab == "saved" { store.savedRequest = UUID() }
+        else if tab == "automations" { store.automationsRequest = UUID() }
+        else { store.searchRequest = UUID() }
         self.pendingURL = nil; pendingBotId = nil; pendingRoutineId = nil; pendingListen = false
         return
       }
       if let url = URL(string: pendingURL, relativeTo: origin)?.absoluteURL,
         url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port, url.path == "/",
-        let groupId = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "group" })?.value,
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+        // A notification's `?group=`, or the web's own `?view=group&room=`.
+        let groupId = query.first(where: { $0.name == "group" })?.value
+          ?? (query.contains { $0.name == "view" && $0.value == "group" } ? query.first(where: { $0.name == "room" })?.value : nil),
         !groupId.isEmpty
       {
         guard let store, store.bootstrap != nil else { return }

@@ -4,7 +4,7 @@ import type { FileRef, Message, MessageOrigin } from "./types.js";
 import { normalizeMime } from "./uploads.js";
 
 /**
- * Which files a conversation holds and which reply each one came with. The Artifacts panel and the
+ * Which files a conversation holds and which reply each one came with. The Outputs panel and the
  * file chips under replies both read this, so a chip always names a file the panel lists, with the
  * same source. iOS mirrors it in `Artifacts.list` and `Artifacts.replyFiles`; the shared vectors in
  * ios/AgentInterfaceTests/Vectors/reply-artifacts.json hold both to the same answers.

@@ -86,10 +86,10 @@ describe("home rows", () => {
     await render();
     expect([...drawn.keys()].sort()).toEqual([
       "Barn:44",
-      "Garden planner:60",
+      "Garden planner:52",
       "Notes:44",
-      "Ranch hand:60",
-      "Sage:60",
+      "Ranch hand:52",
+      "Sage:52",
     ]);
   });
 
@@ -120,7 +120,7 @@ describe("home rows", () => {
     );
     props = { ...props, boot: bootWith(changed) };
     await render();
-    expect(redrawn(before)).toEqual(["Garden planner:60"]);
+    expect(redrawn(before)).toEqual(["Garden planner:52"]);
 
     before = snapshot();
     const replied = changed.map((bot) =>

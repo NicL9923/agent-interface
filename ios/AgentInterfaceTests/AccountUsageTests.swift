@@ -175,4 +175,17 @@ import XCTest
     XCTAssertEqual(server.requests.count, 3)
     XCTAssertEqual(value.accountUsage?.accounts.count, 1)
   }
+  func testUsageSourcesAddUpAcrossAssistantsAndNoLimitIsSentAsNull() throws {
+    func row(_ source: String, _ input: Int) -> SourceUsage {
+      SourceUsage(source: source, inputTokens: input, cachedInputTokens: 1, outputTokens: 2)
+    }
+    func summary(_ rows: [SourceUsage]) -> UsageSummary {
+      UsageSummary(botId: "b", sessions: 1, inputTokens: 0, outputTokens: 0, partial: false, bySource: rows)
+    }
+    let totals = SourceUsage.totals([summary([row("chat", 10), row("learning", 50)]), summary([row("chat", 20)])])
+    XCTAssertEqual(totals.map(\.label), ["Learning and memory", "Chat"])
+    XCTAssertEqual(totals.map(\.inputTokens), [50, 30])
+    let off = try JSONEncoder().encode(BackgroundLimit.change(nil))
+    XCTAssertEqual(String(data: off, encoding: .utf8), #"{"monthlyTokens":null}"#)
+  }
 }

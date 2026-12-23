@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { childEnv } from "../src/server/child-env.js";
 import { EventEmitter } from "node:events";
 import { homedir } from "node:os";
 import { PassThrough } from "node:stream";
@@ -18,11 +19,12 @@ afterEach(async () => {
 
 function spawnNodeRpc(
   script: string,
-  options: Omit<Parameters<typeof openJsonRpcStdio>[0], "command" | "args"> = {},
+  options: Omit<Parameters<typeof openJsonRpcStdio>[0], "command" | "args" | "env"> = {},
 ) {
   const rpc = openJsonRpcStdio({
     command: process.execPath,
     args: ["-e", script],
+    env: childEnv(),
     ...options,
   });
   cleanups.push(() => rpc.close());
@@ -311,6 +313,7 @@ describe("openJsonRpcStdio transport resilience and diagnostics", () => {
     const diagRpc = openMockedRpc({
       command: "mock-peer",
       args: [],
+      env: childEnv(),
       exposeDiagnostics: true,
     });
     cleanups.push(() => diagRpc.close());
@@ -325,6 +328,7 @@ describe("openJsonRpcStdio transport resilience and diagnostics", () => {
     const quietRpc = openMockedRpc({
       command: "mock-peer",
       args: [],
+      env: childEnv(),
       exposeDiagnostics: false,
     });
     cleanups.push(() => quietRpc.close());
@@ -382,7 +386,7 @@ describe("openJsonRpcStdio transport resilience and diagnostics", () => {
 
     const { openJsonRpcStdio: openMockedRpc } =
       await import("../src/server/harness/json-rpc-stdio.js");
-    const rpc = openMockedRpc({ command: "mock-peer", args: [] });
+    const rpc = openMockedRpc({ command: "mock-peer", args: [], env: childEnv() });
     await rpc.close();
 
     expect(killSpy).not.toHaveBeenCalled();

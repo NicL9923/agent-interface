@@ -22,6 +22,10 @@ const stateLabels: Record<ProviderAccount["state"], string> = {
 };
 
 function sourceSummary(account: ProviderAccount): string {
+  if (account.signInFor)
+    return account.signInFor === "shared"
+      ? "Subscription for shared assistants"
+      : "Subscription for your own assistants";
   if (account.source === "cli_login") {
     return account.useHostHome ? "Host CLI login" : "CLI subscription";
   }
@@ -179,7 +183,8 @@ export function ProviderAccountsPanel({
     cn(
       "provider-state-pill inline-flex items-center gap-[5px] whitespace-nowrap rounded-full border border-line px-2 py-0.5 text-xs font-semibold text-muted-text",
       (state === "connected" || state === "update") && "border-brand bg-accent-soft text-brand",
-      (state === "invalid" || state === "unavailable") && "border-current text-danger",
+      (state === "signed_out" || state === "invalid" || state === "unavailable") &&
+        "border-current text-danger",
     );
 
   const renderAccount = (account: ProviderAccount) => {

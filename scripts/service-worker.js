@@ -174,7 +174,8 @@ function conversationUrl(value) {
     const url = new URL(value || "/", self.location.origin);
     if (url.origin !== self.location.origin || url.pathname !== "/")
       return self.location.origin + "/";
-    if (url.searchParams.get("view") === "today") return self.location.origin + "/?view=today";
+    const view = url.searchParams.get("view");
+    if (view === "today" || view === "accounts") return self.location.origin + "/?view=" + view;
     const bot = url.searchParams.get("bot");
     const routine = url.searchParams.get("routine");
     return (

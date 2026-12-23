@@ -1,7 +1,7 @@
 import { useLayoutEffect } from "react";
 import type { Bot, Preferences } from "../shared/types";
 import { useStableCallback } from "./use-stable-callback";
-export type View = "conversation" | "today" | "group" | "find" | "outputs";
+export type View = "conversation" | "today" | "group" | "find" | "outputs" | "lists";
 export type SettingsTab = "profile" | "behavior" | "access" | "automation" | "memory";
 /** An assistant's terminal card opened the shell; each opening is a new number. The command is pasted once, never run. */
 export type TerminalOpening = { at: number; command?: string };
@@ -24,7 +24,7 @@ export type Panel =
   | { kind: "routine"; botId: string; routineId: string; resultId?: string }
   | { kind: "braindump" }
   | { kind: "channel-create" };
-const views: View[] = ["today", "find", "outputs"];
+const views: View[] = ["today", "find", "outputs", "lists"];
 /** A group chat opens by `?view=group&room=<id>`. */
 export function initialRoom() {
   const query = new URLSearchParams(location.search);
@@ -38,6 +38,9 @@ export function initialView(): View {
 export function initialPanel(): Panel | null {
   const query = new URLSearchParams(location.search);
   if (query.get("braindump") === "1") return { kind: "braindump" };
+  // A reconnect notification opens the model accounts.
+  if (query.get("view") === "accounts")
+    return { kind: "preferences", destination: { kind: "accounts" } };
   if (query.get("computer") === "1")
     return query.get("computerTab") === "terminal"
       ? { kind: "computer", tab: "terminal" }

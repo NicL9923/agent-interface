@@ -48,7 +48,7 @@ struct AssistantCommands: Commands {
         .disabled(store.bootstrap == nil)
       Button("Jump to Latest") { store.command(.jumpLatest) }.keyboardShortcut("l", modifiers: [.command, .shift])
         .disabled(store.bootstrap == nil)
-      Button("Open Artifacts") { store.command(.artifacts) }.keyboardShortcut("a", modifiers: [.command, .shift])
+      Button("Open Outputs") { store.command(.artifacts) }.keyboardShortcut("a", modifiers: [.command, .shift])
         .disabled(store.bootstrap == nil)
       Button("Stop active work") { store.command(.stop) }.keyboardShortcut(".", modifiers: .command)
         .disabled(store.bootstrap == nil)

@@ -26,21 +26,28 @@ iOS-specific behavior:
 
 - **Navigation & home:** iPhone uses a single navigation stack rooted at Home (Today, Search,
   chats, and group chats push from it); iPad keeps a sidebar. Home leads with Settings, Search,
-  **+**, pinned live avatars, and unread dots (cleared immediately on open). Long-press or swipe
-  left to pin/unpin or move between **Home sections** (an assistant belongs to one section). New
-  assistant is two steps (name/avatar, then role/model) with retry if the avatar save fails.
-- **Conversation & composer:** Tap the header for Find, Pin, Artifacts, Settings, **Notify me
+  **+**, then **Today**, **Outputs** and **Automations**, pinned live avatars, and unread dots
+  (cleared immediately on open). A stopped assistant says why. Long-press or swipe left to pin/unpin
+  or move between **Home sections** (an assistant belongs to one section). New assistant is two
+  steps (name and purpose with the look under **Change look**, then role and model) with retry if
+  the avatar save fails.
+- **Undo & errors:** Mark done, removing a saved item and cancelling a queued message offer Undo
+  (a cancelled message returns to the draft, not the queue). Error banners are spoken once by
+  VoiceOver.
+- **Conversation & composer:** Tap the header for Find, Pin, Outputs, Settings, **Notify me
   about all activity**, and **Home section**. Messages without an app sender label as **Household
   member** (the app remembers up to 20 recent local steered/queued sends per chat in memory).
   Long-press settled replies to copy, share, or save; Search jumps to server message pointers
   across history pages. Hardware keyboard: `Cmd+1`–`9` open pinned assistants, `Cmd+F` finds or
   opens Search, `Cmd+.` prompts to stop active work, `Return` sends, `Shift-Return` inserts a
-  newline.
+  newline. A reply's `tel:` link shows the number before calling, and its links to app pages open in
+  the app.
 - **Voice, attachments & models:** Recordings (up to 2 minutes) stay on-device if interrupted for
   explicit retry/discard. On iOS 26+, installed Apple speech models transcribe on-device before
   falling back to the server. **Listen to reply** plays server speech (refusing Ogg/WebM) with
-  Lock Screen and Control Center controls. Attachments support photos, camera, files, paste/drop,
-  Quick Look previews, and **Scan Document** (`VNDocumentCameraViewController`) for bounded PDFs.
+  Lock Screen and Control Center controls. Attachments support photos, camera, files, paste/drop
+  (other photo types are sent as JPEG, or PNG when transparent, up to 4096 px and without
+  location), Quick Look previews, and **Scan Document** (`VNDocumentCameraViewController`) for bounded PDFs.
   Advanced presentation adds model search, favorites, reasoning/speed controls, and confirmation
   for warned models.
 - **Computer & System terminal (`Settings > Computer`):** Renders `/native/computer` and
@@ -62,10 +69,13 @@ iOS-specific behavior:
 - **Siri, Shortcuts, Spotlight & Handoff:** Shortcuts exposes **Open assistant**, **Ask
   assistant** (draft-only; queues up to 5 minutes during unsettled sends), **Open Today**,
   **Check on assistants** (refreshes snapshot >1 min old with 4 s timeout), **Run routine once**
-  (`TryOnceIntent`), and opt-in default-off **Send message to assistant**
+  (`TryOnceIntent`), **Tell assistant** (`TellAssistantIntent`: "Tell <name> in WildBots" reads the
+  message back and sends after a yes), and opt-in default-off **Send message to assistant**
   (`SendAssistantMessageIntent`, 4,000-char cap). Control Center / Lock Screen / Action button
   offer **Talk to assistant** (`agentinterface://open?bot=ID&listen=1`), **Check on assistants**,
-  and **Open Today**. Core Spotlight indexes assistant, group, routine names, and saved titles
+  and **Open Today**. Widgets, Watch and Siri count failed, interrupted and unchecked assistants and
+  show no count or "All caught up" from an out-of-date snapshot; the Watch offers Decline only for a
+  request it can name. Core Spotlight indexes assistant, group, routine names, and saved titles
   (cleared on sign-out). Handoff and universal links (`https://agentui.wildflowersranch.com/?bot=ID`)
   follow `LINK_DOMAIN` in `ios/tools/generate-project.mjs`; Home Screen Quick Actions open Today,
   Search, and Talk.

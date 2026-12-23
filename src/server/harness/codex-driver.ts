@@ -19,8 +19,6 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import {
   reasoningLevels,
   type ModelProvider,
@@ -30,7 +28,6 @@ import {
 import {
   checkVendorKey,
   isModelImageMime,
-  launchEnvironment,
   reasoningInfo,
   speedInfo,
   type HarnessAuthContext,
@@ -43,6 +40,7 @@ import {
   type HarnessSession,
   type HarnessSessionSpec,
   type HarnessTurnInput,
+  deliverHarnessEvent,
 } from "./driver.js";
 import {
   JsonRpcError,
@@ -52,10 +50,11 @@ import {
   type JsonRpcRequest,
   type JsonRpcRespond,
 } from "./json-rpc-stdio.js";
+import { childEnv } from "../child-env.js";
+import { execFileAsync } from "../child-process.js";
 import { createModelCache } from "./model-cache.js";
 import { otherHarnessUser } from "./process-spawn.js";
 
-const execFileAsync = promisify(execFile);
 /** ChatGPT device codes stay valid for 15 minutes. */
 const DEVICE_LOGIN_TTL_MS = 15 * 60_000;
 const API_KEY_PROVIDER = "openai-api";
@@ -88,7 +87,7 @@ export interface CodexDriverOptions {
   command?: string;
   args?: readonly string[];
   versionArgs?: readonly string[];
-  env?: NodeJS.ProcessEnv;
+  env?: Record<string, string>;
   requestTimeoutMs?: number;
   probeTimeoutMs?: number;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
@@ -118,6 +117,7 @@ interface ActiveTurn {
   finalText?: string;
   failure?: string;
   inputTokens?: number;
+  cachedInputTokens?: number;
   outputTokens?: number;
   lastContextTokens?: number;
   lastContextWindow?: number;
@@ -163,6 +163,26 @@ function mcpConfig(servers: HarnessMcpServerSpec[]) {
     }),
   );
 }
+
+/** Config overrides for a session that only reads its prompt. */
+const NO_TOOLS_CONFIG = {
+  web_search: "disabled",
+  features: Object.fromEntries(
+    [
+      "shell_tool",
+      "unified_exec",
+      "view_image",
+      "apps",
+      "plugins",
+      "hooks",
+      "multi_agent",
+      "browser_use",
+      "in_app_browser",
+      "computer_use",
+      "image_generation",
+    ].map((feature) => [feature, false]),
+  ),
+};
 
 function turnInput(input: HarnessTurnInput) {
   const text = [input.text];
@@ -336,7 +356,12 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
   const command = options.command ?? "codex";
   const args = options.args ?? ["app-server"];
   const environment = (ctx?: Pick<HarnessAuthContext, "env" | "unsetEnv">) =>
-    launchEnvironment({ ...process.env, ...options.env }, ctx?.env, ctx?.unsetEnv);
+    childEnv({
+      driver: "codex",
+      configured: options.env,
+      unset: ctx?.unsetEnv,
+      values: ctx?.env,
+    });
   const requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
   const transportFor = (env: Record<string, string> | undefined) => ({
     command,
@@ -355,6 +380,10 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
   });
   const keyOf = (ctx?: HarnessAuthContext) => ctx?.cacheKey ?? "";
 
+  /** Where a catalog or auth call runs: the account that holds the sign-in, when it has its own. */
+  const inAccount = (ctx?: HarnessAuthContext) =>
+    ctx?.osUser ? { osUser: ctx.osUser, cwd: "/" } : {};
+
   /** A short-lived app-server for one account, for catalog and auth calls. */
   async function withRpc<T>(
     ctx: HarnessAuthContext | undefined,
@@ -362,6 +391,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
   ): Promise<T> {
     const rpc = openJsonRpcStdio({
       ...transportFor(ctx?.env),
+      ...inAccount(ctx),
       env: environment(ctx),
     });
     try {
@@ -381,7 +411,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
     return undefined;
   }
 
-  return {
+  const driver = {
     id: "codex",
     displayName: "Codex",
     capabilities: {
@@ -475,6 +505,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
         let finished = false;
         const rpc = openJsonRpcStdio({
           ...transportFor(ctx.env),
+          ...inAccount(ctx),
           env: environment(ctx),
           onNotification: ({ method, params }) => {
             if (method !== "account/login/completed") return;
@@ -561,7 +592,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
           ...(otherUser ? { osUser: otherUser } : {}),
           // Cross-user spawns must never inherit ambient server environment variables.
           env: otherUser
-            ? { ...spec.env }
+            ? childEnv({ inherit: "nothing", values: spec.env })
             : environment({ env: spec.env, unsetEnv: spec.unsetEnv }),
         },
         { apiKey: usesApiKey(spec.env), model: knownModel(spec.model) },
@@ -569,7 +600,9 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       await session.open();
       return session;
     },
-  };
+  } satisfies HarnessDriver;
+  // Device-code sign-in already works headless, so an account only has to be the one running it.
+  return { ...driver, accountAuth: driver.auth };
 }
 
 class CodexSession implements HarnessSession {
@@ -578,7 +611,7 @@ class CodexSession implements HarnessSession {
   #rpc: Rpc;
   #requestTimeoutMs: number;
   #turn?: ActiveTurn;
-  #usageBaseline?: { inputTokens: number; outputTokens: number };
+  #usageBaseline?: { inputTokens: number; cachedInputTokens: number; outputTokens: number };
   #starting = false;
   #questions = new Map<string, PendingQuestion>();
   #listeners = new Set<(event: HarnessEvent) => void>();
@@ -624,6 +657,7 @@ class CodexSession implements HarnessSession {
       const config = {
         model_reasoning_effort: effort,
         mcp_servers: spec.mcpServers && mcpConfig(spec.mcpServers),
+        ...(spec.noTools && NO_TOOLS_CONFIG),
       };
       await initialize(this.#rpc);
       const resuming = Boolean(spec.resumeSessionId);
@@ -638,8 +672,12 @@ class CodexSession implements HarnessSession {
             : spec.provider,
         developerInstructions: spec.systemPrompt,
         serviceTier: codexServiceTier(spec.speed, this.launch.model),
-        sandbox: spec.fullPermissions ? "danger-full-access" : "workspace-write",
-        approvalPolicy: spec.fullPermissions ? "never" : "on-request",
+        sandbox: spec.noTools
+          ? "read-only"
+          : spec.fullPermissions
+            ? "danger-full-access"
+            : "workspace-write",
+        approvalPolicy: spec.noTools || spec.fullPermissions ? "never" : "on-request",
         config,
       };
       let rawResponse: unknown;
@@ -756,13 +794,7 @@ class CodexSession implements HarnessSession {
   }
 
   #emit(event: HarnessEvent) {
-    for (const listener of this.#listeners) {
-      try {
-        listener(event);
-      } catch {
-        // A subscriber must not stop the stdio reader or other subscribers.
-      }
-    }
+    for (const listener of this.#listeners) deliverHarnessEvent(listener, event);
   }
 
   #bindTurn(turn: ActiveTurn, providerId: string): boolean {
@@ -804,6 +836,15 @@ class CodexSession implements HarnessSession {
       this.#onTokenUsage(params);
       return;
     }
+    // Compaction is about the thread, in a turn or not. Older releases only send the notification.
+    if (
+      method === "thread/compacted" ||
+      (method === "item/completed" && object(params.item).type === "contextCompaction")
+    ) {
+      const turnId = this.#turn?.id;
+      this.#emit({ type: "context.compacted", ...(turnId && { turnId }) });
+      return;
+    }
     const turn = this.#turn;
     if (!turn) return;
     const reportedTurn = object(params.turn);
@@ -836,12 +877,15 @@ class CodexSession implements HarnessSession {
         const completed = method === "item/completed";
         if (completed && item.type === "agentMessage" && item.phase !== "commentary")
           turn.finalText = string(item.text);
-        const event = toolEvent(item, turnId, completed);
-        if (event) this.#emit(event);
+        this.#emit(toolEvent(item, turnId, completed) ?? { type: "activity", turnId });
         break;
       }
       case "error":
         if (params.willRetry !== true) turn.failure = string(object(params.error).message);
+        break;
+      default:
+        // Command output, plan and diff updates and item kinds WildBots does not map.
+        this.#emit({ type: "activity", turnId });
         break;
       case "turn/completed": {
         const { status } = reportedTurn;
@@ -876,6 +920,9 @@ class CodexSession implements HarnessSession {
     const totalOut = count(total.outputTokens);
     const stepIn = count(last.inputTokens);
     const stepOut = count(last.outputTokens);
+    // Codex counts cached input inside `inputTokens`.
+    const totalCached = count(total.cachedInputTokens) ?? 0;
+    const stepCached = count(last.cachedInputTokens);
     const hasTotal = totalIn !== undefined && totalOut !== undefined;
 
     const reportedTurn = object(params.turn);
@@ -888,7 +935,11 @@ class CodexSession implements HarnessSession {
       // Advance the baseline even for late or idle updates so finished-turn tokens never bleed
       // into the next turn's delta.
       if (hasTotal) {
-        this.#usageBaseline = { inputTokens: totalIn, outputTokens: totalOut };
+        this.#usageBaseline = {
+          inputTokens: totalIn,
+          cachedInputTokens: totalCached,
+          outputTokens: totalOut,
+        };
       }
       return;
     }
@@ -901,8 +952,15 @@ class CodexSession implements HarnessSession {
       totalOut >= baseline.outputTokens;
     const deltaIn = useTotalDelta ? totalIn - baseline.inputTokens : stepIn;
     const deltaOut = useTotalDelta ? totalOut - baseline.outputTokens : stepOut;
+    const deltaCached = useTotalDelta
+      ? Math.max(0, totalCached - baseline.cachedInputTokens)
+      : stepCached;
     if (hasTotal) {
-      this.#usageBaseline = { inputTokens: totalIn, outputTokens: totalOut };
+      this.#usageBaseline = {
+        inputTokens: totalIn,
+        cachedInputTokens: totalCached,
+        outputTokens: totalOut,
+      };
     }
 
     const contextTokens = count(last.totalTokens);
@@ -918,12 +976,17 @@ class CodexSession implements HarnessSession {
     }
     if (deltaIn !== undefined) turn.inputTokens = (turn.inputTokens ?? 0) + deltaIn;
     if (deltaOut !== undefined) turn.outputTokens = (turn.outputTokens ?? 0) + deltaOut;
+    if (deltaCached) turn.cachedInputTokens = (turn.cachedInputTokens ?? 0) + deltaCached;
     turn.lastContextTokens = contextTokens;
     turn.lastContextWindow = contextWindow;
     this.#emit({
       type: "usage.reported",
       turnId: turn.id,
-      inputTokens: turn.inputTokens,
+      inputTokens:
+        turn.inputTokens === undefined
+          ? undefined
+          : Math.max(0, turn.inputTokens - (turn.cachedInputTokens ?? 0)),
+      ...(turn.cachedInputTokens ? { cachedInputTokens: turn.cachedInputTokens } : {}),
       outputTokens: turn.outputTokens,
       contextTokens,
       contextWindow,
@@ -974,7 +1037,14 @@ class CodexSession implements HarnessSession {
         // Include the ID type so numeric and string JSON-RPC IDs cannot collide.
         const requestId = JSON.stringify(id);
         this.#questions.set(requestId, { id, turn, respond });
-        signal.addEventListener("abort", () => this.#questions.delete(requestId), { once: true });
+        signal.addEventListener(
+          "abort",
+          () => {
+            if (this.#questions.delete(requestId))
+              this.#emit({ type: "question.dropped", turnId: turn.id, requestId });
+          },
+          { once: true },
+        );
         this.#emit({
           type: "question.asked",
           turnId: turn.id,

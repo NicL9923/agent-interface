@@ -17,6 +17,7 @@ export function fakeRuntime(members: Partial<Runtime>): Runtime {
     lookupSubmission: missing("lookupSubmission"),
     steer: missing("steer"),
     answerRequest: missing("answerRequest"),
+    sendQueued: missing("sendQueued"),
     upload: missing("upload"),
     download: missing("download"),
     skills: missing("skills"),

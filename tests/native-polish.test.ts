@@ -268,7 +268,8 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       ),
     ).not.toThrow();
 
-    // Runtime saveBot defaults shared API-key bots to sharedOsUser when opted in.
+    // The configured account is applied at launch and never stored, so turning isolation off
+    // leaves no assistant pointing at it.
     const store = new Store(":memory:");
     cleanups.push(() => store.close());
     store.managedBots.upsertCredential({
@@ -295,9 +296,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       shared: true,
       credentialId: "cred-api",
     });
-    expect(store.managedBots.getManagedBot("household-helper")?.ownerOsUser).toBe(
-      "wildbots-shared",
-    );
+    expect(store.managedBots.getManagedBot("household-helper")?.ownerOsUser).toBe("");
 
     // Personal bot does NOT inherit sharedOsUser.
     await runtime.saveBot({
@@ -311,7 +310,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
     });
     expect(store.managedBots.getManagedBot("my-bot")?.ownerOsUser).toBe(userInfo().username);
 
-    // Explicitly passing empty ownerOsUser on a shared bot still adopts sharedOsUser.
+    // An explicit empty ownerOsUser on a shared bot is the same as leaving it out.
     await runtime.saveBot({
       name: "Household Two",
       instructions: "Shared helper",
@@ -320,7 +319,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       ownerOsUser: "",
       credentialId: "cred-api",
     });
-    expect(store.managedBots.getManagedBot("household-two")?.ownerOsUser).toBe("wildbots-shared");
+    expect(store.managedBots.getManagedBot("household-two")?.ownerOsUser).toBe("");
 
     // Converting a shared bot to personal must NEVER retain sharedOsUser and requires a personal account.
     await expect(

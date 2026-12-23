@@ -9,6 +9,7 @@ import type {
   ComputerStatus,
   DisplayBridge,
 } from "../shared/computer.js";
+import { confirmationWindow, isTerminalAdmin } from "./admin-gate.js";
 import { apiRoute } from "./api-route.js";
 import { hash, signedIn } from "./auth.js";
 import { allowedIdentity, type Config } from "./config.js";
@@ -54,7 +55,6 @@ const frameSize = (data: RawData) =>
   Array.isArray(data) ? data.reduce((size, item) => size + item.length, 0) : data.byteLength;
 // The WebSocket plugin admits frames up to a linked Mac's 8 MiB; these sockets keep their own 256 KiB limit.
 export const socketFrameLimit = 256 * 1024;
-const confirmationWindow = 2 * 3600000;
 // Cap retained desktop viewer IDs per member so long-running watch previews never grow unboundedly.
 const MAX_VIEWERS_PER_USER = 64;
 const VIEWER_TTL_MS = 24 * 3600_000;
@@ -138,7 +138,7 @@ export async function installComputerRoutes(
     actorName: signedIn(req).name,
   });
   const admins = () => config.computerTerminalAdmins ?? [];
-  const terminalAdmin = (user: User) => admins().includes(user.email.toLowerCase());
+  const terminalAdmin = (user: User) => isTerminalAdmin(config, user);
   // The desktop is for every household member; the shell is for terminal administrators, in a
   // browser or in the iOS app.
   function shellDenial(req: FastifyRequest) {
@@ -289,7 +289,15 @@ export async function installComputerRoutes(
   apiRoute(
     app,
     "POST /computer/control",
-    { body: z.object({ action: z.enum(["take", "release"]), viewerId: viewer }).strict() },
+    {
+      body: z
+        .object({
+          action: z.enum(["take", "release"]),
+          viewerId: viewer,
+          override: z.boolean().optional(),
+        })
+        .strict(),
+    },
     async (req, input) => {
       requireDesktop();
       if (!hasViewer(signedIn(req).id, input.viewerId))
@@ -399,7 +407,10 @@ export async function installComputerRoutes(
     const timer = setInterval(check, 1000);
     timer.unref();
     timers.add(timer);
+    // Signing this device out closes its socket at once; the timer covers expiry.
+    const unwatch = store.accounts.onSessionEnded(check);
     socket.once("close", () => {
+      unwatch();
       clearInterval(timer);
       timers.delete(timer);
       sockets.delete(socket);
@@ -414,7 +425,7 @@ export async function installComputerRoutes(
         check = monitor(socket, ticket.session);
       let upstream: DisplayBridge;
       try {
-        upstream = runtime.connectComputerDisplay!(ticket.native!);
+        upstream = runtime.connectComputerDisplay!(ticket.native!, ticket.session.userId);
       } catch {
         socket.close(1011, "Desktop disconnected");
         return;
