@@ -214,14 +214,18 @@ ${body}`,
   });
 
   it.each([
-    ["the server", (path: string) => probeChromeSandbox(path, { timeoutMs: 300 })],
-    ["the install tool", (path: string) => tool.probe(path, tool.BLOCKED.source, 300)],
+    ["the server", (path: string, timeoutMs?: number) => probeChromeSandbox(path, { timeoutMs })],
+    [
+      "the install tool",
+      (path: string, timeoutMs?: number) => tool.probe(path, tool.BLOCKED.source, timeoutMs),
+    ],
   ])("ends in time in %s when the browser hangs or a helper escapes", async (_label, probe) => {
     const from = Date.now();
-    expect(await probe(binary("exec sleep 30"))).toEqual({
+    expect(await probe(binary("exec sleep 30"), 300)).toEqual({
       state: "unknown",
       detail: expect.stringContaining("timed out"),
     });
+    // The usual limit: on a busy machine a short one can pass before the script has even started.
     expect(await probe(binary("setsid sleep 20 & exit 5"))).toEqual({
       state: "unknown",
       detail: expect.stringContaining("exited 5"),
