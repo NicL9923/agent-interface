@@ -1346,7 +1346,8 @@ class AntigravitySession implements HarnessSession {
     }
     const quietMs = Date.now() - turn.quietSince;
     if (work === "awaited") {
-      if (quietMs < this.backgroundHoldMs) return this.holdTurn(turn);
+      // Held at least once, even when this check ran late.
+      if (!turn.waiting || quietMs < this.backgroundHoldMs) return this.holdTurn(turn);
       this.abandonedAt = Date.now();
       for (const [callId, tool] of this.running)
         if (isBackgroundTool(tool)) this.abandoned.add(callId);

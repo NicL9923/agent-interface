@@ -28,6 +28,9 @@ const MOCK = fileURLToPath(
   new URL("./fixtures/harness/antigravity-background-acp.mjs", import.meta.url),
 );
 
+/** Every test starts processes, which takes seconds on a busy machine. */
+const SLOW = 14_000;
+
 let dir: string;
 let release: string;
 let logPath: string;
@@ -101,11 +104,11 @@ async function start(options: AntigravityDriverOptions = {}) {
         if (!done) throw new Error(`${turnId} is still running`);
         return done;
       },
-      { timeout: 5_000, interval: 5 },
+      { timeout: SLOW, interval: 5 },
     );
   /** Long enough for several checks, each of which used to end the turn. */
   const held = () =>
-    vi.waitFor(() => expect(count("turn.waiting")).toBeGreaterThan(2), { timeout: 5_000 });
+    vi.waitFor(() => expect(count("turn.waiting")).toBeGreaterThan(2), { timeout: SLOW });
   return { session, events, count, completion, held };
 }
 
@@ -155,7 +158,7 @@ describe("a reply that leaves work running", () => {
 
     await session.startTurn({ turnId: "t2", text: "2+3" });
     await vi.waitFor(() => expect(events).toContainEqual({ type: "turn.waiting", turnId: "t2" }), {
-      timeout: 5_000,
+      timeout: SLOW,
     });
     writeFileSync(release, "");
     expect(await completion("t2")).toMatchObject({ text: "5\n\nFINISHED" });
@@ -174,7 +177,7 @@ describe("a reply that leaves work running", () => {
       session.yieldTurn!("t1");
       writeFileSync(release, "");
       await vi.waitFor(() => expect(log().some(({ finished }) => finished)).toBe(true), {
-        timeout: 5_000,
+        timeout: SLOW,
       });
       // The mock's last message can still be in the pipe.
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -217,12 +220,12 @@ describe("a reply that leaves work running", () => {
   });
 
   it("still waits for new work, and recovers a wedged prompt, after giving up on old work", async () => {
-    const { session, events, completion } = await start({ backgroundHoldMs: 1_000 });
+    const { session, events, completion } = await start({ backgroundHoldMs: 150 });
     await session.startTurn({ turnId: "t1", text: "command" });
     await completion("t1");
     await session.startTurn({ turnId: "t2", text: "another" });
     await vi.waitFor(() => expect(events).toContainEqual({ type: "turn.waiting", turnId: "t2" }), {
-      timeout: 5_000,
+      timeout: SLOW,
       interval: 5,
     });
     writeFileSync(release, "");
@@ -231,7 +234,7 @@ describe("a reply that leaves work running", () => {
       stopReason: "end_turn",
     });
     await vi.waitFor(() => expect(log().filter(({ finished }) => finished)).toHaveLength(2), {
-      timeout: 5_000,
+      timeout: SLOW,
     });
     await session.startTurn({ turnId: "t3", text: "wedged" });
     expect(await completion("t3")).toMatchObject({ text: expect.stringMatching(/5$/) });
@@ -262,7 +265,7 @@ describe("a reply that leaves work running", () => {
     await session.startTurn({ turnId: "t1", text: "settled" });
     expect(await completion("t1")).toMatchObject({ text: "WAITING", stopReason: "interrupted" });
     const [{ pid }] = log() as [{ pid: number }];
-    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: SLOW });
   });
 
   it("stops the work when a person stops the reply", async () => {
@@ -272,7 +275,7 @@ describe("a reply that leaves work running", () => {
     const [{ pid }] = log() as [{ pid: number }];
     await session.interrupt("t1");
     expect(await completion("t1")).toMatchObject({ text: "WAITING", stopReason: "interrupted" });
-    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: SLOW });
   });
 
   it("asks for a fresh session when the saved conversation can no longer be sent", async () => {

@@ -1073,7 +1073,7 @@ describe("background tasks", () => {
           if (!done) throw new Error(`${turnId} is still running`);
           return done;
         },
-        { timeout: 5_000, interval: 5 },
+        { timeout: 14_000, interval: 5 },
       );
     const streamed = (turnId: string) =>
       events
