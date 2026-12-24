@@ -1124,7 +1124,7 @@ describe("background tasks", () => {
     ["ended between two turns", "at-once", "FINISHED\n\nHello world"],
     ["failed", "failing", "Hello world"],
   ])("tells the answer to a message from a woken reply that %s", async (_name, how, shown) => {
-    const { session, completion, streamed, held } = await startBackground();
+    const { session, events, completion, streamed, held } = await startBackground();
     await held();
     session.yieldTurn!("t1");
     await completion("t1");
@@ -1138,6 +1138,7 @@ describe("background tasks", () => {
       stopReason: "end_turn",
     });
     expect(streamed("t2")).toBe(shown);
+    expect(events).not.toContainEqual({ type: "turn.waiting", turnId: "t2" });
   });
 
   it("goes quiet when the reply it waits for fails before it starts", async () => {

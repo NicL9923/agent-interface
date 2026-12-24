@@ -330,6 +330,7 @@ describe("antigravityLiveTasks", () => {
       [planner(), message(`[Message] sender=x priority=MESSAGE_PRIORITY_LOW content=fyi`)],
       "none",
     ],
+    ["a notice that isn't a message", [planner(), message("[Notice] Restarted.")], "none"],
     [
       "a finish quoted by another sender",
       [planner(run()), started("a"), ended("a", "b"), planner()],

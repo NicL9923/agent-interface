@@ -402,12 +402,15 @@ describe("turns", () => {
       expect(events.filter((event) => event.type === "turn.completed")).toEqual([]);
     });
 
-    it("stops when interrupted before a retry", async () => {
+    it.each(["activity", "turn.started"] as const)("stops a retry on %s", async (moment) => {
       const { session, events, waitFor } = await openRecorded(driver(env));
+      let stop: Promise<void> | undefined;
+      session.events((event) => {
+        if (event.type === moment) stop ??= session.interrupt("t1");
+      });
       await session.startTurn({ turnId: "t1", text: "overloaded, wait patiently" });
-      await waitFor("activity");
-      await session.interrupt("t1");
       expect(await waitFor("turn.completed")).toMatchObject({ stopReason: "interrupted" });
+      await stop;
       expect(events).not.toContainEqual(expect.objectContaining({ delta: "Recovered" }));
     });
   });

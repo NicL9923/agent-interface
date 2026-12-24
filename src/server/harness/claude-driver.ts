@@ -1288,6 +1288,7 @@ class ClaudeSession implements HarnessSession {
     }
     if (woken && this.echoes && !turn.consumed) {
       // A background task set this reply off before the CLI took the turn's own message up.
+      this.taskEnded = false;
       // One that failed has nothing to show beyond what it streamed.
       this.endReply(turn, succeeded ? text : turn.text, false);
       return;

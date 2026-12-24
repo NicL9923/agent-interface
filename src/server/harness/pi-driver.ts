@@ -1035,6 +1035,9 @@ class PiHarnessSession implements HarnessSession {
       turn.betweenRuns = willRetry === true;
     } else if (type === "auto_retry_start" || type?.endsWith("compaction_start")) {
       turn.betweenRuns = true;
+      // Stop came before there was a retry to cancel.
+      if (type === "auto_retry_start" && turn.interruptRequested)
+        void this.rpc.request({ type: "abort_retry" }).catch(() => undefined);
     } else if (type === "auto_retry_end" || type?.endsWith("compaction_end")) {
       // An overflowing conversation goes on once it has been compacted.
       turn.betweenRuns = willRetry === true;

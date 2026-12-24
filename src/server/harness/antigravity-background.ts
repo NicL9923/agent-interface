@@ -99,7 +99,7 @@ export function antigravityLiveTasks(transcript: string, since: number): Antigra
       const [, sender, task] = TASK_ENDED.exec(header) ?? [];
       if (task && sender === task) live.delete(task);
       // Until the planner answers it, a message has just woken the agent.
-      waking = !header.includes("priority=MESSAGE_PRIORITY_LOW") && isRecent(step);
+      waking = header !== "" && !header.includes("priority=MESSAGE_PRIORITY_LOW") && isRecent(step);
       continue;
     }
     const call = calls[result++];
