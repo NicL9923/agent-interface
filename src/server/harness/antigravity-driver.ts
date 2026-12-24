@@ -59,6 +59,7 @@ import {
   type AntigravityTurnFailure,
 } from "./antigravity-outcome.js";
 import {
+  isTrue,
   readAntigravityBackgroundWork,
   type AntigravityBackgroundWork,
 } from "./antigravity-background.js";
@@ -97,6 +98,8 @@ const RETRY_QUOTA_LINE =
   /Run:\s+attempt\s+(\d+)\s+failed\s+\(.*(?:ResourceExhausted|RESOURCE_EXHAUSTED|HTTP\s+429|code\s+429).*?\),\s*retrying\s+in\b/i;
 /** Quiet checks after which a reply agy settled counts as finished without proof from its log. */
 const UNPROVEN_REPLY_CHECKS = 6;
+/** Longest text to keep from an agent that wakes between two turns. */
+const MAX_LATE_TEXT = 256 * 1024;
 /** agy keeps its own `schedule` call in progress until the wake fires. */
 const SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
 const LEFT_RUNNING = "Still running in the background.";
@@ -405,7 +408,7 @@ function isBackgroundTool(tool: AcpObject): boolean {
   return tool.kind === "execute" || SCHEDULE_TITLES.has(acpString(tool.title) ?? "");
 }
 
-const isDaemonTool = (tool: AcpObject) => acpRecord(tool.rawInput)?.IsDaemon === true;
+const isDaemonTool = (tool: AcpObject) => isTrue(acpRecord(tool.rawInput)?.IsDaemon);
 
 const isFinishedTool = (tool: AcpObject | undefined) =>
   tool?.status === "completed" || tool?.status === "failed";
@@ -850,8 +853,14 @@ class AntigravitySession implements HarnessSession {
   private agentStartedAt = Date.now();
   /** Background work outlived its hold. It is left running, and no later turn waits for it. */
   private abandonedAt?: number;
-  /** The last turn ended while agy still held its prompt open for background work. */
+  /** Commands left running by such a hold. */
+  private readonly abandoned = new Set<string>();
+  /** The last turn left an open prompt or work behind that can still make the agent speak. */
   private promptOpen = false;
+  /** What it said since, for the next turn to show. */
+  private lateText?: string;
+  /** Settles once the process of a closed session is gone. */
+  private exited: Promise<void> = Promise.resolve();
 
   constructor(
     initialClient: AcpStdio,
@@ -893,14 +902,18 @@ class AntigravitySession implements HarnessSession {
 
   private finalizeClosed(reason: string, unexpected: boolean) {
     if (this.closedEvent) return;
+    if (this.state.kind === "recycling") this.exited = this.state.exited;
     this.state = { kind: "closed" };
     this.closedEvent = { type: "session.closed", reason, unexpected };
     this.cancelQuestions();
     if (unexpected && this.turn) this.failTurn(this.turn, new Error(reason), false);
     this.emit(this.closedEvent);
     this.listeners.clear();
-    if (this.tempDir) {
-      void rm(this.tempDir, { recursive: true, force: true }).catch(() => undefined);
+    const { tempDir } = this;
+    if (tempDir) {
+      void this.exited
+        .then(() => rm(tempDir, { recursive: true, force: true }))
+        .catch(() => undefined);
     }
   }
 
@@ -908,7 +921,9 @@ class AntigravitySession implements HarnessSession {
     if (this.state.kind !== "live") return;
     // Everything the process was running ends with it.
     this.running.clear();
+    this.abandoned.clear();
     this.abandonedAt = undefined;
+    this.lateText = undefined;
     this.promptOpen = false;
     // AcpStdio.close() settles once the process exits (EOF, then SIGTERM and SIGKILL), so it is bounded.
     this.state = { kind: "recycling", exited: this.state.client.close().catch(() => undefined) };
@@ -1044,6 +1059,15 @@ class AntigravitySession implements HarnessSession {
     this.systemPrompt = undefined;
     turn.sent = true;
     this.promptOpen = false;
+    const late = this.lateText?.trim();
+    this.lateText = undefined;
+    if (late) {
+      // What the work left by an earlier turn made the agent say in between. It is not this
+      // prompt's answer, so it doesn't count as one.
+      const delta = `${late}\n\n`;
+      turn.text.push(delta);
+      this.emit({ type: "text.delta", turnId: turn.id, delta });
+    }
     this.startLogWatch(turn);
     const request = client.request(
       "session/prompt",
@@ -1105,6 +1129,7 @@ class AntigravitySession implements HarnessSession {
     }
     if (state.kind === "live") await state.client.close();
     else if (state.kind === "recycling") await state.exited;
+    await this.exited;
     if (!this.closedEvent) {
       this.finalizeClosed("Antigravity session closed", false);
     }
@@ -1194,14 +1219,21 @@ class AntigravitySession implements HarnessSession {
     const update = acpRecord(params.update);
     if (!update) return;
     const turn = this.turn;
+    const content = acpRecord(update.content);
+    const delta = content?.type === "text" ? acpString(content.text) : undefined;
     if (!turn?.sent) {
       // A command can outlive its turn, so its end is noted between turns too.
       if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
         this.trackTool(update);
+      else if (
+        update.sessionUpdate === "agent_message_chunk" &&
+        this.lateText !== undefined &&
+        this.lateText.length < MAX_LATE_TEXT &&
+        this.state.kind === "live"
+      )
+        this.lateText += delta ?? "";
       return;
     }
-    const content = acpRecord(update.content);
-    const delta = content?.type === "text" ? acpString(content.text) : undefined;
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (!delta) return;
@@ -1260,20 +1292,32 @@ class AntigravitySession implements HarnessSession {
 
   /** What the agent process still runs behind the reply. */
   private async backgroundWork(turn: ActiveTurn): Promise<AntigravityBackgroundWork> {
-    const running = [...this.running.values()].filter(isBackgroundTool);
-    // Work that outlived its hold is only kept alive.
-    const kept = this.abandonedAt !== undefined || running.some(isDaemonTool) ? "daemon" : "none";
-    const awaitedTool =
-      this.abandonedAt === undefined && running.some((tool) => !isDaemonTool(tool));
+    const running = [...this.running].filter(([, tool]) => isBackgroundTool(tool));
+    const isAwaited = ([callId, tool]: [string, AcpObject]) =>
+      !isDaemonTool(tool) && !this.abandoned.has(callId);
     // An open prompt agrees that the command is still awaited. After it settles, only agy's own
     // records do: a command whose end was never reported must not hold the turn.
-    if (awaitedTool && !turn.promptSettled) return "awaited";
-    const recorded = await readAntigravityBackgroundWork({
-      profileDir: this.profileDir,
-      sessionId: this.providerSessionId,
-      agentStartedAt: this.abandonedAt ?? this.agentStartedAt,
-    }).catch((): AntigravityBackgroundWork => "awaited");
-    return recorded === "none" ? kept : recorded;
+    if (!turn.promptSettled && running.some(isAwaited)) return "awaited";
+    const read = (since: number) =>
+      readAntigravityBackgroundWork({
+        profileDir: this.profileDir,
+        sessionId: this.providerSessionId,
+        since,
+      });
+    // Transcript times have whole seconds.
+    const agentStartedAt = Math.floor(this.agentStartedAt / 1000) * 1000;
+    try {
+      const recorded = await read(this.abandonedAt ?? agentStartedAt);
+      if (recorded !== "none") return recorded;
+      // Work that outlived its hold is only kept alive.
+      if (this.abandonedAt !== undefined && (await read(agentStartedAt)) !== "none")
+        return "daemon";
+    } catch {
+      // Ending an open prompt kills whatever these records are about, so it waits. A settled one
+      // leaves the process alone, and the same unreadable file must not hold every turn.
+      return turn.promptSettled || this.abandonedAt !== undefined ? "daemon" : "awaited";
+    }
+    return running.some((entry) => !isAwaited(entry)) ? "daemon" : "none";
   }
 
   private async verifyUnsettledReply(turn: ActiveTurn) {
@@ -1285,7 +1329,7 @@ class AntigravitySession implements HarnessSession {
     if (!isQuiet() || turn.activity !== activity) return;
     if (outcome && outcome !== "completed") {
       this.failOutcome(turn, outcome);
-      if (!outcome.brokenSession) this.recycleClient();
+      this.recycleClient();
       return;
     }
     // Without a finished reply in the log the agent is still at work, or the log cannot be read.
@@ -1304,7 +1348,9 @@ class AntigravitySession implements HarnessSession {
     if (work === "awaited") {
       if (quietMs < this.backgroundHoldMs) return this.holdTurn(turn);
       this.abandonedAt = Date.now();
-    } else if (!outcome && quietMs < UNPROVEN_REPLY_CHECKS * this.unsettledReplyVerifyGraceMs) {
+      for (const [callId, tool] of this.running)
+        if (isBackgroundTool(tool)) this.abandoned.add(callId);
+    } else if (!outcome && quietMs < this.unprovenReplyMs(turn)) {
       turn.waiting = false;
       this.scheduleUnsettledReplyVerify(turn);
       return;
@@ -1313,6 +1359,17 @@ class AntigravitySession implements HarnessSession {
     const wedged = work === "none" && !turn.promptSettled;
     this.finishReply(turn);
     if (wedged) this.recycleClient();
+  }
+
+  /** How long to give a woken agent whose reply cannot be seen in its log. */
+  private unprovenReplyMs(turn: ActiveTurn): number {
+    const usingTool = [...turn.tools].some(
+      ([callId, tool]) =>
+        !isFinishedTool(tool) && this.running.has(callId) && !isBackgroundTool(tool),
+    );
+    return usingTool
+      ? this.backgroundHoldMs
+      : UNPROVEN_REPLY_CHECKS * this.unsettledReplyVerifyGraceMs;
   }
 
   /** Keeps a replied turn open, because work in the background will wake the agent again. */
@@ -1337,7 +1394,9 @@ class AntigravitySession implements HarnessSession {
       });
     }
     if (this.turn !== turn) return;
-    this.promptOpen = !turn.promptSettled;
+    // Work left behind can still wake the agent, ahead of the next prompt's answer.
+    this.promptOpen = !turn.promptSettled || turn.held;
+    if (this.promptOpen) this.lateText = "";
     this.clearTurn(turn);
     this.emit({
       type: "turn.completed",
@@ -1377,7 +1436,11 @@ class AntigravitySession implements HarnessSession {
     }
     // Resuming a broken conversation would fail every later turn too, so it must be forgotten.
     this.failTurn(turn, outcome.message, outcome.recoverable, outcome.brokenSession);
-    if (outcome.brokenSession) void this.client?.close().catch(() => undefined);
+    // Closed before the engine can hand the next queued message to this process.
+    if (outcome.brokenSession) {
+      this.recycleClient();
+      this.finalizeClosed(outcome.message, false);
+    }
   }
 
   private handleMessageChunk(turn: ActiveTurn, delta: string) {
@@ -1494,8 +1557,10 @@ class AntigravitySession implements HarnessSession {
     const callId = acpString(update.toolCallId);
     if (!callId) return undefined;
     const state = { ...this.running.get(callId), ...update };
-    if (isFinishedTool(state)) this.running.delete(callId);
-    else this.running.set(callId, state);
+    if (isFinishedTool(state)) {
+      this.running.delete(callId);
+      this.abandoned.delete(callId);
+    } else this.running.set(callId, state);
     return state;
   }
 
@@ -1558,10 +1623,12 @@ class AntigravitySession implements HarnessSession {
       this.flushPendingText(turn);
     }
     this.clearTurn(turn);
+    const text = turn.text.join("");
     this.emit({
       type: "turn.completed",
       turnId: turn.id,
-      text: turn.streamed ? turn.text.join("") : "",
+      // Without the part that was never shown.
+      text: turn.streamed ? text : text.slice(0, text.length - turn.pendingText.length),
       stopReason: "interrupted",
     });
   }
@@ -1608,6 +1675,11 @@ class AntigravitySession implements HarnessSession {
           this.failOutcome(turn, outcome);
           return;
         }
+        if (turn.cancelling && turn.sent) {
+          this.finishInterruptedTurn(turn);
+          this.recycleClient();
+          return;
+        }
         if (reason === "refusal") {
           const resetAt = parseAntigravityResetAt(turn.pendingText || turn.text.join(""));
           const message = "You have reached your Antigravity quota for this period.";
@@ -1622,13 +1694,13 @@ class AntigravitySession implements HarnessSession {
         if (!turn.cancelling && this.unsettledReplyVerifyGraceMs > 0) {
           const work = await this.backgroundWork(turn);
           if (this.turn !== turn || turn.cancelling) return;
-          if (work === "awaited") {
+          if (turn.activity !== activity) {
+            // Finished work has woken the agent already. The next quiet moment decides.
             turn.held = true;
-            // Something may have woken the agent already. Then the next quiet moment decides.
-            if (turn.activity === activity) this.holdTurn(turn);
-            else this.scheduleUnsettledReplyVerify(turn);
+            this.scheduleUnsettledReplyVerify(turn);
             return;
           }
+          if (work === "awaited") return this.holdTurn(turn);
         }
         this.finishReply(turn);
         break;

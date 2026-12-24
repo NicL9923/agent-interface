@@ -1118,19 +1118,36 @@ describe("background tasks", () => {
     expect(streamed("t2")).toBe("Hello world\n\nFINISHED");
   });
 
-  it("does not take a woken reply for the answer to a message sent just after it began", async () => {
+  it.each([
+    ["began just before the next message", "with-message", "FINISHED\n\nHello world"],
+    ["is half written when the next message comes", "half", "FINISHED\n\nHello world"],
+    ["ended between two turns", "at-once", "FINISHED\n\nHello world"],
+    ["failed", "failing", "Hello world"],
+  ])("tells the answer to a message from a woken reply that %s", async (_name, how, shown) => {
     const { session, completion, streamed, held } = await startBackground();
     await held();
     session.yieldTurn!("t1");
     await completion("t1");
-    release("with-message");
-    await vi.waitFor(() => expect(wakes()).toBe(1));
+    release(how);
+    await vi.waitFor(() => expect(wakes()).toBe(1), { timeout: 5_000 });
+    // The mock's last output can still be in the pipe.
+    await new Promise((resolve) => setTimeout(resolve, 100));
     await session.startTurn({ turnId: "t2", text: "hello" });
     expect(await completion("t2")).toMatchObject({
       type: "turn.completed",
       stopReason: "end_turn",
     });
-    expect(streamed("t2")).toBe("FINISHED\n\nHello world");
+    expect(streamed("t2")).toBe(shown);
+  });
+
+  it("goes quiet when the reply it waits for fails before it starts", async () => {
+    const { events, completion, held } = await startBackground();
+    await held();
+    release("bare");
+    expect(await completion("t1")).toMatchObject({ type: "turn.failed" });
+    const seen = events.length;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(events.slice(seen)).toEqual([]);
   });
 
   it("stops the task when a person stops the reply that waits for it", async () => {

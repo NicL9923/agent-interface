@@ -110,6 +110,16 @@ function runRpc() {
   let abortTurn;
   let abortCrash = false;
   let streaming = false;
+  let abortRetry;
+  // "never": Pi before 0.80.4, which doesn't report that it settled. "unsaid": Pi before 0.75.4,
+  // which doesn't say whether it will retry either.
+  const OLD_PI = Boolean(process.env.PI_MOCK_SETTLES);
+  const endRun = (last, willRetry) =>
+    emit({
+      type: "agent_end",
+      messages: [last],
+      ...(process.env.PI_MOCK_SETTLES === "unsaid" ? {} : { willRetry }),
+    });
 
   const assistant = (text, stopReason = "stop", extra = {}) => ({
     role: "assistant",
@@ -179,12 +189,24 @@ function runRpc() {
     } else if (message.includes("overloaded")) {
       const failed = assistant("", "error", { errorMessage: "overloaded_error" });
       emit({ type: "message_end", message: failed });
-      emit({ type: "agent_end", messages: [failed], willRetry: true });
+      endRun(failed, true);
       emit({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 20, errorMessage: "overloaded_error" });
-      // Longer than the driver waits before it asks an older Pi whether it is idle.
       // An older Pi calls itself idle meanwhile.
-      streaming = process.env.PI_MOCK_SETTLES !== "never";
-      await new Promise((resolve) => setTimeout(resolve, message.includes("patiently") ? 1_300 : 20));
+      streaming = !OLD_PI;
+      let timer;
+      const stopped = await new Promise((resolve) => {
+        if (OLD_PI) abortRetry = () => resolve(true);
+        else abortTurn = () => resolve(true);
+        // "patiently" is longer than the driver waits before it asks an older Pi whether it is idle.
+        timer = setTimeout(resolve, message.includes("patiently") ? 1_300 : 20, false);
+      });
+      clearTimeout(timer);
+      if (stopped) {
+        emit({ type: "auto_retry_end", success: false, attempt: 1, finalError: "Retry cancelled" });
+        streaming = false;
+        if (!OLD_PI) emit({ type: "agent_settled" });
+        return;
+      }
       streaming = true;
       emit({ type: "agent_start" });
       if (message.includes("for good")) final = failed;
@@ -197,9 +219,15 @@ function runRpc() {
       const failed = assistant("", "error", { errorMessage: "prompt is too long" });
       emit({ type: "message_end", message: failed });
       // Pi only learns that compacting will let it go on after it reports the run's end.
-      emit({ type: "agent_end", messages: [failed], willRetry: false });
+      endRun(failed, false);
       emit({ type: "compaction_start", reason: "overflow" });
       emit({ type: "compaction_end", reason: "overflow", result: { summary: "s" }, willRetry: true });
+      // An older Pi calls itself idle meanwhile.
+      if (OLD_PI) {
+        streaming = false;
+        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        streaming = true;
+      }
       emit({ type: "agent_start" });
       delta("text_delta", "Fits now");
       final = assistant("Fits now");
@@ -273,11 +301,8 @@ function runRpc() {
     emit({ type: "message_end", message: final });
     emit({ type: "turn_end", message: final, toolResults: [] });
     streaming = false;
-    // Pi before 0.75.4 says no more than this. Pi before 0.80.4 never reports that it settled.
-    if (process.env.PI_MOCK_SETTLES === "never")
-      return emit({ type: "agent_end", messages: [final], willRetry: false });
-    if (process.env.PI_MOCK_SETTLES === "unsaid") return emit({ type: "agent_end", messages: [final] });
-    emit({ type: "agent_end", messages: [final], willRetry: false });
+    endRun(final, false);
+    if (OLD_PI) return;
     emit({ type: "agent_settled" });
   }
 
@@ -344,6 +369,10 @@ function runRpc() {
         if (abortCrash) process.exit(1);
         respond(type, id);
         abortTurn?.();
+        return;
+      case "abort_retry":
+        respond(type, id);
+        abortRetry?.();
         return;
       case "extension_ui_response": {
         const waiter = waiters.get(id);

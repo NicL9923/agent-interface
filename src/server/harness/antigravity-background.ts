@@ -3,7 +3,7 @@
  * Source: apps/server/src/provider/acp/AntigravityChildWork.ts
  */
 import { constants as fsConstants } from "node:fs";
-import { open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { acpRecord } from "./json-rpc-stdio.js";
 import { acpRecords, acpString, type AcpObject } from "./acp-protocol.js";
@@ -24,7 +24,9 @@ const READ_CONCURRENCY = 16;
 
 const TASK_STARTED = /^Tool is running as a background task with task id: (\S+)$/m;
 const TASK_ENDED =
-  /^\[Message\] [^\n]*?\bsender=(\S+)[^\n]*? content=Task id "([^"]+)" (?:finished|was cancell?ed) with result:/gm;
+  /^\[Message\] .*?\bsender=(\S+).*? content=Task id "([^"]+)" (?:finished|was cancell?ed) with result:/;
+/** The header of a system message. The lines after it can quote anything. */
+const MESSAGE_HEADER = /^\[Message\] .*$/m;
 const TASK_CANCELLED = /^Task "([^"]+)" cancelled\.\s*$/m;
 /** agy writes one of these when a Stop or a restart ends every subagent and background task. */
 const STOP_NOTICE = /^\[Notice\][^]*stopped due to (?:server restart|user force cancellation)/;
@@ -62,20 +64,19 @@ async function readRecord(path: string): Promise<AcpObject> {
 }
 
 /** Arguments are saved as JSON inside strings (`"true"`), and may be saved plainly. */
-const isTrue = (value: unknown) => value === true || value === "true";
+export const isTrue = (value: unknown) => value === true || value === "true";
 
 /**
- * Commands the conversation started in this agent process that have not reported back. agy never
+ * Commands the conversation started since `since` that have not reported back. agy never
  * rewrites the step that announced one: the end arrives later as a system message, or as the result
  * of a call that cancelled it.
  */
-export function antigravityLiveTasks(
-  transcript: string,
-  agentStartedAt: number,
-): AntigravityBackgroundWork {
+export function antigravityLiveTasks(transcript: string, since: number): AntigravityBackgroundWork {
   const live = new Map<string, "awaited" | "daemon">();
   let calls: AcpObject[] = [];
   let result = 0;
+  let waking = false;
+  const isRecent = (step: AcpObject) => Date.parse(acpString(step.created_at) ?? "") >= since;
   for (const line of transcript.split("\n")) {
     if (!line.trim()) continue;
     let step: AcpObject | undefined;
@@ -88,13 +89,17 @@ export function antigravityLiveTasks(
     const type = acpString(step?.type);
     if (!step || !type || type === "CHECKPOINT") continue;
     const content = acpString(step.content) ?? "";
+    waking = false;
     if (NON_RESULT_STEPS.has(type)) {
       calls = type === "PLANNER_RESPONSE" ? acpRecords(step.tool_calls) : [];
       result = 0;
       if (type !== "SYSTEM_MESSAGE") continue;
-      // The task sends its own notice. Its output, which follows, can quote anything.
-      for (const [, sender, task] of content.matchAll(TASK_ENDED))
-        if (sender === task) live.delete(task!);
+      const header = MESSAGE_HEADER.exec(content)?.[0] ?? "";
+      // The task sends its own notice.
+      const [, sender, task] = TASK_ENDED.exec(header) ?? [];
+      if (task && sender === task) live.delete(task);
+      // Until the planner answers it, a message has just woken the agent.
+      waking = !header.includes("priority=MESSAGE_PRIORITY_LOW") && isRecent(step);
       continue;
     }
     const call = calls[result++];
@@ -106,11 +111,11 @@ export function antigravityLiveTasks(
     if (acpString(step.status) !== "RUNNING") continue;
     const task = TASK_STARTED.exec(content)?.[1];
     // Work from an earlier agent process died with it.
-    if (!task || !(Date.parse(acpString(step.created_at) ?? "") >= agentStartedAt)) continue;
+    if (!task || !isRecent(step)) continue;
     live.set(task, isTrue(acpRecord(call?.args)?.IsDaemon) ? "daemon" : "awaited");
   }
   const kinds = [...live.values()];
-  return kinds.includes("awaited") ? "awaited" : kinds.length ? "daemon" : "none";
+  return waking || kinds.includes("awaited") ? "awaited" : kinds.length ? "daemon" : "none";
 }
 
 interface InboxMessage {
@@ -131,18 +136,16 @@ interface InboxMessage {
 export async function readAntigravityBackgroundWork({
   profileDir,
   sessionId,
-  agentStartedAt,
+  since,
 }: {
   profileDir: string | undefined;
   sessionId: string;
-  /** When the current agent process started, in clock milliseconds. */
-  agentStartedAt: number;
+  /** Ignores work from before this time, in clock milliseconds. */
+  since: number;
 }): Promise<AntigravityBackgroundWork> {
   if (!profileDir || !NATIVE_ID.test(sessionId)) return "none";
   const root = await realpath(profileDir).catch(() => undefined);
   if (!root) return "none";
-  // Transcript times have whole seconds.
-  const since = Math.floor(agentStartedAt / 1000) * 1000;
 
   const locate = (id: string, rest: readonly string[], kind: "file" | "directory") =>
     resolveSafeManagedPath(
@@ -152,10 +155,19 @@ export async function readAntigravityBackgroundWork({
     );
 
   const jsonNames = async (directory: string) => {
-    const names = (await readdir(directory)).filter((name) => name.endsWith(".json"));
-    if (names.length > MAX_ENTRIES) throw new Error("Too many Antigravity records");
-    return names;
+    return (await readdir(directory)).filter((name) => name.endsWith(".json"));
   };
+
+  /** Runs `read` on every name, a few at a time. */
+  async function readEach<T>(names: readonly string[], read: (name: string) => Promise<T>) {
+    if (names.length > MAX_ENTRIES) throw new Error("Too many Antigravity records");
+    const records: T[] = [];
+    for (let offset = 0; offset < names.length; offset += READ_CONCURRENCY)
+      records.push(
+        ...(await Promise.all(names.slice(offset, offset + READ_CONCURRENCY).map(read))),
+      );
+    return records;
+  }
 
   async function inbox(id: string): Promise<InboxMessage[]> {
     const directory = await locate(id, ["messages"], "directory");
@@ -165,27 +177,25 @@ export async function readAntigravityBackgroundWork({
     const receipts = names.includes("read.json")
       ? await readRecord(join(directory.path, "read.json"))
       : {};
-    const files = names.filter((name) => name !== "read.json");
-    const messages: InboxMessage[] = [];
-    for (let offset = 0; offset < files.length; offset += READ_CONCURRENCY) {
-      messages.push(
-        ...(await Promise.all(
-          files.slice(offset, offset + READ_CONCURRENCY).map(async (name) => {
-            const message = await readRecord(join(directory.path, name));
-            const at = Date.parse(acpString(message.timestamp) ?? "");
-            return {
-              sender: acpString(message.sender),
-              about: acpString(acpRecord(message.sourceMetadata)?.conversationId),
-              high: message.priority === "MESSAGE_PRIORITY_HIGH",
-              unread: receipts[name.slice(0, -5)] !== true,
-              content: acpString(message.content) ?? "",
-              at: Number.isFinite(at) ? at : 0,
-            };
-          }),
-        )),
-      );
+    const files: string[] = [];
+    for (const name of names) {
+      // agy writes a message once, so an old file is about work that is long over.
+      if (name === "read.json") continue;
+      const info = await lstat(join(directory.path, name));
+      if (info.mtimeMs >= since) files.push(name);
     }
-    return messages;
+    return readEach(files, async (name) => {
+      const message = await readRecord(join(directory.path, name));
+      const at = Date.parse(acpString(message.timestamp) ?? "");
+      return {
+        sender: acpString(message.sender),
+        about: acpString(acpRecord(message.sourceMetadata)?.conversationId),
+        high: message.priority === "MESSAGE_PRIORITY_HIGH",
+        unread: receipts[name.slice(0, -5)] !== true,
+        content: acpString(message.content) ?? "",
+        at: Number.isFinite(at) ? at : 0,
+      };
+    });
   }
 
   /** Swarm workers report to a shared board, so the roster says which of them are at work. */

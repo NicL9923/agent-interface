@@ -194,15 +194,25 @@ async function runBackgroundTask(taskId) {
   while (backgroundTasks.has(taskId) && !existsSync(process.env.CLAUDE_MOCK_RELEASE)) await tick();
   if (!backgroundTasks.delete(taskId)) return;
   send({ type: "system", subtype: "task_notification", task_id: taskId, status: "completed" });
-  tasksChanged();
   enqueue(async () => {
+    const how = readFileSync(process.env.CLAUDE_MOCK_RELEASE, "utf8");
+    // "bare" fails without a word, while the task is still listed.
+    if (how === "bare") return result({ subtype: "error_during_execution", is_error: true, errors: ["mock failure"] });
+    tasksChanged();
     send({ type: "system", subtype: "init", session_id: sessionId, model, cwd: process.cwd(), permissionMode });
-    // The release file can hold this reply until another message has arrived.
+    // The release file can hold this reply, or the rest of it, until another message has arrived.
     const arrived = messages;
+    if (how === "half") delta(0, { type: "text_delta", text: "FINI" });
     record({ wake: true });
-    if (readFileSync(process.env.CLAUDE_MOCK_RELEASE, "utf8") === "with-message")
-      while (messages === arrived) await tick();
-    delta(0, { type: "text_delta", text: "FINISHED" });
+    if (how) while (how !== "at-once" && messages === arrived) await tick();
+    if (how === "failing")
+      return result({
+        subtype: "error_during_execution",
+        is_error: true,
+        result: "API Error: 529 overloaded",
+        origin: { kind: "task-notification" },
+      });
+    delta(0, { type: "text_delta", text: how === "half" ? "SHED" : "FINISHED" });
     result({ result: "FINISHED", origin: { kind: "task-notification" }, total_cost_usd: 0.5 });
   });
 }

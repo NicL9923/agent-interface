@@ -3,7 +3,7 @@
  * Source: apps/server/src/provider/acp/AntigravityTurnOutcome.ts
  */
 import { lstat, realpath } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isQuotaOrRateLimitMessage } from "./driver.js";
 
@@ -451,8 +451,8 @@ export async function resolveSafeManagedPath(
     if (expectedDir ? !info.isDirectory() : !info.isFile()) return undefined;
     if (i === segments.length - 1) {
       const resolved = await realpath(current).catch(() => undefined);
-      if (!resolved || (resolved !== root && !resolved.startsWith(`${root}${sep}`)))
-        return undefined;
+      // `root` has no links in it, so any difference is a link that was just put in place.
+      if (resolved !== current) return undefined;
       return { path: resolved, dev: info.dev, ino: info.ino };
     }
   }

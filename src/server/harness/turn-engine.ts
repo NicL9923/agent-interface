@@ -845,8 +845,18 @@ export function createTurnEngine({
       failures.attempt(failure);
       const resumeFailed = event.type === "turn.failed" && event.resumeFailed === true;
       if (tryResumeFallback(turn, resumeFailed)) return;
-      // The provider refuses this conversation from now on, so the next turn must not resume it.
-      if (resumeFailed) coordinator.forgetProviderSession(turn.bot.id);
+      // The provider refuses this conversation from now on, so the next turn must not go on with it.
+      if (resumeFailed)
+        void trackPreparation(
+          turn.bot.id,
+          coordinator.retireSession(turn.bot.id).catch((error: unknown) => {
+            logStage(
+              "warn",
+              { botId: turn.bot.id, stage: "session.retire", error },
+              "Failed to retire a refused session",
+            );
+          }),
+        );
       const failureMessage = event.type === "turn.failed" ? event.message : undefined;
       if (tryFallback(turn, failureMessage)) return;
       failures.turn(failure);

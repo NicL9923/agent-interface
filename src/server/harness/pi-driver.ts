@@ -886,6 +886,9 @@ class PiHarnessSession implements HarnessSession {
     const turn = this.turn;
     if (turn === undefined || (turnId !== undefined && turnId !== turn.turnId)) return;
     turn.interruptRequested = true;
+    // Before 0.80.4 an abort leaves a pending retry to go ahead.
+    if (turn.betweenRuns) await this.rpc.request({ type: "abort_retry" }).catch(() => undefined);
+    if (this.turn !== turn) return;
     await this.rpc.request({ type: "abort" });
   }
 
@@ -907,6 +910,7 @@ class PiHarnessSession implements HarnessSession {
       this.init.onFinalized(this);
       const turn = this.turn;
       this.turn = undefined;
+      clearTimeout(turn?.settleTimer);
       this.questions.clear();
       if (this.init.tempDir !== undefined) {
         await rm(this.init.tempDir, { recursive: true, force: true }).catch(() => undefined);
@@ -1005,9 +1009,7 @@ class PiHarnessSession implements HarnessSession {
         return;
       }
       case "agent_end":
-        // Pi before 0.75.4 doesn't say whether another run follows, so its first one ends the turn.
-        if (record["willRetry"] === undefined) this.finishTurn(turn);
-        return;
+        return; // `trackRuns` tells whether this was the last one.
       case "agent_settled":
         if (turn.started) this.finishTurn(turn);
         return;
@@ -1027,14 +1029,16 @@ class PiHarnessSession implements HarnessSession {
     if (type === "agent_start") {
       turn.runEnded = false;
       turn.betweenRuns = false;
-    } else if (type === "agent_end" && willRetry !== undefined) {
+    } else if (type === "agent_end") {
+      // Pi before 0.75.4 leaves out whether it will retry. It says so next, before it is asked.
       turn.runEnded = true;
       turn.betweenRuns = willRetry === true;
     } else if (type === "auto_retry_start" || type?.endsWith("compaction_start")) {
       turn.betweenRuns = true;
     } else if (type === "auto_retry_end" || type?.endsWith("compaction_end")) {
-      turn.betweenRuns = false;
-    }
+      // An overflowing conversation goes on once it has been compacted.
+      turn.betweenRuns = willRetry === true;
+    } else return;
     this.scheduleSettleProbe(turn);
   }
 
@@ -1050,7 +1054,8 @@ class PiHarnessSession implements HarnessSession {
           if (!waiting()) return;
           const idle =
             recordField(state, "isStreaming") === false &&
-            recordField(state, "isCompacting") !== true;
+            recordField(state, "isCompacting") !== true &&
+            !recordNumber(state, "pendingMessageCount");
           if (idle) this.finishTurn(turn);
           else this.scheduleSettleProbe(turn);
         });

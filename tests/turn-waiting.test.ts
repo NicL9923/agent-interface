@@ -143,5 +143,8 @@ describe("a conversation the provider refuses from now on", () => {
     session.text("Partial");
     session.fail("The saved conversation can no longer be sent.", { resumeFailed: true });
     expect(fixture.store.sessions.getSession(fixture.bot.id)).toBeUndefined();
+    // The live session holds the same conversation, so it goes too.
+    await fixture.submit("third");
+    expect((await fixture.driver.session(1)).spec.resumeSessionId).toBeUndefined();
   });
 });

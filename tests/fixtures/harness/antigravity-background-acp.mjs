@@ -3,8 +3,10 @@
 // records of agy 1.6. A prompt stays unanswered while such work runs, and the agent speaks again by
 // itself when it ends.
 //
-// A prompt picks its scenario from its text: "command", "daemon", "subagent", "settled" (the prompt
-// is answered while the command still runs), "broken", otherwise an immediate "5".
+// A prompt picks its scenario from its text: "command", "another" (a second command), "daemon",
+// "subagent", "settled" (the prompt is answered while the command still runs), "settled, then a tool"
+// (the woken agent uses a slow tool first), "wedged" (never answered), "broken", otherwise an
+// immediate "5".
 // Creating the file named by MOCK_RELEASE ends the background work.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -52,9 +54,18 @@ const reply = (text) => {
   step(PLANNER, FINAL_REPLY);
   update({ sessionUpdate: "usage_update", used: 500, size: 100_000 });
 };
-const command = (status, extra = {}) => ({
+const transcript = (...lines) => {
+  const logs = join(generated(SESSION), "logs");
+  mkdirSync(logs, { recursive: true });
+  for (const line of lines)
+    appendFileSync(
+      join(logs, "transcript.jsonl"),
+      `${JSON.stringify({ created_at: new Date().toISOString(), ...line })}\n`,
+    );
+};
+const command = (status, extra = {}, toolCallId = "call-build") => ({
   sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update",
-  toolCallId: "call-build",
+  toolCallId,
   title: "make build",
   kind: "execute",
   status,
@@ -68,12 +79,27 @@ async function released() {
   working = false;
   step(SYSTEM);
 }
-async function finishCommand() {
+async function finishCommand(toolCallId, text) {
   await released();
-  update({ ...command("completed"), rawOutput: { output: "built" } });
+  const settled = text.startsWith("settled");
+  if (settled)
+    transcript({
+      type: "SYSTEM_MESSAGE",
+      content: `[Message] timestamp=now sender=${SESSION}/task-2 priority=MESSAGE_PRIORITY_HIGH content=Task id "${SESSION}/task-2" finished with result:\n`,
+    });
+  update({ ...command("completed", {}, toolCallId), rawOutput: { output: "built" } });
   await sleep(30);
+  if (text.endsWith("tool")) {
+    const search = { toolCallId: "call-search", title: "Search", kind: "search" };
+    transcript({ type: "PLANNER_RESPONSE", tool_calls: [{ name: "search_web", args: {} }] });
+    update({ ...search, sessionUpdate: "tool_call", status: "in_progress" });
+    await sleep(500);
+    update({ ...search, sessionUpdate: "tool_call_update", status: "completed" });
+  }
   reply("\n\nFINISHED");
+  if (settled) transcript({ type: "PLANNER_RESPONSE" });
   settle();
+  log({ finished: true });
 }
 
 async function prompt(id, text) {
@@ -82,34 +108,22 @@ async function prompt(id, text) {
   // agy answers a prompt as soon as a newer one arrives.
   settle();
   open = id;
-  if (text === "command" || text === "settled") {
-    update(command("in_progress"));
-    if (text === "settled") {
-      mkdirSync(join(generated(SESSION), "logs"), { recursive: true });
-      const at = new Date().toISOString();
-      writeFileSync(
-        join(generated(SESSION), "logs", "transcript.jsonl"),
-        [
-          { type: "PLANNER_RESPONSE", created_at: at, tool_calls: [{ name: "run_command", args: {} }] },
-          {
-            type: "GENERIC",
-            status: "RUNNING",
-            created_at: at,
-            content: `Created At: now\nTool is running as a background task with task id: ${SESSION}/task-2\nTask Description: make build`,
-          },
-        ]
-          .map((line) => `${JSON.stringify(line)}\n`)
-          .join(""),
+  if (text === "command" || text === "another" || text.startsWith("settled")) {
+    const callId = text === "another" ? "call-another" : "call-build";
+    update(command("in_progress", {}, callId));
+    if (text.startsWith("settled"))
+      transcript(
+        { type: "PLANNER_RESPONSE", tool_calls: [{ name: "run_command", args: {} }] },
+        {
+          type: "GENERIC",
+          status: "RUNNING",
+          content: `Created At: now\nTool is running as a background task with task id: ${SESSION}/task-2\nTask Description: make build`,
+        },
+        { type: "PLANNER_RESPONSE" },
       );
-      void finishCommand().then(() =>
-        appendFileSync(
-          join(generated(SESSION), "logs", "transcript.jsonl"),
-          `${JSON.stringify({ type: "SYSTEM_MESSAGE", content: `[Message] timestamp=now sender=${SESSION}/task-2 priority=HIGH content=Task id "${SESSION}/task-2" finished with result:\n` })}\n`,
-        ),
-      );
-    } else void finishCommand();
+    void finishCommand(callId, text);
     reply("WAITING");
-    if (text === "settled") settle();
+    if (text.startsWith("settled")) settle();
   } else if (text === "daemon") {
     update(command("in_progress", { IsDaemon: true }));
     reply("STARTED");
@@ -143,7 +157,7 @@ async function prompt(id, text) {
     settle();
   } else {
     reply("5");
-    if (!working) settle();
+    if (!working && text !== "wedged") settle();
   }
 }
 

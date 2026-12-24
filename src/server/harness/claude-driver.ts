@@ -159,6 +159,8 @@ const DEFAULT_WAIT_REPORT_MS = 30_000;
 /** Linux caps one argv string at 128 KiB; longer prompts go through a file. */
 const INLINE_SYSTEM_PROMPT_LIMIT = 64 * 1024;
 const STDERR_TAIL_LIMIT = 4096;
+/** Longest text to keep from a reply being written while no turn runs. */
+const MAX_LATE_TEXT = 256 * 1024;
 
 /** WildBots reasoning levels mapped onto `claude --effort` (low, medium, high, xhigh, max). */
 const EFFORT_BY_REASONING: Record<string, string> = {
@@ -458,8 +460,6 @@ interface ActiveTurn {
   /** Replies so far: the CLI ends one each time it stops, also when a background task woke it. */
   replies: string[];
   usageReported: boolean;
-  /** A background task ended during this turn, so the CLI may be about to wake for it. */
-  taskEnded: boolean;
   /** The CLI has replied and only background tasks keep the turn open. */
   waiting?: { timer: NodeJS.Timeout; since: number };
 }
@@ -627,6 +627,11 @@ class ClaudeSession implements HarnessSession {
   private readonly backgroundTasks = new Set<string>();
   /** Tasks that outlived their hold. They keep running, and no later turn waits for them. */
   private readonly abandonedTasks = new Set<string>();
+  /** A background task ended, so the CLI may be about to wake for it. */
+  private taskEnded = false;
+  /** Replies that background tasks set off between turns, and one being written. */
+  private readonly lateReplies: string[] = [];
+  private lateText = "";
   private closing = false;
   private exited = false;
   private readonly exitPromise: Promise<void>;
@@ -740,9 +745,9 @@ class ClaudeSession implements HarnessSession {
       consumed: false,
       replies: [],
       usageReported: false,
-      taskEnded: false,
     };
     this.emit({ type: "turn.started", turnId: input.turnId });
+    this.showLateReplies(this.turn);
   }
 
   async answerQuestion(requestId: string, answers: Record<string, string>): Promise<void> {
@@ -771,15 +776,17 @@ class ClaudeSession implements HarnessSession {
     turn.interrupted = true;
     if (turn.waiting) {
       // The CLI is idle, so an interrupt would end nothing. The tasks are what is left to stop.
-      const stops = this.awaitedTasks().map((taskId) =>
-        this.request(
+      const stops = this.awaitedTasks().map((taskId) => {
+        // A stopped task has nothing to say, so the next turn must not wait for a wake.
+        this.backgroundTasks.delete(taskId);
+        return this.request(
           { subtype: "stop_task", task_id: taskId },
           {
             ms: this.ctx.interruptTimeoutMs,
             message: "Claude Code did not stop a background task",
           },
-        ),
-      );
+        );
+      });
       this.finishReply(turn);
       await Promise.allSettled(stops);
       return;
@@ -972,7 +979,7 @@ class ClaudeSession implements HarnessSession {
       if (running.has(taskId)) continue;
       this.backgroundTasks.delete(taskId);
       this.abandonedTasks.delete(taskId);
-      if (turn) turn.taskEnded = true;
+      this.taskEnded = true;
     }
     for (const taskId of running) this.backgroundTasks.add(taskId);
     if (turn?.waiting) {
@@ -993,11 +1000,14 @@ class ClaudeSession implements HarnessSession {
     const awaited = this.awaitedTasks().length > 0;
     const timer = setTimeout(
       () => {
+        if (this.turn !== turn) return;
         if (awaited && Date.now() - since < backgroundHoldMs) return this.waitForTasks(turn);
         for (const taskId of this.awaitedTasks()) this.abandonedTasks.add(taskId);
         this.finishReply(turn);
       },
-      awaited ? Math.min(waitReportMs, backgroundHoldMs) : wakeGraceMs,
+      awaited
+        ? Math.max(0, Math.min(waitReportMs, since + backgroundHoldMs - Date.now()))
+        : wakeGraceMs,
     );
     timer.unref?.();
     turn.waiting = { timer, since };
@@ -1025,6 +1035,25 @@ class ClaudeSession implements HarnessSession {
     turn.replies.push(text);
   }
 
+  /** Opens a turn with what background tasks made the CLI say since the last one. */
+  private showLateReplies(turn: ActiveTurn): void {
+    for (const reply of this.lateReplies.splice(0)) this.endReply(turn, reply, false);
+    const text = this.lateText;
+    this.lateText = "";
+    if (text) this.streamText(turn, text);
+  }
+
+  private streamText(turn: ActiveTurn, delta: string): void {
+    // A new reply starts its own paragraph.
+    const startsReply = turn.replies.length > 0 && turn.text === "";
+    turn.text += delta;
+    this.emit({
+      type: "text.delta",
+      turnId: turn.id,
+      delta: startsReply ? `\n\n${delta}` : delta,
+    });
+  }
+
   private stopWaiting(turn: ActiveTurn): void {
     clearTimeout(turn.waiting?.timer);
     turn.waiting = undefined;
@@ -1049,8 +1078,7 @@ class ClaudeSession implements HarnessSession {
 
   private onStreamEvent(frame: Frame): void {
     const turn = this.turn;
-    if (!turn) return;
-    this.noteWork(turn, frame);
+    if (turn) this.noteWork(turn, frame);
     const event = frame.event;
     // Sub-agent output and tool arguments being written are progress with nothing to show.
     if (
@@ -1062,14 +1090,10 @@ class ClaudeSession implements HarnessSession {
       return this.reportActivity();
     const delta = event.delta;
     if (delta.type === "text_delta" && typeof delta.text === "string") {
-      // A new reply starts its own paragraph.
-      const startsReply = turn.replies.length > 0 && turn.text === "";
-      turn.text += delta.text;
-      this.emit({
-        type: "text.delta",
-        turnId: turn.id,
-        delta: startsReply ? `\n\n${delta.text}` : delta.text,
-      });
+      if (turn) this.streamText(turn, delta.text);
+      else if (this.lateText.length < MAX_LATE_TEXT) this.lateText += delta.text;
+    } else if (!turn) {
+      return;
     } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
       this.emit({ type: "reasoning.delta", turnId: turn.id, delta: delta.thinking });
     } else {
@@ -1220,8 +1244,16 @@ class ClaudeSession implements HarnessSession {
       errors.some((e) => e.startsWith("No conversation found")) ||
       (typeof frame.result === "string" && frame.result.startsWith("No conversation found"));
     const turn = this.turn;
+    const succeeded = frame.subtype === "success" && frame.is_error !== true;
+    const text = typeof frame.result === "string" ? frame.result : (turn?.text ?? this.lateText);
+    const woken = isRecord(frame.origin) && frame.origin.kind === "task-notification";
     if (!turn) {
       if (isNoConversation) this.providerSessionId = undefined;
+      if (woken) {
+        this.taskEnded = false;
+        if (succeeded && text) this.lateReplies.push(text);
+      }
+      this.lateText = "";
       return;
     }
     const usage = isRecord(frame.usage) ? frame.usage : {};
@@ -1254,25 +1286,24 @@ class ClaudeSession implements HarnessSession {
       });
       turn.usageReported = true;
     }
-    const succeeded = frame.subtype === "success" && frame.is_error !== true;
-    const text = typeof frame.result === "string" ? frame.result : turn.text;
-    const woken = isRecord(frame.origin) && frame.origin.kind === "task-notification";
     if (woken && this.echoes && !turn.consumed) {
       // A background task set this reply off before the CLI took the turn's own message up.
-      this.endReply(turn, text, false);
+      // One that failed has nothing to show beyond what it streamed.
+      this.endReply(turn, succeeded ? text : turn.text, false);
       return;
     }
     if (turn.interrupted || succeeded) {
-      const waits = !turn.interrupted && (turn.taskEnded || this.awaitedTasks().length > 0);
+      const waits = !turn.interrupted && (this.taskEnded || this.awaitedTasks().length > 0);
       this.endReply(turn, text, !waits);
       if (waits) {
-        turn.taskEnded = false;
+        this.taskEnded = false;
         this.waitForTasks(turn);
       } else {
         this.finishReply(turn);
       }
     } else {
       if (isNoConversation) this.providerSessionId = undefined;
+      this.stopWaiting(turn);
       this.turn = undefined;
       this.pendingQuestions.clear();
       this.toolNames.clear();

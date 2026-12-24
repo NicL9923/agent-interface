@@ -1,5 +1,15 @@
 // @vitest-environment node
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,7 +49,15 @@ const log = () =>
     ? readFileSync(logPath, "utf8")
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line) as { pid: number; prompt?: string; cancel?: boolean })
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              pid: number;
+              prompt?: string;
+              cancel?: boolean;
+              finished?: boolean;
+            },
+        )
     : [];
 const prompts = () => log().flatMap(({ prompt }) => prompt ?? []);
 const processes = () => new Set(log().map(({ pid }) => pid)).size;
@@ -86,12 +104,13 @@ async function start(options: AntigravityDriverOptions = {}) {
       { timeout: 5_000, interval: 5 },
     );
   /** Long enough for several checks, each of which used to end the turn. */
-  const held = () => vi.waitFor(() => expect(count("turn.waiting")).toBeGreaterThan(2));
+  const held = () =>
+    vi.waitFor(() => expect(count("turn.waiting")).toBeGreaterThan(2), { timeout: 5_000 });
   return { session, events, count, completion, held };
 }
 
 describe("a reply that leaves work running", () => {
-  it.each(["command", "subagent", "settled"])(
+  it.each(["command", "subagent", "settled", "settled, then a tool"])(
     "keeps the process and the turn until the %s reports back",
     async (scenario) => {
       const { session, count, completion, held } = await start();
@@ -135,13 +154,45 @@ describe("a reply that leaves work running", () => {
     );
 
     await session.startTurn({ turnId: "t2", text: "2+3" });
-    await vi.waitFor(() => expect(events).toContainEqual({ type: "turn.waiting", turnId: "t2" }));
+    await vi.waitFor(() => expect(events).toContainEqual({ type: "turn.waiting", turnId: "t2" }), {
+      timeout: 5_000,
+    });
     writeFileSync(release, "");
     expect(await completion("t2")).toMatchObject({ text: "5\n\nFINISHED" });
     expect(events).toContainEqual(
       expect.objectContaining({ type: "tool.completed", turnId: "t2", output: "built" }),
     );
     expect(processes()).toBe(1);
+  });
+
+  it.each(["command", "settled"])(
+    "shows what the %s reports between two turns ahead of the next answer",
+    async (scenario) => {
+      const { session, events, completion, held } = await start();
+      await session.startTurn({ turnId: "t1", text: scenario });
+      await held();
+      session.yieldTurn!("t1");
+      writeFileSync(release, "");
+      await vi.waitFor(() => expect(log().some(({ finished }) => finished)).toBe(true), {
+        timeout: 5_000,
+      });
+      // The mock's last message can still be in the pipe.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await session.startTurn({ turnId: "t2", text: "2+3" });
+      expect(await completion("t2")).toMatchObject({ text: "FINISHED\n\n5" });
+      const shown = events.flatMap((e) =>
+        e.type === "text.delta" && e.turnId === "t2" ? e.delta : [],
+      );
+      expect(shown.join("")).toBe("FINISHED\n\n5");
+      expect(processes()).toBe(1);
+    },
+  );
+
+  it("does not lose the answer of a command that ends just as the prompt settles", async () => {
+    writeFileSync(release, "");
+    const { session, completion } = await start();
+    await session.startTurn({ turnId: "t1", text: "settled" });
+    expect(await completion("t1")).toMatchObject({ text: "WAITING\n\nFINISHED" });
   });
 
   it("completes beside a daemon and leaves it running", async () => {
@@ -165,6 +216,55 @@ describe("a reply that leaves work running", () => {
     expect(processes()).toBe(1);
   });
 
+  it("still waits for new work, and recovers a wedged prompt, after giving up on old work", async () => {
+    const { session, events, completion } = await start({ backgroundHoldMs: 1_000 });
+    await session.startTurn({ turnId: "t1", text: "command" });
+    await completion("t1");
+    await session.startTurn({ turnId: "t2", text: "another" });
+    await vi.waitFor(() => expect(events).toContainEqual({ type: "turn.waiting", turnId: "t2" }), {
+      timeout: 5_000,
+      interval: 5,
+    });
+    writeFileSync(release, "");
+    expect(await completion("t2")).toMatchObject({
+      text: expect.stringContaining("FINISHED"),
+      stopReason: "end_turn",
+    });
+    await vi.waitFor(() => expect(log().filter(({ finished }) => finished)).toHaveLength(2), {
+      timeout: 5_000,
+    });
+    await session.startTurn({ turnId: "t3", text: "wedged" });
+    expect(await completion("t3")).toMatchObject({ text: expect.stringMatching(/5$/) });
+    await session.startTurn({ turnId: "t4", text: "2+3" });
+    expect(await completion("t4")).toMatchObject({ text: "5" });
+    expect(processes()).toBe(2);
+  });
+
+  it("does not hold an answered prompt over records it cannot read", async () => {
+    const subagents = join(
+      dir,
+      "gemini/antigravity-acp/brain/s-background/.system_generated/subagents",
+    );
+    mkdirSync(subagents, { recursive: true });
+    writeFileSync(join(subagents, "c1.json"), "{");
+    const { session, count, completion } = await start();
+    await session.startTurn({ turnId: "t1", text: "2+3" });
+    expect(await completion("t1")).toMatchObject({ text: "5", stopReason: "end_turn" });
+    expect(count("turn.waiting")).toBe(0);
+    expect(processes()).toBe(1);
+  });
+
+  it("stops the work when a person stops the reply just as its prompt settles", async () => {
+    const { session, completion } = await start();
+    session.events((event) => {
+      if (event.type === "usage.reported") void session.interrupt("t1");
+    });
+    await session.startTurn({ turnId: "t1", text: "settled" });
+    expect(await completion("t1")).toMatchObject({ text: "WAITING", stopReason: "interrupted" });
+    const [{ pid }] = log() as [{ pid: number }];
+    await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 5_000 });
+  });
+
   it("stops the work when a person stops the reply", async () => {
     const { session, completion, held } = await start({ cancelSettleGraceMs: 50 });
     await session.startTurn({ turnId: "t1", text: "command" });
@@ -176,9 +276,18 @@ describe("a reply that leaves work running", () => {
   });
 
   it("asks for a fresh session when the saved conversation can no longer be sent", async () => {
-    const { session, completion } = await start();
+    const { session, events, completion } = await start();
+    let closedInTime = false;
+    // The engine starts the next queued message in a microtask after a failure.
+    session.events((event) => {
+      if (event.type === "turn.failed")
+        queueMicrotask(() => (closedInTime = events.at(-1)?.type === "session.closed"));
+    });
     await session.startTurn({ turnId: "t1", text: "broken" });
     expect(await completion("t1")).toMatchObject({ type: "turn.failed", resumeFailed: true });
+    expect(closedInTime).toBe(true);
+    await session.close();
+    expect(isAlive(log()[0]!.pid)).toBe(false);
   });
 });
 
@@ -193,20 +302,45 @@ describe("antigravityLiveTasks", () => {
     created_at,
     content: `Created At: now\nTool is running as a background task with task id: ${task}\nTask Description: x`,
   });
-  const ended = (task: string, sender = task, how = "finished") => ({
+  const notice = (task: string, sender = task, how = "finished") =>
+    `[Message] timestamp=${at} sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=Task id "${task}" ${how} with result:`;
+  const message = (content: string) => ({
     type: "SYSTEM_MESSAGE",
-    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${at} sender=${sender} priority=MESSAGE_PRIORITY_HIGH content=Task id "${task}" ${how} with result:\nok`,
+    created_at: at,
+    content: `<SYSTEM_MESSAGE>\n${content}\nok`,
   });
+  const ended = (...args: Parameters<typeof notice>) => message(notice(...args));
   const work = (...steps: object[]) =>
     antigravityLiveTasks(steps.map((step) => JSON.stringify(step)).join("\n"), since);
 
   it.each([
     ["a running command", [planner(run()), started("a")], "awaited"],
-    ["a finished command", [planner(run()), started("a"), ended("a")], "none"],
-    ["a canceled command", [planner(run()), started("a"), ended("a", "a", "was canceled")], "none"],
+    ["a finished command", [planner(run()), started("a"), ended("a"), planner()], "none"],
+    [
+      "a canceled command",
+      [planner(run()), started("a"), ended("a", "a", "was canceled"), planner()],
+      "none",
+    ],
+    ["a finish the agent has yet to answer", [planner(run()), started("a"), ended("a")], "awaited"],
+    [
+      "a message that doesn't wake the agent",
+      [planner(), message(`[Message] sender=x priority=MESSAGE_PRIORITY_LOW content=fyi`)],
+      "none",
+    ],
     [
       "a finish quoted by another sender",
-      [planner(run()), started("a"), ended("a", "b")],
+      [planner(run()), started("a"), ended("a", "b"), planner()],
+      "awaited",
+    ],
+    [
+      "a finish quoted in another command's output",
+      [
+        planner(run(), run()),
+        started("a"),
+        started("b"),
+        message(`${notice("b")}\n${notice("a")}`),
+        planner(),
+      ],
       "awaited",
     ],
     [
@@ -243,7 +377,8 @@ describe("antigravityLiveTasks", () => {
 });
 
 describe("readAntigravityBackgroundWork", () => {
-  const start = Date.parse("2026-12-24T03:00:00Z");
+  // Before the files below are written.
+  const start = Date.now() - 60_000;
   const time = (seconds: number) => new Date(start + seconds * 1000).toISOString();
   const put = (id: string, path: string, value: unknown) => {
     const file = join(dir, "antigravity-acp", "brain", id, ".system_generated", path);
@@ -251,7 +386,7 @@ describe("readAntigravityBackgroundWork", () => {
     writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
   };
   const read = () =>
-    readAntigravityBackgroundWork({ profileDir: dir, sessionId: "root", agentStartedAt: start });
+    readAntigravityBackgroundWork({ profileDir: dir, sessionId: "root", since: start });
   const child = (id: string, instructedAt: number, parent = "root", state = "ALIVE") => {
     put(parent, `subagents/${id}.json`, { conversationId: id, state: `SUBAGENT_STATE_${state}` });
     put(id, "messages/launch.json", { sender: parent, timestamp: time(instructedAt) });
@@ -318,6 +453,33 @@ describe("readAntigravityBackgroundWork", () => {
     expect(await read()).toBe("awaited");
     put("root", "messages/read.json", { wake: true });
     expect(await read()).toBe("none");
+  });
+
+  it("passes over unreadable messages from before the work began", async () => {
+    child("c1", 1);
+    report("c1", 5);
+    put("root", "messages/old.json", "{");
+    await expect(read()).rejects.toThrow("JSON");
+    const old = new Date(start - 1_000);
+    utimesSync(
+      join(dir, "antigravity-acp/brain/root/.system_generated/messages/old.json"),
+      old,
+      old,
+    );
+    expect(await read()).toBe("none");
+  });
+
+  it("does not follow a link out of the profile", async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), "wildbots-agy-elsewhere-"));
+    try {
+      child("c1", 1);
+      const generated = join(dir, "antigravity-acp/brain/root/.system_generated");
+      renameSync(join(generated, "subagents"), join(elsewhere, "subagents"));
+      symlinkSync(join(elsewhere, "subagents"), join(generated, "subagents"));
+      expect(await read()).toBe("none");
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
   });
 
   it("throws on records it cannot read, so unknown work is never taken for none", async () => {
