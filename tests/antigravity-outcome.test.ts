@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -414,5 +414,97 @@ describe("antigravity turn outcome & quirks", () => {
       .run(0, 15, 3, Buffer.from("plain"));
     legacyDb.close();
     expect(await checkLegacy("end_turn", { retired: true })).toBe("completed");
+  });
+
+  it.each([
+    [
+      "INLINE_MEDIA_BUDGET_EXCEEDED",
+      "agent failed: mediaresolve: request inline media budget exceeded: 21000000 > 20000000",
+    ],
+    [
+      "INVALID_MEDIA",
+      "Error 400, Message: Unable to process input: the file or media data is empty, corrupted, or malformed., Status: INVALID_ARGUMENT",
+    ],
+    [
+      "INVALID_MEDIA",
+      `INVALID_ARGUMENT (code 400): Bad request.\n${JSON.stringify({
+        error: {
+          code: 400,
+          status: "INVALID_ARGUMENT",
+          details: [
+            { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "INVALID_MEDIA" },
+          ],
+        },
+      })}`,
+    ],
+  ])("marks a history the model refuses as broken: %s", (code, text) => {
+    expect(
+      evaluateAntigravityTurnOutcome("end_turn", {
+        type: 17,
+        payload: Buffer.from(text),
+        reachedModel: false,
+      }),
+    ).toMatchObject({ code, brokenSession: true, recoverable: false });
+  });
+
+  it.each([
+    ["503", "\u001fZ503 (code 503): upstream connect error", "upstream connect error"],
+    ["INVALID_ARGUMENT", "INVALID_ARGUMENT (code 400): Bad schema", "Bad schema"],
+    [
+      "STREAM_IDLE_TIMEOUT",
+      "request failed: stream idle timeout",
+      "Antigravity timed out waiting for a response from the server. Retry this turn.",
+    ],
+    [
+      "NETWORK_ERROR",
+      'request failed: Post "https://example.googleapis.com/v1": read: connection reset by peer2',
+      "There was a network issue connecting to Antigravity. Retry this turn.",
+    ],
+  ])("names a %s failure", (code, text, message) => {
+    expect(
+      evaluateAntigravityTurnOutcome("end_turn", {
+        type: 17,
+        payload: Buffer.from(text),
+        reachedModel: false,
+      }),
+    ).toMatchObject({ code, message, brokenSession: false, recoverable: true });
+  });
+
+  const openLog = (name: string) => {
+    const profileDir = mkdtempSync(join(tmpdir(), "wb-agy-log-"));
+    dirs.push(profileDir);
+    const convDir = join(profileDir, "antigravity-acp", "conversations");
+    mkdirSync(convDir, { recursive: true });
+    return { profileDir, dbPath: join(convDir, `${name}.db`) };
+  };
+
+  it("accepts a steered prompt's reply only after the agent has read that prompt", async () => {
+    const { profileDir, dbPath } = openLog("sess_steer");
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER)");
+    db.exec("ALTER TABLE steps ADD COLUMN step_payload BLOB");
+    const step = (type: number) =>
+      db.prepare("INSERT INTO steps (step_type, status) VALUES (?, 3)").run(type);
+    step(14);
+    const check = await watchAntigravityPromptOutcome(profileDir, "sess_steer", true);
+    // The earlier work's last words.
+    step(15);
+    expect(await check("end_turn", { retired: true })).toBeUndefined();
+    step(14);
+    step(15);
+    expect(await check("end_turn", { retired: true })).toBe("completed");
+    db.close();
+  });
+
+  it("does not blame an earlier prompt's error on this one when the log was unreadable", async () => {
+    const { profileDir, dbPath } = openLog("sess_unreadable");
+    writeFileSync(dbPath, "not a database, and long enough for SQLite to look at its header");
+    const check = await watchAntigravityPromptOutcome(profileDir, "sess_unreadable");
+    rmSync(dbPath);
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)");
+    db.prepare("INSERT INTO steps VALUES (0, 17, ?)").run(Buffer.from("request failed"));
+    db.close();
+    expect(await check("end_turn")).toBeUndefined();
   });
 });

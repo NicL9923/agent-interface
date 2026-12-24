@@ -3,10 +3,12 @@
  * Source: apps/server/src/provider/acp/AntigravityTurnOutcome.ts
  */
 import { lstat, realpath } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isQuotaOrRateLimitMessage } from "./driver.js";
 
+/** CORTEX_STEP_TYPE_USER_INPUT in the native trajectory. */
+const USER_INPUT_STEP_TYPE = 14;
 /** CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory. */
 const ERROR_STEP_TYPE = 17;
 /** CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn. */
@@ -24,11 +26,31 @@ const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 const API_ERROR =
   /Error (\d{3}), Message: ((?:(?!, Status: |Error \d{3}, Message: ).)+), Status: ([A-Z_]+|\d{3}[^,\n]*)/s;
-const STATUS_ERROR = /(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): (\P{Cc}+)/u;
+/**
+ * Antigravity 1.5 writes "STATUS (code NNN): message", and a gateway can use the HTTP code as STATUS.
+ * The protobuf length byte before a numeric STATUS can itself be an ASCII letter.
+ */
+const STATUS_ERROR = /((?<![A-Z_])[A-Z_]+|\d{3}) \(code (\d{3})\): (\P{Cc}+)/u;
 const ERROR_JSON_START = /\{\s*"error"\s*:/g;
 const QUOTA_EXHAUSTED = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/;
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
+/**
+ * The harness refuses a history whose inline media outgrew its request budget. The media sits in
+ * the native history, so every later prompt fails the same way.
+ */
+const INLINE_MEDIA_BUDGET_EXCEEDED = /\bmediaresolve: request inline media budget exceeded\b/;
+/** Gemini rejects a saved empty, corrupted or malformed media item, again on every later prompt. */
+const INVALID_MEDIA_MESSAGE =
+  /^Unable to process input: the file or media data is empty, corrupted, or malformed\./;
+const INVALID_MEDIA_GO_DETAILS =
+  /Status: INVALID_ARGUMENT, Details: \[map\[[^\n]*\breason:INVALID_MEDIA\b/;
+/** Go's HTTP client and Antigravity's stream reader write transport drops without an HTTP status. */
+const STREAM_IDLE_TIMEOUT = /\brequest failed: stream idle timeout\b/;
+const NETWORK_ISSUE_BANNER =
+  /There was a network issue connecting to the server, please try again\./;
+const TRANSPORT_ERROR_LINE =
+  /\b(?:stream reading error|request failed: (?:Post|Get) "https?:\/\/[^"\n]{1,512}"): [^\n]{0,256}(?:unexpected EOF|(?<![A-Za-z0-9_])EOF|connection reset by peer|broken pipe|network is unreachable|no such host|TLS handshake timeout|i\/o timeout|context deadline exceeded|connection refused|use of closed network connection)(?![A-Za-z_])/;
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
 const RESET_DELAY =
   /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
@@ -254,42 +276,65 @@ function balancedJsonObject(text: string, start: number): string | undefined {
   return undefined;
 }
 
-function verificationUrlFrom(text: string): string | undefined {
+interface GoogleErrorInfo {
+  "@type"?: unknown;
+  domain?: unknown;
+  reason?: unknown;
+  metadata?: { validation_url?: unknown } | null;
+}
+
+/** The `ErrorInfo` details of every HTTP error body in `text` with this code and status. */
+function errorInfos(text: string, code: number, status: string): GoogleErrorInfo[] {
+  const infos: GoogleErrorInfo[] = [];
   for (const match of text.matchAll(ERROR_JSON_START)) {
     const json = balancedJsonObject(text, match.index ?? 0);
     if (!json) continue;
     try {
-      const parsed = JSON.parse(json) as {
-        error?: { code?: unknown; status?: unknown; details?: unknown };
+      const { error } = JSON.parse(json) as {
+        error?: { code?: unknown; status?: unknown; details?: unknown } | null;
       };
-      if (
-        parsed?.error?.code !== 403 ||
-        parsed?.error?.status !== "PERMISSION_DENIED" ||
-        !Array.isArray(parsed.error.details)
-      )
+      if (error?.code !== code || error.status !== status || !Array.isArray(error.details))
         continue;
-      for (const detail of parsed.error.details) {
+      for (const detail of error.details) {
         if (!detail || typeof detail !== "object") continue;
-        const entry = detail as {
-          "@type"?: unknown;
-          domain?: unknown;
-          reason?: unknown;
-          metadata?: { validation_url?: unknown } | null;
-        };
-        if (
-          entry["@type"] === "type.googleapis.com/google.rpc.ErrorInfo" &&
-          entry.domain === "cloudcode-pa.googleapis.com" &&
-          entry.reason === "VALIDATION_REQUIRED"
-        ) {
-          const url = entry.metadata?.validation_url;
-          return typeof url === "string" && /^https?:\/\//i.test(url) ? url : "";
-        }
+        const info = detail as GoogleErrorInfo;
+        if (info["@type"] === "type.googleapis.com/google.rpc.ErrorInfo") infos.push(info);
       }
     } catch {
       /* Ignore malformed JSON snippets. */
     }
   }
-  return undefined;
+  return infos;
+}
+
+function verificationUrlFrom(text: string): string | undefined {
+  const info = errorInfos(text, 403, "PERMISSION_DENIED").find(
+    ({ domain, reason }) =>
+      domain === "cloudcode-pa.googleapis.com" && reason === "VALIDATION_REQUIRED",
+  );
+  if (!info) return undefined;
+  const url = info.metadata?.validation_url;
+  return typeof url === "string" && /^https?:\/\//i.test(url) ? url : "";
+}
+
+function isInvalidMedia(text: string, httpStatus: string, message: string, status: string) {
+  if (httpStatus !== "400" || status !== "INVALID_ARGUMENT") return false;
+  return (
+    INVALID_MEDIA_MESSAGE.test(message.trim()) ||
+    INVALID_MEDIA_GO_DETAILS.test(text) ||
+    errorInfos(text, 400, "INVALID_ARGUMENT").some(({ reason }) => reason === "INVALID_MEDIA")
+  );
+}
+
+/** The saved conversation fails every later prompt, so only a fresh session can go on. */
+function brokenConversation(code: string, problem: string): AntigravityTurnFailure {
+  return {
+    kind: "provider_error",
+    message: `Antigravity's saved conversation ${problem}. The next message starts a fresh Antigravity session with this thread's context.`,
+    code,
+    brokenSession: true,
+    recoverable: false,
+  };
 }
 
 export function evaluateAntigravityTurnOutcome(
@@ -319,14 +364,14 @@ export function evaluateAntigravityTurnOutcome(
   }
 
   if (INVALID_THINKING_SIGNATURE.test(text)) {
-    return {
-      kind: "provider_error",
-      message:
-        "Antigravity's saved conversation can no longer be sent to the model. The next message starts a fresh Antigravity session with this thread's context.",
-      code: "INVALID_THINKING_SIGNATURE",
-      brokenSession: true,
-      recoverable: false,
-    };
+    return brokenConversation("INVALID_THINKING_SIGNATURE", "can no longer be sent to the model");
+  }
+
+  if (INLINE_MEDIA_BUDGET_EXCEEDED.test(text)) {
+    return brokenConversation(
+      "INLINE_MEDIA_BUDGET_EXCEEDED",
+      "holds more images, audio or video than it can send to the model",
+    );
   }
 
   const verificationUrl = verificationUrlFrom(text);
@@ -344,6 +389,18 @@ export function evaluateAntigravityTurnOutcome(
   }
 
   if (apiError === null) {
+    const streamIdleTimeout = STREAM_IDLE_TIMEOUT.test(text);
+    if (streamIdleTimeout || NETWORK_ISSUE_BANNER.test(text) || TRANSPORT_ERROR_LINE.test(text)) {
+      return {
+        kind: "provider_error",
+        message: streamIdleTimeout
+          ? "Antigravity timed out waiting for a response from the server. Retry this turn."
+          : "There was a network issue connecting to Antigravity. Retry this turn.",
+        code: streamIdleTimeout ? "STREAM_IDLE_TIMEOUT" : "NETWORK_ERROR",
+        brokenSession: false,
+        recoverable: true,
+      };
+    }
     const rateLimited = isQuotaOrRateLimitMessage(text);
     return {
       kind: rateLimited ? "usage_limit" : "provider_error",
@@ -357,6 +414,12 @@ export function evaluateAntigravityTurnOutcome(
   }
 
   const [, httpStatus, message, status] = apiError;
+  if (isInvalidMedia(text, httpStatus!, message!, status!)) {
+    return brokenConversation(
+      "INVALID_MEDIA",
+      "contains empty or corrupted media and can no longer be sent to the model",
+    );
+  }
   const rateLimited = httpStatus === "429" || isQuotaOrRateLimitMessage(status);
   // A 404 before the model answered indicates an unknown/unentitled model; after, a transient edge error.
   const unentitledNotFound = httpStatus === "404" && step?.reachedModel !== true;
@@ -370,7 +433,11 @@ export function evaluateAntigravityTurnOutcome(
   };
 }
 
-async function resolveSafeManagedPath(
+/**
+ * Resolves a path under the Antigravity profile one component at a time, refusing links, so a file
+ * an agent planted there never redirects a read.
+ */
+export async function resolveSafeManagedPath(
   root: string,
   segments: readonly string[],
   kind: "directory" | "file",
@@ -384,15 +451,19 @@ async function resolveSafeManagedPath(
     if (expectedDir ? !info.isDirectory() : !info.isFile()) return undefined;
     if (i === segments.length - 1) {
       const resolved = await realpath(current).catch(() => undefined);
-      if (!resolved || (resolved !== root && !resolved.startsWith(`${root}${sep}`)))
-        return undefined;
+      // `root` has no links in it, so any difference is a link that was just put in place.
+      if (resolved !== current) return undefined;
       return { path: resolved, dev: info.dev, ino: info.ino };
     }
   }
   return undefined;
 }
 
-function readSteps<T>(file: string, fn: (db: DatabaseSync) => T): T | undefined {
+/** Nothing at all when the log cannot be read, and no `steps` when it has none yet. */
+function readSteps<T>(
+  file: string,
+  fn: (db: DatabaseSync) => T,
+): { steps: T | undefined } | undefined {
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(file, { readOnly: true });
@@ -400,7 +471,7 @@ function readSteps<T>(file: string, fn: (db: DatabaseSync) => T): T | undefined 
     const hasSteps =
       db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'").get() !==
       undefined;
-    return hasSteps ? fn(db) : undefined;
+    return { steps: hasSteps ? fn(db) : undefined };
   } catch {
     return undefined;
   } finally {
@@ -412,9 +483,14 @@ function readSteps<T>(file: string, fn: (db: DatabaseSync) => T): T | undefined 
   }
 }
 
+/**
+ * `steered` marks a prompt sent while the agent was still at work on an earlier one. A reply then
+ * counts only once the agent has read this prompt, or the earlier work's last words would end it.
+ */
 export async function watchAntigravityPromptOutcome(
   profileDirectory: string | undefined,
   sessionId: string,
+  steered = false,
 ): Promise<AntigravityOutcomeChecker> {
   const resolveOptions = (options?: AntigravityOutcomeCheckOptions) => {
     const opts = typeof options === "number" ? { nowMs: options } : options;
@@ -453,14 +529,17 @@ export async function watchAntigravityPromptOutcome(
     if (exists) return typedOnly;
   }
 
-  const startIndex = before
-    ? (readSteps(before.path, (db) => {
+  const baseline = before
+    ? readSteps(before.path, (db) => {
         const row = db.prepare("SELECT max(idx) AS idx FROM steps").get() as
           | { idx?: unknown }
           | undefined;
         return typeof row?.idx === "number" ? row.idx : -1;
-      }) ?? -1)
-    : -1;
+      })
+    : { steps: -1 };
+  // Without a baseline an earlier prompt's error or reply would be taken for this one's.
+  if (!baseline) return typedOnly;
+  const startIndex = baseline.steps ?? -1;
 
   return (async (
     stopReason: string | undefined,
@@ -508,6 +587,12 @@ export async function watchAntigravityPromptOutcome(
               .get(startIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
           const status = typeof row.status === "number" ? row.status : null;
           let plannerFinal = row.type === PLANNER_RESPONSE_STEP_TYPE && status === DONE_STEP_STATUS;
+          if (plannerFinal && steered) {
+            plannerFinal =
+              db
+                .prepare("SELECT 1 FROM steps WHERE idx > ? AND idx < ? AND step_type = ? LIMIT 1")
+                .get(startIndex, row.idx, USER_INPUT_STEP_TYPE) !== undefined;
+          }
           if (plannerFinal && hasFormat) {
             if (row.format !== 0) {
               plannerFinal = false;
@@ -528,7 +613,7 @@ export async function watchAntigravityPromptOutcome(
             reachedModel,
             plannerFinal,
           };
-        })
+        })?.steps
       : undefined;
     const failure = evaluateAntigravityTurnOutcome(stopReason, step, nowMs);
     if (retired && failure === undefined && step?.plannerFinal === true) {

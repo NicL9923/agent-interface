@@ -20,6 +20,7 @@ export class ScriptedSession implements HarnessSession {
   readonly turns: HarnessTurnInput[] = [];
   readonly answers: { requestId: string; answers: Record<string, string> }[] = [];
   readonly interrupts: (string | undefined)[] = [];
+  private waiting = false;
   closed = false;
 
   constructor(
@@ -59,6 +60,18 @@ export class ScriptedSession implements HarnessSession {
       ...(text !== undefined ? { text } : {}),
       stopReason: "end_turn",
     });
+  }
+
+  /** Reports a finished reply whose background work is still running. */
+  wait() {
+    this.waiting = true;
+    this.emit({ type: "turn.waiting", turnId: this.turnId });
+  }
+
+  yieldTurn(turnId: string) {
+    if (!this.waiting || turnId !== this.turnId) return;
+    this.waiting = false;
+    this.complete();
   }
 
   fail(message: string, extra: { resumeFailed?: boolean } = {}) {
@@ -243,5 +256,5 @@ export async function turnFixture(
     };
   }
 
-  return { runtime, store, driver, bot, submit, room, routine, close, directory };
+  return { runtime, store, driver, bot, saveBot, submit, room, routine, close, directory };
 }

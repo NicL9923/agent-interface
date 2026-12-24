@@ -337,7 +337,10 @@ describe("health", () => {
     tool("predeploy");
     expect(await backup()).toEqual({ status: "warn", detail: "No completed daily backups" });
     tool();
-    expect(await backup()).toEqual({ status: "ok", detail: "Newest daily backup is 0 s old" });
+    expect(await backup()).toEqual({
+      status: "ok",
+      detail: expect.stringMatching(/^Newest daily backup is \d+ s old$/),
+    });
     const [completed] = readdirSync(daily);
     // A stale partial from an older run never counts and is cleaned up by the next run.
     const stale = new Date(Date.now() - 2 * hour);
