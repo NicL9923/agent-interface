@@ -9,8 +9,9 @@
 //   CLAUDE_MOCK_IGNORE_SIGTERM "1" ignores SIGTERM so the caller must escalate to SIGKILL.
 //
 // A user message picks its scenario from its text: "ask", "tool", "wait", "fail", "crash",
-// "sigkill", "compact", otherwise a plain streamed reply.
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+// "sigkill", "compact", "background" (leaves a task running, which wakes the CLI once the file named
+// by CLAUDE_MOCK_RELEASE exists), otherwise a plain streamed reply.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -175,8 +176,40 @@ async function runContractTurn(script) {
   reply("");
 }
 
-async function runTurn(text) {
+let messages = 0;
+const backgroundTasks = new Set();
+const tasksChanged = () =>
+  send({
+    type: "system",
+    subtype: "background_tasks_changed",
+    tasks: [...backgroundTasks].map((task_id) => ({ task_id, task_type: "local_bash" })),
+    session_id: sessionId,
+  });
+/** Runs one reply after everything already waiting, as the CLI does with messages and wakes. */
+const enqueue = (work) => {
+  pendingTurn = pendingTurn.then(work);
+};
+
+async function runBackgroundTask(taskId) {
+  while (backgroundTasks.has(taskId) && !existsSync(process.env.CLAUDE_MOCK_RELEASE)) await tick();
+  if (!backgroundTasks.delete(taskId)) return;
+  send({ type: "system", subtype: "task_notification", task_id: taskId, status: "completed" });
+  tasksChanged();
+  enqueue(async () => {
+    send({ type: "system", subtype: "init", session_id: sessionId, model, cwd: process.cwd(), permissionMode });
+    // The release file can hold this reply until another message has arrived.
+    const arrived = messages;
+    record({ wake: true });
+    if (readFileSync(process.env.CLAUDE_MOCK_RELEASE, "utf8") === "with-message")
+      while (messages === arrived) await tick();
+    delta(0, { type: "text_delta", text: "FINISHED" });
+    result({ result: "FINISHED", origin: { kind: "task-notification" }, total_cost_usd: 0.5 });
+  });
+}
+
+async function runTurn(text, frame) {
   busy = true;
+  if (argv.includes("--replay-user-messages")) send({ ...frame, session_id: sessionId, isReplay: true });
   send({ type: "system", subtype: "init", session_id: sessionId, model, cwd: process.cwd(), permissionMode });
   const contract = process.env.HARNESS_CONTRACT_DIR
     ? /^contract (text|tool|question|hang)$/.exec(text)?.[1]
@@ -240,6 +273,18 @@ async function runTurn(text) {
     delta(0, { type: "text_delta", text: `You chose ${answer}` });
     result({ result: `You chose ${answer}` });
     busy = false;
+    return;
+  }
+  if (text.includes("background")) {
+    const id = "toolu_background";
+    assistant([{ type: "tool_use", id, name: "Bash", input: { command: "make", run_in_background: true } }]);
+    backgroundTasks.add("task-1");
+    tasksChanged();
+    toolResult(id, "Command running in background with ID: task-1");
+    delta(0, { type: "text_delta", text: "WAITING" });
+    result({ result: "WAITING", total_cost_usd: 0.25 });
+    busy = false;
+    void runBackgroundTask("task-1");
     return;
   }
   if (text.includes("withdraw")) {
@@ -313,6 +358,9 @@ lines.on("line", (line) => {
       interrupted = true;
       send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: {} } });
       if (busy && wakeInterrupt) wakeInterrupt();
+    } else if (subtype === "stop_task" && backgroundTasks.delete(frame.request.task_id)) {
+      send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: {} } });
+      tasksChanged();
     } else {
       send({
         type: "control_response",
@@ -333,7 +381,8 @@ lines.on("line", (line) => {
       .filter((block) => block.type === "text")
       .map((block) => block.text)
       .join("\n");
-    pendingTurn = pendingTurn.then(() => runTurn(text));
+    messages += 1;
+    enqueue(() => runTurn(text, frame));
   }
 });
 lines.on("close", () => {

@@ -176,6 +176,33 @@ function runRpc() {
       delta("text_delta", "working");
       await new Promise((resolve) => (abortTurn = resolve));
       final = assistant("working", "aborted");
+    } else if (message.includes("overloaded")) {
+      const failed = assistant("", "error", { errorMessage: "overloaded_error" });
+      emit({ type: "message_end", message: failed });
+      emit({ type: "agent_end", messages: [failed], willRetry: true });
+      emit({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 20, errorMessage: "overloaded_error" });
+      // Longer than the driver waits before it asks an older Pi whether it is idle.
+      // An older Pi calls itself idle meanwhile.
+      streaming = process.env.PI_MOCK_SETTLES !== "never";
+      await new Promise((resolve) => setTimeout(resolve, message.includes("patiently") ? 1_300 : 20));
+      streaming = true;
+      emit({ type: "agent_start" });
+      if (message.includes("for good")) final = failed;
+      else {
+        delta("text_delta", "Recovered");
+        final = assistant("Recovered");
+        emit({ type: "auto_retry_end", success: true, attempt: 1 });
+      }
+    } else if (message.includes("overflow")) {
+      const failed = assistant("", "error", { errorMessage: "prompt is too long" });
+      emit({ type: "message_end", message: failed });
+      // Pi only learns that compacting will let it go on after it reports the run's end.
+      emit({ type: "agent_end", messages: [failed], willRetry: false });
+      emit({ type: "compaction_start", reason: "overflow" });
+      emit({ type: "compaction_end", reason: "overflow", result: { summary: "s" }, willRetry: true });
+      emit({ type: "agent_start" });
+      delta("text_delta", "Fits now");
+      final = assistant("Fits now");
     } else if (message.includes("fail")) {
       final = assistant("", "error", { errorMessage: "429 rate limited" });
     } else if (message.includes("tool")) {
@@ -246,7 +273,12 @@ function runRpc() {
     emit({ type: "message_end", message: final });
     emit({ type: "turn_end", message: final, toolResults: [] });
     streaming = false;
-    emit({ type: "agent_end", messages: [final] });
+    // Pi before 0.75.4 says no more than this. Pi before 0.80.4 never reports that it settled.
+    if (process.env.PI_MOCK_SETTLES === "never")
+      return emit({ type: "agent_end", messages: [final], willRetry: false });
+    if (process.env.PI_MOCK_SETTLES === "unsaid") return emit({ type: "agent_end", messages: [final] });
+    emit({ type: "agent_end", messages: [final], willRetry: false });
+    emit({ type: "agent_settled" });
   }
 
   let buffer = "";

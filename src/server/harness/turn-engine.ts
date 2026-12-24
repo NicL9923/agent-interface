@@ -843,8 +843,10 @@ export function createTurnEngine({
       const reason = event.type === "turn.failed" ? event.message : undefined;
       const failure = failureOf(turn, "provider", reason || "The harness reported a turn failure.");
       failures.attempt(failure);
-      if (tryResumeFallback(turn, event.type === "turn.failed" && event.resumeFailed === true))
-        return;
+      const resumeFailed = event.type === "turn.failed" && event.resumeFailed === true;
+      if (tryResumeFallback(turn, resumeFailed)) return;
+      // The provider refuses this conversation from now on, so the next turn must not resume it.
+      if (resumeFailed) coordinator.forgetProviderSession(turn.bot.id);
       const failureMessage = event.type === "turn.failed" ? event.message : undefined;
       if (tryFallback(turn, failureMessage)) return;
       failures.turn(failure);
@@ -1051,6 +1053,9 @@ export function createTurnEngine({
       case "usage.reported":
         applyUsageEvent(turn.usage, event);
         return;
+      case "turn.waiting":
+        yieldToPerson(botId);
+        return;
       case "session.ready":
       // The session coordinator forgets what the session was told.
       case "context.compacted":
@@ -1200,8 +1205,25 @@ export function createTurnEngine({
     }
   }
 
+  /**
+   * Ends a reply that only waits for background work once a person has written again. Another
+   * assistant's message waits, so what the work reports stays in the conversation that asked for it.
+   */
+  function yieldToPerson(botId: string) {
+    const turn = active(botId);
+    if (!turn || turn.stopping) return;
+    const written = store.queue
+      .list(botId)
+      .some(({ status, senderId }) => status === "queued" && !senderId.startsWith("bot:"));
+    if (written) coordinator.session(botId)?.yieldTurn?.(turn.runId);
+  }
+
   function startNext(botId: string, byPerson: boolean): ActiveTurn | undefined {
-    if (isClosed() || active(botId)) return;
+    if (isClosed()) return;
+    if (active(botId)) {
+      yieldToPerson(botId);
+      return;
+    }
     if (byPerson) askedFor.add(botId);
     if (unsaved.has(botId)) {
       // An assistant that is gone, or going, has nothing left to save.
@@ -1436,6 +1458,7 @@ export function createTurnEngine({
           botId: bot.id,
           registry: collectedTurns,
           requester,
+          yieldToBackground: source === "group",
           onUsage: (usage) => emitTurnUsage(bot.id, source, turnId, target.model, usage),
           redactText: (value) => redactText(bot.id, value),
           observe,
@@ -1580,6 +1603,7 @@ export function createTurnEngine({
           botId: bot.id,
           registry: collectedTurns,
           requester: continuation.requester,
+          yieldToBackground: true,
           onUsage: (usage) => emitTurnUsage(bot.id, "group", turnId, target.model, usage),
           redactText: (value) => redactText(bot.id, value),
           observe,

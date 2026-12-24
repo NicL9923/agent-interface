@@ -371,6 +371,44 @@ describe("turns", () => {
     });
   });
 
+  it.each([
+    ["retries a model error", "overloaded", "Recovered"],
+    ["compacts an overflowing conversation and goes on", "overflow", "Fits now"],
+  ])("keeps the turn open while Pi %s", async (_name, text, reply) => {
+    const { session, events, waitFor } = await openRecorded(driver());
+    await session.startTurn({ turnId: "t1", text });
+    expect(await waitFor("turn.completed")).toMatchObject({ text: reply, stopReason: "end_turn" });
+    expect(events.filter((event) => event.type === "turn.failed")).toEqual([]);
+
+    // Pi settled before the turn ended, so nothing of it leaks into the next one.
+    await session.startTurn({ turnId: "t2", text: "hello" });
+    await waitFor("turn.completed", (event) => event.turnId === "t2");
+    expect(events.filter((event) => event.type === "turn.completed")).toHaveLength(2);
+  });
+
+  it("fails the turn once when Pi runs out of retries", async () => {
+    const { session, events, waitFor } = await openRecorded(driver());
+    await session.startTurn({ turnId: "t1", text: "overloaded for good" });
+    expect(await waitFor("turn.failed")).toMatchObject({ message: "overloaded_error" });
+    expect(events.filter((event) => event.type === "turn.completed")).toEqual([]);
+  });
+
+  it.each(["never", "unsaid"])(
+    "ends the turn on an older Pi that reports settling as %s",
+    async (settles) => {
+      const { session, waitFor } = await openRecorded(driver({ PI_MOCK_SETTLES: settles }));
+      await session.startTurn({ turnId: "t1", text: "hello" });
+      expect(await waitFor("turn.completed")).toMatchObject({ stopReason: "end_turn" });
+    },
+  );
+
+  it("waits out a long retry delay on an older Pi that never reports settling", async () => {
+    const { session, events, waitFor } = await openRecorded(driver({ PI_MOCK_SETTLES: "never" }));
+    await session.startTurn({ turnId: "t1", text: "overloaded, wait patiently" });
+    expect(await waitFor("turn.completed")).toMatchObject({ text: "Recovered" });
+    expect(events.filter((event) => event.type === "turn.failed")).toEqual([]);
+  });
+
   it("rejects a second turn while one runs, since Pi has no native steering here", async () => {
     const { session, waitFor } = await openRecorded(driver());
     await session.startTurn({ turnId: "t1", text: "slow" });

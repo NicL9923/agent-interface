@@ -56,8 +56,14 @@ import {
   recordAntigravityQuotaHit,
   watchAntigravityPromptOutcome,
   type AntigravityOutcomeChecker,
+  type AntigravityTurnFailure,
 } from "./antigravity-outcome.js";
 import {
+  readAntigravityBackgroundWork,
+  type AntigravityBackgroundWork,
+} from "./antigravity-background.js";
+import {
+  BACKGROUND_HOLD_MS,
   checkVendorKey,
   isQuotaOrRateLimitMessage,
   reasoningInfo,
@@ -89,6 +95,11 @@ const INLINE_ERROR_DETAIL =
   /^(?:UNAVAILABLE|INTERNAL|DEADLINE_EXCEEDED|PERMISSION_DENIED|UNAUTHENTICATED|FAILED_PRECONDITION|ABORTED|INVALID_ARGUMENT|DATA_LOSS|OVERLOADED)\b|\(code\s+(?:4\d\d|5\d\d)\)|\bHTTP\s+(?:4\d\d|5\d\d)\b/i;
 const RETRY_QUOTA_LINE =
   /Run:\s+attempt\s+(\d+)\s+failed\s+\(.*(?:ResourceExhausted|RESOURCE_EXHAUSTED|HTTP\s+429|code\s+429).*?\),\s*retrying\s+in\b/i;
+/** Quiet checks after which a reply agy settled counts as finished without proof from its log. */
+const UNPROVEN_REPLY_CHECKS = 6;
+/** agy keeps its own `schedule` call in progress until the wake fires. */
+const SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
+const LEFT_RUNNING = "Still running in the background.";
 const MINIMUM_VERSION = [1, 5, 1] as const;
 const ELICITATION_METHODS = new Set([
   "elicitation/create",
@@ -136,6 +147,8 @@ export interface AntigravityDriverOptions {
   logPollIntervalMs?: number;
   /** Grace window (ms) after `usage_update` with assistant text to verify a silent completed prompt against SQLite. Default 10s (0 disables). */
   unsettledReplyVerifyGraceMs?: number;
+  /** How long a replied turn stays open for background work that has gone quiet. Default 30 minutes. */
+  backgroundHoldMs?: number;
   /** Grace window (ms) after an unrequested `stopReason: "cancelled"` to wait for an unexpected process exit. Default 3s (0 disables). */
   unrequestedCancelGraceMs?: number;
   /** Grace window (ms) after explicit `interrupt()` sends `session/cancel` before recycling a wedged prompt. Default 1s. */
@@ -290,7 +303,14 @@ async function configureSession(
   const model = selected || currentModel;
   const effort = spec.reasoning?.trim();
 
-  if (model && model !== currentModel) {
+  // agy can advertise a current model it has not bound yet, and then fails the first prompt.
+  if (selected && selected === currentModel) {
+    await client
+      .request("session/set_model", { sessionId, modelId: selected })
+      .catch((error: unknown) => {
+        if (!isUnsupportedAcpOption(error)) throw error;
+      });
+  } else if (model && model !== currentModel) {
     const listedModels = acpAdvertisedValues(modelOption?.options)
       .map((option) => acpString(option.value))
       .filter((value): value is string => Boolean(value));
@@ -367,7 +387,28 @@ interface ActiveTurn {
   logRemainder: string;
   rateLimitRetries: number;
   checkOutcome?: AntigravityOutcomeChecker;
+  /** Commands an earlier turn left running. */
+  carried: ReadonlySet<string>;
+  /** Counts what the agent did, so a check can tell that something happened while it read. */
+  activity: number;
+  quietSince: number;
+  /** The reply was finished once and the turn stayed open for background work. */
+  held: boolean;
+  /** Nothing but background work is keeping the turn open right now. */
+  waiting: boolean;
+  /** `session/prompt` has been answered. */
+  promptSettled: boolean;
 }
+
+/** A command or scheduled wake that agy goes on with after its reply. It answers by itself later. */
+function isBackgroundTool(tool: AcpObject): boolean {
+  return tool.kind === "execute" || SCHEDULE_TITLES.has(acpString(tool.title) ?? "");
+}
+
+const isDaemonTool = (tool: AcpObject) => acpRecord(tool.rawInput)?.IsDaemon === true;
+
+const isFinishedTool = (tool: AcpObject | undefined) =>
+  tool?.status === "completed" || tool?.status === "failed";
 
 type ReplyToQuestion = (answers?: Record<string, string>) => void;
 
@@ -804,6 +845,13 @@ class AntigravitySession implements HarnessSession {
   private closing = false;
   private nextQuestion = 0;
   private systemPrompt?: string;
+  /** Tool calls the current process has not finished, across turns. */
+  private readonly running = new Map<string, AcpObject>();
+  private agentStartedAt = Date.now();
+  /** Background work outlived its hold. It is left running, and no later turn waits for it. */
+  private abandonedAt?: number;
+  /** The last turn ended while agy still held its prompt open for background work. */
+  private promptOpen = false;
 
   constructor(
     initialClient: AcpStdio,
@@ -821,6 +869,7 @@ class AntigravitySession implements HarnessSession {
     private readonly unsettledReplyVerifyGraceMs = DEFAULT_UNSETTLED_REPLY_VERIFY_GRACE_MS,
     private readonly unrequestedCancelGraceMs = DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
     private readonly cancelSettleGraceMs = ACP_CANCEL_SETTLE_GRACE_MS,
+    private readonly backgroundHoldMs = BACKGROUND_HOLD_MS,
   ) {
     this.systemPrompt = systemPrompt?.trim() ? systemPrompt.trim() : undefined;
     this.state = this.attachClient(initialClient);
@@ -833,6 +882,7 @@ class AntigravitySession implements HarnessSession {
   private attachClient(client: AcpStdio): ClientState {
     const live: ClientState = { kind: "live", client };
     this.state = live;
+    this.agentStartedAt = Date.now();
     void client.closed.then(({ reason, unexpected }) => {
       // Ignore close events from a client we intentionally detached and recycled.
       if (this.state !== live) return;
@@ -856,6 +906,10 @@ class AntigravitySession implements HarnessSession {
 
   private recycleClient() {
     if (this.state.kind !== "live") return;
+    // Everything the process was running ends with it.
+    this.running.clear();
+    this.abandonedAt = undefined;
+    this.promptOpen = false;
     // AcpStdio.close() settles once the process exits (EOF, then SIGTERM and SIGKILL), so it is bounded.
     this.state = { kind: "recycling", exited: this.state.client.close().catch(() => undefined) };
   }
@@ -942,6 +996,12 @@ class AntigravitySession implements HarnessSession {
       logOffset: 0,
       logRemainder: "",
       rateLimitRetries: 0,
+      carried: new Set(this.running.keys()),
+      activity: 0,
+      quietSince: Date.now(),
+      held: false,
+      waiting: false,
+      promptSettled: false,
     };
     this.turn = turn;
     this.emit({ type: "turn.started", turnId: turn.id });
@@ -969,7 +1029,7 @@ class AntigravitySession implements HarnessSession {
               })
               .catch(() => 0)
           : Promise.resolve(0),
-        watchAntigravityPromptOutcome(this.profileDir, this.providerSessionId),
+        watchAntigravityPromptOutcome(this.profileDir, this.providerSessionId, this.promptOpen),
       ]);
     } catch (error) {
       this.failTurn(turn, error, true);
@@ -983,6 +1043,7 @@ class AntigravitySession implements HarnessSession {
     if (this.systemPrompt) prompt.unshift({ type: "text", text: this.systemPrompt });
     this.systemPrompt = undefined;
     turn.sent = true;
+    this.promptOpen = false;
     this.startLogWatch(turn);
     const request = client.request(
       "session/prompt",
@@ -1027,6 +1088,11 @@ class AntigravitySession implements HarnessSession {
     }
   }
 
+  yieldTurn(turnId: string): void {
+    const turn = this.turn;
+    if (turn?.id === turnId && turn.waiting && !turn.cancelling) this.finishReply(turn);
+  }
+
   async close(): Promise<void> {
     this.closing = true;
     if (this.turn) this.clearTurn(this.turn);
@@ -1058,7 +1124,7 @@ class AntigravitySession implements HarnessSession {
       if (!currentElicitation || !turn || !params) {
         return wrapElicitationResult(method, { action: "cancel" });
       }
-      this.clearUnsettledReplyTimer(turn);
+      this.noteActivity(turn);
       const parsed = parseElicitationForm(params);
       if (!parsed) {
         return wrapElicitationResult(method, { action: "cancel" });
@@ -1095,7 +1161,7 @@ class AntigravitySession implements HarnessSession {
     if (method !== "session/request_permission") return undefined;
     const current = turn?.sent && !turn.cancelling && params?.sessionId === this.providerSessionId;
     if (!current || !turn || !params) return { outcome: ACP_CANCELLED };
-    this.clearUnsettledReplyTimer(turn);
+    this.noteActivity(turn);
     if (isInteractionRequest(params)) {
       const parsed = questionFromPermission(params);
       if (!parsed) return { outcome: ACP_CANCELLED };
@@ -1124,30 +1190,33 @@ class AntigravitySession implements HarnessSession {
   onNotification(method: string, value: unknown) {
     if (method !== "session/update") return;
     const params = acpRecord(value);
-    const turn = this.turn;
-    if (!turn?.sent || params?.sessionId !== this.providerSessionId) return;
+    if (params?.sessionId !== this.providerSessionId) return;
     const update = acpRecord(params.update);
     if (!update) return;
+    const turn = this.turn;
+    if (!turn?.sent) {
+      // A command can outlive its turn, so its end is noted between turns too.
+      if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
+        this.trackTool(update);
+      return;
+    }
     const content = acpRecord(update.content);
     const delta = content?.type === "text" ? acpString(content.text) : undefined;
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (!delta) return;
-        this.clearUnsettledReplyTimer(turn);
+        this.noteActivity(turn);
         this.handleMessageChunk(turn, delta);
         break;
       case "agent_thought_chunk":
         if (delta) {
           this.stopLogWatch(turn);
-          this.clearUnsettledReplyTimer(turn);
+          this.noteActivity(turn);
           this.emit({ type: "reasoning.delta", turnId: turn.id, delta });
         }
         break;
       case "tool_call":
       case "tool_call_update":
-        this.stopLogWatch(turn);
-        this.clearUnsettledReplyTimer(turn);
-        this.flushPendingText(turn);
         this.toolUpdate(turn, update);
         break;
       case "usage_update":
@@ -1180,49 +1249,135 @@ class AntigravitySession implements HarnessSession {
     turn.unsettledReplyTimer = undefined;
   }
 
+  /** The agent did something. A turn that was once held is checked again when it goes quiet. */
+  private noteActivity(turn: ActiveTurn) {
+    turn.activity += 1;
+    turn.quietSince = Date.now();
+    turn.waiting = false;
+    this.clearUnsettledReplyTimer(turn);
+    if (turn.held) this.scheduleUnsettledReplyVerify(turn);
+  }
+
+  /** What the agent process still runs behind the reply. */
+  private async backgroundWork(turn: ActiveTurn): Promise<AntigravityBackgroundWork> {
+    const running = [...this.running.values()].filter(isBackgroundTool);
+    // Work that outlived its hold is only kept alive.
+    const kept = this.abandonedAt !== undefined || running.some(isDaemonTool) ? "daemon" : "none";
+    const awaitedTool =
+      this.abandonedAt === undefined && running.some((tool) => !isDaemonTool(tool));
+    // An open prompt agrees that the command is still awaited. After it settles, only agy's own
+    // records do: a command whose end was never reported must not hold the turn.
+    if (awaitedTool && !turn.promptSettled) return "awaited";
+    const recorded = await readAntigravityBackgroundWork({
+      profileDir: this.profileDir,
+      sessionId: this.providerSessionId,
+      agentStartedAt: this.abandonedAt ?? this.agentStartedAt,
+    }).catch((): AntigravityBackgroundWork => "awaited");
+    return recorded === "none" ? kept : recorded;
+  }
+
   private async verifyUnsettledReply(turn: ActiveTurn) {
     // An open question means the prompt is waiting on the user, not silently finished.
-    if (this.turn !== turn || turn.cancelling || !turn.sent || this.questions.size > 0) return;
+    const isQuiet = () => this.turn === turn && !turn.cancelling && this.questions.size === 0;
+    if (!isQuiet() || !turn.sent) return;
+    const { activity } = turn;
     const outcome = await turn.checkOutcome?.("end_turn", { retired: true }).catch(() => undefined);
-    if (this.turn !== turn || turn.cancelling || this.questions.size > 0) return;
-    if (outcome === "completed") {
-      if (!turn.streamed && turn.pendingText) {
-        const inlineError = extractAntigravityInlineError(turn.pendingText);
-        if (inlineError) {
-          const resetAt = parseAntigravityResetAt(inlineError);
-          if (this.profileDir && isQuotaOrRateLimitMessage(inlineError)) {
-            recordAntigravityQuotaHit(this.profileDir, { resetAt, message: inlineError });
-          }
-          this.failTurn(turn, inlineError, true);
-          this.recycleClient();
-          return;
-        }
-        this.flushPendingText(turn);
-      }
-      this.clearTurn(turn);
-      this.emit({
-        type: "turn.completed",
-        turnId: turn.id,
-        text: turn.text.join(""),
-        stopReason: "end_turn",
-      });
+    if (!isQuiet() || turn.activity !== activity) return;
+    if (outcome && outcome !== "completed") {
+      this.failOutcome(turn, outcome);
+      if (!outcome.brokenSession) this.recycleClient();
+      return;
+    }
+    // Without a finished reply in the log the agent is still at work, or the log cannot be read.
+    if (!outcome && !turn.promptSettled) {
+      turn.waiting = false;
+      if (turn.held) this.scheduleUnsettledReplyVerify(turn);
+      return;
+    }
+    const work = await this.backgroundWork(turn);
+    if (!isQuiet() || turn.activity !== activity) return;
+    if (!this.publishHeldText(turn)) {
       this.recycleClient();
       return;
     }
-    if (outcome) {
-      if (outcome.kind === "usage_limit" && this.profileDir) {
-        recordAntigravityQuotaHit(this.profileDir, {
-          resetAt: outcome.resetAt,
-          message: outcome.message,
-        });
-      }
-      this.failTurn(turn, outcome.message, outcome.recoverable);
-      if (outcome.brokenSession) {
-        void this.client?.close().catch(() => undefined);
-      } else {
-        this.recycleClient();
-      }
+    const quietMs = Date.now() - turn.quietSince;
+    if (work === "awaited") {
+      if (quietMs < this.backgroundHoldMs) return this.holdTurn(turn);
+      this.abandonedAt = Date.now();
+    } else if (!outcome && quietMs < UNPROVEN_REPLY_CHECKS * this.unsettledReplyVerifyGraceMs) {
+      turn.waiting = false;
+      this.scheduleUnsettledReplyVerify(turn);
+      return;
     }
+    // Nothing is left that could still answer the prompt, so the process is wedged.
+    const wedged = work === "none" && !turn.promptSettled;
+    this.finishReply(turn);
+    if (wedged) this.recycleClient();
+  }
+
+  /** Keeps a replied turn open, because work in the background will wake the agent again. */
+  private holdTurn(turn: ActiveTurn) {
+    turn.held = true;
+    turn.waiting = true;
+    this.scheduleUnsettledReplyVerify(turn);
+    // Last: a listener may answer by yielding the turn.
+    this.emit({ type: "turn.waiting", turnId: turn.id });
+  }
+
+  /** Completes the turn with everything it said. Commands still running are left alone. */
+  private finishReply(turn: ActiveTurn) {
+    for (const [callId, tool] of turn.tools) {
+      if (isFinishedTool(tool) || !this.running.has(callId) || !isBackgroundTool(tool)) continue;
+      this.emit({
+        type: "tool.completed",
+        turnId: turn.id,
+        callId,
+        name: acpString(tool.title ?? tool.kind) ?? "Tool",
+        output: LEFT_RUNNING,
+      });
+    }
+    if (this.turn !== turn) return;
+    this.promptOpen = !turn.promptSettled;
+    this.clearTurn(turn);
+    this.emit({
+      type: "turn.completed",
+      turnId: turn.id,
+      text: turn.text.join(""),
+      stopReason: "end_turn",
+    });
+  }
+
+  /**
+   * Publishes a reply too short to have been told from an error banner. Fails the turn and returns
+   * false when it is one.
+   */
+  private publishHeldText(turn: ActiveTurn): boolean {
+    if (turn.streamed || !turn.pendingText) return true;
+    const inlineError = extractAntigravityInlineError(turn.pendingText);
+    if (!inlineError) {
+      this.flushPendingText(turn);
+      return true;
+    }
+    if (this.profileDir && isQuotaOrRateLimitMessage(inlineError)) {
+      recordAntigravityQuotaHit(this.profileDir, {
+        resetAt: parseAntigravityResetAt(inlineError),
+        message: inlineError,
+      });
+    }
+    this.failTurn(turn, inlineError, true);
+    return false;
+  }
+
+  private failOutcome(turn: ActiveTurn, outcome: AntigravityTurnFailure) {
+    if (outcome.kind === "usage_limit" && this.profileDir) {
+      recordAntigravityQuotaHit(this.profileDir, {
+        resetAt: outcome.resetAt,
+        message: outcome.message,
+      });
+    }
+    // Resuming a broken conversation would fail every later turn too, so it must be forgotten.
+    this.failTurn(turn, outcome.message, outcome.recoverable, outcome.brokenSession);
+    if (outcome.brokenSession) void this.client?.close().catch(() => undefined);
   }
 
   private handleMessageChunk(turn: ActiveTurn, delta: string) {
@@ -1334,12 +1489,33 @@ class AntigravitySession implements HarnessSession {
     turn.logWatcher = undefined;
   }
 
+  /** Keeps what is known of a call until it finishes, whichever turn is running. */
+  private trackTool(update: AcpObject): AcpObject | undefined {
+    const callId = acpString(update.toolCallId);
+    if (!callId) return undefined;
+    const state = { ...this.running.get(callId), ...update };
+    if (isFinishedTool(state)) this.running.delete(callId);
+    else this.running.set(callId, state);
+    return state;
+  }
+
   private toolUpdate(turn: ActiveTurn, update: AcpObject) {
     const callId = acpString(update.toolCallId);
-    if (!callId) return;
-    const previous = turn.tools.get(callId);
-    if (previous?.status === "completed" || previous?.status === "failed") return;
-    const state = { ...previous, ...update };
+    const previous = callId ? turn.tools.get(callId) : undefined;
+    if (isFinishedTool(previous)) return;
+    const tracked = this.trackTool(update);
+    if (!callId || !tracked) return;
+    const state = { ...previous, ...tracked };
+    if (!isFinishedTool(state) && (previous || turn.carried.has(callId))) {
+      // A command reporting its progress is not the agent back at work.
+      if (previous) turn.tools.set(callId, state);
+      turn.quietSince = Date.now();
+      this.emit({ type: "activity", turnId: turn.id });
+      return;
+    }
+    this.stopLogWatch(turn);
+    this.noteActivity(turn);
+    this.flushPendingText(turn);
     turn.tools.set(callId, state);
     const name = acpString(state.title ?? state.kind) ?? "Tool";
     if (!previous) {
@@ -1351,10 +1527,7 @@ class AntigravitySession implements HarnessSession {
         arguments: acpFormatValue(state.rawInput),
       });
     }
-    if (state.status !== "completed" && state.status !== "failed") {
-      if (previous) this.emit({ type: "activity", turnId: turn.id });
-      return;
-    }
+    if (!isFinishedTool(state)) return;
     const raw = acpRecord(state.rawOutput);
     const content = acpContentTexts(state.content);
     this.emit({
@@ -1428,19 +1601,11 @@ class AntigravitySession implements HarnessSession {
       case "end_turn":
       case "max_tokens":
       case "max_turn_requests": {
+        const { activity } = turn;
         const outcome = await turn.checkOutcome?.(reason).catch(() => undefined);
         if (this.turn !== turn) return;
         if (outcome) {
-          if (outcome.kind === "usage_limit" && this.profileDir) {
-            recordAntigravityQuotaHit(this.profileDir, {
-              resetAt: outcome.resetAt,
-              message: outcome.message,
-            });
-          }
-          this.failTurn(turn, outcome.message, outcome.recoverable);
-          if (outcome.brokenSession) {
-            void this.client?.close().catch(() => undefined);
-          }
+          this.failOutcome(turn, outcome);
           return;
         }
         if (reason === "refusal") {
@@ -1452,25 +1617,20 @@ class AntigravitySession implements HarnessSession {
           this.failTurn(turn, message, true);
           return;
         }
-        if (!turn.streamed && turn.pendingText) {
-          const inlineError = extractAntigravityInlineError(turn.pendingText);
-          if (inlineError) {
-            const resetAt = parseAntigravityResetAt(inlineError);
-            if (this.profileDir && isQuotaOrRateLimitMessage(inlineError)) {
-              recordAntigravityQuotaHit(this.profileDir, { resetAt, message: inlineError });
-            }
-            this.failTurn(turn, inlineError, true);
+        if (!this.publishHeldText(turn)) return;
+        turn.promptSettled = true;
+        if (!turn.cancelling && this.unsettledReplyVerifyGraceMs > 0) {
+          const work = await this.backgroundWork(turn);
+          if (this.turn !== turn || turn.cancelling) return;
+          if (work === "awaited") {
+            turn.held = true;
+            // Something may have woken the agent already. Then the next quiet moment decides.
+            if (turn.activity === activity) this.holdTurn(turn);
+            else this.scheduleUnsettledReplyVerify(turn);
             return;
           }
-          this.flushPendingText(turn);
         }
-        this.clearTurn(turn);
-        this.emit({
-          type: "turn.completed",
-          turnId: turn.id,
-          text: turn.text.join(""),
-          stopReason: "end_turn",
-        });
+        this.finishReply(turn);
         break;
       }
       case undefined:
@@ -1931,6 +2091,7 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
           options.unsettledReplyVerifyGraceMs ?? DEFAULT_UNSETTLED_REPLY_VERIFY_GRACE_MS,
           options.unrequestedCancelGraceMs ?? DEFAULT_UNREQUESTED_CANCEL_GRACE_MS,
           options.cancelSettleGraceMs ?? ACP_CANCEL_SETTLE_GRACE_MS,
+          options.backgroundHoldMs ?? BACKGROUND_HOLD_MS,
         );
         return session;
       } catch (error) {

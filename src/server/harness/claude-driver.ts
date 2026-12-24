@@ -36,6 +36,7 @@ import {
   type HarnessSession,
   type HarnessSessionSpec,
   type HarnessTurnInput,
+  BACKGROUND_HOLD_MS,
   deliverHarnessEvent,
   saysSignedOut,
 } from "./driver.js";
@@ -113,6 +114,12 @@ export interface ClaudeDriverOptions {
   probeTimeoutMs?: number;
   startupTimeoutMs?: number;
   interruptTimeoutMs?: number;
+  /** How long after a background task ends the CLI may take to start on its result. Default 3s. */
+  wakeGraceMs?: number;
+  /** How often a turn that waits for background tasks says so. Default 30s. */
+  waitReportMs?: number;
+  /** How long a replied turn stays open for background tasks that stay quiet. Default 30 minutes. */
+  backgroundHoldMs?: number;
   /** Time to wait for a clean exit after stdin closes before sending SIGTERM. */
   closeGraceMs?: number;
   /** Time to wait after SIGTERM before sending SIGKILL. */
@@ -140,7 +147,14 @@ const STREAM_ARGS = [
   "stream-json",
   "--verbose",
   "--include-partial-messages",
+  // Echoes each message when the CLI takes it up, which tells its reply from one a finished
+  // background task set off just before.
+  "--replay-user-messages",
 ] as const;
+
+/** A finished task wakes the CLI almost at once, so this much quiet means that nothing else will. */
+const DEFAULT_WAKE_GRACE_MS = 3_000;
+const DEFAULT_WAIT_REPORT_MS = 30_000;
 
 /** Linux caps one argv string at 128 KiB; longer prompts go through a file. */
 const INLINE_SYSTEM_PROMPT_LIMIT = 64 * 1024;
@@ -387,6 +401,9 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
         getuid,
         startupTimeoutMs: options.startupTimeoutMs ?? 30_000,
         interruptTimeoutMs: options.interruptTimeoutMs ?? 5_000,
+        wakeGraceMs: options.wakeGraceMs ?? DEFAULT_WAKE_GRACE_MS,
+        waitReportMs: options.waitReportMs ?? DEFAULT_WAIT_REPORT_MS,
+        backgroundHoldMs: options.backgroundHoldMs ?? BACKGROUND_HOLD_MS,
         closeGraceMs: options.closeGraceMs ?? 3_000,
         killGraceMs: options.killGraceMs ?? 2_000,
         allowUserSwitch: options.allowUserSwitch ?? false,
@@ -403,6 +420,9 @@ interface LaunchContext {
   getuid: () => number | undefined;
   startupTimeoutMs: number;
   interruptTimeoutMs: number;
+  wakeGraceMs: number;
+  waitReportMs: number;
+  backgroundHoldMs: number;
   closeGraceMs: number;
   killGraceMs: number;
   allowUserSwitch: boolean;
@@ -431,6 +451,17 @@ interface ActiveTurn {
   interrupted: boolean;
   text: string;
   contextTokens?: number;
+  /** Identifies this turn's message in the CLI's echo. */
+  readonly messageId: string;
+  /** The CLI has taken this turn's message up. */
+  consumed: boolean;
+  /** Replies so far: the CLI ends one each time it stops, also when a background task woke it. */
+  replies: string[];
+  usageReported: boolean;
+  /** A background task ended during this turn, so the CLI may be about to wake for it. */
+  taskEnded: boolean;
+  /** The CLI has replied and only background tasks keep the turn open. */
+  waiting?: { timer: NodeJS.Timeout; since: number };
 }
 
 type Frame = Record<string, unknown>;
@@ -591,6 +622,11 @@ class ClaudeSession implements HarnessSession {
   private readonly fullPermissions: boolean;
   private readonly resumed: boolean;
   private receivedInit = false;
+  /** This CLI echoes messages, so a turn whose message has no echo yet has not started. */
+  private echoes = false;
+  private readonly backgroundTasks = new Set<string>();
+  /** Tasks that outlived their hold. They keep running, and no later turn waits for them. */
+  private readonly abandonedTasks = new Set<string>();
   private closing = false;
   private exited = false;
   private readonly exitPromise: Promise<void>;
@@ -688,13 +724,24 @@ class ClaudeSession implements HarnessSession {
       );
     }
     // Write first: a failed write must not leave a phantom active turn behind.
+    const messageId = randomUUID();
     this.write({
       type: "user",
+      uuid: messageId,
       session_id: "",
       message: { role: "user", content },
       parent_tool_use_id: null,
     });
-    this.turn = { id: input.turnId, interrupted: false, text: "" };
+    this.turn = {
+      id: input.turnId,
+      interrupted: false,
+      text: "",
+      messageId,
+      consumed: false,
+      replies: [],
+      usageReported: false,
+      taskEnded: false,
+    };
     this.emit({ type: "turn.started", turnId: input.turnId });
   }
 
@@ -722,6 +769,21 @@ class ClaudeSession implements HarnessSession {
     const turn = this.turn;
     if (!turn || (turnId && turnId !== turn.id) || this.exited) return;
     turn.interrupted = true;
+    if (turn.waiting) {
+      // The CLI is idle, so an interrupt would end nothing. The tasks are what is left to stop.
+      const stops = this.awaitedTasks().map((taskId) =>
+        this.request(
+          { subtype: "stop_task", task_id: taskId },
+          {
+            ms: this.ctx.interruptTimeoutMs,
+            message: "Claude Code did not stop a background task",
+          },
+        ),
+      );
+      this.finishReply(turn);
+      await Promise.allSettled(stops);
+      return;
+    }
     try {
       await this.request(
         { subtype: "interrupt" },
@@ -733,6 +795,18 @@ class ClaudeSession implements HarnessSession {
     } catch {
       if (!this.exited) this.child.kill("SIGINT");
     }
+    if (this.turn === turn && !turn.consumed && this.echoes) {
+      // Only a woken reply was stopped. If the message is not taken up now, nothing will end this turn.
+      const timer = setTimeout(() => {
+        if (this.turn === turn && !turn.consumed) this.finishReply(turn);
+      }, this.ctx.interruptTimeoutMs);
+      timer.unref?.();
+    }
+  }
+
+  yieldTurn(turnId: string): void {
+    const turn = this.turn;
+    if (turn?.id === turnId && turn.waiting) this.finishReply(turn);
   }
 
   async close(): Promise<void> {
@@ -809,6 +883,7 @@ class ClaudeSession implements HarnessSession {
     const turn = this.turn;
     this.turn = undefined;
     if (turn) {
+      this.stopWaiting(turn);
       if (unexpected) {
         this.emit({
           type: "turn.failed",
@@ -871,7 +946,10 @@ class ClaudeSession implements HarnessSession {
   private onSystem(frame: Frame): void {
     if (frame.subtype === "compact_boundary")
       this.emit({ type: "context.compacted", ...(this.turn && { turnId: this.turn.id }) });
+    if (frame.subtype === "background_tasks_changed") this.onBackgroundTasks(frame);
     if (frame.subtype !== "init") return this.reportActivity();
+    // The CLI starts every reply with this frame, also when a background task woke it.
+    if (this.turn) this.stopWaiting(this.turn);
     this.receivedInit = true;
     if (typeof frame.model === "string") this.model = frame.model;
     const sessionId = frame.session_id;
@@ -883,9 +961,96 @@ class ClaudeSession implements HarnessSession {
     this.emit({ type: "session.ready", providerSessionId: sessionId });
   }
 
+  private onBackgroundTasks(frame: Frame): void {
+    const running = new Set(
+      arrayOf(frame.tasks).flatMap((task) =>
+        isRecord(task) && typeof task.task_id === "string" ? [task.task_id] : [],
+      ),
+    );
+    const { turn } = this;
+    for (const taskId of this.backgroundTasks) {
+      if (running.has(taskId)) continue;
+      this.backgroundTasks.delete(taskId);
+      this.abandonedTasks.delete(taskId);
+      if (turn) turn.taskEnded = true;
+    }
+    for (const taskId of running) this.backgroundTasks.add(taskId);
+    if (turn?.waiting) {
+      this.stopWaiting(turn);
+      this.waitForTasks(turn);
+    }
+  }
+
+  private awaitedTasks(): string[] {
+    return [...this.backgroundTasks].filter((taskId) => !this.abandonedTasks.has(taskId));
+  }
+
+  /** Keeps a replied turn open while background tasks can still wake the CLI to say more. */
+  private waitForTasks(turn: ActiveTurn): void {
+    const since = turn.waiting?.since ?? Date.now();
+    this.stopWaiting(turn);
+    const { wakeGraceMs, waitReportMs, backgroundHoldMs } = this.ctx;
+    const awaited = this.awaitedTasks().length > 0;
+    const timer = setTimeout(
+      () => {
+        if (awaited && Date.now() - since < backgroundHoldMs) return this.waitForTasks(turn);
+        for (const taskId of this.awaitedTasks()) this.abandonedTasks.add(taskId);
+        this.finishReply(turn);
+      },
+      awaited ? Math.min(waitReportMs, backgroundHoldMs) : wakeGraceMs,
+    );
+    timer.unref?.();
+    turn.waiting = { timer, since };
+    // Last: a listener may answer by yielding the turn.
+    this.emit({ type: "turn.waiting", turnId: turn.id });
+  }
+
+  /** The CLI went on with its own work, unless the frame is from a sub-agent in the background. */
+  private noteWork(turn: ActiveTurn, frame: Frame): void {
+    if (!frame.parent_tool_use_id) this.stopWaiting(turn);
+    else if (turn.waiting) turn.waiting.since = Date.now();
+  }
+
+  /** Files one reply under the turn, and streams it if the CLI only reported its result. */
+  private endReply(turn: ActiveTurn, text: string, last: boolean): void {
+    const streamed = turn.text !== "";
+    turn.text = "";
+    if (!text) return;
+    if (!streamed && (!last || turn.replies.length > 0))
+      this.emit({
+        type: "text.delta",
+        turnId: turn.id,
+        delta: turn.replies.length > 0 ? `\n\n${text}` : text,
+      });
+    turn.replies.push(text);
+  }
+
+  private stopWaiting(turn: ActiveTurn): void {
+    clearTimeout(turn.waiting?.timer);
+    turn.waiting = undefined;
+  }
+
+  /** Ends the turn with everything it said. */
+  private finishReply(turn: ActiveTurn): void {
+    this.stopWaiting(turn);
+    if (this.turn !== turn) return;
+    this.turn = undefined;
+    this.pendingQuestions.clear();
+    this.toolNames.clear();
+    // Several replies are already streamed in full, and the last one alone would drop the others.
+    const text = turn.replies.length > 1 ? undefined : (turn.replies[0] ?? turn.text);
+    this.emit({
+      type: "turn.completed",
+      turnId: turn.id,
+      ...(text === undefined || (turn.interrupted && !text) ? {} : { text }),
+      stopReason: turn.interrupted ? "interrupted" : "end_turn",
+    });
+  }
+
   private onStreamEvent(frame: Frame): void {
     const turn = this.turn;
     if (!turn) return;
+    this.noteWork(turn, frame);
     const event = frame.event;
     // Sub-agent output and tool arguments being written are progress with nothing to show.
     if (
@@ -897,8 +1062,14 @@ class ClaudeSession implements HarnessSession {
       return this.reportActivity();
     const delta = event.delta;
     if (delta.type === "text_delta" && typeof delta.text === "string") {
+      // A new reply starts its own paragraph.
+      const startsReply = turn.replies.length > 0 && turn.text === "";
       turn.text += delta.text;
-      this.emit({ type: "text.delta", turnId: turn.id, delta: delta.text });
+      this.emit({
+        type: "text.delta",
+        turnId: turn.id,
+        delta: startsReply ? `\n\n${delta.text}` : delta.text,
+      });
     } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
       this.emit({ type: "reasoning.delta", turnId: turn.id, delta: delta.thinking });
     } else {
@@ -910,6 +1081,7 @@ class ClaudeSession implements HarnessSession {
     const turn = this.turn;
     const message = frame.message;
     if (!turn || !isRecord(message)) return;
+    this.noteWork(turn, frame);
     if (!frame.parent_tool_use_id && isRecord(message.usage)) {
       const usage = message.usage;
       turn.contextTokens = sumKnown([
@@ -936,6 +1108,14 @@ class ClaudeSession implements HarnessSession {
   private onUser(frame: Frame): void {
     const turn = this.turn;
     const message = frame.message;
+    if (frame.isReplay === true) {
+      this.echoes = true;
+      if (!turn || frame.uuid !== turn.messageId) return;
+      turn.consumed = true;
+      // The interrupt came while the CLI was still on a woken reply, so this message outlived it.
+      if (turn.interrupted) void this.request({ subtype: "interrupt" }).catch(() => undefined);
+      return;
+    }
     if (!turn || !isRecord(message)) return;
     for (const block of arrayOf(message.content)) {
       if (!isRecord(block) || block.type !== "tool_result") continue;
@@ -1044,9 +1224,6 @@ class ClaudeSession implements HarnessSession {
       if (isNoConversation) this.providerSessionId = undefined;
       return;
     }
-    this.turn = undefined;
-    this.pendingQuestions.clear();
-    this.toolNames.clear();
     const usage = isRecord(frame.usage) ? frame.usage : {};
     const inputTokens = sumKnown([usage.input_tokens, usage.cache_creation_input_tokens]);
     const cachedInputTokens = finiteNonNegativeInteger(usage.cache_read_input_tokens);
@@ -1066,6 +1243,8 @@ class ClaudeSession implements HarnessSession {
       this.emit({
         type: "usage.reported",
         turnId: turn.id,
+        // Each reply counts its own tokens, and a turn can hold several.
+        ...(turn.usageReported ? { mode: "delta" as const } : {}),
         ...(inputTokens !== undefined ? { inputTokens } : {}),
         ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
         ...(outputTokens !== undefined ? { outputTokens } : {}),
@@ -1073,19 +1252,30 @@ class ClaudeSession implements HarnessSession {
         ...(turn.contextTokens !== undefined ? { contextTokens: turn.contextTokens } : {}),
         ...(contextWindow !== undefined ? { contextWindow } : {}),
       });
+      turn.usageReported = true;
     }
+    const succeeded = frame.subtype === "success" && frame.is_error !== true;
     const text = typeof frame.result === "string" ? frame.result : turn.text;
-    if (turn.interrupted) {
-      this.emit({
-        type: "turn.completed",
-        turnId: turn.id,
-        ...(text ? { text } : {}),
-        stopReason: "interrupted",
-      });
-    } else if (frame.subtype === "success" && frame.is_error !== true) {
-      this.emit({ type: "turn.completed", turnId: turn.id, text, stopReason: "end_turn" });
+    const woken = isRecord(frame.origin) && frame.origin.kind === "task-notification";
+    if (woken && this.echoes && !turn.consumed) {
+      // A background task set this reply off before the CLI took the turn's own message up.
+      this.endReply(turn, text, false);
+      return;
+    }
+    if (turn.interrupted || succeeded) {
+      const waits = !turn.interrupted && (turn.taskEnded || this.awaitedTasks().length > 0);
+      this.endReply(turn, text, !waits);
+      if (waits) {
+        turn.taskEnded = false;
+        this.waitForTasks(turn);
+      } else {
+        this.finishReply(turn);
+      }
     } else {
       if (isNoConversation) this.providerSessionId = undefined;
+      this.turn = undefined;
+      this.pendingQuestions.clear();
+      this.toolNames.clear();
       this.emit({
         type: "turn.failed",
         turnId: turn.id,

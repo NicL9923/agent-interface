@@ -740,7 +740,15 @@ interface ActiveTurn {
   sawUsage: boolean;
   failure: string | undefined;
   aborted: boolean;
+  /** Pi's latest run ended. It can still retry, compact and go on until it settles. */
+  runEnded: boolean;
+  /** Pi is waiting to retry or compacting, so another run or the end of that work follows. */
+  betweenRuns: boolean;
+  settleTimer?: NodeJS.Timeout;
 }
+
+/** How long after a run to ask Pi older than 0.80.4, which never says it settled, if it is idle. */
+const SETTLE_PROBE_MS = 1_000;
 
 interface PiSessionInit {
   spec: HarnessSessionSpec;
@@ -850,6 +858,8 @@ class PiHarnessSession implements HarnessSession {
       sawUsage: false,
       failure: undefined,
       aborted: false,
+      runEnded: false,
+      betweenRuns: false,
     };
     this.turn = turn;
     try {
@@ -932,6 +942,7 @@ class PiHarnessSession implements HarnessSession {
       this.handleUiRequest(record);
       return;
     }
+    if (this.turn) this.trackRuns(this.turn, type, record["willRetry"]);
     // An aborted or failed compaction has no result. Older Pi releases prefix it with "auto_".
     if (
       (type === "compaction_end" || type === "auto_compaction_end") &&
@@ -994,7 +1005,11 @@ class PiHarnessSession implements HarnessSession {
         return;
       }
       case "agent_end":
-        this.finishTurn(turn);
+        // Pi before 0.75.4 doesn't say whether another run follows, so its first one ends the turn.
+        if (record["willRetry"] === undefined) this.finishTurn(turn);
+        return;
+      case "agent_settled":
+        if (turn.started) this.finishTurn(turn);
         return;
       case undefined:
       default:
@@ -1002,6 +1017,45 @@ class PiHarnessSession implements HarnessSession {
         this.emit({ type: "activity", turnId: turn.turnId });
         return;
     }
+  }
+
+  /**
+   * One turn can take several runs: Pi retries a failed one, or compacts and goes on. The turn ends
+   * when Pi reports that it settled, or on older versions when it is idle after a run.
+   */
+  private trackRuns(turn: ActiveTurn, type: string | undefined, willRetry: unknown): void {
+    if (type === "agent_start") {
+      turn.runEnded = false;
+      turn.betweenRuns = false;
+    } else if (type === "agent_end" && willRetry !== undefined) {
+      turn.runEnded = true;
+      turn.betweenRuns = willRetry === true;
+    } else if (type === "auto_retry_start" || type?.endsWith("compaction_start")) {
+      turn.betweenRuns = true;
+    } else if (type === "auto_retry_end" || type?.endsWith("compaction_end")) {
+      turn.betweenRuns = false;
+    }
+    this.scheduleSettleProbe(turn);
+  }
+
+  private scheduleSettleProbe(turn: ActiveTurn): void {
+    clearTimeout(turn.settleTimer);
+    const waiting = () => this.turn === turn && turn.runEnded && !turn.betweenRuns;
+    if (!waiting()) return;
+    turn.settleTimer = setTimeout(() => {
+      void this.rpc
+        .request({ type: "get_state" })
+        .catch(() => undefined)
+        .then((state) => {
+          if (!waiting()) return;
+          const idle =
+            recordField(state, "isStreaming") === false &&
+            recordField(state, "isCompacting") !== true;
+          if (idle) this.finishTurn(turn);
+          else this.scheduleSettleProbe(turn);
+        });
+    }, SETTLE_PROBE_MS);
+    turn.settleTimer.unref();
   }
 
   private handleMessageEnd(turn: ActiveTurn, message: unknown): void {
@@ -1036,6 +1090,7 @@ class PiHarnessSession implements HarnessSession {
   }
 
   private finishTurn(turn: ActiveTurn): void {
+    clearTimeout(turn.settleTimer);
     this.turn = undefined;
     if (turn.streaming.length > 0) turn.text = turn.streaming;
     for (const [id, question] of this.questions) {

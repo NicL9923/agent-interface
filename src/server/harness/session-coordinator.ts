@@ -593,6 +593,11 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     await this.drainSlot(botId, slot, slot.epoch);
   }
 
+  /** Forgets the saved provider session, so the next session to open starts fresh. */
+  forgetProviderSession(botId: string) {
+    this.sessions?.clearSession(botId);
+  }
+
   async closeBot(botId: string) {
     this.sessions?.clearSession(botId);
     const slot = this.slots.get(botId);

@@ -148,7 +148,9 @@ export function createTurnWatchdog({
       if (stopped) return;
       lastActivity = Date.now();
       paused = event.type === "question.asked";
-      if (event.type === "tool.started") tools.set(event.callId, lastActivity);
+      // The driver bounds this wait itself, and a tool still running behind it was left on purpose.
+      if (event.type === "turn.waiting") tools.clear();
+      else if (event.type === "tool.started") tools.set(event.callId, lastActivity);
       else if (event.type === "tool.completed") tools.delete(event.callId);
       else if (
         event.type === "turn.completed" ||

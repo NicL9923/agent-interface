@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type ClaudeDriverOptions,
@@ -14,6 +14,7 @@ import type {
   HarnessSession,
   HarnessSessionSpec,
 } from "../src/server/harness/driver.js";
+import { applyUsageEvent, createTurnUsage } from "../src/server/harness/launch-policy.js";
 
 const MOCK = fileURLToPath(new URL("./fixtures/harness/claude-mock-cli.mjs", import.meta.url));
 
@@ -60,6 +61,7 @@ interface Recorded {
   mcpPath?: string;
   mcpConfig?: unknown;
   stdin?: Record<string, any>;
+  wake?: boolean;
   authStatus?: boolean;
   authLogout?: boolean;
   configDir?: string;
@@ -1044,5 +1046,108 @@ describe("MCP config and shutdown", () => {
     await successSession.startTurn({ turnId: "t3", text: "search archive" });
     await until(successEvents, "turn.completed");
     expect(successSession.providerSessionId).toBe("live-session");
+  });
+});
+
+describe("background tasks", () => {
+  const RELEASE = "release";
+  const wakes = () => records().filter((entry) => entry.wake).length;
+  const release = (how = "") => writeFileSync(join(dir, RELEASE), how);
+
+  async function startBackground(overrides: ClaudeDriverOptions = {}) {
+    const session = await driver(
+      { CLAUDE_MOCK_RELEASE: join(dir, RELEASE) },
+      { wakeGraceMs: 150, waitReportMs: 30, ...overrides },
+    ).openSession(spec({ fullPermissions: true }));
+    open.push(session);
+    const events: HarnessEvent[] = [];
+    session.events((event) => events.push(event));
+    const completion = (turnId: string) =>
+      vi.waitFor(
+        () => {
+          const done = events.find(
+            (event) =>
+              (event.type === "turn.completed" || event.type === "turn.failed") &&
+              event.turnId === turnId,
+          );
+          if (!done) throw new Error(`${turnId} is still running`);
+          return done;
+        },
+        { timeout: 5_000, interval: 5 },
+      );
+    const streamed = (turnId: string) =>
+      events
+        .flatMap((e) => (e.type === "text.delta" && e.turnId === turnId ? e.delta : []))
+        .join("");
+    const held = (turnId = "t1") =>
+      vi.waitFor(() =>
+        expect(
+          events.filter((e) => e.type === "turn.waiting" && e.turnId === turnId).length,
+        ).toBeGreaterThan(2),
+      );
+    await session.startTurn({ turnId: "t1", text: "background" });
+    return { session, events, completion, streamed, held };
+  }
+
+  it("keeps the turn open until the task wakes the CLI, and counts both replies", async () => {
+    const { events, completion, streamed, held } = await startBackground();
+    await held();
+    expect(events.some(({ type }) => type === "turn.completed")).toBe(false);
+    release();
+    // Without a text of its own the completion stands for everything streamed.
+    expect(await completion("t1")).toEqual({
+      type: "turn.completed",
+      turnId: "t1",
+      stopReason: "end_turn",
+    });
+    expect(streamed("t1")).toBe("WAITING\n\nFINISHED");
+    const usage = createTurnUsage();
+    for (const event of events) if (event.type === "usage.reported") applyUsageEvent(usage, event);
+    expect(usage).toMatchObject({ inputTokens: 30, outputTokens: 14, cost: { usd: 0.5 } });
+  });
+
+  it("yields to a new message, whose turn then waits for the task", async () => {
+    const { session, completion, streamed, held } = await startBackground();
+    await held();
+    session.yieldTurn!("t1");
+    expect(await completion("t1")).toMatchObject({ text: "WAITING", stopReason: "end_turn" });
+    await session.startTurn({ turnId: "t2", text: "hello" });
+    await held("t2");
+    release();
+    await completion("t2");
+    expect(streamed("t2")).toBe("Hello world\n\nFINISHED");
+  });
+
+  it("does not take a woken reply for the answer to a message sent just after it began", async () => {
+    const { session, completion, streamed, held } = await startBackground();
+    await held();
+    session.yieldTurn!("t1");
+    await completion("t1");
+    release("with-message");
+    await vi.waitFor(() => expect(wakes()).toBe(1));
+    await session.startTurn({ turnId: "t2", text: "hello" });
+    expect(await completion("t2")).toMatchObject({
+      type: "turn.completed",
+      stopReason: "end_turn",
+    });
+    expect(streamed("t2")).toBe("FINISHED\n\nHello world");
+  });
+
+  it("stops the task when a person stops the reply that waits for it", async () => {
+    const { session, completion, held } = await startBackground();
+    await held();
+    await session.interrupt("t1");
+    expect(await completion("t1")).toMatchObject({ text: "WAITING", stopReason: "interrupted" });
+    expect(stdinFrames()).toContainEqual(
+      expect.objectContaining({ request: { subtype: "stop_task", task_id: "task-1" } }),
+    );
+  });
+
+  it("stops waiting for a task that stays quiet too long, and never waits for it again", async () => {
+    const { session, events, completion } = await startBackground({ backgroundHoldMs: 80 });
+    expect(await completion("t1")).toMatchObject({ text: "WAITING", stopReason: "end_turn" });
+    await session.startTurn({ turnId: "t2", text: "hello" });
+    expect(await completion("t2")).toMatchObject({ text: "Hello world" });
+    expect(events).not.toContainEqual({ type: "turn.waiting", turnId: "t2" });
   });
 });

@@ -327,6 +327,11 @@ export type HarnessEvent =
    * an item WildBots does not map. It only tells the watchdog that the turn is still working.
    */
   | { type: "activity"; turnId: string }
+  /**
+   * The assistant has replied, and work it left in the background (a long command, a subagent) will
+   * wake it to say more. The turn stays open for that, and this repeats while it does.
+   */
+  | { type: "turn.waiting"; turnId: string }
   | { type: "text.delta"; turnId: string; delta: string }
   | { type: "reasoning.delta"; turnId: string; delta: string }
   | {
@@ -386,7 +391,8 @@ export type HarnessEvent =
       /**
        * The driver could not restore the provider session (for example a hidden respawn that
        * runs `session/resume`) before the turn produced any output. The turn engine treats this
-       * like a failed resumed session and retries on a fresh session with history.
+       * like a failed resumed session and retries on a fresh session with history. Also set when
+       * the provider will refuse this conversation from now on, so the next turn starts fresh.
        */
       resumeFailed?: boolean;
     }
@@ -568,8 +574,16 @@ export interface HarnessSession {
   steer?(input: HarnessTurnInput): Promise<void>;
   answerQuestion(requestId: string, answers: Record<string, string>): Promise<void>;
   interrupt(turnId?: string): Promise<void>;
+  /**
+   * Completes a turn that reported `turn.waiting` with what it has said so far, and leaves the work
+   * running. A later turn picks up whatever that work reports. Does nothing to any other turn.
+   */
+  yieldTurn?(turnId: string): void;
   close(): Promise<void>;
 }
+
+/** How long a replied turn stays open for background work that has gone quiet. */
+export const BACKGROUND_HOLD_MS = 30 * 60_000;
 
 /**
  * Contract for one wrapped agent harness (Codex, Claude Code, Grok, Pi).

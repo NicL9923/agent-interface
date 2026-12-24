@@ -165,6 +165,8 @@ export interface TurnPolicy {
   observe?: (event: HarnessEvent) => void;
   /** Where events come from, when the session's listener is already taken (a pooled session). */
   subscribe?: (listener: (event: HarnessEvent) => void) => () => void;
+  /** Take the reply as it stands instead of waiting for what background work adds to it. */
+  yieldToBackground?: boolean;
 }
 
 /**
@@ -183,6 +185,7 @@ export async function runTurn(
     redactText = (value) => value,
     observe,
     subscribe = (listener) => session.events(listener),
+    yieldToBackground = false,
   }: TurnPolicy,
 ): Promise<{ text: string; files: FileRef[] }> {
   signal.throwIfAborted();
@@ -228,6 +231,8 @@ export async function runTurn(
         return;
       case "tool.started":
       case "tool.completed":
+        // What follows a tool call is a new paragraph, not the end of the last sentence.
+        if (text.trim() && !/\n\s*$/.test(text)) text += "\n\n";
         turn.toolDispatched = true;
         return;
       case "question.asked": {
@@ -243,6 +248,9 @@ export async function runTurn(
       }
       case "usage.reported":
         applyUsageEvent(usage, event);
+        return;
+      case "turn.waiting":
+        if (yieldToBackground) session.yieldTurn?.(turnId);
         return;
       case "turn.completed":
         if (event.stopReason === "interrupted") {
