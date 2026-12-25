@@ -1,6 +1,7 @@
 import { Dialog } from "../components/ui/dialog";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
+import { TimeField } from "../components/TimeField";
 import { SaveRefusal, type Refusal } from "./SaveRefusal";
 import { NativeSelect } from "../components/ui/native-select";
 import { useEffect, useRef, useState } from "react";
@@ -138,10 +139,11 @@ export function PreferencesDialog({
       field === "quietStart" ? prefs.notifications?.quietEnd : prefs.notifications?.quietStart;
     if (value === other) {
       setQuietError("Start and end times can't match.");
-      return;
+      return false;
     }
     setQuietError("");
     notify({ [field]: value });
+    return true;
   };
   // Following and each home section open as their own page in the sheet, like a phone's settings.
   const [page, setPage] = useState<Page>(
@@ -422,22 +424,20 @@ export function PreferencesDialog({
                 <>
                   <label className="settings-row">
                     <span className="row-label">From</span>
-                    <Input
-                      type="time"
+                    <TimeField
                       aria-invalid={!!quietError}
                       aria-describedby={quietError ? "quiet-hours-error" : undefined}
                       value={prefs.notifications.quietStart}
-                      onChange={(event) => changeQuietTime("quietStart", event.target.value)}
+                      onCommit={(value) => changeQuietTime("quietStart", value)}
                     />
                   </label>
                   <label className="settings-row">
                     <span className="row-label">Until</span>
-                    <Input
-                      type="time"
+                    <TimeField
                       aria-invalid={!!quietError}
                       aria-describedby={quietError ? "quiet-hours-error" : undefined}
-                      value={prefs.notifications.quietEnd}
-                      onChange={(event) => changeQuietTime("quietEnd", event.target.value)}
+                      value={prefs.notifications.quietEnd ?? ""}
+                      onCommit={(value) => changeQuietTime("quietEnd", value)}
                     />
                   </label>
                   {quietError && (

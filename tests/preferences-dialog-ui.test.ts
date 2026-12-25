@@ -526,17 +526,43 @@ it.each(["quietStart", "quietEnd"] as const)(
       container.querySelectorAll<HTMLInputElement>('input[type="time"]')[
         field === "quietStart" ? 0 : 1
       ];
-    await typeInto(input, field === "quietStart" ? "07:00" : "22:00");
+    input.focus();
+    const equalValue = field === "quietStart" ? "07:00" : "22:00";
+    await typeInto(input, equalValue);
+    await act(async () => input.blur());
     expect(saved).toHaveLength(0);
+    expect(input.value).toBe(equalValue);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       "Start and end times can't match.",
     );
-    for (const input of container.querySelectorAll('input[type="time"]')) {
-      expect(input.getAttribute("aria-invalid")).toBe("true");
-      expect(input.getAttribute("aria-describedby")).toBe("quiet-hours-error");
+    for (const fieldInput of container.querySelectorAll('input[type="time"]')) {
+      expect(fieldInput.getAttribute("aria-invalid")).toBe("true");
+      expect(fieldInput.getAttribute("aria-describedby")).toBe("quiet-hours-error");
     }
+    input.focus();
     await typeInto(input, "08:00");
+    await act(async () => input.blur());
     expect(saved.at(-1)?.notifications?.[field]).toBe("08:00");
     expect(container.querySelector('[role="alert"]')).toBeNull();
   },
 );
+
+it("keeps both quiet-hours fields mounted when From is cleared and saves on blur", async () => {
+  props.boot.preferences.notifications = {
+    timezone: "America/Chicago",
+    batchMinutes: 5,
+    quietStart: "22:00",
+    quietEnd: "07:00",
+  };
+  await render();
+  const [from] = container.querySelectorAll<HTMLInputElement>('input[type="time"]');
+  from.focus();
+  await typeInto(from, "");
+  expect(saved).toHaveLength(0);
+  expect(container.querySelectorAll('input[type="time"]')).toHaveLength(2);
+  await typeInto(from, "21:30");
+  expect(saved).toHaveLength(0);
+  await act(async () => from.blur());
+  expect(saved).toHaveLength(1);
+  expect(saved[0]?.notifications?.quietStart).toBe("21:30");
+});
