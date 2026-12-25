@@ -866,7 +866,7 @@ export class MemorySkillsRepository {
       this.syncManagedBotSkills(botId);
       return this.listSkills(botId, "active");
     };
-    return this.db.isTransaction ? run() : this.database.transaction(run);
+    return this.database.transaction(run);
   }
   private applySkill(row: RevisionRow, actor: string) {
     const skill = this.skillById(row.item_id);
@@ -1209,7 +1209,7 @@ export class MemorySkillsRepository {
 
   /** Removes everything this bot learned, its history and its settings, as when the bot is deleted. */
   forgetBot(botId: string) {
-    const forget = () => {
+    this.database.transaction(() => {
       for (const table of [
         "bot_memory_revisions",
         "bot_memory_entries",
@@ -1219,10 +1219,7 @@ export class MemorySkillsRepository {
         "bot_shared_memory_prefs",
       ])
         this.db.prepare(`DELETE FROM ${table} WHERE bot_id=?`).run(botId);
-    };
-    // Transactions do not nest, and the store's forgetBot runs this inside its own.
-    if (this.db.isTransaction) forget();
-    else this.database.transaction(forget);
+    });
   }
 
   // Writes

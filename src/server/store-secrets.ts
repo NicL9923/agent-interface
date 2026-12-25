@@ -128,8 +128,7 @@ export class SecretRepository {
     } = {},
   ) {
     this.headnetVault = headnetVault;
-    const loadKey = () => this.loadKey(key, requireKey);
-    this.key = this.db.isTransaction ? loadKey() : database.transaction(loadKey);
+    this.key = database.transaction(() => this.loadKey(key, requireKey));
   }
 
   private get db() {

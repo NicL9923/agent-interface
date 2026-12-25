@@ -230,10 +230,6 @@ export class NativeRoutineRepository {
     return this.database.db;
   }
 
-  private write<T>(operation: () => T): T {
-    return this.db.isTransaction ? operation() : this.database.transaction(operation);
-  }
-
   create(input: CreateNativeRoutine, now = Date.now(), extras?: SaveRoutineExtras): NativeRoutine {
     const {
       id = randomUUID(),
@@ -255,7 +251,7 @@ export class NativeRoutineRepository {
     assertValidRoutineBody({ prompt, scriptCommand, skills: extras?.meta?.skills });
     if (quietHours) validateQuietHours(quietHours);
     const firstRun = firstRoutineTime(kind, scheduleExpr.trim(), timezone, now);
-    return this.write(() => {
+    return this.database.transaction(() => {
       this.assertRoutineGroupDeliveryAllowed({ botId, deliverToGroupId });
       const row = this.db
         .prepare(`INSERT INTO native_routines(id,bot_id,name,kind,schedule_expr,timezone,prompt,script_command,
@@ -302,7 +298,7 @@ export class NativeRoutineRepository {
     });
     if (input.quietHours) validateQuietHours(input.quietHours);
     const firstRun = firstRoutineTime(input.kind, scheduleExpr, input.timezone, now);
-    return this.write(() => {
+    return this.database.transaction(() => {
       const existing = this.get(id);
       if (!existing || existing.botId !== botId) throw new NotFound("Routine not found.");
       this.assertRoutineGroupDeliveryAllowed({ botId, deliverToGroupId: input.deliverToGroupId });
@@ -340,7 +336,7 @@ export class NativeRoutineRepository {
   }
 
   delete(id: string, botId?: string): boolean {
-    return this.write(() => {
+    return this.database.transaction(() => {
       const changes =
         botId === undefined
           ? this.db.prepare("DELETE FROM native_routines WHERE id=?").run(id).changes
@@ -354,7 +350,7 @@ export class NativeRoutineRepository {
   }
 
   setEnabled(id: string, botId: string, enabled: boolean, now = Date.now()): NativeRoutine {
-    return this.write(() => {
+    return this.database.transaction(() => {
       const existing = this.get(id);
       if (!existing || existing.botId !== botId) throw new NotFound("Routine not found.");
       const next = enabled
@@ -967,7 +963,7 @@ export class NativeRoutineRepository {
   }
 
   forgetBot(botId: string): void {
-    this.write(() => {
+    this.database.transaction(() => {
       const ids = (
         this.db.prepare("SELECT id FROM native_routines WHERE bot_id=?").all(botId) as {
           id: string;
