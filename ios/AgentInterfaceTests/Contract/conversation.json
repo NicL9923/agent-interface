@@ -149,6 +149,7 @@
             "id": "extras",
             "prompt": "Anything else?",
             "options": ["Basil (Recommended)", "Bread"],
+            "recommended": 0,
             "multiple": true
           }
         ]

@@ -483,6 +483,39 @@ describe("native harness runtime", () => {
     });
   });
 
+  it("marks a single recommended question option and ignores ambiguous markers", async () => {
+    const { runtime, planner, codex } = await setup();
+    const start = await runtime.submit(submission(planner.id, "question"));
+    const session = await nextSession(codex, start.runId);
+    const turnId = start.runId!;
+    session.emit({
+      type: "question.asked",
+      turnId,
+      requestId: "provider-recommended",
+      prompt: "Pick choices",
+      questions: [
+        {
+          id: "size",
+          question: "What size?",
+          options: ["Small", "Medium (Recommended)"],
+        },
+        {
+          id: "ambiguous",
+          question: "Which color?",
+          options: ["Red (Recommended)", "Blue (Recommended)"],
+        },
+      ],
+    });
+    const waiting = await runtime.conversation(planner.id, { history: false });
+    const [question] = waiting.attention!;
+    expect(question.questions?.[0]).toMatchObject({
+      id: "size",
+      options: ["Small", "Medium (Recommended)"],
+      recommended: 1,
+    });
+    expect(question.questions?.[1]?.recommended).toBeUndefined();
+  });
+
   const askSize = (session: { emit(event: HarnessEvent): void }, turnId: string) =>
     session.emit({
       type: "question.asked",

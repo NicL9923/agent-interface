@@ -537,6 +537,8 @@ export interface AttentionRequest {
     prompt: string;
     options?: string[];
     multiple?: boolean;
+    /** Index of the one option marked "(Recommended)". Absent when none or several are marked. */
+    recommended?: number;
   }[];
   secure?: SecureRequest;
   computer?: ComputerHandoff;
