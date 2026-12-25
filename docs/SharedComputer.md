@@ -5,6 +5,9 @@ browser. Every assistant uses this computer while keeping its own profile,
 model, memory, and tool settings. Tabs and website sign-ins survive app reconnects.
 Browser work uses one control lock across chats, scheduled work, and subagents.
 
+By design, every household member can use the desktop's tabs, sign-ins, downloads and
+any file its browser can open. Sign in only to accounts you all share.
+
 Choose **Take over** before clicking or typing on the desktop. This stops an assistant's
 action part way and pauses the rest while a person controls it. Choose **Hand back** when done.
 A second household member can watch; their input does nothing. Taking control
@@ -52,9 +55,8 @@ its separate terminal supervisor also preserves them during app restarts and dep
 **End shell** explicitly ends that session. This shell has the existing VPS service
 account's access. The app's service/provider environment is removed before launch.
 
-Only the shell is restricted. The shared desktop, including **Take over**, stays
-available to every household member. `COMPUTER_TERMINAL_ADMINS` lists who may open
-the shell. It defaults to the integration administrators, must be part of
+Only the shell is restricted. `COMPUTER_TERMINAL_ADMINS` lists who may open
+it. It defaults to the integration administrators, must be part of
 `HOUSEHOLD_EMAILS` in production, and an empty value turns the shell off for
 everyone. Other members see why the Terminal tab is unavailable. Routine scripts are host
 commands, so they need the same.
