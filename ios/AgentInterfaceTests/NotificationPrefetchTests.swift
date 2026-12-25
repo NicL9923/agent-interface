@@ -489,6 +489,27 @@ import XCTest
     releasePushConfig()
     await syncTask.value
   }
+
+  func testPrefetchConversationURLMatchesAppsOpeningURLForSpecialCharacters() throws {
+    let origin = URL(string: "https://household.example.test")!
+    let api = APIClient(baseURL: origin)
+    let store = AppStore(host: origin.absoluteString, widgetSnapshotURL: nil, hydrateBootSnapshot: false)
+    defer { api.retire() }
+
+    let botId = "ranch hand/west \u{1F920}"
+    let prefetchURL = try XCTUnwrap(NotificationPrefetcher.conversationURL(origin: origin, botId: botId))
+    let appURL = try api.url("/api" + store.conversationPath(botId, query: "turns=\(AppStore.historyPageTurns)"))
+    let secondaryURL = try api.url("/api" + ConversationQuery.openingPath(botId: botId))
+    XCTAssertEqual(prefetchURL, appURL)
+    XCTAssertEqual(secondaryURL, appURL)
+    XCTAssertTrue(prefetchURL.absoluteString.contains("%20"))
+    XCTAssertTrue(prefetchURL.absoluteString.contains("%2F"))
+
+    // Scope decoding round-trips through Data(base64URLEncoded:).
+    let scope = AppStore.scope(server: origin, userId: "member-42")
+    XCTAssertEqual(AppStore.userId(inScope: scope), "member-42")
+    XCTAssertNil(AppStore.userId(inScope: "not-valid-base64!!!"))
+  }
 }
 
 /// Minimal `FakeHost` that returns custom HTTP headers (such as `ETag`) and records the last request.

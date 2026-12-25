@@ -220,7 +220,7 @@ final class ShareViewController: UIViewController {
     var capture = SharedCapture(id:captureId,scope:context.scope,botId:selectedBotId,text:text,files:files,createdAt:Date())
     capture.addsToDraft = selectedBotId != nil ? true : nil
     do {
-      try JSONEncoder().encode(capture).write(to:root.appendingPathComponent(captureId + ".json"),options:.atomic)
+      try ShareInbox.save(capture, in: root)
       if let selectedBotId { choices?.set(selectedBotId, forKey: lastBotKey(context.scope)) }
       extensionContext?.completeRequest(returningItems:nil)
     }

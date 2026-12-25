@@ -642,7 +642,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var fileTask: Task<Void, Never>?
   @ObservationIgnored var failures = 0
   /// Turns of history one request covers, the same page the web client uses.
-  static let historyPageTurns = 20
+  static let historyPageTurns = ConversationQuery.historyPageTurns
   /// How long bootstrap may go unrefreshed while the household stream is live and the runtime is
   /// connected, matching the web's `BOOTSTRAP_FALLBACK_MS`.
   static let bootstrapLiveInterval: Duration = .seconds(300)

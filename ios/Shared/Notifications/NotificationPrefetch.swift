@@ -279,18 +279,42 @@ private struct ConversationEnvelope: Decodable {
   let botId: String
 }
 
+/// Single source of truth for conversation URLs and path-component escaping shared by the app,
+/// the secondary window, and the notification service extension.
+enum ConversationQuery {
+  static let historyPageTurns = 20
+
+  static func component(_ value: String) -> String {
+    value.addingPercentEncoding(
+      withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_")))
+      ?? Data(value.utf8).map { String(format: "%%%02X", $0) }.joined()
+  }
+
+  static func path(botId: String, query: String) -> String {
+    "/bots/\(component(botId))/conversation?\(query)&compactTools=1&livePreviews=1"
+  }
+
+  static func openingPath(botId: String) -> String {
+    path(botId: botId, query: "turns=\(historyPageTurns)")
+  }
+
+  static func apiOpeningPath(botId: String) -> String {
+    "/api" + openingPath(botId: botId)
+  }
+}
+
 /// Fetches the latest conversation page when an alert push arrives so opening the app renders
 /// the new message immediately. Bounded by a short timeout so slow networks never stall alerts.
 enum NotificationPrefetcher {
   static let defaultTimeout: Duration = .seconds(2.5)
-  static let historyPageTurns = 20
+  static let historyPageTurns = ConversationQuery.historyPageTurns
 
   static func encodedComponent(_ value: String) -> String {
-    value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) ?? value
+    ConversationQuery.component(value)
   }
 
   static func conversationURL(origin: URL, botId: String) -> URL? {
-    let path = "/api/bots/\(encodedComponent(botId))/conversation?turns=\(historyPageTurns)&compactTools=1&livePreviews=1"
+    let path = ConversationQuery.apiOpeningPath(botId: botId)
     guard let url = URL(string: path, relativeTo: origin)?.absoluteURL,
       url.scheme == origin.scheme,
       url.host?.lowercased() == origin.host?.lowercased(),

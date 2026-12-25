@@ -63,9 +63,7 @@ extension NotificationController {
 extension AppStore {
   /// The user ID in an account scope, which is the base64url of the server address, `|`, and the ID.
   nonisolated static func userId(inScope scope: String) -> String? {
-    var base64 = scope.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-    base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-    guard let data = Data(base64Encoded: base64), let text = String(data: data, encoding: .utf8),
+    guard let data = Data(base64URLEncoded: scope), let text = String(data: data, encoding: .utf8),
       let bar = text.firstIndex(of: "|") else { return nil }
     let id = String(text[text.index(after: bar)...])
     return id.isEmpty ? nil : id

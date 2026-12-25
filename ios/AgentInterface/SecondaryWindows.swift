@@ -230,7 +230,7 @@ struct SecondaryChatDraftState: Codable, Equatable {
     defer { loading = false }
     do {
       let since = conversation == nil ? nil : applied
-      let response: (value: Conversation?, etag: String?) = try await api.changed("/bots/\(APIClient.component(botId))/conversation?turns=20&compactTools=1&livePreviews=1", since: since)
+      let response: (value: Conversation?, etag: String?) = try await api.changed(ConversationQuery.openingPath(botId: botId), since: since)
       guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
       // A 304 or an identical copy leaves the shown conversation alone, so the poll redraws nothing.
       if let fetched = response.value, fetched != conversation { conversation = fetched }

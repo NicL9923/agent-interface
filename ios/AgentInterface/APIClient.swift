@@ -321,9 +321,7 @@ struct RequestLimits: Sendable {
     }
   }
   nonisolated static func component(_ value: String) -> String {
-    value.addingPercentEncoding(
-      withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_")))
-      ?? Data(value.utf8).map { String(format: "%%%02X", $0) }.joined()
+    ConversationQuery.component(value)
   }
   func url(_ path: String) throws -> URL {
     guard path.hasPrefix("/"), !path.hasPrefix("//"),

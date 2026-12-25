@@ -150,7 +150,7 @@ extension AppStore {
   /// `livePreviews`, as the web's `pageQuery`): a call's long arguments and result load whole only when someone
   /// opens it (`wholeToolCall`).
   func conversationPath(_ id: String, query: String) -> String {
-    "/bots/\(APIClient.component(id))/conversation?\(query)&compactTools=1&livePreviews=1"
+    ConversationQuery.path(botId: id, query: query)
   }
   /// `draftLoad` is the draft read opening this chat started alongside it. Whatever this read
   /// brings waits for the draft to settle before it applies. An `automatic` read, one nobody asked for,
