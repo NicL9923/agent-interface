@@ -37,6 +37,8 @@ struct ComposerView: View {
   @State private var queueUndo = UndoQueue()
   /// A short line after a long paste became an attachment.
   @State private var pasteNotice: String?
+  /// Return was pressed while the message waits for the review above, until the message or the review changes.
+  @State private var returnRefused = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -83,6 +85,7 @@ struct ComposerView: View {
       .onChange(of: store.listenRequest, initial: true) { startRequestedRecording() }
       .onChange(of: store.attachmentSlots(bot.id)) { _, _ in store.scheduleAdditions() }
       .onChange(of: voiceDisabled) { startRequestedRecording() }
+      .onChange(of: store.sendAwaitsReview) { returnRefused = false }
       .stopShortcut(bot: bot, canStop: canStop && !stopDisabled, stop: stop)
       // A recording belongs to one account's assistant; a new identity or server starts afresh.
       .onChange(of: store.voiceRecordingURL(botId: bot.id)) { _, _ in voice.cancel(); configureVoice() }
@@ -147,9 +150,9 @@ struct ComposerView: View {
     ComposerTextView(
       text: Binding(
         get: { store.composerDraft.text },
-        set: { text in DeviceActivity.shared.input(); store.editComposer { $0.text = text } }),
+        set: { text in DeviceActivity.shared.input(); returnRefused = false; store.editComposer { $0.text = text } }),
       label: "Message \(bot.name)", editable: store.draftReady, readOnly: store.sendingDraft, focused: $focused,
-      onReturn: { if canSendDraft { send() } },
+      onReturn: pressedReturn,
       onPasteImages: { images in Task { await store.uploads.attach(images: images, named: "Pasted image") } },
       onArrow: recallArrow, onPasteLongText: attachLongPaste, maximumLines: verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize ? 3 : 6
     )
@@ -239,7 +242,7 @@ struct ComposerView: View {
         )
       )
       // The web's tooltip: why Send or Stop waits for the connection, said where VoiceOver is.
-      .accessibilityHint(store.connectionReason ?? "")
+      .accessibilityHint(store.connectionReason ?? (sendAwaitsReview ? ComposerControls.notSentReview : ""))
       .accessibilityIdentifier("sendMessage")
   }
   @ViewBuilder private var footnotes: some View {
@@ -249,6 +252,10 @@ struct ComposerView: View {
     }
     if voice.state != .idle || voice.recording != nil {
       Text("Finish or discard dictation before sending.").font(.caption).foregroundStyle(Palette.muted)
+    }
+    if returnRefused && sendAwaitsReview {
+      Text(ComposerControls.notSentReview).font(.caption).foregroundStyle(Palette.attention)
+        .accessibilityIdentifier("sendAwaitsReview")
     }
     if let pasteNotice {
       Label(pasteNotice, systemImage: "doc.text").font(.caption).foregroundStyle(Palette.muted).accessibilityIdentifier("pasteNotice")
@@ -266,6 +273,7 @@ struct ComposerView: View {
       Text(store.reason(.chat)).font(.caption).foregroundStyle(Palette.muted)
     }
   }
+  private var sendAwaitsReview: Bool { store.sendAwaitsReview && hasContent }
   private var hasContent: Bool {
     !store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       || !store.draft.attachments.isEmpty
@@ -339,6 +347,12 @@ struct ComposerView: View {
         AccessibilityNotification.Announcement(LargePaste.notice).post()
       } catch { store.report(error) }
     }
+  }
+  private func pressedReturn() {
+    if canSendDraft { send(); return }
+    guard sendAwaitsReview else { return }
+    returnRefused = true
+    AccessibilityNotification.Announcement(ComposerControls.notSentReview).post()
   }
   private func send() {
     guard canSendDraft else { return }
@@ -752,6 +766,7 @@ private struct ComposerRowLayout: Layout {
 
 /// Pure rules for Composer Stop/Send visibility and active-turn wording, mirroring `src/app/Composer.tsx`.
 enum ComposerControls {
+  static let notSentReview = "Not sent. Check \"I've reviewed the task's last actions.\" above, then send."
   static func stopOnly(active: Bool, sending: Bool, hasContent: Bool) -> Bool {
     active && !sending && !hasContent
   }
