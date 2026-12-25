@@ -350,7 +350,7 @@ struct DiscoveryView: View {
           Section {
             Text("Read from the server. This view does not change the assistant's active conversation.").font(.footnote).foregroundStyle(Palette.muted)
             Button(pinned.contains(bookmark(page)) ? "Saved" : "Save conversation") {
-              savePointer(SavedPointer(botId: page.botId, kind: "session", sessionId: page.sessionId, title: knownConversationTitle(page.botId, page.sessionId)))
+              savePointer(SavedPointer(botId: page.botId, kind: "session", sessionId: page.sessionId, title: Self.knownConversationTitle(hits: hits, saved: saved, botId: page.botId, sessionId: page.sessionId)))
             }.buttonStyle(.bordered).tint(Palette.messageMetadata).controlSize(.regular).frame(minHeight: 44).disabled(busy || pinned.contains(bookmark(page)))
             ForEach(AgentHandoff.runs(page.messages), id: \.[0].id) { run in
               AgentExchangeGroupView(messages: run, recipient: name(page.botId), botId: page.botId) {
@@ -436,9 +436,9 @@ struct DiscoveryView: View {
       if let failure { error = failure }
     }
   }
-  private func knownConversationTitle(_ bot: String, _ session: String) -> String {
-    if let title = hits.first(where: { $0.botId == bot && $0.sessionId == session })?.title { return Utf16Limit.clip(title, to: 120) }
-    return saved.first { $0.botId == bot && $0.sessionId == session && $0.messageId == nil }?.title ?? "Saved conversation"
+  static func knownConversationTitle(hits: [SearchHit], saved: [SavedItem], botId: String, sessionId: String) -> String {
+    if let title = hits.first(where: { $0.botId == botId && $0.sessionId == sessionId })?.title { return Utf16Limit.clip(title, to: 120) }
+    return saved.first { $0.botId == botId && $0.sessionId == sessionId && $0.messageId == nil }?.title ?? "Saved conversation"
   }
   private func searchMeta(_ hit: SearchHit) -> String {
     let kind = hit.routineId != nil ? "Routine output" : Self.liveMessage(hit, bots: store.bootstrap?.bots ?? []) != nil ? "Current chat" : "Past conversation"
@@ -505,11 +505,6 @@ struct DiscoveryView: View {
     case "cancelled": "Canceled"
     default: value
     }
-  }
-  /// A saved conversation keeps the title its search hit showed.
-  static func conversationTitle(_ hits:[SearchHit],_ sessionId:String)->String {
-    let title = Utf16Limit.clip(hits.first { $0.sessionId == sessionId }?.title ?? "", to: 120)
-    return title.isEmpty ? "Saved conversation" : title
   }
   nonisolated static func replyTitle(_ text: String) -> String {
     PlainTextTitle.replyTitle(text)
@@ -602,9 +597,6 @@ struct DiscoveryView: View {
   static func resultAccessibilityIdentifier(for hit: SearchHit, duplicateSessions: Set<String>) -> String {
     duplicateSessions.contains(hit.sessionId) ? "nativeSearchResult-\(hit.id)" : "nativeSearchResult-\(hit.sessionId)"
   }
-  static func resultAccessibilityIdentifier(for hit: SearchHit, in hits: [SearchHit]) -> String {
-    resultAccessibilityIdentifier(for: hit, duplicateSessions: duplicateSessionIds(in: hits))
-  }
   /// The message to open in the live conversation, when the hit is in its assistant's current session.
   static func liveMessage(_ hit: SearchHit, bots: [Bot]) -> String? {
     guard hit.routineId == nil, let messageId = hit.messageId,
@@ -617,7 +609,7 @@ struct DiscoveryView: View {
     return item.messageId
   }
   private func history(_ bot:String,_ session:String,_ offset:Int=0,_ messageId:String?=nil,searchHit:Bool=false,title:String?=nil) async {
-    let title = title ?? (page?.botId == bot && page?.sessionId == session ? pageTitle : knownConversationTitle(bot, session))
+    let title = title ?? (page?.botId == bot && page?.sessionId == session ? pageTitle : Self.knownConversationTitle(hits: hits, saved: saved, botId: bot, sessionId: session))
     let request = UUID(); historyRequest = request; let scope = store.scope
     await perform { api in
       let token = api.token

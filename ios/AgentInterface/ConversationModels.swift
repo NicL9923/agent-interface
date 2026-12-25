@@ -322,14 +322,6 @@ struct ConversationTurn: Identifiable, Equatable {
     }
     return groups
   }
-  var coordinationGroups: [CoordinationGroup] {
-    var groups: [CoordinationGroup] = []
-    for message in messages where message.isInternalActivity {
-      if let index = groups.firstIndex(where: { $0.id == message.activityGroup }) { groups[index].messages.append(message) }
-      else { groups.append(CoordinationGroup(id: message.activityGroup, messages: [message])) }
-    }
-    return groups
-  }
 }
 
 /// Structural conversation version (`boot:epoch:generation`), mirroring `versionBoot` and
@@ -668,13 +660,6 @@ struct Conversation: Codable, Equatable {
     value.earlier = page.earlier
     value.earlierFiles = page.earlierFiles
     return value
-  }
-  var activityMessages: [Message] {
-    let canonical = messages.filter { $0.isInternalActivity || $0.isToolActivity || $0.toolCall != nil }
-    let known = Set(canonical.compactMap { $0.toolCall?.id })
-    return canonical + (toolCalls ?? []).filter { !known.contains($0.id) }.map {
-      Message(id: Message.activityRowPrefix + $0.id, role: "tool", text: $0.result ?? "", toolCall: $0)
-    }
   }
   var presentationTurns: [ConversationTurn] {
     enum ToolRow {

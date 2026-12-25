@@ -763,13 +763,7 @@ enum AvatarMotion {
   }
   /// Near features look a little larger than far ones as the face turns.
   static func perspective(_ depth: Double) -> Double { 0.86 + 0.14 * depth }
-  /// Emphasis marks: three short strokes fanning out from beside the top of the head on `side`,
-  /// growing with `level`. Returned as path data in avatar units, as on the web.
-  static func tickMarks(level: Double, side: Double, top: Double) -> [String] {
-    func f(_ v: CGFloat) -> String { String(format: "%.2f", Double(v)) }
-    return tickSegments(level: level, side: side, top: top).map { "M\(f($0.x)) \(f($0.y)) L\(f($1.x)) \(f($1.y))" }
-  }
-  /// The same marks as start and end points, for drawing a frame without formatting and parsing path text.
+  /// Emphasis marks as start and end points, for drawing a frame without formatting and parsing path text.
   static func tickSegments(level: Double, side: Double, top: Double) -> [(CGPoint, CGPoint)] {
     if level <= 0.01 { return [] }
     let cx = 50 + side * 34
