@@ -512,6 +512,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// Whether the household change stream is connected now. With it and the open chat's stream both
   /// live, the poll loop slows to its idle pace; see `pollIdle`.
   @ObservationIgnored var rosterStreamLive = false
+  @ObservationIgnored var rosterStreamHeardAt: ContinuousClock.Instant?
   /// Latest live reply patch, retained across overlapping conversation reads. A read applied with
   /// a patch since dropped must apply again, even if the server's body is unchanged.
   /// Changing it forgets the tag of the chat it overlays, before and after: that chat's shown copy
@@ -575,6 +576,12 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var bootstrapRefreshing = false
   @ObservationIgnored var bootstrapRefreshTask: Task<Void, Never>?
   @ObservationIgnored var bootstrapRefreshStartedAt: ContinuousClock.Instant?
+  @ObservationIgnored var bootstrapNoticeRefreshing = false
+  @ObservationIgnored var bootstrapNoticeRefreshAgain: UUID?
+  @ObservationIgnored var groupsNoticeRefreshing = false
+  @ObservationIgnored var groupsNoticeRefreshAgain: UUID?
+  /// Consecutive bootstrap answers that were not well (runtime disconnected or stale roster).
+  @ObservationIgnored var unwellBootstrapCount = 0
   /// Window within which an SSE initial connect skips a redundant immediate refetch because a
   /// launch/resume refresh is already in flight or just started.
   static let connectRefreshDedupeWindow: Duration = .seconds(2)
@@ -595,8 +602,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// after it is checked against that session, not the running one's.
   @ObservationIgnored var conversationRefreshAgain: UUID?
   /// While the stream is live, change notices drive updates and this slow poll covers a stream
-  /// that fails unnoticed, as on the web. Server pings arrive every 25 seconds.
-  static let streamFallbackInterval: Duration = .seconds(30)
+  /// that fails unnoticed, matching the web's `LIVE_POLL_MS`.
+  static let streamFallbackInterval: Duration = .seconds(120)
   static let streamSilence: Duration = .seconds(60)
   @ObservationIgnored var draftTask: Task<Void, Never>?
   /// Set while an edit waits for its save, so leaving can send it now instead of dropping it.
@@ -625,9 +632,18 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var failures = 0
   /// Turns of history one request covers, the same page the web client uses.
   static let historyPageTurns = 20
-  /// How long bootstrap may go unrefreshed while the connection is healthy. Actions that change
-  /// it, a foreground return and pull to refresh all refresh it sooner.
+  /// How long bootstrap may go unrefreshed while the household stream is live and the runtime is
+  /// connected, matching the web's `BOOTSTRAP_FALLBACK_MS`.
+  static let bootstrapLiveInterval: Duration = .seconds(300)
+  /// How long bootstrap may go unrefreshed when the household stream is down or after unwell
+  /// retry backoff finishes. Actions that change it, a foreground return and pull to refresh all
+  /// refresh it sooner.
   static let bootstrapInterval: Duration = .seconds(45)
+  /// Backoff after consecutive unwell bootstrap answers (disconnected runtime or stale roster),
+  /// matching the web's `BOOTSTRAP_RETRY_MS`.
+  nonisolated static let bootstrapUnwellDelays: [Duration] = [
+    .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16),
+  ]
   /// Tests substitute a clock they advance by hand.
   @ObservationIgnored var now: () -> ContinuousClock.Instant = { .now }
   /// The wait before reconnecting after repeated refused growth notices. A production timer;

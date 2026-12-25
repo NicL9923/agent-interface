@@ -200,6 +200,7 @@ extension AppStore {
     let wasBackgrounded = leftForBackground
     suspended = false
     leftForBackground = false
+    unwellBootstrapCount = 0
     if awaitingUnlock { return await restore() }
     // Chats the notification extension saved while away, read and decoded off the main actor.
     await absorbPrefetchedConversationsInBackground()
@@ -546,6 +547,10 @@ extension AppStore {
     // coalescing onto the old account's read while `generation` fences any late writes.
     bootstrapRefreshTask = nil
     bootstrapRefreshStartedAt = nil
+    bootstrapNoticeRefreshAgain = nil
+    groupsNoticeRefreshAgain = nil
+    unwellBootstrapCount = 0
+    rosterStreamHeardAt = nil
     backgroundRenewalTask?.cancel()
     backgroundRenewalTask = nil
     lastRosterDigest = nil

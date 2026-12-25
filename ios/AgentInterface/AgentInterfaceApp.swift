@@ -5,6 +5,7 @@ import UserNotifications
 @main struct AgentInterfaceApp: App {
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   @State private var store = AppStore()
+  @State private var sceneLifecycle = ScenePhaseController()
   @Environment(\.scenePhase) private var scenePhase
   @Namespace private var zoomNamespace
   var body: some Scene {
@@ -39,30 +40,8 @@ import UserNotifications
           if !store.awaitingUnlock { CriticalAlarmManager.shared.reconcileOnLaunch(activeScope: store.scope) }
           await store.refreshSavedRoutines()
         }
-        .onChange(of: scenePhase) { _, phase in
-          if phase == .active {
-            MinuteClock.shared.tick()
-            DeviceActivity.shared.foregrounded()
-            // A widget may have been placed or removed while the app was away.
-            Task { await InstalledWidgets.refresh() }
-            Task {
-              // A control that ran in the widget extension left its link for the app.
-              if let link = IntentLinks.takePending() { await NotificationController.shared.open(link.url, at: link.at) }
-              await store.resume()
-              await store.refreshFocus()
-              await NotificationController.shared.synchronizeSoon()
-              await LiveActivityController.shared.foreground()
-              await store.refreshSavedRoutines()
-            }
-          } else {
-            DeviceActivity.shared.backgrounded()
-            store.suspend(forBackground: phase == .background)
-            LiveActivityController.shared.background()
-            if phase == .background {
-              BiometricGate.shared.lock()
-              BackgroundRefresh.schedule()
-            }
-          }
+        .onChange(of: scenePhase) { oldPhase, phase in
+          sceneLifecycle.handle(from: oldPhase, to: phase, store: store)
         }
         // The store times a lost connection from this, so every screen shows it the same way.
         .onChange(of: NetworkReachability.shared.offline, initial: true) { _, offline in store.deviceOffline = offline }
@@ -139,6 +118,67 @@ import UserNotifications
     }
   }
 }
+
+/// Coordinates foreground and background work across `scenePhase` transitions so brief `.inactive`
+/// interruptions (Control Center, notification banners, app switcher) leave live connections warm.
+@MainActor final class ScenePhaseController {
+  private(set) var reachedBackground = false
+  var tickMinuteClock: () -> Void = { MinuteClock.shared.tick() }
+  var deviceForegrounded: () -> Void = { DeviceActivity.shared.foregrounded() }
+  var deviceBackgrounded: () -> Void = { DeviceActivity.shared.backgrounded() }
+  var refreshWidgets: () async -> Void = { await InstalledWidgets.refresh() }
+  var takePendingIntentLink: () -> IntentLinks.Pending? = { IntentLinks.takePending() }
+  var openIntentLink: (URL, Date) async -> Void = { await NotificationController.shared.open($0, at: $1) }
+  var synchronizeNotifications: () async -> Void = { await NotificationController.shared.synchronizeSoon() }
+  var liveActivityForeground: () async -> Void = { await LiveActivityController.shared.foreground() }
+  var liveActivityBackground: () -> Void = { LiveActivityController.shared.background() }
+  var refreshFocus: (AppStore) async -> Void = { await $0.refreshFocus() }
+  var refreshSavedRoutines: (AppStore) async -> Void = { await $0.refreshSavedRoutines() }
+  var lockBiometricGate: () -> Void = { BiometricGate.shared.lock() }
+  var scheduleBackgroundRefresh: () -> Void = { BackgroundRefresh.schedule() }
+
+  @discardableResult
+  func handle(from oldPhase: ScenePhase, to phase: ScenePhase, store: AppStore) -> Task<Void, Never>? {
+    if phase == .active {
+      let fullResume = reachedBackground || store.leftForBackground || store.suspended || store.awaitingUnlock
+      reachedBackground = false
+      if fullResume {
+        tickMinuteClock()
+        deviceForegrounded()
+        let refreshWidgets = refreshWidgets
+        // A widget may have been placed or removed while the app was away.
+        Task { await refreshWidgets() }
+        return Task {
+          // A control that ran in the widget extension left its link for the app.
+          if let link = self.takePendingIntentLink() { await self.openIntentLink(link.url, link.at) }
+          await store.resume()
+          await self.refreshFocus(store)
+          await self.synchronizeNotifications()
+          await self.liveActivityForeground()
+          await self.refreshSavedRoutines(store)
+        }
+      }
+      return Task {
+        // Controls can run from Control Center while the app only went inactive.
+        if let link = self.takePendingIntentLink() { await self.openIntentLink(link.url, link.at) }
+      }
+    }
+    if phase == .background {
+      reachedBackground = true
+      deviceBackgrounded()
+      store.suspend(forBackground: true)
+      liveActivityBackground()
+      lockBiometricGate()
+      scheduleBackgroundRefresh()
+      return nil
+    }
+    if oldPhase == .active {
+      store.suspend(forBackground: false)
+    }
+    return nil
+  }
+}
+
 class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
   func application(
     _ application: UIApplication,

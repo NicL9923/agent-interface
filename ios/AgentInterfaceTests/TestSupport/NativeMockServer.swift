@@ -182,6 +182,10 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
     func notifyRoster() { notifyHousehold("roster") }
     /// A named notice on the household stream, such as `roster`, `groups` or one this app does not know.
     func notifyHousehold(_ name: String) { for stream in householdStreams() { stream.send("event: \(name)\ndata: \(name)\n\n") } }
+    /// Writes one named event with raw data on the household stream, such as a ping cadence.
+    func sendHousehold(_ event: String, raw data: String) {
+        for stream in householdStreams() { stream.send("event: \(event)\ndata: \(data)\n\n") }
+    }
     /// Ends the household streams. Notices sent until the app reconnects are lost.
     func endHouseholdStreams() {
         let ended = lock.withLock { () -> [FakeExchange] in
@@ -434,6 +438,9 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
                 }
                 data = Self.json(merged)
             } else { data = FakeExchange.body(request) ?? Data() }
+        }
+        else if path == "/api/connection/retry" {
+            data = Self.json(["connected": lock.withLock { connected }])
         }
         else if path == "/api/auth/logout" {
             let failure = lock.withLock { (status: logoutStatus, code: logoutCode) }
