@@ -112,11 +112,14 @@ if [[ "$2" == "test" ]]; then
   echo " Test Files 0 passed (2)"
   echo "      Tests 0 passed (0)"
   echo "   Duration 120ms"
+  # The rest arrives after this process exits, as buffered output can on a busy machine.
+  { sleep 0.2
   printf ' ✓ tests/a.test.ts (3 tests) 530ms\\n'
   printf ' \\033[2mTest Files\\033[22m  \\033[32m2 passed\\033[39m (2)\\n'
   printf '      \\033[2mTests\\033[22m  \\033[32m9 passed\\033[39m | \\033[33m1 skipped\\033[39m (10)\\n'
   printf '   \\033[2mStart at\\033[22m  00:36:52\\n'
   printf '   \\033[2mDuration\\033[22m  1.61s (tests 55%%)\\n'
+  } &
 else
   echo "noisy stdout from $2"
 fi

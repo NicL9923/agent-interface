@@ -120,7 +120,8 @@ export async function runParallelChecks({
           child.on("error", (error) => {
             finish({ ok: false, reason: error.message });
           });
-          child.on("exit", (code, signal) => {
+          // "exit" can come before the last output has been read; "close" cannot.
+          child.on("close", (code, signal) => {
             if (code === 0) finish({ ok: true, reason: "exit 0" });
             else finish({ ok: false, reason: signal ? `signal ${signal}` : `exit ${code}` });
           });
