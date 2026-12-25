@@ -222,7 +222,7 @@ import os
     first.draftSaveDelay = .milliseconds(20)
     await first.load(using: store)
     first.draft = "Unsent secondary note"
-    try await Task.sleep(for: .milliseconds(100))
+    try await until { UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")) != nil }
 
     // Main window draft key stays untouched; secondary uses its own scoped key.
     XCTAssertNil(UserDefaults.standard.data(forKey: try XCTUnwrap(store.key(.draft, "kitchen"))))

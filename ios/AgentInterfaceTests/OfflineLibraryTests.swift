@@ -88,12 +88,14 @@ extension OfflineLibraryTests {
       conversations: [chat.botId: chat], selected: chat.botId, capturedAt: [chat.botId: Date(timeIntervalSince1970: 2_000)],
       recent: [chat.botId])
     writer.replace(sameContent, at: url)
+    // Absence: no write follows, well past the writer's 20 ms delay.
     try await Task.sleep(for: .milliseconds(120))
     XCTAssertEqual(writer.encodeCount, 1)
     XCTAssertEqual(try Data(contentsOf: url), originalBytes)
 
     // An immediate save after an unchanged snapshot skips the delay without bypassing the unchanged check.
     writer.replace(sameContent, at: url, immediately: true)
+    // Absence: no write follows, well past the writer's 20 ms delay.
     try await Task.sleep(for: .milliseconds(120))
     XCTAssertEqual(writer.encodeCount, 1)
     XCTAssertEqual(try Data(contentsOf: url), originalBytes)

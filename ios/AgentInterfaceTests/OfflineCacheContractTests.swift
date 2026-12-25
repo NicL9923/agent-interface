@@ -282,7 +282,8 @@ import Foundation
         }
         first.suspend()
         let url = OfflineLibrary.url(origin: server.origin.absoluteString, token: "tok-recent", root: root)
-        try await until { FileManager.default.fileExists(atPath: url.path) }
+        // An earlier write holds fewer chats, so wait for the one with all five.
+        try await until { OfflineLibrary.read(url)?.conversations.count == 5 }
 
         // Relaunch offline so OfflineLibrary restores recentChats, then go online and open a 6th chat.
         offline.withLock { $0 = true }
