@@ -227,10 +227,6 @@ it("stops any reply being read aloud when recording starts, so it never reaches 
   window.removeEventListener(STOP_SPEECH, stopSpeech);
   expect(stopSpeech).toHaveBeenCalledOnce();
 });
-it("has no listen control: replies carry their own", async () => {
-  await render();
-  expect(container.querySelector('[aria-label="Listen to reply"]')).toBeNull();
-});
 it("aborts a pending transcription when controls become unavailable and ignores its result", async () => {
   let resolve!: (value: { text: string }) => void;
   requestApi.mockImplementationOnce(

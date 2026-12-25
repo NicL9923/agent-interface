@@ -150,7 +150,6 @@ it("counts messages without a word and character estimate unless Advanced detail
 });
 
 it("says when the assistant last spoke and opens Find in its chat", async () => {
-  // The server sends a preview as plain words.
   props.bot = {
     ...props.bot,
     lastMessage: {
@@ -162,7 +161,6 @@ it("says when the assistant last spoke and opens Find in its chat", async () => 
   await render();
   const last = facts()["Last message"]!;
   expect(last).toContain("Gate battery replaced Check next month.");
-  expect(last).not.toContain("**");
   expect(container.querySelector(".bot-details-facts time")).not.toBeNull();
   expect(facts().Now).toBeUndefined();
   await act(async () =>

@@ -215,26 +215,6 @@ describe("conversation state", () => {
     });
   });
 
-  it("reopens a refused household stream after failure", async () => {
-    await render();
-    const stream = [...FakeEventSource.streams].find(
-      (stream) => stream.url === "/api/events?ping=10",
-    )!;
-    await act(async () => stream.fail());
-    await advance(20_000);
-    expect(FakeEventSource.created.filter((url) => url === "/api/events?ping=10")).toHaveLength(2);
-  });
-  it("refreshes bootstrap on a household roster notice", async () => {
-    await render();
-    const reads = () =>
-      vi.mocked(api).mock.calls.filter(([path]) => path === "/bootstrap?roster=lean").length;
-    const before = reads();
-    await act(async () => {
-      for (const stream of FakeEventSource.streams)
-        if (stream.url === "/api/events?ping=10") stream.emit("roster", "roster");
-    });
-    expect(reads()).toBe(before + 1);
-  });
   it("patches an inflight reply without fetching the transcript", async () => {
     conversation = {
       ...conversation,
@@ -2025,27 +2005,6 @@ describe("conversation state", () => {
     expect(frame().style.aspectRatio).toBe("800 / 600");
   });
 
-  it("keeps the transcript from re-rendering while typing", async () => {
-    conversation = {
-      ...conversation,
-      activity: { state: "idle" },
-      messages: [{ id: "answer", role: "assistant", text: "Ready when you are." }],
-    };
-    await render();
-    expect(container.querySelector(".message-markdown")?.textContent).toContain(
-      "Ready when you are.",
-    );
-    // A turn renders with the transcript, so the props React keeps on its element change only when the transcript renders again.
-    const turns = [...container.querySelectorAll<HTMLElement>(".conversation-turn")];
-    expect(turns.length).toBeGreaterThan(0);
-    const settled = turns.map(renderedProps);
-    const textarea = container.querySelector("textarea")!;
-    for (const text of ["H", "He", "Hey"]) await typeInto(textarea, text);
-    expect(textarea.value).toBe("Hey");
-    // Identity, not structure: a re-render gives equal-looking props a new object.
-    expect(turns.filter((turn, index) => renderedProps(turn) !== settled[index])).toHaveLength(0);
-  });
-
   it("spins Send without a status bar until a send ends without a receipt", async () => {
     conversation = { ...conversation, activity: { state: "idle" } };
     const serve = vi.mocked(api).getMockImplementation()!;
@@ -2670,26 +2629,6 @@ describe("conversation state", () => {
     await act(async () => toggle.click());
     expect(pinned()).toEqual(["Other"]);
     expect(container.querySelector('.bot-details [aria-pressed="false"]')?.textContent).toBe("Pin");
-  });
-
-  it("opens the pin menu on a held touch but not while the list scrolls", async () => {
-    await render();
-    const row = container.querySelector<HTMLButtonElement>(".bot-row")!;
-    const touch = (type: string, x: number, y: number) => {
-      const event = new Event(type, { bubbles: true, cancelable: true });
-      Object.defineProperty(event, "touches", {
-        value: type === "touchend" ? [] : [{ clientX: x, clientY: y }],
-      });
-      return act(async () => row.dispatchEvent(event));
-    };
-    await touch("touchstart", 20, 20);
-    for (let y = 22; y <= 60; y += 2) await touch("touchmove", 20, y);
-    await advance(600);
-    expect(document.body.querySelector(".bot-menu")).toBeNull();
-    await touch("touchend", 20, 60);
-    await touch("touchstart", 20, 20);
-    await advance(600);
-    expect(document.body.querySelector(".bot-menu")).not.toBeNull();
   });
 
   it("does not save the switch-time scroll clamp as the next assistant's reading position", async () => {

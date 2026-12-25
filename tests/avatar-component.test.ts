@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mountRoot, stubMatchMedia } from "./ui-harness";
+import { mountRoot, renderedProps, stubMatchMedia } from "./ui-harness";
 import { Avatar, motionOwner } from "../src/components/Avatar";
 import { shapes } from "../src/components/avatar-shapes";
 import {
@@ -1010,8 +1010,21 @@ describe("avatar observer and listener hygiene", () => {
     expect(removed).toBe(1);
   });
 
-  it("memoizes Avatar", () => {
-    expect((Avatar as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+  it("draws nothing again when its parent renders with the same avatar", async () => {
+    const parent = () =>
+      root.render(
+        createElement(
+          "div",
+          { title: `${Math.random()}` },
+          createElement(Avatar, { state: "idle", size: 48, name: "One" }),
+        ),
+      );
+    await act(async () => parent());
+    const drawn = [...container.querySelectorAll("svg, svg *")];
+    expect(drawn.length).toBeGreaterThan(0);
+    const before = drawn.map(renderedProps);
+    await act(async () => parent());
+    expect(drawn.filter((element, index) => renderedProps(element) !== before[index])).toEqual([]);
   });
 
   it("falls back to the default geometric face when a portrait fails, recovers on a new src, and retries on online", async () => {

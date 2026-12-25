@@ -274,18 +274,8 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     expect(ui.container.querySelector("[role=status]")?.textContent).toContain("Declined");
   });
 
-  it("resets inFlightRef when item.id changes so a new confirmation can be submitted", async () => {
+  it("accepts a decision on the next confirmation while the last one is still being sent", async () => {
     vi.mocked(request).mockResolvedValue({} as never);
-    const ui = mountRoot();
-    await ui.render(createElement(ActionConfirmationCard, { item: confirmation }));
-
-    const approve1 = [...ui.container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Approve email",
-    )!;
-    await act(async () => approve1.click());
-    expect(vi.mocked(request)).toHaveBeenCalledTimes(1);
-
-    // Mount a fresh confirmation with a new id on the same instance (resetting settled via fresh key or error)
     let resolveFail!: (err: Error) => void;
     vi.mocked(request).mockImplementationOnce(
       () =>
@@ -293,21 +283,15 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
           resolveFail = reject;
         }) as never,
     );
-    const ui2 = mountRoot();
-    await ui2.render(createElement(ActionConfirmationCard, { item: confirmation }));
-    const approve2 = [...ui2.container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Approve email",
-    )!;
-    await act(async () => approve2.click());
+    const ui = mountRoot();
+    await ui.render(createElement(ActionConfirmationCard, { item: confirmation }));
+    await act(async () => button("Approve email", ui.container).click());
     // Switch item.id while request 1 is still in flight
-    await ui2.render(
+    await ui.render(
       createElement(ActionConfirmationCard, { item: { ...confirmation, id: "conf-2" } }),
     );
     await act(async () => resolveFail(new Error("late failure")));
-    const approve3 = [...ui2.container.querySelectorAll("button")].find(
-      (btn) => btn.textContent?.trim() === "Approve email",
-    )!;
-    await act(async () => approve3.click());
+    await act(async () => button("Approve email", ui.container).click());
     expect(
       vi.mocked(request).mock.calls.filter(([route, opts]) => {
         const params = opts?.params as { confirmationId?: string } | undefined;

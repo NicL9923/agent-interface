@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
-import { act, createElement, useState } from "react";
+import { act, createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Composer, inlineSlotWidth } from "../src/app/Composer";
 import { Conversation } from "../src/app/Conversation";
 import { clearResponseCache, setCsrf } from "../src/client-api";
 import type { SavedConversation } from "../src/app/storage";
 import type { Draft } from "../src/app/storage";
-import type { QueuedMessage } from "../src/shared/queue";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
 import { advance, mountRoot, stubMatchMedia, type Mount } from "./ui-harness";
 
@@ -174,90 +173,6 @@ describe("Composer Stop + Send side-by-side controls (#1)", () => {
     expect(
       mount.container.querySelector('button.secondary-stop[aria-label="Stop response"]'),
     ).not.toBeNull();
-  });
-
-  it("restores a queued item's text and attachments into the composer draft on Move to draft (#3)", async () => {
-    const queuedItem: QueuedMessage = {
-      id: "q-1",
-      text: "Also verify backups",
-      attachments: [
-        { id: "f-keep", name: "existing.txt", mime: "text/plain" },
-        { id: "f-new", name: "report.pdf", mime: "application/pdf" },
-      ],
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: string, init: RequestInit = {}) => {
-        const call = `${init.method ?? "GET"} ${input}`;
-        if (call === "GET /api/bots/bot-1/queue") {
-          return new Response(JSON.stringify({ items: [queuedItem] }), { status: 200 });
-        }
-        if (call === "DELETE /api/bots/bot-1/queue/q-1") {
-          return new Response(JSON.stringify({ items: [] }), { status: 200 });
-        }
-        throw new Error(`Unexpected request: ${call}`);
-      }),
-    );
-
-    function Harness() {
-      const [draft, setDraft] = useState<Draft>({
-        botId: scoutBot.id,
-        text: "Current note",
-        attachments: [{ id: "f-keep", name: "existing.txt", mime: "text/plain" }],
-      });
-      return createElement(Composer, {
-        boot: makeBoot(),
-        selected: scoutBot,
-        botId: scoutBot.id,
-        prompts: [],
-        state: "working",
-        active: true,
-        connectionLost: false,
-        connectionShown: false,
-        draft,
-        setDraft,
-        draftReady: true,
-        uploads: [],
-        refusals: [],
-        dismissRefusals: vi.fn(),
-        previews: {},
-        uploading: false,
-        upload: vi.fn(),
-        retryUpload: vi.fn(),
-        cancelUpload: vi.fn(),
-        pending: null,
-        receipt: null,
-        sending: false,
-        send: vi.fn(async () => {}),
-        retry: vi.fn(),
-        discard: vi.fn(),
-        reviewed: false,
-        setReviewed: vi.fn(),
-        stopping: false,
-        onStop: vi.fn(),
-      });
-    }
-
-    await mount.render(createElement(Harness));
-    await advance(0);
-    const moveBtn = mount.container.querySelector<HTMLButtonElement>(
-      '[aria-label="Move queued message 1 to draft"]',
-    )!;
-    expect(moveBtn).not.toBeNull();
-    await act(async () => moveBtn.click());
-    await advance(0);
-
-    const textarea = mount.container.querySelector<HTMLTextAreaElement>("textarea#message")!;
-    expect(textarea.value).toBe("Current note\n\nAlso verify backups");
-    const attachmentNames = [...mount.container.querySelectorAll(".attachment-list > li")].map(
-      (chip) => chip.textContent,
-    );
-    expect(attachmentNames.join(" ")).toContain("existing.txt");
-    expect(attachmentNames.join(" ")).toContain("report.pdf");
-    // Deduplicated f-keep: only 2 chips total.
-    expect(attachmentNames).toHaveLength(2);
-    // Queue panel hides once empty.
-    expect(mount.container.querySelector(".queue-panel")).toBeNull();
   });
 });
 

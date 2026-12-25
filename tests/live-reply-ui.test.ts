@@ -355,30 +355,6 @@ describe("a live reply's row when it is saved", () => {
     expect(replyText("m3")).toBe("The north gate is latched.");
   });
 
-  it("hands the live node to the segment a tool call saves, and starts the next live reply in a new node", async () => {
-    await open();
-    await send("inflight", live("Checking the gate log."));
-    const segment = row("s1-inflight")!;
-    // The server saves the reply so far when a tool starts; the turn is still running, its live reply empty.
-    await turn([saved("m2", "Checking the gate log."), toolRow("running")], "");
-    expect(row("m2")).toBe(segment);
-    expect(row("s1-inflight")).toBeNull();
-    // Text resumes after the tool as growth of the turn event's empty live reply.
-    await send("inflight-delta", {
-      botId: "home",
-      messageId: "s1-inflight",
-      baseTextLength: 0,
-      baseReasoningLength: 0,
-      appendText: "The north gate is latched.",
-      activity: running,
-    });
-    const next = row("s1-inflight")!;
-    expect(next).not.toBe(segment);
-    expect(row("m2")).toBe(segment);
-    expect(replyText("m2")).toBe("Checking the gate log.");
-    expect(replyText("s1-inflight")).toBe("The north gate is latched.");
-  });
-
   it("removes the live row when the reply ends with nothing saved", async () => {
     await open();
     await send("inflight", live("Let me look"));

@@ -44,6 +44,7 @@ beforeEach(async () => {
       bots: [
         { id: "ranch", name: "Ranch hand", activity: "idle" },
         { id: "garden", name: "Garden planner", activity: "idle" },
+        { id: "barn", name: "Barn", activity: "idle" },
       ],
     } as Bootstrap,
     botId: "ranch",
@@ -148,14 +149,14 @@ it("opens the first menu key press once the code arrives", async () => {
 
 it("opens the first long press, even one that ends before the code arrives, without selecting the row", async () => {
   await render();
-  const row = rows()[0];
+  const row = container.querySelector<HTMLButtonElement>(".bot-row")!;
   await touch(row, "touchstart");
   await wait(520);
   await touch(row, "touchend");
   await act(async () => row.click());
   expect(props.onSelectBot).not.toHaveBeenCalled();
   await arrive();
-  await opened("Ranch hand");
+  await opened("Barn");
   expect(props.onSelectBot).not.toHaveBeenCalled();
 });
 

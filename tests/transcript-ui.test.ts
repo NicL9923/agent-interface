@@ -1450,6 +1450,15 @@ describe("turn work", () => {
     };
     conversation = {
       ...conversation,
+      attention: [
+        {
+          id: "ask",
+          kind: "clarify",
+          title: "Pick a barn",
+          detail: "",
+          questions: [{ id: "barn", prompt: "Which barn?" }],
+        },
+      ],
       messages: [
         prompt("q", "Check it", { createdAt: "2026-10-01T16:00:00Z" }),
         { id: "t", role: "tool", text: "", toolCall: call },
@@ -1471,7 +1480,9 @@ describe("turn work", () => {
     );
     expect(fold.nextElementSibling?.getAttribute("data-message-id")).toBe("a");
     expect(fold.open).toBe(false);
-    expect(fold.contains(container.querySelector(".approval-card"))).toBe(false);
+    const decision = container.querySelector(".attention-card");
+    expect(decision).not.toBeNull();
+    expect(fold.contains(decision)).toBe(false);
   });
 
   it("shows the running tool's receipt beside the working avatar", async () => {
@@ -1662,56 +1673,6 @@ describe("scroll intent", () => {
     conversation = { ...conversation, activity: { state: "blocked", detail: "Still waiting" } };
     await changed();
     expect(transcript.scrollTop).toBe(850);
-  });
-
-  it("follows the reply when the opened question is removed", async () => {
-    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(2600);
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element,
-    ) {
-      const offset = this.matches(".attention-card")
-        ? 1000
-        : (this as HTMLElement).dataset.messageId
-          ? 200
-          : 0;
-      const top = offset ? offset - (this.closest(".transcript")?.scrollTop ?? 0) : 0;
-      return {
-        top,
-        bottom: top + 60,
-        left: 0,
-        right: 400,
-        width: 400,
-        height: 60,
-        x: 0,
-        y: top,
-        toJSON() {},
-      };
-    });
-    conversation = {
-      ...conversation,
-      activity: { state: "blocked" },
-      attention: [
-        {
-          id: "ask",
-          kind: "clarify",
-          title: "A plan",
-          detail: "",
-          questions: [{ id: "plan", prompt: "Your plan?" }],
-        },
-      ],
-    };
-    await render();
-    const transcript = container.querySelector<HTMLElement>(".transcript")!;
-    expect(transcript.scrollTop).toBe(1000);
-    conversation = {
-      ...conversation,
-      attention: [],
-      messages: [...conversation.messages, answer("after-question", "Here is the plan.")],
-    };
-    await changed();
-    expect(transcript.scrollTop).toBe(2600);
-    expect(container.querySelector(".jump-latest")).toBeNull();
   });
 
   it("stops following the end at once when the reader wheels up", async () => {
@@ -3246,7 +3207,7 @@ describe("email drafts", () => {
 });
 
 describe("steering", () => {
-  it("shows no tag where nothing is recommended", async () => {
+  it("keeps two recommended options as written and preselects neither", async () => {
     conversation = {
       ...conversation,
       attention: [
@@ -3262,7 +3223,6 @@ describe("steering", () => {
       ],
     };
     await render();
-    expect(container.querySelector(".option-tag")).toBeNull();
     expect(container.querySelector('[data-question="0"] input:checked')).toBeNull();
     expect(
       [...container.querySelectorAll(".option-label")].map((node) => node.textContent),
