@@ -346,10 +346,12 @@ import Foundation
         XCTAssertEqual(value.conversation?.messages.map(\.text), ["Prefetched reply"])
 
         // When an in-flight turn is merged into the absorbed copy, no tag is recorded or sent.
-        let newerEntry = PrefetchedConversation(botId: "family", account: account, fetchedAt: Date().addingTimeInterval(5), etag: etag, payload: payload)
+        let activePayload = Data(#"{"botId":"family","messages":[{"id":"pref-1","role":"assistant","text":"Prefetched reply"}],"activity":{"state":"thinking","runId":"r1"},"approvals":[],"files":[],"draft":{"text":"","attachments":[]}}"#.utf8)
+        let newerEntry = PrefetchedConversation(botId: "family", account: account, fetchedAt: Date().addingTimeInterval(5), etag: etag, payload: activePayload)
         XCTAssertTrue(NotificationPrefetchStore.save(newerEntry, root: prefetchRoot))
         value.latestInflight = Inflight(botId: "family", message: Message(id: "live-inflight", role: "assistant", text: "Streaming..."), activity: Activity(state: .thinking, runId: "r1"), toolCalls: [])
         XCTAssertTrue(value.absorbPrefetchedConversations(only: "family"))
+        XCTAssertEqual(value.conversation?.messages.last?.text, "Streaming...")
         XCTAssertNil(value.appliedConversationTags["family"])
         value.latestInflight = nil
         await value.refreshConversation()

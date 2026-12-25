@@ -1,4 +1,5 @@
 import ImageIO
+import os
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
@@ -236,8 +237,12 @@ final class AttachmentStagingTests: XCTestCase {
     let payload = Data((0..<(150 * 1024)).map { UInt8($0 % 251) })
     try payload.write(to: fileURL)
 
+    let failUpload = OSAllocatedUnfairLock(initialState: false)
     let server = FakeServer { _ in
-      .init(body: #"{"id":"file-1","name":"report.txt","mime":"text/plain","size":153600}"#)
+      if failUpload.withLock({ $0 }) {
+        return .init(status: 503, body: #"{"error":"server busy"}"#)
+      }
+      return .init(body: #"{"id":"file-1","name":"report.txt","mime":"text/plain","size":153600}"#)
     }
     defer { FakeExchange.remove(host: server.origin.host!) }
     let api = server.api(token: "tok-upload")
@@ -259,7 +264,7 @@ final class AttachmentStagingTests: XCTestCase {
     XCTAssertEqual(remaining.map(\.lastPathComponent), ["report.txt"], "Temporary multipart file must be removed after upload")
 
     // Failure also cleans up the temporary multipart body file.
-    server.reply = .init(status: 503, body: #"{"error":"server busy"}"#)
+    failUpload.withLock { $0 = true }
     do {
       _ = try await api.upload(botId: "ranch", name: "report.txt", mime: "text/plain", fileURL: fileURL)
       XCTFail("Expected upload to fail with 503")

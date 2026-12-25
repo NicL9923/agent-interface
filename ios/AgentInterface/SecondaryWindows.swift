@@ -83,7 +83,7 @@ struct SecondaryChatDraftState: Codable, Equatable {
   @ObservationIgnored private var persistedScope: String?
   @ObservationIgnored private var restoringState = false
   @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
-  @ObservationIgnored private var streamHeardAt: ContinuousClock.Instant?
+  @ObservationIgnored private(set) var streamHeardAt: ContinuousClock.Instant?
   @ObservationIgnored private var streamPingInterval: Duration = SSESupport.legacyPingInterval
   @ObservationIgnored private var lastLoadedAt: ContinuousClock.Instant?
   @ObservationIgnored private var refreshing = false

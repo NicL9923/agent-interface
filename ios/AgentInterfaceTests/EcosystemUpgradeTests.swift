@@ -1324,6 +1324,7 @@ import os
     for _ in 0..<6 {
       time += .seconds(10)
       server.sendLive("ping", raw: "10")
+      try await until { model.streamHeardAt == time }
     }
     XCTAssertEqual(server.conversationQueries.count, readsAfterOpen, "Idle minute over a live stream must not poll conversation")
     XCTAssertEqual(model.nextPollInterval, .seconds(120), "Live stream uses 2-minute fallback interval")
