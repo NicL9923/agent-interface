@@ -227,4 +227,44 @@ final class AttachmentStagingTests: XCTestCase {
     XCTAssertFalse(AttachmentUploads.isImporterCopy(URL(fileURLWithPath: "/Documents/app-Inbox/a.pdf"), temporary: temporary), "Elsewhere")
     XCTAssertFalse(AttachmentUploads.isImporterCopy(URL(string: "https://example.test/app-Inbox/a.pdf")!, temporary: temporary))
   }
+
+  @MainActor func testFileUploadProducesIdenticalMultipartBytesAndCleansUpTemporaryBody() async throws {
+    let folder = directory.appendingPathComponent("upload-stream-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let fileURL = folder.appendingPathComponent("report.txt")
+    // Span multiple 64 KB chunks so chunked streaming is exercised.
+    let payload = Data((0..<(150 * 1024)).map { UInt8($0 % 251) })
+    try payload.write(to: fileURL)
+
+    let server = FakeServer { _ in
+      .init(body: #"{"id":"file-1","name":"report.txt","mime":"text/plain","size":153600}"#)
+    }
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    let api = server.api(token: "tok-upload")
+
+    let uploaded = try await api.upload(botId: "ranch", name: "report.txt", mime: "text/plain", fileURL: fileURL)
+    XCTAssertEqual(uploaded.id, "file-1")
+
+    let request = try XCTUnwrap(server.lastRequest)
+    let contentType = try XCTUnwrap(request.value(forHTTPHeaderField: "Content-Type"))
+    let boundary = try XCTUnwrap(contentType.split(separator: "boundary=").last.map(String.init))
+    let (header, footer) = APIClient.multipartParts(boundary: boundary, name: "report.txt", mime: "text/plain")
+    var expected = Data()
+    expected.append(header)
+    expected.append(payload)
+    expected.append(footer)
+    XCTAssertEqual(server.lastBody, expected, "File-backed upload must emit identical multipart bytes")
+
+    let remaining = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    XCTAssertEqual(remaining.map(\.lastPathComponent), ["report.txt"], "Temporary multipart file must be removed after upload")
+
+    // Failure also cleans up the temporary multipart body file.
+    server.reply = .init(status: 503, body: #"{"error":"server busy"}"#)
+    do {
+      _ = try await api.upload(botId: "ranch", name: "report.txt", mime: "text/plain", fileURL: fileURL)
+      XCTFail("Expected upload to fail with 503")
+    } catch {}
+    let remainingAfterError = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    XCTAssertEqual(remainingAfterError.map(\.lastPathComponent), ["report.txt"], "Temporary multipart file must be removed on failure")
+  }
 }

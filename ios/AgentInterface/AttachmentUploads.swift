@@ -246,11 +246,8 @@ final class AttachmentUploads {
     items[index].error = nil
     let currentGeneration = store.generation
     do {
-      // A file of up to 20 MB is read off the main actor.
-      let url = upload.url
-      let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
-      try Task.checkCancellation()
-      var file = try await api.upload(botId: upload.botId, name: upload.name, mime: upload.mime, data: data) { [weak self] sent in
+      // Stream the multipart body from a temporary file so large uploads never sit whole in memory.
+      var file = try await api.upload(botId: upload.botId, name: upload.name, mime: upload.mime, fileURL: upload.url) { [weak self] sent in
         guard let self, currentGeneration == self.store?.generation, let index = self.items.firstIndex(where: { $0.id == uploadId })
         else { return }
         self.items[index].record(sent: sent)
