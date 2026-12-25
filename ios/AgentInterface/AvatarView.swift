@@ -76,6 +76,15 @@ enum AvatarProp: String, CaseIterable, Equatable {
   }
 }
 
+private struct MotionPausedKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+  /// True on the main window while a sheet covers the chat underneath, pausing hidden animations.
+  var motionPaused: Bool {
+    get { self[MotionPausedKey.self] }
+    set { self[MotionPausedKey.self] = newValue }
+  }
+}
+
 /// Pure motion model for the avatar rig. It mirrors src/components/avatar-motion.ts number
 /// for number. Time is seconds since the avatar entered its current state. Which named gestures
 /// play, and when, arrives as a `Plan` from `AvatarConductor`, which keeps any two bots from
@@ -215,9 +224,10 @@ enum AvatarMotion {
   /// Whether the drawing timeline can stop. Frozen states never tick; a failure
   /// ticks only while its entry shake and expression settle.
   static func timelinePaused(
-    _ state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool, settling: Bool
+    _ state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool, settling: Bool,
+    motionPaused: Bool = false
   ) -> Bool {
-    if reduceMotion || !visible || !active || frozenStates.contains(state) { return true }
+    if reduceMotion || !visible || !active || motionPaused || frozenStates.contains(state) { return true }
     return state == .failed && !settling
   }
 
@@ -2057,6 +2067,7 @@ struct AvatarView: View {
   var interactive: Bool
   @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.motionPaused) private var motionPaused
   @Environment(\.colorScheme) private var scheme
   @State private var snapshot: AvatarMotion.Snapshot
   @State private var morphFrom: PointVector?
@@ -2226,7 +2237,7 @@ struct AvatarView: View {
   private var drawing: some View {
     let paused = AvatarMotion.timelinePaused(
       state, reduceMotion: reduceMotion || vibeStill, visible: visible,
-      active: scenePhase == .active, settling: settling)
+      active: scenePhase == .active, settling: settling, motionPaused: motionPaused)
     let interval = AvatarMotion.frameInterval(
       size: Double(size), lowPower: power.enabled,
       quiet: idleQuiet && state == .idle && !settling)
@@ -2282,15 +2293,20 @@ struct AvatarView: View {
   private var changeAnimates: Bool {
     Self.animatesChange(
       state: state, reduceMotion: reduceMotion || vibeStill, visible: visible,
-      active: scenePhase == .active)
+      active: scenePhase == .active, motionPaused: motionPaused)
   }
   /// Whether a new shape or color moves into place: only while frames will come to carry it. A
   /// frozen, hidden or reduced-motion avatar draws only when something changes, so a morph it began
   /// would hold its first frame, the old shape's samples and the old color, for the second a change
   /// keeps settling.
-  static func animatesChange(state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool) -> Bool {
+  static func animatesChange(
+    state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool,
+    motionPaused: Bool = false
+  ) -> Bool {
     // A change starts the settling window, so a failed avatar animates it too.
-    !AvatarMotion.timelinePaused(state, reduceMotion: reduceMotion, visible: visible, active: active, settling: true)
+    !AvatarMotion.timelinePaused(
+      state, reduceMotion: reduceMotion, visible: visible, active: active, settling: true,
+      motionPaused: motionPaused)
   }
   private func bodyColor(at date: Date) -> Color {
     let progress = AvatarMotion.smoothstep(
@@ -2325,7 +2341,7 @@ struct AvatarView: View {
       // Animation runs, not a timeline redrawn 30 times a second. A new state starts a new ring at its own pace.
       PortraitRing(
         working: state == .working, offset: AvatarMotion.ringOffset(owner), width: width,
-        spinning: !reduceMotion && visible && scenePhase == .active
+        spinning: !reduceMotion && visible && scenePhase == .active && !motionPaused
       ).id(state)
     case .waiting: Circle().strokeBorder(Palette.line, lineWidth: width)
     case .blocked: Circle().strokeBorder(Palette.attention, lineWidth: width)

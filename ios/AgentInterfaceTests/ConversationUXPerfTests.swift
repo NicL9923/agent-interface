@@ -217,6 +217,14 @@ import XCTest
     XCTAssertNotEqual(Haptic.stopped.feedback, Haptic.failed.feedback)
   }
 
+  func testMotionPausedStopsAvatarTimelineAndMorphsUnderSheets() {
+    XCTAssertFalse(AvatarMotion.timelinePaused(.working, reduceMotion: false, visible: true, active: true, settling: false, motionPaused: false))
+    XCTAssertTrue(AvatarMotion.timelinePaused(.working, reduceMotion: false, visible: true, active: true, settling: false, motionPaused: true))
+    XCTAssertTrue(AvatarMotion.timelinePaused(.idle, reduceMotion: false, visible: true, active: true, settling: true, motionPaused: true))
+    XCTAssertTrue(AvatarView.animatesChange(state: .idle, reduceMotion: false, visible: true, active: true, motionPaused: false))
+    XCTAssertFalse(AvatarView.animatesChange(state: .idle, reduceMotion: false, visible: true, active: true, motionPaused: true))
+  }
+
   func testTurnPresentationMatchesTurnDerivationsAndHandlesDuplicateMessageIds() {
     let incoming = Message(id: "in", role: "user", text: "Message from Planner: Check the gate")
     let reply = Message(id: "reply", role: "assistant", text: "The gate is shut",

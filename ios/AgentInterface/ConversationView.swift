@@ -366,7 +366,10 @@ private struct ReadingChat: ViewModifier {
 private struct CoveringChat: ViewModifier {
   let store: AppStore
   func body(content: Content) -> some View {
-    content.onAppear { store.cover(true) }.onDisappear { store.cover(false) }
+    content
+      .environment(\.motionPaused, false)
+      .onAppear { store.cover(true) }
+      .onDisappear { store.cover(false) }
   }
 }
 
@@ -556,7 +559,7 @@ struct ConversationView: View {
       if !connected { speech.cancel() }
       configureTranscriptControllers()
     }
-    .sheet(isPresented: $modelOpen) { ChatModelSheet(botId: bot.id).appStore(store) }
+    .sheet(isPresented: $modelOpen) { ChatModelSheet(botId: bot.id).appStore(store).coveringChat(store) }
     .sheet(item: $artifactSheet) { presentation in
       ConversationFilesView(focus: presentation.focus, onJumpToMessage: { messageId in
         artifactSheet = nil
@@ -574,7 +577,7 @@ struct ConversationView: View {
       }.appStore(store).coveringChat(store)
     }
     .sheet(isPresented: $profileOpen, onDismiss: profileClosed) { profileSheet }
-    .sheet(item: $selectingTextMessage) { SelectTextSheet(message: $0) }
+    .sheet(item: $selectingTextMessage) { SelectTextSheet(message: $0).coveringChat(store) }
     // On screen, even under a sheet, the conversation is polled and streamed; elsewhere it is not.
     .onAppear {
       if !visible { store.conversationShown(bot.id, true) }

@@ -467,14 +467,15 @@ struct ShimmerText: View {
   var moving: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
-  /// Off screen, as a row scrolled out of a lazy stack or under a sheet, the sweep stops drawing.
+  @Environment(\.motionPaused) private var motionPaused
+  /// Off screen, as a row scrolled out of a lazy stack, or when covered by a sheet, the sweep stops drawing.
   @State private var visible = false
   var body: some View {
     let label = Text(text).font(.footnote)
     if moving && !reduceMotion {
       label.foregroundStyle(Palette.muted).overlay {
         // A footnote's sweep reads the same at 30 frames a second, at a fraction of the redraws.
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: scenePhase != .active || !visible)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: scenePhase != .active || !visible || motionPaused)) { context in
           let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.8) / 2.8
           label.foregroundStyle(.primary).mask {
             GeometryReader { proxy in
