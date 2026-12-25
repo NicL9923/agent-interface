@@ -148,13 +148,9 @@ import XCTest
     composer.wait(until: "value == %@", "Fixture transcript: check the north gate.")
     XCTAssertEqual(composer.value as? String, "Fixture transcript: check the north gate.")
   }
-  /// The Talk to assistant control's link where the server offers no live Talk: the chat opens from
-  /// home and a voice message starts.
-  func testTalkLinkOpensTheChatAndStartsRecording() throws {
-    let app = launch(liveVoice: false)
-    XCTAssertTrue(app.textViews["messageComposer"].waitForExistence(timeout: 15)); home(app)
-    XCTAssertFalse(app.textViews["messageComposer"].exists)
-    app.open(DeepLinkFixture.talk("ranch"))
+  /// The Talk to assistant control where the server offers no live Talk: a voice message starts.
+  func testTalkControlOpensTheChatAndStartsRecording() throws {
+    let app = XCUIApplication.fixture(values: ["LIVE_VOICE": "off", "TALK_CONTROL": "ranch"])
     let stop = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop recording")).firstMatch
     XCTAssertTrue(stop.waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.textViews["messageComposer"].exists)
@@ -185,7 +181,7 @@ import XCTest
 
 }
 
-/// The link the Talk to assistant control opens, spelled out because UI tests cannot import the app.
+/// A link that asks to start talking, spelled out because UI tests cannot import the app.
 enum DeepLinkFixture {
   static func talk(_ botId: String) -> URL { URL(string: "agentinterface://open?bot=\(botId)&listen=1")! }
 }

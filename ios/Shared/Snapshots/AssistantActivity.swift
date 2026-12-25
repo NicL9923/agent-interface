@@ -168,9 +168,10 @@ enum DeepLink {
     components.queryItems = [URLQueryItem(name: "group", value: roomId)]
     return components.url ?? home
   }
-  /// `agentinterface://open?bot=ID` becomes `/?bot=ID`, keeping `listen=1` and `routine=ID`.
+  /// `agentinterface://open?bot=ID` becomes `/?bot=ID`, keeping `routine=ID`. `listen=1` starts the
+  /// microphone, so it stays only when `allowListen` says the link was made in WildBots.
   /// Anything else, including the sign-in callback `agentinterface://auth/callback`, is not a navigation link.
-  static func relativePath(for url: URL) -> String? {
+  static func relativePath(for url: URL, allowListen: Bool = false) -> String? {
     guard url.scheme?.lowercased() == "agentinterface", url.host?.lowercased() == "open",
       url.path.isEmpty || url.path == "/",
       let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
@@ -178,7 +179,7 @@ enum DeepLink {
     var components = URLComponents()
     components.path = "/"
     if let bot = items.first(where: { $0.name == "bot" })?.value, !bot.isEmpty {
-      let listen = items.contains { $0.name == "listen" && $0.value == "1" }
+      let listen = allowListen && items.contains { $0.name == "listen" && $0.value == "1" }
       let routine = items.first(where: { $0.name == "routine" })?.value.flatMap { $0.isEmpty ? nil : $0 }
       var query = [URLQueryItem(name: "bot", value: bot)]
       if let routine { query.append(URLQueryItem(name: "routine", value: routine)) }

@@ -241,8 +241,9 @@ fields (`version: 1`, `title`, `html`), max 100,000 UTF-16 code units:
 Views must be self-contained (inline HTML/CSS/JS/SVG/data URLs; no external resources, app API,
 cookies, storage, or server action bridge). Host CSS variables: `--background`, `--foreground`,
 `--muted-foreground`, `--card`, `--border`, `--primary`, `--primary-foreground`, `--radius`.
-Height grows from 80 to 1,600 px (avoid `100vh`), with **Reset view** and **View source**. Keep a
-plain-text summary outside the fence for notifications.
+Nothing runs until the reader taps **Run view**; **View source** works before that. Height then grows
+from 80 to 1,600 px (avoid `100vh`), with **Reset view**. Keep a plain-text summary outside the
+fence for notifications.
 
 Web renders in an opaque sandbox inside `/inline-ui` allowing only `about:` child frames; iOS
 uses a nonpersistent `WKWebView` with the same nested sandbox and cancels external navigations.

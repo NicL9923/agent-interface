@@ -34,16 +34,23 @@ import XCTest
     XCTAssertEqual(app.buttons["talkButton"].label, "Talk live with Ranch hand")
   }
 
-  func testTalkLinkStartsLiveTalkFromHome() {
+  func testTalkControlStartsLiveTalk() {
+    let app = XCUIApplication.fixture(values: ["TALK_CONTROL": "ranch"])
+    XCTAssertTrue(element(app, "talkCaptions").wait(until: "label CONTAINS %@", "The north gate is closed."), app.debugDescription)
+    XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop recording")).firstMatch.exists,
+      "With live Talk the control talks instead of recording")
+  }
+
+  func testTalkLinkFromOutsideOnlyOpensTheChat() {
     let app = launch()
     XCTAssertTrue(app.textViews["messageComposer"].waitForExistence(timeout: 15))
     let back = app.navigationBars.buttons.matching(identifier: "Your assistants").firstMatch
     if back.exists { back.tap() } else { app.navigationBars.buttons.firstMatch.tap() }
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 5))
     app.open(DeepLinkFixture.talk("ranch"))
-    XCTAssertTrue(element(app, "talkCaptions").wait(until: "label CONTAINS %@", "The north gate is closed."), app.debugDescription)
-    XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop recording")).firstMatch.exists,
-      "With live Talk the control talks instead of recording")
+    XCTAssertTrue(app.textViews["messageComposer"].waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertTrue(app.buttons["talkButton"].wait(until: "enabled == true"))
+    XCTAssertFalse(element(app, "talkStatus").waitForExistence(timeout: 3), "A link from outside never starts the microphone")
   }
 
   func testUnavailableTalkSaysWhyWithoutStarting() {

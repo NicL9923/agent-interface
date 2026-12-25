@@ -53,9 +53,24 @@ struct InlineUiView: View {
   /// Whether the view has measured itself once. Until then a calm placeholder covers it, so the transcript never shows a
   /// blank frame that then jumps to the content's height.
   @State private var ready = false
+  /// The view a person chose to run. Another document in the same place waits for its own tap.
+  @State private var started: InlineDocument?
+  private var running: Bool { started == document }
+  @AccessibilityFocusState private var titleFocused: Bool
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      if failed {
+      if !running {
+        VStack(alignment: .leading, spacing: 10) {
+          Text("This interactive view runs code from the reply, which can reach the internet.")
+            .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+          Button("Run view") { run() }
+            .buttonStyle(.accentProminent).accessibilityIdentifier("inlineUiRun")
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.line))
+      } else if failed {
         Text("This view couldn't load. Try resetting it or inspect its source.").font(.caption)
       } else {
         InlineWebView(document: document, dark: scheme == .dark, failed: $failed, onSize: resize, onDraft: handleDraft)
@@ -76,14 +91,17 @@ struct InlineUiView: View {
       }
       HStack(spacing: 12) {
         Text("\(document.title) · Generated view").font(.caption).foregroundStyle(Palette.secondaryText)
+          .accessibilityFocused($titleFocused)
         Spacer()
-        Button { expanded = true } label: {
-          Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
-            .frame(minHeight: 44).contentShape(Rectangle())
-        }.font(.caption).accessibilityIdentifier("inlineUiExpand")
-        Button { reset() } label: {
-          Text("Reset view").frame(minHeight: 44).contentShape(Rectangle())
-        }.font(.caption)
+        if running {
+          Button { expanded = true } label: {
+            Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+              .frame(minHeight: 44).contentShape(Rectangle())
+          }.font(.caption).accessibilityIdentifier("inlineUiExpand")
+          Button { reset() } label: {
+            Text("Reset view").frame(minHeight: 44).contentShape(Rectangle())
+          }.font(.caption)
+        }
       }
       DisclosureGroup(isExpanded: $source) {
         VStack(alignment: .leading, spacing: 8) {
@@ -107,10 +125,15 @@ struct InlineUiView: View {
       try? await Task.sleep(for: .seconds(2))
       if !Task.isCancelled { copiedSource = false }
     }
+    .onChange(of: document) { expanded = false }
     .sheet(isPresented: $expanded) {
       NavigationStack {
-        InlineWebView(document: document, dark: scheme == .dark, failed: $failed, fullscreen: true, onDraft: handleDraft)
-          .id(document).id(generation)
+        Group {
+          if running {
+            InlineWebView(document: document, dark: scheme == .dark, failed: $failed, fullscreen: true, onDraft: handleDraft)
+              .id(document).id(generation)
+          }
+        }
           .navigationTitle(document.title)
           .navigationBarTitleDisplayMode(.inline)
           .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { expanded = false } } }
@@ -129,6 +152,12 @@ struct InlineUiView: View {
   }
   private func reveal() {
     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { ready = true }
+  }
+  private func run() {
+    reset()
+    started = document
+    // The button goes away, so VoiceOver moves to what the view is called.
+    titleFocused = true
   }
   private func reset() {
     height = Self.initialHeight

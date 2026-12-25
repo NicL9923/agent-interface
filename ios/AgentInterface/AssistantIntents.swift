@@ -593,12 +593,18 @@ struct WildBotsShortcuts: AppShortcutsProvider {
 }
 
 extension NotificationController {
-  /// Opens a widget, notification, Quick Action, Spotlight or Shortcuts link, the one way every outside entry reaches a screen.
+  /// Opens a link that iOS hands the app. Any app, web page or QR code can make one, so it never starts the microphone.
+  func openFromOutside(_ url: URL) async {
+    guard let path = DeepLink.relativePath(for: url) else { return }
+    pendingURL = path
+    await openPendingConversation()
+  }
+  /// Opens a link made in WildBots: a control, Quick Action, Spotlight result or Shortcut.
   /// `at` is when the link was asked for, which a link handed over from the widget extension keeps.
   func open(_ url: URL, at: Date = Date()) async {
-    guard let path = DeepLink.relativePath(for: url) else { return }
-    if path.hasSuffix("&listen=1") { listenLinkAt = at }
+    guard let path = DeepLink.relativePath(for: url, allowListen: true) else { return }
     pendingURL = path
+    if path.hasSuffix("&listen=1") { listenLinkAt = at }
     await openPendingConversation()
   }
   /// Hands a question to the store, or keeps it until the store exists, as when Siri launched the app.
