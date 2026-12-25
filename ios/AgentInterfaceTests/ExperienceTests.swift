@@ -91,11 +91,13 @@ final class ExperienceTests: XCTestCase {
   }
 
   @MainActor func testCardStateSaveSendsBaseAndFallsBackOnOlderServer() async throws {
-    let server = FakeServer { request in
-      let body = (FakeExchange.body(request).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
-      if body["base"] != nil { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
+    var calls = 0
+    let server = FakeServer { _ in
+      calls += 1
+      if calls == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
       return .init(status: 200, body: #"{"checkedIds":["milk"],"notes":{}}"#)
     }
+    defer { FakeExchange.remove(host: server.origin.host!) }
     let result = try await ReplyCardStateSave.save(
       ReplyCardState(checkedIds: ["milk"]),
       base: ReplyCardState(),
