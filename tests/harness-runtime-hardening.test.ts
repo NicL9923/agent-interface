@@ -4,14 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { redactAgents, Roster } from "../src/server/bot-access.js";
 import { fileSigner } from "../src/server/file-signer.js";
-import type {
-  HarnessDriver,
-  HarnessEvent,
-  HarnessMcpServerSpec,
-  HarnessSession,
-  HarnessSessionSpec,
-  HarnessTurnInput,
-} from "../src/server/harness/driver.js";
+import type { HarnessMcpServerSpec, HarnessSessionSpec } from "../src/server/harness/driver.js";
 import { createLaunchPolicy } from "../src/server/harness/launch-policy.js";
 import { createMaintenanceScheduler } from "../src/server/harness/maintenance.js";
 import { createNativeVaultService } from "../src/server/harness/native-vault.js";
@@ -28,104 +21,12 @@ import {
 } from "../src/server/harness/turn-engine.js";
 import { createWorkspaceFileStore } from "../src/server/harness/workspace-files.js";
 import { Store } from "../src/server/store.js";
-
-class MockSession implements HarnessSession {
-  private listener?: (event: HarnessEvent) => void;
-  readonly turns: HarnessTurnInput[] = [];
-  closed = false;
-  interrupted = false;
-  providerSessionId: string;
-  beforeClose?: () => Promise<void>;
-  onStartTurn?: (input: HarnessTurnInput, session: MockSession) => Promise<void> | void;
-  onInterrupt?: (turnId?: string) => Promise<void> | void;
-
-  constructor(
-    readonly id: string,
-    readonly spec: HarnessSessionSpec,
-    providerSessionId?: string,
-  ) {
-    this.providerSessionId = providerSessionId ?? spec.resumeSessionId ?? `prov-${id}`;
-  }
-
-  events(listener: (event: HarnessEvent) => void) {
-    this.listener = listener;
-    listener({ type: "session.ready", providerSessionId: this.providerSessionId });
-    return () => {
-      this.listener = undefined;
-    };
-  }
-
-  emit(event: HarnessEvent) {
-    this.listener?.(event);
-  }
-
-  async startTurn(input: HarnessTurnInput) {
-    this.turns.push(input);
-    this.emit({ type: "turn.started", turnId: input.turnId });
-    await this.onStartTurn?.(input, this);
-  }
-
-  async steer(input: HarnessTurnInput) {
-    this.turns.push(input);
-  }
-
-  async answerQuestion() {}
-
-  async interrupt(turnId?: string) {
-    this.interrupted = true;
-    await this.onInterrupt?.(turnId);
-  }
-
-  async close() {
-    await this.beforeClose?.();
-    this.closed = true;
-  }
-}
-
-class MockDriver implements HarnessDriver {
-  readonly displayName: string;
-  readonly capabilities = {
-    nativeSteering: true,
-    resumable: true,
-    supportsMcp: true,
-    supportsImages: true,
-    supportsReasoning: true,
-    supportsSpeed: true,
-  };
-  readonly opened: MockSession[] = [];
-  onOpen?: (spec: HarnessSessionSpec) => Promise<MockSession> | MockSession;
-
-  constructor(readonly id: "codex" | "claude-code" = "codex") {
-    this.displayName = id;
-  }
-
-  async probe() {
-    return { available: true };
-  }
-
-  async listModels() {
-    return [
-      {
-        id: this.id === "codex" ? "openai" : "anthropic",
-        name: this.displayName,
-        authenticated: true,
-        models: [
-          {
-            id: this.id === "codex" ? "gpt-5.4" : "claude-sonnet-4-6",
-            name: this.id === "codex" ? "GPT-5.4" : "Claude Sonnet 4.6",
-            available: true,
-          },
-        ],
-      },
-    ];
-  }
-
-  async openSession(spec: HarnessSessionSpec) {
-    const session = this.onOpen ? await this.onOpen(spec) : new MockSession(spec.sessionKey, spec);
-    this.opened.push(session);
-    return session;
-  }
-}
+import {
+  createMockHarnessEnv,
+  MockDriver,
+  MockSession,
+  type MockHarnessEnvOptions,
+} from "./helpers/mock-harness.js";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -133,82 +34,21 @@ afterEach(async () => {
 });
 
 function createEnv(
-  options: {
-    backgroundMaintenance?: boolean;
-    idleSessionTtlMs?: number;
-    now?: () => number;
-    fallback?: { harness: "claude-code"; model: string; provider: string; credentialId?: string };
-    fallbackCooldownMs?: number;
-    defaultMcpServers?: (bot: { id: string }) => HarnessMcpServerSpec[];
-    sharedOsUser?: string;
-    memberOsUsers?: Record<string, string>;
-    grantAcl?: (path: string, user: string, permissions: string) => Promise<void>;
-    onTurnUsage?: (entry: {
-      botId: string;
-      runId?: string | null;
-      model?: string | null;
-      inputTokens: number;
-      outputTokens: number;
-      contextTokens?: number | null;
-      contextWindow?: number | null;
-    }) => void;
-  } = {},
+  options: Omit<
+    MockHarnessEnvOptions,
+    "tempPrefix" | "withModels" | "seedUsers" | "seedFallbackCredential" | "store" | "workspaceRoot"
+  > = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), "wildbots-runtime-hardening-"));
-  const store = new Store(":memory:");
-  const files = fileSigner(store.files.fileKeys());
-  const codex = new MockDriver("codex");
-  const claude = new MockDriver("claude-code");
-  const runtime = createHarnessRuntime({
-    store,
-    drivers: { codex, "claude-code": claude },
-    workspaceRoot: dir,
-    files,
-    backgroundMaintenance: options.backgroundMaintenance ?? false,
-    idleSessionTtlMs: options.idleSessionTtlMs ?? 60_000,
-    now: options.now,
-    fallback: options.fallback,
-    fallbackCooldownMs: options.fallbackCooldownMs,
-    defaultMcpServers: options.defaultMcpServers,
-    sharedOsUser: options.sharedOsUser,
-    memberOsUsers: options.memberOsUsers,
-    grantAcl: options.grantAcl,
-    onTurnUsage: options.onTurnUsage,
+  return createMockHarnessEnv(cleanups, {
+    tempPrefix: "wildbots-runtime-hardening-",
+    withModels: true,
+    seedUsers: [
+      { id: "alice", name: "Alice", email: "alice@example.net" },
+      { id: "bob", name: "Bob", email: "bob@example.net" },
+    ],
+    seedFallbackCredential: true,
+    ...options,
   });
-
-  store.accounts.user({ id: "alice", name: "Alice", email: "alice@example.net" });
-  store.accounts.user({ id: "bob", name: "Bob", email: "bob@example.net" });
-  store.managedBots.upsertCredential({
-    id: "codex-cred",
-    label: "Codex Subscription",
-    vendor: "openai",
-    kind: "subscription",
-    source: "cli_login",
-    ownerId: "alice",
-    allowedHarnesses: ["codex"],
-  });
-  store.managedBots.upsertCredential({
-    id: "claude-fallback-cred",
-    label: "Claude Household Key",
-    vendor: "anthropic",
-    kind: "api_key",
-    source: "stored_key",
-    allowedHarnesses: ["claude-code"],
-  });
-  store.secrets.setSecret(
-    { kind: "household", id: "" },
-    "provider_key:claude-fallback-cred",
-    "sk-ant-test-fallback-key",
-    "alice",
-  );
-
-  cleanups.push(async () => {
-    await runtime.close().catch(() => {});
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  return { dir, store, files, codex, claude, runtime };
 }
 
 async function createBot(
@@ -965,6 +805,7 @@ describe("persistent session continuity", () => {
     await vi.waitFor(() => expect(codex2.opened[0]?.turns).toHaveLength(1));
     const resumed = codex2.opened[0]!;
     expect(resumed.spec.resumeSessionId).toBe(s1.providerSessionId);
+    expect(resumed.turns[0]!.text).toContain("Messages logged while this session was inactive");
     expect(resumed.turns[0]!.text).toContain("Pipe heater tripped at 26F.");
     expect(resumed.turns[0]!.text).not.toContain("Barn doors are latched.");
     resumed.emit({ type: "turn.completed", turnId: r2.runId!, text: "Yes." });
