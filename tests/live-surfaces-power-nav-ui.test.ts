@@ -66,18 +66,6 @@ beforeEach(() => {
   vi.mocked(write).mockReset();
   mocks.desktops.splice(0);
   stubMatchMedia(false);
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value(this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value(this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
 });
 
 describe("ActionConfirmationCard, StatusDock jump-to-card, and lingering settled receipt", () => {

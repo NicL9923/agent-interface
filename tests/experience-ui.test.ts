@@ -32,17 +32,6 @@ beforeEach(() => {
     configurable: true,
     value: vi.fn(),
   });
-  for (const [name, open] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const) {
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = open;
-      },
-    });
-  }
   stubImmediateFrames();
 
   ({ container, root } = mountRoot());

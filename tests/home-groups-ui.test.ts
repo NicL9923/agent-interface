@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -53,25 +54,7 @@ const quiet: GroupRoom = {
   members: [member("ranch", "Ranch hand"), member("garden", "Garden planner")],
 };
 let root: Root, container: HTMLDivElement, boot: Bootstrap, catalog: GroupCatalog;
-const capabilities = Object.fromEntries(
-  [
-    "chat",
-    "steering",
-    "approvals",
-    "uploads",
-    "generatedFiles",
-    "botConfiguration",
-    "tools",
-    "skills",
-    "routines",
-    "durableEvents",
-    "idempotency",
-    "imageGeneration",
-    "stop",
-    "portraitGeneration",
-    "avatarMetadata",
-  ].map((key) => [key, { supported: true }]),
-) as Bootstrap["capabilities"];
+const capabilities = allCapabilities();
 const bots = ["ranch", "kitchen", "garden"].map((id) => ({
   id,
   name: id === "ranch" ? "Ranch hand" : id === "kitchen" ? "Kitchen companion" : "Garden planner",
@@ -101,12 +84,6 @@ beforeEach(() => {
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   stubMatchMedia(reducedMotionOnly);
-  HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
-    this.setAttribute("open", "");
-  };
-  HTMLDialogElement.prototype.close = function (this: HTMLDialogElement) {
-    this.removeAttribute("open");
-  };
   history.replaceState(null, "", "/");
   boot = {
     user: { id: "one", name: "One", email: "one@example.test" },

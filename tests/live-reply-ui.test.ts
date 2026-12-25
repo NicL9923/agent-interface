@@ -75,17 +75,6 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", FakeEventSource);
   stubMatchMedia();
   // Browser APIs jsdom lacks, which the real Avatar uses.
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
   // jsdom has no layout. The Quote button measures a selection in a reply.
   if (!Reflect.has(Range.prototype, "getBoundingClientRect"))
     Range.prototype.getBoundingClientRect = () => new DOMRect();

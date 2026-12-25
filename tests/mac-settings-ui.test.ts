@@ -30,18 +30,6 @@ const mac = (overrides: Partial<LinkedMac>): LinkedMac => ({
 const listed = (devices: LinkedMac[]): LinkedMacs => ({ available: true, devices });
 
 beforeEach(() => {
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   vi.mocked(api).mockReset();
   vi.mocked(write).mockReset();
 });

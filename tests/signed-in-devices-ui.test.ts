@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, write } from "../src/client-api";
 import SignedInDevicesPanel from "../src/components/SignedInDevicesPanel";
 import type { SignedInDevice } from "../src/shared/sessions";
-import { button, click, mountRoot, stubNativeDialogs } from "./ui-harness";
+import { button, click, mountRoot } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest({
@@ -31,7 +31,6 @@ let refuse: ApiError | undefined;
 const sent: string[] = [];
 
 beforeEach(() => {
-  stubNativeDialogs();
   devices = [laptop, phone];
   refuse = undefined;
   sent.length = 0;

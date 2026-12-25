@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -44,25 +45,7 @@ const bootstrap: Bootstrap = {
   household: [],
   preferences: { ...defaultPreferences, startPage: "assistant" },
   bots: [{ id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" }],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "test",
   formKey: "form-key-one",
@@ -3337,20 +3320,7 @@ describe("reply file chips", () => {
     mime: "image/png",
     url: `/api/files/${id}`,
   });
-  beforeEach(() => {
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, "close", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
-  });
+  beforeEach(() => {});
   const chips = () => [...container.querySelectorAll<HTMLButtonElement>(".reply-file")];
   const scrolled: string[] = [];
   beforeEach(() => {

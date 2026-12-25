@@ -64,8 +64,6 @@ beforeEach(() => {
   vi.mocked(write).mockReset();
   vi.useFakeTimers();
   ({ container, root } = mountRoot());
-  HTMLDialogElement.prototype.showModal = vi.fn();
-  HTMLDialogElement.prototype.close = vi.fn();
   events = [];
   state = {
     room,
@@ -258,12 +256,6 @@ it("refuses notes over the server's byte limit and settings while disconnected",
 });
 
 it("keeps a private roster edit unsaved until the household history warning is confirmed", async () => {
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
   const bootstrap = boot("simple");
   bootstrap.bots.push({
     id: "personal",
@@ -353,12 +345,6 @@ it("keeps a private roster edit unsaved until the household history warning is c
 });
 
 it("asks before discarding unsaved edits in Group settings on Escape, Close, and Cancel, and closes immediately when unchanged", async () => {
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
   await render();
   await click("Group settings");
   // Unchanged form closes immediately.
@@ -406,12 +392,6 @@ it("asks before discarding unsaved edits in Group settings on Escape, Close, and
 });
 
 it("asks before discarding typed text in ChannelCreateDialog on Escape, Close, and Cancel, and closes immediately when unchanged", async () => {
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
   const main = {
     id: "ranch",
     name: "Ranch hand",
@@ -472,12 +452,6 @@ it("asks before discarding typed text in ChannelCreateDialog on Escape, Close, a
 });
 
 it("focuses Keep group when archiving and returns focus to Archive group on keep", async () => {
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
   await act(async () =>
     root.render(
       createElement(GroupRoomView, {

@@ -9,13 +9,9 @@ import { GROUPS_EVENT } from "../src/app/use-session";
 import { openManagedStream, request } from "../src/client-api";
 import type { SavedConversation } from "../src/app/storage";
 import type { ActionConfirmation } from "../src/shared/confirmations";
-import {
-  defaultPreferences,
-  type AttentionRequest,
-  type Bootstrap,
-  type Bot,
-} from "../src/shared/types";
+import type { AttentionRequest, Bootstrap, Bot } from "../src/shared/types";
 import { button, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
+import { conversationProps } from "./helpers/chat-props";
 
 vi.mock("../src/client-api", async (original) => ({
   ...(await original<typeof import("../src/client-api")>()),
@@ -104,30 +100,6 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
       model: "m",
       activity: "idle",
     };
-    const boot: Bootstrap = {
-      user: { id: "one", name: "One", email: "one@example.test" },
-      household: [],
-      preferences: { ...defaultPreferences },
-      bots: [bot],
-      capabilities: {
-        chat: { supported: true },
-        steering: { supported: true },
-        queueManagement: { supported: true },
-        uploads: { supported: true },
-        generatedFiles: { supported: true },
-        botConfiguration: { supported: true },
-        skills: { supported: true },
-        routines: { supported: true },
-        durableEvents: { supported: true },
-        idempotency: { supported: true },
-        imageGeneration: { supported: true },
-        stop: { supported: true },
-        avatarMetadata: { supported: true },
-        liveVoice: { supported: true },
-      },
-      connection: { connected: true },
-      csrfToken: "csrf",
-    };
     const conv: SavedConversation = {
       botId: bot.id,
       sessionId: "s-1",
@@ -141,63 +113,16 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     const ui = mountRoot();
     const renderConversation = (connectionLost: boolean) =>
       ui.render(
-        createElement(Conversation, {
-          boot,
-          selected: bot,
-          botId: bot.id,
-          conversation: conv,
-          canonical: conv,
-          ownRows: new Set<string>(),
-          echo: null,
-          state: "idle",
-          showActivity: false,
-          avatarState: "idle",
-          connectionLost,
-          connectionShown: connectionLost,
-          offline: connectionLost,
-          appUnavailable: false,
-          checkingConnection: false,
-          reconnect: vi.fn(async () => {}),
-          error: "",
-          setError: vi.fn(),
-          notifications: {
-            supported: false,
-            permission: "default",
-            subscribed: false,
-            busy: false,
-            error: "",
-            notice: "",
-            dismissed: true,
-            enable: vi.fn(async () => {}),
-            disable: vi.fn(async () => {}),
-            dismiss: vi.fn(),
-            test: vi.fn(async () => {}),
-          } as never,
-          scroll: { current: null },
-          endSpace: { current: null },
-          content: () => {},
-          history: {
-            complete: true,
-            earlier: false,
-            loading: false,
-            failed: false,
-            atLatest: true,
-            atAttention: false,
-            unseen: 0,
-            loadEarlier: vi.fn(),
-            jumpToLatest: vi.fn(),
-            refresh: vi.fn(),
-            openMessage: vi.fn(async () => true),
-          } as never,
-          reply: null,
-          onScroll: vi.fn(),
-          onCreate: vi.fn(),
-          onDraft: vi.fn(() => 0),
-          onRoutineResults: vi.fn(),
-          onHideRoutineRuns: vi.fn(),
-          startFormSend: vi.fn(),
-          settleFormSend: vi.fn(),
-        }),
+        createElement(
+          Conversation,
+          conversationProps({
+            selected: bot,
+            conversation: conv,
+            connectionLost,
+            connectionShown: connectionLost,
+            offline: connectionLost,
+          }),
+        ),
       );
 
     await renderConversation(true);

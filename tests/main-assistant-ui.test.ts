@@ -52,18 +52,6 @@ const ranch: Bot = { id: "ranch", name: "Ranch Hand", model: "m", shared: true, 
 const legacy: Bot = { id: "legacy", name: "Legacy", model: "m", shared: false, activity: "idle" };
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   ({ container, root } = mountRoot());
   boot = {
     user: { id: "mom", name: "Mom", email: "m@example.test" },

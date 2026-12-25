@@ -8,26 +8,12 @@ import type { SavedConversation } from "../src/app/storage";
 import type { Draft } from "../src/app/storage";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
 import { advance, mountRoot, stubMatchMedia, type Mount } from "./ui-harness";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
+import { composerProps, conversationProps } from "./helpers/chat-props";
 
 let mount: Mount;
 
-const baseCapabilities = Object.fromEntries(
-  [
-    "chat",
-    "steering",
-    "approvals",
-    "uploads",
-    "generatedFiles",
-    "botConfiguration",
-    "tools",
-    "skills",
-    "routines",
-    "durableEvents",
-    "idempotency",
-    "stop",
-    "queueManagement",
-  ].map((key) => [key, { supported: true }]),
-) as Bootstrap["capabilities"];
+const baseCapabilities = allCapabilities({ queueManagement: { supported: true } });
 
 const makeBoot = (overrides?: Partial<Bootstrap>): Bootstrap => ({
   user: { id: "u1", name: "User", email: "user@example.test" },
@@ -76,37 +62,18 @@ describe("Composer Stop + Send side-by-side controls (#1)", () => {
   } = {}) {
     const initialDraft: Draft = { botId: bot.id, text, attachments: [] };
     return mount.render(
-      createElement(Composer, {
-        boot,
-        selected: bot,
-        botId: bot.id,
-        prompts: [],
-        state: active ? "working" : "idle",
-        active,
-        connectionLost: false,
-        connectionShown: false,
-        draft: initialDraft,
-        setDraft: vi.fn(),
-        draftReady: true,
-        uploads: [],
-        refusals: [],
-        dismissRefusals: vi.fn(),
-        previews: {},
-        uploading: false,
-        upload: vi.fn(),
-        retryUpload: vi.fn(),
-        cancelUpload: vi.fn(),
-        pending: null,
-        receipt: null,
-        sending,
-        send: vi.fn(async () => {}),
-        retry: vi.fn(),
-        discard: vi.fn(),
-        reviewed: false,
-        setReviewed: vi.fn(),
-        stopping: false,
-        onStop,
-      }),
+      createElement(
+        Composer,
+        composerProps({
+          boot,
+          selected: bot,
+          state: active ? "working" : "idle",
+          active,
+          draft: initialDraft,
+          sending,
+          onStop,
+        }),
+      ),
     );
   }
 
@@ -222,69 +189,21 @@ describe("WorkTape step inspection in Conversation (#2)", () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
     const conv = makeConversation(includeToolMessage);
-    const scrollRef = { current: null as HTMLDivElement | null };
-    const endSpaceRef = { current: null as HTMLDivElement | null };
     const boot = makeBoot({
       preferences: { ...defaultPreferences, presentation },
     });
     await mount.render(
-      createElement(Conversation, {
-        boot,
-        selected: scoutBot,
-        botId: scoutBot.id,
-        conversation: conv,
-        canonical: conv,
-        ownRows: new Set<string>(),
-        echo: null,
-        state: "working",
-        showActivity: true,
-        avatarState: "working",
-        connectionLost: false,
-        connectionShown: false,
-        offline: false,
-        appUnavailable: false,
-        checkingConnection: false,
-        reconnect: vi.fn(async () => {}),
-        error: "",
-        setError: vi.fn(),
-        notifications: {
-          supported: false,
-          permission: "default",
-          subscribed: false,
-          busy: false,
-          error: "",
-          notice: "",
-          dismissed: true,
-          enable: vi.fn(async () => {}),
-          disable: vi.fn(async () => {}),
-          dismiss: vi.fn(),
-          test: vi.fn(async () => {}),
-        } as never,
-        scroll: scrollRef,
-        endSpace: endSpaceRef,
-        content: () => {},
-        history: {
-          complete: true,
-          earlier: false,
-          loading: false,
-          failed: false,
-          atLatest: true,
-          atAttention: false,
-          unseen: 0,
-          loadEarlier: vi.fn(),
-          jumpToLatest: vi.fn(),
-          refresh: vi.fn(),
-          openMessage: vi.fn(async () => true),
-        } as never,
-        reply: null,
-        onScroll: vi.fn(),
-        onCreate: vi.fn(),
-        onDraft: vi.fn(() => 0),
-        onRoutineResults: vi.fn(),
-        onHideRoutineRuns: vi.fn(),
-        startFormSend: vi.fn(),
-        settleFormSend: vi.fn(),
-      }),
+      createElement(
+        Conversation,
+        conversationProps({
+          boot,
+          selected: scoutBot,
+          conversation: conv,
+          state: "working",
+          showActivity: true,
+          avatarState: "working",
+        }),
+      ),
     );
     return { scrollIntoView };
   }
@@ -330,69 +249,21 @@ describe("WorkTape step inspection in Conversation (#2)", () => {
       ...conv.toolCalls!,
       { id: "tc-unrendered", name: "terminal", status: "running" },
     ];
-    const scrollRef = { current: null as HTMLDivElement | null };
-    const endSpaceRef = { current: null as HTMLDivElement | null };
     const boot = makeBoot({
       preferences: { ...defaultPreferences, presentation: "simple" },
     });
     await mount.render(
-      createElement(Conversation, {
-        boot,
-        selected: scoutBot,
-        botId: scoutBot.id,
-        conversation: conv,
-        canonical: conv,
-        ownRows: new Set<string>(),
-        echo: null,
-        state: "working",
-        showActivity: true,
-        avatarState: "working",
-        connectionLost: false,
-        connectionShown: false,
-        offline: false,
-        appUnavailable: false,
-        checkingConnection: false,
-        reconnect: vi.fn(async () => {}),
-        error: "",
-        setError: vi.fn(),
-        notifications: {
-          supported: false,
-          permission: "default",
-          subscribed: false,
-          busy: false,
-          error: "",
-          notice: "",
-          dismissed: true,
-          enable: vi.fn(async () => {}),
-          disable: vi.fn(async () => {}),
-          dismiss: vi.fn(),
-          test: vi.fn(async () => {}),
-        } as never,
-        scroll: scrollRef,
-        endSpace: endSpaceRef,
-        content: () => {},
-        history: {
-          complete: true,
-          earlier: false,
-          loading: false,
-          failed: false,
-          atLatest: true,
-          atAttention: false,
-          unseen: 0,
-          loadEarlier: vi.fn(),
-          jumpToLatest: vi.fn(),
-          refresh: vi.fn(),
-          openMessage: vi.fn(async () => true),
-        } as never,
-        reply: null,
-        onScroll: vi.fn(),
-        onCreate: vi.fn(),
-        onDraft: vi.fn(() => 0),
-        onRoutineResults: vi.fn(),
-        onHideRoutineRuns: vi.fn(),
-        startFormSend: vi.fn(),
-        settleFormSend: vi.fn(),
-      }),
+      createElement(
+        Conversation,
+        conversationProps({
+          boot,
+          selected: scoutBot,
+          conversation: conv,
+          state: "working",
+          showActivity: true,
+          avatarState: "working",
+        }),
+      ),
     );
 
     const turnWork = mount.container.querySelector<HTMLDetailsElement>("details.turn-work")!;

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -25,25 +26,7 @@ const bootstrap: Bootstrap = {
     { id: "home", name: "Home", shared: true, model: "test", activity: "idle" },
     { id: "ranch", name: "Ranch Hand", shared: true, model: "test", activity: "idle" },
   ],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "csrf",
 };
@@ -88,27 +71,6 @@ beforeEach(async () => {
   stubMatchMedia();
   // Browser APIs jsdom lacks, which the real app uses: SVG geometry for the avatar's shape,
   // visibility to pause it offscreen, and modal dialogs.
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-  for (const [name, opened] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const)
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = opened;
-      },
-    });
   Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: workers });
   workers.controller = controller;
   history.replaceState(null, "", "/?bot=home");

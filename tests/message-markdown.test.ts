@@ -1115,17 +1115,6 @@ describe("streaming placeholders, code block upgrades, breaks, and first-party i
   });
 
   it("renders first-party /api/files/ Markdown images as thumbnails opening an in-app lightbox", async () => {
-    for (const [name, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const) {
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value(this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
-    }
     await render(
       "![Pasture photo](/api/files/pasture-1) and ![External](https://cdn.example.test/a.png)",
     );

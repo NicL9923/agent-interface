@@ -11,15 +11,7 @@ import { ChannelCreateDialog } from "../src/components/ChannelCreateDialog";
 import type { ReminderList } from "../src/shared/reminders";
 import type { TodayOverview } from "../src/shared/experience";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
-import {
-  advance,
-  button,
-  click,
-  mountRoot,
-  stubNativeDialogs,
-  stubImmediateFrames,
-  typeInto,
-} from "./ui-harness";
+import { advance, button, click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest(
@@ -37,7 +29,6 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.mocked(api).mockReset();
   vi.mocked(write).mockReset();
-  stubNativeDialogs();
   stubImmediateFrames();
   ({ container, root } = mountRoot());
 });

@@ -7,7 +7,7 @@ import { VoiceControls } from "../src/components/VoiceControls.js";
 import { createDictation } from "../src/components/dictation";
 import { STOP_SPEECH } from "../src/shared/voice.js";
 import type { VoiceState } from "../src/shared/voice.js";
-import { mountRoot, typeInto, stubNativeDialogs } from "./ui-harness";
+import { mountRoot, typeInto } from "./ui-harness";
 import { BrainDumpDialog } from "../src/components/BrainDumpDialog";
 import { hasUnsyncedContent, forgetAccountContent } from "../src/app/storage";
 const requestApi = vi.hoisted(() => vi.fn());
@@ -99,7 +99,6 @@ async function click(label: string) {
   await act(async () => button.click());
 }
 it("protects Brain dump notes through dictation failure, retry and the owning account's sign-out", async () => {
-  stubNativeDialogs();
   const onClose = vi.fn();
   await act(async () =>
     root.render(

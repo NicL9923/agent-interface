@@ -14,6 +14,7 @@ import type { SavedConversation } from "../src/app/storage";
 import type { Bootstrap, FileRef, Message } from "../src/shared/types";
 import { advance, mountRoot, stubMatchMedia } from "./ui-harness";
 import type { Mount } from "./ui-harness";
+import { conversationProps } from "./helpers/chat-props";
 
 describe("transcript-dates pure helpers", () => {
   const local = (y: number, m: number, d: number, h = 12, min = 0) =>
@@ -102,17 +103,6 @@ describe("Conversation dividers, 1:1 user Markdown, image lightbox, and Artifact
   beforeEach(() => {
     vi.useFakeTimers({ now: new Date(2026, 10, 10, 18, 0, 0).getTime() });
     stubMatchMedia(false);
-    for (const [name, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const) {
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value(this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
-    }
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -123,50 +113,28 @@ describe("Conversation dividers, 1:1 user Markdown, image lightbox, and Artifact
   });
 
   function renderConversation(conversation: SavedConversation, extra: Partial<Props> = {}) {
-    const scroll = createRef<HTMLDivElement>();
-    const endSpace = createRef<HTMLDivElement>();
     return mount.render(
-      createElement(Conversation, {
-        boot,
-        selected: bot,
-        botId: conversation.botId,
-        conversation,
-        canonical: conversation,
-        ownRows: new Set<string>(),
-        echo: null,
-        state: "idle",
-        showActivity: false,
-        avatarState: "idle",
-        connectionLost: false,
-        connectionShown: false,
-        offline: false,
-        appUnavailable: false,
-        checkingConnection: false,
-        reconnect: async () => {},
-        error: "",
-        setError: () => {},
-        notifications: { prompt: false } as Props["notifications"],
-        scroll,
-        endSpace,
-        content: () => {},
-        history: {
-          earlier: false,
-          complete: true,
-          atLatest: true,
-          atAttention: null,
-          unseen: 0,
-          openMessage: vi.fn(),
-        } as unknown as Props["history"],
-        reply: null,
-        onScroll: () => {},
-        onCreate: () => {},
-        onDraft: () => 0,
-        onRoutineResults: () => {},
-        onHideRoutineRuns: () => {},
-        startFormSend: () => () => {},
-        settleFormSend: () => {},
-        ...extra,
-      }),
+      createElement(
+        Conversation,
+        conversationProps({
+          boot,
+          selected: bot,
+          botId: conversation.botId,
+          conversation,
+          notifications: { prompt: false } as Props["notifications"],
+          scroll: createRef<HTMLDivElement>(),
+          endSpace: createRef<HTMLDivElement>(),
+          history: {
+            earlier: false,
+            complete: true,
+            atLatest: true,
+            atAttention: null,
+            unseen: 0,
+            openMessage: vi.fn(),
+          } as unknown as Props["history"],
+          ...extra,
+        }),
+      ),
     );
   }
 

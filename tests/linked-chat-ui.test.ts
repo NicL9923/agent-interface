@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -24,25 +25,7 @@ const bootstrap: Bootstrap = {
     { id: "home", name: "Home", shared: true, model: "test", activity: "idle" },
     { id: "ranch", name: "Ranch Hand", shared: true, model: "test", activity: "idle" },
   ],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "csrf",
 };
@@ -118,17 +101,6 @@ beforeEach(() => {
   stubMatchMedia();
   // Browser APIs jsdom lacks, which the real Avatar uses: SVG geometry to animate its shape, and
   // visibility to pause offscreen.
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
   calls = [];
   unexpected = [];
   bootstrapReplies = [];
@@ -472,16 +444,6 @@ describe("what this browser remembers about its sign-in", () => {
   });
 
   it("is forgotten when the person signs out", async () => {
-    for (const [name, opened] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = opened;
-        },
-      });
     saveHint({ until: NOW + 60_000, user: "one", bots: ["home"] });
     await open("/");
     await answerBootstrap(bootstrap);

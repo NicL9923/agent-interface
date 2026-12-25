@@ -58,17 +58,6 @@ beforeEach(() => {
   stubMatchMedia(reducedMotionOnly);
   writeText.mockReset().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-  for (const [name, open] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const) {
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = open;
-      },
-    });
-  }
 });
 
 // tests/setup-ui.ts unmounts React, flushes one frame, and restores real timers in afterEach.

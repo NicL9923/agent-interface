@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
@@ -41,25 +42,7 @@ const bootstrap: Bootstrap = {
   household: [],
   preferences: { ...defaultPreferences, startPage: "assistant" },
   bots: [{ id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" }],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "test",
 };
@@ -1020,18 +1003,6 @@ describe("conversation state", () => {
   });
 
   it("removes this device's push registration and browser subscription before signing out", async () => {
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, "close", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
     const order: string[] = [];
     const endpoint = "https://push.example.invalid/this-device";
     vi.stubGlobal("navigator", {
@@ -1096,18 +1067,6 @@ describe("conversation state", () => {
   });
 
   it("asks before signing out from the profile menu, and opens Usage from it", async () => {
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, "close", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
     const original = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
       if (path === "/usage/accounts")
@@ -2422,12 +2381,6 @@ describe("conversation state", () => {
     expect(pinned()).toEqual(["Shared", "Other"]);
     expect(document.body.querySelector(".bot-menu")).toBeNull();
     // Pinning also lives in the assistant's details, opened from the header.
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
     await act(async () =>
       container.querySelector<HTMLButtonElement>(".chat-header .chat-identity")!.click(),
     );
@@ -3509,16 +3462,6 @@ describe("reply announcements", () => {
 
 describe("chat style", () => {
   it("saves the chat style and own-message fill from Settings, and a classic reply drops its bubbles", async () => {
-    for (const [method, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, method, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
     conversation.messages = [
       {
         id: "u",
@@ -3593,16 +3536,6 @@ describe("chat style", () => {
   // Another device saved Classic while this tab held Bubbles. An answer brings Classic on screen while a save built
   // on Bubbles still waits. Picking Bubbles then equals what that save holds, so only the picker can say it changed.
   it("sends a chat style picked in Settings though a save still waiting holds the old one", async () => {
-    for (const [method, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, method, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
     const before = bootstrap.preferences;
     bootstrap.preferences = { ...before, chatStyle: "bubbles" };
     const bodies: Record<string, unknown>[] = [];
@@ -3670,16 +3603,6 @@ describe("chat style", () => {
   // This tab loaded before another device pinned an assistant and turned on quiet hours. A whole object from
   // Settings would write this tab's copy back over both.
   it("saves only the fields Settings changed, so another device's newer ones survive", async () => {
-    for (const [method, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, method, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
     const before = bootstrap.preferences;
     bootstrap.preferences = { ...before, defaultBotId: "shared" };
     const elsewhere: Preferences = {

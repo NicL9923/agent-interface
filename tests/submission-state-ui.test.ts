@@ -12,6 +12,7 @@ import { SENDING_ROW_MS, ownSentRows, useSentEchoes } from "../src/app/sent-echo
 import type { Draft, Pending, SavedConversation } from "../src/app/storage";
 import { request } from "../src/client-api";
 import { advance, mountRoot } from "./ui-harness";
+import { composerProps } from "./helpers/chat-props";
 import {
   defaultPreferences,
   type Bootstrap,
@@ -396,38 +397,17 @@ it("Composer form submit enforces uploading, empty draft, and unreviewed interru
     draftText = "Hello",
   ) =>
     ui.render(
-      createElement(Composer, {
-        boot,
-        selected: bot,
-        botId: "a",
-        prompts: [],
-        state: "idle",
-        active: false,
-        connectionLost: false,
-        connectionShown: false,
-        draft: { botId: "a", userId: "one", text: draftText, attachments: [] },
-        setDraft: vi.fn(),
-        draftReady: true,
-        uploads: [],
-        previews: {},
-        uploading: false,
-        refusals: [],
-        dismissRefusals: vi.fn(),
-        upload: vi.fn(),
-        retryUpload: vi.fn(),
-        cancelUpload: vi.fn(),
-        pending: null,
-        receipt: null,
-        sending: false,
-        send,
-        retry: vi.fn(),
-        discard: vi.fn(),
-        reviewed: false,
-        setReviewed: vi.fn(),
-        stopping: false,
-        onStop: vi.fn(),
-        ...overrides,
-      }),
+      createElement(
+        Composer,
+        composerProps({
+          boot,
+          selected: bot,
+          botId: "a",
+          draft: { botId: "a", userId: "one", text: draftText, attachments: [] },
+          send,
+          ...overrides,
+        }),
+      ),
     );
   const submitForm = () =>
     act(async () => {

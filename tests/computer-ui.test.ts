@@ -119,18 +119,6 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", Socket);
   stubMatchMedia(false);
   localStorage.clear();
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   status = {
     available: true,
     running: true,
