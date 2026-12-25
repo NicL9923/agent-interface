@@ -357,6 +357,40 @@ import Foundation
     XCTAssertTrue(value.draftRetryAt.isEmpty)
   }
 
+  func testDraftSaveStopsRetryingOnAssistantNotFoundAndStillRetriesServerErrors() async throws {
+    let server = NativeMockServer(), value = try store(server)
+    defer { clean(server, value) }
+
+    let retryKey = try XCTUnwrap(value.key(.draft, "bot"))
+    value.draft = Draft(text: "Keep my words", attachments: [], dirty: true)
+    value.persistDraft()
+    server.hideBot()
+    do {
+      try await value.saveDraft(value.draft, botId: "bot")
+      XCTFail("Expected assistant_not_found error")
+    } catch let error as APIError {
+      XCTAssertEqual(error.code, "assistant_not_found")
+    }
+    XCTAssertNil(value.draftRetryTasks[retryKey])
+    XCTAssertNil(value.draftSaveFailures[retryKey])
+    XCTAssertNil(value.draftRetryAt[retryKey])
+    XCTAssertEqual(value.draft.text, "Keep my words")
+
+    // A 500 server error still schedules a retry on backoff.
+    let retryServer = NativeMockServer(), retryStore = try store(retryServer)
+    defer { clean(retryServer, retryStore) }
+    let secondKey = try XCTUnwrap(retryStore.key(.draft, "bot"))
+    retryServer.failDraftSaves(true)
+    retryStore.draft = Draft(text: "Retry me", attachments: [], dirty: true)
+    do {
+      try await retryStore.saveDraft(retryStore.draft, botId: "bot")
+      XCTFail("Expected server error")
+    } catch {}
+    XCTAssertNotNil(retryStore.draftRetryTasks[secondKey])
+    XCTAssertEqual(retryStore.draftSaveFailures[secondKey], 1)
+    XCTAssertNotNil(retryStore.draftRetryAt[secondKey])
+  }
+
   // MARK: 6. ConnectionRetryMachine
 
   func testConnectionRetryMachineIgnoresOverlappingDropsAndExhaustsToFailed() {
