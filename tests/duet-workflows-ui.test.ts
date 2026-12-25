@@ -658,12 +658,50 @@ it("renders cross-assistant deliverables in OutputsPanel", async () => {
           body: "Confirming Friday at 2pm.",
         },
       },
+      {
+        id: "card:sage:m2:c2",
+        kind: "card",
+        botId: "sage",
+        botName: "Sage",
+        messageId: "m2",
+        createdAt: "2026-11-26T13:00:00Z",
+        title: "Bank inquiry",
+        subtitle: "Wire transfer",
+        card: {
+          id: "c2",
+          type: "email",
+          title: "Bank inquiry",
+          to: ["bank@example.test"],
+          subject: "Wire transfer",
+          body: "Checking status of the transfer.",
+        },
+      },
     ],
   });
   const onOpenMessage = vi.fn();
   await render(createElement(OutputsPanel, { bootstrap, onOpenMessage }));
+  const mailtoLink = () => container.querySelector<HTMLAnchorElement>('a[href^="mailto:"]');
   expect(container.textContent).toContain("Follow-up with vet");
   expect(container.textContent).toContain("Confirming Friday at 2pm.");
+  expect(mailtoLink()?.getAttribute("href")).toContain("mailto:vet@example.test");
+  expect(mailtoLink()?.getAttribute("href")).toContain("Appointment");
+  expect(mailtoLink()?.getAttribute("href")).toContain("Confirming%20Friday%20at%202pm.");
+
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('[data-output="card:sage:m2:c2"]')!.click();
+  });
+  expect(container.textContent).toContain("Checking status of the transfer.");
+  expect(container.textContent).not.toContain("Confirming Friday at 2pm.");
+  expect(mailtoLink()?.getAttribute("href")).toContain("mailto:bank@example.test");
+  expect(mailtoLink()?.getAttribute("href")).toContain("Wire%20transfer");
+  expect(mailtoLink()?.getAttribute("href")).toContain("Checking%20status%20of%20the%20transfer.");
+
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('[data-output="card:sage:m1:c1"]')!.click();
+  });
+  expect(container.textContent).toContain("Confirming Friday at 2pm.");
+  expect(mailtoLink()?.getAttribute("href")).toContain("mailto:vet@example.test");
+
   await click("Open in chat");
   expect(onOpenMessage).toHaveBeenCalledWith("sage", "m1");
 });

@@ -260,6 +260,7 @@ export function OutputsPanel({
 
             {selected && (
               <section
+                key={selected.id}
                 className={`outputs-preview grid gap-3 rounded-2xl border border-line bg-raised p-4 [overflow-wrap:anywhere] ${reading ? "" : "@max-[40rem]:hidden"}`}
                 aria-label={selected.title}
               >
