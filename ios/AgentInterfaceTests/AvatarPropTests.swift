@@ -1,4 +1,3 @@
-import SwiftUI
 import XCTest
 
 @testable import AgentInterface
@@ -110,54 +109,5 @@ final class AvatarPropTests: XCTestCase {
     XCTAssertEqual(M.popIn(0), 0, accuracy: 1e-12)
     XCTAssertEqual(M.popIn(1), 1, accuracy: 1e-12)
     XCTAssertGreaterThan((0...20).map { M.popIn(Double($0) / 20) }.max()!, 1.04)
-  }
-}
-
-/// Renders every held prop to PNG for visual review. Skipped unless the runner sets
-/// AGENT_INTERFACE_EVIDENCE_DIR, which xcodebuild forwards from TEST_RUNNER_AGENT_INTERFACE_EVIDENCE_DIR.
-@MainActor final class AvatarPropEvidenceTests: XCTestCase {
-  func testRenderPropEvidence() throws {
-    let path = ProcessInfo.processInfo.environment["AGENT_INTERFACE_EVIDENCE_DIR"] ?? ""
-    try XCTSkipUnless(!path.isEmpty, "Set AGENT_INTERFACE_EVIDENCE_DIR to render evidence.")
-    let directory = URL(fileURLWithPath: path, isDirectory: true)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    let avatars: [(String, AvatarConfig)] = [
-      ("blob", AvatarConfig()),
-      ("fox", AvatarConfig(shape: .fox, color: "#FF6700")),
-      ("triangle", AvatarConfig(shape: .triangle, color: "#292929", eyes: .visor)),
-    ]
-    let size = 160.0
-    let base = Date()
-    for dark in [false, true] {
-      let row = HStack(spacing: 24) {
-        ForEach(AvatarProp.allCases, id: \.self) { prop in
-          VStack(spacing: 24) {
-            ForEach(avatars, id: \.0) { _, avatar in
-              ForEach([0.0, 0.7], id: \.self) { t in
-                Canvas { context, _ in
-                  var ctx = context
-                  ctx.translateBy(x: size * 0.2, y: size * 0.2)
-                  ctx.scaleBy(x: size / 116, y: size / 116)
-                  ctx.translateBy(x: 8, y: 8)
-                  AvatarArtwork(
-                    avatar: avatar, state: .working,
-                    frame: AvatarMotion.frame(
-                      .entering(.working, at: base), at: base.addingTimeInterval(t), still: t == 0,
-                      prop: prop, propSince: .distantPast),
-                    body: AvatarGeometry.path(avatar.drawnShape),
-                    bodyColor: Color(hex: avatar.color ?? "#1084FE")
-                  ).draw(ctx)
-                }.frame(width: size * 1.4, height: size * 1.4)
-              }
-            }
-          }
-        }
-      }.padding(24).background(Palette.surface(dark ? .dark : .light))
-      let renderer = ImageRenderer(content: row.environment(\.colorScheme, dark ? .dark : .light))
-      renderer.scale = 2
-      let image = try XCTUnwrap(renderer.uiImage)
-      try XCTUnwrap(image.pngData()).write(
-        to: directory.appendingPathComponent("avatar-props-\(dark ? "dark" : "light").png"))
-    }
   }
 }
