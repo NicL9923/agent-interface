@@ -644,14 +644,14 @@ struct IntegrationsView: View {
       defer { signingIn = false }
       do {
         let answer = try await store.browserReturn(from: url)
-        guard store.api === api, flow?.flowId == value.flowId, profile == currentProfile else { return }
+        guard store.api === api, flow?.flowId == value.flowId, flow?.status == "pending", profile == currentProfile else { return }
         guard IntegrationReturn.isAnswer(answer) else { await refreshFlow(); return }
         callback = answer.absoluteString
         await finishFlow(cancel: false)
       } catch {
         // Closing the window is a choice. The sign-in stays pending, to open again or cancel.
         if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin {
-          model.recordFlowError(error, profile: currentProfile)
+          model.recordFlowError(error, profile: currentProfile, currentClient: { store.api === api })
         }
         await refreshFlow()
       }
