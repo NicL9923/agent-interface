@@ -77,7 +77,7 @@ import UserNotifications
         }
         // Widget and Live Activity taps. The sign-in callback never arrives here: the
         // authentication session receives it directly, and `DeepLink` ignores it anyway.
-        .onOpenURL { url in Task { await NotificationController.shared.open(url) } }
+        .onOpenURL { url in Task { await NotificationController.shared.openFromOutside(url) } }
         // Spotlight results for assistants, group chats, routines, and saved items.
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
           guard let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
@@ -188,6 +188,9 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     LiveActivityController.shared.watchSystem()
     // Controls and other intents that run in the app open their link here.
     IntentLinks.handler = { await NotificationController.shared.open($0) }
+    #if DEBUG
+      if let botId = DebugFixtures.talkControl { Task { await IntentLinks.open(DeepLink.bot(botId, listen: true)) } }
+    #endif
     // The Live Activity's and interactive widget's Stop, Decline, and Refresh run in the app, which holds the sign-in.
     ActivityActions.handler = { await NotificationController.shared.act($0) }
     ActivityActions.refreshHandler = { await BackgroundRefresh.refreshWidgets() }

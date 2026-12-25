@@ -1,3 +1,5 @@
+import SwiftUI
+import WebKit
 import XCTest
 import os
 @testable import AgentInterface
@@ -240,6 +242,21 @@ final class ExperienceTests: XCTestCase {
       XCTAssertTrue(ReplyCards.parse(source).allSatisfy { $0.inline == nil })
     }
     XCTAssertNil(InlineDocument.parse(#"{"version":1,"title":"Test","html":"ok","url":"https://example.test"}"#))
+  }
+  @MainActor func testInlineViewsLoadNoWebContentBeforeTheyAreRun() throws {
+    let document = InlineDocument(version: 1, title: "Supply planner", html: "<button>Compare</button>")
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    func webViews(in view: UIView) -> Int { (view is WKWebView ? 1 : 0) + view.subviews.map(webViews).reduce(0, +) }
+    func shown(_ content: some View) -> Int {
+      let window = UIWindow(windowScene: scene)
+      window.rootViewController = UIHostingController(rootView: content)
+      window.isHidden = false
+      window.layoutIfNeeded()
+      defer { window.isHidden = true }
+      return webViews(in: window)
+    }
+    XCTAssertEqual(shown(InlineWebView(document: document, dark: false, failed: .constant(false))), 1, "The count finds a running view")
+    XCTAssertEqual(shown(InlineUiView(document: document)), 0)
   }
   private func fence(_ payload: String) -> String { "Before\n```agent-ui\n" + payload + "\n```\nAfter" }
   func testReplyCardsRetainProseAndSeparateInteractiveChecklist() {

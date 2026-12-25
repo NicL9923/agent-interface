@@ -3,6 +3,11 @@ import XCTest
 @MainActor final class ExperienceFlowTests: XCTestCase {
   func testInlineHtmlRunsLocalControlsAndResets() {
     let app = XCUIApplication.fixture(["INLINE_UI"])
+    let run = app.buttons["inlineUiRun"]
+    XCTAssertTrue(run.waitForExistence(timeout: 15), app.debugDescription)
+    XCTAssertFalse(app.webViews.firstMatch.exists, "Nothing runs before the tap")
+    attach("Native inline UI before running", of: app)
+    run.tapWhenReady()
     let compare = app.webViews.buttons["Compare supply"]
     // A web view's first load on CI's simulator can take well over 15 seconds.
     XCTAssertTrue(compare.waitForExistence(timeout: 40), app.debugDescription)
