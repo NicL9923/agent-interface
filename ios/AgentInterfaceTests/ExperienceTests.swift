@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import AgentInterface
 
 /// What the app server answers the voice and Today acknowledgement calls with.
@@ -91,10 +92,10 @@ final class ExperienceTests: XCTestCase {
   }
 
   @MainActor func testCardStateSaveSendsBaseAndFallsBackOnOlderServer() async throws {
-    var calls = 0
+    let calls = OSAllocatedUnfairLock(initialState: 0)
     let server = FakeServer { _ in
-      calls += 1
-      if calls == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
+      let attempt = calls.withLock { count -> Int in count += 1; return count }
+      if attempt == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
       return .init(status: 200, body: #"{"checkedIds":["milk"],"notes":{}}"#)
     }
     defer { FakeExchange.remove(host: server.origin.host!) }

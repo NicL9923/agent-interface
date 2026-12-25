@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import AgentInterface
 
 @MainActor final class HouseholdOutputsTests: XCTestCase {
@@ -60,10 +61,10 @@ import XCTest
     let taskJSON = """
       {"task":{"id":"t1","botId":"sage","title":"Fix fence","status":"working","revision":1}}
       """
-    var taskCalls = 0
+    let taskCalls = OSAllocatedUnfairLock(initialState: 0)
     let taskServer = FakeServer { _ in
-      taskCalls += 1
-      if taskCalls == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
+      let attempt = taskCalls.withLock { count -> Int in count += 1; return count }
+      if attempt == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
       return .init(status: 200, body: taskJSON)
     }
     defer { FakeExchange.remove(host: taskServer.origin.host!) }
@@ -81,10 +82,10 @@ import XCTest
     let channelJSON = """
       {"channel":{"botId":"trips","parentBotId":"sage","ownerId":"me","topic":"Trips","name":"#Trips","description":"","createdAt":"2026-12-01T12:00:00Z"},"bot":{"id":"trips","name":"#Trips","model":"m","shared":false,"ownerId":"me","activity":"idle"}}
       """
-    var channelCalls = 0
+    let channelCalls = OSAllocatedUnfairLock(initialState: 0)
     let channelServer = FakeServer { _ in
-      channelCalls += 1
-      if channelCalls == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
+      let attempt = channelCalls.withLock { count -> Int in count += 1; return count }
+      if attempt == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
       return .init(status: 200, body: channelJSON)
     }
     defer { FakeExchange.remove(host: channelServer.origin.host!) }
