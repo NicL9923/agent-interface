@@ -507,8 +507,13 @@ describe("WildBots loopback MCP", () => {
     expect(get.headers.get("allow")).toBe("POST");
     const wrongType = await send(session, rpc("ping"), { "Content-Type": "text/plain" });
     expect(wrongType.status).toBe(415);
-    const oversized = await send(session, " ".repeat(65_537));
+    const oversized = await send(session, " ".repeat(8 * 1024 * 1024 + 1));
     expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Request is larger than 8 MiB." },
+    });
     const malformed = await send(session, "{");
     expect(malformed.status).toBe(400);
     expect(await malformed.json()).toMatchObject({ id: null, error: { code: -32700 } });
@@ -540,6 +545,54 @@ describe("WildBots loopback MCP", () => {
     expect(
       await (await send(session, rpc("tools/call", { name: "secret_list", arguments: [] }))).json(),
     ).toMatchObject({ error: { message: "Invalid tool call parameters" } });
+  });
+
+  it("accepts advertised large inputs for mac_write_file (1 MiB) and file_share (48,000 CJK chars)", async () => {
+    const relayCalls: unknown[] = [];
+    store.presentations.savePresentation(personal.botId, {
+      shared: false,
+      ownerId: personal.ownerId,
+    });
+    const workspaceDir = join(directory, "workspace");
+    await mkdir(workspaceDir, { recursive: true });
+    const mcp = await listen({
+      extraToolProviders: [
+        createMacMcpTools({
+          store,
+          relay: {
+            invoke: async (request) => {
+              relayCalls.push(request);
+              return { ok: true, value: { written: true } };
+            },
+          },
+        }),
+        createArtifactMcpTools({
+          outputDir: join(directory, "artifacts"),
+          files: fileSigner(store.files.fileKeys()),
+          resolveWorkspaceDir: () => workspaceDir,
+        }),
+      ],
+    });
+    const session = await connect(mcp.createSessionSpec(personal));
+
+    const oneMib = "a".repeat(1_048_576);
+    const writeReply = await call(session, "mac_write_file", {
+      path: "big.txt",
+      content: oneMib,
+    });
+    expect(writeReply.result.isError).toBeUndefined();
+    expect(relayCalls).toHaveLength(1);
+    expect((relayCalls[0] as { args: { content: string } }).args.content.length).toBe(1_048_576);
+
+    const cjk = "漢".repeat(48_000);
+    const shareReply = await call(session, "file_share", {
+      name: "notes.txt",
+      content: cjk,
+    });
+    expect(shareReply.result.isError).toBeUndefined();
+    expect(shareReply.result.structuredContent).toMatchObject({
+      file: { name: "notes.txt", size: Buffer.byteLength(cjk, "utf8") },
+    });
   });
 
   it("lists and calls only enabled tools with the server-owned chat session context", async () => {

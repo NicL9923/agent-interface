@@ -105,7 +105,7 @@ type Session = {
 
 const path = "/mcp";
 const protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26"] as const;
-const maxRequestBytes = 64 * 1024;
+const maxRequestBytes = 8 * 1024 * 1024;
 const SSE_UPGRADE_DELAY_MS = 10_000;
 const SSE_KEEPALIVE_INTERVAL_MS = 15_000;
 const tokenPattern = /^Bearer ([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/i;
@@ -356,7 +356,7 @@ async function readRpc(req: IncomingMessage, res: ServerResponse): Promise<unkno
     size += chunk.length;
     if (size > maxRequestBytes) {
       res.setHeader("Connection", "close");
-      send(res, 413);
+      rpcError(res, null, -32600, "Request is larger than 8 MiB.", 413);
       return;
     }
     parts.push(chunk);
