@@ -24,6 +24,10 @@ jobs:
     name: Changed areas
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
     outputs:
       app: ${{ steps.areas.outputs.app }}
       ios: ${{ steps.areas.outputs.ios }}
@@ -39,6 +43,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE: ${{ github.event.before }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-changes.mjs
 
   application:

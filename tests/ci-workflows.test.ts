@@ -20,7 +20,12 @@ import {
   runGateCheck,
   TEST_DIRECTORY,
 } from "../ios/tools/ci-gate-tests.mjs";
-import { changedAreas, classify, IOS_INPUTS_OUTSIDE_IOS } from "../scripts/ci-changes.mjs";
+import {
+  AREA_CHECK_RUNS,
+  changedAreas,
+  classify,
+  IOS_INPUTS_OUTSIDE_IOS,
+} from "../scripts/ci-changes.mjs";
 import { REQUIRED_CHECK } from "../scripts/deploy.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -119,17 +124,69 @@ describe("workflows", () => {
     expect(checks).toContain("--shard=${{ matrix.shard }}/2");
     expect(checks).toContain("name: playwright-report-${{ matrix.project }}-${{ matrix.shard }}");
   });
+
+  it("keeps workflow permissions minimal and matches AREA_CHECK_RUNS to real workflow job names", () => {
+    const checks = workflow("checks.yml");
+    const ios = workflow("ios.yml");
+    const mac = workflow("mac.yml");
+
+    // Top-level permissions stay contents: read; only `changes` adds pull-requests: read and checks: read.
+    const topPermissions = checks.slice(0, checks.indexOf("\njobs:\n"));
+    expect(topPermissions).toMatch(/^permissions:\n {2}contents: read$/m);
+    const jobBlocks = [
+      ...checks
+        .slice(checks.indexOf("\njobs:\n"))
+        .matchAll(/^ {2}([\w-]+):\n([\s\S]*?)(?=^ {2}[\w-]+:\n|(?![\s\S]))/gm),
+    ];
+    expect(jobBlocks.length).toBeGreaterThanOrEqual(7);
+    for (const [, jobName, body] of jobBlocks) {
+      if (jobName === "changes") {
+        expect(body).toContain(
+          "    permissions:\n      contents: read\n      pull-requests: read\n      checks: read\n",
+        );
+      } else {
+        expect(body, `${jobName} must not widen permissions`).not.toContain("permissions:");
+      }
+    }
+
+    const jobName = (text: string, id: string) =>
+      new RegExp(`^ {2}${id}:\\n(?: {4}[^\\n]*\\n)*? {4}name:\\s*(.+)$`, "m")
+        .exec(text)?.[1]
+        ?.trim();
+    const bunName = jobName(checks, "bun");
+    const browserName = jobName(checks, "browser");
+    const iosCallName = jobName(checks, "ios");
+    const iosJobName = jobName(ios, "unit");
+    const macCallName = jobName(checks, "mac");
+    const macJobName = jobName(mac, "swift-test");
+
+    expect(AREA_CHECK_RUNS.app).toEqual([
+      bunName,
+      browserName?.replace("${{ matrix.project }}", "chromium").replace("${{ matrix.shard }}", "1"),
+      browserName?.replace("${{ matrix.project }}", "chromium").replace("${{ matrix.shard }}", "2"),
+      browserName?.replace("${{ matrix.project }}", "webkit").replace("${{ matrix.shard }}", "1"),
+      browserName?.replace("${{ matrix.project }}", "webkit").replace("${{ matrix.shard }}", "2"),
+    ]);
+    expect(AREA_CHECK_RUNS.ios).toEqual([`${iosCallName} / ${iosJobName}`]);
+    expect(AREA_CHECK_RUNS.mac).toEqual([`${macCallName} / ${macJobName}`]);
+  });
 });
 
 describe("which areas a change touches", () => {
   const none = { app: false, ios: false, mac: false };
   it.each([
     [["docs/Hosting.md", "README.md"], none],
+    [["ios/tools/README.md"], none],
+    [["ios/README.md", "mac/README.md", "mac/Sandbox/README.md"], none],
+    [["ios/tools/README.md", "ios/AgentInterface/App.swift"], { ...none, ios: true }],
     [["ios/AgentInterface/App.swift", "docs/Hosting.md"], { ...none, ios: true }],
+    [["ios/AgentInterfaceTests/Contract/sample.md"], { ...none, ios: true }],
+    [["ios/AgentInterfaceTests/Fixtures/note.md"], { ...none, ios: true }],
+    [["mac/Tests/WildBotsMacCoreTests/Fixtures/case.md"], { ...none, mac: true }],
     [["mac/Package.swift"], { ...none, mac: true }],
     [["mac/version.json"], { ...none, app: true, mac: true }],
     [["src/app/App.tsx"], { ...none, app: true }],
-    [["ios/tools/README.md", "package.json"], { app: true, ios: true, mac: false }],
+    [["ios/tools/README.md", "package.json"], { app: true, ios: false, mac: false }],
     [["src/shared/computer-help.json"], { app: true, ios: true, mac: false }],
     [[".github/workflows/ios.yml"], { app: true, ios: true, mac: false }],
     [[".github/workflows/mac.yml"], { app: true, ios: false, mac: true }],
@@ -154,7 +211,7 @@ describe("which areas a change touches", () => {
   let repo: string | undefined;
   afterEach(() => repo && rmSync(repo, { recursive: true, force: true }));
 
-  it("reads a pull request against its base, always checks the server on main, and runs all when unsure", () => {
+  it("reads a pull request against its base, always checks the server on main without PR proof, and runs all when unsure", async () => {
     repo = mkdtempSync(join(tmpdir(), "wildbots-ci-changes-"));
     const git = (...args: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], {
@@ -169,12 +226,248 @@ describe("which areas a change touches", () => {
     git("add", ".");
     git("commit", "-q", "-m", "docs");
 
-    expect(changedAreas({ event: "pull_request", base: "", cwd: repo })).toEqual(none);
-    expect(changedAreas({ event: "push", base, cwd: repo })).toEqual({ ...none, app: true });
+    expect(await changedAreas({ event: "pull_request", base: "", cwd: repo, token: "" })).toEqual(
+      none,
+    );
+    expect(await changedAreas({ event: "push", base, cwd: repo, token: "" })).toEqual({
+      ...none,
+      app: true,
+    });
     const all = { app: true, ios: true, mac: true };
     for (const unsure of ["", "0".repeat(40), "f".repeat(40)])
-      expect(changedAreas({ event: "push", base: unsure, cwd: repo })).toEqual(all);
-    expect(changedAreas({ event: "workflow_dispatch", base, cwd: repo })).toEqual(all);
+      expect(await changedAreas({ event: "push", base: unsure, cwd: repo, token: "" })).toEqual(
+        all,
+      );
+    expect(await changedAreas({ event: "workflow_dispatch", base, cwd: repo, token: "" })).toEqual(
+      all,
+    );
+  });
+
+  it("skips verified areas on squash-merge pushes only when tree matches, checks succeeded, and CI files did not change", async () => {
+    repo = mkdtempSync(join(tmpdir(), "wildbots-ci-reuse-"));
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], {
+        cwd: repo,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "base");
+    const base = git("rev-parse", "HEAD");
+
+    const commitFile = (relPath: string, content: string) => {
+      const full = join(repo!, relPath);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, content);
+      git("add", ".");
+      git("commit", "-q", "-m", `touch ${relPath}`);
+      return { sha: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
+    };
+
+    const makeFetch = (options: {
+      headSha: string;
+      prHeadSha?: string;
+      prTreeSha: string;
+      checkRuns: Array<{
+        id: number;
+        name: string;
+        status: string;
+        conclusion: string | null;
+        appSlug?: string;
+      }>;
+      errorUrl?: string;
+    }) => {
+      const prHeadSha = options.prHeadSha ?? "1111111111111111111111111111111111111111";
+      return (async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (options.errorUrl && url.includes(options.errorUrl)) {
+          return new Response("boom", { status: 500 });
+        }
+        if (url.endsWith(`/commits/${options.headSha}/pulls`)) {
+          return Response.json([
+            {
+              number: 560,
+              merge_commit_sha: options.headSha,
+              head: { sha: prHeadSha },
+            },
+          ]);
+        }
+        if (url.endsWith(`/commits/${prHeadSha}`)) {
+          return Response.json({ sha: prHeadSha, commit: { tree: { sha: options.prTreeSha } } });
+        }
+        if (url.includes(`/commits/${prHeadSha}/check-runs`)) {
+          return Response.json({
+            total_count: options.checkRuns.length,
+            check_runs: options.checkRuns.map((run) => ({
+              id: run.id,
+              name: run.name,
+              status: run.status,
+              conclusion: run.conclusion,
+              app: { slug: run.appSlug ?? "github-actions" },
+            })),
+          });
+        }
+        return new Response("not found", { status: 404 });
+      }) as typeof globalThis.fetch;
+    };
+
+    const allSuccessRuns = [
+      ...AREA_CHECK_RUNS.app,
+      ...AREA_CHECK_RUNS.ios,
+      ...AREA_CHECK_RUNS.mac,
+    ].map((name, idx) => ({
+      id: idx + 1,
+      name,
+      status: "completed",
+      conclusion: "success",
+    }));
+
+    // 1. Same tree and every area's GitHub Actions checks succeeded -> skips app and ios.
+    const appAndIos = commitFile("src/app/App.tsx", "export const x = 1;\n");
+    const appAndIos2 = commitFile("ios/AgentInterface/App.swift", "// swift\n");
+    expect(
+      await changedAreas({
+        event: "push",
+        base,
+        cwd: repo,
+        repository: "owner/repo",
+        token: "tok",
+        fetchImpl: makeFetch({
+          headSha: appAndIos2.sha,
+          prTreeSha: appAndIos2.tree,
+          checkRuns: allSuccessRuns,
+        }),
+      }),
+    ).toEqual({ app: false, ios: false, mac: false });
+
+    // 2. Different tree SHA -> runs everything the push touched.
+    expect(
+      await changedAreas({
+        event: "push",
+        base,
+        cwd: repo,
+        repository: "owner/repo",
+        token: "tok",
+        fetchImpl: makeFetch({
+          headSha: appAndIos2.sha,
+          prTreeSha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+          checkRuns: allSuccessRuns,
+        }),
+      }),
+    ).toEqual({ app: true, ios: true, mac: false });
+
+    // 3. Skipped check run does not count as success (e.g. docs-only PR merged to main).
+    const docsPush = commitFile("docs/Guide.md", "# guide\n");
+    expect(
+      await changedAreas({
+        event: "push",
+        base: appAndIos2.sha,
+        cwd: repo,
+        repository: "owner/repo",
+        token: "tok",
+        fetchImpl: makeFetch({
+          headSha: docsPush.sha,
+          prTreeSha: docsPush.tree,
+          checkRuns: AREA_CHECK_RUNS.app.map((name, idx) => ({
+            id: idx + 1,
+            name,
+            status: "completed",
+            conclusion: "skipped",
+          })),
+        }),
+      }),
+    ).toEqual({ app: true, ios: false, mac: false });
+
+    // 4. Failed latest check run on one browser shard keeps app=true while ios=false.
+    expect(
+      await changedAreas({
+        event: "push",
+        base: appAndIos.sha,
+        cwd: repo,
+        repository: "owner/repo",
+        token: "tok",
+        fetchImpl: makeFetch({
+          headSha: docsPush.sha,
+          prTreeSha: docsPush.tree,
+          checkRuns: [
+            ...allSuccessRuns,
+            {
+              id: 999,
+              name: AREA_CHECK_RUNS.app[2],
+              status: "completed",
+              conclusion: "failure",
+            },
+          ],
+        }),
+      }),
+    ).toEqual({ app: true, ios: false, mac: false });
+
+    // 5. Third-party app check run with matching name cannot satisfy GitHub Actions checks.
+    expect(
+      await changedAreas({
+        event: "push",
+        base: appAndIos.sha,
+        cwd: repo,
+        repository: "owner/repo",
+        token: "tok",
+        fetchImpl: makeFetch({
+          headSha: docsPush.sha,
+          prTreeSha: docsPush.tree,
+          checkRuns: allSuccessRuns.map((run) => ({ ...run, appSlug: "other-app" })),
+        }),
+      }),
+    ).toEqual({ app: true, ios: true, mac: false });
+
+    // 6. API error fails closed and runs all touched areas.
+    expect(
+      await changedAreas({
+        event: "push",
+        base: appAndIos.sha,
+        cwd: repo,
+        repository: "owner/repo",
+        token: "tok",
+        fetchImpl: makeFetch({
+          headSha: docsPush.sha,
+          prTreeSha: docsPush.tree,
+          checkRuns: allSuccessRuns,
+          errorUrl: "/check-runs",
+        }),
+      }),
+    ).toEqual({ app: true, ios: true, mac: false });
+
+    // 7. Editing a CI file (.github/actions/** or ios.yml) never skips even with green checks.
+    const actionEdit = commitFile(".github/actions/setup-node-pnpm/action.yml", "name: x\n");
+    expect(
+      await changedAreas({
+        event: "push",
+        base: docsPush.sha,
+        cwd: repo,
+        repository: "owner/repo",
+        token: "tok",
+        fetchImpl: makeFetch({
+          headSha: actionEdit.sha,
+          prTreeSha: actionEdit.tree,
+          checkRuns: allSuccessRuns,
+        }),
+      }),
+    ).toEqual({ app: true, ios: false, mac: false });
+
+    const iosWorkflowEdit = commitFile(".github/workflows/ios.yml", "name: iOS\n");
+    expect(
+      await changedAreas({
+        event: "push",
+        base: actionEdit.sha,
+        cwd: repo,
+        repository: "owner/repo",
+        token: "tok",
+        fetchImpl: makeFetch({
+          headSha: iosWorkflowEdit.sha,
+          prTreeSha: iosWorkflowEdit.tree,
+          checkRuns: allSuccessRuns,
+        }),
+      }),
+    ).toEqual({ app: true, ios: true, mac: false });
   });
 });
 

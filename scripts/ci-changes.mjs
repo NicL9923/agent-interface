@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Which areas a CI run touches, so `.github/workflows/checks.yml` can skip jobs without skipping
- * its required summary check. The Node job is not gated here: it always runs.
+ * its required summary check. The Node and unit-test jobs are not gated here: they always run.
  *
  *   EVENT_NAME=pull_request|push|... [BASE=<commit>] node scripts/ci-changes.mjs
  *
@@ -24,48 +24,196 @@ const APP_INPUTS_IN_MAC = "mac/version.json";
 /** The CI definition itself: a change to it is tried on every job. */
 const CI_FILES = new Set([".github/workflows/checks.yml", "scripts/ci-changes.mjs"]);
 
+/** Markdown inside test fixture folders still triggers native tests rather than docs-only. */
+const TEST_FIXTURE_SEGMENT =
+  /(?:^|\/)(?:fixtures?|__fixtures__|test[-_]?fixtures?|testdata|contract|vectors)\//i;
+
+/** GitHub Actions check-run names whose latest run must end in `success` to reuse a PR's result on push. */
+export const AREA_CHECK_RUNS = Object.freeze({
+  app: Object.freeze([
+    "Bun (.bun-version)",
+    "Browser smoke (chromium 1/2)",
+    "Browser smoke (chromium 2/2)",
+    "Browser smoke (webkit 1/2)",
+    "Browser smoke (webkit 2/2)",
+  ]),
+  ios: Object.freeze(["iOS / Build and unit tests"]),
+  mac: Object.freeze(["Mac companion / swift test (mac/)"]),
+});
+
+const MAX_CHECK_RUN_PAGES = 10;
+
+function isDocFile(file) {
+  if (file.startsWith("docs/") || /^[^/]+\.md$/.test(file)) return true;
+  return /^(?:ios|mac)\/.*\.md$/.test(file) && !TEST_FIXTURE_SEGMENT.test(file);
+}
+
+function isPushReuseBlocked(file) {
+  return (
+    CI_FILES.has(file) ||
+    file === ".github/workflows/ios.yml" ||
+    file === ".github/workflows/mac.yml" ||
+    file.startsWith(".github/actions/")
+  );
+}
+
 export function classify(files) {
   if (files.some((file) => CI_FILES.has(file))) return EVERYTHING;
-  const docs = (file) => file.startsWith("docs/") || /^[^/]+\.md$/.test(file);
   return {
     // The web client, server and tooling: what the Bun and browser jobs check.
     app: files.some(
-      (file) => file === APP_INPUTS_IN_MAC || (!docs(file) && !/^(ios|mac)\//.test(file)),
+      (file) => file === APP_INPUTS_IN_MAC || (!isDocFile(file) && !/^(ios|mac)\//.test(file)),
     ),
     ios: files.some(
       (file) =>
-        file.startsWith("ios/") ||
+        (file.startsWith("ios/") && !isDocFile(file)) ||
         file === ".github/workflows/ios.yml" ||
         IOS_INPUTS_OUTSIDE_IOS.includes(file),
     ),
-    mac: files.some((file) => file.startsWith("mac/") || file === ".github/workflows/mac.yml"),
+    mac: files.some(
+      (file) =>
+        (file.startsWith("mac/") && !isDocFile(file)) || file === ".github/workflows/mac.yml",
+    ),
   };
 }
 
-export function changedAreas({ event, base, cwd = process.cwd() }) {
+function git(cwd, ...args) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+}
+
+async function fetchJson(fetchImpl, url, token) {
+  const response = await fetchImpl(url, {
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "agent-interface-ci-changes",
+    },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error(`GitHub API ${response.status} for ${url}`);
+  return await response.json();
+}
+
+async function fetchAllCheckRuns(fetchImpl, apiBase, repository, sha, token) {
+  const runs = [];
+  for (let page = 1; page <= MAX_CHECK_RUN_PAGES; page++) {
+    const data = await fetchJson(
+      fetchImpl,
+      `${apiBase}/repos/${repository}/commits/${sha}/check-runs?per_page=100&page=${page}`,
+      token,
+    );
+    if (!data || !Array.isArray(data.check_runs)) return null;
+    runs.push(...data.check_runs);
+    const total = typeof data.total_count === "number" ? data.total_count : runs.length;
+    if (runs.length >= total || data.check_runs.length < 100) return runs;
+  }
+  // Fail closed when pagination would truncate check runs.
+  return null;
+}
+
+async function pruneVerifiedPushAreas(areas, { cwd, repository, token, apiUrl, fetchImpl }) {
+  if (
+    !repository ||
+    !/^[^/]+\/[^/]+$/.test(repository) ||
+    !token ||
+    typeof fetchImpl !== "function"
+  ) {
+    return areas;
+  }
+  const apiBase = apiUrl.replace(/\/+$/, "");
+  try {
+    const headSha = git(cwd, "rev-parse", "HEAD").trim();
+    const headTree = git(cwd, "rev-parse", "HEAD^{tree}").trim();
+    if (!headSha || !headTree) return areas;
+
+    const pulls = await fetchJson(
+      fetchImpl,
+      `${apiBase}/repos/${repository}/commits/${headSha}/pulls`,
+      token,
+    );
+    if (!Array.isArray(pulls)) return areas;
+    const merged = pulls.filter(
+      (pr) =>
+        pr &&
+        pr.merge_commit_sha === headSha &&
+        typeof pr.head?.sha === "string" &&
+        pr.head.sha.length > 0,
+    );
+    if (merged.length !== 1) return areas;
+    const prHeadSha = merged[0].head.sha;
+
+    const prCommit = await fetchJson(
+      fetchImpl,
+      `${apiBase}/repos/${repository}/commits/${prHeadSha}`,
+      token,
+    );
+    if (prCommit?.commit?.tree?.sha !== headTree) return areas;
+
+    const checkRuns = await fetchAllCheckRuns(fetchImpl, apiBase, repository, prHeadSha, token);
+    if (!checkRuns) return areas;
+
+    const latestByName = new Map();
+    for (const run of checkRuns) {
+      if (run?.app?.slug !== "github-actions" || typeof run.name !== "string") continue;
+      if (typeof run.id !== "number") return areas;
+      const previous = latestByName.get(run.name);
+      if (!previous || run.id > previous.id) latestByName.set(run.name, run);
+    }
+
+    const next = { ...areas };
+    for (const area of ["app", "ios", "mac"]) {
+      if (!next[area]) continue;
+      const requiredNames = AREA_CHECK_RUNS[area];
+      const allSucceeded = requiredNames.every((name) => {
+        const latest = latestByName.get(name);
+        return latest?.status === "completed" && latest?.conclusion === "success";
+      });
+      if (allSucceeded) next[area] = false;
+    }
+    return next;
+  } catch {
+    return areas;
+  }
+}
+
+export async function changedAreas({
+  event,
+  base,
+  cwd = process.cwd(),
+  repository = process.env.GITHUB_REPOSITORY,
+  token = process.env.GITHUB_TOKEN,
+  apiUrl = process.env.GITHUB_API_URL || "https://api.github.com",
+  fetchImpl = globalThis.fetch,
+}) {
   if (event !== "pull_request" && event !== "push") return EVERYTHING;
   // A pull request is checked out as its merge commit, whose first parent is the target branch.
   const from = event === "pull_request" ? "HEAD^1" : base;
   if (!from || /^0+$/.test(from)) return EVERYTHING;
   let changed;
   try {
-    changed = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", from, "HEAD"], {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "inherit"],
-    });
+    changed = git(cwd, "diff", "--name-only", "--no-renames", "-z", from, "HEAD");
   } catch {
     // A force push can leave the previous tip unfetchable.
     return EVERYTHING;
   }
-  const areas = classify(changed.split("\0").filter(Boolean));
-  // Every commit on main gets the server checks, because scripts/deploy.ts reads their result for
-  // the exact commit it deploys, and an earlier push's run may have failed.
-  return event === "push" ? { ...areas, app: true } : areas;
+  const files = changed.split("\0").filter(Boolean);
+  const areas = classify(files);
+  if (event !== "push") return areas;
+
+  // On main, keep the server checks enabled unless the merged PR head has the exact same git tree
+  // and every GitHub Actions check for that area already succeeded without CI workflow edits.
+  const pushAreas = { ...areas, app: true };
+  if (files.some(isPushReuseBlocked)) return pushAreas;
+  return await pruneVerifiedPushAreas(pushAreas, { cwd, repository, token, apiUrl, fetchImpl });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const areas = changedAreas({ event: process.env.EVENT_NAME, base: process.env.BASE });
+  const areas = await changedAreas({ event: process.env.EVENT_NAME, base: process.env.BASE });
   const lines = Object.entries(areas).map(([name, value]) => `${name}=${value}`);
   console.log(lines.join("\n"));
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
