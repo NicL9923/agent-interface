@@ -110,7 +110,7 @@ function LoadedBotSettings({
   personal?: boolean;
   /** Called once a new assistant exists, so the app can open its conversation. */
   onCreated?: (botId: string) => void;
-  onDeleted?: (botId: string) => void;
+  onDeleted?: (botId: string) => (() => void) | void;
   onOpenRoutine?: (botId: string, routineId: string) => void;
   onOpenDetails?: () => void;
   /** Saves this person's preferences, for "Show runs in chat". */
@@ -767,8 +767,13 @@ function LoadedBotSettings({
                 }}
                 onDelete={() =>
                   void run(async () => {
-                    onDeleted?.(existing.id);
-                    await request("DELETE /bots/:id", { params: { id: existing.id } });
+                    const undo = onDeleted?.(existing.id);
+                    try {
+                      await request("DELETE /bots/:id", { params: { id: existing.id } });
+                    } catch (error) {
+                      undo?.();
+                      throw error;
+                    }
                     onClose();
                   }, "Assistant deleted")
                 }

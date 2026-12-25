@@ -1332,6 +1332,9 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             }
             onDeleted={(id) => {
               deleted.current = id;
+              return () => {
+                if (deleted.current === id) deleted.current = "";
+              };
             }}
             onOpenRoutine={(botId, routineId) => {
               selectBot(botId);
