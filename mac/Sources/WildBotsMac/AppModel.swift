@@ -143,6 +143,10 @@ enum Defaults {
     watcher.onVolumesChanged = { [weak self] path in self?.volumeChanged(path) }
     watcher.onTick = { [weak self] in self?.tick() }
     watcher.start()
+    // A Mac linked before its policy recorded the household.
+    if policy.household == nil, let server = credential.flatMap({ URL(string: $0.server) }) {
+      updatePolicy { $0.linked(to: server) }
+    }
     if notifyUnattended { Notifier.requestPermission() }
     if isLinked { Task { await link.start() } }
     updateAwake()
@@ -211,6 +215,9 @@ enum Defaults {
       credential = saved
       credentialPending = false
       try? journal.discardUnacknowledged()
+      // Before the link opens, so nothing runs under another household's grants. On its own, since a
+      // change that only narrows applies even when it cannot be saved.
+      updatePolicy { $0.linked(to: server) }
       updatePolicy { $0.knownAssistants = assistants }
       dispatcher.openAdmission()
       await link.start()

@@ -69,8 +69,10 @@ public struct PolicyDocument: Equatable, Sendable, Codable {
   /// Personal assistants the server listed while linking, offered when adding a grant.
   public var knownAssistants: [KnownAssistant] = []
   public var paused = false
+  /// The household address the grants were given for.
+  public private(set) var household: String?
   public init() {}
-  enum CodingKeys: String, CodingKey { case folders, grants, knownAssistants, paused }
+  enum CodingKeys: String, CodingKey { case folders, grants, knownAssistants, paused, household }
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     folders = (try container.decodeIfPresent([LossyElement<FolderGrant>].self, forKey: .folders) ?? []).compactMap(\.value)
@@ -78,6 +80,15 @@ public struct PolicyDocument: Equatable, Sendable, Codable {
     knownAssistants =
       (try container.decodeIfPresent([LossyElement<KnownAssistant>].self, forKey: .knownAssistants) ?? []).compactMap(\.value)
     paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+    household = try container.decodeIfPresent(String.self, forKey: .household)
+  }
+
+  /// Drops every grant given for another household: an assistant's ID comes from its name, so a
+  /// different one there can have the same ID.
+  public mutating func linked(to server: URL) {
+    let address = server.absoluteString
+    if let household, household != address { grants = [] }
+    household = address
   }
 
   public func grant(for assistantId: String) -> Grant? { grants.first { $0.assistantId == assistantId } }

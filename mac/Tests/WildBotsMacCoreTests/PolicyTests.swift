@@ -149,6 +149,26 @@ final class FolderValidatorTests: XCTestCase {
 }
 
 final class PolicyTests: XCTestCase {
+  /// Assistant IDs come from names, so another household can have an assistant with the same one.
+  func testGrantsStayWithTheHouseholdTheyWereGivenTo() throws {
+    let first = URL(string: "https://one.example.test")!, second = URL(string: "https://two.example.test")!
+    var policy = PolicyDocument()
+    policy.folders = [FolderGrant(name: "dev", path: "/Users/nic/dev")]
+    policy.linked(to: first)
+    policy.grants = [Grant(assistantId: "patch", assistantName: "Patch", abilities: [.run], unattended: true)]
+    let saved = try JSONDecoder().decode(PolicyDocument.self, from: JSONEncoder().encode(policy))
+
+    policy = saved
+    policy.linked(to: first)
+    XCTAssertEqual(policy.grants.count, 1, "linking to the same household again keeps them")
+    policy.linked(to: second)
+    XCTAssertEqual(policy.grants, [])
+    XCTAssertEqual(policy.folders.count, 1)
+    policy.linked(to: first)
+    XCTAssertEqual(policy.grants, [], "they do not come back")
+    XCTAssertTrue(PolicyStore.isRestrictiveOnly(from: saved, to: policy), "applies even when it cannot be saved")
+  }
+
   func testRestrictiveChangesApplyInMemoryWhenUnwritableAndRetryLater() throws {
     let box = try Sandbox()
     let dir = URL(fileURLWithPath: box.root + "/locked-policy")
