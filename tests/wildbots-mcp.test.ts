@@ -224,15 +224,16 @@ describe("WildBots loopback MCP", () => {
   });
 
   it("extends the expiry timer on active MCP usage and touch(), and ignores touch() after revoke()", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const mcp = await listen({ sessionTtlMs: 90 });
     const session = mcp.createSessionSpec(personal);
     for (let step = 0; step < 3; step += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 45));
+      await vi.advanceTimersByTimeAsync(45);
       expect((await send(session, rpc("ping"))).status).toBe(200);
     }
     // External keepalive via touch() extends TTL even without MCP requests.
     for (let step = 0; step < 3; step += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 45));
+      await vi.advanceTimersByTimeAsync(45);
       session.touch();
     }
     expect((await send(session, rpc("ping"))).status).toBe(200);
@@ -242,7 +243,7 @@ describe("WildBots loopback MCP", () => {
     expect((await send(session, rpc("ping"))).status).toBe(401);
 
     const idle = mcp.createSessionSpec(personal);
-    await new Promise((resolve) => setTimeout(resolve, 130));
+    await vi.advanceTimersByTimeAsync(130);
     expect(() => idle.touch()).not.toThrow();
     expect((await send(idle, rpc("ping"))).status).toBe(401);
   });

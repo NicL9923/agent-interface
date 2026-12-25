@@ -545,6 +545,17 @@ describe("watching a group chat on the app event stream", () => {
 
   it("holds no group watch for a stream the per-person stream cap refused", async () => {
     const s = await setup();
+    let openOnServer = 0;
+    s.app.server.on("request", (req, res) => {
+      if (req.url === "/api/events") {
+        openOnServer++;
+        res.once("close", () => {
+          queueMicrotask(() => {
+            openOnServer--;
+          });
+        });
+      }
+    });
     const open: Response[] = [];
     const release = () =>
       Promise.all(
@@ -564,7 +575,7 @@ describe("watching a group chat on the app event stream", () => {
         expect((await refused.json()).error).toBe("Too many open live update streams.");
       }
       await release();
-      await settle();
+      await expect.poll(() => openOnServer, { timeout: 5_000 }).toBe(0);
       for (let index = 0; index < GROUP_WATCHES_PER_PERSON; index++) {
         const response = await fetch(`${s.base}/api/events?group=shared`, {
           headers: { cookie: s.cookie },

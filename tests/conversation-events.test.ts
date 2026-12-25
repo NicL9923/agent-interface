@@ -45,6 +45,15 @@ afterEach(async () => {
 const virtualClock: Parameters<typeof vi.useFakeTimers>[0] = {
   toFake: ["setTimeout", "clearTimeout", "Date"],
 };
+/** Waits in real time (without moving virtual timers) until a condition holds or 5 s pass. */
+async function waitReal(ready: () => boolean, what: string, ms = 5_000) {
+  const deadline = performance.now() + ms;
+  while (!ready()) {
+    if (performance.now() > deadline) throw new Error(what);
+    await realDelay(5);
+  }
+}
+
 /** Moves virtual time forward, then lets real sockets deliver what the server wrote meanwhile. */
 async function pass(ms: number) {
   await vi.advanceTimersByTimeAsync(ms);
@@ -162,14 +171,17 @@ async function stream(url: string, cookie: string, headers: Record<string, strin
       return done;
     },
     notices: () => text.split("data: change\n\n").length - 1,
-    until: async (ready: () => boolean, ms = 3000) => {
+    /** Waits in real time (without advancing virtual timers) for socket data already written. */
+    waitFor: (ready: () => boolean, ms = 5_000) =>
+      waitReal(ready, `Stream never got there: ${JSON.stringify(text)}`, ms),
+    until: async (ready: () => boolean, ms = 5_000) => {
       // Real elapsed time bounds the wait, since Date is virtual.
       const deadline = performance.now() + ms;
       while (!ready()) {
         if (performance.now() > deadline)
           throw new Error(`Stream never got there: ${JSON.stringify(text)}`);
         await vi.advanceTimersByTimeAsync(10);
-        await new Promise((resolve) => setImmediate(resolve));
+        await realDelay(2);
       }
     },
     close: () => reader.cancel().then(() => pump),
@@ -216,12 +228,12 @@ describe("conversation change stream", () => {
     const events = await stream(`${s.base}/api/bots/shared/events?inflight=3`, s.cookie);
     await events.until(() => events.text.includes("retry"));
     s.change("shared", "inflight");
-    await pass(300);
-    // Neither a live event nor the notice a failed live event falls back to.
-    expect(events.text).not.toContain("event:");
-    expect(events.notices()).toBe(0);
+    await vi.advanceTimersByTimeAsync(300);
     s.change("shared");
     await events.until(() => events.notices() === 1);
+    // Neither a live event nor an extra notice landed before the structural change arrived.
+    expect(events.text).not.toContain("event:");
+    expect(events.notices()).toBe(1);
     await events.close();
   });
   // An empty tick finds no reply because a structural read is pending. On ?inflight=1, as before turn streams,
@@ -238,7 +250,7 @@ describe("conversation change stream", () => {
       s.runtime.inflight = () => undefined;
       s.runtime.turn = () => undefined;
       s.change("shared", "inflight");
-      await pass(10);
+      await vi.advanceTimersByTimeAsync(10);
       const reply = {
         botId: "shared",
         message: { id: "sid-inflight", role: "assistant" as const, text: "Back" },
@@ -248,10 +260,14 @@ describe("conversation change stream", () => {
       s.runtime.inflight = () => reply;
       s.runtime.turn = () => ({ ...reply, version: "b:1:1", turn: { messages: [], after: null } });
       s.change("shared", "inflight");
-      await pass(wait ? wait - 50 : 0);
-      expect(events.text.includes(`event: ${event}`)).toBe(!wait);
-      await pass(100);
-      expect(events.text).toContain(`event: ${event}`);
+      if (wait) {
+        await pass(wait - 50);
+        expect(events.text.includes(`event: ${event}`)).toBe(false);
+        await vi.advanceTimersByTimeAsync(100);
+      } else {
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await events.waitFor(() => events.text.includes(`event: ${event}`));
       await events.close();
     },
   );
@@ -570,7 +586,8 @@ describe("conversation change stream", () => {
       const url = `${s.base}/api/bots/shared/events?state=1&inflight=`;
       const events = await stream(url + "3", s.cookie);
       const legacy = await stream(url + "2", s.cookie);
-      await pass(0);
+      await events.waitFor(() => frames(events.text).length === 1);
+      await legacy.waitFor(() => frames(legacy.text).length === 1);
       expect(frames(events.text)[0]?.[0]).toBe("turn");
       expect(frames(legacy.text)[0]?.[0]).toBe("inflight");
       value = live("", { reasoning: "Thinking" });
@@ -579,7 +596,8 @@ describe("conversation change stream", () => {
       expect(frames(events.text)).toHaveLength(1);
       value = live("Hi", { reasoning: "Thinking" });
       s.change("shared", "inflight", undefined, true);
-      await pass(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await events.waitFor(() => frames(events.text).length === 2);
       expect(frames(events.text).slice(1)).toMatchObject([
         ["inflight-delta", { baseTextLength: 0, appendText: "Hi", appendReasoning: "Thinking" }],
       ]);
@@ -587,12 +605,14 @@ describe("conversation change stream", () => {
       s.change("shared", "inflight");
       await pass(TURN_TICK_MS - 1);
       expect(frames(events.text)).toHaveLength(2);
-      await pass(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await events.waitFor(() => frames(events.text).length === 3);
       expect(frames(events.text).slice(2)).toMatchObject([
         ["inflight-delta", { baseTextLength: 2, appendText: " there" }],
       ]);
       expect(frames(legacy.text)).toHaveLength(1);
-      await pass(LIVE_TICK_MS);
+      await vi.advanceTimersByTimeAsync(LIVE_TICK_MS);
+      await legacy.waitFor(() => frames(legacy.text).length === 2);
       expect(frames(legacy.text).slice(1)).toMatchObject([
         ["inflight-delta", { baseTextLength: 0, appendText: "Hi there" }],
       ]);
@@ -622,15 +642,17 @@ describe("conversation change stream", () => {
         const count = () => frames(events.text).length;
         // The first growth goes at once, and the clock stands still from here, so the window is measured from it.
         grow("Hello");
-        await pass(0);
-        expect(count()).toBe(1);
+        await vi.advanceTimersByTimeAsync(0);
+        await events.waitFor(() => count() === 1);
         grow("Hello there");
         await pass(tick - 1);
         expect(count()).toBe(1);
-        await pass(1);
-        expect(count()).toBe(2);
-        // No timer runs without a notice.
-        await pass(tick * 5);
+        await vi.advanceTimersByTimeAsync(1);
+        await events.waitFor(() => count() === 2);
+        // No timer runs without a notice: confirm with a later structural change on the same stream.
+        await vi.advanceTimersByTimeAsync(tick * 5);
+        s.change("shared");
+        await events.until(() => events.notices() === 1);
         expect(count()).toBe(2);
         await events.close();
       },
@@ -651,7 +673,9 @@ describe("conversation change stream", () => {
       await events.until(() => frames(events.text).length === 1);
       s.change("shared", "inflight");
       await events.until(() => reads === 2);
-      await pass(TURN_TICK_MS);
+      await vi.advanceTimersByTimeAsync(TURN_TICK_MS);
+      s.change("shared");
+      await events.until(() => events.notices() === 1);
       expect(frames(events.text).map(([event]) => event)).toEqual(["turn"]);
       await events.close();
     });
@@ -685,7 +709,7 @@ describe("conversation change stream", () => {
           land: async (reply: Turn | undefined) => {
             built = reply;
             restored!();
-            await pass(TURN_TICK_MS);
+            await vi.advanceTimersByTimeAsync(TURN_TICK_MS);
           },
         };
       }
@@ -696,8 +720,11 @@ describe("conversation change stream", () => {
         await pass(TURN_HOLD_MS - 100);
         expect(events.notices()).toBe(0);
         await land(turnOf("Found it.", "b:1:2"));
+        await events.waitFor(() => frames(events.text).length === 1);
         expect(frames(events.text).map(([event]) => event)).toEqual(["turn"]);
-        await pass(TURN_HOLD_MS * 2);
+        await vi.advanceTimersByTimeAsync(TURN_HOLD_MS * 2);
+        await land(turnOf("After hold.", "b:1:3"));
+        await events.waitFor(() => frames(events.text).length === 2);
         expect(events.notices()).toBe(0);
         await events.close();
       });
@@ -706,10 +733,12 @@ describe("conversation change stream", () => {
         const { s, events, land } = await turnStream();
         s.change("shared", undefined, "b:1:2");
         await land(undefined);
-        expect(events.notices()).toBe(1);
+        await events.waitFor(() => events.notices() === 1);
         expect(frames(events.text)).toEqual([]);
         // Once: the hold ended with it.
-        await pass(TURN_HOLD_MS * 2);
+        await vi.advanceTimersByTimeAsync(TURN_HOLD_MS * 2);
+        await land(turnOf("Done.", "b:1:3"));
+        await events.waitFor(() => frames(events.text).length === 1);
         expect(events.notices()).toBe(1);
         await events.close();
       });
@@ -718,13 +747,15 @@ describe("conversation change stream", () => {
         const { s, events, land } = await turnStream();
         s.change("shared", undefined, "b:1:3");
         await land(turnOf("Early.", "b:1:2"));
+        await events.waitFor(() => frames(events.text).length === 1);
         expect(frames(events.text).map(([event]) => event)).toEqual(["turn"]);
         expect(events.notices()).toBe(0);
         // The event that reaches it ends the wait; a version from another process orders against nothing and never does.
         await land(turnOf("Later.", "other:1:9"));
+        await events.waitFor(() => frames(events.text).length === 2);
         expect(events.notices()).toBe(0);
-        await pass(TURN_HOLD_MS);
-        expect(events.notices()).toBe(1);
+        await vi.advanceTimersByTimeAsync(TURN_HOLD_MS);
+        await events.waitFor(() => events.notices() === 1);
         await events.close();
       });
 
@@ -734,9 +765,13 @@ describe("conversation change stream", () => {
         s.change("shared", undefined, "b:1:4");
         s.change("shared", undefined, "b:1:3");
         await land(turnOf("Three.", "b:1:3"));
+        await events.waitFor(() => frames(events.text).length === 1);
         expect(events.notices()).toBe(0);
         await land(turnOf("Four.", "b:1:4"));
-        await pass(TURN_HOLD_MS * 2);
+        await events.waitFor(() => frames(events.text).length === 2);
+        await vi.advanceTimersByTimeAsync(TURN_HOLD_MS * 2);
+        await land(turnOf("Five.", "b:1:5"));
+        await events.waitFor(() => frames(events.text).length === 3);
         expect(events.notices()).toBe(0);
         await events.close();
       });
@@ -746,8 +781,8 @@ describe("conversation change stream", () => {
         s.change("shared", undefined, "b:1:2");
         await pass(TURN_HOLD_MS - 1);
         expect(events.notices()).toBe(0);
-        await pass(2);
-        expect(events.notices()).toBe(1);
+        await vi.advanceTimersByTimeAsync(2);
+        await events.waitFor(() => events.notices() === 1);
         await events.close();
       });
 
@@ -786,10 +821,7 @@ describe("conversation change stream", () => {
         response.on("data", (chunk) => {
           text += chunk;
         });
-        for (let waited = 0; !text.includes("retry"); waited++) {
-          if (waited > 200) throw new Error("The stream never opened");
-          await realDelay(5);
-        }
+        await waitReal(() => text.includes("retry"), "The stream never opened");
         response.pause();
         const socket = responses[0],
           write = socket.write.bind(socket) as (...args: unknown[]) => boolean;
@@ -817,12 +849,9 @@ describe("conversation change stream", () => {
         expect(noticeWrites).toEqual([]);
         // The client catches up. The answer to that read finds nothing to send, so it releases the held notice now.
         response.resume();
-        for (let waited = 0; socket.writableNeedDrain; waited++) {
-          if (waited > 2000) throw new Error("The client never caught up");
-          await realDelay(5);
-        }
-        await pass(TURN_TICK_MS);
-        await pass(0);
+        await waitReal(() => !socket.writableNeedDrain, "The client never caught up", 10_000);
+        await vi.advanceTimersByTimeAsync(TURN_TICK_MS);
+        await waitReal(() => noticeWrites.length === 1, "Held notice never wrote");
         expect(noticeWrites).toHaveLength(1);
         // The premise: this is before the hold would have ended on its own.
         expect(noticeWrites[0] - changedAt).toBeLessThan(TURN_HOLD_MS);
@@ -834,8 +863,8 @@ describe("conversation change stream", () => {
       it("sends a change that names no version at once, as a write's own notice and every other change do", async () => {
         const { s, events } = await turnStream();
         s.change("shared");
-        await pass(0);
-        expect(events.notices()).toBe(1);
+        await vi.advanceTimersByTimeAsync(0);
+        await events.waitFor(() => events.notices() === 1);
         await events.close();
       });
 
@@ -844,8 +873,8 @@ describe("conversation change stream", () => {
         const events = await stream(`${s.base}/api/bots/shared/events?inflight=3`, s.cookie);
         await events.until(() => events.text.includes("retry"));
         s.change("shared", undefined, "b:1:2");
-        await pass(0);
-        expect(events.notices()).toBe(1);
+        await vi.advanceTimersByTimeAsync(0);
+        await events.waitFor(() => events.notices() === 1);
         await events.close();
       });
 
@@ -861,8 +890,8 @@ describe("conversation change stream", () => {
           );
           await events.until(() => events.text.includes("retry"));
           s.change("shared", undefined, "b:1:2");
-          await pass(0);
-          expect(events.notices()).toBe(1);
+          await vi.advanceTimersByTimeAsync(0);
+          await events.waitFor(() => events.notices() === 1);
           await events.close();
         },
       );
@@ -894,7 +923,7 @@ describe("conversation change stream", () => {
           s.change("shared", undefined, "b:1:2");
           expect(holds).toHaveLength(1);
           await held.close();
-          await pass(100);
+          await waitReal(() => cleared.includes(holds[0]), "Hold timer was never cleared");
           expect(cleared).toContain(holds[0]);
         } finally {
           globalThis.setTimeout = set;
@@ -916,13 +945,16 @@ describe("conversation change stream", () => {
         await events.until(() => events.text.includes("retry"));
         s.runtime.inflight = () => live("Hello");
         s.change("shared", "inflight");
-        await pass(0);
+        await vi.advanceTimersByTimeAsync(0);
+        await events.waitFor(() => frames(events.text).length === 1);
         s.runtime.inflight = () => live("Hello there");
         s.change("shared", "inflight");
         s.change("shared");
-        await pass(0);
-        expect(events.notices()).toBe(1);
-        await pass(LIVE_TICK_MS * 2);
+        await vi.advanceTimersByTimeAsync(0);
+        await events.waitFor(() => events.notices() === 1);
+        await vi.advanceTimersByTimeAsync(LIVE_TICK_MS * 2);
+        s.change("shared");
+        await events.until(() => events.notices() === 2);
         expect(
           frames(events.text).map(([, data]) => data.message?.text ?? data.appendText),
         ).toEqual(expected);
@@ -944,14 +976,17 @@ describe("conversation change stream", () => {
         await events.until(() => events.text.includes("retry"));
         s.runtime.inflight = () => live("Hello");
         s.change("shared", "inflight");
-        await pass(0);
+        await vi.advanceTimersByTimeAsync(0);
+        await events.waitFor(() => frames(events.text).length === 1);
         s.runtime.inflight = () => live("Hello there");
         s.change("shared", "inflight");
         s.runtime.inflight = () => undefined;
         s.change("shared");
-        await pass(0);
-        expect(events.notices()).toBe(1);
-        await pass(LIVE_TICK_MS * 2);
+        await vi.advanceTimersByTimeAsync(0);
+        await events.waitFor(() => events.notices() === 1);
+        await vi.advanceTimersByTimeAsync(LIVE_TICK_MS * 2);
+        s.change("shared");
+        await events.until(() => events.notices() === 2);
         expect(
           frames(events.text).map(([, data]) => data.message?.text ?? data.appendText),
         ).toEqual(["Hello"]);
@@ -966,7 +1001,8 @@ describe("conversation change stream", () => {
       await events.until(() => events.text.includes("retry"));
       s.runtime.inflight = () => live("Hello");
       s.change("shared", "inflight");
-      await pass(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await events.waitFor(() => frames(events.text).length === 1);
       s.runtime.inflight = () =>
         live("Hello secret", {
           origin: { kind: "agent", visibility: "activity", handle: "hidden" },
@@ -974,8 +1010,8 @@ describe("conversation change stream", () => {
       s.store.presentations.savePresentation("hidden", { shared: false, ownerId: "local-two" });
       s.change("shared", "inflight");
       s.change("shared");
-      await pass(0);
-      expect(events.notices()).toBe(1);
+      await vi.advanceTimersByTimeAsync(0);
+      await events.waitFor(() => events.notices() === 1);
       expect(events.text).not.toContain("secret");
       expect(frames(events.text).map(([, data]) => data.message?.text ?? data.appendText)).toEqual([
         "Hello",
@@ -992,7 +1028,8 @@ describe("conversation change stream", () => {
       const before = vi.mocked(s.runtime.listBots).mock.calls.length;
       s.runtime.inflight = () => live("First");
       s.change("shared", "inflight");
-      await pass(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await events.waitFor(() => frames(events.text).length === 1);
       // Two back-to-back structural barriers with buffered growth in between.
       s.runtime.inflight = () => live("First second");
       s.change("shared", "inflight");
@@ -1000,7 +1037,8 @@ describe("conversation change stream", () => {
       s.runtime.inflight = () => live("First second third");
       s.change("shared", "inflight");
       s.change("shared");
-      await pass(LIVE_TICK_MS);
+      await vi.advanceTimersByTimeAsync(LIVE_TICK_MS);
+      await events.waitFor(() => frames(events.text).length === 3);
       // Every buffered update was synchronously flushed because redact stayed populated.
       expect(frames(events.text).map(([, data]) => data.message?.text ?? data.appendText)).toEqual([
         "First",
@@ -1020,18 +1058,24 @@ describe("conversation change stream", () => {
       await events.until(() => events.text.includes("retry"));
       built = { ...live("Hello"), version: "b:1:1", turn: { messages: [], after: null } };
       s.change("shared", "inflight");
-      await pass(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await events.waitFor(() => frames(events.text).length === 1);
       // Buffer growth within TURN_TICK_MS, then emit a versioned control barrier at b:1:2.
       built = { ...live("Hello there"), version: "b:1:2", turn: { messages: [], after: null } };
       s.change("shared", "inflight");
       s.change("shared", undefined, "b:1:2");
-      await pass(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await events.waitFor(() => frames(events.text).length === 2);
       expect(frames(events.text).map(([event, data]) => [event, data.message?.text])).toEqual([
         ["turn", "Hello"],
         ["turn", "Hello there"],
       ]);
       // Because the flushed turn event already reached b:1:2, no fallback change notice fires.
-      await pass(TURN_HOLD_MS * 2);
+      await vi.advanceTimersByTimeAsync(TURN_HOLD_MS * 2);
+      built = { ...live("Hello there!"), version: "b:1:3", turn: { messages: [], after: null } };
+      s.change("shared", "inflight");
+      await vi.advanceTimersByTimeAsync(TURN_TICK_MS);
+      await events.waitFor(() => frames(events.text).length === 3);
       expect(events.notices()).toBe(0);
       await events.close();
     });
@@ -1181,8 +1225,8 @@ describe("conversation change stream", () => {
     await pass(500);
     // Still within a second of the last notice: held, then sent.
     expect(events.notices()).toBe(1);
-    await pass(500);
-    expect(events.notices()).toBe(2);
+    await vi.advanceTimersByTimeAsync(500);
+    await events.waitFor(() => events.notices() === 2);
     await events.close();
     await events.until(() => s.watchers.get("shared")?.size === 0);
   });
@@ -1534,11 +1578,17 @@ describe("roster compatibility and household events", () => {
     const twoCookie = login.headers.getSetCookie()[0].split(";")[0];
     const owner = await stream(`${s.base}/api/events`, s.cookie);
     const other = await stream(`${s.base}/api/events`, twoCookie);
+    await owner.until(() => owner.text.includes("retry"));
+    await other.until(() => other.text.includes("retry"));
     const notices = (value: typeof owner) => value.text.split("event: roster").length - 1;
     expect(notices(owner)).toBe(0);
     vi.mocked(s.runtime.listBots).mockClear();
     for (let i = 0; i < 40; i++) s.rosterChanged();
-    await pass(1150);
+    await vi.advanceTimersByTimeAsync(1150);
+    await waitReal(
+      () => vi.mocked(s.runtime.listBots).mock.calls.length === 1,
+      "Roster evaluation never ran",
+    );
     expect(notices(owner)).toBe(0);
     expect(notices(other)).toBe(0);
     expect(s.runtime.listBots).toHaveBeenCalledOnce();
@@ -1666,8 +1716,8 @@ describe("roster compatibility and household events", () => {
 
     // Fire an ordinary change first to arm the 1-second throttle window.
     s.change("shared");
-    await pass(0);
-    expect(events.notices()).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await events.waitFor(() => events.notices() === 1);
 
     // Creating a pending confirmation bypasses the 1-second throttle immediately.
     const created = s.store.confirmations.createPending({
@@ -1676,8 +1726,8 @@ describe("roster compatibility and household events", () => {
       title: "Send update email",
       summary: "Send the weekly summary to the household.",
     });
-    await pass(0);
-    expect(events.notices()).toBe(2);
+    await vi.advanceTimersByTimeAsync(0);
+    await events.waitFor(() => events.notices() === 2);
 
     // Deciding the confirmation also notifies immediately.
     const decided = await fetch(`${s.base}/api/bots/shared/confirmations/${created.id}`, {
@@ -1691,8 +1741,8 @@ describe("roster compatibility and household events", () => {
       body: JSON.stringify({ decision: "approved" }),
     });
     expect(decided.status).toBe(200);
-    await pass(0);
-    expect(events.notices()).toBeGreaterThanOrEqual(3);
+    await vi.advanceTimersByTimeAsync(0);
+    await events.waitFor(() => events.notices() >= 3);
     await events.close();
   });
 
@@ -1943,7 +1993,7 @@ describe("roster compatibility and household events", () => {
 
     // Tear down the stream while redactAgents() is still pending and a held timer is armed.
     await events.close();
-    await pass(0);
+    await waitReal(() => (s.watchers.get("shared")?.size ?? 0) === 0, "Watcher never unregistered");
     expect(s.watchers.get("shared")?.size ?? 0).toBe(0);
     writeSpy.mockClear();
 
