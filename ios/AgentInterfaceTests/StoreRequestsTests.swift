@@ -81,8 +81,8 @@ final class StoreRequestsTests: XCTestCase {
     XCTAssertEqual(writes, 1, "A queued button task cannot start after its view closes")
   }
 
-  /// Round 2, finding 6: a group write tapped just before the connection dropped still saved its pending
-  /// request and posted. A write that needs the household checks it as it starts, before its first step.
+  /// A write that needs the household checks the connection as it starts, before its first step, so one
+  /// tapped just before the connection drops saves no pending request and posts nothing.
   func testAHouseholdWriteChecksTheConnectionAsItStartsAndOneChatsFailureIsNotIt() async throws {
     let store = AppStore()
     store.widgetSnapshotURL = nil

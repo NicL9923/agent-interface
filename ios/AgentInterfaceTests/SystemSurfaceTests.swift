@@ -269,11 +269,10 @@ import XCTest
     func delete(ids: [String]) { calls.append("delete " + ids.joined(separator: ",")) }
     func deleteAll() { calls.append("deleteAll") }
   }
-  /// Round 3, findings 1 and 3: a roster from the server's cache can be stale either way, so an assistant it
-  /// leaves out stays on the widgets, in Spotlight and Siri and among the notification pictures. Round 2 pruned
-  /// them and kept the snapshot's age, so an older background read could put the assistant back. A connected
-  /// roster prunes them with a new snapshot, whose age a background read that began earlier never overwrites
-  /// (`testAReadThatFinishesAfterANewerSnapshotLeavesItAlone`).
+  /// A roster from the server's cache can be stale either way, so an assistant it leaves out stays on the
+  /// widgets, in Spotlight and Siri and among the notification pictures, and the snapshot keeps its age. A
+  /// connected roster prunes them with a new snapshot, whose age a background read that began earlier never
+  /// overwrites (`testAReadThatFinishesAfterANewerSnapshotLeavesItAlone`).
   func testACachedRosterLeavesTheSystemSurfacesWholeAndAConnectedOnePrunesThem() throws {
     let url = temporarySnapshotURL()
     let store = AppStore()

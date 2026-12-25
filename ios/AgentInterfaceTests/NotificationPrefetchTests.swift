@@ -3,8 +3,8 @@ import XCTest
 
 @testable import AgentInterface
 
-/// Notification service extension conversation prefetching (Option 2) and parallel foreground
-/// resume / notification navigation (Option 4).
+/// The notification service extension prefetching conversations, and the app resuming or opening a
+/// notification while its own reads run in parallel.
 @MainActor final class NotificationPrefetchTests: XCTestCase {
   private func temporaryDirectory() -> URL {
     let url = FileManager.default.temporaryDirectory
@@ -258,7 +258,7 @@ import XCTest
     XCTAssertNil(NotificationPrefetchStore.read(account: one, botId: "kitchen", root: root))
   }
 
-  // MARK: AppStore absorption and Option 4 parallel resume
+  // MARK: AppStore absorption and parallel resume
 
   func testResumeAndSelectAbsorbPrefetchWithoutClobberingNewerOrWidenedWindows() async throws {
     let root = temporaryDirectory()

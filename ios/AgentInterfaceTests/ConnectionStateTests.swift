@@ -487,7 +487,7 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertEqual(said, heard, "The draft's first word is no news about the connection")
   }
 
-  /// Review finding 1: with a healthy household, going offline left `connected` true until a read failed.
+  /// Going offline refuses writes at once, before any read has failed.
   func testAnOfflineDeviceRefusesWritesFromTheFirstMoment() async throws {
     let value = try store()
     value.deviceOffline = true
@@ -498,7 +498,7 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertTrue(value.connected)
   }
 
-  /// Review finding 5: one chat's failed read is that chat's; the household's controls stay live.
+  /// One chat's failed read is that chat's; the household's controls stay live.
   func testOneChatsFailedReadLeavesTheHouseholdReachable() async throws {
     let value = try store()
     value.readFailedFor = "ranch"
@@ -508,8 +508,8 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertFalse(value.householdReachable, "Offline, the household can take no write either")
   }
 
-  /// Review finding 8: a working chat that recovered right after its notice showed brought its activity row
-  /// back while the notice stayed out its minimum second.
+  /// The activity row of a chat that recovers right after its notice showed waits until the notice has had
+  /// its minimum second.
   func testTheActivityRowWaitsForTheNoticeToGoAndTheComposerDoesNot() async throws {
     let value = try store()
     XCTAssertTrue(value.activityRowShown)
@@ -524,8 +524,7 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertTrue(value.activityRowShown)
   }
 
-  /// Review finding 3: VoiceOver heard a failed poll during the grace period, and again from the notice.
-  /// The chat announces only the errors its banner shows.
+  /// VoiceOver hears a failed poll from the notice only. The chat announces just the errors its banner shows.
   func testAFailedPollIsTheNoticesNewsAndOtherErrorsAreTheBanners() async throws {
     let value = try store()
     value.readFailedFor = "ranch"
@@ -543,9 +542,8 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertTrue(value.chatErrorShown, "A failed poll with no loss being timed is the banner's")
   }
 
-  /// Round 2, finding 7: a failed submission check hidden during a household loss was still the error once
-  /// the loss ended. When the notice cleared the banner showed it, but `error` had not changed, so a view
-  /// that watched `error` never told VoiceOver. The banner's message is what changes, and what is watched.
+  /// A failed submission check hidden during a household loss comes into view when the loss ends, though
+  /// `error` has not changed. The banner's message is what changes, so that is what VoiceOver watches.
   func testTheBannerMessageChangesWhenAHiddenErrorComesIntoViewThoughTheErrorDoesNot() async throws {
     let value = try store()
     value.appUnavailable = true
@@ -560,7 +558,7 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertEqual(value.chatErrorBanner, "Checking a send failed.", "The value the chat's onChange compares does")
   }
 
-  /// Review finding 7: with a send on its way the composer is empty, but the notice still said the draft was kept.
+  /// With a send on its way the composer is empty, so the notice claims no kept draft.
   func testTheNoticeClaimsNoDraftWhileTheMessageBoxShowsItEmptyForASend() async throws {
     let value = try store()
     value.draft.text = "Water the north field"

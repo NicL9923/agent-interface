@@ -54,8 +54,8 @@ import XCTest
     XCTAssertFalse(nobody)
   }
 
-  /// Round 3, finding 3: a roster from the server's cache, whose rows say so, can be stale either way. The
-  /// background read wrote it, dropping an assistant the open app still lists, or bringing one back.
+  /// A roster from the server's cache, whose rows say so, can be stale either way, so the background read
+  /// writes nothing from it: that could drop an assistant the open app still lists, or bring one back.
   func testABackgroundReadOfACachedRosterLeavesTheSnapshotAlone() async {
     let fake = FakeServer()
     fake.reply = .init(body: bootstrapJSON(activity: "disconnected"))
