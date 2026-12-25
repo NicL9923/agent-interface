@@ -151,7 +151,10 @@ struct ComposerTextView: UIViewRepresentable {
   /// A single line at rest; multiline drafts grow until they need to scroll.
   func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerUITextView, context: Context) -> CGSize? {
     guard let width = proposal.width, width > 0 else { return nil }
-    let line = uiView.font?.lineHeight ?? 22
+    // SwiftUI can measure before it updates the view.
+    let font = Self.font(at: context.environment.dynamicTypeSize)
+    if uiView.font != font { uiView.font = font }
+    let line = font.lineHeight
     let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
     return CGSize(width: width, height: Self.fittedHeight(fitted: fitted, line: line, maximumLines: maximumLines))
   }

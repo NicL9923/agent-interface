@@ -65,27 +65,28 @@ import XCTest
   /// The box is measured with the font of the text size it is drawn at, so it neither cuts text off after the
   /// size grows nor stays tall and empty after it shrinks.
   func testComposerIsMeasuredAtTheCurrentTextSize() async throws {
-    let view = VStack(spacing: 0) {
-      ComposerTextView(text: .constant(""), label: "Message", editable: true, focused: .constant(false), onReturn: {}, onPasteImages: { _ in })
-      Spacer(minLength: 0)
+    func content(_ size: DynamicTypeSize) -> some View {
+      VStack(spacing: 0) {
+        ComposerTextView(text: .constant(""), label: "Message", editable: true, focused: .constant(false), onReturn: {}, onPasteImages: { _ in })
+        Spacer(minLength: 0)
+      }.dynamicTypeSize(size)
     }
-    let host = UIHostingController(rootView: view)
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
-    window.rootViewController = host
-    window.isHidden = false
-    defer { window.isHidden = true }
     func box(in view: UIView) -> ComposerUITextView? {
       (view as? ComposerUITextView) ?? view.subviews.lazy.compactMap { box(in: $0) }.first
     }
-    for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge, .large] {
-      window.traitOverrides.preferredContentSizeCategory = category
-      let line = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: category)).lineHeight
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let host = UIHostingController(rootView: content(.large))
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true }
+    for size in [DynamicTypeSize.large, .accessibility5, .large] {
+      host.rootView = content(size)
+      let line = UIFont.preferredFont(
+        forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))).lineHeight
       let expected = ComposerTextView.fittedHeight(fitted: 0, line: line, maximumLines: 1)
-      host.view.setNeedsLayout()
-      host.view.layoutIfNeeded()
-      try await until { box(in: host.view)?.font?.lineHeight == line }
-      let height = try XCTUnwrap(box(in: host.view)).frame.height
-      XCTAssertEqual(height, expected, accuracy: 1, category.rawValue)
+      let settled = try await eventually { abs((box(in: host.view)?.frame.height ?? 0) - expected) <= 1 }
+      XCTAssertTrue(settled, "\(size): \(box(in: host.view)?.frame.height ?? 0) points tall, not \(expected)")
     }
   }
 }
