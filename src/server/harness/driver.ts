@@ -363,7 +363,6 @@ export interface UsageCost {
 export type HarnessEvent =
   | { type: "session.ready"; providerSessionId: string }
   | { type: "turn.started"; turnId: string }
-  /** The provider summarized its own context, so it may no longer hold what it was sent earlier. */
   /**
    * The provider compacted the session's context, so what it was told may be gone. A fact about
    * the session: report it whenever it happens, with the running turn's id when there is one.
@@ -434,7 +433,6 @@ export type HarnessEvent =
       type: "turn.failed";
       turnId: string;
       message: string;
-      recoverable?: boolean;
       /**
        * The driver could not restore the provider session (for example a hidden respawn that
        * runs `session/resume`) before the turn produced any output. The turn engine treats this
@@ -633,7 +631,7 @@ export interface HarnessSession {
 export const BACKGROUND_HOLD_MS = 30 * 60_000;
 
 /**
- * Contract for one wrapped agent harness (Codex, Claude Code, Grok, Pi).
+ * Contract for one wrapped agent harness (Codex, Claude Code, Grok, Pi, Antigravity).
  * Pattern adapted from pingdotgg/t3code (MIT License, Copyright (c) 2026 T3 Tools Inc.).
  */
 export interface HarnessDriver {

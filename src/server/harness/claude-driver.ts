@@ -53,8 +53,6 @@ import { compareVersions, probeCliVersion, runCli } from "./cli-probe.js";
 import { createJsonlFramer } from "./jsonl-framer.js";
 import { createModelCache } from "./model-cache.js";
 
-export { createJsonlFramer as createClaudeJsonlFramer } from "./jsonl-framer.js";
-
 /** One entry of the bundled Claude catalog. `minVersion` is the oldest CLI that serves it. */
 export interface ClaudeCatalogModel {
   id: string;
@@ -873,7 +871,6 @@ class ClaudeSession implements HarnessSession {
           type: "turn.failed",
           turnId: turn.id,
           message: `${reason}${this.stderrSuffix()}`,
-          recoverable: false,
         });
       } else {
         this.emit({ type: "turn.completed", turnId: turn.id, stopReason: "interrupted" });
@@ -1292,7 +1289,6 @@ class ClaudeSession implements HarnessSession {
           errors.join("\n") ||
           (typeof frame.result === "string" && frame.result) ||
           `Claude Code turn ended with ${typeof frame.subtype === "string" ? frame.subtype : "an error"}`,
-        recoverable: !isNoConversation,
       });
     }
   }

@@ -8,8 +8,8 @@ import {
   type ClaudeDriverOptions,
   claudeMcpConfig,
   createClaudeDriver,
-  createClaudeJsonlFramer,
 } from "../src/server/harness/claude-driver.js";
+import { createJsonlFramer } from "../src/server/harness/jsonl-framer.js";
 import type {
   HarnessEvent,
   HarnessSession,
@@ -609,7 +609,6 @@ describe("turns", () => {
       type: "turn.failed",
       turnId: "t1",
       message: "mock failure",
-      recoverable: true,
     });
   });
 
@@ -728,7 +727,7 @@ describe("turns", () => {
     ).toBe("before\u2028middle\u2029after");
 
     // Oversized records are dropped cleanly without corrupting subsequent frames.
-    const framer = createClaudeJsonlFramer(16);
+    const framer = createJsonlFramer(16);
     expect(framer('0123456789abcdefX\n{"ok":true}\n')).toEqual(['{"ok":true}']);
   });
 
@@ -828,7 +827,6 @@ describe("MCP config and shutdown", () => {
     expect(closed.reason).toContain("code 3");
     expect(await until(events, "turn.failed")).toMatchObject({
       turnId: "t1",
-      recoverable: false,
       message: expect.stringContaining("fatal: mock crash"),
     });
     // Nobody called close(): the exit handler alone must remove the token-bearing config.
@@ -961,7 +959,7 @@ describe("MCP config and shutdown", () => {
     expect(resumed.session.providerSessionId).toBe(resumeSessionId);
   });
 
-  it("clears providerSessionId and marks turn.failed unrecoverable on No conversation found", async () => {
+  it("clears providerSessionId on No conversation found", async () => {
     const script = join(dir, "no-conversation.cjs");
     writeFileSync(
       script,
@@ -1035,7 +1033,6 @@ describe("MCP config and shutdown", () => {
       type: "turn.failed",
       turnId: "t1",
       message: "No conversation found with session ID: dead-session",
-      recoverable: false,
     });
     expect(idOnTurnFailed).toBeUndefined();
     expect(errorsSession.providerSessionId).toBeUndefined();
@@ -1054,7 +1051,6 @@ describe("MCP config and shutdown", () => {
       type: "turn.failed",
       turnId: "t2",
       message: "No conversation found with session ID: dead-session-result",
-      recoverable: false,
     });
     expect(resultFieldSession.providerSessionId).toBeUndefined();
 

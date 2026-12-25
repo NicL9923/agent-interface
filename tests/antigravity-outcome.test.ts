@@ -75,7 +75,6 @@ describe("antigravity turn outcome & quirks", () => {
       kind: "usage_limit",
       code: "QUOTA_EXHAUSTED",
       brokenSession: false,
-      recoverable: true,
     });
     expect(outcome?.message).toContain("You have reached your Antigravity quota for this period.");
   });
@@ -116,7 +115,7 @@ describe("antigravity turn outcome & quirks", () => {
     expect(outcome?.message).toContain("Resets in 5m.");
   });
 
-  it("marks INVALID_THINKING_SIGNATURE as a broken non-recoverable session", () => {
+  it("marks INVALID_THINKING_SIGNATURE as a broken session", () => {
     const payload = Buffer.from(
       "Error 400, Message: messages.2.content.0.thinking.signature: Field required, Status: INVALID_ARGUMENT",
     );
@@ -129,7 +128,6 @@ describe("antigravity turn outcome & quirks", () => {
       kind: "provider_error",
       code: "INVALID_THINKING_SIGNATURE",
       brokenSession: true,
-      recoverable: false,
     });
   });
 
@@ -216,7 +214,6 @@ describe("antigravity turn outcome & quirks", () => {
       kind: "usage_limit",
       code: "QUOTA_EXHAUSTED",
       resetAt: "2026-11-29T12:02:30.000Z",
-      recoverable: true,
     });
     expect(jsonQuota?.message).toContain("Resets in 3m.");
 
@@ -234,7 +231,7 @@ describe("antigravity turn outcome & quirks", () => {
     );
   });
 
-  it("uses reachedModel to distinguish transient edge 404 from unentitled/unknown model 404", async () => {
+  it("classifies 404 NOT_FOUND trajectory steps as non-broken provider errors", async () => {
     const errorPayload = Buffer.from(
       "Error 404, Message: Requested entity was not found., Status: NOT_FOUND",
     );
@@ -248,7 +245,6 @@ describe("antigravity turn outcome & quirks", () => {
     ).toMatchObject({
       kind: "provider_error",
       code: "NOT_FOUND",
-      recoverable: true,
       brokenSession: false,
     });
 
@@ -260,7 +256,6 @@ describe("antigravity turn outcome & quirks", () => {
     expect(unentitled).toMatchObject({
       kind: "provider_error",
       code: "NOT_FOUND",
-      recoverable: false,
       brokenSession: false,
     });
 
@@ -280,8 +275,9 @@ describe("antigravity turn outcome & quirks", () => {
       errorPayload,
     );
     expect(await checkBeforeModel("end_turn")).toMatchObject({
-      recoverable: false,
+      kind: "provider_error",
       code: "NOT_FOUND",
+      brokenSession: false,
     });
 
     const checkAfterModel = await watchAntigravityPromptOutcome(profileDir, "sess_404");
@@ -298,8 +294,9 @@ describe("antigravity turn outcome & quirks", () => {
     db.close();
 
     expect(await checkAfterModel("end_turn")).toMatchObject({
-      recoverable: true,
+      kind: "provider_error",
       code: "NOT_FOUND",
+      brokenSession: false,
     });
   });
 
@@ -444,7 +441,7 @@ describe("antigravity turn outcome & quirks", () => {
         payload: Buffer.from(text),
         reachedModel: false,
       }),
-    ).toMatchObject({ code, brokenSession: true, recoverable: false });
+    ).toMatchObject({ code, brokenSession: true });
   });
 
   it.each([
@@ -467,7 +464,7 @@ describe("antigravity turn outcome & quirks", () => {
         payload: Buffer.from(text),
         reachedModel: false,
       }),
-    ).toMatchObject({ code, message, brokenSession: false, recoverable: true });
+    ).toMatchObject({ code, message, brokenSession: false });
   });
 
   const openLog = (name: string) => {

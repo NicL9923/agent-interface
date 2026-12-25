@@ -146,10 +146,10 @@ const HANDOFF_DEPTH_RE = /^handoff:d(\d+):/;
 
 export const userMessageId = (item: { id: string }) => `harness-user-${item.id}`;
 
-/** A handoff carries, in its request ID, whether the sending work was allowed to act. */
 /** The parts of `SessionAccess` a caller of unattended work decides. */
 export type WorkAccess = Pick<SessionAccess, "mayAct" | "ownerOnly">;
 
+/** A handoff carries, in its request ID, whether the sending work was allowed to act. */
 export const handoffRequestId = (depth: number, mayAct: boolean, provenance: HandoffProvenance) =>
   `handoff:d${depth}:${mayAct ? "act:" : ""}${provenanceTag(provenance)}${randomUUID()}`;
 const ACTING_HANDOFF_RE = /^handoff:d\d+:act:/;

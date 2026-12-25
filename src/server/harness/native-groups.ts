@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { InvalidInput, NotFound } from "../../shared/errors.js";
+import { InvalidInput } from "../../shared/errors.js";
 import type {
   GroupCatalog,
   GroupContext,
@@ -461,5 +461,3 @@ export function createNativeGroupAdapter({
     close,
   };
 }
-
-export { NotFound };

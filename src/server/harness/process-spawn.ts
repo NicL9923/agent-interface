@@ -23,14 +23,10 @@ export function assertValidOsUsername(
   if (!OS_USERNAME_PATTERN.test(osUser) || /\s/.test(osUser)) throw new Error(message);
 }
 
-export function validateHarnessOsUser(osUser: string): void {
-  assertValidOsUsername(osUser);
-}
-
 /** The effective account when the server must switch users, also used to provision workspace access. */
 export function otherHarnessUser(osUser?: string): string | undefined {
   if (osUser === undefined) return undefined;
-  validateHarnessOsUser(osUser);
+  assertValidOsUsername(osUser);
   return osUser === userInfo().username ? undefined : osUser;
 }
 
@@ -66,7 +62,7 @@ export async function createCrossUserStagingDir(
   osUser: string,
   options: { writableByUser?: boolean } = {},
 ): Promise<string> {
-  validateHarnessOsUser(osUser);
+  assertValidOsUsername(osUser);
   const dir = await mkdtemp(join(tmpdir(), prefix));
   const perms = options.writableByUser ? "rwx" : "r-x";
   await runFile("/usr/bin/setfacl", ["-m", `u:${osUser}:${perms}`, "--", dir], {
@@ -77,7 +73,7 @@ export async function createCrossUserStagingDir(
 
 /** Grants read-only POSIX ACL access on a `0o600` service-owned staging file to `osUser`. */
 export async function grantStagingFileReadAcl(filePath: string, osUser: string): Promise<void> {
-  validateHarnessOsUser(osUser);
+  assertValidOsUsername(osUser);
   await runFile("/usr/bin/setfacl", ["-m", `u:${osUser}:r--`, "--", filePath], {
     env: aclEnvironment(),
   });

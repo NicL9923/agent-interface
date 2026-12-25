@@ -83,7 +83,6 @@ export interface AntigravityTurnFailure {
   readonly resetAt?: string;
   readonly verificationUrl?: string;
   readonly brokenSession: boolean;
-  readonly recoverable: boolean;
 }
 
 export type AntigravityOutcomeCheckOptions =
@@ -333,7 +332,6 @@ function brokenConversation(code: string, problem: string): AntigravityTurnFailu
     message: `Antigravity's saved conversation ${problem}. The next message starts a fresh Antigravity session with this thread's context.`,
     code,
     brokenSession: true,
-    recoverable: false,
   };
 }
 
@@ -359,7 +357,6 @@ export function evaluateAntigravityTurnOutcome(
       code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
       ...(resetAt ? { resetAt } : {}),
       brokenSession: false,
-      recoverable: true,
     };
   }
 
@@ -384,7 +381,6 @@ export function evaluateAntigravityTurnOutcome(
       code: "VALIDATION_REQUIRED",
       ...(verificationUrl ? { verificationUrl } : {}),
       brokenSession: false,
-      recoverable: true,
     };
   }
 
@@ -398,7 +394,6 @@ export function evaluateAntigravityTurnOutcome(
           : "There was a network issue connecting to Antigravity. Retry this turn.",
         code: streamIdleTimeout ? "STREAM_IDLE_TIMEOUT" : "NETWORK_ERROR",
         brokenSession: false,
-        recoverable: true,
       };
     }
     const rateLimited = isQuotaOrRateLimitMessage(text);
@@ -409,7 +404,6 @@ export function evaluateAntigravityTurnOutcome(
         : "Antigravity stopped this turn because of an error.",
       ...(resetAt ? { resetAt } : {}),
       brokenSession: false,
-      recoverable: true,
     };
   }
 
@@ -421,15 +415,12 @@ export function evaluateAntigravityTurnOutcome(
     );
   }
   const rateLimited = httpStatus === "429" || isQuotaOrRateLimitMessage(status);
-  // A 404 before the model answered indicates an unknown/unentitled model; after, a transient edge error.
-  const unentitledNotFound = httpStatus === "404" && step?.reachedModel !== true;
   return {
     kind: rateLimited ? "usage_limit" : "provider_error",
     message: `${message!.trim()}${rateLimited ? formatResetSuffix(resetAt, nowMs) : ""}`,
     code: status,
     ...(resetAt ? { resetAt } : {}),
     brokenSession: false,
-    recoverable: !unentitledNotFound,
   };
 }
 

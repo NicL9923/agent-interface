@@ -41,8 +41,6 @@ import {
 import { createJsonlFramer } from "./jsonl-framer.js";
 import { createModelCache } from "./model-cache.js";
 
-export { createJsonlFramer } from "./jsonl-framer.js";
-
 export interface PiDriverOptions {
   /** Executable to run. Defaults to `pi` on PATH. */
   command?: string;
@@ -154,7 +152,6 @@ function fallbackModelProviders(warning: string): ModelProvider[] {
   }));
 }
 
-/** Groups Pi `get_available_models` entries (already filtered to configured auth) by provider. */
 const PI_REASONING_LEVELS: readonly ReasoningLevel[] = [
   "none",
   "minimal",
@@ -164,6 +161,7 @@ const PI_REASONING_LEVELS: readonly ReasoningLevel[] = [
   "xhigh",
 ];
 
+/** Groups Pi `get_available_models` entries (already filtered to configured auth) by provider. */
 export function piModelProviders(models: unknown): ModelProvider[] {
   const byProvider = new Map<string, ModelProvider>();
   if (!Array.isArray(models)) return [];
@@ -932,7 +930,6 @@ class PiHarnessSession implements HarnessSession {
           type: "turn.failed",
           turnId: turn.turnId,
           message: `Pi stopped unexpectedly: ${detail}.`,
-          recoverable: true,
         });
       }
       this.emit({ type: "session.closed", reason: detail, unexpected: true });

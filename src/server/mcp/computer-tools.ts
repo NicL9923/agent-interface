@@ -20,6 +20,9 @@ export class ComputerLeaseError extends Error {
 
 type Operation<T> = (signal: AbortSignal) => Promise<T>;
 
+/** Longest a human desktop handoff may remain open before timing out (10 minutes). */
+export const COMPUTER_HANDOFF_TIMEOUT_MS = 10 * 60_000;
+
 /** One instance per shared computer. Operations settle only after the host can safely accept new input. */
 export class ComputerLeaseLock {
   private tail = Promise.resolve();
@@ -28,7 +31,7 @@ export class ComputerLeaseLock {
   private readonly leaseTtlMs: number;
   private readonly handoffTtlMs: number;
 
-  constructor({ leaseTtlMs = 60_000, handoffTtlMs = 600_000 } = {}) {
+  constructor({ leaseTtlMs = 60_000, handoffTtlMs = COMPUTER_HANDOFF_TIMEOUT_MS } = {}) {
     for (const ttl of [leaseTtlMs, handoffTtlMs]) {
       if (!Number.isInteger(ttl) || ttl < 1 || ttl > 2_147_483_647)
         throw new RangeError(

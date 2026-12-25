@@ -22,10 +22,11 @@ import {
   toPromise,
   withTimeout,
 } from "../effect-support.js";
-import type {
-  ComputerAction,
-  ComputerBackend,
-  ComputerHandoffOutcome,
+import {
+  COMPUTER_HANDOFF_TIMEOUT_MS,
+  type ComputerAction,
+  type ComputerBackend,
+  type ComputerHandoffOutcome,
 } from "../mcp/computer-tools.js";
 import type { McpBotContext } from "../mcp/tool-types.js";
 import {
@@ -389,7 +390,7 @@ export function createNativeComputerService(
     settle: (outcome: ComputerHandoffOutcome) => void;
   };
   const handoffs = new Map<string, PendingHandoff>();
-  const handoffTimeoutMs = options.handoffTimeoutMs ?? 15 * 60_000;
+  const handoffTimeoutMs = options.handoffTimeoutMs ?? COMPUTER_HANDOFF_TIMEOUT_MS;
 
   const vncBin = config?.vncBin ?? DEFAULT_VNC_BIN;
   const chromeBin = findChromeBinary(config?.chromeBin);

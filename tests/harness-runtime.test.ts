@@ -1185,7 +1185,6 @@ describe("native harness runtime", () => {
       type: "turn.failed",
       turnId: second.runId!,
       message: "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-      recoverable: true,
     });
     const fallbackSession2 = await nextSession(pi, second.runId);
     fallbackSession2.emit({

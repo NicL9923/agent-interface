@@ -97,7 +97,6 @@ type PendingSecureEntry = {
   expectedOrigin?: string;
   loginLabel?: string;
   settle: (outcome: unknown) => void;
-  cleanup: () => void;
 };
 
 const LOCAL_SOURCE: VaultSource = {
@@ -335,7 +334,6 @@ export function createNativeVaultService({
           secure: entry.secure,
         },
         settle: (outcome) => finish(outcome as T),
-        cleanup,
       });
       onChanged?.(entry.botId);
     });

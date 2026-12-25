@@ -740,7 +740,6 @@ describe("unexpected exit", () => {
     });
     expect(events.find((e) => e.type === "turn.failed")).toMatchObject({
       turnId: "t1",
-      recoverable: true,
     });
     expect(await bridgeDirs()).toEqual([]);
     await expect(session.startTurn({ turnId: "t2", text: "hi" })).rejects.toThrow("closed");

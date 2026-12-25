@@ -283,7 +283,7 @@ class GrokSession implements HarnessSession {
     void client.closed.then(({ reason, unexpected }) => {
       this.closedEvent = { type: "session.closed", reason: reason.message, unexpected };
       this.cancelQuestions();
-      if (unexpected && this.turn) this.failTurn(this.turn, reason, false);
+      if (unexpected && this.turn) this.failTurn(this.turn, reason);
       this.emit(this.closedEvent);
       this.listeners.clear();
     });
@@ -318,7 +318,7 @@ class GrokSession implements HarnessSession {
     try {
       attachments = await Promise.all((input.attachments ?? []).map(acpAttachmentBlock));
     } catch (error) {
-      this.failTurn(turn, error, true);
+      this.failTurn(turn, error);
       return;
     }
     if (this.turn !== turn || this.closing || this.closedEvent) return;
@@ -338,7 +338,7 @@ class GrokSession implements HarnessSession {
     );
     void Promise.race([request, turn.complete.promise])
       .then((response) => this.completeTurn(turn, acpRecord(response)))
-      .catch((error: unknown) => this.failTurn(turn, error, error instanceof AcpRpcError));
+      .catch((error: unknown) => this.failTurn(turn, error));
   }
 
   async answerQuestion(requestId: string, answers: Record<string, string>): Promise<void> {
@@ -525,19 +525,17 @@ class GrokSession implements HarnessSession {
         this.failTurn(
           turn,
           acpString(result?.message) ?? `Grok stopped the turn: ${reason ?? "missing stop reason"}`,
-          true,
         );
     }
   }
 
-  private failTurn(turn: ActiveTurn, error: unknown, recoverable: boolean) {
+  private failTurn(turn: ActiveTurn, error: unknown) {
     if (this.turn !== turn) return;
     this.clearTurn(turn);
     this.emit({
       type: "turn.failed",
       turnId: turn.id,
       message: acpErrorMessage(error),
-      recoverable,
     });
   }
 
