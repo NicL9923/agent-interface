@@ -153,24 +153,20 @@ describe("one Save changes", () => {
     await h.open();
     await h.editInstructions();
     vi.useFakeTimers();
-    try {
-      let finish!: () => void;
-      vi.mocked(write).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = () => resolve({});
-          }),
-      );
-      await act(async () => h.saveButton().click());
-      expect(h.saveButton().textContent).toBe("Saving…");
-      expect(h.saveButton().disabled).toBe(true);
-      await act(async () => finish());
-      expect(h.saveButton().textContent).toBe("Saved");
-      await act(async () => vi.advanceTimersByTimeAsync(2600));
-      expect(h.saveButton().textContent).toBe("Save changes");
-    } finally {
-      vi.useRealTimers();
-    }
+    let finish!: () => void;
+    vi.mocked(write).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({});
+        }),
+    );
+    await act(async () => h.saveButton().click());
+    expect(h.saveButton().textContent).toBe("Saving…");
+    expect(h.saveButton().disabled).toBe(true);
+    await act(async () => finish());
+    expect(h.saveButton().textContent).toBe("Saved");
+    await act(async () => vi.advanceTimersByTimeAsync(2600));
+    expect(h.saveButton().textContent).toBe("Save changes");
   });
 
   it("appears on other sections only while changes are unsaved", async () => {
@@ -507,9 +503,6 @@ describe("routines in Automation", () => {
     await h.open();
     await click("Automation");
     vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
     vi.mocked(write).mockResolvedValueOnce({
       ...preview,
       schedule: "0 16 * * 0",

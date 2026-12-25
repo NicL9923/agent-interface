@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionConfirmationCard } from "../src/components/ActionConfirmationCard";
 import { AttentionList } from "../src/app/AttentionList";
 import { reviewFirstDecision } from "../src/app/StatusDock";
@@ -78,10 +78,6 @@ beforeEach(() => {
       this.open = false;
     },
   });
-});
-
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 describe("ActionConfirmationCard, StatusDock jump-to-card, and lingering settled receipt", () => {

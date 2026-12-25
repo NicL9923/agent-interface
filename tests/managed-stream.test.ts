@@ -68,7 +68,6 @@ afterEach(async () => {
   await unmountAll();
   Reflect.deleteProperty(document, "visibilityState");
   Reflect.deleteProperty(navigator, "onLine");
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

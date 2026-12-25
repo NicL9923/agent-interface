@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import type { ReactElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError, write } from "../src/client-api";
 import { SecureRequestCard } from "../src/components/SecureRequestCard";
 import { secretKey, VaultPanel } from "../src/components/VaultPanel";
@@ -583,9 +583,6 @@ const FIVE_MINUTES = 5 * 60_000;
 const withTimers = async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 };
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 it("disables Add login, Add secret and Reload while the view is locked, and drops half-done work", async () => {
   vi.mocked(api).mockResolvedValue(vault);

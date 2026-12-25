@@ -53,7 +53,6 @@ afterEach(async () => {
     for (const finish of held) finish(new Response("{}", { status: 200 }));
     await vi.advanceTimersByTimeAsync(0);
   });
-  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 

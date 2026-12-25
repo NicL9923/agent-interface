@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError, write } from "../src/client-api";
 import { ListsPanel } from "../src/components/ListsPanel";
 import { SaveToList } from "../src/components/SaveToList";
@@ -43,9 +43,6 @@ beforeEach(() => {
     .mockImplementation(async () => ({ lists }) as never);
   vi.mocked(write).mockReset();
   ({ container, root } = mountRoot());
-});
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 async function render(node: ReactNode = createElement(ListsPanel)) {

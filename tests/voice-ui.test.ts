@@ -286,6 +286,5 @@ it("keeps the elsewhere dictation status text steady across elapsed seconds and 
     await act(async () => {
       dictation.dispose();
     });
-    vi.useRealTimers();
   }
 });

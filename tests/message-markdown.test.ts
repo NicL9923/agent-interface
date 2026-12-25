@@ -1112,7 +1112,6 @@ describe("streaming placeholders, code block upgrades, breaks, and first-party i
     );
     expect(container.querySelector(".markdown-code-toggle")).toBeNull();
     expect(container.querySelector(".markdown-code-body.is-collapsed")).toBeNull();
-    vi.useRealTimers();
   });
 
   it("renders first-party /api/files/ Markdown images as thumbnails opening an in-app lightbox", async () => {

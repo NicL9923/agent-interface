@@ -63,7 +63,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   await unmountAll();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

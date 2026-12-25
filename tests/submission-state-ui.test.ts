@@ -451,95 +451,85 @@ it("Composer form submit enforces uploading, empty draft, and unreviewed interru
 
 it("useSentEchoes bails out on Date.now() changes once echoes settle or turn slow, while updating active sends", async () => {
   vi.useFakeTimers({ now: 1_000 });
-  try {
-    let renders = 0;
-    let echoState!: ReturnType<typeof useSentEchoes>;
-    function Harness({
+  let renders = 0;
+  let echoState!: ReturnType<typeof useSentEchoes>;
+  function Harness({
+    submissions,
+    conversation,
+  }: {
+    submissions: SubmissionMap;
+    conversation: SavedConversation | null;
+  }) {
+    renders++;
+    echoState = useSentEchoes({
       submissions,
       conversation,
-    }: {
-      submissions: SubmissionMap;
-      conversation: SavedConversation | null;
-    }) {
-      renders++;
-      echoState = useSentEchoes({
-        submissions,
-        conversation,
-        sender: { id: "one", name: "One" },
-      });
-      return null;
-    }
-    const baseConv = (messages: SavedConversation["messages"]): SavedConversation => ({
-      botId: "a",
-      messages,
-      files: [],
-      activity: { state: "working" },
-      draft: null,
-      readPosition: null,
+      sender: { id: "one", name: "One" },
     });
-    const req: Pending = {
-      requestId: "r1",
-      botId: "a",
-      text: "Check",
-      attachments: [],
-      reviewedInterruption: false,
-    };
-    const ui = mountRoot();
-    // Active sending echo stays awaiting without unnecessary now churn before SENDING_ROW_MS,
-    // then updates once SENDING_ROW_MS is crossed.
-    const sendingSubs: SubmissionMap = { a: { kind: "sending", pending: req } };
-    const conv0 = baseConv([]);
-    await ui.render(createElement(Harness, { submissions: sendingSubs, conversation: conv0 }));
-    const initialNow = echoState.echoNow;
-    const beforeMid = renders;
-    vi.setSystemTime(1_000 + 500);
-    await ui.render(
-      createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }),
-    );
-    expect(echoState.echoNow).toBe(initialNow);
-    expect(renders - beforeMid).toBe(1);
-
-    // Once past SENDING_ROW_MS, now advances on the deadline crossing and the echo turns slow.
-    vi.setSystemTime(1_000 + SENDING_ROW_MS + 100);
-    await ui.render(
-      createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }),
-    );
-    expect(echoState.echoNow).toBe(1_000 + SENDING_ROW_MS + 100);
-    const slowNow = echoState.echoNow;
-    const beforeSlow = renders;
-    vi.setSystemTime(1_000 + SENDING_ROW_MS + 500);
-    await ui.render(
-      createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }),
-    );
-    expect(echoState.echoNow).toBe(slowNow);
-    expect(renders - beforeSlow).toBe(1);
-
-    // Settled submission with echoed copy removed and non-empty sends: 0 extra renders on Date.now() changes.
-    const settledSubs: SubmissionMap = {
-      a: { kind: "settled", receipt: { requestId: "r1", status: "accepted", messageId: "m1" } },
-    };
-    await ui.render(
-      createElement(Harness, {
-        submissions: settledSubs,
-        conversation: baseConv([{ id: "m1", role: "user", text: "Check" }]),
-      }),
-    );
-    expect(echoState.echoes).toHaveLength(0);
-    expect(echoState.sends).toHaveLength(1);
-    const settledNow = echoState.echoNow;
-    const beforeSettled = renders;
-    vi.setSystemTime(1_000 + SENDING_ROW_MS + 1_500);
-    await ui.render(
-      createElement(Harness, {
-        submissions: settledSubs,
-        conversation: baseConv([{ id: "m1", role: "user", text: "Check" }]),
-      }),
-    );
-    expect(echoState.echoNow).toBe(settledNow);
-    expect(renders - beforeSettled).toBe(1);
-  } finally {
-    vi.useRealTimers();
+    return null;
   }
+  const baseConv = (messages: SavedConversation["messages"]): SavedConversation => ({
+    botId: "a",
+    messages,
+    files: [],
+    activity: { state: "working" },
+    draft: null,
+    readPosition: null,
+  });
+  const req: Pending = {
+    requestId: "r1",
+    botId: "a",
+    text: "Check",
+    attachments: [],
+    reviewedInterruption: false,
+  };
+  const ui = mountRoot();
+  // Active sending echo stays awaiting without unnecessary now churn before SENDING_ROW_MS,
+  // then updates once SENDING_ROW_MS is crossed.
+  const sendingSubs: SubmissionMap = { a: { kind: "sending", pending: req } };
+  const conv0 = baseConv([]);
+  await ui.render(createElement(Harness, { submissions: sendingSubs, conversation: conv0 }));
+  const initialNow = echoState.echoNow;
+  const beforeMid = renders;
+  vi.setSystemTime(1_000 + 500);
+  await ui.render(createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }));
+  expect(echoState.echoNow).toBe(initialNow);
+  expect(renders - beforeMid).toBe(1);
+
+  // Once past SENDING_ROW_MS, now advances on the deadline crossing and the echo turns slow.
+  vi.setSystemTime(1_000 + SENDING_ROW_MS + 100);
+  await ui.render(createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }));
+  expect(echoState.echoNow).toBe(1_000 + SENDING_ROW_MS + 100);
+  const slowNow = echoState.echoNow;
+  const beforeSlow = renders;
+  vi.setSystemTime(1_000 + SENDING_ROW_MS + 500);
+  await ui.render(createElement(Harness, { submissions: sendingSubs, conversation: baseConv([]) }));
+  expect(echoState.echoNow).toBe(slowNow);
+  expect(renders - beforeSlow).toBe(1);
+
+  // Settled submission with echoed copy removed and non-empty sends: 0 extra renders on Date.now() changes.
+  const settledSubs: SubmissionMap = {
+    a: { kind: "settled", receipt: { requestId: "r1", status: "accepted", messageId: "m1" } },
+  };
+  await ui.render(
+    createElement(Harness, {
+      submissions: settledSubs,
+      conversation: baseConv([{ id: "m1", role: "user", text: "Check" }]),
+    }),
+  );
+  expect(echoState.echoes).toHaveLength(0);
+  expect(echoState.sends).toHaveLength(1);
+  const settledNow = echoState.echoNow;
+  const beforeSettled = renders;
+  vi.setSystemTime(1_000 + SENDING_ROW_MS + 1_500);
+  await ui.render(
+    createElement(Harness, {
+      submissions: settledSubs,
+      conversation: baseConv([{ id: "m1", role: "user", text: "Check" }]),
+    }),
+  );
+  expect(echoState.echoNow).toBe(settledNow);
+  expect(renders - beforeSettled).toBe(1);
 });
 
 it("backs off unconfirmed submission checks at 0, 2, 6, 14, 30, 60s and checks immediately on online", async () => {

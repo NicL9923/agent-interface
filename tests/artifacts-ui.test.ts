@@ -250,7 +250,6 @@ describe("conversation artifacts", () => {
         .click(),
     );
     expect(container.querySelector("pre")?.textContent).toBe("Plain preview");
-    vi.useRealTimers();
   });
 
   it("keeps external files behind an explicit source link and rejects active URLs and documents", async () => {

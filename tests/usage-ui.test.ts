@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError, api, write } from "../src/client-api";
 import { AccountMenu } from "../src/app/AccountMenu";
 import { UsagePanel } from "../src/components/UsagePanel";
@@ -93,9 +93,6 @@ beforeEach(() => {
     .mockImplementation(async () => overview);
   vi.mocked(write).mockReset();
   ({ root, container } = mountRoot());
-});
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 const panel = () =>

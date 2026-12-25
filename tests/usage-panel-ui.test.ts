@@ -42,7 +42,6 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 

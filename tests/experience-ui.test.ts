@@ -318,68 +318,64 @@ it("puts what blocks an assistant first, counts it one way and lists failures as
 });
 it("names an assistant the server is still checking, claims nothing about its requests, and asks again until it is checked", async () => {
   vi.useFakeTimers();
-  try {
-    const base = {
-      generatedAt: "2026-10-02T02:00:00Z",
-      frontier: "0",
-      hasMore: false,
-      since: "2026-10-01T02:00:00Z",
-      events: [],
-    };
-    const waiting: TodayOverview = {
-      ...base,
-      unavailableBots: ["patch"],
-      items: [
-        {
-          botId: "patch",
-          botName: "Patch",
-          activity: { state: "idle" },
-          attention: [],
-          files: [],
-          pending: true,
-        },
-      ],
-    };
-    const checked: TodayOverview = {
-      ...base,
-      unavailableBots: [],
-      items: [
-        {
-          botId: "patch",
-          botName: "Patch",
-          activity: { state: "waiting" },
-          attention: [{ id: "a1", kind: "clarify", title: "Run the backup", detail: "Approve?" }],
-          files: [],
-        },
-      ],
-    };
-    vi.mocked(api).mockResolvedValue(waiting);
-    await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
-    expect(container.textContent).toContain("Still checking Patch.");
-    expect(container.textContent).toContain("No requests in checked assistants");
-    expect(container.textContent).not.toContain("Couldn't check");
-    const reads = () =>
-      vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith("/today")).length;
-    expect(reads()).toBe(1);
-    // An unchanged answer is still pending, so it asks again.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(TODAY_RECHECK_MS);
-    });
-    expect(reads()).toBe(2);
-    vi.mocked(api).mockResolvedValue(checked);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(TODAY_RECHECK_MS);
-    });
-    expect(reads()).toBe(3);
-    expect(container.textContent).not.toContain("Still checking");
-    expect(container.textContent).toContain("Run the backup");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(TODAY_RECHECK_MS * 3);
-    });
-    expect(reads()).toBe(3);
-  } finally {
-    vi.useRealTimers();
-  }
+  const base = {
+    generatedAt: "2026-10-02T02:00:00Z",
+    frontier: "0",
+    hasMore: false,
+    since: "2026-10-01T02:00:00Z",
+    events: [],
+  };
+  const waiting: TodayOverview = {
+    ...base,
+    unavailableBots: ["patch"],
+    items: [
+      {
+        botId: "patch",
+        botName: "Patch",
+        activity: { state: "idle" },
+        attention: [],
+        files: [],
+        pending: true,
+      },
+    ],
+  };
+  const checked: TodayOverview = {
+    ...base,
+    unavailableBots: [],
+    items: [
+      {
+        botId: "patch",
+        botName: "Patch",
+        activity: { state: "waiting" },
+        attention: [{ id: "a1", kind: "clarify", title: "Run the backup", detail: "Approve?" }],
+        files: [],
+      },
+    ],
+  };
+  vi.mocked(api).mockResolvedValue(waiting);
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  expect(container.textContent).toContain("Still checking Patch.");
+  expect(container.textContent).toContain("No requests in checked assistants");
+  expect(container.textContent).not.toContain("Couldn't check");
+  const reads = () =>
+    vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith("/today")).length;
+  expect(reads()).toBe(1);
+  // An unchanged answer is still pending, so it asks again.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(TODAY_RECHECK_MS);
+  });
+  expect(reads()).toBe(2);
+  vi.mocked(api).mockResolvedValue(checked);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(TODAY_RECHECK_MS);
+  });
+  expect(reads()).toBe(3);
+  expect(container.textContent).not.toContain("Still checking");
+  expect(container.textContent).toContain("Run the backup");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(TODAY_RECHECK_MS * 3);
+  });
+  expect(reads()).toBe(3);
 });
 
 it("keeps disconnected assistants named and opens their conversation to reconnect", async () => {
@@ -734,52 +730,48 @@ it("persists a trial admission before dispatch and checks an uncertain run witho
 
 it("keeps Check run status enabled and preserves errors while a background status poll is in flight", async () => {
   vi.useFakeTimers();
-  try {
-    const routine = {
-      id: "r1",
-      botId: "ranch",
-      name: "Morning check",
-      schedule: "0 7 * * *",
-      prompt: "Check fences",
-      enabled: true,
-    };
-    localStorage.setItem("agent-interface:routine-trial:one:r1", "run-1");
-    const pollReply = deferredReply<unknown>();
-    vi.mocked(api)
-      .mockResolvedValueOnce({ requestId: "run-1", status: "accepted" })
-      .mockRejectedValueOnce(new Error("Temporary network hiccup"))
-      .mockReturnValueOnce(pollReply.promise as never);
+  const routine = {
+    id: "r1",
+    botId: "ranch",
+    name: "Morning check",
+    schedule: "0 7 * * *",
+    prompt: "Check fences",
+    enabled: true,
+  };
+  localStorage.setItem("agent-interface:routine-trial:one:r1", "run-1");
+  const pollReply = deferredReply<unknown>();
+  vi.mocked(api)
+    .mockResolvedValueOnce({ requestId: "run-1", status: "accepted" })
+    .mockRejectedValueOnce(new Error("Temporary network hiccup"))
+    .mockReturnValueOnce(pollReply.promise as never);
 
-    await render(createElement(RoutineEnhancements, { routine, userId: "one" }));
+  await render(createElement(RoutineEnhancements, { routine, userId: "one" }));
 
-    // Trigger an error via manual check so we can verify the background poll leaves it until settled.
-    await click("Check run status");
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Temporary network hiccup",
-    );
+  // Trigger an error via manual check so we can verify the background poll leaves it until settled.
+  await click("Check run status");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Temporary network hiccup",
+  );
 
-    // Advance 5 seconds to start the background poll while holding its response open.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5000);
-    });
-    const statusButton = Array.from(container.querySelectorAll("button")).find(
-      (btn) => btn.textContent === "Check run status",
-    );
-    expect(statusButton).toBeDefined();
-    expect(statusButton!.disabled).toBe(false);
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Temporary network hiccup",
-    );
+  // Advance 5 seconds to start the background poll while holding its response open.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+  const statusButton = Array.from(container.querySelectorAll("button")).find(
+    (btn) => btn.textContent === "Check run status",
+  );
+  expect(statusButton).toBeDefined();
+  expect(statusButton!.disabled).toBe(false);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Temporary network hiccup",
+  );
 
-    // Once the quiet poll settles with a completed receipt, the error clears.
-    await act(async () => {
-      pollReply.resolve({ requestId: "run-1", status: "completed" });
-    });
-    expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.textContent).toContain("Run completed.");
-  } finally {
-    vi.useRealTimers();
-  }
+  // Once the quiet poll settles with a completed receipt, the error clears.
+  await act(async () => {
+    pollReply.resolve({ requestId: "run-1", status: "completed" });
+  });
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).toContain("Run completed.");
 });
 
 function memoryForEditing(): ProfileMemory {

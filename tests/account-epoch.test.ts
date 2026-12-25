@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authEpochKey, brainDumpKey } from "../src/app/storage";
 
 const NOW = Date.UTC(2026, 10, 10, 15);
@@ -23,9 +23,6 @@ function another(epoch: Epoch, record: string | null) {
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
   localStorage.clear();
-});
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 describe("a page that shows member one", () => {
