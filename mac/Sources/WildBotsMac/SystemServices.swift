@@ -261,6 +261,7 @@ enum ScreenAccess {
 
 enum Notifier {
   static var available: Bool { Bundle.main.bundleIdentifier != nil }
+  private static let unattendedBatcher = UnattendedNotificationBatcher()
 
   static func requestPermission() {
     guard available else { return }
@@ -269,10 +270,14 @@ enum Notifier {
 
   static func unattended(_ entry: ActivityEntry) {
     guard available else { return }
+    let summary = "\(ActivityText.verb(entry.action)) \(entry.detail)" + (entry.outcome == "ok" ? "" : " (\(entry.outcome))")
+    let notice = unattendedBatcher.record(
+      assistantId: entry.assistantId, assistantName: entry.assistantName, summary: summary, at: entry.at)
     let content = UNMutableNotificationContent()
-    content.title = "\(entry.assistantName ?? entry.assistantId) acted unattended"
-    content.body = "\(ActivityText.verb(entry.action)): \(entry.detail)" + (entry.outcome == "ok" ? "" : " (\(entry.outcome))")
-    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: entry.id, content: content, trigger: nil))
+    content.title = notice.title
+    content.body = notice.body
+    content.threadIdentifier = notice.threadIdentifier
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
   }
 
   static func unlinked(_ reason: String) {
