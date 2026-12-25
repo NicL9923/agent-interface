@@ -289,7 +289,7 @@ struct GoogleSetupView: View {
   }
 }
 
-private struct CopyTextButton: View {
+struct CopyTextButton: View {
   var title: String
   var text: String
   @State private var copied = false
@@ -301,5 +301,6 @@ private struct CopyTextButton: View {
     } label: {
       Label(copied ? "Copied" : title, systemImage: copied ? "checkmark" : "doc.on.doc")
     }.frame(minHeight: 44)
+      .onChange(of: text) { _, _ in copied = false }
   }
 }

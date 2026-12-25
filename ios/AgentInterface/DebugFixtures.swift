@@ -1267,6 +1267,14 @@
           ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
           ["id": "github", "name": "GitHub", "category": "development", "owner": "WildBots", "profile": "ranch", "status": "expired", "detail": "This fixture account needs to sign in again.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
         ]]
+      } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/connect") {
+        object = ["kind": "instructions", "status": "pending", "flowId": "fixture-flow", "userCode": "WXYZ-1234", "message": "Enter this code on the sign-in page to finish connecting."]
+      } else if path.hasPrefix("/api/integrations/flows/") {
+        if method == "DELETE" {
+          object = ["kind": "instructions", "status": "cancelled", "flowId": "fixture-flow", "message": "Sign-in cancelled."]
+        } else {
+          object = ["kind": "instructions", "status": "pending", "flowId": "fixture-flow", "userCode": "WXYZ-1234", "message": "Enter this code on the sign-in page to finish connecting."]
+        }
       } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/disconnect") {
         Self.integrationDisconnected = true
         object = ["kind": "instructions", "status": "approved", "message": "Removed this profile's local Google grant."]
