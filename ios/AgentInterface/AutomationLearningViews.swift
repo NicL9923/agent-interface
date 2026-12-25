@@ -236,7 +236,7 @@ private struct LearningProposalReview: View {
           Button("Approve") { decide(approve: true) }
             .disabled(disabled)
             .accessibilityIdentifier("automation.approveSkill")
-          Button("Reject", role: .destructive) { decide(approve: false) }
+          Button(danger: "Reject") { decide(approve: false) }
             .disabled(disabled)
             .accessibilityIdentifier("automation.rejectSkill")
         }

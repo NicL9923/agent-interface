@@ -150,7 +150,7 @@ struct MacsView: View {
             }
             Spacer(minLength: 8)
             Button(role: .destructive) { revoking = mac } label: {
-              Text("Revoke").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+              Text("Revoke").modifier(DangerInk()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.borderless)
               .accessibilityIdentifier("revokeMac-\(mac.id)")
           }

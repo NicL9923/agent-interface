@@ -193,7 +193,7 @@ struct GoogleConnectionSection: View {
           .accessibilityIdentifier("google.connect.\(item.service)")
       }
       if item.status != "not_connected" {
-        Button("Disconnect", role: .destructive) {
+        Button(danger: "Disconnect") {
           Task { if let api = store.api { await model.disconnect(item.service, api: api) } }
         }.buttonStyle(.borderless).frame(minHeight: 44).disabled(model.busy)
           .accessibilityLabel("Disconnect \(item.name)")
@@ -262,7 +262,7 @@ struct GoogleSetupView: View {
         }
         if model.status?.configured == true {
           Section {
-            Button("Remove Google setup…", role: .destructive) { removing = true }.disabled(model.busy)
+            Button(danger: "Remove Google setup…") { removing = true }.disabled(model.busy)
               .accessibilityIdentifier("google.remove")
               .confirmationDialog("Remove the Google setup? Everyone's Google connections are disconnected.",
                 isPresented: $removing, titleVisibility: .visible) {

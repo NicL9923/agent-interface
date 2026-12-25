@@ -714,7 +714,7 @@ struct GroupConversationView: View {
           }
           if session.state?.driver_status?.working == true || !(session.state?.driver_status?.pending_actions.isEmpty ?? true) {
             Section {
-              if session.state?.driver_status?.working == true { Button("Stop discussion", role: .destructive) { Task { await stop() } }.disabled(session.isBusy || !canSend || !store.householdReachable) }
+              if session.state?.driver_status?.working == true { Button(danger: "Stop discussion") { Task { await stop() } }.disabled(session.isBusy || !canSend || !store.householdReachable) }
               ForEach(session.state?.driver_status?.pending_actions ?? []) { action in
                 Text("The last turn from \(Self.requesterName(action, members: members)) is unconfirmed. Open this group again to review it before retrying.").font(.footnote)
               }

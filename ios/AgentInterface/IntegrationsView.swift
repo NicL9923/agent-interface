@@ -513,7 +513,7 @@ struct IntegrationsView: View {
       }
       if connection.actions.disconnect {
         Button(role: .destructive) { disconnecting = connection; showDisconnect = true } label: {
-          Text(connection.removal).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+          Text(connection.removal).modifier(DangerInk()).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }.disabled(model.busy || !canManage || !canWrite(connection.scope))
           .accessibilityIdentifier("integration.disconnect.\(connection.id)")
       }
@@ -537,7 +537,7 @@ struct IntegrationsView: View {
           TextField("Returned browser address", text: $callback).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
           Button("Finish connection") { Task { await finishFlow(cancel: false) } }.disabled(model.busy || callback.isEmpty)
         }
-        Button("Cancel sign-in", role: .destructive) { Task { await finishFlow(cancel: true) } }.disabled(model.busy)
+        Button(danger: "Cancel sign-in") { Task { await finishFlow(cancel: true) } }.disabled(model.busy)
       } else { Button("Dismiss") { flow = nil } }
     }
   }

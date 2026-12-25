@@ -230,7 +230,7 @@ struct ProviderAccountsView: View {
             Button("Rotate key") { rotatedKey = ""; rotatingAccount = account }
               .buttonStyle(.bordered).disabled(anyBusy)
           }
-          Button("Remove", role: .destructive) { removingAccount = account }
+          Button(danger: "Remove") { removingAccount = account }
             .buttonStyle(.bordered).disabled(anyBusy)
         }.font(.footnote)
       }

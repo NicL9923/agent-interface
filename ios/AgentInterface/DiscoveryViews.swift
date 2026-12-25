@@ -266,7 +266,7 @@ struct DiscoveryView: View {
                     .font(.caption).foregroundStyle(Palette.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading)
               }.buttonStyle(.borderless).accessibilityFocused($resultFocus, equals: item.id).accessibilityIdentifier("savedItem-" + item.id)
-              Button(role: .destructive) { removeSaved(item) } label: { Text("Remove").frame(minWidth: 44, minHeight: 44) }
+              Button(role: .destructive) { removeSaved(item) } label: { Text("Remove").modifier(DangerInk()).frame(minWidth: 44, minHeight: 44) }
                 .buttonStyle(.borderless).disabled(busy).accessibilityLabel("Remove \(item.title)")
             }.swipeActions {
               Button(role: .destructive) { removeSaved(item) } label: { Label("Remove", systemImage: "trash") }.disabled(busy)

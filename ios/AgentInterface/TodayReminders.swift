@@ -170,7 +170,7 @@ struct TodayRemindersSection: View {
       } label: { label("Snooze") }
         .accessibilityLabel("Snooze: \(reminder.text)")
     }
-    Button(role: .destructive) { Task { await model.finish(store, reminder, cancel: true) } } label: { label("Cancel") }
+    Button(role: .destructive) { Task { await model.finish(store, reminder, cancel: true) } } label: { label("Cancel").modifier(DangerInk()) }
       .accessibilityLabel("Cancel reminder: \(reminder.text)")
   }
   /// A 44-point target, as every phone control.

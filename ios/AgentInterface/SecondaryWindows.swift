@@ -568,7 +568,7 @@ struct SecondaryConversationWindow: View {
                   .contentShape(Rectangle())
               }
               Button(role: .destructive) { Task { await model.discardPending(using: store) } } label: {
-                Text("Discard").font(.caption).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                Text("Discard").font(.caption).modifier(DangerInk()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
               }
             }
             .padding(.horizontal, 16)

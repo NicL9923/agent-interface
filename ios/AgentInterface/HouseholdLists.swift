@@ -296,7 +296,7 @@ struct HouseholdListsView: View {
       }.listRowBackground(Palette.raised(scheme))
     }
     Section {
-      Button("Delete list", role: .destructive) { Task { await model.deleteList(store) } }
+      Button(danger: "Delete list") { Task { await model.deleteList(store) } }
         .frame(minHeight: 44).accessibilityIdentifier("deleteList")
     }.listRowBackground(Palette.raised(scheme))
   }

@@ -49,8 +49,8 @@ private struct SignOutSheet: View {
             busy = false
           }
         } label: {
-          Text(busy ? "Signing out…" : "Sign out").frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(.borderedProminent).accessibilityIdentifier("confirmSignOut")
+          Text(busy ? "Signing out…" : "Sign out").foregroundStyle(Palette.onAccent).frame(maxWidth: .infinity, minHeight: 44)
+        }.buttonStyle(.borderedProminent).tint(Palette.danger).accessibilityIdentifier("confirmSignOut")
         Button(unsynced ? "Back to work" : "Stay signed in") {
           cancel()
           if unsynced { returnToWork() }
@@ -275,7 +275,7 @@ struct PreferencesView: View {
         } header: { Text("Advanced") }
         Section {
           if store.sessionExpired { Button("Sign in again") { Task { await store.signIn() } } }
-          Button("Sign out", role: .destructive) { signOutConfirm = true }
+          Button(danger: "Sign out") { signOutConfirm = true }
         }
         Section("About") { AppVersionRows(update: store.appUpdate); NavigationLink("Connection") { connection } }
         #if DEBUG

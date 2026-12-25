@@ -21,7 +21,7 @@ extension BotSettingsView {
 
   var dangerZoneSection: some View {
     Section {
-      Button("Delete assistant", role: .destructive) { confirmation = .delete(name: savedName) }.disabled(
+      Button(danger: "Delete assistant") { confirmation = .delete(name: savedName) }.disabled(
         !store.supports(.botConfiguration) || !store.householdReachable)
     } header: { settingsHeader("Danger zone") }
   }

@@ -70,7 +70,7 @@ struct SignedInDevicesView: View {
         }
         if shown.contains(where: { !$0.current }) {
           Section {
-            Button("Sign out everywhere else", role: .destructive) { target = .others }
+            Button(danger: "Sign out everywhere else") { target = .others }
               .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
               .accessibilityIdentifier("signOutEverywhereElse")
           }
@@ -127,7 +127,7 @@ struct SignedInDevicesView: View {
 
   @ViewBuilder private func signOutButton(_ device: SignedInDevice) -> some View {
     if !device.current {
-      Button("Sign out", role: .destructive) { target = .one(device) }
+      Button(danger: "Sign out") { target = .one(device) }
         .buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
         .accessibilityLabel("Sign out \(device.name), \(device.lastUsed())")
         .accessibilityIdentifier("signOutDevice-\(device.id)")

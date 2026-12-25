@@ -142,7 +142,7 @@ extension BotSettingsView {
               }
             }
             Button("Edit") { editingRoutine = routine }
-            Button("Delete", role: .destructive) { deletingRoutine = routine }
+            Button(danger: "Delete") { deletingRoutine = routine }
           }
         }
       }
@@ -318,7 +318,7 @@ struct RoutineEditor: View {
           }
         }
         if !routine.id.isEmpty {
-          Section { Button("Delete routine", role: .destructive) { deleteConfirm = true }.disabled(busy) }
+          Section { Button(danger: "Delete routine") { deleteConfirm = true }.disabled(busy) }
         }
       }.accessibilityIdentifier("routineEditorForm").disabled(busy).navigationTitle(routine.id.isEmpty ? "New routine" : "Edit routine")
         .navigationBarTitleDisplayMode(.inline)

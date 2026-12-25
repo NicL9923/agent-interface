@@ -148,7 +148,7 @@ struct GroupSettingsView: View {
       roster
       if onArchived != nil {
         Section {
-          Button("Archive group", role: .destructive) { confirmArchive = true }
+          Button(danger: "Archive group") { confirmArchive = true }
             .disabled(busy || !store.householdReachable)
             .accessibilityIdentifier("archiveGroup")
         }

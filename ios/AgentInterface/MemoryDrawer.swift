@@ -213,7 +213,7 @@ struct MemoryDrawer: View {
         if item.entryId.isEmpty {
           Button("Remove new entry") { drafts[target]?.removeAll { $0.id == item.id }; notices[target] = nil }.disabled(locked)
         } else {
-          Button("Forget…", role: .destructive) { forget = MemoryForgetRequest(document: document, entryId: item.entryId) }
+          Button(danger: "Forget…") { forget = MemoryForgetRequest(document: document, entryId: item.entryId) }
             .disabled(locked || changed).accessibilityIdentifier("memoryForget.\(target).\(index + 1)")
         }
       }

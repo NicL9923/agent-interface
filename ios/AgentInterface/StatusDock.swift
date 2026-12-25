@@ -93,7 +93,7 @@ struct StatusDock: View {
         Button("Retry this saved message") { Task { await store.send(reviewedUncertain: true) } }
           .font(.footnote).disabled(store.sending || !store.supports(.idempotency) || !store.connected)
         // A send that never resolves would otherwise block this assistant on this device.
-        Button("Discard and keep my text in the draft", role: .destructive) {
+        Button(danger: "Discard and keep my text in the draft") {
           discardConfirm = true
         }.font(.caption).accessibilityIdentifier("discardUnconfirmedSend")
       }.modifier(DockCard())

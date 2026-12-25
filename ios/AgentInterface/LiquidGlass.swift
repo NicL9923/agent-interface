@@ -57,6 +57,18 @@ extension EnvironmentValues {
   }
 }
 
+/// The palette's danger color for a destructive button drawn in a page. The system's red reads at 3.5:1 there.
+/// Dialogs, menus and swipe actions keep `role: .destructive` alone, because iOS draws those itself.
+struct DangerInk: ViewModifier {
+  @Environment(\.isEnabled) private var enabled
+  func body(content: Content) -> some View { content.foregroundStyle(Palette.danger.opacity(enabled ? 1 : 0.45)) }
+}
+extension Button where Label == ModifiedContent<Text, DangerInk> {
+  init(danger title: String, action: @escaping @MainActor () -> Void) {
+    self.init(role: .destructive, action: action) { Text(title).modifier(DangerInk()) }
+  }
+}
+
 /// Touch-down feedback for tappable rows and tiles: a quick dim and a slight press-in that eases back out on release.
 /// Reduce Motion keeps the dim and drops the scale and its animation.
 struct TactilePressButtonStyle: ButtonStyle {

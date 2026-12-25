@@ -315,7 +315,7 @@ struct VaultView: View {
                     Button("Edit") { editingLogin = login }
                       .accessibilityIdentifier("vault.edit.\(login.id)")
                   }
-                  Button("Remove login", role: .destructive) { removing = login; showRemove = true }
+                  Button(danger: "Remove login") { removing = login; showRemove = true }
                     .accessibilityIdentifier("vault.remove.\(login.id)")
                 }
               }
@@ -331,7 +331,7 @@ struct VaultView: View {
               Text(secret.name).font(.headline.monospaced()).textSelection(.enabled)
               Text(secret.sourceLabel).font(.caption).foregroundStyle(Palette.secondaryText)
               if secret.canRemove {
-                Button("Remove secret", role: .destructive) { removingSecret = secret; showRemoveSecret = true }
+                Button(danger: "Remove secret") { removingSecret = secret; showRemoveSecret = true }
                   .accessibilityIdentifier("vault.removeSecret.\(secret.id)")
               }
             }.padding(.vertical, 5).buttonStyle(.borderless)
@@ -799,7 +799,7 @@ struct SecureAttentionView: View {
               if input.sendingIdentifier != nil && !input.sendingCancel { HStack(spacing: 6) { ProgressView(); Text("Sending securely…") } } else { Text("Send securely") }
             }.buttonStyle(.accentProminent).disabled(input.busy || input.value.isEmpty || (secure.method == "vault.save_login" && input.identifier.isEmpty))
               .accessibilityIdentifier("secure.submit")
-            Button(input.sendingCancel && input.busy ? "Cancelling…" : "Cancel request", role: .destructive) { submit(cancel: true) }.disabled(input.busy).accessibilityIdentifier("secure.cancel")
+            Button(danger: input.sendingCancel && input.busy ? "Cancelling…" : "Cancel request") { submit(cancel: true) }.disabled(input.busy).accessibilityIdentifier("secure.cancel")
           }
           Text("Need to change something? Send a message instead. That cancels this request so \(assistantName ?? "the assistant") can read it and ask again.")
             .font(.caption).foregroundStyle(Palette.secondaryText).accessibilityIdentifier("secure.replyHint")

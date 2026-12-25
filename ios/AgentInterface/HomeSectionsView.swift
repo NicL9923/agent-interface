@@ -172,7 +172,7 @@ struct HomeSectionView: View {
           Text("An assistant appears in one section. Choosing one that is already in another section moves it here.")
         }
         Section {
-          Button("Delete section", role: .destructive) { deleteConfirm = true }.accessibilityIdentifier("deleteSection")
+          Button(danger: "Delete section") { deleteConfirm = true }.accessibilityIdentifier("deleteSection")
         } footer: { Text("Its assistants move back to More assistants on home.") }
       }
     }.onChange(of: nameError) { old, error in
