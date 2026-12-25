@@ -2,13 +2,20 @@
 import { act, createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionConfirmationCard } from "../src/components/ActionConfirmationCard";
+import { Conversation } from "../src/app/Conversation";
 import { AttentionCard } from "../src/app/AttentionCard";
 import { GroupRoomView } from "../src/components/GroupChats";
 import { GROUPS_EVENT } from "../src/app/use-session";
 import { openManagedStream, request } from "../src/client-api";
+import type { SavedConversation } from "../src/app/storage";
 import type { ActionConfirmation } from "../src/shared/confirmations";
-import type { AttentionRequest, Bootstrap } from "../src/shared/types";
-import { mountRoot, typeInto } from "./ui-harness";
+import {
+  defaultPreferences,
+  type AttentionRequest,
+  type Bootstrap,
+  type Bot,
+} from "../src/shared/types";
+import { button, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
 
 vi.mock("../src/client-api", async (original) => ({
   ...(await original<typeof import("../src/client-api")>()),
@@ -54,6 +61,149 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
     const labels = [...ui.container.querySelectorAll("button")].map((b) => b.textContent?.trim());
     expect(labels).toContain("Send it");
     expect(labels).not.toContain("Approve external action");
+  });
+
+  it("shows where the action goes and every field before asking, and sends nothing while disabled", async () => {
+    const ui = mountRoot();
+    const item = {
+      ...confirmation,
+      target: "vendor@example.test",
+      fields: [
+        { label: "Subject", value: "Invoice 14" },
+        { label: "Cc", value: "books@example.test" },
+      ],
+    };
+    await ui.render(createElement(ActionConfirmationCard, { item, disabled: true }));
+    const facts = [...ui.container.querySelectorAll("dl > div")].map((row) => [
+      row.querySelector("dt")?.textContent,
+      row.querySelector("dd")?.textContent,
+    ]);
+    expect(facts).toEqual([
+      ["Target", "vendor@example.test"],
+      ["Subject", "Invoice 14"],
+      ["Cc", "books@example.test"],
+    ]);
+    for (const name of ["Decline", "Approve email"])
+      expect(button(name, ui.container).disabled, name).toBe(true);
+    expect(ui.container.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true);
+    await act(async () => button("Approve email", ui.container).click());
+    expect(request).not.toHaveBeenCalled();
+
+    await ui.render(createElement(ActionConfirmationCard, { item }));
+    for (const name of ["Decline", "Approve email"])
+      expect(button(name, ui.container).disabled, name).toBe(false);
+    expect(ui.container.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(false);
+  });
+
+  it("disables confirmation decisions in Conversation while the connection is lost", async () => {
+    stubMatchMedia(false);
+    const bot: Bot = {
+      id: "ranch",
+      name: "Ranch",
+      shared: true,
+      model: "m",
+      activity: "idle",
+    };
+    const boot: Bootstrap = {
+      user: { id: "one", name: "One", email: "one@example.test" },
+      household: [],
+      preferences: { ...defaultPreferences },
+      bots: [bot],
+      capabilities: {
+        chat: { supported: true },
+        steering: { supported: true },
+        queueManagement: { supported: true },
+        uploads: { supported: true },
+        generatedFiles: { supported: true },
+        botConfiguration: { supported: true },
+        skills: { supported: true },
+        routines: { supported: true },
+        durableEvents: { supported: true },
+        idempotency: { supported: true },
+        imageGeneration: { supported: true },
+        stop: { supported: true },
+        avatarMetadata: { supported: true },
+        liveVoice: { supported: true },
+      },
+      connection: { connected: true },
+      csrfToken: "csrf",
+    };
+    const conv: SavedConversation = {
+      botId: bot.id,
+      sessionId: "s-1",
+      messages: [],
+      files: [],
+      activity: { state: "idle" },
+      draft: null,
+      readPosition: null,
+      confirmations: [confirmation],
+    };
+    const ui = mountRoot();
+    const renderConversation = (connectionLost: boolean) =>
+      ui.render(
+        createElement(Conversation, {
+          boot,
+          selected: bot,
+          botId: bot.id,
+          conversation: conv,
+          canonical: conv,
+          ownRows: new Set<string>(),
+          echo: null,
+          state: "idle",
+          showActivity: false,
+          avatarState: "idle",
+          connectionLost,
+          connectionShown: connectionLost,
+          offline: connectionLost,
+          appUnavailable: false,
+          checkingConnection: false,
+          reconnect: vi.fn(async () => {}),
+          error: "",
+          setError: vi.fn(),
+          notifications: {
+            supported: false,
+            permission: "default",
+            subscribed: false,
+            busy: false,
+            error: "",
+            notice: "",
+            dismissed: true,
+            enable: vi.fn(async () => {}),
+            disable: vi.fn(async () => {}),
+            dismiss: vi.fn(),
+            test: vi.fn(async () => {}),
+          } as never,
+          scroll: { current: null },
+          endSpace: { current: null },
+          content: () => {},
+          history: {
+            complete: true,
+            earlier: false,
+            loading: false,
+            failed: false,
+            atLatest: true,
+            atAttention: false,
+            unseen: 0,
+            loadEarlier: vi.fn(),
+            jumpToLatest: vi.fn(),
+            refresh: vi.fn(),
+            openMessage: vi.fn(async () => true),
+          } as never,
+          reply: null,
+          onScroll: vi.fn(),
+          onCreate: vi.fn(),
+          onDraft: vi.fn(() => 0),
+          onRoutineResults: vi.fn(),
+          onHideRoutineRuns: vi.fn(),
+          startFormSend: vi.fn(),
+          settleFormSend: vi.fn(),
+        }),
+      );
+
+    await renderConversation(true);
+    expect(button("Approve email", ui.container).disabled).toBe(true);
+    await renderConversation(false);
+    expect(button("Approve email", ui.container).disabled).toBe(false);
   });
 
   it("issues only one POST when both decision buttons fire in the same tick, and skips post-unmount callbacks", async () => {
