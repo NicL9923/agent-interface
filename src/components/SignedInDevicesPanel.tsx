@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { request } from "../client-api";
+import { routeUrl } from "../shared/api";
 import { useAction, type ActionContext } from "../app/use-action";
+import { useResource } from "../app/use-resource";
 import type { SignedInDevice } from "../shared/sessions";
 import { formatWhen } from "../time";
 import { useConfirmedAction } from "./ConfirmIdentity";
@@ -18,26 +20,11 @@ function lastUsed(device: SignedInDevice) {
 
 /** Mount per account so one member's devices never survive a switch. */
 export default function SignedInDevicesPanel() {
-  const [devices, setDevices] = useState<SignedInDevice[]>();
-  const [failed, setFailed] = useState(false);
-  const load = useCallback(
-    (signal?: AbortSignal) =>
-      request("GET /sessions", { signal })
-        .then((listed) => {
-          if (signal?.aborted) return;
-          setDevices(listed.sessions);
-          setFailed(false);
-        })
-        .catch(() => {
-          if (!signal?.aborted) setFailed(true);
-        }),
-    [],
-  );
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+  const sessions = useResource<SignedInDevice[]>(routeUrl("GET /sessions", {}), {
+    load: async (_, signal) => (await request("GET /sessions", { signal })).sessions,
+  });
+  const devices = sessions.data;
+  const failed = Boolean(sessions.error);
   const [attempt, setAttempt] = useState<SignedInDevice | "others" | null>(null);
   const { busy, error, notice, run, setNotice } = useAction();
   const identity = useConfirmedAction<ActionContext>(
@@ -53,7 +40,7 @@ export default function SignedInDevicesPanel() {
       else await request("DELETE /sessions/:id", { params: { id: target.id } });
       if (!current()) return;
       setNotice(target === "others" ? "Signed out everywhere else." : `Signed out ${target.name}.`);
-      await load();
+      await sessions.reload();
     });
   };
 
@@ -62,7 +49,7 @@ export default function SignedInDevicesPanel() {
       {failed && (
         <div className="settings-footnote">
           <p role="alert">Couldn't load your devices. Check your connection and try again.</p>
-          <Button className="min-h-[44px]" onClick={() => void load()}>
+          <Button className="min-h-[44px]" onClick={() => void sessions.reload()}>
             Try again
           </Button>
         </div>
