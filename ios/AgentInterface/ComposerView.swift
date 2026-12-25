@@ -158,7 +158,7 @@ struct ComposerView: View {
     )
     .overlay(alignment: .topLeading) {
       if store.composerDraft.text.isEmpty {
-        Text(placeholder).lineLimit(1).foregroundStyle(Palette.muted)
+        Text(placeholder).lineLimit(1).minimumScaleFactor(0.5).foregroundStyle(Palette.muted)
           .padding(.top, ComposerTextView.contentInsets.top)
           .padding(.leading, ComposerTextView.contentInsets.left)
           .padding(.trailing, ComposerTextView.contentInsets.right)

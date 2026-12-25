@@ -195,6 +195,10 @@ import XCTest
     app.buttons["clearTaskFollowUp"].tapWhenReady()
     XCTAssertTrue(followUp.wait(until: "label == %@", "Set follow-up"))
     let done = app.buttons["completeTask.tracked-1"]
+    for (button, name) in [(done, "Mark done"), (followUp, "Set follow-up"), (app.buttons["taskMore.tracked-1"], "More")] {
+      XCTAssertTrue(button.waitForFrame())
+      assertTouchTarget(button, name)
+    }
     done.tapWhenReady()
     XCTAssertTrue(done.waitForNonExistence(timeout: 10))
     app.buttons["undoToastAction"].tapWhenReady()

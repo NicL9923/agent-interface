@@ -159,6 +159,23 @@ enum GroupActivity {
     if others.isEmpty { return "\(name) took this one." }
     return chosen.contains(lead) ? "\(name) is answering this with \(others)." : "\(name) gave this to \(others)."
   }
+  /// What the room itself says (`room.notice`), such as that an assistant couldn't answer, or nil for another event.
+  static func notice(_ event: GroupEvent) -> String? {
+    guard event.kind == "room.notice", let text = event.payload.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+    return text
+  }
+  /// What VoiceOver says when events arrive in an open room: who replied, then the room's own notices. The person's
+  /// own messages say nothing.
+  static func announcement(_ arrived: [GroupEvent], userId: String?, author: (GroupEvent) -> String) -> String? {
+    var names: [String] = []
+    for event in arrived where GroupTranscriptIndex.isMessage(event) {
+      if event.kind == "message.user", let sender = event.sender?.id ?? event.actor?.id, sender == userId { continue }
+      let name = author(event)
+      if !names.contains(name) { names.append(name) }
+    }
+    let said = (names.isEmpty ? [] : ["\(nameList(names)) replied"]) + arrived.compactMap(notice)
+    return said.isEmpty ? nil : said.joined(separator: ". ")
+  }
   /// A routine's post in the room (`deliver: room:<id>`), or nil for anything else. The server writes it as a
   /// `message.user` event whose actor is `cron:<job>`, or `cron-notice:<job>` for a failed run's notice, with
   /// the routine's name as `display_name`. A message someone sent through this app carries its sender instead.

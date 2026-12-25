@@ -538,7 +538,9 @@ struct RoomSessionState {
     sendPhase = .idle
   }
 
-  mutating func applyLoaded(_ value: GroupState, _ page: GroupPage) {
+  /// Returns the events that arrived while the room was open, which are news to its reader.
+  @discardableResult
+  mutating func applyLoaded(_ value: GroupState, _ page: GroupPage) -> [GroupEvent] {
     let previousCursor = cursor
     // Paging through a long backlog never pulls the reader to its end; opening the room does, at the end.
     suppressPageFollow = !opening && (more || page.has_more)
@@ -553,6 +555,7 @@ struct RoomSessionState {
     events = (events + added).sorted { $0.seq < $1.seq }
     cursor = page.cursor
     more = page.has_more
+    return opening || suppressPageFollow || previousCursor == 0 ? [] : added
   }
 
   /// Whether `event` is the server's copy of `send`.
@@ -689,8 +692,8 @@ struct GroupConversationView: View {
         if shown {
           Section {
             ForEach(filteredTranscript) { entry in
-              if let handoff = GroupActivity.assignment(entry.event, members: members) {
-                Text(handoff).font(.footnote).foregroundStyle(Palette.muted).listRowBackground(Color.clear).id(entry.id)
+              if let line = GroupActivity.assignment(entry.event, members: members) ?? GroupActivity.notice(entry.event) {
+                Text(line).font(.footnote).foregroundStyle(Palette.muted).listRowBackground(Color.clear).id(entry.id)
               } else {
                 let startsThreadRun = entry.event.payload.thread_id != entry.previousThread
                 messageRow(entry.event, root: startsThreadRun ? entry.event.payload.thread_id.flatMap { index.roots[$0] } : nil,
@@ -736,7 +739,7 @@ struct GroupConversationView: View {
           if session.state != nil {
             // The scroll target for the latest message. On iOS 17 its appearance also tells whether the end is on screen;
             // iOS 18+ reads the scroll geometry, since the list builds rows ahead of the screen.
-            Color.clear.frame(height: 1).id("group-end").listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+            Color.clear.frame(height: 1).id("group-end").accessibilityHidden(true).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
               .onAppear { if #unavailable(iOS 18) { session.reachedLatestEdge(true) } }
               .onDisappear { if #unavailable(iOS 18) { session.atLatestEdge = false; session.followingLatest = false } }
           }
@@ -986,15 +989,15 @@ struct GroupConversationView: View {
     .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
   }
   private var messages: [GroupEvent] { session.index.messages }
-  /// One row of the room: a message, knowing the thread of the message before it, or the lead's hand-off.
+  /// One row of the room: a message, knowing the thread of the message before it, the lead's hand-off or a notice.
   struct TranscriptEntry: Identifiable { var event: GroupEvent; var previousThread: String?; var id: String { event.id } }
-  /// Messages, with the lead's hand-offs between them.
+  /// Messages, with the lead's hand-offs and the room's notices between them.
   private var transcript: [TranscriptEntry] { session.index.transcript }
   static func transcript(_ events: [GroupEvent]) -> [TranscriptEntry] {
     var previous: String?
     var entries: [TranscriptEntry] = []
     for event in events {
-      if event.kind == "room.assignment" { entries.append(TranscriptEntry(event: event, previousThread: nil)) }
+      if event.kind == "room.assignment" || GroupActivity.notice(event) != nil { entries.append(TranscriptEntry(event: event, previousThread: nil)) }
       else if GroupTranscriptIndex.isMessage(event) {
         entries.append(TranscriptEntry(event: event, previousThread: previous)); previous = event.payload.thread_id
       }
@@ -1237,11 +1240,15 @@ struct GroupConversationView: View {
     case nil: return
     case .unchanged?: if session.error != nil { session.error = nil }
     case .gone?: session.markMissing()
-    case .combined(let value, let page, let etag)?: session.applyLoaded(value, page); session.applied = etag
+    case .combined(let value, let page, let etag)?: announce(session.applyLoaded(value, page)); session.applied = etag
     case .separate(let value, let page, let downgraded)?:
       if downgraded { session.combined = false }
-      session.applyLoaded(value, page)
+      announce(session.applyLoaded(value, page))
     }
+  }
+  private func announce(_ arrived: [GroupEvent]) {
+    guard visible, let text = GroupActivity.announcement(arrived, userId: store.bootstrap?.user.id, author: { author($0) }) else { return }
+    AccessibilityNotification.Announcement(text).post()
   }
   /// Sends the box, or retries the saved message. A fresh message leaves the box at once and shows at the end
   /// of the transcript until the server's copy arrives; one that never left goes back in the box.
