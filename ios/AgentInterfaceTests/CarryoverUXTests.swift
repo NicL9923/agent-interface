@@ -97,6 +97,22 @@ import XCTest
     XCTAssertTrue(ModelPickerRules.olderStartsExpanded(models: anthropic.models, selectedModel: "claude-opus-4-5"))
     XCTAssertFalse(ModelPickerRules.olderStartsExpanded(models: anthropic.models, selectedModel: "claude-opus-5-5"))
     XCTAssertFalse(ModelPickerRules.olderStartsExpanded(models: anthropic.models, selectedModel: ""))
+
+    let precomputed = Dictionary(uniqueKeysWithValues: [openai, anthropic].map { ($0.sectionKey, ModelLineage.older(in: $0.models)) })
+    let shownCached = ModelCatalogFilter(providers: [openai, anthropic], query: "", filter: "all", favorites: favorites,
+      currentHarness: nil, selection: selection, olderByProvider: precomputed)
+    for p in [openai, anthropic] {
+      for exp in [false, true] {
+        XCTAssertEqual(shownCached.fold(p, expanded: exp).shownIds, shown.fold(p, expanded: exp).shownIds)
+        XCTAssertEqual(shownCached.fold(p, expanded: exp).toggleable, shown.fold(p, expanded: exp).toggleable)
+      }
+    }
+    let searchedCached = ModelCatalogFilter(providers: [openai, anthropic], query: "gpt 5", filter: "all", favorites: [],
+      currentHarness: nil, selection: selection, olderByProvider: precomputed)
+    XCTAssertEqual(searchedCached.fold(openai, expanded: false).shownIds, searched.fold(openai, expanded: false).shownIds)
+    XCTAssertEqual(searchedCached.fold(openai, expanded: false).toggleable, 0)
+    XCTAssertTrue(ModelPickerRules.olderStartsExpanded(older: precomputed[anthropic.sectionKey] ?? [], selectedModel: "claude-opus-4-5"))
+    XCTAssertFalse(ModelPickerRules.olderStartsExpanded(older: precomputed[anthropic.sectionKey] ?? [], selectedModel: "claude-opus-5-5"))
   }
 
   // MARK: Tables copied as HTML and as a picture
