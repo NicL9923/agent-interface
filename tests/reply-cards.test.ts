@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { createApp } from "../src/server/app.js";
+import { loadConfig } from "../src/server/config.js";
 import { conversationArtifacts, replyArtifacts } from "../src/shared/artifacts";
 import type { EarlierFiles } from "../src/shared/history";
 import {
@@ -18,6 +20,8 @@ import {
 } from "../src/shared/reply-cards";
 import type { EmailCard, FormCard } from "../src/shared/reply-cards";
 import type { FileRef, Message } from "../src/shared/types";
+import { botFixture, conversationFixture } from "./helpers/runtime-fixtures.js";
+import { fakeRuntime, signIn } from "./helpers/server.js";
 const card = {
   id: "groceries",
   type: "checklist" as const,
@@ -523,5 +527,47 @@ describe("reply artifacts", () => {
     ).toEqual(replies);
     // A chip is always the panel's own entry, so it opens on exactly what the panel shows.
     for (const items of chips.values()) for (const item of items) expect(listed).toContain(item);
+  });
+
+  it("accepts message IDs up to 512 characters on PUT /api/bots/:id/messages/:messageId/cards/:cardId/state", async () => {
+    const origin = "https://household.example.test";
+    const longMsgId = "msg-" + "x".repeat(350);
+    const cardMsgText =
+      'Here is a checklist:\n```agent-ui\n{"version":1,"cards":[{"type":"checklist","id":"chk1","title":"Errands","items":[{"id":"i1","text":"Milk"}]}]}\n```';
+    const { app, store } = await createApp(
+      loadConfig({
+        NODE_ENV: "production",
+        APP_ORIGIN: origin,
+        APP_DATABASE: ":memory:",
+        GOOGLE_CLIENT_ID: "fixture-client",
+        HOUSEHOLD_EMAILS: "ada@example.invalid",
+      }),
+      fakeRuntime({
+        close: async () => {},
+        listBots: async () => [
+          botFixture({ id: "sage", name: "Sage", shared: false, ownerId: "ada" }),
+        ],
+        conversation: async () =>
+          conversationFixture({
+            botId: "sage",
+            messages: [{ id: longMsgId, role: "assistant", text: cardMsgText }],
+          }),
+      }),
+      { background: false },
+    );
+    try {
+      const ada = signIn(store, origin, "ada");
+      store.presentations.savePresentation("sage", { shared: false, ownerId: "ada" });
+      const cardPut = await app.inject({
+        method: "PUT",
+        url: `/api/bots/sage/messages/${longMsgId}/cards/chk1/state`,
+        headers: ada,
+        payload: { checkedIds: ["i1"], notes: {} },
+      });
+      expect(cardPut.statusCode).toBe(200);
+      expect(cardPut.json()).toEqual({ checkedIds: ["i1"], notes: {} });
+    } finally {
+      await app.close();
+    }
   });
 });

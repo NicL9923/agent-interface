@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { Store } from "../src/server/store.js";
+import { defaultPreferences } from "../src/shared/types.js";
 
 const day = 86_400_000;
 const stores: Store[] = [];
@@ -603,5 +605,184 @@ describe("retention pruning and bounded routine runs", () => {
       .prepare("SELECT COUNT(*) AS n FROM native_sessions WHERE hash=?")
       .get("expired-hash") as { n: number };
     expect(afterPrune.n).toBe(0);
+  });
+
+  it("accounts for every SQLite table with a bot_id column during forgetBot", () => {
+    const store = createStore();
+    const tables = (
+      store.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .all() as { name: string }[]
+    ).map((row) => row.name);
+
+    const botIdTables = tables
+      .filter((name) => {
+        const cols = store.db.prepare(`PRAGMA table_info(${name})`).all() as { name: string }[];
+        return cols.some((col) => col.name === "bot_id");
+      })
+      .sort();
+
+    const hardDeleted = [
+      "action_confirmations",
+      "approval_attribution",
+      "approval_resolutions",
+      "bot_channel_requests",
+      "bot_channels",
+      "bot_harness_sessions",
+      "bot_learning_settings",
+      "bot_maintenance_cursors",
+      "bot_memory_entries",
+      "bot_memory_revisions",
+      "bot_names",
+      "bot_presentation",
+      "bot_queue",
+      "bot_session_summaries",
+      "bot_shared_memory_prefs",
+      "bot_skill_revisions",
+      "bot_skills",
+      "bot_visibility_periods",
+      "bot_voices",
+      "card_state",
+      "chat_presence",
+      "chat_reads",
+      "draft_revisions",
+      "drafts",
+      "native_routine_runs",
+      "native_routines",
+      "native_tasks",
+      "native_trial_receipts",
+      "push_action_tokens",
+      "read_positions",
+      "retry_claims",
+      "routine_profile_recipients",
+      "routine_recipient_sets",
+      "routine_trials",
+      "submissions",
+      "today_backfill",
+      "today_reviewed",
+      "transcript_messages",
+      "transcript_sync",
+      "turn_usage",
+      "usage_cost_sessions",
+    ];
+    const softDeleted = ["check_in_jobs", "morning_brief_jobs"];
+    const cascadeDeleted = [
+      "run_settlements",
+      "today_briefs",
+      "today_cards",
+      "today_pending",
+      "transcript_search",
+    ];
+    const versionRetained = ["bot_conversation_versions"];
+    const detached = ["reminders"];
+
+    expect(botIdTables).toEqual(
+      [...hardDeleted, ...softDeleted, ...cascadeDeleted, ...versionRetained, ...detached].sort(),
+    );
+
+    store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
+    store.memory.setSharedPersonalMemoryEnabled("doomed", false);
+    store.memory.setSharedPersonalMemoryEnabled("kept", false);
+    store.confirmations.createPending({
+      botId: "doomed",
+      kind: "send_email",
+      title: "Send draft",
+      summary: "Send email to Bob",
+    });
+    store.queue.enqueue({
+      botId: "doomed",
+      requestId: randomUUID(),
+      senderId: "ada",
+      senderName: "Ada",
+      text: "queued item",
+    });
+    store.db
+      .prepare("INSERT INTO morning_brief_jobs(bot_id,job_id,user_id,created_at) VALUES(?,?,?,?)")
+      .run("doomed", "job-mb", "ada", Date.now());
+    store.checkIns.track({ botId: "doomed", jobId: "job-ci", userId: "ada" });
+    store.db
+      .prepare("INSERT INTO today_backfill(bot_id,through_seq) VALUES(?,?)")
+      .run("doomed", 100);
+
+    store.transcripts.appendMessages(
+      "doomed",
+      [{ id: "m1", role: "user", text: "Fence posts" }],
+      "local",
+    );
+    const indexed = () =>
+      store.db
+        .prepare(
+          "SELECT count(*) AS c FROM transcript_search WHERE transcript_search MATCH 'fence'",
+        )
+        .get();
+    expect(indexed()).toEqual({ c: 1 });
+
+    const beforeVersion = store.queue.version("doomed");
+    store.forgetBot("doomed");
+    expect(indexed()).toEqual({ c: 0 });
+
+    for (const table of [
+      "action_confirmations",
+      "bot_shared_memory_prefs",
+      "bot_queue",
+      "today_backfill",
+    ] as const) {
+      const count = (
+        store.db.prepare(`SELECT count(*) AS c FROM ${table} WHERE bot_id=?`).get("doomed") as {
+          c: number;
+        }
+      ).c;
+      expect(count, table).toBe(0);
+    }
+    expect(store.memory.sharedPersonalMemoryEnabled("kept")).toBe(false);
+    expect(
+      (
+        store.db
+          .prepare("SELECT removed_at FROM morning_brief_jobs WHERE bot_id=?")
+          .get("doomed") as { removed_at: number | null }
+      ).removed_at,
+    ).not.toBeNull();
+    expect(store.checkIns.current().some((job) => job.botId === "doomed")).toBe(false);
+    expect(store.queue.version("doomed")).toBeGreaterThan(beforeVersion);
+  });
+
+  it("expires pending confirmation waiters/listeners and clears hiddenRoutineRuns on forgetBot", async () => {
+    const store = createStore();
+    store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
+
+    store.personalState.savePreferences("ada", {
+      ...defaultPreferences,
+      hiddenRoutineRuns: [
+        { botId: "doomed", routineId: "r-1" },
+        { botId: "other", routineId: "r-2" },
+      ],
+    });
+
+    const pending = store.confirmations.createPending({
+      botId: "doomed",
+      kind: "delete_data",
+      title: "Delete old notes",
+      summary: "Remove archive",
+    });
+    const events: string[] = [];
+    store.confirmations.onChange((item) => events.push(`${item.id}:${item.status}`));
+    const waiting = store.confirmations.waitForDecision(pending.id);
+
+    store.forgetBot("doomed");
+
+    const settled = await waiting;
+    expect(settled.id).toBe(pending.id);
+    expect(settled.status).toBe("expired");
+    expect(events).toContain(`${pending.id}:expired`);
+    expect(store.confirmations.get(pending.id)).toBeUndefined();
+
+    expect(store.personalState.preferences("ada").hiddenRoutineRuns).toEqual([
+      { botId: "other", routineId: "r-2" },
+    ]);
+
+    store.memory.setSharedPersonalMemoryEnabled("direct-bot", false);
+    expect(store.memory.sharedPersonalMemoryEnabled("direct-bot")).toBe(false);
+    store.memory.forgetBot("direct-bot");
+    expect(store.memory.sharedPersonalMemoryEnabled("direct-bot")).toBe(true);
   });
 });

@@ -158,6 +158,8 @@ describe("health", () => {
     });
     for (const headers of [
       { "x-forwarded-for": "203.0.113.9" },
+      { "x-forwarded-proto": "https" },
+      { "x-forwarded-host": "wildbots.example.test" },
       { forwarded: "for=203.0.113.9" },
       { "x-real-ip": "203.0.113.9" },
     ])

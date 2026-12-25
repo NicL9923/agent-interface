@@ -1,6 +1,7 @@
 import cookie from "@fastify/cookie";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../src/server/app.js";
 import { installAuth } from "../src/server/auth.js";
 import { Roster } from "../src/server/bot-access.js";
 import { loadConfig } from "../src/server/config.js";
@@ -14,7 +15,11 @@ import {
 } from "../src/server/memory-learning.js";
 import { installMemoryRoutes } from "../src/server/memory-routes.js";
 import { StoreDatabase } from "../src/server/store-database.js";
-import { MemorySkillsRepository, type ProposalMeta } from "../src/server/store-memory.js";
+import {
+  MEMORY_LIMITS,
+  MemorySkillsRepository,
+  type ProposalMeta,
+} from "../src/server/store-memory.js";
 import { Store } from "../src/server/store.js";
 import { botFixture } from "./helpers/runtime-fixtures.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
@@ -862,5 +867,59 @@ describe("learning routes", () => {
     expect(badBody.statusCode).toBe(400);
     expect(badBody.json().details[0].path).toEqual(["autoApply"]);
     expect(memory.settings("ranch").autoApply).toBe(false);
+  });
+
+  it("enforces MEMORY_LIMITS.entryChars on PUT /api/bots/:id/memory/memory and memory_propose schema", async () => {
+    const origin = "https://household.example.test";
+    const experienceRequest = vi.fn(async () => ({
+      memory: { revision: "a".repeat(64), entries: [] },
+      user: { revision: "b".repeat(64), entries: [] },
+    }));
+    const { app, store } = await createApp(
+      loadConfig({
+        NODE_ENV: "production",
+        APP_ORIGIN: origin,
+        APP_DATABASE: ":memory:",
+        GOOGLE_CLIENT_ID: "fixture-client",
+        HOUSEHOLD_EMAILS: "ada@example.invalid",
+      }),
+      fakeRuntime({
+        close: async () => {},
+        listBots: async () => [
+          botFixture({ id: "sage", name: "Sage", shared: false, ownerId: "ada" }),
+        ],
+        experienceRequest: experienceRequest as never,
+      }),
+      { background: false },
+    );
+    cleanups.push(() => app.close());
+    const ada = signIn(store, origin, "ada");
+    store.presentations.savePresentation("sage", { shared: false, ownerId: "ada" });
+
+    const tooLong = await app.inject({
+      method: "PUT",
+      url: "/api/bots/sage/memory/memory",
+      headers: ada,
+      payload: {
+        revision: "a".repeat(64),
+        entries: [{ text: "x".repeat(MEMORY_LIMITS.entryChars + 1) }],
+      },
+    });
+    expect(tooLong.statusCode).toBe(400);
+    expect(experienceRequest).not.toHaveBeenCalled();
+
+    const exact = await app.inject({
+      method: "PUT",
+      url: "/api/bots/sage/memory/memory",
+      headers: ada,
+      payload: {
+        revision: "a".repeat(64),
+        entries: [{ text: "x".repeat(MEMORY_LIMITS.entryChars) }],
+      },
+    });
+    expect(exact.statusCode).toBe(200);
+
+    const proposeTool = createMemoryMcpTools(store.memory).find((t) => t.name === "memory_propose");
+    expect(JSON.stringify(proposeTool?.inputSchema)).toContain(String(MEMORY_LIMITS.entryChars));
   });
 });

@@ -5,7 +5,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import type { TodayOverview } from "../src/shared/experience.js";
-import type { Message } from "../src/shared/types.js";
+import { MORNING_BRIEF_ROUTINE_NAME } from "../src/shared/main-assistant.js";
+import { formatCronDeliveryPrefix } from "../src/shared/routine-runs.js";
+import { defaultPreferences, type Message } from "../src/shared/types.js";
 import { botFixture, conversationFixture } from "./helpers/runtime-fixtures.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 
@@ -314,4 +316,25 @@ it("discovers replies written by the old server during rollback without reviving
     ["third", "event"],
     ["edited", "email"],
   ]);
+});
+
+it("strips the scheduled morning brief delivery prefix in GET /api/today", async () => {
+  const s = await setup();
+  s.store.personalState.savePreferences("one", {
+    ...defaultPreferences,
+    mainBotId: "shared",
+  });
+  s.store.transcripts.appendMessages(
+    "shared",
+    [
+      {
+        id: "mb-1",
+        role: "assistant",
+        text: `${formatCronDeliveryPrefix(MORNING_BRIEF_ROUTINE_NAME)}\n\nSunny today.`,
+        createdAt: new Date().toISOString(),
+      },
+    ],
+    "native",
+  );
+  expect((await s.today()).morningBrief?.text).toBe("Sunny today.");
 });

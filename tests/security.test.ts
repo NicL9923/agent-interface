@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { hash } from "../src/server/auth.js";
 import { loadConfig } from "../src/server/config.js";
@@ -8,6 +8,7 @@ import {
   contentSecurityPolicy,
   installSecurityHeaders,
 } from "../src/server/security-headers.js";
+import { authCredentialBody, localDevUser, secureCookie } from "../src/server/sign-in.js";
 import { timingSafeEqualText } from "../src/server/timing-safe.js";
 import { fakeRuntime } from "./helpers/server.js";
 
@@ -239,4 +240,101 @@ it("handles equal, unequal, multibyte UTF-8 length mismatches, and non-strings s
   expect(timingSafeEqualText(["token"], "token")).toBe(false);
   expect(timingSafeEqualText("token", null)).toBe(false);
   expect(timingSafeEqualText("token", undefined)).toBe(false);
+});
+
+it("enforces secureCookie, authCredentialBody bounds, and strict local member validation", async () => {
+  expect(secureCookie({ production: true, origin: "http://127.0.0.1:3000" })).toBe(true);
+  expect(secureCookie({ production: false, origin: "https://example.test" })).toBe(true);
+  expect(secureCookie({ production: false, origin: "http://127.0.0.1:3000" })).toBe(false);
+  expect(localDevUser("one")).toEqual({
+    id: "local-one",
+    email: "one@localhost.invalid",
+    name: "Local member one",
+  });
+  expect(localDevUser("two")).toEqual({
+    id: "local-two",
+    email: "two@localhost.invalid",
+    name: "Local member two",
+  });
+  expect(authCredentialBody.safeParse("").success).toBe(false);
+  expect(authCredentialBody.safeParse("x".repeat(20_000)).success).toBe(true);
+  expect(authCredentialBody.safeParse("x".repeat(20_001)).success).toBe(false);
+
+  const verifyGoogle = vi.fn(async () => ({
+    sub: "sub-1",
+    email: "ada@example.invalid",
+    email_verified: true,
+    name: "Ada",
+  }));
+  const devOrigin = "http://127.0.0.1:3000";
+  const { app } = await createApp(
+    loadConfig({
+      APP_DATABASE: ":memory:",
+      APP_ORIGIN: devOrigin,
+      LOCAL_DEV_AUTH: "true",
+      GOOGLE_CLIENT_ID: "fixture-client",
+      HOUSEHOLD_EMAILS: "ada@example.invalid",
+    }),
+    fakeRuntime({ close: async () => {} }),
+    { background: false, verifyGoogle },
+  );
+  cleanups.push(() => app.close());
+
+  for (const payload of [
+    {},
+    { credential: "" },
+    { credential: "a".repeat(20_001) },
+    { credential: 42 },
+  ]) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/auth/google",
+      headers: { origin: devOrigin },
+      payload,
+    });
+    expect(res.statusCode).toBe(400);
+  }
+  expect(verifyGoogle).not.toHaveBeenCalled();
+
+  const omitted = await app.inject({
+    method: "POST",
+    url: "/api/auth/local",
+    headers: { origin: devOrigin },
+  });
+  expect(omitted.statusCode).toBe(200);
+  expect(omitted.json().user).toEqual(localDevUser("one"));
+
+  const emptyObj = await app.inject({
+    method: "POST",
+    url: "/api/auth/local",
+    headers: { origin: devOrigin },
+    payload: {},
+  });
+  expect(emptyObj.statusCode).toBe(200);
+  expect(emptyObj.json().user).toEqual(localDevUser("one"));
+
+  const two = await app.inject({
+    method: "POST",
+    url: "/api/auth/local",
+    headers: { origin: devOrigin },
+    payload: { member: "two" },
+  });
+  expect(two.statusCode).toBe(200);
+  expect(two.json().user).toEqual(localDevUser("two"));
+
+  for (const bad of [
+    { member: "three" },
+    { member: "" },
+    { member: 1 },
+    { member: null },
+    { extra: 1 },
+  ]) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/auth/local",
+      headers: { origin: devOrigin },
+      payload: bad,
+    });
+    expect(res.statusCode, JSON.stringify(bad)).toBe(400);
+  }
 });

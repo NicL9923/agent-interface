@@ -1,6 +1,11 @@
 import { afterEach, expect, it } from "vitest";
+import { createApp } from "../src/server/app.js";
+import { loadConfig } from "../src/server/config.js";
 import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
 import { Store } from "../src/server/store.js";
+import { CONFIRMATION_LIMITS } from "../src/shared/confirmations.js";
+import { botFixture } from "./helpers/runtime-fixtures.js";
+import { fakeRuntime, signIn } from "./helpers/server.js";
 
 const stores: Store[] = [];
 afterEach(() => stores.splice(0).forEach((store) => store.close()));
@@ -102,4 +107,62 @@ it("refuses a confirmation when redaction expands a field past its character lim
     ),
   ).rejects.toThrow(/fields/);
   expect(store.confirmations.listPendingForBots(["ranch"])).toEqual([]);
+});
+
+it("trims decision notes before enforcing CONFIRMATION_LIMITS.decisionNoteMax on POST /api/bots/:id/confirmations/:id", async () => {
+  const origin = "https://household.example.test";
+  const { app, store } = await createApp(
+    loadConfig({
+      NODE_ENV: "production",
+      APP_ORIGIN: origin,
+      APP_DATABASE: ":memory:",
+      GOOGLE_CLIENT_ID: "fixture-client",
+      HOUSEHOLD_EMAILS: "ada@example.invalid",
+    }),
+    fakeRuntime({
+      close: async () => {},
+      listBots: async () => [
+        botFixture({ id: "sage", name: "Sage", shared: false, ownerId: "ada" }),
+      ],
+    }),
+    { background: false },
+  );
+  try {
+    const ada = signIn(store, origin, "ada");
+    store.presentations.savePresentation("sage", { shared: false, ownerId: "ada" });
+    const conf = store.confirmations.createPending({
+      botId: "sage",
+      kind: "publish",
+      title: "Publish post",
+      summary: "Publish to blog",
+    });
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/bots/sage/confirmations/${conf.id}`,
+          headers: ada,
+          payload: {
+            decision: "approved",
+            note: "n".repeat(CONFIRMATION_LIMITS.decisionNoteMax + 1),
+          },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/bots/sage/confirmations/${conf.id}`,
+          headers: ada,
+          payload: {
+            decision: "approved",
+            note: `  ${"n".repeat(CONFIRMATION_LIMITS.decisionNoteMax)}  `,
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+  } finally {
+    await app.close();
+  }
 });

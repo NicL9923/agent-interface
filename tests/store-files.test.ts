@@ -1,10 +1,18 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { fileKeys, fileSigner, type RegisteredFile } from "../src/server/file-signer.js";
+import {
+  fileKeys,
+  fileSigner,
+  generateFileKey,
+  type RegisteredFile,
+} from "../src/server/file-signer.js";
+import { fileRef, messageIdSchema } from "../src/server/schemas.js";
 import { Store } from "../src/server/store.js";
 import type { FileRef, Submission } from "../src/shared/types.js";
+import { MAX_MIME_LENGTH } from "../src/shared/uploads.js";
 
 const stores: Store[] = [];
 const directories: string[] = [];
@@ -284,5 +292,110 @@ describe("upgrading stored file identifiers", () => {
     expect(currentOnly.fileValue(saved.files![0]!.id)).toEqual(registered("report.png"));
     expect(saved.files![1]).toEqual(current);
     expect(store.files.upgradeFileReferences(files)).toEqual({ upgraded: 0, unreadable: 0 });
+  });
+
+  it("accounts for every FileRef JSON table and re-signs bot_queue.files on key rotation", () => {
+    const store = open();
+    const tables = (
+      store.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .all() as { name: string }[]
+    ).map((row) => row.name);
+    const fileArrayColumns: string[] = [];
+    for (const name of tables) {
+      const cols = store.db.prepare(`PRAGMA table_info(${name})`).all() as { name: string }[];
+      for (const col of cols) {
+        if (col.name === "files" || col.name === "files_json") {
+          fileArrayColumns.push(`${name}.${col.name}`);
+        }
+      }
+    }
+    expect(fileArrayColumns.sort()).toEqual([
+      "bot_queue.files",
+      "native_group_messages.files_json",
+      "transcript_messages.files_json",
+    ]);
+
+    const oldKey = generateFileKey();
+    const newKey = generateFileKey();
+    const oldSigner = fileSigner(fileKeys(oldKey, [oldKey]));
+    const rotatedSigner = fileSigner(fileKeys(newKey, [oldKey, newKey]));
+
+    const oldFile = oldSigner.signFile({
+      path: "/uploads/photo.png",
+      name: "photo.png",
+      mime: "image/png",
+      botId: "ranch",
+      kind: "upload",
+      version: 1,
+    });
+    const currentFile = rotatedSigner.signFile({
+      path: "/uploads/already-new.png",
+      name: "already-new.png",
+      mime: "image/png",
+      botId: "ranch",
+      kind: "upload",
+      version: 1,
+    });
+    expect(rotatedSigner.isCurrent(oldFile.id)).toBe(false);
+    expect(rotatedSigner.isCurrent(currentFile.id)).toBe(true);
+
+    store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
+    store.queue.enqueue({
+      botId: "ranch",
+      requestId: randomUUID(),
+      senderId: "ada",
+      senderName: "Ada",
+      text: "Check these",
+      files: [
+        { id: oldFile.id, name: "photo.png", mime: "image/png", url: oldFile.url },
+        { id: currentFile.id, name: "already-new.png", mime: "image/png", url: currentFile.url },
+      ],
+    });
+    store.db
+      .prepare(
+        `INSERT INTO bot_queue(id,bot_id,request_id,sender_id,sender_name,text,files,position,status,priority,conversation_version,created_at,updated_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        randomUUID(),
+        "ranch",
+        randomUUID(),
+        "ada",
+        "Ada",
+        "corrupt",
+        "{not-json",
+        99,
+        "cancelled",
+        0,
+        1,
+        Date.now(),
+        Date.now(),
+      );
+
+    const report = store.files.upgradeFileReferences(rotatedSigner);
+    expect(report).toEqual({ upgraded: 1, unreadable: 1 });
+
+    const [queued] = store.queue.list("ranch");
+    expect(queued.files).toHaveLength(2);
+    expect(rotatedSigner.isCurrent(queued.files[0]!.id)).toBe(true);
+    expect(queued.files[0]!.url).toBe(`/api/files/${encodeURIComponent(queued.files[0]!.id)}`);
+    expect(queued.files[1]!.id).toBe(currentFile.id);
+  });
+
+  it("enforces MAX_MIME_LENGTH and messageIdSchema bounds", () => {
+    const validId = "abc.def";
+    expect(fileRef.safeParse({ id: validId, name: "a.txt", mime: "" }).success).toBe(false);
+    expect(
+      fileRef.safeParse({ id: validId, name: "a.txt", mime: "a".repeat(MAX_MIME_LENGTH) }).success,
+    ).toBe(true);
+    expect(
+      fileRef.safeParse({ id: validId, name: "a.txt", mime: "a".repeat(MAX_MIME_LENGTH + 1) })
+        .success,
+    ).toBe(false);
+
+    expect(messageIdSchema.safeParse("").success).toBe(false);
+    expect(messageIdSchema.safeParse("m".repeat(512)).success).toBe(true);
+    expect(messageIdSchema.safeParse("m".repeat(513)).success).toBe(false);
   });
 });

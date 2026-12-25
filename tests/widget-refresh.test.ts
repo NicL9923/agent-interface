@@ -1,9 +1,18 @@
+import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { ApnsError, type NativeDevice } from "../src/server/apns.js";
+import { ApnsError, isDeadApnsToken, type NativeDevice } from "../src/server/apns.js";
+import { hash } from "../src/server/auth.js";
 import { loadConfig } from "../src/server/config.js";
+import { LiveActivities } from "../src/server/live-activity.js";
+import { BackgroundWorker } from "../src/server/notifications.js";
 import { Store } from "../src/server/store.js";
 import { WIDGET_CHECK_MS, WIDGET_REFRESH_MS, WidgetRefresh } from "../src/server/widget-refresh.js";
 import { defaultPreferences, type ActivityState, type Bot } from "../src/shared/types.js";
+import { botFixture, conversationFixture } from "./helpers/runtime-fixtures.js";
+import { fakeRuntime } from "./helpers/server.js";
 
 let clock: number,
   store: Store,
@@ -168,5 +177,137 @@ describe("widget refresh pushes", () => {
     set("kitchen", { activity: "working" });
     await tick();
     expect(woken).toEqual([]);
+  });
+
+  it("classifies dead APNs tokens consistently and prunes them in notifications, widget refresh, and live activities", async () => {
+    expect(isDeadApnsToken(new ApnsError("gone", 410, "Unregistered"))).toBe(true);
+    expect(isDeadApnsToken(new ApnsError("gone", 410))).toBe(true);
+    expect(isDeadApnsToken(new ApnsError("bad", 400, "BadDeviceToken"))).toBe(true);
+    expect(isDeadApnsToken(new ApnsError("bad", 400, "DeviceTokenNotForTopic"))).toBe(true);
+    expect(isDeadApnsToken(new ApnsError("bad", 400, "Unregistered"))).toBe(true);
+    expect(isDeadApnsToken(new ApnsError("bad", 400, "BadTopic"))).toBe(false);
+    expect(isDeadApnsToken(new ApnsError("large", 413, "PayloadTooLarge"))).toBe(false);
+    expect(isDeadApnsToken(new ApnsError("busy", 429, "TooManyRequests"))).toBe(false);
+    expect(isDeadApnsToken(new Error("network"))).toBe(false);
+
+    const dir = mkdtempSync(join(tmpdir(), "widget-apns-"));
+    const localStore = new Store(":memory:");
+    try {
+      const keyFile = join(dir, "apns.p8");
+      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
+      const config = loadConfig({
+        NODE_ENV: "production",
+        APP_ORIGIN: "https://household.example.test",
+        APP_DATABASE: ":memory:",
+        GOOGLE_CLIENT_ID: "fixture-client",
+        HOUSEHOLD_EMAILS: "ada@example.invalid",
+      });
+      config.apns = {
+        keyId: "KEY1234567",
+        teamId: "TEAM123456",
+        topic: "tech.wildflowers.wildbots",
+        privateKeyFile: keyFile,
+        environment: "sandbox",
+      };
+      localStore.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
+      const sessionHash = hash("native-session-token");
+      localStore.accounts.nativeSession(sessionHash, "ada", Date.now() + 600_000);
+
+      let botText = "First";
+      let now = 1_000_000;
+      const widgetRefresher = new WidgetRefresh(
+        localStore,
+        {
+          listBots: async () => [
+            botFixture({
+              id: "ranch",
+              name: "Ranch",
+              lastMessage: { text: botText, at: "2026-10-01T00:00:00Z" },
+            }),
+          ],
+        },
+        config,
+        async () => {
+          throw new ApnsError("bad", 400, "Unregistered");
+        },
+        undefined,
+        () => now,
+      );
+      localStore.devices.registerNativeDevice(
+        "ada",
+        sessionHash,
+        randomUUID(),
+        "aa".repeat(32),
+        "sandbox",
+      );
+      await widgetRefresher.tick();
+      now += 60_000;
+      botText = "Second";
+      await widgetRefresher.tick();
+      expect(localStore.devices.nativeDevices("ada", "sandbox")).toHaveLength(0);
+
+      localStore.devices.registerNativeDevice(
+        "ada",
+        sessionHash,
+        randomUUID(),
+        "bb".repeat(32),
+        "sandbox",
+      );
+      localStore.notifications.queueNotification("ev-unreg", "ada", {
+        title: "Update",
+        body: "Done",
+        url: "/?bot=ranch",
+        tag: "ev-unreg",
+      });
+      const worker = new BackgroundWorker(
+        localStore,
+        fakeRuntime({
+          listBots: async () => [botFixture({ id: "ranch" })],
+          capabilities: async () =>
+            ({ durableEvents: { supported: false }, idempotency: { supported: false } }) as never,
+        }),
+        config,
+        undefined,
+        async () => {
+          throw new ApnsError("unregistered", 400, "Unregistered");
+        },
+      );
+      await worker.tick();
+      await worker.stop();
+      expect(localStore.devices.nativeDevices("ada", "sandbox")).toHaveLength(0);
+
+      localStore.devices.registerLiveActivity(
+        "ada",
+        sessionHash,
+        randomUUID(),
+        "cc".repeat(32),
+        "sandbox",
+        ["ranch"],
+        now,
+      );
+      const live = new LiveActivities(
+        localStore,
+        {
+          listBots: async () => [botFixture({ id: "ranch", activity: "working" })],
+          conversation: async () =>
+            conversationFixture({
+              botId: "ranch",
+              activity: { state: "working", runId: "run-1" },
+            }),
+        },
+        config,
+        async () => {
+          throw new ApnsError("too large", 413, "PayloadTooLarge");
+        },
+        undefined,
+        () => now,
+      );
+      await live.tick();
+      expect(localStore.devices.liveActivities("sandbox", now)).toHaveLength(0);
+    } finally {
+      localStore.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

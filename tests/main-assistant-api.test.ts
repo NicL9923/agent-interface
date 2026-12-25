@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig, type Config } from "../src/server/config.js";
 import { checkInPrompt, morningBriefPrompt } from "../src/server/main-assistant.js";
+import { CHANNEL_TOPIC_MAX } from "../src/shared/channels.js";
 import { NotFound } from "../src/shared/errors.js";
 import {
   isSilentAnswer,
@@ -547,5 +548,47 @@ describe("main assistant API", () => {
         body: "The plumber confirmed for 2pm.",
       }),
     ).toBe(false);
+  });
+
+  it("trims channel topics before enforcing CHANNEL_TOPIC_MAX on POST /api/channels", async () => {
+    runtime.botDetail = async (id) => bots.find((row) => row.id === id) as Bot;
+    runtime.saveBot = async (input) =>
+      botFixture({
+        id: input.name.toLowerCase().replace(/[^a-z0-9]+/g, ""),
+        name: input.name,
+        description: input.description,
+        shared: input.shared,
+      });
+    expect((await main("mom-main")).statusCode).toBe(200);
+    expect(
+      (
+        await created.app.inject({
+          method: "POST",
+          url: "/api/channels",
+          headers: mom,
+          payload: { topic: "   " },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await created.app.inject({
+          method: "POST",
+          url: "/api/channels",
+          headers: mom,
+          payload: { topic: "c".repeat(CHANNEL_TOPIC_MAX + 1) },
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await created.app.inject({
+          method: "POST",
+          url: "/api/channels",
+          headers: mom,
+          payload: { topic: `  ${"c".repeat(CHANNEL_TOPIC_MAX)}  ` },
+        })
+      ).statusCode,
+    ).toBe(200);
   });
 });

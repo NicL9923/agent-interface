@@ -8,6 +8,7 @@ import { createDirectVoiceService, createGrokVoiceService } from "../src/server/
 import { Store } from "../src/server/store.js";
 import { loadConfig } from "../src/server/config.js";
 import { registerVoiceRoutes } from "../src/server/voice.js";
+import { formatBytes } from "../src/shared/uploads.js";
 import { MAX_VOICE_BYTES, type VoiceAudio } from "../src/shared/voice.js";
 import { redactAgents, Roster } from "../src/server/bot-access.js";
 import type { Conversation } from "../src/shared/types.js";
@@ -590,5 +591,34 @@ it("reports 504 when an OpenAI or xAI voice response body stalls past the timeou
   ).rejects.toMatchObject({
     statusCode: 504,
     message: "xAI did not answer the Grok Voice request in time. Try again.",
+  });
+});
+
+it("accepts message IDs up to 512 chars on voice speak and formats MAX_VOICE_BYTES in direct voice", async () => {
+  const s = await setup();
+  const longMsgId = "msg-" + "x".repeat(350);
+  s.conversation.mockResolvedValueOnce(
+    conversationFixture({
+      botId: "ranch",
+      messages: [{ id: longMsgId, role: "assistant", text: "Hello there." }],
+    }),
+  );
+  const speak = await s.app.inject({
+    method: "POST",
+    url: "/api/bots/ranch/voice/speak",
+    headers: s.first,
+    payload: { messageId: longMsgId },
+  });
+  expect(speak.statusCode).toBe(200);
+
+  const directVoice = createDirectVoiceService({ apiKey: "sk-test" });
+  await expect(
+    directVoice.transcribeVoice("ranch", {
+      mime: "audio/webm",
+      data: Buffer.alloc(MAX_VOICE_BYTES + 1),
+    }),
+  ).rejects.toMatchObject({
+    statusCode: 413,
+    message: `Audio recordings must be ${formatBytes(MAX_VOICE_BYTES)} or smaller.`,
   });
 });
