@@ -36,6 +36,7 @@ describe("scripts/deploy.ts", () => {
   let tmp: string;
   let binDir: string;
   let repo: string;
+  let originDir: string;
   let remoteRoot: string;
   let logFile: string;
   let prevRelease: string;
@@ -45,13 +46,16 @@ describe("scripts/deploy.ts", () => {
     tmp = mkdtempSync(join(tmpdir(), "wildbots-deploy-test-"));
     binDir = join(tmp, "bin");
     repo = join(tmp, "repo");
+    originDir = join(tmp, "origin.git");
     remoteRoot = join(tmp, "remote");
     logFile = join(tmp, "calls.log");
     mkdirSync(binDir);
     mkdirSync(repo);
+    mkdirSync(originDir);
     mkdirSync(remoteRoot);
 
-    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["init", "--bare", "-q", "-b", "main"], { cwd: originDir });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
     execFileSync("git", ["config", "user.email", "test@example.test"], { cwd: repo });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
     writeFileSync(join(repo, "package.json"), '{"name":"wildbots"}\n', "utf8");
@@ -69,6 +73,8 @@ describe("scripts/deploy.ts", () => {
     );
     execFileSync("git", ["add", "."], { cwd: repo });
     execFileSync("git", ["commit", "-q", "-m", "initial"], { cwd: repo });
+    execFileSync("git", ["remote", "add", "origin", originDir], { cwd: repo });
+    execFileSync("git", ["push", "-q", "-u", "origin", "main"], { cwd: repo });
 
     pinnedBun = join(remoteRoot, "runtime", "bun-v9.9.9", "bun");
     prevRelease = join(remoteRoot, "releases", "release-prev");
@@ -284,6 +290,189 @@ fi
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stderr).toContain("without looking at its GitHub checks");
     expect(readFileSync(logFile, "utf8")).not.toContain("gh api");
+  });
+
+  describe("origin/main safety gate", () => {
+    function commitFile(name: string, content: string, message: string): string {
+      writeFileSync(join(repo, name), content, "utf8");
+      execFileSync("git", ["add", name], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", message], { cwd: repo });
+      return execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+    }
+
+    /** Push two commits to origin/main, then rewind local main and origin/main back to initial. */
+    function advanceOriginBehindLocal() {
+      const oldSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+      commitFile("step1.txt", "one\n", "first update");
+      const newSha = commitFile("step2.txt", "two\n", "latest release subject");
+      const newDate = execFileSync("git", ["show", "-s", "--format=%cI", newSha], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+      execFileSync("git", ["push", "-q", "origin", "main"], { cwd: repo });
+      execFileSync("git", ["reset", "--hard", "-q", oldSha], { cwd: repo });
+      execFileSync("git", ["update-ref", "refs/remotes/origin/main", oldSha], { cwd: repo });
+      return { oldSha, newSha, newDate };
+    }
+
+    it("fetches origin/main when --ref main is passed even if local main is behind", () => {
+      const env = installFakes('{"ok":true}');
+      const { newSha, newDate } = advanceOriginBehindLocal();
+
+      const result = spawnSync(TSX_BIN, [...deployArgs(), "--ref", "main"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain(newSha.slice(0, 8));
+      expect(result.stdout).toContain(newDate);
+      expect(result.stdout).toContain("latest release subject");
+      const current = readlinkSync(join(remoteRoot, "current"));
+      expect(existsSync(join(current, "step2.txt"))).toBe(true);
+      expect(readFileSync(logFile, "utf8")).toContain(`commits/${newSha}/check-runs`);
+    });
+
+    it("refuses a commit behind origin/main until --allow-older is passed", () => {
+      const env = installFakes('{"ok":true}');
+      const { oldSha } = advanceOriginBehindLocal();
+
+      const refused = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain("2 commits behind origin/main");
+      expect(refused.stderr).toContain("--ref main");
+      expect(refused.stderr).toContain("--allow-older");
+      expect(readlinkSync(join(remoteRoot, "current"))).toBe(prevRelease);
+      expect(existsSync(logFile)).toBe(false);
+      expect(existsSync(join(remoteRoot, "staging"))).toBe(false);
+
+      const allowed = spawnSync(TSX_BIN, [...deployArgs(), "--ref", oldSha, "--allow-older"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(allowed.status, allowed.stdout + allowed.stderr).toBe(0);
+      expect(allowed.stderr).toContain("2 commits behind origin/main");
+      const current = readlinkSync(join(remoteRoot, "current"));
+      expect(current).not.toBe(prevRelease);
+      expect(existsSync(join(current, "step2.txt"))).toBe(false);
+      expect(readFileSync(logFile, "utf8")).toContain(`commits/${oldSha}/check-runs`);
+    });
+
+    it("refuses an unmerged branch even with --allow-older, and deploys only with --allow-unmerged", () => {
+      const env = installFakes('{"ok":true}');
+      execFileSync("git", ["checkout", "-q", "-b", "feature"], { cwd: repo });
+      const featureSha = commitFile("feature.txt", "wip\n", "unmerged feature");
+
+      const refused = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain("is not on origin/main");
+      expect(refused.stderr).toContain("--ref main");
+      expect(refused.stderr).toContain("--allow-unmerged");
+      expect(readlinkSync(join(remoteRoot, "current"))).toBe(prevRelease);
+      expect(existsSync(logFile)).toBe(false);
+
+      const stillRefused = spawnSync(TSX_BIN, [...deployArgs(), "--allow-older"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(stillRefused.status).toBe(1);
+      expect(stillRefused.stderr).toContain("is not on origin/main");
+      expect(stillRefused.stderr).toContain("--allow-unmerged");
+      expect(existsSync(logFile)).toBe(false);
+
+      const allowed = spawnSync(TSX_BIN, [...deployArgs(), "--allow-unmerged"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(allowed.status, allowed.stdout + allowed.stderr).toBe(0);
+      expect(allowed.stderr).toContain("--allow-unmerged");
+      const current = readlinkSync(join(remoteRoot, "current"));
+      expect(existsSync(join(current, "feature.txt"))).toBe(true);
+      expect(readFileSync(logFile, "utf8")).toContain(`commits/${featureSha}/check-runs`);
+    });
+
+    it("stops with the git error when fetching origin main fails unless --allow-unmerged is passed", () => {
+      const env = installFakes('{"ok":true}');
+      execFileSync("git", ["remote", "set-url", "origin", join(tmp, "missing-origin.git")], {
+        cwd: repo,
+      });
+
+      const refused = spawnSync(TSX_BIN, deployArgs(), { env, encoding: "utf8" });
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain("Could not fetch origin main");
+      expect(refused.stderr).toContain("missing-origin.git");
+      expect(refused.stderr).toContain("--allow-unmerged");
+      expect(readlinkSync(join(remoteRoot, "current"))).toBe(prevRelease);
+      expect(existsSync(logFile)).toBe(false);
+
+      const allowed = spawnSync(TSX_BIN, [...deployArgs(), "--allow-unmerged"], {
+        env,
+        encoding: "utf8",
+      });
+      expect(allowed.status, allowed.stdout + allowed.stderr).toBe(0);
+      expect(allowed.stderr).toContain("--allow-unmerged");
+    });
+
+    it("prints the same findings in --dry-run while exiting 0 and touching nothing remote", () => {
+      const env = installFakes('{"ok":true}');
+      const { newSha, newDate } = advanceOriginBehindLocal();
+
+      // --ref main behind local main: resolves origin/main and prints short SHA, date, subject.
+      const mainDry = spawnSync(
+        TSX_BIN,
+        [DEPLOY_SCRIPT, "--repo", repo, "--remote-root", remoteRoot, "--ref", "main", "--dry-run"],
+        { env, encoding: "utf8" },
+      );
+      expect(mainDry.status, mainDry.stderr).toBe(0);
+      expect(mainDry.stdout).toContain(newSha.slice(0, 8));
+      expect(mainDry.stdout).toContain(newDate);
+      expect(mainDry.stdout).toContain("latest release subject");
+      expect(mainDry.stdout).toContain(`Dry run: would deploy ${newSha}`);
+
+      // HEAD behind origin/main: prints behind finding and exits 0.
+      const behindDry = spawnSync(
+        TSX_BIN,
+        [DEPLOY_SCRIPT, "--repo", repo, "--remote-root", remoteRoot, "--dry-run"],
+        { env, encoding: "utf8" },
+      );
+      expect(behindDry.status).toBe(0);
+      expect(behindDry.stderr).toContain("2 commits behind origin/main");
+      expect(behindDry.stderr).toContain("--allow-older");
+      expect(behindDry.stdout).toContain("Dry run: would deploy");
+
+      // Unmerged branch: prints not on origin/main finding and exits 0.
+      execFileSync("git", ["checkout", "-q", "-b", "unmerged-dry"], { cwd: repo });
+      commitFile("dry.txt", "x\n", "dry branch");
+      const unmergedDry = spawnSync(
+        TSX_BIN,
+        [DEPLOY_SCRIPT, "--repo", repo, "--remote-root", remoteRoot, "--dry-run"],
+        { env, encoding: "utf8" },
+      );
+      expect(unmergedDry.status).toBe(0);
+      expect(unmergedDry.stderr).toContain("is not on origin/main");
+      expect(unmergedDry.stderr).toContain("--allow-unmerged");
+      expect(unmergedDry.stdout).toContain("Dry run: would deploy");
+
+      // Broken origin fetch: prints fetch failure finding and exits 0.
+      execFileSync("git", ["remote", "set-url", "origin", join(tmp, "missing-origin.git")], {
+        cwd: repo,
+      });
+      const fetchDry = spawnSync(
+        TSX_BIN,
+        [DEPLOY_SCRIPT, "--repo", repo, "--remote-root", remoteRoot, "--dry-run"],
+        { env, encoding: "utf8" },
+      );
+      expect(fetchDry.status).toBe(0);
+      expect(fetchDry.stderr).toContain("Could not fetch origin main");
+      expect(fetchDry.stderr).toContain("--allow-unmerged");
+      expect(fetchDry.stdout).toContain("Dry run: would deploy");
+
+      expect(readlinkSync(join(remoteRoot, "current"))).toBe(prevRelease);
+      expect(existsSync(logFile)).toBe(false);
+      expect(existsSync(join(remoteRoot, "staging"))).toBe(false);
+    });
   });
 
   it("checks the pinned Bun before the swap and leaves no staging file behind", () => {
@@ -607,6 +796,7 @@ new DatabaseSync(${JSON.stringify(database)}).exec("DELETE FROM native_routine_r
       copyFileSync(join(REPO_ROOT, ".agents", "tools", name), join(repo, ".agents", "tools", name));
     execFileSync("git", ["add", "."], { cwd: repo });
     execFileSync("git", ["commit", "-q", "-m", "tools"], { cwd: repo });
+    execFileSync("git", ["push", "-q", "origin", "main"], { cwd: repo });
     const env = installFakes('{"ok":true}');
     runningWork(0);
     const args = deployArgs().filter((arg) => arg !== "--skip-backup");
@@ -846,6 +1036,7 @@ ${healthy ? `echo '{"ok":true}'; exit 0` : ""}`,
     writeFileSync(join(repo, ".node-version"), "28.1.0\n", "utf8");
     execFileSync("git", ["add", ".node-version"], { cwd: repo });
     execFileSync("git", ["commit", "-q", "-m", "add node-version"], { cwd: repo });
+    execFileSync("git", ["push", "-q", "origin", "main"], { cwd: repo });
 
     const realNode = process.execPath;
     const node28Bin = join(remoteRoot, "runtime", "node-v28.1.0", "bin");

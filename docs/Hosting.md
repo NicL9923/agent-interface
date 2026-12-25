@@ -55,8 +55,10 @@ cd "$APP_BASE/current" &&
 pnpm run deploy --host HOST --ref COMMIT
 ```
 
-Deploys need a passing `Required checks` run, or `--allow-unchecked`. `--dry-run` prints the
-plan. The restart interrupts replies in progress;
+Unless `--allow-unmerged` is passed, the script fetches `origin main` and requires the commit to be
+on `origin/main`. `--ref main` resolves `origin/main`; older commits require `--allow-older`.
+Deploys also need a passing `Required checks` run, or `--allow-unchecked`. `--dry-run` prints the
+plan and findings without touching the host. The restart interrupts replies in progress;
 the script warns, and `--wait-for-replies SECONDS` holds the swap until none are running or gives
 up without changing anything. The script archives the commit with
 `git archive`, uploads it into `staging/` (`0700`), and runs under `flock` on
