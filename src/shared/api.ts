@@ -541,7 +541,13 @@ export interface ApiRoutes {
     response: IntegrationConnection | IntegrationFlow | IntegrationCatalog | Ok;
   };
   "POST /integrations/:id/connect": {
-    body: { profile: string; fields?: Record<string, string>; scope?: IntegrationScope };
+    body: {
+      profile: string;
+      fields?: Record<string, string>;
+      scope?: IntegrationScope;
+      /** The app takes a browser sign-in's answer back itself. */
+      appReturn?: boolean;
+    };
     response: IntegrationFlow | IntegrationConnection;
   };
   "POST /integrations/:id/disconnect": {
@@ -549,7 +555,7 @@ export interface ApiRoutes {
     response: IntegrationConnection | IntegrationFlow | Ok;
   };
   "POST /integrations/mcp": {
-    body: { profile: string } & CustomMcpInput;
+    body: { profile: string; appReturn?: boolean } & CustomMcpInput;
     response: IntegrationConnection | IntegrationFlow | IntegrationCatalog | Ok;
   };
   "GET /integrations/flows/:flowId": { query: { profile: string }; response: IntegrationFlow };

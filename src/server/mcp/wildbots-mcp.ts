@@ -9,6 +9,7 @@ import { assertBotHandoffAllowed } from "../credential-policy.js";
 import type { HarnessMcpServerSpec } from "../harness/driver.js";
 import type { SecretRepository } from "../store-secrets.js";
 import type { Store } from "../store.js";
+import { visibleText } from "../visible-text.js";
 import { generateImageTool, type ImageGenerationOptions } from "./image-gen.js";
 import {
   jsonResult,
@@ -202,7 +203,9 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
       ["botId", "message"],
       async (ctx, args, signal) => {
         const botId = textArg(args, "botId", 256);
-        const message = textArg(args, "message", 20_000);
+        // What a member approves is what arrives, and redaction sees whole words.
+        const message = visibleText(textArg(args, "message", 20_000));
+        if (!message.trim()) throw new InvalidInput("message must contain text a person can read.");
         const sourceOwner = ctx.shared === false ? ctx.ownerId : undefined;
         const reachable = () => {
           const target = store.managedBots.getManagedBot(botId);

@@ -633,15 +633,22 @@ export function createNativeIntegrationsHandler({
   ): Promise<IntegrationCatalog | IntegrationConnection | IntegrationFlow | { ok: true }> {
     oauthManager.pruneExpiredFlows();
 
-    if (input.operation === "callback") {
-      return oauthManager.handleCallback({
-        profile: input.profile,
-        flowId: input.flowId,
+    if (input.operation === "return") {
+      return oauthManager.handleReturn({
         callbackUrl: input.callbackUrl,
+        browserKey: input.browserKey,
       });
     }
 
     const bot = resolveBot(input.profile);
+
+    if (input.operation === "callback") {
+      return oauthManager.handleCallback({
+        botId: bot.id,
+        flowId: input.flowId,
+        callbackUrl: input.callbackUrl,
+      });
+    }
 
     if (input.operation === "flow") {
       return oauthManager.getFlow(input.flowId, bot.id);
@@ -771,6 +778,7 @@ export function createNativeIntegrationsHandler({
             existing: existing?.server,
             requestedScopes: mcp.oauthScopes,
             staticClient,
+            signInReturn: input.signInReturn,
           });
         }
         const token = mcp.auth === "bearer" ? mcp.token?.trim() : undefined;
@@ -944,6 +952,7 @@ export function createNativeIntegrationsHandler({
               redirectUri,
               existing,
               requestedScopes: input.fields?.oauthScopes,
+              signInReturn: input.signInReturn,
             });
           }
           const submittedToken = input.fields?.token?.trim();

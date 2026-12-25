@@ -3,6 +3,7 @@ import { addAbortListener } from "node:events";
 import { Conflict, InvalidInput, NotFound } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { AttentionRequest } from "../../shared/types.js";
+import { newOriginNeedsPassword } from "../../shared/vault.js";
 import type {
   ProfileVault,
   SecureRequest,
@@ -477,12 +478,18 @@ export function createNativeVaultService({
           input.login.origin !== undefined
             ? normalizeVaultOrigin(input.login.origin)
             : existing.origin;
+        // The website is what a saved password is bound to, and the person editing may not be the
+        // one who saved it, so another website starts from what this person enters.
+        const moved = origin !== existing.origin;
+        if (moved && !input.login.password) throw new InvalidInput(newOriginNeedsPassword);
         const password = input.login.password ?? existing.password;
         const otpSecret = input.login.clearOtp
           ? undefined
           : input.login.otpSecret !== undefined
             ? input.login.otpSecret.trim() || undefined
-            : existing.otpSecret;
+            : moved
+              ? undefined
+              : existing.otpSecret;
         const nextPayload: StoredLogin = {
           ...existing,
           label,

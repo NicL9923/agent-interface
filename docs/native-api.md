@@ -391,6 +391,10 @@ the system browser with the `agentinterface` callback scheme, which returns
 `POST /api/google/finish` `{ "flowId", "key" }` under its own session.
 [Integrations](Integrations.md#google-calendar-and-gmail) describes what a connection allows.
 
+Tool servers work alike: send `"appReturn": true` when connecting, then post the
+`agentinterface://integrations/callback?…` address that comes back as `callbackUrl` to
+`POST /api/integrations/flows/:flowId/callback`.
+
 ## Native notifications
 
 | Method and route                 | Body or response                                                                              |

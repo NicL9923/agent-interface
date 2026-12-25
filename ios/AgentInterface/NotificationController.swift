@@ -183,6 +183,18 @@ import UserNotifications
   nonisolated static func isChat(_ userInfo: [AnyHashable: Any], of bots: Set<String>, account: String) -> Bool {
     userInfo["account"] as? String == account && chatBotId(userInfo["url"] as? String).map(bots.contains) == true
   }
+  /// Removes what this device still shows for anyone but `userId`, the account signed in now, or nil after
+  /// sign-out. `leaving` says an account was just left, as the web closes its shown notifications then.
+  func removeDelivered(exceptFor userId: String?, leaving: Bool) async {
+    let account = userId.map(NotificationActions.accountMarker)
+    await removeDelivered { Self.isForeign($0, to: account, leaving: leaving) }
+  }
+  /// Whether a delivered notification names another account than `account`. One that names none, such as a
+  /// digest, could belong to the account being left, so it goes then and otherwise stays.
+  nonisolated static func isForeign(_ userInfo: [AnyHashable: Any], to account: String?, leaving: Bool) -> Bool {
+    guard let named = userInfo["account"] as? String else { return leaving }
+    return named != account
+  }
   /// Removes the delivered notifications another device read. Newer ones for the same chat stay.
   func removeDelivered(tags: Set<String>) async {
     await removeDelivered { ($0["tag"] as? String).map(tags.contains) == true }

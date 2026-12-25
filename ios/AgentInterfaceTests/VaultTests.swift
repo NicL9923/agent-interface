@@ -243,6 +243,14 @@ import SwiftUI
     XCTAssertFalse(SecureRequestOutcomes.uncertain.contains(key)); XCTAssertNil(input.message)
     XCTAssertEqual(input.value, "new-identity-input"); XCTAssertFalse(input.busy); XCTAssertFalse(input.blocked)
   }
+  func testAnEditKnowsWhenTheAddressNamesAnotherWebsite() {
+    for same in ["https://portal.example.test/", " https://PORTAL.example.test ", "https://portal.example.test:443"] {
+      XCTAssertTrue(VaultSafety.sameOrigin(same, "https://portal.example.test"), same)
+    }
+    for other in ["http://portal.example.test", "https://portal.example.test:8443", "https://portal.example.test.other.test", "https://other.test"] {
+      XCTAssertFalse(VaultSafety.sameOrigin(other, "https://portal.example.test"), other)
+    }
+  }
   func testUnsupportedSecureMetadataStaysOfficialAndCredentialOriginsRejectEmbeddedPasswords() {
     XCTAssertTrue(request().supported); XCTAssertFalse(request("sudo").supported)
     var invalid = request(); invalid.origin = nil; XCTAssertFalse(invalid.supported)

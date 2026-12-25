@@ -8,7 +8,7 @@ import type { Store } from "./store.js";
 import type { User } from "../shared/types.js";
 import { installNativeAuth } from "./native-auth.js";
 import { deviceName } from "./device-name.js";
-import { authCredentialBody, GOOGLE_FLOW_COOKIE, localDevUser, secureCookie } from "./sign-in.js";
+import { authCredentialBody, dropOpenSignIns, localDevUser, secureCookie } from "./sign-in.js";
 import { isApiRequest, routePattern } from "./route-path.js";
 import { timingSafeEqualText } from "./timing-safe.js";
 import { SESSION_MAX_AGE_MS } from "../shared/session.js";
@@ -140,8 +140,7 @@ export async function installAuth(
       path: "/",
       maxAge: SESSION_MAX_AGE_MS / 1000,
     });
-    // Another member may be at this browser now.
-    reply.clearCookie(GOOGLE_FLOW_COOKIE.name, { path: GOOGLE_FLOW_COOKIE.path });
+    dropOpenSignIns(reply);
     return { user, csrfToken: csrf };
   };
   await installNativeAuth(app, store, config, googleIdentity);
@@ -233,7 +232,7 @@ export async function installAuth(
     }
     if (req.cookies.session) store.accounts.deleteSession(hash(req.cookies.session));
     reply.clearCookie("session", { path: "/" });
-    reply.clearCookie(GOOGLE_FLOW_COOKIE.name, { path: GOOGLE_FLOW_COOKIE.path });
+    dropOpenSignIns(reply);
     return { ok: true };
   });
 }

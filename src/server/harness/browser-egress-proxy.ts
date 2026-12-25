@@ -1,12 +1,15 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import http from "node:http";
 import { createServer, connect as netConnect, type AddressInfo, type Socket } from "node:net";
+import { networkInterfaces } from "node:os";
 import type { Duplex } from "node:stream";
 import { Effect, type Scope } from "effect";
 import { InvalidInput } from "../../shared/errors.js";
 import {
   matchesAllowedPrivateHost,
+  mappedIpv4FromIpv6,
   normalizeHost,
+  parseIpv6Words,
   resolveVettedAddresses,
   type DnsLookup,
   type DnsLookupEntry,
@@ -23,6 +26,7 @@ import {
  * Policy matches `browser_navigate`: public hosts only by default; `allowPrivateHosts` also
  * permits private and loopback addresses; `allowedPrivateHosts` permits matching non-loopback
  * private hosts. Metadata, link-local, unspecified, and multicast addresses are always refused.
+ * This server's own public addresses count as private too, except on the web ports.
  * Unlike `navigateGuarded`, the proxy has no notion of which page or hop asked, so allowlisted
  * private hosts are reachable from any page (including subresource requests from a public page).
  * That is still strictly narrower than having no wall at all, and the CDP hop policy keeps
@@ -37,6 +41,8 @@ export interface BrowserEgressPolicy {
 export interface BrowserEgressProxyOptions extends BrowserEgressPolicy {
   /** DNS resolver override for tests. */
   lookup?: DnsLookup;
+  /** This server's own addresses, override for tests. */
+  ownAddresses?: () => readonly string[];
   /** Simultaneous client connections; extra connections are dropped. Defaults to 256. */
   maxConnections?: number;
   /** Idle timeout for client and upstream sockets in ms. Defaults to 10 minutes. */
@@ -71,6 +77,20 @@ const HOP_BY_HOP_HEADERS = new Set([
   "transfer-encoding",
   "upgrade",
 ]);
+
+/** The ports this server's own websites are served on, which the shared browser may open. */
+const WEB_PORTS = new Set([80, 443]);
+
+const interfaceAddresses = () =>
+  Object.values(networkInterfaces()).flatMap((entries) =>
+    (entries ?? []).map(({ address }) => address),
+  );
+
+/** One spelling per address, with an IPv4-mapped IPv6 address as its IPv4 one. */
+function addressKey(address: string): string {
+  const words = parseIpv6Words(address);
+  return words ? (mappedIpv4FromIpv6(words)?.join(".") ?? words.join(":")) : address;
+}
 
 const BLOCKED_REASON = "The shared browser cannot reach local or private network addresses.";
 
@@ -176,6 +196,7 @@ export async function startBrowserEgressProxy(
   options: BrowserEgressProxyOptions,
 ): Promise<BrowserEgressProxy> {
   const resolve: DnsLookup = options.lookup ?? ((name, opts) => dnsLookup(name, opts));
+  const ownAddresses = options.ownAddresses ?? interfaceAddresses;
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
   const dial = options.connect ?? ((address, port) => netConnect({ host: address, port }));
@@ -190,13 +211,14 @@ export async function startBrowserEgressProxy(
     socket.once("close", () => sockets.delete(socket));
   };
 
-  async function vet(host: string): Promise<DnsLookupEntry[]> {
+  async function vet(host: string, port: number): Promise<DnsLookupEntry[]> {
     const normalized = normalizeHost(host);
     const allowPrivateNonLoopback =
       !options.allowPrivateHosts &&
       matchesAllowedPrivateHost(normalized, options.allowedPrivateHosts);
+    let entries: DnsLookupEntry[];
     try {
-      return await resolveVettedAddresses(normalized, {
+      entries = await resolveVettedAddresses(normalized, {
         allowPrivate: options.allowPrivateHosts,
         allowPrivateNonLoopback,
         label: "shared browser",
@@ -207,6 +229,12 @@ export async function startBrowserEgressProxy(
       if (error instanceof InvalidInput) throw new EgressRefused(403, BLOCKED_REASON);
       throw new EgressRefused(502, "Could not resolve the destination host.");
     }
+    if (!options.allowPrivateHosts && !allowPrivateNonLoopback && !WEB_PORTS.has(port)) {
+      const own = new Set(ownAddresses().map(addressKey));
+      if (entries.some(({ address }) => own.has(addressKey(address))))
+        throw new EgressRefused(403, BLOCKED_REASON);
+    }
+    return entries;
   }
 
   /** Dials vetted addresses in order until one connects; never resolves the name again. */
@@ -280,7 +308,7 @@ export async function startBrowserEgressProxy(
       let upstream: Socket | undefined;
       try {
         const target = parseConnectTarget(req.url);
-        const entries = await vet(target.host);
+        const entries = await vet(target.host, target.port);
         if (client.destroyed) return;
         upstream = await dialVetted(entries, target.port);
         if (client.destroyed) {
@@ -328,7 +356,7 @@ export async function startBrowserEgressProxy(
       let socket: Socket;
       try {
         target = parseAbsoluteTarget(req.url);
-        const entries = await vet(target.host);
+        const entries = await vet(target.host, target.port);
         if (req.destroyed || res.destroyed) return;
         socket = await dialVetted(entries, target.port);
         if (req.destroyed || res.destroyed) {
@@ -437,6 +465,6 @@ export function browserEgressChromeArgs(proxyPort: number): string[] {
     // subtracts those implicit rules so they reach the proxy (and its policy) too.
     "--proxy-bypass-list=<-loopback>",
     // WebRTC would otherwise send UDP straight from the host, around the proxy.
-    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
   ];
 }

@@ -24,6 +24,16 @@ import Foundation
         XCTAssertTrue(value.hasLocalSignOutWork())
     }
 
+    func testAnExpiredSignInRemovesTheNotificationsStillOnScreen() throws {
+        let server = NativeMockServer(), value = try store(server)
+        let original = BackgroundRefresh.clearDelivered
+        defer { clean(server, value); BackgroundRefresh.clearDelivered = original }
+        var cleared = 0
+        BackgroundRefresh.clearDelivered = { cleared += 1 }
+        value.expireSession(message: "Sign in again.", serverEnded: true)
+        XCTAssertEqual(cleared, 1)
+    }
+
     func testUncertainLogoutOnlyClearsTheSessionAfterConfirmedExpiry() async throws {
         let server = NativeMockServer(), value = try store(server)
         defer { clean(server, value) }

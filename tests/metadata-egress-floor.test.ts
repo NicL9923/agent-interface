@@ -33,6 +33,7 @@ function makeFakeSystem(root: string) {
     write: (p: string, text: string, mode?: number) => boolean;
     remove: (p: string) => boolean;
     path: (p: string) => string;
+    run: (argv: string[]) => { returncode: number; stdout: string; stderr: string };
     calls: string[][];
   };
 }
@@ -125,6 +126,75 @@ describe("metadata-egress-floor.mjs", () => {
     expect(floor.liveRuleProblems("{bad", uid, "nicolas")).toEqual([
       "The live table could not be listed as nft JSON.",
     ]);
+  });
+
+  it("covers the subordinate uids of the service user and every assistant account", () => {
+    const root = mkdtempSync(join(tmpdir(), "egress-floor-"));
+    try {
+      const sys = makeFakeSystem(root);
+      const run = sys.run;
+      sys.run = (argv) => {
+        const found = (stdout: string) => ({ returncode: 0, stdout, stderr: "" });
+        if (argv[0] === "getent" && argv[1] === "group")
+          return found("wildbots-agents:x:900:wb-one\n");
+        if (argv[0] === "getent") return found("wb-one:x:1002:1002::/home/wb-one:/bin/bash\n");
+        return run(argv);
+      };
+      // Accounts are listed by name or by uid. The last two are nobody the floor covers.
+      sys.write(
+        "/etc/subuid",
+        "nicolas:100000:65536\n1002:165536:65536\nwb-one:300000:1\nother:400000:65536\n# x\n",
+      );
+      floor.install(sys, "nicolas", 1001);
+
+      const text = sys.read(floor.RULES)!;
+      const covered = [...text.matchAll(/meta skuid (\S+) ip daddr \S+ reject/g)].map((m) => m[1]);
+      expect(covered).toEqual(["1001", "1002", "100000-165535", "165536-231071", "300000"]);
+      expect(floor.installedUid(text)).toBe(1001);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a live table that leaves out a subordinate uid range", () => {
+    const listing = (specs: unknown[]) =>
+      JSON.stringify({
+        nftables: [
+          { chain: { name: "output", type: "filter", hook: "output", prio: 0, policy: "accept" } },
+          ...specs.flatMap((right) =>
+            [
+              ["ip", floor.METADATA_V4],
+              ["ip6", floor.METADATA_V6],
+            ].flatMap(([protocol, address]) =>
+              [true, false].map((tcp) => ({
+                rule: {
+                  expr: [
+                    { match: { op: "==", left: { meta: { key: "skuid" } }, right } },
+                    {
+                      match: {
+                        op: "==",
+                        left: { payload: { protocol, field: "daddr" } },
+                        right: address,
+                      },
+                    },
+                    ...(tcp
+                      ? [
+                          { match: { op: "==", left: { meta: { key: "l4proto" } }, right: "tcp" } },
+                          { reject: { type: "tcp reset" } },
+                        ]
+                      : [{ reject: { type: "icmpx", expr: "admin-prohibited" } }]),
+                  ],
+                },
+              })),
+            ),
+          ),
+        ],
+      });
+    const problems = (specs: unknown[]) =>
+      floor.liveRuleProblems(listing(specs), 1001, "nicolas", [], ["100000-165535"]);
+    expect(problems(["nicolas", { range: [100000, 165535] }])).toEqual([]);
+    expect(problems(["nicolas"])).toHaveLength(1);
+    expect(problems(["nicolas", { range: [100000, 165534] }])).toHaveLength(1);
   });
 
   it("evaluates probe verdicts and requiresFloor accurately", () => {

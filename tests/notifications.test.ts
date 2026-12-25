@@ -1,5 +1,5 @@
 import { createApp } from "../src/server/app.js";
-import { capabilitiesFixture } from "./helpers/runtime-fixtures.js";
+import { botFixture, capabilitiesFixture } from "./helpers/runtime-fixtures.js";
 import { expect, it, vi } from "vitest";
 import { Store } from "../src/server/store.js";
 import { BackgroundWorker, WORKER_WAKE_MS } from "../src/server/notifications.js";
@@ -932,6 +932,76 @@ it("stops a push already being delivered to a member's endpoints when another me
     store.close();
   }
 });
+
+it.each([
+  { name: "an alert", reached: false },
+  { name: "a badge", reached: true },
+])(
+  "sends $name only to iPhones still signed in to the recipient when their turn comes",
+  async ({ reached }) => {
+    const store = storeWithUsers();
+    const config = household();
+    config.apns = {
+      teamId: "TEAM123456",
+      keyId: "KEY1234567",
+      topic: "test.agentinterface",
+      privateKeyFile: "unused",
+      environment: "sandbox",
+    };
+    const token = "cd".repeat(32);
+    for (const session of ["desk", "phone"])
+      store.accounts.nativeSession(session, "one", Date.now() + 100_000);
+    store.devices.registerNativeDevice("one", "desk", "desk", "ab".repeat(32), "sandbox");
+    store.devices.registerNativeDevice("one", "phone", "phone", token, "sandbox");
+    store.devices.deviceActivity("one", "desk", "desk", "ios", "active");
+    const alerts: string[] = [],
+      badges: string[] = [];
+    let handover = true;
+    const worker = new BackgroundWorker(
+      store,
+      fakeRuntime({
+        listBots: async () => [botFixture({ activity: "waiting" })],
+        capabilities: async () => capabilitiesFixture(),
+      }),
+      config,
+      undefined,
+      async (device) => {
+        alerts.push(device.deviceId);
+        // While the device in use is being reached, member two signs in on the phone.
+        if (handover) {
+          store.accounts.deleteNativeSession("phone");
+          store.accounts.nativeSession("phone-two", "two", Date.now() + 100_000);
+          store.devices.registerNativeDevice("two", "phone-two", "phone", token, "sandbox");
+        }
+        if (!reached) throw new Error("Temporary outage");
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async (device) => {
+        badges.push(device.deviceId);
+      },
+    );
+    try {
+      queue(store, "for-one", Date.now());
+      await worker.tick();
+      expect({ alerts, badges }).toEqual({ alerts: ["desk"], badges: [] });
+      // With the phone still member one's, the same delivery does reach it.
+      handover = false;
+      store.accounts.deleteNativeSession("phone-two");
+      store.accounts.nativeSession("phone-again", "one", Date.now() + 100_000);
+      store.devices.registerNativeDevice("one", "phone-again", "phone", token, "sandbox");
+      alerts.length = 0;
+      queue(store, "for-one-again", Date.now());
+      await worker.tick();
+      expect(reached ? badges : alerts).toContain("phone");
+    } finally {
+      await worker.stop();
+      store.close();
+    }
+  },
+);
 
 it("coalesces BackgroundWorker.wake() bursts to WORKER_WAKE_MS and ignores wakes after stop", async () => {
   vi.useFakeTimers();

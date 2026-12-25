@@ -41,7 +41,8 @@ members' assistants and personal assistants without a recorded owner are refused
 
 The menu bar icon shows whether the Mac is connected, working, offline, paused or
 stopped. **Pause assistants**
-stops every running action and refuses new ones until you resume. **Activity**
+stops every running action and refuses new ones until you resume. Turning off an
+ability or removing a folder stops running actions that need it. **Activity**
 lists recent actions: which assistant, what it did, when, and the outcome.
 **Notify me when an assistant acts unattended** is on by default.
 
