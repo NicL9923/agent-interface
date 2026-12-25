@@ -142,22 +142,138 @@ describe("check-all.mjs locks, counts, container checks, and battery", () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  it("reclaims locks left behind by dead PIDs or 0-byte legacy lockfiles and rejects live contention", async () => {
+  it("releases flock slots immediately on SIGKILL so four waiters run strictly one at a time", async () => {
     const locks = join(tmp, "locks");
-    const staleLock = join(locks, "heavy-0.lock");
-    mkdirSync(locks, { recursive: true });
-    writeFileSync(staleLock, "", "utf8");
-    const { held: fromEmpty } = await checkAll.acquireSlot(locks, 1, { check: "legacy" }, 1);
-    fromEmpty.release();
-    writeFileSync(staleLock, JSON.stringify({ pid: 999999999, check: "dead" }), "utf8");
-    const { held } = await checkAll.acquireSlot(locks, 1, { check: "test" }, 1);
-    expect(held).toBeTruthy();
-    await expect(checkAll.acquireSlot(locks, 1, { check: "second" }, 0.2)).rejects.toThrow(
-      checkAll.LockTimeout,
+    const { held } = await checkAll.acquireFlockSlot(locks, 1, 5);
+    await expect(checkAll.acquireFlockSlot(locks, 1, 0)).rejects.toThrow(checkAll.LockTimeout);
+
+    // Simulate an abrupt crash of the lock holder; the kernel releases flock automatically.
+    process.kill(held.pid, "SIGKILL");
+
+    let active = 0;
+    let maxActive = 0;
+    let completed = 0;
+    await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        const lease = await checkAll.acquireFlockSlot(locks, 1, 10);
+        try {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          completed += 1;
+        } finally {
+          active -= 1;
+          await lease.held.release();
+        }
+      }),
     );
-    held.release();
-    const { held: second } = await checkAll.acquireSlot(locks, 1, { check: "second" }, 1);
-    second.release();
+    expect(maxActive).toBe(1);
+    expect(completed).toBe(4);
+  });
+
+  it("defers to linux-heavy-lock.sh when present, avoids double-queueing when held, and warns when unlocked", async () => {
+    const root = join(tmp, "repo-lock-modes");
+    const cache = join(tmp, "cache-lock-modes");
+    const bin = join(tmp, "bin-lock-modes");
+    const fakeHome = join(tmp, "home-lock-modes");
+    const callsLog = join(tmp, "lock-calls.log");
+    const lockScript = join(fakeHome, ".agents", "tools", "linux-heavy-lock.sh");
+    mkdirSync(join(root, "node_modules", ".pnpm"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(fakeHome, ".agents", "tools"), { recursive: true });
+
+    const lock = lockYaml({ "a@1.0.0": {} });
+    writeFileSync(join(root, "pnpm-lock.yaml"), lock, "utf8");
+    writeFileSync(join(root, "node_modules", ".pnpm", "lock.yaml"), lock, "utf8");
+    writeScript(
+      join(bin, "node"),
+      `#!/usr/bin/env bash
+if [[ "$*" == *"satisfiesEngine"* ]]; then
+  echo '{"ok":true,"version":"v24.22.2","range":"^24.22.2"}'
+  exit 0
+fi
+exit 97
+`,
+    );
+    writeScript(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env bash
+echo "pnpm $*" >> ${JSON.stringify(callsLog)}
+echo " Test Files  1 passed (1)"
+echo "      Tests  1 passed (1)"
+`,
+    );
+    writeScript(
+      lockScript,
+      `#!/usr/bin/env bash
+if [[ "\${1:-}" == "--check-held" ]]; then
+  [[ "\${FAKE_HELD:-0}" == "1" ]] && exit 0 || exit 1
+fi
+echo "wrapped($LINUX_HEAVY_LOCK_TIMEOUT): $*" >> ${JSON.stringify(callsLog)}
+exec "$@"
+`,
+    );
+
+    const baseEnv = {
+      ...process.env,
+      HOME: fakeHome,
+      PATH: `${bin}${delimiter}/usr/bin:/bin`,
+    };
+
+    // 1. Already held by an ancestor wrapper: run directly without wrapping again.
+    const heldRun = await checkAll.runBattery(
+      root,
+      { only: "test", keepGoing: false, verbose: false, lockTimeout: 42, checkTimeout: 10 },
+      cache,
+      () => {},
+      { ...baseEnv, FAKE_HELD: "1" },
+    );
+    expect(
+      heldRun.results.map((r: { name: string; status: string }) => [r.name, r.status]),
+    ).toEqual([["test", "pass"]]);
+    expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual(["pnpm test"]);
+
+    // 2. Machine lock exists and is not held: wrap the heavy step through it.
+    writeFileSync(callsLog, "", "utf8");
+    const wrappedRun = await checkAll.runBattery(
+      root,
+      { only: "test", keepGoing: false, verbose: false, lockTimeout: 42, checkTimeout: 10 },
+      cache,
+      () => {},
+      { ...baseEnv, FAKE_HELD: "0" },
+    );
+    expect(
+      wrappedRun.results.map((r: { name: string; status: string }) => [r.name, r.status]),
+    ).toEqual([["test", "pass"]]);
+    expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual([
+      "wrapped(42): pnpm test",
+      "pnpm test",
+    ]);
+
+    // 3. No machine lock and non-Linux (no flock): run unlocked and print one notice line.
+    const logs: string[] = [];
+    const emptyHome = join(tmp, "no-lock-home");
+    mkdirSync(emptyHome, { recursive: true });
+    writeFileSync(callsLog, "", "utf8");
+    const unlockedRun = await checkAll.runBattery(
+      root,
+      {
+        only: "test",
+        keepGoing: false,
+        verbose: false,
+        lockTimeout: 10,
+        checkTimeout: 10,
+        platform: "darwin",
+      },
+      cache,
+      (msg: string) => logs.push(msg),
+      { ...baseEnv, HOME: emptyHome },
+    );
+    expect(
+      unlockedRun.results.map((r: { name: string; status: string }) => [r.name, r.status]),
+    ).toEqual([["test", "pass"]]);
+    expect(logs.filter((line) => line.includes("without a lock"))).toHaveLength(1);
+    expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual(["pnpm test"]);
   });
 
   it("pins playwrightImage to a sha256 digest and refuses missing or invalid digests", () => {
@@ -360,7 +476,7 @@ if [[ "$1" == "run" ]]; then echo "  2 passed (2s)"; fi
 `,
     );
 
-    const env = { ...process.env, PATH: `${bin}${delimiter}/usr/bin:/bin` };
+    const env = { ...process.env, HOME: tmp, PATH: `${bin}${delimiter}/usr/bin:/bin` };
     const { results } = await checkAll.runBattery(
       root,
       { only: "e2e", keepGoing: false, verbose: false, lockTimeout: 10, checkTimeout: 30 },
@@ -440,7 +556,7 @@ if [[ "$*" == *"build"* ]]; then echo "✓ 921 modules transformed."; fi
 `,
     );
 
-    const env = { ...process.env, PATH: `${bin}${delimiter}/usr/bin:/bin` };
+    const env = { ...process.env, HOME: tmp, PATH: `${bin}${delimiter}/usr/bin:/bin` };
     const combined = await checkAll.runBattery(
       root,
       {
@@ -549,7 +665,7 @@ echo "      Tests  1 passed (1)"
 `,
     );
 
-    const env = { ...process.env, PATH: `${bin}${delimiter}/usr/bin:/bin` };
+    const env = { ...process.env, HOME: tmp, PATH: `${bin}${delimiter}/usr/bin:/bin` };
     const { results } = await checkAll.runBattery(
       root,
       {
