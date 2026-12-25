@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
+import { prefetchLinkedChat } from "../src/app/linked-chat";
 import { clearResponseCache } from "../src/client-api";
 import { authEpochKey, signInHintKey } from "../src/app/storage";
 import { SESSION_MAX_AGE_MS } from "../src/shared/session";
@@ -408,11 +409,11 @@ describe("a link that names a chat", () => {
       { until: NOW + 60_000, user: "one", bots: ["ranch"] },
       "/?bot=ranch&view=group&room=barn",
     ],
-  ])("waits for bootstrap with %s", async (_name, stored, url) => {
+  ])("reads nothing before bootstrap with %s", (_name, stored, url) => {
     if (stored !== undefined) saveHint(stored);
-    await open(url);
-    expect(calls).toContain("GET /bootstrap?roster=lean");
-    expect(conversationReads()).toEqual([]);
+    history.replaceState(null, "", url);
+    prefetchLinkedChat();
+    expect(calls).toEqual([]);
   });
 
   it("opens a message link at that message after bootstrap", async () => {

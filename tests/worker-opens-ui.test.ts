@@ -225,25 +225,31 @@ describe("a notification tapped while the app is open", () => {
     expect(new URLSearchParams(location.search).get("view")).toBe("today");
   });
 
-  it.each([
-    ["another worker", { type: "OPEN_CHAT", url: "/?bot=ranch" }, {}],
-    ["no source", { type: "OPEN_CHAT", url: "/?bot=ranch" }, null],
-    ["another message type", { type: "WARM", url: "/?bot=ranch" }, controller],
-    ["no address", { type: "OPEN_CHAT" }, controller],
-    ["an address that is not text", { type: "OPEN_CHAT", url: ["/?bot=ranch"] }, controller],
-    [
-      "another origin",
-      { type: "OPEN_CHAT", url: "https://elsewhere.example/?bot=ranch" },
-      controller,
-    ],
-    ["another page", { type: "OPEN_CHAT", url: "/native/terminal?bot=ranch" }, controller],
-    ["no chat", { type: "OPEN_CHAT", url: "/?routine=morning" }, controller],
-    ["no data", undefined, controller],
-  ])("ignores a message from %s, leaving it unanswered", async (_name, data, source) => {
-    const answer = await hear(data, source);
-    expect(answer).not.toHaveBeenCalled();
-    expect(transcript()).toContain("home says howdy");
-    expect(calls.filter((path) => path.includes("/bots/ranch/"))).toEqual([]);
+  it("ignores and leaves unanswered every message that is not the worker naming a chat", async () => {
+    const ignored: [string, unknown, object | null][] = [
+      ["another worker", { type: "OPEN_CHAT", url: "/?bot=ranch" }, {}],
+      ["no source", { type: "OPEN_CHAT", url: "/?bot=ranch" }, null],
+      ["another message type", { type: "WARM", url: "/?bot=ranch" }, controller],
+      ["no address", { type: "OPEN_CHAT" }, controller],
+      ["an address that is not text", { type: "OPEN_CHAT", url: ["/?bot=ranch"] }, controller],
+      [
+        "another origin",
+        { type: "OPEN_CHAT", url: "https://elsewhere.example/?bot=ranch" },
+        controller,
+      ],
+      ["another page", { type: "OPEN_CHAT", url: "/native/terminal?bot=ranch" }, controller],
+      ["no chat", { type: "OPEN_CHAT", url: "/?routine=morning" }, controller],
+      ["no data", undefined, controller],
+    ];
+    for (const [name, data, source] of ignored) {
+      const answer = await hear(data, source);
+      expect(answer, name).not.toHaveBeenCalled();
+      expect(transcript(), name).toContain("home says howdy");
+      expect(
+        calls.filter((path) => path.includes("/bots/ranch/")),
+        name,
+      ).toEqual([]);
+    }
   });
 
   it("ignores a message without a source when no worker controls the page", async () => {
