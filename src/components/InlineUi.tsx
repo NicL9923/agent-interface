@@ -96,7 +96,7 @@ function InlineUiFrame({
   }, [document.html, generation, fullscreen, frameKey]);
   return (
     <iframe
-      key={generation}
+      key={frameKey}
       ref={frame}
       src="/inline-ui"
       title={document.title}
