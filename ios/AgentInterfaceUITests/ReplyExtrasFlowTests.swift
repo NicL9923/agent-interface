@@ -29,14 +29,12 @@ import XCTest
     for id in ["fence-chart", "fence-csv", "supply-quote", "gate-audio"] {
       let button = element(app, "replyFile-" + id)
       XCTAssertTrue(button.exists, id)
-      XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
-      XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(id) width \(button.frame.width) is under 44 pt")
+      assertTouchTarget(button, id)
     }
     for id in ["post-photos", "pasture-map", "repair-notes"] { XCTAssertFalse(element(app, "replyFile-" + id).exists, id) }
     let more = element(app, "replyFilesMore")
     XCTAssertTrue(more.exists)
-    XCTAssertGreaterThanOrEqual(more.frame.height, 44, "replyFilesMore height \(more.frame.height) is under 44 pt")
-    XCTAssertGreaterThanOrEqual(more.frame.width, 44, "replyFilesMore width \(more.frame.width) is under 44 pt")
+    assertTouchTarget(more, "replyFilesMore")
     attach("Native reply file chips", of: app)
     chip.tap()
     let row = element(app, "artifact-supply-quote")

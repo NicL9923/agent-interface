@@ -161,7 +161,7 @@ import XCTest
     XCTAssertTrue(valid.label.hasPrefix("Certificate check, Succeeded"), valid.label)
     let collapsed = "Collapsed. All 3 certificates are valid for at least 60 days."
     XCTAssertEqual(valid.value as? String, collapsed)
-    XCTAssertGreaterThanOrEqual(valid.frame.height, 44)
+    assertTouchHeight(valid, "valid")
     XCTAssertTrue(app.staticTexts["All 3 certificates are valid for at least 60 days."].exists)
     try capture("routine-runs-collapsed", of: app)
 
@@ -171,7 +171,7 @@ import XCTest
     XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "home.ranch.example")).firstMatch.waitForExistence(timeout: 10))
     XCTAssertTrue(app.buttons["routineRunSave"].waitUntilHittable())
     XCTAssertTrue(app.buttons["routineRunResults"].exists)
-    XCTAssertGreaterThanOrEqual(app.buttons["routineRunHide"].frame.height, 44)
+    assertTouchHeight(app.buttons["routineRunHide"], "routineRunHide")
     XCTAssertFalse(app.staticTexts["All 3 certificates are valid for at least 60 days."].exists, "Opened, the output replaces the preview")
     try capture("routine-runs-expanded", of: app)
     valid.tapWhenReady()
@@ -232,7 +232,7 @@ import XCTest
     for id in ["codeCopyButton", "codeWrapToggle", "codeCollapseToggle", "figureSourceToggle"] {
       let button = app.buttons[id]
       XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(id)")
-      XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
+      assertTouchHeight(button, id)
     }
   }
 

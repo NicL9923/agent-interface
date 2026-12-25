@@ -198,7 +198,7 @@ import XCTest
     XCTAssertTrue(model.waitForExistence(timeout: 10))
     XCTAssertTrue(model.isEnabled, "Lean roster bots have no instructions; capability enables the model picker")
     XCTAssertLessThan(model.frame.maxY, app.textViews["messageComposer"].frame.minY, "The chip sits in the header, not in the composer")
-    XCTAssertGreaterThanOrEqual(model.frame.height, 44, "The chip's touch target reaches 44 points")
+    assertTouchHeight(model, "model chip")
     if UIDevice.current.userInterfaceIdiom == .phone {
       // On a phone it is the provider's mark alone, at the end of the assistant's header row.
       let header = app.buttons["botProfile"]

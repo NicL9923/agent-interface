@@ -43,8 +43,7 @@ import XCTest
         app.swipeUp()
       }
       XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(id)")
-      XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
-      XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(id) width \(button.frame.width) is under 44 pt")
+      assertTouchTarget(button, id)
     }
 
     let reconnect = app.buttons["integration.connect.github"]
@@ -52,8 +51,7 @@ import XCTest
       if reconnect.canTap { break }
       app.swipeUp()
     }
-    XCTAssertGreaterThanOrEqual(reconnect.frame.height, 44, "integration.connect.github height \(reconnect.frame.height) is under 44 pt")
-    XCTAssertGreaterThanOrEqual(reconnect.frame.width, 44, "integration.connect.github width \(reconnect.frame.width) is under 44 pt")
+    assertTouchTarget(reconnect, "integration.connect.github")
     reconnect.tapWhenReady()
     XCTAssertTrue(reconnect.wait(until: "isEnabled == false", timeout: 10), app.debugDescription)
 

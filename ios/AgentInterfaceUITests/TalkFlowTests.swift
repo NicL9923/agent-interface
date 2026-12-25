@@ -25,8 +25,7 @@ import XCTest
     for id in ["talkMute", "talkEnd"] {
       let button = app.buttons[id]
       XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(id)")
-      XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
-      XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(id) width \(button.frame.width) is under 44 pt")
+      assertTouchTarget(button, id)
     }
     attach("talk-live", of: app)
     app.buttons["End talk"].firstMatch.tapWhenReady()

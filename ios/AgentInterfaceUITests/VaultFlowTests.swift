@@ -125,8 +125,8 @@ import XCTest
     let app = XCUIApplication.fixture(["HANDOFF"])
     let decline = app.buttons["handoff.decline"]
     XCTAssertTrue(decline.waitForExistence(timeout: 15), app.debugDescription)
-    XCTAssertGreaterThanOrEqual(decline.frame.height.rounded(), 44)
-    XCTAssertGreaterThanOrEqual(app.buttons["handoff.take"].frame.height.rounded(), 44)
+    assertTouchHeight(decline, "decline")
+    assertTouchHeight(app.buttons["handoff.take"], "handoff.take")
     decline.tapWhenReady()
     let receipt = app.descendants(matching: .any)["settledReceipt"]
     XCTAssertTrue(receipt.waitForExistence(timeout: 5), app.debugDescription)
@@ -138,7 +138,7 @@ import XCTest
     let app = XCUIApplication.fixture(["LIVE_COMPUTER"])
     let watch = app.buttons["liveWatch"]
     XCTAssertTrue(watch.waitForExistence(timeout: 15), app.debugDescription)
-    XCTAssertGreaterThanOrEqual(watch.frame.height.rounded(), 44)
+    assertTouchHeight(watch, "watch")
     watch.tapWhenReady()
     XCTAssertTrue(app.descendants(matching: .any)["computerStatus"].waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.buttons["computerControl"].wait(until: "label == %@", "Take over", timeout: 15), "Watch does not take control")
@@ -148,7 +148,7 @@ import XCTest
     let peek = app.buttons["computerPeek"]
     XCTAssertTrue(peek.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertEqual(peek.label, "Watch Ranch hand on the computer")
-    XCTAssertGreaterThanOrEqual(app.buttons["computerPeekClose"].frame.height.rounded(), 44)
+    assertTouchHeight(app.buttons["computerPeekClose"], "computerPeekClose")
     peek.tapWhenReady()
     XCTAssertTrue(app.descendants(matching: .any)["computerStatus"].waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.buttons["computerControl"].wait(until: "label == %@", "Take over", timeout: 15), "The preview must open the computer watching")

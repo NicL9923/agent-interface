@@ -40,6 +40,18 @@ extension XCTestCase {
   }
 }
 
+/// Fails when a control is under the 44-point minimum. A frame read after scrolling can come back as
+/// 43.99999999999994, so a hundredth of a point is allowed.
+@MainActor func assertTouchHeight(_ element: XCUIElement, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+  let height = element.frame.height
+  XCTAssertGreaterThanOrEqual(height, 43.99, "\(name) height \(height) is under 44 pt", file: file, line: line)
+}
+@MainActor func assertTouchTarget(_ element: XCUIElement, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+  assertTouchHeight(element, name, file: file, line: line)
+  let width = element.frame.width
+  XCTAssertGreaterThanOrEqual(width, 43.99, "\(name) width \(width) is under 44 pt", file: file, line: line)
+}
+
 extension XCUIElement {
   /// The message box floats over the chat's bottom, and XCUITest still calls what it covers
   /// hittable, so a tap there lands on the box. Drags the transcript until this element clears it.

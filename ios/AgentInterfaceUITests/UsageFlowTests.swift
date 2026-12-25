@@ -30,8 +30,7 @@ import XCTest
     XCTAssertTrue(footer.waitForExistence(timeout: 5), app.debugDescription)
     let refresh = app.buttons["usage.refresh"]
     XCTAssertTrue(refresh.exists)
-    XCTAssertGreaterThanOrEqual(refresh.frame.height, 44, "usage.refresh height \(refresh.frame.height) is under 44 pt")
-    XCTAssertGreaterThanOrEqual(refresh.frame.width, 44, "usage.refresh width \(refresh.frame.width) is under 44 pt")
+    assertTouchTarget(refresh, "usage.refresh")
     try capture("usage-sheet-footer")
   }
 

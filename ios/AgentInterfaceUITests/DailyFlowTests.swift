@@ -62,7 +62,7 @@ import XCTest
     let composer = app.textViews["messageComposer"]
     XCTAssertTrue(composer.waitForExistence(timeout: 15), app.debugDescription)
     composer.waitForStableFrame()
-    XCTAssertGreaterThanOrEqual(composer.frame.height, 44, "The message box touch target fills the 44pt composer row")
+    assertTouchHeight(composer, "composer")
     let taps: [(String, CGVector)] = [
       ("top", CGVector(dx: 0.5, dy: 0.15)),
       ("center", CGVector(dx: 0.5, dy: 0.5)),
