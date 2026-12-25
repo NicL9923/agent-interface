@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { api, write } from "../src/client-api";
+import { ApiError, api, write } from "../src/client-api";
 import { FormReplyCard, type Saved } from "../src/components/FormReplyCard";
 import { formReplyKey } from "../src/app/storage";
 import type { FormCard } from "../src/shared/reply-cards";
@@ -184,4 +184,117 @@ it("drops retired fields when restoring admitted answers for a retry", async () 
   await click("They didn't arrive. Edit and send again", copy.container);
   expect(copy.container.querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe("Marfa");
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ attempt: 1, state: "editing", answers });
+});
+
+it.each<{
+  label: string;
+  failure: ApiError;
+  expectedError: string;
+  elsewhere?: boolean;
+}>([
+  {
+    label: "401 unauthorized",
+    failure: new ApiError("Sign in again.", 401),
+    expectedError: "Sign in again.",
+  },
+  {
+    label: "409 submission_conflict",
+    failure: new ApiError("Already submitted differently.", 409, "submission_conflict"),
+    expectedError: "",
+    elsewhere: true,
+  },
+  {
+    label: "429 rate limit",
+    failure: new ApiError("Too many requests.", 429),
+    expectedError: "Too many requests.",
+  },
+  {
+    label: "500 server error",
+    failure: new ApiError("Internal error.", 500),
+    expectedError: "hasn't confirmed your answers yet",
+  },
+])(
+  "reuses the same request id when Retry sending fails with $label",
+  async ({ failure, expectedError, elsewhere }) => {
+    const firstId = await id(0);
+    localStorage.setItem(
+      key,
+      JSON.stringify({ attempt: 0, answers, state: "checking", requestId: firstId }),
+    );
+    vi.mocked(api).mockResolvedValue({ requestId: firstId, status: "uncertain" });
+    vi.mocked(write)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValueOnce({ requestId: firstId, status: "accepted" });
+
+    const copy = show();
+    await copy.open();
+    await click("Retry sending", copy.container);
+
+    expect(write).toHaveBeenNthCalledWith(
+      1,
+      "/bots/shared/messages",
+      expect.objectContaining({ requestId: firstId, reviewedUncertain: true }),
+    );
+    expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+      attempt: 0,
+      state: "checking",
+      requestId: firstId,
+    });
+    if (expectedError) {
+      expect(copy.container.querySelector('[role="alert"]')?.textContent).toContain(expectedError);
+    } else {
+      expect(copy.container.querySelector('[role="alert"]')).toBeNull();
+    }
+
+    await click("Retry sending", copy.container);
+    expect(write).toHaveBeenNthCalledWith(
+      2,
+      "/bots/shared/messages",
+      expect.objectContaining({ requestId: firstId, reviewedUncertain: true }),
+    );
+    expect(copy.container.textContent).toContain("Sent");
+    if (elsewhere) {
+      expect(copy.container.textContent).toContain(
+        "Your answers were sent from another tab or device.",
+      );
+    }
+  },
+);
+
+it("moves to a new request id only when Retry sending receives a rejected receipt", async () => {
+  const firstId = await id(0);
+  const secondId = await id(1);
+  localStorage.setItem(
+    key,
+    JSON.stringify({ attempt: 0, answers, state: "checking", requestId: firstId }),
+  );
+  vi.mocked(api).mockResolvedValue({ requestId: firstId, status: "uncertain" });
+  vi.mocked(write)
+    .mockResolvedValueOnce({
+      requestId: firstId,
+      status: "rejected",
+      message: "Message blocked by policy.",
+    })
+    .mockResolvedValueOnce({ requestId: secondId, status: "accepted" });
+
+  const copy = show();
+  await copy.open();
+  await click("Retry sending", copy.container);
+
+  expect(copy.container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Message blocked by policy.",
+  );
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+    attempt: 1,
+    answers,
+    state: "editing",
+  });
+
+  await click("Send answers", copy.container);
+  expect(write).toHaveBeenNthCalledWith(
+    2,
+    "/bots/shared/messages",
+    expect.objectContaining({ requestId: secondId, text }),
+  );
+  expect(copy.container.textContent).toContain("Sent");
 });
