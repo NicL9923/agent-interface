@@ -83,13 +83,20 @@ public struct PolicyDocument: Equatable, Sendable, Codable {
     household = try container.decodeIfPresent(String.self, forKey: .household)
   }
 
-  /// Drops every grant given for another household: an assistant's ID comes from its name, so a
-  /// different one there can have the same ID.
+  /// A new link. Keeps only grants known to be for this household: an assistant's ID comes from its
+  /// name, so a different one in another household can have the same ID.
   public mutating func linked(to server: URL) {
-    let address = server.absoluteString
-    if let household, household != address { grants = [] }
+    let address = Self.address(server.absoluteString)
+    if household.map(Self.address) != address { grants = [] }
     household = address
   }
+
+  /// Names the household of a Mac that was linked before its policy recorded one.
+  public mutating func recordHousehold(_ server: URL) {
+    if household == nil { household = Self.address(server.absoluteString) }
+  }
+
+  private static func address(_ text: String) -> String { ServerAddress.normalize(text)?.absoluteString ?? text }
 
   public func grant(for assistantId: String) -> Grant? { grants.first { $0.assistantId == assistantId } }
 

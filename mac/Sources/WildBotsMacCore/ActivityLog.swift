@@ -20,10 +20,13 @@ public struct ActivityEntry: Codable, Equatable, Sendable, Identifiable {
   public var requestedAbility: Ability?
   /// True when the action passed admission and began executing on the Mac.
   public var started: Bool?
+  /// True when the person took the permission away between the request and its start.
+  public var withdrawn: Bool?
 
   public init(
     id: String, at: Date, assistantId: String, assistantName: String?, scheduled: Bool, action: String, detail: String,
-    outcome: String, note: String? = nil, durationMs: Int? = nil, requestedAbility: Ability? = nil, started: Bool? = nil
+    outcome: String, note: String? = nil, durationMs: Int? = nil, requestedAbility: Ability? = nil, started: Bool? = nil,
+    withdrawn: Bool? = nil
   ) {
     self.id = id
     self.at = at
@@ -37,6 +40,7 @@ public struct ActivityEntry: Codable, Equatable, Sendable, Identifiable {
     self.durationMs = durationMs
     self.requestedAbility = requestedAbility
     self.started = started
+    self.withdrawn = withdrawn
   }
 }
 
@@ -129,8 +133,8 @@ extension ActivityEntry {
 
   /// An assistant the person has not allowed asked for something: the Activity list offers to allow it.
   public var allowSuggestion: Ability? {
-    // One that ran and was stopped by a settings change was the person's own decision.
-    guard outcome == ErrorCode.notAllowed.rawValue, started != true else { return nil }
+    // One stopped by a settings change, before or after it started, was the person's own decision.
+    guard outcome == ErrorCode.notAllowed.rawValue, started != true, withdrawn != true else { return nil }
     return requestedAbility ?? ActionRequest.ability(for: action)
   }
 }

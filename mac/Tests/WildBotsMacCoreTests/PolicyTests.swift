@@ -169,6 +169,37 @@ final class PolicyTests: XCTestCase {
     XCTAssertTrue(PolicyStore.isRestrictiveOnly(from: saved, to: policy), "applies even when it cannot be saved")
   }
 
+  func testGrantsFromASettingsFileThatNamesNoHousehold() throws {
+    let old = try JSONDecoder().decode(
+      PolicyDocument.self,
+      from: Data(#"{"grants":[{"assistantId":"patch","assistantName":"Patch","abilities":["run"],"unattended":true}]}"#.utf8))
+    let server = URL(string: "https://one.example.test")!, other = URL(string: "https://two.example.test")!
+
+    var linkedAnew = old
+    linkedAnew.linked(to: server)
+    XCTAssertEqual(linkedAnew.grants, [], "nothing says which household they were given for")
+
+    var stillLinked = old
+    stillLinked.recordHousehold(server)
+    XCTAssertEqual(stillLinked.grants.count, 1, "this Mac's own link says it")
+    XCTAssertEqual(stillLinked.household, "https://one.example.test")
+    stillLinked.recordHousehold(other)
+    XCTAssertEqual(stillLinked.household, "https://one.example.test", "a recorded household stays")
+    stillLinked.linked(to: other)
+    XCTAssertEqual(stillLinked.grants, [])
+  }
+
+  func testOneHouseholdAddressInAnotherSpellingKeepsItsGrants() throws {
+    // As an earlier version recorded it, before addresses had one spelling.
+    var policy = try JSONDecoder().decode(
+      PolicyDocument.self,
+      from: Data(#"{"household":"https://One.Example.test:443","grants":[{"assistantId":"patch","abilities":["run"]}]}"#.utf8))
+    policy.linked(to: URL(string: "https://one.example.test")!)
+    XCTAssertEqual(policy.grants.count, 1)
+    policy.linked(to: URL(string: "https://one.example.test:8443")!)
+    XCTAssertEqual(policy.grants, [], "another port is another server")
+  }
+
   func testRestrictiveChangesApplyInMemoryWhenUnwritableAndRetryLater() throws {
     let box = try Sandbox()
     let dir = URL(fileURLWithPath: box.root + "/locked-policy")

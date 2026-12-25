@@ -143,10 +143,7 @@ enum Defaults {
     watcher.onVolumesChanged = { [weak self] path in self?.volumeChanged(path) }
     watcher.onTick = { [weak self] in self?.tick() }
     watcher.start()
-    // A Mac linked before its policy recorded the household.
-    if policy.household == nil, let server = credential.flatMap({ URL(string: $0.server) }) {
-      updatePolicy { $0.linked(to: server) }
-    }
+    recordHousehold()
     if notifyUnattended { Notifier.requestPermission() }
     if isLinked { Task { await link.start() } }
     updateAwake()
@@ -271,6 +268,7 @@ enum Defaults {
       if credential == nil, let loaded = try? credentials.load() {
         credential = loaded
         credentialPending = false
+        recordHousehold()
       }
     case .unlinked:
       credentialPending = false
@@ -360,6 +358,11 @@ enum Defaults {
   func clearActivity() {
     activityLog.clear()
     activity = []
+  }
+
+  private func recordHousehold() {
+    guard let server = credential.flatMap({ URL(string: $0.server) }) else { return }
+    updatePolicy { $0.recordHousehold(server) }
   }
 
   private func updatePolicy(_ change: (inout PolicyDocument) -> Void) {

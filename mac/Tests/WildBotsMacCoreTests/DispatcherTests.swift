@@ -241,6 +241,41 @@ final class DispatcherTests: XCTestCase {
     }
   }
 
+  /// A command's sandbox holds every folder; a file action only opens the one its path is in.
+  func testRemovingAnotherFolderStopsACommandButNotAFileAction() async throws {
+    policy.folders.append(FolderGrant(name: "other", path: box.outside))
+    let folders = [try box.folder(), try box.folder(box.outside, name: "other")]
+    for (action, args, allowed) in [
+      ("write_file", ["path": "a.txt", "content": "x"], true), ("list_dir", [:], true),
+      ("run", ["command": "true"], false),
+    ] as [(String, [String: JSONValue], Bool)] {
+      let live = LivePolicy(policy)
+      live.afterRead = { $0.folders.removeLast() }
+      let dispatcher = Dispatcher(
+        journal: journal, activity: activity, environment: box.environment, screenshots: screenshots,
+        snapshot: { LiveSnapshot(policy: live.read(), folders: folders, screenPermission: .granted) })
+      let outcome = await dispatcher.handle(invoke(action, action, args))
+      if allowed { XCTAssertNotNil(outcome.value, action) } else { assertFailure(outcome, .notAllowed) }
+    }
+  }
+
+  func testAPauseInTheSettingsStopsActionsAsAPause() async throws {
+    let live = LivePolicy(policy)
+    let dispatcher = try changing(live)
+    let running = Task { await dispatcher.handle(self.invoke("r1", "run", ["command": "sleep 5"])) }
+    try await waitUntil { dispatcher.activeCount == 1 }
+    live.change { $0.paused = true }
+    dispatcher.policyChanged()
+    assertFailure(await running.value, .paused)
+
+    live.change { $0.paused = false }
+    live.afterRead = { $0.paused = true }
+    assertFailure(
+      await dispatcher.handle(invoke("w1", "write_file", ["path": "a.txt", "content": "x"])), .paused,
+      containing: "did not start")
+    XCTAssertNil(box.read(box.granted + "/a.txt"))
+  }
+
   /// The change lands after the invocation was authorized and before it is running.
   func testAnInvocationAuthorizedJustBeforeAGrantChangeDoesNotStart() async throws {
     let live = LivePolicy(policy)
@@ -249,6 +284,7 @@ final class DispatcherTests: XCTestCase {
     assertFailure(
       await dispatcher.handle(invoke("w1", "write_file", ["path": "a.txt", "content": "x"])), .notAllowed)
     XCTAssertNil(box.read(box.granted + "/a.txt"))
+    XCTAssertNil(activity.entries.first { $0.id == "w1" }?.allowSuggestion, "the person just turned it off")
     XCTAssertEqual(dispatcher.activeCount, 0)
   }
 

@@ -209,15 +209,33 @@ public final class Dispatcher: @unchecked Sendable {
   private struct Running {
     let flag: CancellationFlag
     let invocation: Invocation
-    /// The folders its sandbox or file access was given.
+    /// The folders it can reach: every one for a command's sandbox, the one holding its path for a
+    /// file action.
     let folders: [String]
+
+    init(flag: CancellationFlag, invocation: Invocation, request: ActionRequest, snapshot: LiveSnapshot, home: String) {
+      self.flag = flag
+      self.invocation = invocation
+      switch request {
+      case .screenshot: folders = []
+      case .run: folders = snapshot.folders.map(\.path)
+      case .readFile(let path, _, _): folders = Self.folder(holding: path, snapshot, home)
+      case .writeFile(let path, _, _, _): folders = Self.folder(holding: path, snapshot, home)
+      case .listDir(let path, _, _): folders = Self.folder(holding: path ?? snapshot.folders.first?.path ?? "", snapshot, home)
+      }
+    }
+
+    /// Empty for a path that resolves to none, which the action itself refuses.
+    private static func folder(holding path: String, _ snapshot: LiveSnapshot, _ home: String) -> [String] {
+      (try? PathResolver.resolve(path, folders: snapshot.folders, home: home)).map { [$0.0.path] } ?? []
+    }
 
     /// Whether `policy` would still let this action start with the access it has.
     func isAllowed(by policy: PolicyDocument) -> Bool {
-      guard let ability = ActionRequest.ability(for: invocation.action), let grant = policy.grant(for: invocation.assistantId),
+      guard !policy.paused, let ability = ActionRequest.ability(for: invocation.action), let grant = policy.grant(for: invocation.assistantId),
         grant.abilities.contains(ability), grant.unattended || !invocation.scheduled
       else { return false }
-      return ability == .screenshot || Set(folders).isSubset(of: policy.folders.map(\.path))
+      return Set(folders).isSubset(of: policy.folders.map(\.path))
     }
   }
 
@@ -328,7 +346,7 @@ public final class Dispatcher: @unchecked Sendable {
   public func policyChanged() {
     let policy = snapshot().policy
     let flags = lock.withLock { running.values.filter { !$0.isAllowed(by: policy) }.map(\.flag) }
-    flags.forEach { $0.cancel(reason: .notAllowed) }
+    flags.forEach { $0.cancel(reason: policy.paused ? .paused : .notAllowed) }
   }
 
   /// Unlinking or revocation: stops everything and admits nothing until `openAdmission()`. An invocation
@@ -441,7 +459,8 @@ public final class Dispatcher: @unchecked Sendable {
       request = parsed
     }
 
-    let entry = Running(flag: flag, invocation: invocation, folders: current.folders.map(\.path))
+    let entry = Running(
+      flag: flag, invocation: invocation, request: request, snapshot: current, home: environment.home)
     var refusal: ActionError? = lock.withLock {
       // `cancel` marks the entry first and the flag just after, so either may hold the reason.
       let cancelled = flag.reason ?? pending[invocation.id].flatMap { $0.flag === flag ? $0.cancelled : nil }
@@ -459,12 +478,18 @@ public final class Dispatcher: @unchecked Sendable {
     }
     // Read again once it is listed as running: a change before this is seen here, and one after it
     // finds the action in `policyChanged`.
-    if refusal == nil, !entry.isAllowed(by: snapshot().policy) {
-      release(invocation.id, flag)
-      refusal = SafeFiles.noLongerAllowed
+    var withdrawn = false
+    if refusal == nil {
+      let now = snapshot().policy
+      if !entry.isAllowed(by: now) {
+        release(invocation.id, flag)
+        withdrawn = !now.paused
+        refusal = withdrawn ? SafeFiles.noLongerAllowed : Self.stoppedBeforeStart
+      }
     }
     if let refusal {
-      return finish(invocation, request: request, outcome: .failure(refusal), started: started, admitted: false)
+      return finish(
+        invocation, request: request, outcome: .failure(refusal), started: started, admitted: false, withdrawn: withdrawn)
     }
     onEvent(.activeCount(activeCount))
     var outcome = await perform(request, snapshot: current, cancel: flag)
@@ -493,7 +518,8 @@ public final class Dispatcher: @unchecked Sendable {
   ]
 
   private func finish(
-    _ invocation: Invocation, request: ActionRequest?, outcome: ActionOutcome, started: Date, admitted: Bool = false
+    _ invocation: Invocation, request: ActionRequest?, outcome: ActionOutcome, started: Date, admitted: Bool = false,
+    withdrawn: Bool = false
   ) -> ActionOutcome {
     var note: String?
     switch outcome {
@@ -508,7 +534,7 @@ public final class Dispatcher: @unchecked Sendable {
       id: invocation.id, at: started, assistantId: invocation.assistantId, assistantName: invocation.assistantName,
       scheduled: invocation.scheduled, action: invocation.action, detail: request?.summary ?? "",
       outcome: outcome.errorCode?.rawValue ?? "ok", note: note, durationMs: Int(Date().timeIntervalSince(started) * 1000),
-      started: executed)
+      started: executed, withdrawn: withdrawn ? true : nil)
     return record(id: invocation.id, outcome: outcome, entry: entry)
   }
 
