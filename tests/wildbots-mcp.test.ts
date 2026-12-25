@@ -20,13 +20,9 @@ import { fileSigner } from "../src/server/file-signer.js";
 import type { BrowserPageBridge } from "../src/server/harness/native-computer.js";
 import { createWorkspaceFileStore } from "../src/server/harness/workspace-files.js";
 import { createArtifactMcpTools } from "../src/server/mcp/artifact-tools.js";
-import { createComputerMcpTools } from "../src/server/mcp/computer-tools.js";
-import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
 import { createMacMcpTools } from "../src/server/mcp/mac-tools.js";
 import { assertRe2SafeJsonSchema, mcpInputSchema } from "../src/server/mcp/schema.js";
-import { createTaskMcpTools } from "../src/server/mcp/task-tools.js";
-import { createTranscriptMcpTools } from "../src/server/mcp/transcript-tools.js";
-import { createVaultMcpTools } from "../src/server/mcp/vault-tools.js";
+import { wildbotsToolProviders } from "../src/server/mcp/tool-providers.js";
 import {
   createWildbotsMcpServer,
   type McpToolDefinition,
@@ -35,7 +31,7 @@ import {
   type SecretInputRequest,
   type WildbotsMcpOptions,
 } from "../src/server/mcp/wildbots-mcp.js";
-import { memoryToolProvider, wildbotsServer } from "../src/server/native-harness.js";
+import { wildbotsServer } from "../src/server/native-harness.js";
 import { SecretRepository, type SecretScope } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
@@ -1388,7 +1384,7 @@ describe("WildBots MCP callbacks", () => {
 });
 
 describe("MCP tool schema registry and RE2 safety guard", () => {
-  it("advertises RE2-safe object schemas without $schema across all 9 MCP providers for personal and shared contexts", async () => {
+  it("advertises RE2-safe object schemas without $schema across all MCP providers for personal and shared contexts", async () => {
     store.presentations.savePresentation(personal.botId, {
       shared: false,
       ownerId: personal.ownerId,
@@ -1421,30 +1417,29 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
         outputDir: artifactsDir,
         files,
       },
-      extraToolProviders: [
-        createArtifactMcpTools({
+      extraToolProviders: wildbotsToolProviders({
+        store,
+        config: { householdEmails: [], localDevAuth: true, production: false },
+        artifacts: {
           outputDir: artifactsDir,
           files,
           resolveWorkspaceDir: () => directory,
-        }),
-        memoryToolProvider(store.memory),
-        createTranscriptMcpTools({
-          presentations: store.presentations,
-          turnOrigin: () => undefined,
-          transcripts: store.transcripts,
-          redact: (botId, value) => secrets.redactForBot(botId, value),
-        }),
-        createTaskMcpTools(store.tasks),
-        createConfirmationMcpTools(store.confirmations, { turnOrigin: () => undefined }),
-        createMacMcpTools({
-          store,
-          relay: {
-            invoke: async () => {
-              throw new Error("Unexpected relay.invoke call");
-            },
+        },
+        redactForBot: (botId, value) => secrets.redactForBot(botId, value),
+        turnOrigin: () => undefined,
+        requester: () => undefined,
+        macRelay: {
+          invoke: async () => {
+            throw new Error("Unexpected relay.invoke call");
           },
-        }),
-        createVaultMcpTools({
+        },
+        google: {
+          connected: () => ["calendar", "gmail"],
+          callTool: async () => {
+            throw new Error("Unexpected google.callTool call");
+          },
+        },
+        vault: {
           secrets,
           assertSession: () => {},
           browserBridge: unusedBrowserBridge,
@@ -1454,8 +1449,8 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
           onRequestCode: async () => {
             throw new Error("Unexpected onRequestCode call");
           },
-        }),
-        createComputerMcpTools({
+        },
+        computer: {
           backend: {
             execute: async () => {
               throw new Error("Unexpected backend.execute call");
@@ -1464,25 +1459,25 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
           onHandoffRequest: async () => {
             throw new Error("Unexpected onHandoffRequest call");
           },
-        }),
-      ],
+        },
+      }),
     });
 
-    const listFor = async (ctx: typeof personal | typeof shared) => {
-      const session = await connect(mcp.createSessionSpec(ctx));
+    const listFor = async (ctx: typeof personal | typeof shared, ownerOnly = false) => {
+      const session = await connect(mcp.createSessionSpec({ ...ctx, ownerOnly }));
       const response = await send(session, rpc("tools/list"));
       expect(response.status).toBe(200);
       const { result } = (await response.json()) as RpcReply<{ tools: McpToolDefinition[] }>;
       return result.tools;
     };
 
-    const personalTools = await listFor(personal);
-    const sharedTools = await listFor(shared);
+    const personalTools = await listFor(personal, true);
+    const sharedTools = await listFor(shared, false);
 
     const personalNames = new Set(personalTools.map((tool) => tool.name));
     const sharedNames = new Set(sharedTools.map((tool) => tool.name));
 
-    // Confirm every one of the 9 providers contributed its tools.
+    // Confirm every provider contributed its tools.
     for (const expected of [
       "secret_list",
       "secret_request",
@@ -1493,6 +1488,8 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
       "skill_list",
       "conversation_search",
       "task_list",
+      "reminder_create",
+      "list_read",
       "action_confirm",
       "vault_list_logins",
       "vault_login_fill",
@@ -1506,7 +1503,11 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
     }
     expect(personalNames.has("mac_list")).toBe(true);
     expect(personalNames.has("mac_run")).toBe(true);
+    expect(personalNames.has("google_calendar_list_events")).toBe(true);
+    expect(personalNames.has("gmail_search_threads")).toBe(true);
     expect(sharedNames.has("mac_list")).toBe(false);
+    expect(sharedNames.has("google_calendar_list_events")).toBe(false);
+    expect(sharedNames.has("gmail_search_threads")).toBe(false);
 
     for (const [label, tools] of [
       ["personal", personalTools],

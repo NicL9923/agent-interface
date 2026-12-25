@@ -18,7 +18,12 @@ const definitions: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {
-        text: { type: "string", minLength: 1, maxLength: REMINDER_LIMITS.textMax },
+        text: {
+          type: "string",
+          minLength: 1,
+          maxLength: REMINDER_LIMITS.textMax,
+          description: `What to remind the person about, at most ${REMINDER_LIMITS.textMax} characters.`,
+        },
         at: {
           type: "string",
           format: "date-time",
@@ -47,7 +52,14 @@ const definitions: readonly McpToolDefinition[] = [
       "Cancel a reminder by ID from reminder_list, when the person in this turn asks. To change a time or the text, cancel and create it again.",
     inputSchema: {
       type: "object",
-      properties: { reminderId: { type: "string", minLength: 1, maxLength: 128 } },
+      properties: {
+        reminderId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description: "Reminder ID from reminder_list.",
+        },
+      },
       required: ["reminderId"],
       additionalProperties: false,
     },

@@ -142,7 +142,7 @@ const definitions: readonly McpToolDefinition[] = [
   {
     name: "action_confirm",
     description:
-      "Ask a household member to confirm an irreversible external action (sending email/messages, deleting external data, publishing, payments, or modifying external records) before executing it. Waits for their structured approval or decline.",
+      "Ask a household member to approve an irreversible external action (sending email/messages, deleting data, publishing, payments, or external edits) before doing it.",
     inputSchema: mcpInputSchema(actionConfirmSchema, "action_confirm"),
   },
 ];
