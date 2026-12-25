@@ -1,3 +1,4 @@
+import os
 import XCTest
 import Foundation
 import SwiftUI
@@ -50,12 +51,12 @@ import UIKit
         let bootstraps = { server.requestCount("/api/bootstrap") }
         server.disconnect(); await value.refreshBootstrap()
         var expected = bootstraps()
-        for _ in 0..<2 {
-            time += .seconds(1.5); _ = await value.pollOnce(); expected += 1
+        for wait in [1.0, 2.0] {
+            time += .seconds(wait); _ = await value.pollOnce(); expected += 1
             XCTAssertEqual(bootstraps(), expected, "Recovery from a runtime disconnect needs bootstrap")
         }
         server.disconnect(false)
-        time += .seconds(1.5); _ = await value.pollOnce(); expected += 1
+        time += .seconds(4); _ = await value.pollOnce(); expected += 1
         XCTAssertEqual(bootstraps(), expected)
         time += .seconds(1.5); _ = await value.pollOnce()
         XCTAssertEqual(bootstraps(), expected, "Once connected again, bootstrap goes back to the slow timer")
@@ -191,6 +192,37 @@ import UIKit
         try await until { server.requestCount("/api/bootstrap") > bootstraps }
         XCTAssertEqual(server.requestCount("/api/bootstrap"), bootstraps + 1)
         XCTAssertEqual(server.conversationQueries.count, reads, "Neither notice reads the conversation")
+    }
+
+    func testRosterNoticesCoalesceWhileBootstrapIsHeldWithoutBlockingPings() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        var time = ContinuousClock.now
+        value.now = { time }
+        server.serveEventStreams()
+        _ = await value.pollOnce()
+        try await until {
+            server.requestCount("/api/events") == 1 && server.requestCount("/api/bootstrap") == 1
+                && !value.bootstrapRefreshing && !value.bootstrapNoticeRefreshing
+        }
+        server.sendHousehold("ping", raw: "10")
+        try await until { value.rosterStreamLive }
+        let before = server.requestCount("/api/bootstrap")
+        server.holdNext("/api/bootstrap")
+
+        // Five rapid roster notices while the first bootstrap is held open coalesce to two reads total.
+        for _ in 0..<5 { server.notifyRoster() }
+        try await server.waitForHeld("/api/bootstrap")
+
+        // A ping arriving while bootstrap is held must still be heard by the stream read loop.
+        let heardBefore = value.rosterStreamHeardAt
+        time += .seconds(5)
+        server.sendHousehold("ping", raw: "10")
+        try await until { value.rosterStreamHeardAt != heardBefore }
+        XCTAssertEqual(value.rosterStreamHeardAt, time)
+
+        server.release("/api/bootstrap")
+        try await until { server.requestCount("/api/bootstrap") == before + 2 && !value.bootstrapNoticeRefreshing }
+        XCTAssertEqual(server.requestCount("/api/bootstrap"), before + 2)
     }
 
     func testAQueueNoticeAsksForTheQueueAloneAndTheStreamStandsInForItsPoll() async throws {
@@ -758,7 +790,12 @@ import UIKit
         try await until { polls() >= connected + 1 && value.conversationReadsInFlight == 0 }
         XCTAssertEqual(polls(), connected + 1, "A change notice reads the conversation")
         time += .seconds(30); _ = await value.pollOnce()
-        XCTAssertEqual(polls(), connected + 2, "A slow poll still covers a stream that failed unnoticed")
+        XCTAssertEqual(polls(), connected + 1, "At 30 seconds a live stream still replaces polling")
+        // Keep the stream heard while advancing to the 2-minute fallback interval.
+        time += .seconds(45); value.streamHeardAt = time; _ = await value.pollOnce()
+        XCTAssertEqual(polls(), connected + 1)
+        time += .seconds(45); value.streamHeardAt = time; _ = await value.pollOnce()
+        XCTAssertEqual(polls(), connected + 2, "A slow 2-minute poll still covers a stream that failed unnoticed")
         time += .seconds(61); _ = await value.pollOnce()
         XCTAssertEqual(polls(), connected + 3, "A silent stream falls back to polling every pass")
     }
@@ -1150,6 +1187,47 @@ import UIKit
         XCTAssertEqual(AppStore.trackedPropertyNames(of: value), Set(AppStore.observedForTests.keys))
         let counted = await observedChanges(of: value) { value.notice = "Saved"; value.notice = "Saved again" }
         XCTAssertEqual(counted, ["notice": 2], "Each change counts, so a test expecting one can fail")
+    }
+
+    func testColorSchemeOnlyNotifiesWhenThemeChangesNotOnRosterActivity() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        XCTAssertNil(value.colorScheme)
+        let activityChanges = await observedChanges(of: value) {
+            guard var next = value.bootstrap else { return }
+            next.bots[0].activity = .working
+            value.bootstrap = next
+        }
+        XCTAssertNil(activityChanges["colorScheme"], "Roster activity changes must not invalidate colorScheme readers")
+
+        let themeChanges = await observedChanges(of: value) {
+            guard var next = value.bootstrap else { return }
+            next.preferences.theme = "dark"
+            value.bootstrap = next
+        }
+        XCTAssertEqual(themeChanges["colorScheme"], 1)
+        XCTAssertEqual(value.colorScheme, .dark)
+    }
+
+    func testRefreshComputerSkipsObservationChangeOnIdenticalStatus() async throws {
+        let payload = OSAllocatedUnfairLock(initialState: #"{"available":true,"running":true,"control":{"kind":"free"}}"#)
+        let server = FakeServer { _ in .init(body: payload.withLock { $0 }) }
+        let value = AppStore(host: server.origin.absoluteString, widgetSnapshotURL: nil, hydrateBootSnapshot: false)
+        defer { value.suspend(); FakeExchange.remove(host: server.origin.host!) }
+        value.api = server.api(token: "tok-comp")
+        await value.refreshComputer()
+        XCTAssertEqual(value.computerStatus?.available, true)
+
+        let unchanged = await observedChanges(of: value) {
+            await value.refreshComputer()
+        }
+        XCTAssertNil(unchanged["computerStatus"], "Identical /computer poll must not publish")
+
+        payload.withLock { $0 = #"{"available":true,"running":false,"control":{"kind":"free"}}"# }
+        let changed = await observedChanges(of: value) {
+            await value.refreshComputer()
+        }
+        XCTAssertEqual(changed["computerStatus"], 1)
+        XCTAssertEqual(value.computerStatus?.running, false)
     }
 
     func testBackgroundPollsPauseWhileTheAppIsNotActiveAndRefreshOnceOnReturn() async throws {

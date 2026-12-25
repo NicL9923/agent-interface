@@ -159,9 +159,7 @@ struct RoutineEntityQuery: EntityStringQuery {
     let names = Dictionary(
       (widgets?.scope == scope ? widgets?.assistants ?? [] : []).map { ($0.id, $0.name) },
       uniquingKeysWith: { first, _ in first })
-    let value = RoutineSnapshot(scope: scope, updatedAt: Date(), routines: routines.map {
-      RoutineSnapshot.Item(id: $0.id, botId: $0.botId, botName: names[$0.botId] ?? "Assistant", name: $0.name, enabled: $0.enabled)
-    })
+    let value = RoutineSnapshot(scope: scope, routines: routines, names: names)
     RoutineSnapshotStore.write(value, to: location)
     return value
   }

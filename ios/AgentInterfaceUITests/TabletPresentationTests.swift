@@ -59,4 +59,35 @@ import XCTest
       app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "unreadable response"))
         .firstMatch.exists)
   }
+
+  func testSecondaryIPadWindowRendersReplyCardsInsteadOfRawFenceSource() throws {
+    guard UIDevice.current.userInterfaceIdiom == .pad else {
+      throw XCTSkip("Secondary multi-window card check requires an iPad simulator.")
+    }
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_CHAT_CARDS"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
+    app.launch()
+
+    XCTAssertTrue(app.textViews["messageComposer"].waitForExistence(timeout: 10))
+    XCUIDevice.shared.orientation = .landscapeLeft
+    if !app.buttons["bot.kitchen"].exists, app.buttons["Show Sidebar"].exists {
+      app.buttons["Show Sidebar"].tap()
+    }
+    let kitchen = app.buttons["bot.kitchen"]
+    XCTAssertTrue(kitchen.waitForExistence(timeout: 10))
+    kitchen.press(forDuration: 0.8)
+    let openWindow = app.buttons["Open in new window"]
+    XCTAssertTrue(openWindow.waitForExistence(timeout: 5))
+    openWindow.tap()
+
+    XCTAssertTrue(app.staticTexts["Hay delivery on Saturday"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Open this chat in the main window to answer"].waitForExistence(timeout: 10))
+    XCTAssertFalse(
+      app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "agent-ui")).firstMatch.exists,
+      "Secondary window must render reply cards instead of raw agent-ui JSON fences"
+    )
+  }
 }

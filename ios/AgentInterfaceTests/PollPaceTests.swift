@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import AgentInterface
 
@@ -84,15 +85,30 @@ import XCTest
     var time = ContinuousClock.now
     let server = NativeMockServer(), value = try idleStore(server, at: time); defer { clean(server, value) }
     value.now = { time }
-    // The bootstrap is read every 45 seconds: 41 seconds on, it is due in four.
-    time += .seconds(41)
+    // While the household stream is live, bootstrap falls back every 5 minutes: 296 s on, it is due in four.
+    time += .seconds(296)
     value.streamHeardAt = time; value.conversationRefreshedAt = time
     XCTAssertEqual(value.nextPollDue, .seconds(4))
     XCTAssertEqual(value.nextPollDelay, .seconds(4))
-    // The open chat's fallback read comes every 30 seconds while its stream is live.
+    // The open chat's fallback read comes every 2 minutes while its stream is live.
     value.bootstrapRefreshedAt = time
-    value.conversationRefreshedAt = time - .seconds(23)
+    value.conversationRefreshedAt = time - .seconds(113)
     XCTAssertEqual(value.nextPollDelay, .seconds(7))
+  }
+
+  func testBootstrapFallsBackEvery45SecondsWhenTheHouseholdStreamIsDown() async throws {
+    var time = ContinuousClock.now
+    let server = NativeMockServer(), value = try idleStore(server, at: time); defer { clean(server, value) }
+    value.now = { time }
+    value.rosterStreamLive = false
+    XCTAssertEqual(value.currentBootstrapInterval, .seconds(45))
+    let before = server.requestCount("/api/bootstrap")
+    time += .seconds(44)
+    await value.refreshBootstrap(ifDue: true)
+    XCTAssertEqual(server.requestCount("/api/bootstrap"), before)
+    time += .seconds(1)
+    await value.refreshBootstrap(ifDue: true)
+    XCTAssertEqual(server.requestCount("/api/bootstrap"), before + 1)
   }
 
   func testASignInAboutToNeedRenewingKeepsTheWorkingPace() throws {
@@ -148,5 +164,143 @@ import XCTest
     let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
     // `stopPolling` cancels the loop's task, which must not sit out the rest of an idle wait.
     try await pause(value) { loop in loop.cancel() }
+  }
+
+  func testUnwellBootstrapAnswersBackOffAndResetOnceConnected() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    var time = ContinuousClock.now
+    value.now = { time }
+    value.pollTask = Task {}
+    server.disconnect(true)
+
+    let expected: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16), .seconds(45), .seconds(45)]
+    var count = server.requestCount("/api/bootstrap")
+    for delay in expected {
+      _ = await value.pollOnce()
+      count += 1
+      XCTAssertEqual(server.requestCount("/api/bootstrap"), count, "Bootstrap should run when due")
+      XCTAssertEqual(value.nextPollDelay, delay)
+      time += delay - .milliseconds(500)
+      _ = await value.pollOnce()
+      XCTAssertEqual(server.requestCount("/api/bootstrap"), count, "Bootstrap must wait out \(delay)")
+      time += .milliseconds(500)
+    }
+
+    // One healthy answer resets the backoff.
+    server.disconnect(false)
+    _ = await value.pollOnce()
+    count += 1
+    XCTAssertEqual(server.requestCount("/api/bootstrap"), count)
+
+    // Disconnecting again starts from 1 second, not 45.
+    server.disconnect(true)
+    await value.refreshBootstrap()
+    XCTAssertEqual(value.nextPollDelay, .seconds(1))
+
+    // Network path change resets the backoff and makes bootstrap due at once.
+    time += .seconds(1)
+    _ = await value.pollOnce()
+    XCTAssertEqual(value.nextPollDelay, .seconds(2))
+    value.handleNetworkPathChanged()
+    _ = await value.pollOnce()
+    XCTAssertEqual(value.nextPollDelay, .seconds(1))
+
+    // Reconnect resets the backoff.
+    time += .seconds(1)
+    _ = await value.pollOnce()
+    XCTAssertEqual(value.nextPollDelay, .seconds(2))
+    await value.reconnect()
+    XCTAssertEqual(value.nextPollDelay, .seconds(1))
+
+    // Resume resets the backoff as well.
+    time += .seconds(1)
+    _ = await value.pollOnce()
+    XCTAssertEqual(value.nextPollDelay, .seconds(2))
+    value.suspend(forBackground: true)
+    await value.resume()
+    value.stopPolling()
+    _ = await value.pollOnce()
+    XCTAssertEqual(value.nextPollDelay, .seconds(1))
+  }
+
+  func testInactiveTransitionKeepsBothStreamsOpenAndSkipsFullResume() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    server.serveEventStreams()
+    _ = await value.pollOnce()
+    try await until {
+      server.requestCount("/api/events") == 1 && server.requestCount("/api/bots/bot/events") == 1
+        && server.requestCount("/api/bootstrap") == 1 && value.conversationReadsInFlight == 0
+    }
+    server.sendHousehold("ping", raw: "10")
+    try await until { value.rosterStreamLive && value.streamingChanges(of: "bot") }
+
+    let eventsBefore = server.requestCount("/api/events")
+    let chatEventsBefore = server.requestCount("/api/bots/bot/events")
+    let bootstrapsBefore = server.requestCount("/api/bootstrap")
+
+    let controller = ScenePhaseController()
+    var foregrounds = 0, backgrounds = 0, liveForegrounds = 0, liveBackgrounds = 0, locks = 0, scheduled = 0, syncs = 0
+    var openedLinks: [URL] = []
+    var pendingLink: IntentLinks.Pending? = IntentLinks.Pending(url: URL(string: "agentinterface://open?view=today")!, at: Date())
+    controller.tickMinuteClock = {}
+    controller.deviceForegrounded = { foregrounds += 1 }
+    controller.deviceBackgrounded = { backgrounds += 1 }
+    controller.refreshWidgets = {}
+    controller.takePendingIntentLink = { defer { pendingLink = nil }; return pendingLink }
+    controller.openIntentLink = { url, _ in openedLinks.append(url) }
+    controller.synchronizeNotifications = { syncs += 1 }
+    controller.liveActivityForeground = { liveForegrounds += 1 }
+    controller.liveActivityBackground = { liveBackgrounds += 1 }
+    controller.refreshFocus = { _ in }
+    controller.refreshSavedRoutines = { _ in }
+    controller.lockBiometricGate = { locks += 1 }
+    controller.scheduleBackgroundRefresh = { scheduled += 1 }
+
+    // Going inactive (Control Center / banner) keeps streams warm and skips background teardown.
+    controller.handle(from: .active, to: .inactive, store: value)
+    XCTAssertFalse(value.suspended)
+    XCTAssertFalse(value.leftForBackground)
+    XCTAssertTrue(value.rosterStreamLive)
+    XCTAssertTrue(value.streamingChanges(of: "bot"))
+    XCTAssertEqual(backgrounds, 0)
+    XCTAssertEqual(liveBackgrounds, 0)
+    XCTAssertEqual(locks, 0)
+
+    // Returning from plain inactive opens any pending Control Center link without reconnecting streams.
+    if let task = controller.handle(from: .inactive, to: .active, store: value) { await task.value }
+    XCTAssertEqual(openedLinks.map(\.absoluteString), ["agentinterface://open?view=today"])
+    XCTAssertTrue(value.rosterStreamLive)
+    XCTAssertTrue(value.streamingChanges(of: "bot"))
+    XCTAssertEqual(server.requestCount("/api/events"), eventsBefore)
+    XCTAssertEqual(server.requestCount("/api/bots/bot/events"), chatEventsBefore)
+    XCTAssertEqual(server.requestCount("/api/bootstrap"), bootstrapsBefore)
+    XCTAssertEqual(foregrounds, 0)
+    XCTAssertEqual(liveForegrounds, 0)
+    XCTAssertEqual(syncs, 0)
+
+    // Going to background performs the full teardown including locking BiometricGate.
+    controller.handle(from: .active, to: .inactive, store: value)
+    controller.handle(from: .inactive, to: .background, store: value)
+    XCTAssertTrue(value.suspended)
+    XCTAssertTrue(value.leftForBackground)
+    XCTAssertFalse(value.rosterStreamLive)
+    XCTAssertEqual(backgrounds, 1)
+    XCTAssertEqual(liveBackgrounds, 1)
+    XCTAssertEqual(locks, 1)
+    XCTAssertEqual(scheduled, 1)
+
+    // Returning from background passes through inactive then active and runs full resume.
+    controller.handle(from: .background, to: .inactive, store: value)
+    if let task = controller.handle(from: .inactive, to: .active, store: value) { await task.value }
+    XCTAssertFalse(value.suspended)
+    XCTAssertEqual(foregrounds, 1)
+    XCTAssertEqual(liveForegrounds, 1)
+    XCTAssertEqual(syncs, 1)
+
+    // A scene launched in the background never moved there, and still resumes in full.
+    controller.handle(from: .background, to: .inactive, store: value)
+    if let task = controller.handle(from: .inactive, to: .active, store: value) { await task.value }
+    XCTAssertEqual(foregrounds, 2)
+    XCTAssertEqual(syncs, 2)
   }
 }

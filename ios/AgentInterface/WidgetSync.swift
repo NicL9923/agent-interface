@@ -392,12 +392,10 @@ extension AppStore {
   func publishRoutinesSnapshot(_ routines: [Routine]) {
     guard let scope = publishableScope, let bootstrap else { return }
     let names = Dictionary(bootstrap.bots.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-    let items = routines.map {
-      RoutineSnapshot.Item(id: $0.id, botId: $0.botId, botName: names[$0.botId] ?? "Assistant", name: $0.name, enabled: $0.enabled)
-    }
+    let snapshot = RoutineSnapshot(scope: scope, routines: routines, names: names)
     let location = RoutineEntityQuery.snapshotURL
-    let listChanged = RoutineSnapshotStore.read(from: location)?.routines != items
-    RoutineSnapshotStore.write(RoutineSnapshot(scope: scope, updatedAt: Date(), routines: items), to: location)
+    let listChanged = RoutineSnapshotStore.read(from: location)?.routines != snapshot.routines
+    RoutineSnapshotStore.write(snapshot, to: location)
     if spotlight?.syncRoutines(routines, scope: scope) == true || listChanged {
       WildBotsShortcuts.updateAppShortcutParameters()
     }
@@ -493,4 +491,16 @@ struct PublishedSurfaces: Equatable {
   var spotlight: Names?
   var avatars: Avatars?
   var prefetch: NotificationPrefetchConfig?
+}
+
+extension RoutineSnapshot {
+  init(scope: String, routines: [Routine], names: [String: String], updatedAt: Date = Date()) {
+    self.init(
+      scope: scope,
+      updatedAt: updatedAt,
+      routines: routines.map {
+        Item(id: $0.id, botId: $0.botId, botName: names[$0.botId] ?? "Assistant", name: $0.name, enabled: $0.enabled)
+      }
+    )
+  }
 }

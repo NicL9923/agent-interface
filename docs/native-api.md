@@ -164,8 +164,10 @@ absent from held history (then refetch once).
     assistant.
   - `?state=1`: immediately emits `event: state` with `{"rosterDigest":"<16-hex-char SHA-256>"}`
     computed over the viewer's initial visible lean roster so clients can skip redundant refreshes.
-  - Fallback polling: iOS polls bootstrap every 45 s; web polls every 5 min while the stream is
-    live (45 s when down); keep a ~5 min group-catalog fallback and 30 s open-group fallback.
+  - Fallback polling: web and iOS poll bootstrap every 5 min while the household stream is live
+    (45 s when down, with 1, 2, 4, 8, 16 s backoff while disconnected or stale) and the open chat
+    every 2 min while its stream is live; keep a ~5 min group-catalog fallback and 30 s open-group
+    fallback.
 
 ## Privacy, sharing, and routine-room guards
 

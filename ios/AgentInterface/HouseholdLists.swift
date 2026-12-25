@@ -111,10 +111,10 @@ enum ListRules {
     switch result {
     case .success(let value)?:
       if lists == nil { error = nil }
-      lists = value.lists
-      stale = false
+      if lists != value.lists { lists = value.lists }
+      if stale { stale = false }
     case .failure(let failure)?:
-      if lists == nil { error = failure.localizedDescription } else { stale = true }
+      if lists == nil { error = failure.localizedDescription } else if !stale { stale = true }
     case nil: break
     }
   }

@@ -1,3 +1,4 @@
+import os
 import XCTest
 import UserNotifications
 import Foundation
@@ -681,5 +682,65 @@ import Foundation
         _ = try? await first.value
         let image = try? await second.value
         XCTAssertNotNil(image ?? nil)
+    }
+
+    func testFailedConnectAndChangeConnectionRetireDiscardedClients() async throws {
+        let configState = OSAllocatedUnfairLock(initialState: (status: 503, version: 1))
+        let server = FakeServer { request in
+            if request.url?.path == "/api/auth/config" {
+                let current = configState.withLock { $0 }
+                if current.status != 200 { return .init(status: current.status, body: #"{"error":"unavailable"}"#) }
+                return .init(body: #"{"googleClientId":null,"localDevAuth":true,"nativeAuthVersion":\#(current.version)}"#)
+            }
+            if request.url?.path == "/api/auth/logout" { return .init(body: "{}") }
+            return .init(body: "{}")
+        }
+        defer { FakeExchange.remove(host: server.origin.host!) }
+
+        var created: [APIClient] = []
+        let suite = "connect-retire-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let value = AppStore(host: server.origin.absoluteString, makeClient: { _ in
+            let client = server.api()
+            client.token = nil
+            created.append(client)
+            return client
+        }, hydrateBootSnapshot: false)
+        value.widgetSnapshotURL = nil
+        value.serverAddress = ServerAddressStore(defaults: defaults, copy: nil)
+        defer { value.suspend() }
+
+        // Failed /auth/config retires the candidate client.
+        await value.connect()
+        XCTAssertEqual(created.count, 1)
+        XCTAssertTrue(created.first?.retired == true)
+        XCTAssertNil(value.api)
+
+        // Unsupported nativeAuthVersion retires the candidate client.
+        configState.withLock { $0 = (200, 2) }
+        await value.connect()
+        XCTAssertEqual(created.count, 2)
+        XCTAssertTrue(created.last?.retired == true)
+        XCTAssertNil(value.api)
+
+        // Valid connect succeeds, and a second connect retires the previous client.
+        configState.withLock { $0 = (200, 1) }
+        await value.connect()
+        XCTAssertEqual(created.count, 3)
+        let firstConnected = try XCTUnwrap(value.api)
+        XCTAssertFalse(firstConnected.retired)
+
+        await value.connect()
+        XCTAssertEqual(created.count, 4)
+        XCTAssertTrue(firstConnected.retired)
+        let secondConnected = try XCTUnwrap(value.api)
+        XCTAssertFalse(secondConnected.retired)
+
+        // changeConnection retires the active client before clearing api.
+        let changed = await value.changeConnection(localOnly: true)
+        XCTAssertTrue(changed)
+        XCTAssertNil(value.api)
+        XCTAssertTrue(secondConnected.retired)
     }
 }

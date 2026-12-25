@@ -1,3 +1,5 @@
+import Observation
+import os
 import XCTest
 @testable import AgentInterface
 
@@ -196,6 +198,50 @@ import XCTest
     let later = turns + ["2026-10-02T11:30:00Z"]
     XCTAssertEqual(placement.slots(runs: more, conversation: chat, hidden: [], turnTimes: later).map { $0.map(\.id) }, [["a"], [], ["c"]], "A new turn")
     XCTAssertEqual(placement.placements, 5)
+  }
+
+  func testRoutineRunsFeedSkipsObservationChangeOnIdenticalPolls() async throws {
+    let firstPage = #"{"runs":[{"id":"r1","routineId":"brief","routineName":"Morning brief","startedAt":"2026-10-02T07:00:00Z","status":"succeeded","previewOnly":false}]}"#
+    let secondPage = #"{"runs":[{"id":"r2","routineId":"brief","routineName":"Morning brief","startedAt":"2026-10-02T08:00:00Z","status":"succeeded","previewOnly":false}]}"#
+    let responses = OSAllocatedUnfairLock(initialState: [firstPage, firstPage, secondPage])
+    let server = FakeServer { _ in
+      let body = responses.withLock { $0.isEmpty ? secondPage : $0.removeFirst() }
+      return .init(body: body)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    store.api = server.api()
+    let bootJSON = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"ranch","name":"Ranch","model":"test","shared":true,"activity":"idle"}],"capabilities":{"chat":{"supported":true}},"connection":{"connected":true}}"#
+    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(bootJSON.utf8))
+    store.conversation = Conversation(botId: "ranch", messages: [], earlier: 0, activity: Activity(state: .idle), files: [])
+    let request = try XCTUnwrap(RoutineRunsRequest(scope: store.scope, botId: "ranch", conversation: store.conversation))
+
+    let feed = RoutineRunsFeed()
+    let pauses = HeldPauses()
+    feed.sleep = { try await pauses.pause($0) }
+    let task = Task { await feed.poll(store, request: request) }
+    defer { task.cancel() }
+
+    // Poll 1 populates `runs`.
+    try await until { pauses.waiting == 1 }
+    XCTAssertEqual(feed.runs.map(\.id), ["r1"])
+
+    // Poll 2 returns identical runs: must not fire observation tracking.
+    let changed = OSAllocatedUnfairLock(initialState: 0)
+    withObservationTracking { _ = feed.runs } onChange: { changed.withLock { $0 += 1 } }
+    pauses.release()
+    try await until { server.requests.count == 2 && pauses.waiting == 1 }
+    XCTAssertEqual(changed.withLock { $0 }, 0, "Identical routine runs poll must not publish")
+
+    // Poll 3 returns a different run: must fire observation tracking.
+    pauses.release()
+    try await until { server.requests.count == 3 && pauses.waiting == 1 }
+    XCTAssertEqual(changed.withLock { $0 }, 1, "Changed routine runs poll must publish")
+    XCTAssertEqual(feed.runs.map(\.id), ["r2"])
+    task.cancel()
+    pauses.release()
+    await task.value
   }
 }
 
