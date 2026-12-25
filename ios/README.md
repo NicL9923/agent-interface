@@ -163,6 +163,41 @@ signing uses the `sandbox` APNs entitlement; Release uses `production` (must mat
 iOS notification permission, reconciles registration on foreground, and supports **Reply**
 (draft-only) on finished replies. No signing credentials or provisioning profiles are checked in.
 
+## Physical-device release checklist
+
+Simulator fixtures, server transport tests, and physical-device checks prove different things; none
+substitutes for the others. Verify these on signed hardware against a real server when touching
+their areas:
+
+- **Sign-in & integrations:** Complete Google household sign-in on the production origin and
+  integration OAuth or device-code sign-in and cancellation, returning to the same account view.
+- **APNs:** Register a token, close the app, receive completion and approval pushes and confirm each
+  opens the right chat; deny permission in iOS Settings and confirm the registration clears on
+  return; re-enable and confirm re-registration.
+- **Voice, Live Talk & camera:** Grant and deny mic access, transcribe with the real provider, edit
+  and send, and verify **Listen to reply** and **Stop**. Start **Talk** from composer and **Talk to
+  assistant**, interrupt mid-sentence without headphones, mute/unmute, lock the screen while
+  talking, and confirm a phone call ends Talk cleanly. Grant and deny camera access for **Take
+  Photo** and multi-page **Scan Document** PDFs, and verify Return sends on a hardware keyboard.
+- **Calendar, EventKit & Share:** Review a calendar proposal in Apple's event editor (Cancel saves
+  nothing; Save writes to the chosen calendar). Grant and deny EventKit access, preview and send a
+  manually refreshed snapshot attachment, and verify real share-sheet capture into the App Group
+  queue.
+- **Biometrics & provider images:** On Face ID / Touch ID hardware, confirm biometric gating prompts
+  for Vault, inline `vault.unlock_prompt`, sensitive approvals, and turning the toggle off, and
+  relocks Vault on backgrounding. Verify provider-generated images against a real image provider.
+- **iOS 26/27, iPad & Accessibility:** Check VoiceOver, large Dynamic Type, Liquid Glass chrome,
+  and zoom transitions in light and dark mode; on iPad Stage Manager, open a second chat
+  (`Cmd+Shift+N`) and Computer (`Cmd+Shift+D`) side by side and drag replies, code, or files out.
+- **Apple Watch:** On a paired Watch, verify live `WatchConnectivity` snapshots, Review/Decline/Stop
+  (Decline confirms and hides when untitled), wrist dictation drafts, 30-minute staleness banner,
+  immediate clear on iPhone sign-out, and closed-app complication updates (with the Watch app
+  closed, make an assistant wait and see the complication change).
+- **System surfaces:** Exercise interactive Stop/Decline/Refresh widget buttons, Control Center
+  controls, **Run routine once** and opt-in **Send message to assistant** Shortcuts, Spotlight
+  clearing on sign-out, Quick Actions, on-device `FoundationModels` helpers on Apple Intelligence
+  hardware, and opt-in `AlarmKit` escalation.
+
 ## Publish to household TestFlight
 
 Run `node .agents/tools/publish-ios.mjs` on the Mac mini using private credentials in

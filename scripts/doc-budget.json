@@ -13,10 +13,10 @@
     "docs/PasswordsAndLogins.md": 680,
     "docs/SharedComputer.md": 1080,
     "docs/native-api.md": 5695,
-    "ios/README.md": 1880,
+    "ios/README.md": 2260,
     "ios/tools/README.md": 80,
     "mac/README.md": 1050,
     "mac/Sandbox/README.md": 450
   },
-  "excluded": ["docs/history/HarnessAssessment.md", "ios/Parity.md"]
+  "excluded": ["docs/history/HarnessAssessment.md", "docs/history/NativeParity.md"]
 }
