@@ -191,6 +191,7 @@ public final class Dispatcher: @unchecked Sendable {
   private let environment: HostEnvironment
   private let runner: CommandRunner
   private let screenshots: ScreenshotProvider?
+  private let refreshScreenPermission: (@Sendable () -> ScreenPermission)?
   private let snapshot: @Sendable () -> LiveSnapshot
   private let onEvent: @Sendable (DispatchEvent) -> Void
   private let maxConcurrent: Int
@@ -215,6 +216,7 @@ public final class Dispatcher: @unchecked Sendable {
   public init(
     journal: InvocationJournal, activity: ActivityLog, environment: HostEnvironment, runner: CommandRunner = CommandRunner(),
     screenshots: ScreenshotProvider?, maxConcurrent: Int = Dispatcher.maxConcurrent,
+    refreshScreenPermission: (@Sendable () -> ScreenPermission)? = nil,
     snapshot: @escaping @Sendable () -> LiveSnapshot, onEvent: @escaping @Sendable (DispatchEvent) -> Void = { _ in }
   ) {
     self.journal = journal
@@ -223,6 +225,7 @@ public final class Dispatcher: @unchecked Sendable {
     self.runner = runner
     self.screenshots = screenshots
     self.maxConcurrent = maxConcurrent
+    self.refreshScreenPermission = refreshScreenPermission
     self.snapshot = snapshot
     self.onEvent = onEvent
   }
@@ -401,7 +404,10 @@ public final class Dispatcher: @unchecked Sendable {
     let started = Date()
     // Read before the snapshot: a Pause that lands after this changes it, whatever the snapshot says.
     let epoch = lock.withLock { cancelEpoch }
-    let current = snapshot()
+    var current = snapshot()
+    if invocation.action == "screenshot", let refresh = refreshScreenPermission {
+      current.screenPermission = refresh()
+    }
     let request: ActionRequest
     switch Authorizer.evaluate(invocation, snapshot: current) {
     case .failure(let error):

@@ -386,6 +386,29 @@ final class DispatcherTests: XCTestCase {
     }
     _ = await task.value
   }
+
+  func testScreenshotChecksFreshPermissionBeforeCapturing() async throws {
+    final class PermissionBox: @unchecked Sendable {
+      private let lock = NSLock()
+      private var value: ScreenPermission = .denied
+      var current: ScreenPermission {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+      }
+    }
+    let snapshot = LiveSnapshot(policy: policy, folders: [try box.folder()], screenLocked: false, screenPermission: .denied)
+    let permission = PermissionBox()
+    screenshots.release()
+    let dispatcher = Dispatcher(
+      journal: journal, activity: activity, environment: box.environment, screenshots: screenshots,
+      refreshScreenPermission: { permission.current }, snapshot: { snapshot })
+
+    assertFailure(await dispatcher.handle(invoke("s-denied", "screenshot", [:])), .permissionNeeded)
+
+    permission.current = .granted
+    let allowed = await dispatcher.handle(invoke("s-granted", "screenshot", [:]))
+    XCTAssertEqual(allowed.value?["width"], 1920)
+  }
 }
 
 /// Lets a snapshot closure reach the dispatcher it is passed to.

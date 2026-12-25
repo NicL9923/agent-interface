@@ -75,10 +75,14 @@ enum ScreenAccess {
   private var observers: [NSObjectProtocol] = []
   private let monitor = NWPathMonitor()
   private var timer: Timer?
+  private var fastPolling = false
+  private var started = false
   private var daSession: DASession?
+  private var powerSource: CFRunLoopSource?
   private var networkChanges = NetworkChangeDetector()
   private var networkDebounce: Task<Void, Never>?
   var onLockChange: (Bool) -> Void = { _ in }
+  var onPowerChange: () -> Void = {}
   var onNetwork: () -> Void = {}
   var onSleep: () -> Void = {}
   var onWake: () -> Void = {}
@@ -156,6 +160,14 @@ enum ScreenAccess {
         MainActor.assumeIsolated { self?.onScreenWake() }
       })
     observers.append(
+      workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onLockChange(true) }
+      })
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onLockChange(SystemWatcher.screenIsLocked) }
+      })
+    observers.append(
       workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.onSleep() }
       })
@@ -190,14 +202,42 @@ enum ScreenAccess {
         Unmanaged.passUnretained(self).toOpaque())
       DASessionSetDispatchQueue(session, DispatchQueue.main)
     }
+    if let source = IOPSNotificationCreateRunLoopSource(
+      { context in
+        guard let context else { return }
+        let watcher = Unmanaged<SystemWatcher>.fromOpaque(context).takeUnretainedValue()
+        MainActor.assumeIsolated { watcher.onPowerChange() }
+      },
+      Unmanaged.passUnretained(self).toOpaque()
+    )?.takeRetainedValue() {
+      powerSource = source
+      CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+    }
     monitor.pathUpdateHandler = { [weak self] path in
       let sig = Self.signature(from: path)
       Task { @MainActor in self?.handlePath(sig) }
     }
     monitor.start(queue: .global(qos: .utility))
-    timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+    started = true
+    scheduleTimer()
+  }
+
+  /// Uses a 15 s fallback timer while a folder is unavailable (or policy needs a retry), and a
+  /// coalesced 60 s fallback timer when idle.
+  func setFastPolling(_ fast: Bool) {
+    guard fast != fastPolling else { return }
+    fastPolling = fast
+    if started { scheduleTimer() }
+  }
+
+  private func scheduleTimer() {
+    timer?.invalidate()
+    let interval: TimeInterval = fastPolling ? 15 : 60
+    let scheduled = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.onTick() }
     }
+    scheduled.tolerance = fastPolling ? 3 : 30
+    timer = scheduled
   }
 }
 

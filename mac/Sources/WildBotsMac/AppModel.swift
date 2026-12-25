@@ -99,7 +99,7 @@ enum Defaults {
     }
     let dispatcher = Dispatcher(
       journal: journal, activity: activityLog, environment: environment, screenshots: ScreenCaptureProvider(),
-      snapshot: { box.current }, onEvent: events)
+      refreshScreenPermission: { ScreenAccess.current }, snapshot: { box.current }, onEvent: events)
     self.dispatcher = dispatcher
     link = LinkClient(
       connector: URLSessionLinkConnector(), credentials: credentials, dispatcher: dispatcher, journal: journal,
@@ -125,6 +125,7 @@ enum Defaults {
   func start() {
     AppModel.shared = self
     watcher.onLockChange = { [weak self] locked in self?.setLocked(locked) }
+    watcher.onPowerChange = { [weak self] in self?.updateAwake() }
     watcher.onNetwork = { [weak self] in
       guard let self else { return }
       Task { await self.link.nudge() }
@@ -375,6 +376,7 @@ enum Defaults {
     effective.folders = policy.folders.filter { opened.errors[$0.path] == nil }
     snapshot.current = LiveSnapshot(
       policy: effective, folders: opened.handles, screenLocked: screenLocked, screenPermission: screenPermission)
+    watcher.setFastPolling(!folderErrors.isEmpty || policyStore.dirty)
   }
 
   // MARK: System
@@ -407,16 +409,32 @@ enum Defaults {
     tick()
   }
 
-  private func tick() {
+  /// Reads UI-visible permissions and login item status when the menu or window opens.
+  func refreshOnAppear() {
     var changed = false
+    let permission = ScreenAccess.current
+    if permission != screenPermission {
+      screenPermission = permission
+      changed = true
+    }
     let locked = SystemWatcher.screenIsLocked
     if locked != screenLocked {
       screenLocked = locked
       changed = true
     }
-    let permission = ScreenAccess.current
-    if permission != screenPermission {
-      screenPermission = permission
+    if changed {
+      rebuildSnapshot()
+      Task { await link.sendState() }
+    }
+    launchAtLogin = LoginItem.enabled
+    updateAwake()
+  }
+
+  private func tick() {
+    var changed = false
+    let locked = SystemWatcher.screenIsLocked
+    if locked != screenLocked {
+      screenLocked = locked
       changed = true
     }
     // Tries unavailable folders again, such as a drive mounted after login.
@@ -427,14 +445,14 @@ enum Defaults {
       if policyStore.retrySave() == nil, error == PolicyStore.unsavedRestrictionMessage {
         error = nil
       }
+      watcher.setFastPolling(!folderErrors.isEmpty || policyStore.dirty)
     }
-    launchAtLogin = LoginItem.enabled
     updateAwake()
   }
 
   func requestScreenAccess() {
     ScreenAccess.request()
-    tick()
+    refreshOnAppear()
   }
 
   func setLaunchAtLogin(_ on: Bool) {

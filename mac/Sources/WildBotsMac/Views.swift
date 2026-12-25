@@ -38,21 +38,24 @@ struct MenuContent: View {
   @Environment(\.openWindow) private var openWindow
 
   var body: some View {
-    let paused = model.isLinked && model.policy.paused
-    if paused { Text("Assistants are paused") }
-    // "Connected" alone would read as "assistants can use this Mac".
-    if !(paused && model.status == .linked) { Text(ActivityText.status(model.status, linked: model.isLinked)) }
-    if let version = model.updateVersion { Text("Update available: version \(version)") }
-    if model.activeCount > 0 { Text("\(model.activeCount) action\(model.activeCount == 1 ? "" : "s") running") }
-    Divider()
-    if model.isLinked {
-      Button(model.policy.paused ? "Resume assistants" : "Pause assistants") { model.setPaused(!model.policy.paused) }
-        .keyboardShortcut("p")
+    Group {
+      let paused = model.isLinked && model.policy.paused
+      if paused { Text("Assistants are paused") }
+      // "Connected" alone would read as "assistants can use this Mac".
+      if !(paused && model.status == .linked) { Text(ActivityText.status(model.status, linked: model.isLinked)) }
+      if let version = model.updateVersion { Text("Update available: version \(version)") }
+      if model.activeCount > 0 { Text("\(model.activeCount) action\(model.activeCount == 1 ? "" : "s") running") }
+      Divider()
+      if model.isLinked {
+        Button(model.policy.paused ? "Resume assistants" : "Pause assistants") { model.setPaused(!model.policy.paused) }
+          .keyboardShortcut("p")
+      }
+      Button("Open WildBots…") { open("link") }
+      Button("Activity…") { open("activity") }
+      Divider()
+      Button("Quit WildBots") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
-    Button("Open WildBots…") { open("link") }
-    Button("Activity…") { open("activity") }
-    Divider()
-    Button("Quit WildBots") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    .onAppear { model.refreshOnAppear() }
   }
 
   private func open(_ section: String) {
@@ -91,6 +94,7 @@ struct MainView: View {
     .alert(
       "WildBots", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } }),
       actions: { Button("OK") { model.error = nil } }, message: { Text(model.error ?? "") })
+    .onAppear { model.refreshOnAppear() }
   }
 }
 
@@ -314,5 +318,6 @@ struct OptionsView: View {
     }
     .formStyle(.grouped)
     .navigationTitle("Options")
+    .onAppear { model.refreshOnAppear() }
   }
 }
