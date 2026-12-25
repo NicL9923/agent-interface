@@ -65,8 +65,10 @@ Settings.
   file with more than one hard link is refused, because another name for it may
   live outside your folders. Protected paths are refused even inside a granted
   folder: `.ssh`, `.gnupg`, `.aws`, `.gcloud`, `.azure`, `.kube`, `.docker`, `.netrc`,
-  `.git-credentials`, `.config/gh`, Keychains, `~/Library/LaunchAgents`, browser
-  profiles, Mail, Messages and this app's own settings.
+  `.git-credentials`, `.config/gh`, `.config/op`, `.config/rclone`, `.config/sops`,
+  `.config/containers/auth.json`, `.codex/auth.json`, `.claude/.credentials.json`,
+  `.pgpass`, `.my.cnf`, `.pypirc`, `.vault-token`, `.terraform.d/credentials.tfrc.json`,
+  Keychains, `~/Library/LaunchAgents`, browser profiles, Mail, Messages and this app's own settings.
 - **Commands** run with `sandbox-exec` under a closed-by-default policy adapted from
   [Codex's macOS sandbox](https://github.com/openai/codex/tree/main/codex-rs/sandboxing/src)
   (Apache-2.0). They can read the system and developer tool folders (excluding Homebrew `var`

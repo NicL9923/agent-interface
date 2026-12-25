@@ -44,8 +44,10 @@ applies the last matching rule, so the denies at the end win.
   `~/Library/Keychains`, `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`
   and `/Library/Keychains`; and, inside every granted folder and the temporary folder, the
   protected paths in `ProtectedPaths.patterns` (`.ssh`, `.gnupg`, `.aws`, `.netrc`, `.config/gh`,
-  Keychains, browser profiles, Mail, Messages, this app's settings and others), matched
-  case-insensitively because APFS usually is.
+  `.config/op`, `.config/rclone`, `.config/sops`, `.config/containers/auth.json`,
+  `.codex/auth.json`, `.claude/.credentials.json`, `.pgpass`, `.my.cnf`, `.pypirc`, `.vault-token`,
+  `.terraform.d/credentials.tfrc.json`, Keychains, browser profiles, Mail, Messages, this app's
+  settings and others), matched case-insensitively because APFS usually is.
 
 `SandboxProbeTests` runs the real `sandbox-exec` with the generated policy and is the merge gate
 for any change here.

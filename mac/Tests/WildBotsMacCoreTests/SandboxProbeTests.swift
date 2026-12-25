@@ -93,6 +93,18 @@ final class SandboxProbeTests: XCTestCase {
     try assertDenied("cat project/.cargo/credentials", leaking: "cargo-old-secret")
     try assertDenied("cat project/.cargo/credentials.toml", leaking: "cargo-toml-secret")
     try assertDenied("cat project/.config/git/credentials", leaking: "git-cred-secret")
+    box.write(box.granted + "/.codex/auth.json", "codex-auth-secret")
+    box.write(box.granted + "/.claude/.credentials.json", "claude-cred-secret")
+    box.write(box.granted + "/.claude/settings.json", "claude-settings-ok")
+    box.write(box.granted + "/.config/other/settings.toml", "other-config-ok")
+    box.write(box.granted + "/.pgpass", "pgpass-secret")
+    try assertDenied("cat .codex/auth.json", leaking: "codex-auth-secret")
+    try assertDenied("cat .claude/.credentials.json", leaking: "claude-cred-secret")
+    try assertDenied("cat .pgpass", leaking: "pgpass-secret")
+    let allowed = try sandboxed("cat .claude/settings.json && cat .config/other/settings.toml")
+    XCTAssertEqual(allowed.exitCode, 0, allowed.stderr)
+    XCTAssertTrue(allowed.stdout.contains("claude-settings-ok"))
+    XCTAssertTrue(allowed.stdout.contains("other-config-ok"))
   }
 
   func testRenamingProtectedPathAncestorsFailsWhileSiblingOperationsSucceed() throws {

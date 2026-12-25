@@ -258,6 +258,11 @@ public enum ProtectedPaths {
   public static let patterns: [[String]] = [
     [".ssh"], [".gnupg"], [".aws"], [".gcloud"], [".netrc"],
     [".config", "gh"], [".config", "gcloud"], [".config", "git", "credentials"],
+    [".config", "op"], [".config", "rclone"], [".config", "sops"],
+    [".config", "containers", "auth.json"],
+    [".codex", "auth.json"], [".claude", ".credentials.json"],
+    [".pgpass"], [".my.cnf"], [".pypirc"], [".vault-token"],
+    [".terraform.d", "credentials.tfrc.json"],
     [".cargo", "credentials"], [".cargo", "credentials.toml"],
     [".azure"], [".kube"], [".docker"], [".git-credentials"], ["Keychains"], [".mozilla"],
     ["Library", "Mail"], ["Library", "Messages"], ["Library", "Safari"], ["Library", "Cookies"],
