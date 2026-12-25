@@ -23,8 +23,8 @@ import XCTest
 
   func testUndoingAPinPutsTheAssistantBackOnlyIfItIsStillChanged() async throws {
     let store = AppStore()
-    let json = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[{"id":"yard","name":"Yard","botIds":[]}],"followBots":[]},"bots":[],"capabilities":{},"connection":{"connected":true},"csrfToken":null}"#
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
+    let yard = BotSection(id: "yard", name: "Yard", botIds: [])
+    store.bootstrap = try minimalBootstrap { $0.preferences.sections = [yard] }
     // Unpinned from home; Undo pins it again.
     await store.undo(.pin(botId: "ranch", pinned: false))
     XCTAssertEqual(store.homePreferences?.favorites, ["ranch"])
@@ -39,8 +39,7 @@ import XCTest
 
   private func undoStore(_ server: FakeServer) throws -> AppStore {
     let store = AppStore(); store.api = server.api()
-    let json = ##"{"user":{"id":"undo-\##(UUID().uuidString)","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[],"capabilities":{},"connection":{"connected":true},"csrfToken":null}"##
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
+    store.bootstrap = try minimalBootstrap(user: "undo-\(UUID().uuidString)")
     return store
   }
 

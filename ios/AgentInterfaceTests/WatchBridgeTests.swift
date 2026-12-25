@@ -387,15 +387,8 @@ import XCTest
     var hosts: [String] = []
   }
 
-  @MainActor private final class RecordingTransport: WatchTransport {
-    var isSupported = true
-    var contexts: [[String: Any]] = []
-    func activate(delegate: @escaping @MainActor ([String: Any]) async -> [String: Any]) {}
-    func updateApplicationContext(_ context: [String: Any]) { contexts.append(context) }
-  }
-
   func testTheSavedScopeReadsTheKeychainOnlyForASavedSignInOnItsOwnServer() throws {
-    let defaults = try isolatedDefaults()
+    let defaults = isolatedDefaults()
     let asked = Asked()
     let token: (String) -> String? = { host in asked.hosts.append(host); return "saved-token" }
     let server = try XCTUnwrap(URL(string: "https://ranch.example.test"))
@@ -427,8 +420,8 @@ import XCTest
   }
 
   func testTheWatchIsSentOnlyWhatChangedAndEverySignOut() throws {
-    let transport = RecordingTransport()
-    let bridge = WatchBridge(transport: transport, defaults: try isolatedDefaults())
+    let transport = FakeWatchTransport()
+    let bridge = WatchBridge(transport: transport, defaults: isolatedDefaults())
     let now = Date()
     let snapshot = WidgetSnapshot(scope: "scope-one", generatedAt: now, assistants: [
       .init(id: "kitchen", name: "Kitchen", activity: "idle", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: false),
@@ -633,7 +626,7 @@ import XCTest
     let client: APIClient
     let scope: String
     let snapshotURL: URL
-    let index: DeferredSpotlight
+    let index: RecordingSpotlight
     let accountFolder: URL
     let prefetchRoot: URL
     let transport: FakeWatchTransport
@@ -660,11 +653,11 @@ import XCTest
     let prevBGWatch = BackgroundRefresh.watchBridge
 
     let coldSpotlightDefaults = isolatedDefaults()
-    let coldSpotlightIndex = DeferredSpotlight()
+    let coldSpotlightIndex = RecordingSpotlight(holdingIndex: true)
     let coldSpotlight = AssistantSpotlight(index: coldSpotlightIndex, defaults: coldSpotlightDefaults)
     XCTAssertTrue(coldSpotlight.syncGroups([GroupRoom(room_id: "r-cold", name: "Cold Secret", members: [])], scope: rejectedScope))
     coldSpotlightIndex.finishHeldIndex(ok: true)
-    coldSpotlightIndex.events.removeAll()
+    coldSpotlightIndex.clear()
 
     let tempSendersRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cold-senders-\(UUID().uuidString)", isDirectory: true)
     let accountMarker = NotificationActions.accountMarker("u1")

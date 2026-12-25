@@ -242,14 +242,14 @@ import Foundation
     func testOfflineRelaunchPreservesRecentChatOrderWhenEvicting() async throws {
         let botIds = ["alpha", "victor", "whiskey", "xray", "yankee", "zulu"]
         let offline = OSAllocatedUnfairLock(initialState: false)
+        // Built here: a closure inside the server's answer is main-actor isolated and traps on URLSession's queue.
+        let bootstrap = minimalBootstrapJSON(
+            bots: botIds.map { fixtureBot($0, model: "test") }, capabilities: ["chat": Capability(supported: true)])
         let server = FakeServer { request in
             if offline.withLock({ $0 }) { return .init(status: 503, body: #"{"error":"offline"}"#) }
             let path = request.url?.path ?? ""
             if path == "/api/bootstrap" {
-                let bots = botIds.map {
-                    #"{"id":"\#($0)","name":"\#($0.capitalized)","model":"test","shared":true,"activity":"idle"}"#
-                }.joined(separator: ",")
-                return .init(body: #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[\#(bots)],"capabilities":{"chat":{"supported":true}},"connection":{"connected":true}}"#)
+                return .init(body: bootstrap)
             }
             if path.hasPrefix("/api/bots/"), path.hasSuffix("/conversation") {
                 let botId = path.split(separator: "/")[2]
@@ -330,8 +330,8 @@ import Foundation
         let value = AppStore(host: server.origin.absoluteString, widgetSnapshotURL: nil, hydrateBootSnapshot: false)
         value.api = server.api(token: "tok-etag")
         value.prefetchRoot = prefetchRoot
-        let bootJSON = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"bot","name":"Bot","model":"test","shared":true,"activity":"idle"},{"id":"family","name":"Family","model":"test","shared":true,"activity":"idle"}],"capabilities":{"chat":{"supported":true}},"connection":{"connected":true}}"#
-        value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(bootJSON.utf8))
+        let bots = [fixtureBot("bot", model: "test"), fixtureBot("family", model: "test")]
+        value.bootstrap = try minimalBootstrap(bots: bots, capabilities: ["chat": Capability(supported: true)])
         value.selectedBotId = "bot"
         defer { value.suspend() }
 

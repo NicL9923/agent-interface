@@ -3,23 +3,6 @@ import XCTest
 
 /// What Core Spotlight holds: what is indexed, and that sign-out and expiry clear it for good.
 @MainActor final class SpotlightIndexTests: DeviceTestCase {
-  private final class RecordingSpotlight: SpotlightIndexing {
-    var indexed: [[SpotlightRecord]] = []
-    var deleted: [[String]] = []
-    var deleteAllCount = 0
-    var failDeletes = false
-    func index(_ records: [SpotlightRecord]) { indexed.append(records) }
-    func delete(ids: [String]) { deleted.append(ids) }
-    func deleteAll() { deleteAllCount += 1 }
-    func delete(ids: [String], completion: @escaping @Sendable (Bool) -> Void) {
-      deleted.append(ids)
-      completion(!failDeletes)
-    }
-    func deleteAll(completion: @escaping @Sendable (Bool) -> Void) {
-      deleteAllCount += 1
-      completion(!failDeletes)
-    }
-  }
 
   /// Custom `UserDefaults` that lets tests run a callback right after reading a key to prove
   /// Spotlight's idle check and state read happen atomically under the queue lock.
@@ -128,7 +111,7 @@ import XCTest
 
   func testSpotlightSerializesSignOutBehindInFlightFirstIndex() async throws {
     let defaults = isolatedDefaults()
-    let index = DeferredSpotlight()
+    let index = RecordingSpotlight(holdingIndex: true)
     let spotlight = AssistantSpotlight(index: index, defaults: defaults)
     let room = GroupRoom(room_id: "r1", name: "Private Room", members: [])
 
@@ -165,7 +148,7 @@ import XCTest
     let raceSuite = "test.spotlight.race.\(UUID().uuidString)"
     let raceDefaults = try XCTUnwrap(RacingDefaults(suiteName: raceSuite))
     addTeardownBlock { raceDefaults.removePersistentDomain(forName: raceSuite) }
-    let raceIndex = DeferredSpotlight()
+    let raceIndex = RecordingSpotlight(holdingIndex: true)
     let raceSpotlight = AssistantSpotlight(index: raceIndex, defaults: raceDefaults)
     XCTAssertTrue(raceSpotlight.syncGroups([], scope: "scope-1"))
     XCTAssertTrue(raceSpotlight.syncGroups([room], scope: "scope-1"))
@@ -180,7 +163,7 @@ import XCTest
     // 3. Real concurrent hammer: finish index on a background thread simultaneously with `syncGroups([])`
     //    across 40 iterations to verify no thread interleaving ever leaves `group:r1` undeleted.
     let concDefaults = isolatedDefaults()
-    let concIndex = DeferredSpotlight()
+    let concIndex = RecordingSpotlight(holdingIndex: true)
     let concSpotlight = AssistantSpotlight(index: concIndex, defaults: concDefaults)
     XCTAssertTrue(concSpotlight.syncGroups([], scope: "scope-1"))
     for i in 0..<40 {
@@ -206,7 +189,7 @@ import XCTest
   func testLateResponsesAfterSessionExpiryNeverReindexSpotlight() async throws {
     let host = HeldGroupsHost()
     let defaults = isolatedDefaults()
-    let index = DeferredSpotlight()
+    let index = RecordingSpotlight(holdingIndex: true)
     let spotlight = AssistantSpotlight(index: index, defaults: defaults)
     let widgetURL = FileManager.default.temporaryDirectory.appendingPathComponent("fg-expiry-\(UUID().uuidString).json")
     addTeardownBlock { try? FileManager.default.removeItem(at: widgetURL) }
@@ -221,7 +204,7 @@ import XCTest
     XCTAssertNotNil(WidgetSnapshotStore.read(from: widgetURL), "Connected bootstrap writes a widget snapshot")
     // Seed an initial room catalog before expiry to also verify re-sign-in reindexing below.
     store.groupCatalog = GroupCatalog(supported: true, canSend: true, reason: nil, rooms: [GroupRoom(room_id: "same-1", name: "Family Room", members: [])])
-    index.events.removeAll()
+    index.clear()
 
     // Start Home group refresh in flight; while it awaits the server, a Discovery `/search` request
     // receives HTTP 401 `session_expired`. Notice the test does NOT call `handleSessionExpiryIfCurrent`
@@ -296,7 +279,7 @@ import XCTest
     // `refreshGroups()` must still pass the unchanged rooms through to Spotlight so they reindex!
     store.sessionExpired = false
     api.token = "tok-2"
-    index.events.removeAll()
+    index.clear()
     await store.refreshGroups()
     if index.isHolding { index.finishHeldIndex(ok: true) }
     XCTAssertTrue(
@@ -306,7 +289,7 @@ import XCTest
 
     // Event streams (`/api/events`) receiving HTTP 401 `session_expired` must ALSO decode the 401
     // body and trigger `onSessionExpired` instead of discarding it and retrying.
-    index.events.removeAll()
+    index.clear()
     do {
       _ = try await api.events("/api/events")
       XCTFail("Expected HTTP 401 session_expired from /api/events")

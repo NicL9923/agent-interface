@@ -106,7 +106,7 @@ import XCTest
     let value = AppStore()
     value.widgetSnapshotURL = nil
     value.api = server.api()
-    value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[],"capabilities":{"chat":{"supported":true}},"connection":{"connected":true}}"#.utf8))
+    value.bootstrap = try minimalBootstrap(capabilities: ["chat": Capability(supported: true)])
     return value
   }
   private func clean(_ server: FakeServer, _ value: AppStore) {

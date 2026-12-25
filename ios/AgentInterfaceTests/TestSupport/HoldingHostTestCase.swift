@@ -62,13 +62,9 @@ import XCTest
 
   func store(_ host: HoldingHost) throws -> AppStore {
     let value = AppStore(); value.api = host.api()
-    value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"review-\#(UUID().uuidString)","name":"Tester","email":"t@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"bot","name":"Bot","model":"test","shared":true,"activity":"idle"},
-               {"id":"b","name":"B","model":"test","shared":true,"activity":"idle"}],
-       "capabilities":{"chat":{"supported":true}},"connection":{"connected":true},"csrfToken":null}
-      """#.utf8))
+    value.bootstrap = try minimalBootstrap(
+      user: "review-\(UUID().uuidString)", bots: [fixtureBot("bot", model: "test"), fixtureBot("b", model: "test")],
+      capabilities: ["chat": Capability(supported: true)])
     stores.append(value); hosts.append(host)
     return value
   }

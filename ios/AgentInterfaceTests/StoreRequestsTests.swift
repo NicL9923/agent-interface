@@ -87,7 +87,7 @@ final class StoreRequestsTests: XCTestCase {
     let store = AppStore()
     store.widgetSnapshotURL = nil
     store.api = client("only")
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":{"connected":true}}"#.utf8))
+    store.bootstrap = try minimalBootstrap(bots: [fixtureBot("ranch")])
     store.selectedBotId = "ranch"
     var error: String?
     let binding = Binding(get: { error }, set: { error = $0 })

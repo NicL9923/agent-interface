@@ -63,9 +63,9 @@ import XCTest
     api.token = token
     value.api = api
     if bootstrap {
-      let capabilities = setup ? #"{"botConfiguration":{"supported":true}}"# : #"{"botConfiguration":{"supported":false,"reason":"This server can't set up assistants."}}"#
-      let json = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[],"capabilities":\#(capabilities),"connection":{"connected":\#(connected)},"csrfToken":null}"#
-      value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
+      let unavailable = Capability(supported: false, reason: "This server can't set up assistants.")
+      value.bootstrap = try minimalBootstrap(
+        capabilities: ["botConfiguration": setup ? Capability(supported: true) : unavailable], connected: connected)
     }
     return value
   }

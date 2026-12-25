@@ -18,15 +18,12 @@ import XCTest
   }
 
   func sampleBootstrap(pinned: [String] = ["kitchen"], main: String? = nil) throws -> Bootstrap {
-    let mainJSON = main.map { #""mainBotId":"\#($0)","# } ?? ""
-    let favJSON = pinned.map { #""\#($0)""# }.joined(separator: ",")
-    return try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system",\(mainJSON)"favorites":[\(favJSON)],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting"},
-               {"id":"ranch","name":"Ranch","model":"m","shared":false,"ownerId":"one","activity":"working"},
-               {"id":"garden","name":"Garden","model":"m","shared":true,"activity":"idle"}],
-       "capabilities":{},"connection":{"connected":true}}
-      """.utf8))
+    let bots = [
+      fixtureBot("kitchen", activity: .waiting), fixtureBot("ranch", shared: false, owner: "one", activity: .working), fixtureBot("garden"),
+    ]
+    return try minimalBootstrap(bots: bots) {
+      $0.preferences.favorites = pinned
+      $0.preferences.mainBotId = main
+    }
   }
 }

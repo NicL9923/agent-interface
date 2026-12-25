@@ -145,9 +145,7 @@ final class HoldingServer: FakeHost, @unchecked Sendable {
     let server = HoldingServer(), store = AppStore()
     store.widgetSnapshotURL = nil
     store.api = FakeExchange.client(for: server)
-    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
-    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: JSONSerialization.data(withJSONObject: envelope["response"] ?? envelope))
+    store.bootstrap = try contractBootstrap()
     let activity = DeviceActivity.shared
     var clock = start
     activity.now = { clock }
@@ -186,9 +184,7 @@ final class HoldingServer: FakeHost, @unchecked Sendable {
     activity.foregrounded()
     XCTAssertTrue(server.requests.isEmpty)
     store.api = server.api()
-    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
-    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: JSONSerialization.data(withJSONObject: envelope["response"] ?? envelope))
+    store.bootstrap = try contractBootstrap()
     clock = start.addingTimeInterval(15); activity.update()
     try await until { server.requests.count == 1 }
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/devices/activity")

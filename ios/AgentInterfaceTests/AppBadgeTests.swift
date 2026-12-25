@@ -12,8 +12,9 @@ import XCTest
 
   func testStoreBadgeUsesHomesUnreadRuleAndClearsWhenSignedOut() throws {
     let store = AppStore()
-    let json = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"a","name":"A","model":"m","shared":true,"activity":"idle","unread":true,"lastMessage":{"text":"x","at":"2026-10-01T12:00:00Z"}},{"id":"b","name":"B","model":"m","shared":true,"activity":"waiting"},{"id":"c","name":"C","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":{"connected":true},"csrfToken":null}"#
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
+    var unread = fixtureBot("a", lastMessage: LastMessage(text: "x", at: "2026-10-01T12:00:00Z"))
+    unread.unread = true
+    store.bootstrap = try minimalBootstrap(bots: [unread, fixtureBot("b", activity: .waiting), fixtureBot("c")])
     XCTAssertEqual(store.badgeCount, 2)
     store.sessionExpired = true
     XCTAssertEqual(store.badgeCount, 0)

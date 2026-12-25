@@ -89,13 +89,7 @@ import XCTest
     UserDefaults.standard.removeObject(forKey: "native.\(scope).draftAdditions")
   }
   private func askBootstrap() throws -> Bootstrap {
-    try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"},
-               {"id":"garden","name":"Garden","model":"m","shared":false,"activity":"idle"}],
-       "capabilities":{},"connection":{"connected":true}}
-      """.utf8))
+    try minimalBootstrap(bots: [fixtureBot("kitchen"), fixtureBot("garden", shared: false)])
   }
   private func askStore(draft: String = "", bootstrap: Bool = true) throws -> AppStore {
     Self.forgetHeldText()
@@ -289,17 +283,11 @@ import XCTest
 
   // MARK: Spotlight
 
-  private final class FakeIndex: SpotlightIndexing {
-    var calls: [String] = []
-    func index(_ records: [SpotlightRecord]) { calls.append("index " + records.map { "\($0.id)=\($0.title)" }.joined(separator: ",")) }
-    func delete(ids: [String]) { calls.append("delete " + ids.joined(separator: ",")) }
-    func deleteAll() { calls.append("deleteAll") }
-  }
-  private func spotlight() -> (AssistantSpotlight, FakeIndex) {
+  private func spotlight() -> (AssistantSpotlight, RecordingSpotlight) {
     let suite = "spotlight-test-" + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-    let index = FakeIndex()
+    let index = RecordingSpotlight()
     return (AssistantSpotlight(index: index, defaults: defaults), index)
   }
   func testSpotlightIndexesRemovesLeaversAndClearsOnSignOutAndAccountChange() {
@@ -307,15 +295,15 @@ import XCTest
     XCTAssertFalse(spotlight.sync(nil), "Nothing was indexed, so nothing to clear"); XCTAssertEqual(index.calls, [])
     XCTAssertTrue(spotlight.sync(snapshot([assistant("kitchen"), assistant("ranch")])))
     XCTAssertEqual(index.calls, ["index kitchen=Kitchen,ranch=Ranch"])
-    index.calls = []
+    index.clear()
     XCTAssertFalse(spotlight.sync(snapshot([assistant("ranch", "working"), assistant("kitchen", pinned: true)])), "State changes are not Spotlight changes")
     XCTAssertEqual(index.calls, [])
     XCTAssertTrue(spotlight.sync(snapshot([assistant("kitchen"), assistant("garden")])))
     XCTAssertEqual(index.calls, ["delete ranch", "index garden=Garden"], "A disappeared assistant leaves, and only new ones are indexed")
-    index.calls = []
+    index.clear()
     XCTAssertTrue(spotlight.sync(snapshot([assistant("kitchen"), assistant("garden")], scope: "two")))
     XCTAssertEqual(index.calls, ["deleteAll", "index garden=Garden,kitchen=Kitchen"], "Another account never sees the first account's names")
-    index.calls = []
+    index.clear()
     XCTAssertTrue(spotlight.sync(nil)); XCTAssertEqual(index.calls, ["deleteAll"])
     XCTAssertFalse(spotlight.sync(nil), "Signing out twice clears once"); XCTAssertEqual(index.calls, ["deleteAll"])
     XCTAssertTrue(spotlight.sync(snapshot([assistant("kitchen")], scope: "two")), "Signing back in indexes again")
@@ -328,7 +316,7 @@ import XCTest
     XCTAssertEqual(index.calls, ["index garden=Garden,kitchen=Kitchen"])
     var outage = try XCTUnwrap(store.bootstrap)
     outage.connection.connected = false
-    index.calls = []
+    index.clear()
     store.bootstrap = outage
     XCTAssertEqual(index.calls, [], "An outage keeps the last good index, like the snapshot")
     await store.signOut(localOnly: true)

@@ -1421,7 +1421,7 @@ import UIKit
                     return
                 }
                 if path == "/api/bootstrap" {
-                    let body = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"bot","name":"Bot","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":{"connected":true}}"#
+                    let body = minimalBootstrapJSON(bots: [fixtureBot("bot")])
                     exchange.respond(status: 200, data: Data(body.utf8))
                     return
                 }
@@ -1433,10 +1433,7 @@ import UIKit
         let value = AppStore()
         value.widgetSnapshotURL = nil
         value.api = FakeExchange.client(for: host)
-        value.bootstrap = try JSONDecoder().decode(
-            Bootstrap.self,
-            from: Data(#"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"bot","name":"Bot","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":{"connected":true}}"#.utf8)
-        )
+        value.bootstrap = try minimalBootstrap(bots: [fixtureBot("bot")])
         defer { value.suspend() }
 
         _ = await value.pollOnce()

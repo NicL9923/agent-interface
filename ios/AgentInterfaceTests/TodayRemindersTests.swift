@@ -39,7 +39,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = TodayRemindersModel()
     await model.load(store)
     let reminder = try XCTUnwrap(model.list?.reminders.first)
@@ -66,7 +66,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = TodayRemindersModel()
     await model.load(store)
 
@@ -78,11 +78,5 @@ import XCTest
     payload.withLock { $0 = #"{"you":"one","members":[{"id":"one","name":"One"}],"reminders":[]}"# }
     await model.load(store)
     XCTAssertEqual(changed.withLock { $0 }, 1, "Different reminder poll must publish")
-  }
-
-  private func fixtureBootstrap() throws -> Bootstrap {
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
-    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-    return try JSONDecoder().decode(Bootstrap.self, from: JSONSerialization.data(withJSONObject: envelope["response"] ?? envelope))
   }
 }

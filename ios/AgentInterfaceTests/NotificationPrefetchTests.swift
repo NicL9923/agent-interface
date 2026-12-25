@@ -27,16 +27,8 @@ import XCTest
   }
 
   nonisolated private static func bootstrapJSON(user: String = "one", bots: [String] = ["bot"]) -> String {
-    json([
-      "user": ["id": user, "name": user.capitalized, "email": "\(user)@example.test"],
-      "household": [],
-      "preferences": ["presentation": "simple", "theme": "system", "favorites": [], "sections": [], "followBots": []],
-      "bots": bots.map {
-        ["id": $0, "name": $0.capitalized, "model": "test", "shared": true, "activity": "idle"] as [String: Any]
-      },
-      "capabilities": ["chat": ["supported": true]],
-      "connection": ["connected": true],
-    ])
+    let rows = bots.map { fixtureBot($0, model: "test") }
+    return minimalBootstrapJSON(user: user, bots: rows, capabilities: ["chat": Capability(supported: true)])
   }
 
   nonisolated private static func conversationJSON(

@@ -3,76 +3,19 @@ import UIKit
 import XCTest
 @testable import AgentInterface
 
-/// Holds a response without blocking URLSession's protocol queue. Tests release it only after
-/// changing the account, client or view, so they do not depend on scheduling or fixed sleeps.
-private final class AutomationResponseGate: @unchecked Sendable {
+/// Answers each method and path with its queued replies, in order.
+private final class QueuedReplies: @unchecked Sendable {
   private let lock = NSLock()
-  private var delivery: (@Sendable () -> Void)?
-  private var released = false
-  func hold(_ delivery: @escaping @Sendable () -> Void) {
-    let deliverNow = lock.withLock {
-      if released { return true }
-      self.delivery = delivery; return false
-    }
-    if deliverNow { delivery() }
+  private var replies: [String: [FakeServer.Reply]] = [:]
+  func enqueue(_ method: String, _ path: String, _ data: Data, status: Int = 200) {
+    let reply = FakeServer.Reply(status: status, body: String(decoding: data, as: UTF8.self))
+    lock.withLock { replies[method + " " + path, default: []].append(reply) }
   }
-  func release() {
-    let delivery = lock.withLock {
-      released = true
-      let pending = self.delivery; self.delivery = nil
-      return pending
-    }
-    delivery?()
-  }
-}
-
-private final class AutomationFixtureProtocol: URLProtocol, @unchecked Sendable {
-  private static let lock = NSLock()
-  nonisolated(unsafe) private static var servers: [String: AutomationFixtureServer] = [:]
-  static func register(_ server: AutomationFixtureServer) {
-    lock.withLock { servers[server.origin.host!] = server }
-  }
-  static func remove(_ server: AutomationFixtureServer) {
-    _ = lock.withLock { servers.removeValue(forKey: server.origin.host!) }
-  }
-  override class func canInit(with request: URLRequest) -> Bool { true }
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  private let stateLock = NSLock()
-  private var stopped = false
-  override func startLoading() {
-    guard let host = request.url?.host, let server = Self.lock.withLock({ Self.servers[host] }) else {
-      client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
-    }
-    let reply = server.receive(request)
-    let deliver: @Sendable () -> Void = { [self] in
-      guard !stateLock.withLock({ stopped }) else { return }
-      let response = HTTPURLResponse(url: request.url!, statusCode: reply.status,
-        httpVersion: nil, headerFields: ["Content-Type": "application/json", "Cache-Control": "no-store"])!
-      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-      client?.urlProtocol(self, didLoad: reply.data)
-      client?.urlProtocolDidFinishLoading(self)
-    }
-    if let gate = reply.gate { gate.hold(deliver) } else { deliver() }
-  }
-  override func stopLoading() { stateLock.withLock { stopped = true } }
-}
-
-private final class AutomationFixtureServer: @unchecked Sendable {
-  struct Reply: Sendable { var status: Int; var data: Data; var gate: AutomationResponseGate? = nil }
-  let origin = URL(string: "https://automation-\(UUID().uuidString.lowercased()).example.test")!
-  private let lock = NSLock()
-  private var replies: [String: [Reply]] = [:]
-  private var recorded: [URLRequest] = []
-  var requests: [URLRequest] { lock.withLock { recorded } }
-  func enqueue(_ method: String, _ path: String, _ data: Data, status: Int = 200, gate: AutomationResponseGate? = nil) {
-    lock.withLock { replies[method + " " + path, default: []].append(Reply(status: status, data: data, gate: gate)) }
-  }
-  func receive(_ request: URLRequest) -> Reply {
+  func next(_ request: URLRequest) -> FakeServer.Reply {
     lock.withLock {
-      recorded.append(request)
       let key = (request.httpMethod ?? "GET") + " " + (request.url?.path ?? "")
       guard var queue = replies[key], !queue.isEmpty else {
-        return Reply(status: 500, data: Data(#"{"error":"No fixture for request"}"#.utf8))
+        return FakeServer.Reply(status: 500, body: #"{"error":"No fixture for request"}"#)
       }
       let reply = queue.removeFirst(); replies[key] = queue
       return reply
@@ -167,28 +110,19 @@ private final class AutomationFixtureServer: @unchecked Sendable {
     return try JSONSerialization.data(withJSONObject: value)
   }
 
-  private func client(_ server: AutomationFixtureServer) -> APIClient {
-    AutomationFixtureProtocol.register(server)
-    let config = URLSessionConfiguration.ephemeral
-    config.protocolClasses = [AutomationFixtureProtocol.self]
-    let api = APIClient(baseURL: server.origin, session: URLSession(configuration: config))
-    api.token = "automation-fixture-token"
-    return api
-  }
+  private func client(_ server: FakeServer) -> APIClient { server.api(token: "automation-fixture-token") }
 
-  private struct BootstrapFixture: Decodable { var response: Bootstrap }
   private func makeStore(_ api: APIClient) throws -> AppStore {
     let store = AppStore()
     store.widgetSnapshotURL = nil
     store.api = api
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
-    store.bootstrap = try JSONDecoder().decode(BootstrapFixture.self, from: Data(contentsOf: url)).response
+    store.bootstrap = try contractBootstrap()
     return store
   }
 
   private enum Invalidation: CaseIterable { case account, client, dismissal, cancellation }
   private func invalidate(
-    _ reason: Invalidation, store: AppStore, server: AutomationFixtureServer,
+    _ reason: Invalidation, store: AppStore, server: FakeServer,
     control: LearningControls, lifetime: LearningLifetime? = nil
   ) {
     switch reason {
@@ -230,15 +164,14 @@ private final class AutomationFixtureServer: @unchecked Sendable {
   }
 
   func testApproveRejectAndUndoHitNativeLearningEndpoints() async throws {
-    let server = AutomationFixtureServer(), store = try makeStore(client(server))
-    defer { AutomationFixtureProtocol.remove(server) }
-    server.enqueue("GET", path, try overview(includePending: true))
-    server.enqueue("POST", path + "/proposals/rev-1/approve", try JSONSerialization.data(withJSONObject: ["revision": revisionPayload(status: "applied")]))
-    server.enqueue("GET", path, try overview(includePending: false))
-    server.enqueue("GET", path + "/revisions", try JSONSerialization.data(withJSONObject: ["revisions": [revisionPayload(status: "applied")]]))
-    server.enqueue("POST", path + "/revisions/rev-1/undo", try JSONSerialization.data(withJSONObject: ["revision": revisionPayload(id: "rev-2", action: "undo", status: "applied")]))
-    server.enqueue("GET", path, try overview(includePending: false))
-    server.enqueue("GET", path + "/revisions", try JSONSerialization.data(withJSONObject: ["revisions": [revisionPayload(status: "applied", undoneBy: "rev-2")]]))
+    let replies = QueuedReplies(), server = FakeServer(answer: replies.next), store = try makeStore(client(server))
+    replies.enqueue("GET", path, try overview(includePending: true))
+    replies.enqueue("POST", path + "/proposals/rev-1/approve", try JSONSerialization.data(withJSONObject: ["revision": revisionPayload(status: "applied")]))
+    replies.enqueue("GET", path, try overview(includePending: false))
+    replies.enqueue("GET", path + "/revisions", try JSONSerialization.data(withJSONObject: ["revisions": [revisionPayload(status: "applied")]]))
+    replies.enqueue("POST", path + "/revisions/rev-1/undo", try JSONSerialization.data(withJSONObject: ["revision": revisionPayload(id: "rev-2", action: "undo", status: "applied")]))
+    replies.enqueue("GET", path, try overview(includePending: false))
+    replies.enqueue("GET", path + "/revisions", try JSONSerialization.data(withJSONObject: ["revisions": [revisionPayload(status: "applied", undoneBy: "rev-2")]]))
 
     let control = LearningControls(botId: "ranch")
     let loaded = await control.refresh(store); XCTAssertTrue(loaded)
@@ -251,12 +184,11 @@ private final class AutomationFixtureServer: @unchecked Sendable {
   }
 
   func testUnconfirmedMutationRequiresSuccessfulRefreshAndNeverReplays() async throws {
-    let server = AutomationFixtureServer(), store = try makeStore(client(server))
-    defer { AutomationFixtureProtocol.remove(server) }
-    server.enqueue("GET", path, try overview())
-    server.enqueue("PUT", path + "/settings", Data(#"{"error":"Response lost"}"#.utf8), status: 502)
-    server.enqueue("GET", path, Data(#"{"error":"Still unavailable"}"#.utf8), status: 503)
-    server.enqueue("GET", path, try overview())
+    let replies = QueuedReplies(), server = FakeServer(answer: replies.next), store = try makeStore(client(server))
+    replies.enqueue("GET", path, try overview())
+    replies.enqueue("PUT", path + "/settings", Data(#"{"error":"Response lost"}"#.utf8), status: 502)
+    replies.enqueue("GET", path, Data(#"{"error":"Still unavailable"}"#.utf8), status: 503)
+    replies.enqueue("GET", path, try overview())
     let control = LearningControls(botId: "ranch")
     let initial = await control.refresh(store); XCTAssertTrue(initial)
     let result = await control.updateSettings(store, autoApply: true)
@@ -274,20 +206,20 @@ private final class AutomationFixtureServer: @unchecked Sendable {
   func testDelayedOverviewReadsDiscardStaleSuccessesAndErrors() async throws {
     for reason in Invalidation.allCases {
       for failing in [false, true] {
-        let server = AutomationFixtureServer(), store = try makeStore(client(server))
-        defer { AutomationFixtureProtocol.remove(server) }
-        let control = LearningControls(botId: "ranch"), gate = AutomationResponseGate()
-        server.enqueue("GET", path, try overview(autoApply: false))
+        let replies = QueuedReplies(), server = FakeServer(answer: replies.next), store = try makeStore(client(server))
+        let control = LearningControls(botId: "ranch")
+        replies.enqueue("GET", path, try overview(autoApply: false))
         _ = await control.refresh(store)
         let data = failing ? Data(#"{"error":"Earlier session failed"}"#.utf8) : try overview(autoApply: true)
-        server.enqueue("GET", path, data, status: failing ? 503 : 200, gate: gate)
+        replies.enqueue("GET", path, data, status: failing ? 503 : 200)
+        let release = server.hold(path: path)
         let previousCount = server.requests.count
         control.error = "Keep current overview error"
         let task = Task { _ = await control.refresh(store) }
         try await until { server.requests.count == previousCount + 1 }
         invalidate(reason, store: store, server: server, control: control)
         if reason == .cancellation { task.cancel() }
-        gate.release()
+        release()
         await task.value
         XCTAssertEqual(control.value?.settings.autoApply, false, "\(reason), failure=\(failing)")
         XCTAssertEqual(control.error, "Keep current overview error")
@@ -297,26 +229,26 @@ private final class AutomationFixtureServer: @unchecked Sendable {
   }
 
   func testClosingAndReopeningChildSheetDuringFollowUpDoesNotReviveMutation() async throws {
-    let server = AutomationFixtureServer(), store = try makeStore(client(server))
-    defer { AutomationFixtureProtocol.remove(server) }
-    let control = LearningControls(botId: "ranch"), gate = AutomationResponseGate()
+    let replies = QueuedReplies(), server = FakeServer(answer: replies.next), store = try makeStore(client(server))
+    let control = LearningControls(botId: "ranch")
     let lifetime = LearningLifetime()
-    server.enqueue("GET", path, try overview(autoApply: false))
+    replies.enqueue("GET", path, try overview(autoApply: false))
     _ = await control.refresh(store)
-    server.enqueue("PUT", path + "/settings", try JSONSerialization.data(withJSONObject: settingsPayload(autoApply: true)))
-    server.enqueue("GET", path, try overview(autoApply: true), gate: gate)
+    replies.enqueue("PUT", path + "/settings", try JSONSerialization.data(withJSONObject: settingsPayload(autoApply: true)))
+    replies.enqueue("GET", path, try overview(autoApply: true))
+    let release = server.hold(path: path)
     let current = lifetime.current
     let task = Task {
       await control.updateSettings(store, autoApply: true, current: current)
     }
     try await until { server.requests.count == 3 }
     lifetime.disappear(); lifetime.appear()
-    gate.release()
+    release()
     let changed = await task.value
     XCTAssertFalse(changed); XCTAssertNil(control.notice); XCTAssertNil(control.error)
     XCTAssertEqual(control.value?.settings.autoApply, false)
     XCTAssertTrue(control.needsRefresh)
-    server.enqueue("GET", path, try overview())
+    replies.enqueue("GET", path, try overview())
     let refreshed = await control.refresh(store)
     XCTAssertTrue(refreshed, "The parent remains usable after its child closes")
     XCTAssertFalse(control.disabled)
@@ -324,10 +256,9 @@ private final class AutomationFixtureServer: @unchecked Sendable {
 
   func testControlsWithOldDisplayedValuesCannotWriteThroughReplacementSession() async throws {
     for reason in [Invalidation.account, .client] {
-      let server = AutomationFixtureServer(), store = try makeStore(client(server))
-      defer { AutomationFixtureProtocol.remove(server) }
+      let replies = QueuedReplies(), server = FakeServer(answer: replies.next), store = try makeStore(client(server))
       let control = LearningControls(botId: "ranch")
-      server.enqueue("GET", path, try overview())
+      replies.enqueue("GET", path, try overview())
       _ = await control.refresh(store)
       let originalScope = store.scope
       invalidate(reason, store: store, server: server, control: control)
@@ -336,7 +267,7 @@ private final class AutomationFixtureServer: @unchecked Sendable {
       XCTAssertFalse(changed)
       XCTAssertEqual(server.requests.count, 1)
       let replacement = LearningControls(botId: "ranch")
-      server.enqueue("GET", path, try overview())
+      replies.enqueue("GET", path, try overview())
       let refreshed = await replacement.refresh(store)
       XCTAssertTrue(refreshed)
     }

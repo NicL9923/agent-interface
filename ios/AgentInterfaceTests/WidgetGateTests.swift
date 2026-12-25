@@ -110,13 +110,8 @@ import XCTest
     InstalledWidgets.present = false
     BackgroundRefresh.watchMayListen = { false }
     BackgroundRefresh.alarmsOn = { false }
-    value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"gate-\#(UUID().uuidString)","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"open","name":"Open","model":"m","shared":true,"activity":"working"},
-               {"id":"b","name":"B","model":"m","shared":true,"activity":"working"}],
-       "capabilities":{},"connection":{"connected":true}}
-      """#.utf8))
+    value.bootstrap = try minimalBootstrap(
+      user: "gate-\(UUID().uuidString)", bots: [fixtureBot("open", activity: .working), fixtureBot("b", activity: .working)])
     func reads() -> [String] {
       server.requests.compactMap { $0.url?.path }.filter { $0 == "/api/confirmations" || $0.hasSuffix("/conversation") }
     }

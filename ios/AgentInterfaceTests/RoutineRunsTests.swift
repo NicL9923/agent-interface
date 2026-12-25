@@ -212,8 +212,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    let bootJSON = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"ranch","name":"Ranch","model":"test","shared":true,"activity":"idle"}],"capabilities":{"chat":{"supported":true}},"connection":{"connected":true}}"#
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(bootJSON.utf8))
+    store.bootstrap = try minimalBootstrap(bots: [fixtureBot("ranch", model: "test")], capabilities: ["chat": Capability(supported: true)])
     store.conversation = Conversation(botId: "ranch", messages: [], earlier: 0, activity: Activity(state: .idle), files: [])
     let request = try XCTUnwrap(RoutineRunsRequest(scope: store.scope, botId: "ranch", conversation: store.conversation))
 

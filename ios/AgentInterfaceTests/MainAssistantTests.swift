@@ -42,18 +42,18 @@ import XCTest
   }
 
   func testWidgetSnapshotTreatsMainAsPinnedFirstWhilePreservingAttentionAndWorkingPriority() throws {
-    let boot = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"mom","name":"Mom","email":"m@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":["ranch"],"sections":[],"followBots":[],"mainBotId":"sage"},
-       "bots":[
-         {"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"idle","lastMessage":{"text":"Newer","at":"2026-12-01T12:05:00Z"}},
-         {"id":"sage","name":"Sage","model":"m","shared":false,"ownerId":"mom","activity":"idle","lastMessage":{"text":"Older","at":"2026-12-01T12:00:00Z"}},
-         {"id":"worker","name":"Worker","model":"m","shared":true,"activity":"working"},
-         {"id":"alert","name":"Alert","model":"m","shared":true,"activity":"waiting"},
-         {"id":"other","name":"Other","model":"m","shared":true,"activity":"idle","lastMessage":{"text":"Latest","at":"2026-12-01T12:10:00Z"}}
-       ],
-       "capabilities":{},"connection":{"connected":true}}
-      """#.utf8))
+    func said(_ text: String, _ time: String) -> LastMessage { LastMessage(text: text, at: "2026-12-01T\(time):00Z") }
+    let bots = [
+      fixtureBot("ranch", lastMessage: said("Newer", "12:05")),
+      fixtureBot("sage", shared: false, owner: "mom", lastMessage: said("Older", "12:00")),
+      fixtureBot("worker", activity: .working),
+      fixtureBot("alert", activity: .waiting),
+      fixtureBot("other", lastMessage: said("Latest", "12:10")),
+    ]
+    let boot = try minimalBootstrap(user: "mom", bots: bots) {
+      $0.preferences.favorites = ["ranch"]
+      $0.preferences.mainBotId = "sage"
+    }
     let snapshot = WidgetSnapshot(bootstrap: boot, scope: "mom", at: Date(timeIntervalSince1970: 1_800_000_000))
     let sage = try XCTUnwrap(snapshot.assistants.first { $0.id == "sage" })
     XCTAssertTrue(sage.pinned)
@@ -121,13 +121,13 @@ import XCTest
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("native.\(scope).") { UserDefaults.standard.removeObject(forKey: key) }
       }
     }
-    let base = #""presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]"#
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"main-\#(UUID().uuidString)","name":"Mom","email":"m@example.test"},"household":[],
-       "preferences":{\#(base),"mainBotId":"sage","checkIns":{"enabled":true,"everyHours":2,"timezone":"America/Chicago"}},
-       "bots":[{"id":"sage","name":"Sage","model":"m","shared":false,"ownerId":"mom","activity":"idle"}],
-       "capabilities":{"chat":{"supported":true}},"connection":{"connected":true},"csrfToken":null}
-      """#.utf8))
+    store.bootstrap = try minimalBootstrap(
+      user: "main-\(UUID().uuidString)", bots: [fixtureBot("sage", shared: false, owner: "mom")],
+      capabilities: ["chat": Capability(supported: true)]
+    ) {
+      $0.preferences.mainBotId = "sage"
+      $0.preferences.checkIns = CheckInSettings(enabled: true, everyHours: 2, timezone: "America/Chicago")
+    }
     func refused(_ work: () async throws -> Void) async -> String? {
       do { try await work(); return nil } catch { return error.localizedDescription }
     }
@@ -143,13 +143,14 @@ import XCTest
 
   private func switching(_ server: FakeServer, bots: String, channels: String = "[]") throws -> AppStore {
     let store = AppStore(); store.api = server.api()
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(##"""
-      {"user":{"id":"switch-\##(UUID().uuidString)","name":"Mom","email":"m@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[],"mainBotId":"sage",
-         "checkIns":{"enabled":true,"everyHours":3,"timezone":"America/Denver"},
-         "morningBrief":{"enabled":true,"timeOfDay":"06:45","timezone":"America/Denver"}},
-       "channels":\##(channels),"bots":[\##(bots)],"capabilities":{},"connection":{"connected":true},"csrfToken":null}
-      """##.utf8))
+    let rows = try JSONDecoder().decode([Bot].self, from: Data("[\(bots)]".utf8))
+    let topics = try JSONDecoder().decode([TopicChannel].self, from: Data(channels.utf8))
+    store.bootstrap = try minimalBootstrap(user: "switch-\(UUID().uuidString)", bots: rows) {
+      $0.preferences.mainBotId = "sage"
+      $0.preferences.checkIns = CheckInSettings(enabled: true, everyHours: 3, timezone: "America/Denver")
+      $0.preferences.morningBrief = MorningBriefSettings(enabled: true, timeOfDay: "06:45", timezone: "America/Denver")
+      $0.channels = topics
+    }
     return store
   }
   private let household = ##"""

@@ -315,8 +315,8 @@ final class ConnectionCopyTests: XCTestCase {
     value.now = { [unowned self] in self.time }
     value.outagePause = { [timers] in try await timers.pause(until: $0) }
     value.announce = { [unowned self] in self.said.append($0) }
-    let json = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"working"},{"id":"barn","name":"Barn","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":\#(connection),"csrfToken":null}"#
-    value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
+    let status = try JSONDecoder().decode(RuntimeStatus.self, from: Data(connection.utf8))
+    value.bootstrap = try minimalBootstrap(bots: [fixtureBot("ranch", activity: .working), fixtureBot("barn")]) { $0.connection = status }
     // A session in which a household read has answered with the runtime connected, unless told otherwise.
     value.bootstrapAnswered = worked
     value.everConnected = worked

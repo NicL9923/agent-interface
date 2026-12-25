@@ -434,13 +434,10 @@ import XCTest
     let value = AppStore(); value.api = server.api()
     value.retryCheckDelays = (.milliseconds(20), .milliseconds(80))
     let idempotency = box.lock.withLock { box.idempotency }
-    value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"transcript-\#(UUID().uuidString)","name":"Tester","email":"t@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"bot","name":"Bot","model":"test","shared":true,"activity":"idle"}],
-       "capabilities":{"chat":{"supported":true},"steering":{"supported":true},"idempotency":{"supported":\#(idempotency)}},
-       "connection":{"connected":true},"csrfToken":null}
-      """#.utf8))
+    let supported = Capability(supported: true)
+    value.bootstrap = try minimalBootstrap(
+      user: "transcript-\(UUID().uuidString)", bots: [fixtureBot("bot", model: "test")],
+      capabilities: ["chat": supported, "steering": supported, "idempotency": Capability(supported: idempotency)])
     value.selectedBotId = "bot"
     await value.refreshConversation()
     value.draft = Draft(text: "Keep my words", attachments: [], dirty: false, baseRevision: 1); value.draftReady = true

@@ -34,10 +34,9 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(Harness.choices(advertised, saved: nil).first { $0.id == "grok" }?.reason, "Sign in first.")
     XCTAssertEqual(Harness.label("opencode"), "opencode")
   }
-  func testBotQueueFollowsCapabilities() {
+  func testBotQueueFollowsCapabilities() throws {
     var bot = Bot(id: "ranch", name: "Ranch", model: "m", shared: true, activity: .idle)
-    let boot = Bootstrap(user: Member(id: "one", name: "One", email: "one@example.test"), household: [], preferences: Preferences(),
-      bots: [], capabilities: ["queueManagement": Capability(supported: true)], connection: RuntimeStatus(connected: true))
+    let boot = try minimalBootstrap(capabilities: ["queueManagement": Capability(supported: true)])
     XCTAssertTrue(boot.supportsQueue(bot))
     bot.harness = "codex"
     XCTAssertTrue(boot.supportsQueue(bot))

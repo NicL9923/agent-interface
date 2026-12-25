@@ -58,7 +58,7 @@ import XCTest
   /// writes nothing from it: that could drop an assistant the open app still lists, or bring one back.
   func testABackgroundReadOfACachedRosterLeavesTheSnapshotAlone() async {
     let fake = FakeServer()
-    fake.reply = .init(body: bootstrapJSON(activity: "disconnected"))
+    fake.reply = .init(body: bootstrapJSON(activity: .disconnected))
     let api = fake.api()
     let url = refreshing(with: fake) { api }
     let refreshed = await BackgroundRefresh.refreshWidgets()
@@ -68,7 +68,7 @@ import XCTest
 
   func testAReadThatFinishesAfterANewerSnapshotLeavesItAlone() async throws {
     let fake = FakeServer()
-    fake.reply = .init(body: bootstrapJSON(activity: "working"))
+    fake.reply = .init(body: bootstrapJSON(activity: .working))
     let api = fake.api()
     let url = refreshing(with: fake) { api }
     let started = Date(timeIntervalSince1970: 1_800_000_000)
@@ -95,13 +95,7 @@ import XCTest
     let fake = FakeServer { request in
       let path = request.url?.path ?? ""
       if path == "/api/bootstrap" {
-        return .init(body: """
-          {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-           "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-           "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting"},
-                   {"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"working"}],
-           "capabilities":{},"connection":{"connected":true}}
-          """)
+        return .init(body: minimalBootstrapJSON(bots: [fixtureBot("kitchen", activity: .waiting), fixtureBot("ranch", activity: .working)]))
       }
       if path == "/api/confirmations" {
         return .init(body: stub.confirmations())
@@ -154,12 +148,8 @@ import XCTest
       let path = request.url?.path ?? ""
       if path == "/api/bootstrap" {
         let currentActivity = stub.activityValue()
-        return .init(body: """
-          {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-           "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-           "bots":[{"id":"ranch","name":"Ranch","model":"m","shared":true,"activity":"\(currentActivity)"}],
-           "capabilities":{},"connection":{"connected":true}}
-          """)
+        let ranch = fixtureBot("ranch", activity: ActivityState(rawValue: currentActivity) ?? .unknown)
+        return .init(body: minimalBootstrapJSON(bots: [ranch]))
       }
       if path == "/api/confirmations" {
         return .init(body: stub.confirmations())

@@ -110,14 +110,13 @@ import XCTest
     XCTAssertFalse(WidgetSnapshotStore.write(nil, to: url))
   }
   private func bootstrap(connected: Bool = true) throws -> Bootstrap {
-    try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":["garden"],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting",
-                "avatar":{"mode":"geometric","color":"#FF9800"},"lastMessage":{"text":"Milk is low","at":"2026-10-16T12:00:00Z"}},
-               {"id":"garden","name":"Garden","model":"m","shared":false,"activity":"idle","avatar":{"mode":"portrait"}}],
-       "capabilities":{},"connection":{"connected":\(connected)}}
-      """.utf8))
+    func avatar(_ json: String) throws -> AvatarConfig { try JSONDecoder().decode(AvatarConfig.self, from: Data(json.utf8)) }
+    let milk = LastMessage(text: "Milk is low", at: "2026-10-16T12:00:00Z")
+    var kitchen = fixtureBot("kitchen", activity: .waiting, lastMessage: milk)
+    kitchen.avatar = try avatar(##"{"mode":"geometric","color":"#FF9800"}"##)
+    var garden = fixtureBot("garden", shared: false)
+    garden.avatar = try avatar(#"{"mode":"portrait"}"#)
+    return try minimalBootstrap(bots: [kitchen, garden], connected: connected) { $0.preferences.favorites = ["garden"] }
   }
   func testAppWritesSnapshotForTheAccountAndRemovesItOnSignOut() async throws {
     let url = temporarySnapshotURL()
@@ -263,12 +262,6 @@ import XCTest
     XCTAssertTrue(assistant?.needsAttention == true)
   }
 
-  private final class RecordedIndex: SpotlightIndexing {
-    var calls: [String] = []
-    func index(_ records: [SpotlightRecord]) { calls.append("index " + records.map(\.id).joined(separator: ",")) }
-    func delete(ids: [String]) { calls.append("delete " + ids.joined(separator: ",")) }
-    func deleteAll() { calls.append("deleteAll") }
-  }
   /// A roster from the server's cache can be stale either way, so an assistant it leaves out stays on the
   /// widgets, in Spotlight and Siri and among the notification pictures, and the snapshot keeps its age. A
   /// connected roster prunes them with a new snapshot, whose age a background read that began earlier never
@@ -280,7 +273,7 @@ import XCTest
     let suite = "spotlight-test-" + UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-    let index = RecordedIndex()
+    let index = RecordingSpotlight()
     store.spotlight = AssistantSpotlight(index: index, defaults: defaults)
     let root = url.deletingLastPathComponent().appendingPathComponent("senders", isDirectory: true)
     var avatars = SenderAvatars(root: root) { avatar, _ in Data((avatar.color ?? "").utf8) }
@@ -296,7 +289,7 @@ import XCTest
     var down = try bootstrap(connected: false)
     down.bots = down.bots.filter { $0.id == "garden" }
     down.bots[0].activity = .disconnected
-    index.calls = []
+    index.clear()
     store.bootstrap = down
     XCTAssertEqual(WidgetSnapshotStore.read(from: url), written.marking(unchecked: nil),
       "The widgets keep Kitchen, with the snapshot's real age, and say neither was checked")

@@ -238,11 +238,7 @@ import XCTest
     XCTAssertEqual(releases(host), [])
     // Another member signs in before the takeover answers.
     value.api = otherHost.api(); hosts.append(otherHost)
-    value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"other-\#(UUID().uuidString)","name":"Other","email":"o@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[],"capabilities":{},"connection":{"connected":true},"csrfToken":null}
-      """#.utf8))
+    value.bootstrap = try minimalBootstrap(user: "other-\(UUID().uuidString)")
     host.release("take")
     await take.value
     await leave.value

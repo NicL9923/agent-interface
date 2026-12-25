@@ -254,12 +254,7 @@ import XCTest
       if request.url?.path == "/api/routines" {
         return .init(body: routineJSON)
       }
-      return .init(body: """
-        {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-         "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-         "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"}],
-         "capabilities":{"routines":{"supported":true}},"connection":{"connected":true}}
-        """)
+      return .init(body: minimalBootstrapJSON(bots: [fixtureBot("kitchen")], capabilities: ["routines": Capability(supported: true)]))
     }
     defer { FakeExchange.remove(host: bgServer.origin.host!) }
     let bgClient = bgServer.api(token: "bg-tok")
