@@ -161,3 +161,71 @@ it("explains a runtime without integrations without attempting a connection chan
   expect(response.json().error).toContain("Integrations are unavailable");
   expect(s.integrationRequest).not.toHaveBeenCalled();
 });
+
+it("allows personal-bot owners to manage bot/owner integrations while restricting household scope to admins", async () => {
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    GOOGLE_CLIENT_ID: "fixture-client",
+    HOUSEHOLD_EMAILS: "admin@example.invalid,member@example.invalid",
+    INTEGRATION_ADMINS: "admin@example.invalid",
+  });
+  const integrationRequest = vi.fn(async (req: IntegrationRequest) =>
+    req.operation === "list"
+      ? { profile: req.profile, connections: [], canManage: true }
+      : { kind: "connected" as const, status: "approved" as const, message: "ok" },
+  );
+  const runtime = fakeRuntime({
+    close: async () => {},
+    integrationRequest,
+    listBots: async () => [
+      {
+        id: "my-bot",
+        name: "My Bot",
+        shared: false,
+        ownerId: "member",
+        model: "test",
+        activity: "idle",
+      },
+      { id: "house-bot", name: "House Bot", shared: true, model: "test", activity: "idle" },
+    ],
+  });
+  const { app, store } = await createApp(config, runtime, { background: false });
+  apps.push(app);
+  const member = signIn(store, origin, "member");
+  store.presentations.savePresentation("my-bot", { shared: false, ownerId: "member" });
+
+  const listRes = await app.inject({
+    method: "GET",
+    url: "/api/integrations?profile=my-bot",
+    headers: member,
+  });
+  expect(listRes.statusCode).toBe(200);
+  expect(listRes.json()).toMatchObject({ canManage: true, canManageHousehold: false });
+
+  const botWrite = await app.inject({
+    method: "POST",
+    url: "/api/integrations/key:openai/connect",
+    headers: member,
+    payload: { profile: "my-bot", fields: { apiKey: "sk-123" }, scope: "bot" },
+  });
+  expect(botWrite.statusCode).toBe(200);
+
+  const householdWrite = await app.inject({
+    method: "POST",
+    url: "/api/integrations/key:openai/connect",
+    headers: member,
+    payload: { profile: "my-bot", fields: { apiKey: "sk-123" }, scope: "household" },
+  });
+  expect(householdWrite.statusCode).toBe(403);
+
+  const admin = signIn(store, origin, "admin");
+  const adminHouseholdWrite = await app.inject({
+    method: "POST",
+    url: "/api/integrations/key:openai/connect",
+    headers: admin,
+    payload: { profile: "house-bot", fields: { apiKey: "sk-123" }, scope: "household" },
+  });
+  expect(adminHouseholdWrite.statusCode).toBe(200);
+});

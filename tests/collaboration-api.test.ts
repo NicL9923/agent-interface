@@ -1,16 +1,30 @@
+import { randomUUID } from "node:crypto";
 import { botFixture } from "./helpers/runtime-fixtures.js";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import { afterEach, expect, it, vi } from "vitest";
+import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import { installAuth } from "../src/server/auth.js";
+import { GroupCoordinator } from "../src/server/group-coordinator.js";
 import { Store } from "../src/server/store.js";
 import { installCollaborationRoutes } from "../src/server/collaboration.js";
+import {
+  GROUP_LIMITS,
+  isReservedGroupHandle,
+  RESERVED_GROUP_HANDLES,
+  type GroupRequest,
+  type GroupResponse,
+} from "../src/shared/collaboration.js";
+import { InvalidInput } from "../src/shared/errors.js";
+import { defaultPreferences, type Bot } from "../src/shared/types.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
 const apps: ReturnType<typeof Fastify>[] = [];
+const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 async function fixture(privateOwner = "someone-else") {
   const app = Fastify();
@@ -475,4 +489,370 @@ it("saves a room's purpose, notes and lead for anyone who can open it, with chec
   expect(saves[1].requestId).toBe(saves[2].requestId);
   expect(saves[1].requestId).toMatch(/^context:[0-9a-f]{64}$/);
   expect(saves[1].requestId).not.toContain(requestId);
+});
+
+it("returns pending confirmations in GET /api/bots/:id/conversation and channels in GET /api/bootstrap", async () => {
+  const origin = "https://app.example.invalid";
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    GOOGLE_CLIENT_ID: "fixture-client",
+    HOUSEHOLD_EMAILS: "admin@example.invalid",
+  });
+  const runtime = fakeRuntime({
+    close: async () => {},
+    status: async () => ({ connected: true }),
+    capabilities: async () =>
+      ({
+        avatarMetadata: { supported: false },
+        chat: { supported: true },
+      }) as never,
+    listBots: async () => [
+      {
+        id: "main-bot",
+        name: "Main",
+        shared: false,
+        ownerId: "admin",
+        model: "test",
+        activity: "idle",
+      },
+      {
+        id: "main-bot-taxes",
+        name: "Taxes",
+        shared: false,
+        ownerId: "admin",
+        model: "test",
+        activity: "idle",
+      },
+    ],
+    conversation: async () => ({
+      botId: "main-bot",
+      sessionId: "s1",
+      messages: [],
+      approvals: [],
+      files: [],
+      activity: { state: "idle" },
+    }),
+  });
+  const { app, store } = await createApp(config, runtime, { background: false });
+  cleanups.push(() => app.close());
+  const admin = signIn(store, origin, "admin");
+  store.presentations.savePresentation("main-bot", { shared: false, ownerId: "admin" });
+  store.presentations.savePresentation("main-bot-taxes", { shared: false, ownerId: "admin" });
+  store.personalState.savePreferences("admin", { ...defaultPreferences, mainBotId: "main-bot" });
+  store.confirmations.createPending({
+    botId: "main-bot",
+    kind: "send_email",
+    title: "Send invoice",
+    summary: "Email the monthly invoice to vendor",
+  });
+  store.channels.register({
+    botId: "main-bot-taxes",
+    parentBotId: "main-bot",
+    ownerId: "admin",
+    topic: "Taxes",
+  });
+
+  const conv = await app.inject({
+    method: "GET",
+    url: "/api/bots/main-bot/conversation",
+    headers: admin,
+  });
+  expect(conv.statusCode).toBe(200);
+  expect(conv.json().confirmations).toHaveLength(1);
+  expect(conv.json().confirmations[0].title).toBe("Send invoice");
+
+  const boot = await app.inject({
+    method: "GET",
+    url: "/api/bootstrap",
+    headers: admin,
+  });
+  expect(boot.statusCode).toBe(200);
+  expect(boot.json().channels).toHaveLength(1);
+  expect(boot.json().channels[0].topic).toBe("Taxes");
+});
+
+it("supports PATCH and DELETE /api/groups/:roomId and wakes assigned bots on POST /api/tasks with notify", async () => {
+  const origin = "https://app.example.invalid";
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    GOOGLE_CLIENT_ID: "fixture-client",
+    HOUSEHOLD_EMAILS: "admin@example.invalid",
+  });
+  const groupRequest = vi.fn(async (req: GroupRequest): Promise<GroupResponse> => {
+    if (req.operation === "state") {
+      return {
+        room: {
+          room_id: req.roomId,
+          name: "Old",
+          members: [
+            { member_id: "ranch", profile: "ranch", display_name: "Ranch" },
+            { member_id: "kitchen", profile: "kitchen", display_name: "Kitchen" },
+          ],
+          status: "active",
+          max_rounds: 4,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        canSend: true,
+      } as unknown as GroupResponse;
+    }
+    if (req.operation === "update") {
+      return {
+        room: {
+          room_id: req.roomId,
+          name: req.name ?? "Renamed",
+          members: [],
+          status: "active",
+          max_rounds: req.maxRounds ?? 4,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      } as unknown as GroupResponse;
+    }
+    if (req.operation === "archive") {
+      return { archived: true as const };
+    }
+    return { supported: true, rooms: [], canSend: true } as unknown as GroupResponse;
+  });
+  const submit = vi.fn(async () => ({
+    accepted: true,
+    sessionId: "s1",
+    requestId: "req-1",
+    status: "accepted" as const,
+  }));
+  const runtime = fakeRuntime({
+    close: async () => {},
+    groupRequest,
+    submit,
+    listBots: async () => [
+      { id: "ranch", name: "Ranch", shared: true, model: "test", activity: "idle" },
+      { id: "kitchen", name: "Kitchen", shared: true, model: "test", activity: "idle" },
+    ],
+  });
+  const { app, store } = await createApp(config, runtime, { background: false });
+  cleanups.push(() => app.close());
+  const admin = signIn(store, origin, "admin");
+
+  const patchRes = await app.inject({
+    method: "PATCH",
+    url: "/api/groups/room-1",
+    headers: admin,
+    payload: { requestId: randomUUID(), name: "Renamed", maxRounds: 6 },
+  });
+  expect(patchRes.statusCode).toBe(200);
+  expect(groupRequest).toHaveBeenCalledWith(
+    expect.objectContaining({
+      operation: "update",
+      roomId: "room-1",
+      name: "Renamed",
+      maxRounds: 6,
+    }),
+  );
+
+  const delRes = await app.inject({
+    method: "DELETE",
+    url: "/api/groups/room-1",
+    headers: admin,
+  });
+  expect(delRes.statusCode).toBe(200);
+  expect(delRes.json()).toEqual({ archived: true });
+
+  const taskRes = await app.inject({
+    method: "POST",
+    url: "/api/tasks",
+    headers: admin,
+    payload: { botId: "ranch", title: "Check fence", notify: true },
+  });
+  expect(taskRes.statusCode).toBe(200);
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("detects reserved group handles case-insensitively", () => {
+  for (const handle of [...RESERVED_GROUP_HANDLES, "ALL", "Everyone", " all "]) {
+    expect(isReservedGroupHandle(handle), handle).toBe(true);
+  }
+  expect(isReservedGroupHandle("scout")).toBe(false);
+  expect(isReservedGroupHandle("allen")).toBe(false);
+});
+
+it("enforces GROUP_LIMITS and reserved handles in NativeGroupRepository and GroupCoordinator", async () => {
+  const store = new Store(":memory:");
+  cleanups.push(() => store.close());
+  store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
+  store.managedBots.upsertCredential({
+    id: "hh-key",
+    label: "Key",
+    vendor: "openai",
+    kind: "api_key",
+    allowedHarnesses: ["codex"],
+    envVar: "OPENAI_API_KEY",
+  });
+  const addBot = (id: string) =>
+    store.managedBots.upsertManagedBot({
+      id,
+      name: id,
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "m",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      ownerId: "",
+      ownerOsUser: "",
+      shared: true,
+      credentialId: "hh-key",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+  const botIds = Array.from({ length: GROUP_LIMITS.maxMembers + 1 }, (_, i) => `bot-${i + 1}`);
+  for (const id of [...botIds, "all"]) addBot(id);
+
+  const repo = store.nativeGroups;
+
+  // 7 members exceeds GROUP_LIMITS.maxMembers (6).
+  expect(() =>
+    repo.createRoom({
+      name: "Too many",
+      leadBotId: botIds[0]!,
+      memberBotIds: botIds,
+      createdBy: "ada",
+    }),
+  ).toThrow(new RegExp(`Choose ${GROUP_LIMITS.minMembers} to ${GROUP_LIMITS.maxMembers}`));
+
+  // Reserved handle "all" is rejected.
+  expect(() =>
+    repo.createRoom({
+      name: "Reserved",
+      leadBotId: "bot-1",
+      memberBotIds: ["bot-1", "all"],
+      createdBy: "ada",
+    }),
+  ).toThrow(InvalidInput);
+
+  // 6 members succeeds.
+  const room = repo.createRoom({
+    name: "Six Pack",
+    leadBotId: botIds[0]!,
+    memberBotIds: botIds.slice(0, GROUP_LIMITS.maxMembers),
+    createdBy: "ada",
+  });
+  expect(room.memberBotIds).toHaveLength(GROUP_LIMITS.maxMembers);
+
+  // GroupCoordinator enforces GROUP_LIMITS.maxMessage (16_000) for human sends,
+  // while keeping bot replies and routine deliveries up to GROUP_LIMITS.maxStoredMessage (20_000).
+  let botReplyText = "b".repeat(GROUP_LIMITS.maxMessage + 1_500);
+  const coordinator = new GroupCoordinator({
+    repository: repo,
+    executeTurn: async () => ({ text: botReplyText }),
+  });
+  expect(() =>
+    coordinator.sendHumanMessage(room.id, {
+      userId: "ada",
+      userName: "Ada",
+      text: "x".repeat(GROUP_LIMITS.maxMessage + 1),
+    }),
+  ).toThrow(new RegExp(`1 to ${GROUP_LIMITS.maxMessage}`));
+
+  const firstTurn = coordinator.sendHumanMessage(room.id, {
+    userId: "ada",
+    userName: "Ada",
+    text: "Long report please",
+  });
+  await firstTurn.round;
+  const afterFirst = repo.listMessages(room.id);
+  expect(afterFirst.at(-1)?.text).toHaveLength(GROUP_LIMITS.maxMessage + 1_500);
+
+  botReplyText = "c".repeat(GROUP_LIMITS.maxStoredMessage + 500);
+  const secondTurn = coordinator.sendHumanMessage(room.id, {
+    userId: "ada",
+    userName: "Ada",
+    text: "Even longer report",
+  });
+  await secondTurn.round;
+  expect(repo.listMessages(room.id).at(-1)?.text).toHaveLength(GROUP_LIMITS.maxStoredMessage);
+
+  const routineKept = coordinator.deliverRoutineMessage(room.id, {
+    routineId: "r-1",
+    routineName: "Digest",
+    text: "r".repeat(GROUP_LIMITS.maxMessage + 1_500),
+  });
+  expect(routineKept.message.text).toHaveLength(GROUP_LIMITS.maxMessage + 1_500);
+
+  const routineCapped = coordinator.deliverRoutineMessage(room.id, {
+    routineId: "r-2",
+    routineName: "Digest",
+    text: "r".repeat(GROUP_LIMITS.maxStoredMessage + 500),
+  });
+  expect(routineCapped.message.text).toHaveLength(GROUP_LIMITS.maxStoredMessage);
+});
+
+it("rejects reserved handles on PATCH /api/groups/:roomId and uses assistantNotFoundError for missing bots", async () => {
+  const origin = "https://household.example.test";
+  const botsList: Bot[] = [
+    botFixture({ id: "scout", name: "Scout" }),
+    botFixture({ id: "sage", name: "Sage" }),
+    botFixture({ id: "all", name: "All" }),
+    botFixture({ id: "everyone", name: "Everyone" }),
+  ];
+  const room = {
+    room_id: "room-1",
+    name: "Porch",
+    members: [
+      { member_id: "scout", profile: "scout", handle: "scout", display_name: "Scout" },
+      { member_id: "sage", profile: "sage", handle: "sage", display_name: "Sage" },
+    ],
+  };
+  const updateCalls: GroupRequest[] = [];
+  const runtime = fakeRuntime({
+    close: async () => {},
+    listBots: async () => botsList,
+    routines: async () => [],
+    groupRequest: async (req: GroupRequest): Promise<GroupResponse> => {
+      if (req.operation === "state") return { room } as unknown as GroupResponse;
+      if (req.operation === "update") {
+        updateCalls.push(req);
+        return { room };
+      }
+      return { supported: true, canSend: true, rooms: [room] };
+    },
+  });
+  const built = await createApp(
+    loadConfig({
+      NODE_ENV: "production",
+      APP_ORIGIN: origin,
+      APP_DATABASE: ":memory:",
+      GOOGLE_CLIENT_ID: "fixture-client",
+      HOUSEHOLD_EMAILS: "ada@example.invalid,sam@example.invalid",
+    }),
+    runtime,
+  );
+  cleanups.push(() => built.app.close());
+  const headers = signIn(built.store, origin, "ada");
+
+  for (const reserved of ["all", "everyone"]) {
+    const res = await built.app.inject({
+      method: "PATCH",
+      url: "/api/groups/room-1",
+      headers,
+      payload: { requestId: randomUUID(), botIds: ["scout", reserved] },
+    });
+    expect(res.statusCode, reserved).toBe(400);
+    expect(res.json().error).toContain("non-reserved");
+  }
+
+  const missing = await built.app.inject({
+    method: "PATCH",
+    url: "/api/groups/room-1",
+    headers,
+    payload: { requestId: randomUUID(), botIds: ["scout", "ghost"] },
+  });
+  expect(missing.statusCode).toBe(404);
+  expect(missing.json()).toMatchObject({ code: "assistant_not_found" });
+  expect(updateCalls).toHaveLength(0);
 });

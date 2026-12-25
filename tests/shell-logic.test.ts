@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
-import { rankItems, scoreText, step, type PaletteItem } from "../src/app/palette";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  pinnedShortcutBots,
+  rankItems,
+  scoreText,
+  step,
+  type PaletteItem,
+} from "../src/app/palette";
 import {
   applePlatform,
   formatCombo,
@@ -12,10 +18,26 @@ import { ownPrompts, recallStep, type Recall } from "../src/app/prompt-recall";
 import { LARGE_PASTE_BYTES, largePasteFile } from "../src/app/large-paste";
 import { sortDock, type DockItem } from "../src/app/StatusDock";
 import { insertMention, matchMembers, mentionAt } from "../src/app/mentions";
-import { badgeCount, badgeTitle } from "../src/app/badge";
+import { badgeCount, badgeTitle, decisionStates } from "../src/app/badge";
 import { moveSectionEdit, togglePinEdit } from "../src/app/home-undo";
-import { defaultPreferences, type Bot, type Message, type Preferences } from "../src/shared/types";
+import { botCapability, defaultHarness, harnessChoices } from "../src/app/harness";
+import { initialPanel } from "../src/app/view";
+import { destinationOf } from "../src/app/worker-opens";
+import { usesComputer } from "../src/components/ComputerHandoffCard";
+import { NATIVE_HARNESS_KINDS } from "../src/shared/harness";
+import {
+  defaultPreferences,
+  type Bootstrap,
+  type Bot,
+  type Message,
+  type Preferences,
+} from "../src/shared/types";
 import type { GroupMember } from "../src/shared/collaboration";
+import { botFixture } from "./helpers/runtime-fixtures";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("palette ranking", () => {
   const items: PaletteItem[] = [
@@ -318,5 +340,179 @@ describe("home undo", () => {
     expect(moveSectionEdit(prefs, "y", "Why", null).message).toBe(
       "Removed Why from Around the house",
     );
+  });
+});
+
+describe("shell helpers and selectors", () => {
+  it("resolves per-bot capabilities with fallback to bootstrap and safe default", () => {
+    const boot = {
+      capabilities: {
+        steering: { supported: true },
+        chat: { supported: true },
+      },
+    } as unknown as Bootstrap;
+    const bot = {
+      capabilities: {
+        steering: { supported: false, reason: "Pi queues turns" },
+        queueManagement: { supported: true },
+      },
+    } as unknown as Bot;
+    expect(botCapability(boot, bot, "steering")).toEqual({
+      supported: false,
+      reason: "Pi queues turns",
+    });
+    expect(botCapability(boot, bot, "queueManagement")).toEqual({ supported: true });
+    expect(botCapability(boot, bot, "chat")).toEqual({ supported: true });
+    expect(botCapability(boot, undefined, "queueManagement")).toEqual({ supported: false });
+  });
+
+  it("matches computer and browser tools with and without MCP prefixes", () => {
+    expect(usesComputer("computer_use")).toBe(true);
+    expect(usesComputer("computer_click")).toBe(true);
+    expect(usesComputer("browser_navigate")).toBe(true);
+    expect(usesComputer("mcp__computer__computer_screenshot")).toBe(true);
+    expect(usesComputer("wildbots:browser_click")).toBe(true);
+    expect(usesComputer("file_read")).toBe(false);
+    expect(usesComputer("web_search")).toBe(false);
+    expect(usesComputer(undefined)).toBe(false);
+  });
+
+  it("orders pinnedShortcutBots with main assistant first even when absent from favorites and excludes nested channels", () => {
+    const bots = [
+      { id: "a", name: "Alpha", shared: false, ownerId: "u1", model: "m", activity: "idle" },
+      { id: "b", name: "Beta", shared: true, model: "m", activity: "idle" },
+      { id: "c", name: "Gamma", shared: true, model: "m", activity: "idle" },
+      { id: "t", name: "#Taxes", shared: false, ownerId: "u1", model: "m", activity: "idle" },
+    ] as Bot[];
+    const prefs = { ...defaultPreferences, mainBotId: "a", favorites: ["c", "a", "b"] };
+    expect(pinnedShortcutBots(prefs, bots).map((b) => b.id)).toEqual(["a", "c", "b"]);
+    // Main still takes slot 1 (Cmd+1) even when not in favorites.
+    const notInFavorites = { ...defaultPreferences, mainBotId: "a", favorites: ["c", "b"] };
+    expect(pinnedShortcutBots(notInFavorites, bots).map((b) => b.id)).toEqual(["a", "c", "b"]);
+    // Nested topic channels of the main assistant are excluded when channels are passed.
+    const withChannel = { ...defaultPreferences, mainBotId: "a", favorites: ["t", "c"] };
+    const channels = [
+      {
+        botId: "t",
+        parentBotId: "a",
+        ownerId: "u1",
+        topic: "Taxes",
+        name: "#Taxes",
+        description: "",
+        createdAt: "2026-12-01T12:00:00Z",
+      },
+    ];
+    expect(pinnedShortcutBots(withChannel, bots, channels).map((b) => b.id)).toEqual(["a", "c"]);
+  });
+
+  it("parses service worker open destinations for today, outputs, find, group, and bot", () => {
+    const origin = "https://app.example.invalid";
+    vi.stubGlobal("location", { origin });
+    expect(destinationOf("/?view=today")).toEqual({ view: "today" });
+    expect(destinationOf("/?view=outputs")).toEqual({ view: "outputs" });
+    expect(destinationOf("/?view=find")).toEqual({ view: "find" });
+    // A reconnect notification opens the model accounts.
+    expect(destinationOf("/?view=accounts")).toEqual({ view: "accounts" });
+    vi.stubGlobal("location", { origin, search: "?view=accounts" });
+    expect(initialPanel()).toEqual({ kind: "preferences", destination: { kind: "accounts" } });
+    vi.stubGlobal("location", { origin });
+    expect(destinationOf("/?view=group&room=room-42")).toEqual({
+      view: "group",
+      roomId: "room-42",
+    });
+    expect(destinationOf("/?bot=ranch&routine=rt-1")).toEqual({
+      botId: "ranch",
+      routineId: "rt-1",
+      messageId: undefined,
+    });
+  });
+
+  it("recalls unattributed user prompts on private assistants and ownRows", () => {
+    const messages = [
+      { id: "m1", role: "user" as const, text: "First question" },
+      { id: "m2", role: "assistant" as const, text: "Answer" },
+      { id: "m3", role: "user" as const, text: "Second question" },
+    ];
+    expect(ownPrompts(messages, "u1")).toEqual([]);
+    expect(ownPrompts(messages, "u1", { privateAssistant: true })).toEqual([
+      "Second question",
+      "First question",
+    ]);
+    expect(ownPrompts(messages, "u1", { ownRows: new Set(["m3"]) })).toEqual(["Second question"]);
+  });
+
+  it("deduplicates pasted text attachment filenames against existing draft files", () => {
+    const big = "x".repeat(LARGE_PASTE_BYTES + 10);
+    expect(largePasteFile(big, ["Pasted text.txt"])?.name).toBe("Pasted text (2).txt");
+    expect(largePasteFile(big, ["Pasted text.txt", "Pasted text (2).txt"])?.name).toBe(
+      "Pasted text (3).txt",
+    );
+  });
+
+  it("counts open-chat attention and confirmations in app badgeCount without double-counting", () => {
+    expect(decisionStates.has("waiting")).toBe(true);
+    expect(decisionStates.has("blocked")).toBe(true);
+
+    const bots = [
+      botFixture({ id: "open", activity: "working" }),
+      botFixture({ id: "waiting", activity: "waiting" }),
+    ];
+
+    // No pending decisions on open chat -> only "waiting" counts.
+    expect(badgeCount(bots, "open", {}, { botId: "open", attention: [], confirmations: [] })).toBe(
+      1,
+    );
+
+    // Pending confirmation on open chat counts even while roster activity is still "working".
+    expect(
+      badgeCount(
+        bots,
+        "open",
+        {},
+        {
+          botId: "open",
+          confirmations: [
+            {
+              id: "c1",
+              botId: "open",
+              kind: "send_email",
+              title: "Send email",
+              summary: "Send email to Sam",
+              target: "sam@example.invalid",
+              fields: [],
+              status: "pending",
+              decidedBy: null,
+              decisionNote: null,
+              createdAt: "2026-10-01T10:00:00Z",
+              decidedAt: null,
+            },
+          ],
+        },
+      ),
+    ).toBe(2);
+
+    // Pending attention on a bot already in decisionStates does NOT double-count.
+    expect(
+      badgeCount(
+        bots,
+        "waiting",
+        {},
+        {
+          botId: "waiting",
+          attention: [{ id: "a1", kind: "clarify", title: "Confirm option", detail: "Pick one" }],
+        },
+      ),
+    ).toBe(1);
+  });
+
+  it("derives harness picker choices and default harness from NATIVE_HARNESS_KINDS", () => {
+    const choices = harnessChoices([], undefined);
+    expect(choices.map((c) => c.id)).toEqual([...NATIVE_HARNESS_KINDS]);
+    expect(defaultHarness({ harnesses: [] })).toBe(NATIVE_HARNESS_KINDS[0]);
+    expect(
+      defaultHarness({
+        harnesses: [{ id: "codex", available: true }],
+      }),
+    ).toBe("codex");
   });
 });
