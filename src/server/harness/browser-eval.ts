@@ -319,6 +319,9 @@ function evaluateFillLogin(
     filledUsername = true;
   }
   if (pwInput) {
+    // Drawn as dots from here on, even if the page's "show password" control makes it a text field,
+    // so neither a screenshot nor someone watching the desktop sees a saved password.
+    pwInput.style.setProperty("-webkit-text-security", "disc", "important");
     setInputValue(pwInput, pwVal);
     filledPassword = true;
   }
