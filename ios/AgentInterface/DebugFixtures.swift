@@ -680,12 +680,12 @@
         let data = try! JSONSerialization.data(withJSONObject: ["error": "The operation could not be completed"])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
-        client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       case .signIn?:
         let data = try! JSONSerialization.data(withJSONObject: ["error": "Sign in required", "code": APIClient.sessionExpiredCode])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       default: break
+      }
       if let data = Self.uploadedPortraits[path] {
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "image/png"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
