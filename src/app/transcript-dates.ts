@@ -1,5 +1,6 @@
 import type { ReadPosition } from "../shared/api";
 import type { Message } from "../shared/types";
+import { dateFormat } from "../time";
 
 export interface TurnDateDivider {
   /** Local calendar day key in YYYY-MM-DD format. */
@@ -30,6 +31,16 @@ export interface TurnDividers {
 }
 
 const DAY_MS = 86_400_000;
+const SAME_YEAR_DAY_FORMAT: Intl.DateTimeFormatOptions = {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+};
+const PRIOR_YEAR_DAY_FORMAT: Intl.DateTimeFormatOptions = {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+};
 
 const parseTime = (value: string | number | Date | undefined): Date | undefined => {
   if (value === undefined || value === "") return undefined;
@@ -65,17 +76,9 @@ export function formatDayLabel(
   if (diff === 0) return "Today";
   if (diff === -1) return "Yesterday";
   if (date.getFullYear() === current.getFullYear()) {
-    return date.toLocaleDateString(locale, {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-    });
+    return dateFormat(locale, SAME_YEAR_DAY_FORMAT).format(date);
   }
-  return date.toLocaleDateString(locale, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
+  return dateFormat(locale, PRIOR_YEAR_DAY_FORMAT).format(date);
 }
 
 /**
