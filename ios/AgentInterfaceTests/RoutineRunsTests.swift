@@ -198,3 +198,140 @@ import XCTest
     XCTAssertEqual(placement.placements, 5)
   }
 }
+
+@MainActor final class RoutineRunsParityTests: XCTestCase {
+  private struct Vectors: Decodable {
+    struct OutcomeCase: Decodable {
+      var name: String
+      var status: String
+      var deliveryFailed: Bool
+      var failedRooms: [FailedRoom]
+      var expectedStatus: String
+      var expectedLabel: String
+      var expectedFailedRoomsText: String?
+    }
+    struct DeliveredNameCase: Decodable {
+      var name: String
+      var text: String
+      var expected: String?
+    }
+    struct WindowRun: Decodable {
+      var id: String
+      var routineId: String
+      var routineName: String
+      var startedAt: String?
+      var status: String
+    }
+    struct WindowCase: Decodable {
+      var name: String
+      var oldest: String?
+      var complete: Bool
+      var hidden: [String]
+      var expectedIds: [String]
+    }
+    struct WindowGroup: Decodable {
+      var runs: [WindowRun]
+      var cases: [WindowCase]
+    }
+    struct DeliveredRunInput: Decodable {
+      var id: String
+      var routineId: String
+      var routineName: String
+      var startedAt: String
+      var finishedAt: String?
+      var status: String
+      var failedRooms: [FailedRoom]
+    }
+    struct DeliveredMessageInput: Decodable {
+      var id: String
+      var text: String
+      var createdAt: String?
+      var origin: MessageOrigin?
+    }
+    struct DeliveredCase: Decodable {
+      var name: String
+      var runs: [DeliveredRunInput]
+      var messages: [DeliveredMessageInput]
+      var expectedDeliveredIds: [String]
+    }
+    var outcomes: [OutcomeCase]
+    var deliveredNames: [DeliveredNameCase]
+    var window: WindowGroup
+    var delivered: [DeliveredCase]
+  }
+
+  private func loadVectors() throws -> Vectors {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/routine-runs.json")
+    return try JSONDecoder().decode(Vectors.self, from: Data(contentsOf: url))
+  }
+
+  func testOutcomesMatchSharedVectors() throws {
+    let vectors = try loadVectors()
+    for item in vectors.outcomes {
+      let status = RoutineRunStatus(rawValue: item.status) ?? .unknown
+      XCTAssertEqual(status.rawValue, item.expectedStatus, item.name)
+      let entry = RoutineRun(
+        id: "id",
+        routineId: "brief",
+        routineName: "Morning brief",
+        status: status,
+        deliveryFailed: item.deliveryFailed,
+        failedRooms: item.failedRooms
+      )
+      XCTAssertEqual(RoutineRunRules.label(entry), item.expectedLabel, item.name)
+      XCTAssertEqual(RoutineRunRules.failedRoomsText(entry.failedRooms), item.expectedFailedRoomsText, item.name)
+    }
+  }
+
+  func testDeliveredNamesMatchSharedVectors() throws {
+    let vectors = try loadVectors()
+    for item in vectors.deliveredNames {
+      XCTAssertEqual(RoutineRunRules.deliveredName(item.text), item.expected, item.name)
+    }
+  }
+
+  func testWindowMatchesSharedVectors() throws {
+    let vectors = try loadVectors()
+    let runs = vectors.window.runs.map { item in
+      RoutineRun(
+        id: item.id,
+        routineId: item.routineId,
+        routineName: item.routineName,
+        startedAt: item.startedAt,
+        status: RoutineRunStatus(rawValue: item.status) ?? .unknown
+      )
+    }
+    for item in vectors.window.cases {
+      let actual = RoutineRunRules.inWindow(
+        runs,
+        oldest: item.oldest,
+        complete: item.complete,
+        hidden: Set(item.hidden)
+      ).map(\.id)
+      XCTAssertEqual(actual, item.expectedIds, item.name)
+    }
+  }
+
+  func testDeliveredRunsMatchSharedVectors() throws {
+    let vectors = try loadVectors()
+    for item in vectors.delivered {
+      let runs = item.runs.map { entry in
+        RoutineRun(
+          id: entry.id,
+          routineId: entry.routineId,
+          routineName: entry.routineName,
+          startedAt: entry.startedAt,
+          finishedAt: entry.finishedAt,
+          status: RoutineRunStatus(rawValue: entry.status) ?? .unknown,
+          failedRooms: entry.failedRooms
+        )
+      }
+      let messages = item.messages.map { msg in
+        Message(id: msg.id, role: "assistant", text: msg.text, createdAt: msg.createdAt, origin: msg.origin)
+      }
+      let claimedKeys = RoutineRunRules.delivered(runs, messages: messages)
+      let actualIds = runs.filter { claimedKeys.contains($0.key) }.map(\.id).sorted()
+      XCTAssertEqual(actualIds, item.expectedDeliveredIds.sorted(), item.name)
+    }
+  }
+}

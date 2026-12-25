@@ -127,9 +127,13 @@ enum RoutineRunRules {
     for pattern in [#"^\[Cronjob "([^\n]+)" output [—-] scheduled job"#, #"^\[Cron delivery: ([^\n\]]+)\]"#] {
       if let match = text.range(of: pattern, options: .regularExpression) {
         let head = String(text[match])
-        let name = pattern.hasPrefix(#"^\[Cronjob"#)
-          ? head.dropFirst("[Cronjob \"".count).split(separator: "\"", maxSplits: 1).first.map(String.init) ?? ""
-          : String(head.dropFirst("[Cron delivery: ".count).dropLast())
+        let name: String
+        if pattern.hasPrefix(#"^\[Cronjob"#) {
+          let body = head.dropFirst("[Cronjob \"".count)
+          name = body.range(of: "\" output ", options: .backwards).map { String(body[..<$0.lowerBound]) } ?? ""
+        } else {
+          name = String(head.dropFirst("[Cron delivery: ".count).dropLast())
+        }
         return plain(name)
       }
     }

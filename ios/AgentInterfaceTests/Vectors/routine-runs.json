@@ -1,0 +1,314 @@
+{
+  "outcomes": [
+    {
+      "name": "succeeded",
+      "status": "succeeded",
+      "deliveryFailed": false,
+      "failedRooms": [],
+      "expectedStatus": "succeeded",
+      "expectedLabel": "Succeeded",
+      "expectedFailedRoomsText": null
+    },
+    {
+      "name": "succeeded with failed delivery",
+      "status": "succeeded",
+      "deliveryFailed": true,
+      "failedRooms": [],
+      "expectedStatus": "succeeded",
+      "expectedLabel": "Finished, not delivered",
+      "expectedFailedRoomsText": null
+    },
+    {
+      "name": "succeeded with failed group posts",
+      "status": "succeeded",
+      "deliveryFailed": false,
+      "failedRooms": [
+        { "id": "kitchen", "name": "Kitchen" },
+        { "id": "", "name": "a group chat" }
+      ],
+      "expectedStatus": "succeeded",
+      "expectedLabel": "Finished, group post failed",
+      "expectedFailedRoomsText": "Couldn't post to Kitchen, a group chat."
+    },
+    {
+      "name": "failed overrides deliveryFailed label",
+      "status": "failed",
+      "deliveryFailed": true,
+      "failedRooms": [],
+      "expectedStatus": "failed",
+      "expectedLabel": "Failed",
+      "expectedFailedRoomsText": null
+    },
+    {
+      "name": "running",
+      "status": "running",
+      "deliveryFailed": false,
+      "failedRooms": [],
+      "expectedStatus": "running",
+      "expectedLabel": "Running",
+      "expectedFailedRoomsText": null
+    },
+    {
+      "name": "stopped",
+      "status": "stopped",
+      "deliveryFailed": false,
+      "failedRooms": [],
+      "expectedStatus": "stopped",
+      "expectedLabel": "Stopped",
+      "expectedFailedRoomsText": null
+    },
+    {
+      "name": "missed",
+      "status": "missed",
+      "deliveryFailed": false,
+      "failedRooms": [],
+      "expectedStatus": "missed",
+      "expectedLabel": "Didn't run",
+      "expectedFailedRoomsText": null
+    },
+    {
+      "name": "skipped",
+      "status": "skipped",
+      "deliveryFailed": false,
+      "failedRooms": [],
+      "expectedStatus": "skipped",
+      "expectedLabel": "Skipped",
+      "expectedFailedRoomsText": null
+    },
+    {
+      "name": "unknown future status",
+      "status": "queued_for_review",
+      "deliveryFailed": false,
+      "failedRooms": [],
+      "expectedStatus": "unknown",
+      "expectedLabel": "Status unknown",
+      "expectedFailedRoomsText": null
+    }
+  ],
+  "deliveredNames": [
+    {
+      "name": "cronjob em-dash prefix",
+      "text": "[Cronjob \"Morning Brief\" output — scheduled job, not the user.]\n\nRain",
+      "expected": "morning brief"
+    },
+    {
+      "name": "cronjob hyphen prefix with bot tag",
+      "text": "[Cronjob \"[bot:ranch] Morning Brief\" output - scheduled job]\nRain",
+      "expected": "morning brief"
+    },
+    {
+      "name": "cronjob name containing quotes",
+      "text": "[Cronjob \"Check \"North\" gate\" output — scheduled job, not the user.]\nShut.",
+      "expected": "check \"north\" gate"
+    },
+    {
+      "name": "cronjob bot tag and name containing quotes",
+      "text": "[Cronjob \"[bot:ranch] \"Morning\" brief\" output - scheduled job]\nOK",
+      "expected": "\"morning\" brief"
+    },
+    {
+      "name": "cron delivery prefix",
+      "text": "[Cron delivery: Morning brief]\nRain at noon",
+      "expected": "morning brief"
+    },
+    {
+      "name": "cron delivery prefix with quotes",
+      "text": "[Cron delivery: Check \"North\" gate]\nDone",
+      "expected": "check \"north\" gate"
+    },
+    {
+      "name": "plain text is not a delivery",
+      "text": "Morning brief",
+      "expected": null
+    }
+  ],
+  "window": {
+    "runs": [
+      {
+        "id": "before-edge",
+        "routineId": "brief",
+        "routineName": "Morning brief",
+        "startedAt": "2026-10-02T06:59:59.999Z",
+        "status": "succeeded"
+      },
+      {
+        "id": "at-edge",
+        "routineId": "brief",
+        "routineName": "Morning brief",
+        "startedAt": "2026-10-02T07:00:00.000Z",
+        "status": "succeeded"
+      },
+      {
+        "id": "after-edge",
+        "routineId": "cert",
+        "routineName": "Certificates",
+        "startedAt": "2026-10-02T07:00:00.001Z",
+        "status": "missed"
+      },
+      {
+        "id": "undated",
+        "routineId": "brief",
+        "routineName": "Morning brief",
+        "startedAt": null,
+        "status": "succeeded"
+      }
+    ],
+    "cases": [
+      {
+        "name": "partial window includes exact oldest edge and excludes 1ms earlier",
+        "oldest": "2026-10-02T07:00:00.000Z",
+        "complete": false,
+        "hidden": [],
+        "expectedIds": ["at-edge", "after-edge"]
+      },
+      {
+        "name": "complete history includes runs older than oldest while excluding undated",
+        "oldest": "2026-10-02T07:00:00.000Z",
+        "complete": true,
+        "hidden": [],
+        "expectedIds": ["before-edge", "at-edge", "after-edge"]
+      },
+      {
+        "name": "incomplete history with no oldest timestamp returns empty",
+        "oldest": null,
+        "complete": false,
+        "hidden": [],
+        "expectedIds": []
+      },
+      {
+        "name": "hidden routine is excluded from complete window",
+        "oldest": null,
+        "complete": true,
+        "hidden": ["cert"],
+        "expectedIds": ["before-edge", "at-edge"]
+      }
+    ]
+  },
+  "delivered": [
+    {
+      "name": "delivery window edges for legacy quoted cronjob and cron delivery prefixes",
+      "runs": [
+        {
+          "id": "quoted-exact-before",
+          "routineId": "gate",
+          "routineName": "Check \"North\" gate",
+          "startedAt": "2026-10-06T07:00:00Z",
+          "finishedAt": "2026-10-06T07:01:00Z",
+          "status": "succeeded",
+          "failedRooms": []
+        },
+        {
+          "id": "too-early",
+          "routineId": "early",
+          "routineName": "Early check",
+          "startedAt": "2026-10-06T08:00:00Z",
+          "finishedAt": "2026-10-06T08:01:00Z",
+          "status": "succeeded",
+          "failedRooms": []
+        },
+        {
+          "id": "exact-after",
+          "routineId": "after",
+          "routineName": "After check",
+          "startedAt": "2026-10-06T09:00:00Z",
+          "finishedAt": "2026-10-06T09:01:00Z",
+          "status": "succeeded",
+          "failedRooms": []
+        },
+        {
+          "id": "too-late",
+          "routineId": "late",
+          "routineName": "Late check",
+          "startedAt": "2026-10-06T10:00:00Z",
+          "finishedAt": "2026-10-06T10:01:00Z",
+          "status": "succeeded",
+          "failedRooms": []
+        },
+        {
+          "id": "group-failed",
+          "routineId": "group",
+          "routineName": "Group brief",
+          "startedAt": "2026-10-06T11:00:00Z",
+          "finishedAt": "2026-10-06T11:01:00Z",
+          "status": "succeeded",
+          "failedRooms": [{ "id": "kitchen", "name": "Kitchen" }]
+        }
+      ],
+      "messages": [
+        {
+          "id": "m1",
+          "text": "[Cronjob \"Check \"North\" gate\" output — scheduled job]\nShut.",
+          "createdAt": "2026-10-06T06:59:00Z"
+        },
+        {
+          "id": "m2",
+          "text": "[Cron delivery: Early check]\nToo early.",
+          "createdAt": "2026-10-06T07:58:59Z"
+        },
+        {
+          "id": "m3",
+          "text": "[Cron delivery: After check]\nExact after edge.",
+          "createdAt": "2026-10-06T09:31:00Z"
+        },
+        {
+          "id": "m4",
+          "text": "[Cron delivery: Late check]\nToo late.",
+          "createdAt": "2026-10-06T10:31:01Z"
+        },
+        {
+          "id": "routine-run-group-failed",
+          "text": "[Cron delivery: Group brief]\nSent to chat only.",
+          "createdAt": "2026-10-06T11:01:05Z"
+        }
+      ],
+      "expectedDeliveredIds": ["exact-after", "quoted-exact-before"]
+    },
+    {
+      "name": "canonical runId and routineId take precedence over legacy name",
+      "runs": [
+        {
+          "id": "r1",
+          "routineId": "alpha",
+          "routineName": "Renamed A",
+          "startedAt": "2026-10-06T07:00:00Z",
+          "finishedAt": "2026-10-06T07:01:00Z",
+          "status": "succeeded",
+          "failedRooms": []
+        },
+        {
+          "id": "r2",
+          "routineId": "beta",
+          "routineName": "Renamed B",
+          "startedAt": "2026-10-06T08:00:00Z",
+          "finishedAt": "2026-10-06T08:01:00Z",
+          "status": "succeeded",
+          "failedRooms": []
+        }
+      ],
+      "messages": [
+        {
+          "id": "m1",
+          "text": "Unprefixed body",
+          "createdAt": "2026-10-06T12:00:00Z",
+          "origin": {
+            "kind": "scheduled",
+            "visibility": "conversation",
+            "runId": "r1",
+            "routineId": "alpha"
+          }
+        },
+        {
+          "id": "m2",
+          "text": "Unprefixed body",
+          "createdAt": "2026-10-06T08:05:00Z",
+          "origin": {
+            "kind": "scheduled",
+            "visibility": "conversation",
+            "routineId": "beta"
+          }
+        }
+      ],
+      "expectedDeliveredIds": ["r1", "r2"]
+    }
+  ]
+}
