@@ -291,3 +291,63 @@ it("shows inline Connect buttons for disconnected Codex and Claude providers and
   );
   expect(container.querySelectorAll("details.model-provider")).toHaveLength(1);
 });
+
+it("skips models inside closed provider disclosures when navigating with ArrowDown and ArrowUp", async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    provider: "first",
+    model: "m1",
+    providers: [
+      {
+        id: "first",
+        name: "First provider",
+        authenticated: true,
+        models: [{ id: "m1", name: "First model", available: true }],
+      },
+      {
+        id: "middle",
+        name: "Middle provider",
+        authenticated: true,
+        models: [{ id: "m2", name: "Hidden middle model", available: true }],
+      },
+      {
+        id: "last",
+        name: "Last provider",
+        authenticated: true,
+        models: [{ id: "m3", name: "Last model", available: true }],
+      },
+    ],
+  });
+  await act(async () =>
+    root.render(
+      createElement(ModelSelector, {
+        value: { provider: "first", model: "m1" },
+        profile: "shared",
+        favorites: [],
+        disabled: false,
+        onChange,
+        onFavoritesSaved,
+      }),
+    ),
+  );
+  const picker = container.querySelector<HTMLDetailsElement>("details.model-picker")!;
+  picker.open = true;
+  const groups = container.querySelectorAll<HTMLDetailsElement>("details.model-provider");
+  expect(groups).toHaveLength(3);
+  // Open first and last providers; keep middle closed.
+  groups[0].open = true;
+  groups[1].open = false;
+  groups[2].open = true;
+
+  const firstChoice = button("First model");
+  const lastChoice = button("Last model");
+  firstChoice.focus();
+  await act(async () => {
+    firstChoice.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(lastChoice);
+
+  await act(async () => {
+    lastChoice.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(firstChoice);
+});

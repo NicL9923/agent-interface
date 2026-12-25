@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { AnyMock } from "./helpers/mock-of";
 import { VoiceControls } from "../src/components/VoiceControls.js";
+import { createDictation } from "../src/components/dictation";
 import { STOP_SPEECH } from "../src/shared/voice.js";
 import type { VoiceState } from "../src/shared/voice.js";
 import { mountRoot, typeInto, stubNativeDialogs } from "./ui-harness";
@@ -249,4 +250,46 @@ it("aborts a pending transcription when controls become unavailable and ignores 
     resolve({ text: "Late transcript" });
   });
   expect(transcript).not.toHaveBeenCalled();
+});
+
+it("keeps the elsewhere dictation status text steady across elapsed seconds and leaves the Stop button outside it", async () => {
+  vi.useFakeTimers();
+  const dictation = createDictation();
+  try {
+    await act(async () => {
+      await dictation.start("ranch", { name: "Ranch" });
+    });
+    await act(async () => {
+      root.render(
+        createElement(VoiceControls, {
+          botId: "kitchen",
+          dictation,
+        }),
+      );
+    });
+    const status = container.querySelector('[role="status"]')!;
+    expect(status).not.toBeNull();
+    expect(status.textContent).toBe("Dictating for Ranch");
+    expect(status.querySelector("button")).toBeNull();
+    const stopButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop dictating for Ranch"]',
+    );
+    expect(stopButton).not.toBeNull();
+    expect(status.contains(stopButton)).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(status.textContent).toBe("Dictating for Ranch");
+    expect(status.querySelector("button")).toBeNull();
+    expect(
+      container.querySelector('.voice-elsewhere [aria-hidden="true"]:not(.rounded-full)')
+        ?.textContent,
+    ).toContain("5s");
+  } finally {
+    await act(async () => {
+      dictation.dispose();
+    });
+    vi.useRealTimers();
+  }
 });

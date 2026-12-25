@@ -332,6 +332,7 @@ describe("creating an assistant", () => {
   });
   const toRole = async (name = "Ranch hand") => {
     await type(name);
+    await act(async () => button("Objects")!.click());
     await choose("Cactus");
     await act(async () => button("Next: role and model")!.click());
   };

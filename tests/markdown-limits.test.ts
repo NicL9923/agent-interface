@@ -145,6 +145,7 @@ describe("parse time stays linear", () => {
     ["unclosed declarations", "a " + fill("<!X ", 800 * KB)],
     ["unclosed CDATA sections", "a " + fill("<![CDATA[ ", 800 * KB)],
     ["repeated URL literals", fill("http://a ", 800 * KB)],
+    ["unclosed open brackets followed by links", "[".repeat(50 * KB) + fill("[a](b)", 50 * KB)],
   ];
   it.each(shapes)("%s", (_, text) => {
     const started = performance.now();
@@ -186,6 +187,10 @@ describe("parse time stays linear", () => {
     [
       "http://a http://b x_y_",
       `<p><a href="http://a" ${RTB}>http://a</a> <a href="http://b" ${RTB}>http://b</a> x_y_</p>`,
+    ],
+    [
+      "![img [a](https://x.test) [b](https://y.test)](https://z.test) [outer [inner](https://i.test)](https://o.test)",
+      `<p><a href="https://z.test" ${RTB}>Open image: img a b</a> [outer <a href="https://i.test" ${RTB}>inner</a>](<a href="https://o.test" ${RTB}>https://o.test</a>)</p>`,
     ],
   ])("still reads %j as before", (text, expected) => {
     expect(

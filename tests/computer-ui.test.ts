@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initialPanel } from "../src/app/view";
 import { ComputerPanel } from "../src/components/ComputerPanel";
+import { ComputerPeek } from "../src/components/ComputerPeek";
 import { api, ApiError, write } from "../src/client-api";
 import type { ComputerStatus } from "../src/shared/computer";
 import { button, click, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
@@ -930,5 +931,80 @@ describe("terminal confirmation", () => {
     expect(container.textContent).toContain("limited to household administrators");
     expect(ticketRequests()).toBe(0);
     expect(mocks.desktops).toHaveLength(1);
+  });
+
+  it("counts error followed by close as a single retry with the first failure message", async () => {
+    const client = await connectedTerminal();
+    await act(async () => {
+      client.dispatchEvent(new Event("error"));
+      client.close();
+    });
+    expect(container.textContent).toContain(
+      "Can't reach the terminal. Reconnecting to your shell.",
+    );
+    expect(Socket.instances).toHaveLength(1);
+    // A single RETRY_DELAY (2500 ms) must reconnect; double-counting would wait 5000 ms.
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(Socket.instances).toHaveLength(2);
+  });
+
+  it("keeps the desktop securityfailure message and single retry delay when disconnect follows", async () => {
+    const desktop = await connectedDesktop();
+    await act(async () => {
+      desktop.dispatchEvent(new Event("securityfailure"));
+      desktop.dispatchEvent(new Event("disconnect"));
+    });
+    expect(container.textContent).toContain(
+      "The desktop connection was rejected. Reconnecting in watch mode.",
+    );
+    expect(mocks.desktops).toHaveLength(1);
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(mocks.desktops).toHaveLength(2);
+  });
+});
+
+describe("ComputerPeek visibility", () => {
+  let visibility: DocumentVisibilityState;
+  const setVisibility = async (next: DocumentVisibilityState) => {
+    visibility = next;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  };
+  beforeEach(() => {
+    visibility = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+  });
+
+  it("disconnects on hide without showing reconnect and requests one new ticket on show", async () => {
+    await act(async () => {
+      root.render(createElement(ComputerPeek, { name: "Ranch Hand" }));
+    });
+    expect(mocks.desktops).toHaveLength(1);
+    const first = mocks.desktops[0];
+    // Simulate real noVNC firing disconnect synchronously inside disconnect().
+    first.disconnect.mockImplementation(() => first.dispatchEvent(new Event("disconnect")));
+    await act(async () => first.dispatchEvent(new Event("connect")));
+    expect(container.querySelector(".computer-peek")?.getAttribute("data-state")).toBe("live");
+
+    const desktopTickets = () =>
+      vi.mocked(write).mock.calls.filter(([path]) => path === "/computer/desktop").length;
+    expect(desktopTickets()).toBe(1);
+
+    await setVisibility("hidden");
+    expect(first.disconnect).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("Reconnect desktop preview");
+    expect(desktopTickets()).toBe(1);
+
+    await setVisibility("visible");
+    expect(desktopTickets()).toBe(2);
+    expect(mocks.desktops).toHaveLength(2);
+    expect(container.textContent).not.toContain("Reconnect desktop preview");
   });
 });

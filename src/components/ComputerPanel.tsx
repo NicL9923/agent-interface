@@ -128,6 +128,7 @@ function useReconnecting(
     const controller = new AbortController();
     const teardowns: Array<() => void> = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retried = false;
     cancelConnection.current = () => {
       controller.abort();
       clearTimeout(timer);
@@ -141,7 +142,8 @@ function useReconnecting(
         setError("");
       },
       retry: (message) => {
-        if (controller.signal.aborted || latest.current.canRetry?.() === false) return;
+        if (retried || controller.signal.aborted || latest.current.canRetry?.() === false) return;
+        retried = true;
         latest.current.onRetry?.();
         setError(message);
         setConnection("reconnecting");

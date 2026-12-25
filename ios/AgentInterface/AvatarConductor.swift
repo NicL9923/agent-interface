@@ -1,8 +1,9 @@
 import Foundation
 
 /// Decides which named gesture each bot plays and when, so no two bots on screen ever show the
-/// same look at once, and gives each bot its own pace for its continuous loops. It mirrors
-/// src/components/avatar-conductor.ts; AvatarMotionParityTests replays the web's household.
+/// same look at once, and gives each bot its own pace for its continuous loops. Native-only
+/// (the web client runs continuous loops without named gestures); AvatarMotionParityTests replays
+/// the recorded household fixture in `Motion/avatar-motion.json`.
 /// Time is seconds on one clock the caller supplies.
 @MainActor
 final class AvatarConductor {

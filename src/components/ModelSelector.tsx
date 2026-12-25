@@ -321,7 +321,7 @@ export function ModelSelector({
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const choices = Array.from(
       listRef.current?.querySelectorAll<HTMLButtonElement>(".model-choice:not(:disabled)") ?? [],
-    );
+    ).filter((button) => !button.closest("details:not([open])"));
     if (!choices.length) return;
     const currentIndex = choices.indexOf(document.activeElement as HTMLButtonElement);
     event.preventDefault();
