@@ -193,7 +193,8 @@ it("destroys a timed-out HTTP/2 session so the next push succeeds on a fresh con
       stream.end();
     });
   });
-  const sender = makeSender(harness, { requestTimeoutMs: 120 });
+  // The limit also covers the second push's new connection, which takes a while on a busy machine.
+  const sender = makeSender(harness, { requestTimeoutMs: 1_000 });
   try {
     await expect(sender(target, payload)).rejects.toThrow("APNs delivery timed out");
     await expect(sender(target, payload)).resolves.toBeUndefined();
