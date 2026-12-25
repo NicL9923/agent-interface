@@ -206,10 +206,8 @@ enum Defaults {
       let session = try await api.exchange(code: pkce.code(from: callback), pkce: pkce)
       token = session
       let assistants = (try? await api.personalAssistants(bearer: session)) ?? []
-      let enrollment = try await api.enroll(request, bearer: session)
-      let saved = DeviceCredential(
-        server: server.absoluteString, deviceId: enrollment.deviceId, credential: enrollment.credential, name: enrollment.name)
-      try credentials.save(saved)
+      let saved = try await MacEnrollment.enrollAndSave(
+        request: request, bearer: session, api: api, store: credentials)
       credential = saved
       credentialPending = false
       try? journal.discardUnacknowledged()

@@ -130,10 +130,15 @@ public struct HouseholdAPI: Sendable {
 
   public struct AuthConfig: Decodable { public var nativeAuthVersion: Int? }
   public struct Exchange: Decodable { public var token: String }
-  public struct Enrollment: Decodable, Equatable {
+  public struct Enrollment: Decodable, Equatable, Sendable {
     public var deviceId: String
     public var credential: String
     public var name: String
+    public init(deviceId: String, credential: String, name: String) {
+      self.deviceId = deviceId
+      self.credential = credential
+      self.name = name
+    }
   }
 
   public func requireNativeAuth() async throws {
@@ -246,16 +251,49 @@ public struct KeychainCredentialStore: CredentialStore {
   }
 
   public func save(_ credential: DeviceCredential) throws {
-    SecItemDelete(query as CFDictionary)
-    var item = query
-    item[kSecValueData as String] = try JSONEncoder().encode(credential)
-    item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    item[kSecAttrLabel as String] = "WildBots for Mac link"
-    let status = SecItemAdd(item as CFDictionary, nil)
+    let data = try JSONEncoder().encode(credential)
+    let attributes: [String: Any] = [
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+      kSecAttrLabel as String: "WildBots for Mac link",
+    ]
+    var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    if status == errSecItemNotFound {
+      var item = query
+      for (key, value) in attributes { item[key] = value }
+      status = SecItemAdd(item as CFDictionary, nil)
+    }
     guard status == errSecSuccess else {
       throw HouseholdError(message: "This Mac's link could not be saved in the Keychain (\(status)).", status: 0)
     }
   }
 
   public func delete() { SecItemDelete(query as CFDictionary) }
+}
+
+public protocol MacEnrollmentAPI: Sendable {
+  var server: URL { get }
+  func enroll(_ request: EnrollmentRequest, bearer: String) async throws -> HouseholdAPI.Enrollment
+  func unlinkSelf(_ credential: DeviceCredential) async throws
+}
+
+extension HouseholdAPI: MacEnrollmentAPI {}
+
+public enum MacEnrollment {
+  /// Enrolls this Mac and saves its credential, revoking the new server enrollment if saving fails.
+  public static func enrollAndSave(
+    request: EnrollmentRequest, bearer: String, api: MacEnrollmentAPI, store: CredentialStore
+  ) async throws -> DeviceCredential {
+    let enrollment = try await api.enroll(request, bearer: bearer)
+    let saved = DeviceCredential(
+      server: api.server.absoluteString, deviceId: enrollment.deviceId, credential: enrollment.credential,
+      name: enrollment.name)
+    do {
+      try store.save(saved)
+      return saved
+    } catch {
+      try? await api.unlinkSelf(saved)
+      throw error
+    }
+  }
 }
