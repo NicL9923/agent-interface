@@ -47,10 +47,13 @@ final class DispatcherTests: XCTestCase {
     screenshots = HeldScreenshots()
   }
 
-  func dispatcher(journal: InvocationJournal? = nil, onSnapshot: @escaping @Sendable () -> Void = {}) throws -> Dispatcher {
+  func dispatcher(
+    journal: InvocationJournal? = nil, runner: CommandRunner = CommandRunner(), onSnapshot: @escaping @Sendable () -> Void = {}
+  ) throws -> Dispatcher {
     let snapshot = LiveSnapshot(policy: policy, folders: [try box.folder()], screenLocked: false, screenPermission: .granted)
     return Dispatcher(
-      journal: journal ?? self.journal, activity: activity, environment: box.environment, screenshots: screenshots,
+      journal: journal ?? self.journal, activity: activity, environment: box.environment, runner: runner,
+      screenshots: screenshots,
       snapshot: {
         onSnapshot()
         return snapshot
@@ -353,6 +356,32 @@ final class DispatcherTests: XCTestCase {
     XCTAssertEqual(entries.last?.scheduled, true)
     XCTAssertEqual(entries.last?.assistantName, "Patch")
     XCTAssertEqual(entries.first?.note, "exit code 0")
+  }
+
+  func testStopAndWaitKillsProcessGroupThatIgnoresSIGTERM() async throws {
+    var runner = CommandRunner()
+    runner.killGrace = 10
+    let dispatcher = try dispatcher(runner: runner)
+    let pgidFile = box.granted + "/stubborn.pgid"
+    let task = Task {
+      await dispatcher.handle(
+        self.invoke("stubborn", "run", ["command": .string("trap '' TERM; echo $$ > '\(pgidFile)'; sleep 30")]))
+    }
+    try await waitUntil { self.box.read(pgidFile)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+    let pgid = try XCTUnwrap(pid_t(box.read(pgidFile)!.trimmingCharacters(in: .whitespacesAndNewlines)))
+    XCTAssertEqual(kill(-pgid, 0), 0, "process group should be alive before stopAndWait")
+
+    let started = Date()
+    await Task.detached {
+      dispatcher.stopAndWait(grace: 0.25)
+    }.value
+    let elapsed = Date().timeIntervalSince(started)
+    XCTAssertLessThan(elapsed, 2.0)
+
+    try await waitUntil(timeout: 2) {
+      kill(-pgid, 0) == -1 && errno == ESRCH
+    }
+    _ = await task.value
   }
 }
 

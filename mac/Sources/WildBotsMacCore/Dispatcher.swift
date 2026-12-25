@@ -204,7 +204,7 @@ public final class Dispatcher: @unchecked Sendable {
     }
   }
 
-  private let lock = NSLock()
+  private let lock = NSCondition()
   private var running: [String: CancellationFlag] = [:]
   private var pending: [String: PendingCancellation] = [:]
   /// Bumped by every `cancelAll`. An invocation admitted under a different value than it read
@@ -316,6 +316,28 @@ public final class Dispatcher: @unchecked Sendable {
   /// Linked again: actions may start.
   public func openAdmission() { lock.withLock { admitting = true } }
 
+  /// Quitting: closes admission, waits up to `grace` for running actions to finish, then forces
+  /// any remaining command process groups to exit with SIGKILL.
+  public func stopAndWait(grace: TimeInterval = 0.5) {
+    closeAdmission()
+    let deadline = Date().addingTimeInterval(max(0, grace))
+    lock.lock()
+    while !running.isEmpty && Date() < deadline {
+      lock.wait(until: deadline)
+    }
+    let stillRunning = !running.isEmpty
+    lock.unlock()
+    if stillRunning {
+      runner.killAllLive()
+      let killDeadline = Date().addingTimeInterval(0.5)
+      lock.lock()
+      while !running.isEmpty && Date() < killDeadline {
+        lock.wait(until: killDeadline)
+      }
+      lock.unlock()
+    }
+  }
+
   static let stoppedBeforeStart = ActionError(
     .paused, "The action did not start because assistants were paused or this Mac was unlinked.")
 
@@ -406,6 +428,7 @@ public final class Dispatcher: @unchecked Sendable {
     var outcome = await perform(request, snapshot: current, cancel: flag)
     lock.withLock {
       if running[invocation.id] === flag { running[invocation.id] = nil }
+      if running.isEmpty { lock.broadcast() }
     }
     // What a read gathered never leaves after Pause or Unlink. A write or command that already
     // finished reports what it did, because it did it.

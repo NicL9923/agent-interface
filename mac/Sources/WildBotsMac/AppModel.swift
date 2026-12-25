@@ -143,7 +143,7 @@ enum Defaults {
   }
 
   func shutdown() {
-    dispatcher.closeAdmission()
+    dispatcher.stopAndWait(grace: 0.5)
     guard let link else { return }
     let done = DispatchSemaphore(value: 0)
     Task.detached {
