@@ -5,11 +5,6 @@ export interface VoiceTranscript {
   text: string;
   provider?: string;
 }
-export interface VoiceAudio {
-  data: Buffer;
-  mime: string;
-  provider?: string;
-}
 export interface VoicePlayback {
   url: string;
   mime: string;

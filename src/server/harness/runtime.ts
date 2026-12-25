@@ -11,7 +11,8 @@ import {
   type Runtime,
   validBotId,
 } from "../../shared/types.js";
-import type { TalkSession, TalkVoice, VoiceAudio, VoiceTranscript } from "../../shared/voice.js";
+import type { TalkSession, TalkVoice, VoiceTranscript } from "../../shared/voice.js";
+import type { VoiceAudio } from "../voice.js";
 import type { HarnessFallbackConfig } from "../config.js";
 import type { FileSigner } from "../file-signer.js";
 import type { Log } from "../logging.js";

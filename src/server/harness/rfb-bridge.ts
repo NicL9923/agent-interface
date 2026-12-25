@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { createConnection, type Socket } from "node:net";
 import WebSocket, { type RawData } from "ws";
-import type { DisplayBridge } from "../../shared/computer.js";
+import type { DisplayBridge } from "../computer.js";
 import { RfbInputFilter } from "./rfb-input.js";
 
 /**

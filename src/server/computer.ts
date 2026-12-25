@@ -7,7 +7,6 @@ import type {
   ComputerAttachment,
   ComputerHandoffResult,
   ComputerStatus,
-  DisplayBridge,
 } from "../shared/computer.js";
 import { confirmationWindow, isTerminalAdmin } from "./admin-gate.js";
 import { apiRoute } from "./api-route.js";
@@ -19,6 +18,34 @@ import { safeError } from "./logging.js";
 import { assistantNotFoundError, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { rawDataText } from "./raw-data-text.js";
+
+/**
+ * Narrow display transport contract satisfied by both `ws.WebSocket` and `RfbBridge`.
+ */
+export interface DisplayBridge {
+  readonly readyState: number;
+  readonly bufferedAmount: number;
+  send(data: RawData): void;
+  send(data: RawData, options: { binary?: boolean }): void;
+  close(code?: number, data?: string | Buffer): void;
+  terminate(): void;
+  pause(): void;
+  resume(): void;
+  on(event: "open", listener: () => void): this;
+  on(event: "message", listener: (data: RawData, isBinary: boolean) => void): this;
+  on(event: "error", listener: (error: Error) => void): this;
+  on(event: "close", listener: (code: number, reason: Buffer) => void): this;
+  once(event: "open", listener: () => void): this;
+  once(event: "message", listener: (data: RawData, isBinary: boolean) => void): this;
+  once(event: "error", listener: (error: Error) => void): this;
+  once(event: "close", listener: (code: number, reason: Buffer) => void): this;
+}
+
+declare module "../shared/types.js" {
+  interface Runtime {
+    connectComputerDisplay?: (attachment: ComputerAttachment, actorId: string) => DisplayBridge;
+  }
+}
 
 type Session = { kind: "web" | "native"; hash: string; userId: string };
 type Attachment = {

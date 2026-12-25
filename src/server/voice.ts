@@ -4,7 +4,7 @@ import { z } from "zod";
 import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import { isConversationReply } from "../shared/message-origin.js";
 import type { Message, Runtime } from "../shared/types.js";
-import type { VoiceAudio, VoiceTranscript } from "../shared/voice.js";
+import type { VoiceTranscript } from "../shared/voice.js";
 import { MAX_SPOKEN_TEXT, MAX_VOICE_BYTES, VOICE_MIMES } from "../shared/voice.js";
 import { formatBytes } from "../shared/uploads.js";
 import { apiRoute } from "./api-route.js";
@@ -13,6 +13,12 @@ import { assistantNotFoundError } from "./bot-access.js";
 import { readMessage } from "./conversation-view.js";
 import { httpError } from "./http-error.js";
 import { messageIdSchema } from "./schemas.js";
+
+export interface VoiceAudio {
+  data: Buffer;
+  mime: string;
+  provider?: string;
+}
 
 type VoiceRuntime = Runtime & {
   transcribeVoice?(botId: string, input: { mime: string; data: Buffer }): Promise<VoiceTranscript>;
