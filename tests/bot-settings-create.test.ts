@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BotSettings } from "../src/BotSettings";
 import { api, write } from "../src/client-api";
 import { preparePortrait } from "../src/portrait-upload";
+import { BOT_LIMITS } from "../src/shared/limits";
 import type { Bot } from "../src/shared/types";
 import { bot, bootstrap, createBotSettingsHarness } from "./helpers/bot-settings-harness";
 import { mockOf } from "./helpers/mock-of";
@@ -374,6 +375,9 @@ describe("creating an assistant", () => {
       h.container.querySelector<HTMLTextAreaElement>("#assistant-description")!,
       "Plan easy dinners",
     );
+    expect(
+      h.container.querySelector<HTMLTextAreaElement>("#assistant-description")!.maxLength,
+    ).toBe(BOT_LIMITS.description);
     h.serveWrite("POST /bots", created);
     h.serveWrite("PUT /bots/ranch-hand/avatar");
     await toRole();
@@ -400,6 +404,28 @@ describe("creating an assistant", () => {
     // The new assistant's chat opens, rather than leaving the person where they were.
     expect(h.onCreated).toHaveBeenCalledWith("ranch-hand");
     expect(h.onSaved).toHaveBeenCalled();
+  });
+
+  it("shows a counter near the instructions limit and blocks creation when over without truncating", async () => {
+    await toRole();
+    const field = h.container.querySelector<HTMLTextAreaElement>("#assistant-instructions")!;
+    expect(field.getAttribute("maxlength")).toBeNull();
+    expect(h.container.querySelector("#assistant-instructions-limit")).toBeNull();
+
+    await typeInto(field, "a".repeat(45_000));
+    expect(h.container.querySelector("#assistant-instructions-limit")?.textContent).toBe(
+      "45,000 of 50,000 characters",
+    );
+    expect(button("Create assistant")!.disabled).toBe(false);
+
+    await typeInto(field, "a".repeat(BOT_LIMITS.instructions + 1));
+    expect(field.value.length).toBe(BOT_LIMITS.instructions + 1);
+    const note = h.container.querySelector("#assistant-instructions-limit")!;
+    expect(note.getAttribute("role")).toBe("alert");
+    expect(note.textContent).toBe(
+      "Instructions are 1 character over the 50,000 limit. Shorten the text to save.",
+    );
+    expect(button("Create assistant")!.disabled).toBe(true);
   });
 
   it("retries a failed default avatar instead of treating it as already saved", async () => {

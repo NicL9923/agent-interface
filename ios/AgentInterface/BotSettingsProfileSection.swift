@@ -87,6 +87,9 @@ extension BotSettingsView {
       TextField("What is it for?", text: $form.description,
         prompt: Text("Like planning easy dinners and keeping the shopping list").foregroundColor(Palette.muted), axis: .vertical)
         .lineLimit(2...4).accessibilityIdentifier("assistantPurpose")
+        .onChange(of: form.description) { _, value in
+          if !Utf16Limit.fits(value, SettingsLimits.description) { form.description = Utf16Limit.clip(value, to: SettingsLimits.description) }
+        }
     } header: { settingsHeader("What is it for?") }
   }
 
@@ -111,6 +114,9 @@ extension BotSettingsView {
   var descriptionSection: some View {
     Section {
       TextField("Description", text: $form.description, prompt: Text("Description").foregroundColor(Palette.muted), axis: .vertical).lineLimit(1...4)
+        .onChange(of: form.description) { _, value in
+          if !Utf16Limit.fits(value, SettingsLimits.description) { form.description = Utf16Limit.clip(value, to: SettingsLimits.description) }
+        }
     } header: { settingsHeader("Description") }
   }
 

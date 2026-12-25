@@ -44,3 +44,20 @@ export const REPLY_CARD_LIMITS = {
   note: 2_000,
   formAnswer: 4_000,
 } as const;
+
+/** Quiet until a field reaches 90% of its limit, then a counter, then an over-limit instruction. */
+export function limitMessage(
+  subject: string,
+  count: number,
+  limit: number,
+  action = "save",
+): string | null {
+  if (count > limit) {
+    const over = count - limit;
+    return `${subject} ${over.toLocaleString("en-US")} character${over === 1 ? "" : "s"} over the ${limit.toLocaleString("en-US")} limit. Shorten the text to ${action}.`;
+  }
+  if (count * 10 >= limit * 9) {
+    return `${count.toLocaleString("en-US")} of ${limit.toLocaleString("en-US")} characters`;
+  }
+  return null;
+}

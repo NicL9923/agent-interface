@@ -153,7 +153,12 @@ export function CreateBotRoleStep({
           data-settings-save
           aria-label={busy ? "Creating assistant" : "Create assistant"}
           className="primary with-progress"
-          disabled={busy || !form.model || !bootstrap.capabilities.botConfiguration.supported}
+          disabled={
+            busy ||
+            !form.model ||
+            form.instructions.length > BOT_LIMITS.instructions ||
+            !bootstrap.capabilities.botConfiguration.supported
+          }
         >
           {busy ? (
             <>
