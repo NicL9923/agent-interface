@@ -158,11 +158,10 @@ directory with `immutable` cache headers (regular files directly inside that dir
 symlinks resolving outside are refused; everything else gets an uncached 404). Missing, pruned,
 or malformed files simply disable grace (malformed files log a warning).
 
-The app gzips larger API JSON and text, but not the web client's files. Enable Caddy's
-`encode` directive for bundle compression and verify with
-`curl -sI -H 'Accept-Encoding: gzip, br' https://APP_ORIGIN/assets/NAME.js`.
-`src/server/event-stream.ts` sends `Content-Encoding: identity` on SSE streams so Caddy leaves
-them uncompressed.
+The build writes `.br` and `.gz` variants beside client bundles over 1 KB (`scripts/build-worker.mjs`),
+served via `@fastify/static` `preCompressed: true`; the app gzips API replies. Caddy passes through
+encoded responses. Verify with `curl -sI -H 'Accept-Encoding: gzip, br' https://APP_ORIGIN/assets/NAME.js`.
+SSE sends `Content-Encoding: identity`.
 
 ## Metadata egress floor
 

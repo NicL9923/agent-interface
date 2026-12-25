@@ -315,10 +315,13 @@ export async function createApp(
     const previous = previousFile
       ? readPreviousAssets(previousFile, (message) => app.log.warn(message))
       : undefined;
+    const isCompressedVariantPath = (pathname: string) => /\.(br|gz)$/i.test(pathname);
     await app.register(staticFiles, {
       root: clientRoot,
       cacheControl: true,
       maxAge: "1h",
+      preCompressed: true,
+      allowedPath: (pathName) => !isCompressedVariantPath(pathName),
       setHeaders: (reply, path) => {
         if (mustRevalidate(clientRoot, path)) reply.header("Cache-Control", "no-cache");
         else if (isHashedAsset(clientRoot, path) || isPreviousAsset(previous, path))
@@ -336,17 +339,24 @@ export async function createApp(
       reply.sendFile("native-terminal.html");
     });
     app.setNotFoundHandler((req, reply) => {
+      const pathname = req.url.split("?")[0];
       if (isApiRequest(req)) reply.code(404).send({ error: "API endpoint not found" });
+      else if (isCompressedVariantPath(pathname))
+        reply
+          .code(404)
+          .header("Cache-Control", "no-store")
+          .type("text/plain; charset=utf-8")
+          .send("Not found");
       // A bundle a release retired, asked for by a page still running that release. The shell in its
       // place would reach the page as a script it cannot run; a 404 says plainly that the file is
       // gone, and the screen offers Reload. Not kept, since a rollback can bring the file back. A missing
       // boot.js is the same: index.html loads it as a script, and without it the app reads for itself.
       // A page that opened under the release this one replaced still asks for that release's files, so a
       // hashed one the previous release holds is sent from there, as long as the tooling names that directory.
-      else if (req.url.startsWith("/assets/") || req.url.split("?")[0] === "/boot.js") {
+      else if (req.url.startsWith("/assets/") || pathname === "/boot.js") {
         const retired =
           req.method === "GET" || req.method === "HEAD"
-            ? previousAssetFile(previous, req.url.split("?")[0])
+            ? previousAssetFile(previous, pathname)
             : undefined;
         if (retired) {
           req.log.info({ file: retired.name }, "Served a retired asset from the previous release");
