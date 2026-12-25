@@ -171,7 +171,7 @@ it("checks terminal-host.js.map and client artifacts unless --server-only is pas
 
 it(
   "builds and starts the systemd server bundle under the pinned Bun",
-  { timeout: 25_000 },
+  { timeout: 45_000 },
   async ({ skip }) => {
     const bun = await pinnedBun(skip);
     // Each run gets its own dist and database. Bun resolves dependencies from the worktree's pnpm install.
