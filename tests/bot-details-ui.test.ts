@@ -205,3 +205,75 @@ it("shows conversation message count, approximate size, and Advanced session ID 
   await act(async () => copyButton.click());
   expect(writeText).toHaveBeenCalledWith("sess-abc-123");
 });
+
+it("waits until blur or Enter to save Morning brief time, restores on Escape or failure, and saves on close", async () => {
+  const onMorningBrief = vi.fn(async () => props.boot.preferences);
+  const bot = { ...props.bot, shared: false, ownerId: "one" };
+  props = {
+    ...props,
+    bot,
+    boot: {
+      ...props.boot,
+      bots: [bot],
+      capabilities: { routines: { supported: true } } as Bootstrap["capabilities"],
+      preferences: {
+        ...props.boot.preferences,
+        mainBotId: "ranch",
+        morningBrief: {
+          enabled: true,
+          timeOfDay: "07:00",
+          timezone: "America/Chicago",
+          allowUnattendedActions: false,
+        },
+      },
+    },
+    applyPreferences: vi.fn(),
+    onCheckIns: vi.fn(),
+    onMorningBrief,
+  };
+  await render();
+  const field = container.querySelector<HTMLInputElement>('input[type="time"]')!;
+  expect(field.value).toBe("07:00");
+
+  // Changing hour then minute before blur sends only one save with the settled value.
+  field.focus();
+  await typeInto(field, "08:00");
+  await typeInto(field, "08:30");
+  expect(onMorningBrief).not.toHaveBeenCalled();
+  await act(async () => field.blur());
+  expect(onMorningBrief).toHaveBeenCalledTimes(1);
+  expect(onMorningBrief).toHaveBeenCalledWith({ enabled: true, timeOfDay: "08:30" });
+
+  // Escape restores the saved value without saving.
+  await typeInto(field, "09:15");
+  await act(async () =>
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  expect(field.value).toBe("07:00");
+  expect(onMorningBrief).toHaveBeenCalledTimes(1);
+
+  // Failed save shows the saved value again beside the error and never disables the field.
+  let rejectSave!: (reason: Error) => void;
+  onMorningBrief.mockImplementationOnce(
+    () =>
+      new Promise<Preferences>((_res, rej) => {
+        rejectSave = rej;
+      }),
+  );
+  await typeInto(field, "10:45");
+  await act(async () =>
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+  );
+  expect(field.disabled).toBe(false);
+  await act(async () => rejectSave(new Error("Brief save failed")));
+  expect(field.value).toBe("07:00");
+  expect(container.textContent).toContain("Brief save failed");
+
+  // Unmounting with an unsaved valid time saves it.
+  onMorningBrief.mockClear();
+  await typeInto(field, "06:15");
+  expect(onMorningBrief).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+  expect(onMorningBrief).toHaveBeenCalledTimes(1);
+  expect(onMorningBrief).toHaveBeenCalledWith({ enabled: true, timeOfDay: "06:15" });
+});
