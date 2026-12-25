@@ -99,7 +99,16 @@ export function FindBar({
   const latest = useRef(0);
   const fetchPage = useStableCallback(
     async (q: string, ticket: number, previous?: NonNullable<typeof remote>) => {
-      if (previous) setRemote({ ...previous, loading: true });
+      setRemote((current) =>
+        previous
+          ? { ...previous, loading: true }
+          : {
+              query: q,
+              hits: [],
+              loading: true,
+              ...(current?.query === q && current.failed ? { failed: true } : {}),
+            },
+      );
       try {
         const result = await request("GET /search", {
           query: { q, botId, ...(previous?.cursor ? { cursor: previous.cursor } : {}) },
@@ -183,7 +192,9 @@ export function FindBar({
     openMessage(next.messageId, true, needle);
   };
   const remoteForQuery = remote?.query === query.trim() ? remote : null;
-  const searching = query.trim().length >= SEARCH_MIN && !remoteForQuery;
+  const searching =
+    query.trim().length >= SEARCH_MIN &&
+    (!remoteForQuery || (!!remoteForQuery.loading && !remoteForQuery.failed));
   const remoteIncomplete = remoteForQuery?.failed || remoteForQuery?.partial;
   const status = !needle
     ? ""
@@ -228,16 +239,34 @@ export function FindBar({
           go(event.shiftKey ? 1 : -1);
         }}
       />
-      {remoteForQuery?.cursor && (
+      {remoteForQuery?.failed ? (
         <button
           type="button"
           className="shrink-0 px-1 text-xs"
-          aria-label="Load older matches"
+          aria-label="Retry searching older messages"
           disabled={remoteForQuery.loading}
-          onClick={() => void fetchPage(remoteForQuery.query, ++latest.current, remoteForQuery)}
+          onClick={() =>
+            void fetchPage(
+              remoteForQuery.query,
+              ++latest.current,
+              remoteForQuery.cursor ? remoteForQuery : undefined,
+            )
+          }
         >
-          {remoteForQuery.loading ? "…" : "More"}
+          {remoteForQuery.loading ? "…" : "Retry"}
         </button>
+      ) : (
+        remoteForQuery?.cursor && (
+          <button
+            type="button"
+            className="shrink-0 px-1 text-xs"
+            aria-label="Load older matches"
+            disabled={remoteForQuery.loading}
+            onClick={() => void fetchPage(remoteForQuery.query, ++latest.current, remoteForQuery)}
+          >
+            {remoteForQuery.loading ? "…" : "More"}
+          </button>
+        )
       )}
       <span className="find-count shrink-0 text-xs whitespace-nowrap tabular-nums" role="status">
         {status}

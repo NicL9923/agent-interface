@@ -4,9 +4,15 @@ import { describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "../src/app/CommandPalette";
 import { FindBar } from "../src/app/FindBar";
 import { matchRanges, matchStaticRanges, shownMessages } from "../src/app/find-ranges";
+import { request } from "../src/client-api";
 import { defaultPreferences, type Bootstrap } from "../src/shared/types";
 import type { SavedConversation } from "../src/app/storage";
 import { advance, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
+
+vi.mock("../src/client-api", async (original) => ({
+  ...(await original<typeof import("../src/client-api")>()),
+  request: vi.fn(),
+}));
 
 const key = (element: Element, key: string, options: KeyboardEventInit = {}) =>
   act(async () => {
@@ -265,5 +271,160 @@ describe("find ranges", () => {
       m1CurrentTextNode,
       m2CurrentTextNode,
     ]);
+  });
+
+  it("retries a failed first history search and disables Retry while loading", async () => {
+    vi.useFakeTimers();
+    const scroll = document.createElement("div");
+    scroll.innerHTML =
+      '<article data-message-id="m1"><div class="message-text">Nothing here</div></article>';
+    document.body.append(scroll);
+
+    let resolveRetry!: (value: unknown) => void;
+    vi.mocked(request)
+      .mockReset()
+      .mockRejectedValueOnce(new Error("Temporary outage"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRetry = resolve;
+          }) as never,
+      );
+
+    const convo: SavedConversation = {
+      botId: "one",
+      sessionId: "sess-1",
+      messages: [{ id: "m1", role: "assistant", text: "Nothing here" }],
+      files: [],
+      activity: { state: "idle" },
+      draft: null,
+      readPosition: null,
+    };
+    const mount = mountRoot();
+    await mount.render(
+      h(FindBar, {
+        botId: "one",
+        conversation: convo,
+        scroll: { current: scroll },
+        openMessage: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    const input = mount.container.querySelector<HTMLInputElement>("input")!;
+    await typeInto(input, "barn");
+    await advance(350);
+
+    expect(mount.container.querySelector("[role=status]")?.textContent).toBe(
+      "0 loaded · older history unavailable",
+    );
+    const retry = mount.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Retry searching older messages"]',
+    )!;
+    expect(retry).not.toBeNull();
+    expect(retry.textContent).toBe("Retry");
+    expect(retry.disabled).toBe(false);
+
+    await act(async () => retry.click());
+    expect(
+      mount.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Retry searching older messages"]',
+      )?.disabled,
+    ).toBe(true);
+
+    await act(async () =>
+      resolveRetry({
+        hits: [
+          {
+            botId: "one",
+            botName: "One",
+            sessionId: "sess-1",
+            messageId: "old-1",
+            text: "Barn door locked",
+            snippet: "Barn door locked",
+          },
+        ],
+      }),
+    );
+    expect(mount.container.querySelector("[role=status]")?.textContent).toBe("1 of 1");
+    expect(
+      mount.container.querySelector('button[aria-label="Retry searching older messages"]'),
+    ).toBeNull();
+  });
+
+  it("retries a failed second history page while keeping the first page matches", async () => {
+    vi.useFakeTimers();
+    const scroll = document.createElement("div");
+    document.body.append(scroll);
+
+    vi.mocked(request)
+      .mockReset()
+      .mockResolvedValueOnce({
+        hits: [
+          {
+            botId: "one",
+            botName: "One",
+            sessionId: "sess-1",
+            messageId: "old-1",
+            text: "Barn one",
+            snippet: "Barn one",
+          },
+        ],
+        nextCursor: "page-2",
+      } as never)
+      .mockRejectedValueOnce(new Error("Page 2 failed"))
+      .mockResolvedValueOnce({
+        hits: [
+          {
+            botId: "one",
+            botName: "One",
+            sessionId: "sess-1",
+            messageId: "old-2",
+            text: "Barn two",
+            snippet: "Barn two",
+          },
+        ],
+      } as never);
+
+    const convo: SavedConversation = {
+      botId: "one",
+      sessionId: "sess-1",
+      messages: [],
+      files: [],
+      activity: { state: "idle" },
+      draft: null,
+      readPosition: null,
+    };
+    const mount = mountRoot();
+    await mount.render(
+      h(FindBar, {
+        botId: "one",
+        conversation: convo,
+        scroll: { current: scroll },
+        openMessage: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    const input = mount.container.querySelector<HTMLInputElement>("input")!;
+    await typeInto(input, "barn");
+    await advance(350);
+    expect(mount.container.querySelector("[role=status]")?.textContent).toBe("1 of 1");
+
+    const more = mount.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Load older matches"]',
+    )!;
+    await act(async () => more.click());
+    expect(mount.container.querySelector("[role=status]")?.textContent).toBe(
+      "1 of 1 (loaded only)",
+    );
+
+    const retry = mount.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Retry searching older messages"]',
+    )!;
+    expect(retry).not.toBeNull();
+    await act(async () => retry.click());
+    expect(mount.container.querySelector("[role=status]")?.textContent).toBe("1 of 2");
+    expect(vi.mocked(request).mock.calls[2]?.[1]).toMatchObject({
+      query: { q: "barn", botId: "one", cursor: "page-2" },
+    });
   });
 });
