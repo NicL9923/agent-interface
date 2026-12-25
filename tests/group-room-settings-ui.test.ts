@@ -470,3 +470,29 @@ it("asks before discarding typed text in ChannelCreateDialog on Escape, Close, a
   await click("Discard changes");
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+it("focuses Keep group when archiving and returns focus to Archive group on keep", async () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  await act(async () =>
+    root.render(
+      createElement(GroupRoomView, {
+        bootstrap: boot("simple"),
+        roomId: "room",
+        canSend: true,
+        onChanged: vi.fn(),
+        onArchived: vi.fn(),
+      }),
+    ),
+  );
+  await click("Group settings");
+  await click("Archive group");
+  expect(document.activeElement?.textContent?.trim()).toBe("Keep group");
+
+  await click("Keep group");
+  expect(document.activeElement?.textContent?.trim()).toBe("Archive group");
+});

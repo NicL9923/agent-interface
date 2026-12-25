@@ -205,6 +205,19 @@ describe("integration connections", () => {
     expect(container.querySelector('input[type="password"]')).toBeNull();
     expect(sessionStorage.length).toBe(0);
   });
+  it("returns focus to the trigger button when cancelling the integration setup form", async () => {
+    catalog.connections = [
+      connection({
+        setup: [{ key: "token", label: "Access token", kind: "secret", required: true }],
+      }),
+    ];
+    await render();
+    const trigger = button("Reconnect");
+    await click("Reconnect");
+    expect(document.activeElement?.tagName).toBe("INPUT");
+    await click("Cancel");
+    expect(document.activeElement).toBe(trigger);
+  });
   it("keeps the sign-in answer when a check that started before it lands later", async () => {
     sessionStorage.setItem("integration-flow:bot", "oauth");
     const asking = {

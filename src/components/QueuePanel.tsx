@@ -6,6 +6,7 @@ import type { Bootstrap, Bot } from "../shared/types";
 import { botCapability } from "../app/harness";
 import { chatStream, LIVE_POLL_MS, useStreamUp } from "../app/stream-health";
 import { useAction } from "../app/use-action";
+import { useConfirmFocus } from "../app/use-confirm-focus";
 import { useResource } from "../app/use-resource";
 import { QUEUE_EVENT } from "../app/use-conversation";
 import { Icon, type IconName } from "./Icon";
@@ -128,6 +129,8 @@ function LiveQueue({
   );
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const keepClearAllRef = useRef<HTMLButtonElement>(null);
+  const clearAllTriggerRef = useRef<HTMLButtonElement>(null);
   const [announcement, setAnnouncement] = useState("");
   const [prevBotId, setPrevBotId] = useState(bot.id);
   if (bot.id !== prevBotId) {
@@ -154,6 +157,7 @@ function LiveQueue({
   // Another member's private message stays theirs to change.
   const changeable = items.filter((item) => !item.restricted);
   const showingConfirmClearAll = confirmClearAll && items.length > 1 && changeable.length > 0;
+  useConfirmFocus(showingConfirmClearAll, keepClearAllRef, clearAllTriggerRef);
   // Moving an item moves its row, which can drop focus; it lands back on the same control,
   // or the other move button once that one stops applying.
   useEffect(() => {
@@ -328,6 +332,7 @@ function LiveQueue({
                           Confirm clear ({changeable.length})
                         </button>
                         <button
+                          ref={keepClearAllRef}
                           type="button"
                           className="queue-clear-keep min-h-8 rounded-full px-2.5 py-1 text-xs"
                           disabled={action.busy}
@@ -338,6 +343,7 @@ function LiveQueue({
                       </>
                     ) : (
                       <button
+                        ref={clearAllTriggerRef}
                         type="button"
                         className="queue-clear-all min-h-8 border-0 px-2 py-1 text-xs text-muted-text hover:enabled:text-danger"
                         disabled={disabled || action.busy}

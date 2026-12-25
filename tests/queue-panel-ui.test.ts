@@ -380,10 +380,12 @@ describe("changes", () => {
     await act(async () => button("Clear all").click());
     expect(button("Confirm clear (3)")).toBeDefined();
     expect(button("Keep")).toBeDefined();
+    expect(document.activeElement).toBe(button("Keep"));
 
-    // Keeping cancels confirmation without issuing requests.
+    // Keeping cancels confirmation without issuing requests and returns focus to Clear all.
     await act(async () => button("Keep").click());
     expect(button("Clear all")).toBeDefined();
+    expect(document.activeElement).toBe(button("Clear all"));
 
     await act(async () => button("Clear all").click());
     routes["DELETE /api/bots/ranch/queue/c"] = () => ({ body: { items: [item("a"), item("b")] } });

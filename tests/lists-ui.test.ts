@@ -207,3 +207,28 @@ it("starts new item IDs when a card is saved to a different list after a failure
   expect(hardwareSave![0]).toBe("/lists/h/items");
   expect(hardwareSave![1]).not.toBe(groceriesSave![1]);
 });
+
+it("moves focus to the next item, previous item, or add field after removing list items", async () => {
+  const a = item("a", "Apples");
+  const b = item("b", "Bananas");
+  const c = item("c", "Carrots");
+  lists = [groceries([a, b, c])];
+  await render();
+
+  // Remove first item -> focuses next item (Bananas).
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([b, c]) } as never);
+  await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Apples"]')!);
+  expect(row("b")!.contains(document.activeElement)).toBe(true);
+
+  // Remove last item (Carrots) -> focuses previous item (Bananas).
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([b]) } as never);
+  await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Carrots"]')!);
+  expect(row("b")!.contains(document.activeElement)).toBe(true);
+
+  // Remove the only remaining item (Bananas) -> focuses the add field.
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([]) } as never);
+  await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Bananas"]')!);
+  expect(document.activeElement).toBe(
+    container.querySelector<HTMLInputElement>('input[aria-label^="Add an item"]'),
+  );
+});

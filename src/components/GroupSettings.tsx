@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import { useAction } from "../app/use-action";
+import { useConfirmFocus } from "../app/use-confirm-focus";
 import { Dialog } from "./ui/dialog";
 import { FormMessage } from "./ui/form-message";
 import { Button } from "./ui/button";
@@ -63,6 +64,9 @@ export function GroupSettings({
   const [memberIds, setMemberIds] = useState<string[]>(initialMemberIds);
   const [maxRounds, setMaxRounds] = useState(initialMaxRounds);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const keepGroupRef = useRef<HTMLButtonElement>(null);
+  const archiveTriggerRef = useRef<HTMLButtonElement>(null);
+  useConfirmFocus(confirmArchive, keepGroupRef, archiveTriggerRef);
   const [purpose, setPurpose] = useState(context.purpose);
   const [notes, setNotes] = useState(context.notes);
   // A lead who has left the room is no choice at all.
@@ -355,12 +359,18 @@ export function GroupSettings({
                 >
                   Confirm archive
                 </button>
-                <button type="button" disabled={busy} onClick={() => setConfirmArchive(false)}>
+                <button
+                  ref={keepGroupRef}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmArchive(false)}
+                >
                   Keep group
                 </button>
               </>
             ) : (
               <button
+                ref={archiveTriggerRef}
                 type="button"
                 className="danger"
                 disabled={busy || !writable}

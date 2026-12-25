@@ -701,4 +701,22 @@ describe("ProviderAccountsPanel", () => {
     await click("Refresh", container);
     expect(api).toHaveBeenCalledWith("/provider-accounts?refresh=1");
   });
+
+  it("focuses Keep account when removing, returns to Remove on keep, and avoids body after removal", async () => {
+    vi.mocked(api).mockResolvedValue(overview);
+    await act(async () => root.render(createElement(ProviderAccountsPanel, {})));
+
+    await click("Remove", container);
+    expect(document.activeElement?.textContent?.trim()).toBe("Keep account");
+
+    await click("Keep account", container);
+    expect(document.activeElement?.textContent?.trim()).toBe("Remove");
+
+    await click("Remove", container);
+    vi.mocked(api).mockResolvedValue({ ...overview, accounts: [] });
+    vi.mocked(write).mockResolvedValueOnce({ ok: true });
+    await click("Confirm remove", container);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement?.textContent?.trim()).toContain("Refresh");
+  });
 });
