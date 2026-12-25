@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { satisfiesEngine } from "../scripts/node-engine.mjs";
 import { quietConsoleErrors, takeActWarnings } from "./act-guard";
 import { setupFastTmp } from "./helpers/fast-tmp";
+import { waitForUi } from "./ui-harness";
 
 describe("act warning guard", () => {
   it("keeps act warnings from a quieted console for the guard, and nothing else", () => {
@@ -355,5 +356,30 @@ describe("vi.waitFor defaults", () => {
         { timeout: 20, interval: 5 },
       ),
     ).rejects.toThrow("object timeout");
+  });
+});
+
+describe("waitForUi", () => {
+  it("waits past 2,500 real ms under fake timers while capping fake clock advance at 1,000 ms", async () => {
+    const realTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const prevAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    let ready = false;
+    const timer = realTimeout(() => {
+      ready = true;
+    }, 2_500);
+    try {
+      const startFake = Date.now();
+      await waitForUi(() => {
+        expect(ready).toBe(true);
+      });
+      expect(Date.now() - startFake).toBeLessThanOrEqual(1_000);
+    } finally {
+      realClearTimeout(timer);
+      vi.useRealTimers();
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevAct;
+    }
   });
 });
