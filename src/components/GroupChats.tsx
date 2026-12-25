@@ -281,7 +281,7 @@ function GroupRoomViewInner({
           partialError,
         };
       },
-      onData: ({ roomId: loadedRoomId, page, partialError }) => {
+      onData: ({ roomId: loadedRoomId, state: loadedState, page, partialError }) => {
         if (loadedRoomId !== roomId) return;
         setPartialLoadError(partialError ?? "");
         // Measure before appending so a reader above the bottom stays put.
@@ -301,6 +301,31 @@ function GroupRoomViewInner({
         } else if (previousCursor > 0 && newMessage && view && !nearEnd) {
           setAtLatest(false);
           setUnseen((count) => count + incomingMessages.length);
+        }
+        if (previousCursor > 0 && incomingMessages.length > 0) {
+          const replies = incomingMessages.filter(
+            (event) =>
+              !(
+                event.kind === "message.user" &&
+                (event.sender?.id || event.actor.id) === bootstrap.user.id
+              ),
+          );
+          if (replies.length > 0) {
+            const names = [
+              ...new Set(
+                replies.map((event) =>
+                  eventAuthor(event, loadedState.room.members, bootstrap.user.id),
+                ),
+              ),
+            ];
+            const who =
+              names.length === 1
+                ? names[0]!
+                : names.length === 2
+                  ? `${names[0]} and ${names[1]}`
+                  : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+            announce(`${who} replied`);
+          }
         }
         cursor.current = page.cursor;
         if (newMessage) changed.current();
@@ -386,15 +411,23 @@ function GroupRoomViewInner({
     const attemptKey = key;
     return action.run(
       async () => {
-        localStorage.setItem(attemptKey, JSON.stringify(input));
+        try {
+          localStorage.setItem(attemptKey, JSON.stringify(input));
+        } catch {
+          /* Restricted or full storage must not block sending with the in-memory id. */
+        }
         setPending(input);
         const response = await request("POST /groups/:roomId/messages", {
           params: { roomId },
           body: input,
         });
         if (response.accepted !== true) throw new Error("WildBots did not confirm this message.");
-        localStorage.removeItem(attemptKey);
-        localStorage.removeItem(`${attemptKey}:draft`);
+        try {
+          localStorage.removeItem(attemptKey);
+          localStorage.removeItem(`${attemptKey}:draft`);
+        } catch {
+          /* Ignore storage errors after delivery succeeded. */
+        }
         if (scope.current === attemptKey) {
           setPending(null);
           composerRef.current?.clearDraft();
@@ -472,7 +505,11 @@ function GroupRoomViewInner({
     composerRef.current?.focus();
   });
   const handleDiscardPending = useStableCallback(() => {
-    localStorage.removeItem(key);
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* Ignore unavailable storage. */
+    }
     setPending(null);
     setError("");
   });
@@ -1055,7 +1092,7 @@ const GroupTranscript = memo(function GroupTranscript({
 }: GroupTranscriptProps) {
   return (
     <>
-      {transcript.map(({ event, previous }) => {
+      {transcript.map(({ event, previous }, index) => {
         if (event.kind === "room.notice") {
           const noticeText =
             typeof event.payload.text === "string" ? event.payload.text.trim() : "";
@@ -1063,7 +1100,6 @@ const GroupTranscript = memo(function GroupTranscript({
             <p
               className="group-assignment group-notice mx-3 my-2 text-[0.8125rem] text-message-meta"
               key={event.event_id}
-              role="status"
             >
               {noticeText}
             </p>
@@ -1113,6 +1149,7 @@ const GroupTranscript = memo(function GroupTranscript({
             key={event.event_id}
             data-event-id={event.event_id}
             data-message-id={event.event_id}
+            data-settled={index < transcript.length - 10 ? "" : undefined}
             data-found={foundEventId === event.event_id ? "" : undefined}
           >
             <div

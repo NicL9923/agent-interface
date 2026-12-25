@@ -607,4 +607,81 @@ describe("GroupChats ergonomics and thread navigation", () => {
     expect(container.textContent).not.toContain("Old room message 1");
     expect(container.textContent).not.toContain("Old room message 2");
   });
+
+  it("announces new replies after initial load through one polite status region", async () => {
+    currentEvents = [
+      ...baseEvents,
+      {
+        event_id: "n1",
+        seq: 4,
+        kind: "room.notice",
+        actor: { kind: "system", id: "room-control" },
+        payload: { text: "Planner joined the group." },
+        created_at: 103,
+      },
+    ];
+    await renderGroup();
+
+    const statusRegion = () =>
+      container.querySelector<HTMLElement>('.group-panel > [role="status"]')!;
+    // Initial load does not announce old messages, and historical notices are not live regions.
+    expect(statusRegion().textContent).toBe("");
+    expect(container.querySelector(".group-notice")?.getAttribute("role")).toBeNull();
+
+    // A batch with new assistant replies announces once through the single polite region.
+    currentEvents = [
+      ...currentEvents,
+      {
+        event_id: "e5",
+        seq: 5,
+        kind: "message.member",
+        actor: { kind: "member", id: "planner" },
+        payload: { member_id: "planner", text: "Schedule updated.", thread_id: "t-feed" },
+        created_at: 104,
+      },
+      {
+        event_id: "e6",
+        seq: 6,
+        kind: "message.member",
+        actor: { kind: "member", id: "ranch" },
+        payload: { member_id: "ranch", text: "Confirmed.", thread_id: "t-feed" },
+        created_at: 105,
+      },
+    ];
+    await act(async () => vi.advanceTimersByTimeAsync(GROUP_FALLBACK_POLL_MS));
+    expect(statusRegion().textContent).toBe("Planner and Ranch hand replied");
+  });
+
+  it("still sends with an in-memory requestId when localStorage refuses writes", async () => {
+    await renderGroup();
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    });
+    try {
+      const field = container.querySelector<HTMLTextAreaElement>("#group-message")!;
+      await typeInto(field, "Check the east fence");
+      vi.mocked(write).mockRejectedValueOnce(new Error("Temporary drop"));
+      await act(async () => field.form!.requestSubmit());
+
+      expect(write).toHaveBeenCalledTimes(1);
+      const firstBody = vi.mocked(write).mock.calls[0]![1] as {
+        requestId: string;
+        text: string;
+      };
+      expect(firstBody.text).toBe("Check the east fence");
+      expect(firstBody.requestId).toBeTruthy();
+
+      // Retry reuses the same in-memory requestId and succeeds without storage.
+      vi.mocked(write).mockResolvedValueOnce({ accepted: true });
+      await click("Retry same saved message", container);
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(write).mock.calls[1]![1]).toMatchObject({
+        requestId: firstBody.requestId,
+        text: "Check the east fence",
+      });
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      setItemSpy.mockRestore();
+    }
+  });
 });

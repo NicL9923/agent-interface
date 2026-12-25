@@ -732,3 +732,10 @@
   .conversation-turn[data-settled]:not(:has(.markdown-table-copy[open])) {
   content-visibility: auto;
 }
+.group-message {
+  contain-intrinsic-size: auto 120px;
+}
+.group-transcript:not([data-find-highlights])
+  .group-message[data-settled]:not(:has(.markdown-table-copy[open])) {
+  content-visibility: auto;
+}
