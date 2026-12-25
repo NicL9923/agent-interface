@@ -1023,6 +1023,77 @@ describe("private assistant notification history", () => {
         .events.map((row) => row.id),
     ).toEqual(["old", "recent"]);
   });
+
+  it("advances frontier to the newest older visible event when only older events exist before initialSince, and keeps 0 when none are visible", () => {
+    const store = seeded();
+    store.presentations.savePresentation("family", { shared: true });
+    const since = Date.now() - 60_000;
+    // Old visible event, followed by old hidden event, followed by recent hidden event.
+    store.events.recordEvents([event("old-visible", "family")], "1");
+    const oldVisibleFrontier = store.events.latestEventFrontier();
+    store.events.recordEvents([event("old-hidden")], "2");
+    store.events.recordEvents([event("recent-hidden")], "3");
+    store.db
+      .prepare(
+        "UPDATE notification_events SET created_at=? WHERE id IN ('old-visible','old-hidden')",
+      )
+      .run(since - 10_000);
+    store.db
+      .prepare("UPDATE notification_events SET created_at=? WHERE id='recent-hidden'")
+      .run(since + 10_000);
+
+    // Member with an older visible event gets empty events, frontier at old-visible (not 0 and not floor).
+    const olderOnly = store.events.eventPage(
+      "local-two",
+      0,
+      store.events.latestEventFrontier(),
+      ["family", secret],
+      new Date(since).toISOString(),
+    );
+    expect(olderOnly).toEqual({
+      events: [],
+      frontier: String(oldVisibleFrontier),
+      hasMore: false,
+    });
+    // Saving that frontier means the next read without initialSince never replays the older history.
+    expect(
+      store.events.eventPage(
+        "local-two",
+        Number(olderOnly.frontier),
+        store.events.latestEventFrontier(),
+        ["family", secret],
+      ),
+    ).toEqual({
+      events: [],
+      frontier: String(oldVisibleFrontier),
+      hasMore: false,
+    });
+
+    // When no event is newer than initialSince at all, the older visible frontier is still returned.
+    const futureOnly = store.events.eventPage(
+      "local-two",
+      0,
+      store.events.latestEventFrontier(),
+      ["family", secret],
+      new Date(Date.now() + 60_000).toISOString(),
+    );
+    expect(futureOnly).toEqual({
+      events: [],
+      frontier: String(oldVisibleFrontier),
+      hasMore: false,
+    });
+
+    // A member with no visible events at all keeps frontier 0 even when hidden recent events exist.
+    store.presentations.savePresentation("other-shared", { shared: true });
+    const noneVisible = store.events.eventPage(
+      "local-two",
+      0,
+      store.events.latestEventFrontier(),
+      ["other-shared", secret],
+      new Date(since).toISOString(),
+    );
+    expect(noneVisible).toEqual({ events: [], frontier: "0", hasMore: false });
+  });
 });
 
 describe("private assistant saves and agent traffic", () => {

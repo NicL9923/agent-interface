@@ -228,17 +228,31 @@ export class EventRepository {
   ) {
     const receiver = this.presentation.receiver(userId, botIds);
     if (!receiver.botIds.length) return { events: [], frontier: String(frontier), hasMore: false };
-    const since = initialSince ? Date.parse(initialSince) : null;
+    const parsedSince = initialSince ? Date.parse(initialSince) : null;
+    const since = parsedSince !== null && Number.isFinite(parsedSince) ? parsedSince : null;
+    let start = frontier;
+    if (since !== null) {
+      const floor = (
+        this.db
+          .prepare(
+            "SELECT min(i.id) - 1 AS floor FROM notification_events e JOIN notification_ingestion i ON i.event_id=e.id WHERE e.created_at>=?",
+          )
+          .get(since) as { floor: number | null }
+      ).floor;
+      start = floor === null ? Math.max(frontier, upperFrontier) : Math.max(frontier, floor);
+    }
+    const botPlaceholders = receiver.botIds.map(() => "?").join(",");
     // One ordered pass over light columns: whole events are read only for the page. Sharing is
     // checked here, once per assistant, instead of per row in SQL. Past a full page the rest is
     // never read; otherwise the pass has seen every visible event and so the newest one.
     const candidates = this.db
       .prepare(`SELECT i.id,e.id AS eventId,json_extract(e.value,'$.botId') AS botId,json_extract(e.value,'$.occurredAt') AS occurredAt,e.created_at AS createdAt,json_extract(e.value,'$.quiet') AS quiet
       FROM notification_ingestion i JOIN notification_events e ON e.id=i.event_id
-      WHERE i.id>? AND i.id<=? AND json_extract(e.value,'$.botId') IN (${receiver.botIds.map(() => "?").join(",")}) ORDER BY i.id`);
+      WHERE i.id>? AND i.id<=? AND json_extract(e.value,'$.botId') IN (${botPlaceholders}) ORDER BY i.id`);
     const rows: { id: number; eventId: string }[] = [];
     let last = frontier;
-    for (const row of candidates.iterate(frontier, upperFrontier, ...receiver.botIds) as Iterable<{
+    let sawVisible = false;
+    for (const row of candidates.iterate(start, upperFrontier, ...receiver.botIds) as Iterable<{
       id: number;
       eventId: string;
       botId: string;
@@ -247,11 +261,30 @@ export class EventRepository {
       quiet: unknown;
     }>) {
       if (!receiver.mayReceive(row.botId, row.occurredAt)) continue;
+      sawVisible = true;
       last = row.id;
       if (row.quiet) continue;
       if (since !== null && !(row.createdAt >= since)) continue;
       rows.push(row);
       if (rows.length > 100) break;
+    }
+    // When skipping ahead to initialSince saw no visible event, walk back from that floor to find
+    // the newest visible older event without ever returning the floor itself (which could reveal hidden activity).
+    if (!sawVisible && start > frontier) {
+      const older = this.db
+        .prepare(`SELECT i.id,json_extract(e.value,'$.botId') AS botId,json_extract(e.value,'$.occurredAt') AS occurredAt
+        FROM notification_ingestion i JOIN notification_events e ON e.id=i.event_id
+        WHERE i.id>? AND i.id<=? AND json_extract(e.value,'$.botId') IN (${botPlaceholders}) ORDER BY i.id DESC`);
+      for (const row of older.iterate(
+        frontier,
+        Math.min(start, upperFrontier),
+        ...receiver.botIds,
+      ) as Iterable<{ id: number; botId: string; occurredAt: unknown }>) {
+        if (receiver.mayReceive(row.botId, row.occurredAt)) {
+          last = row.id;
+          break;
+        }
+      }
     }
     const hasMore = rows.length > 100;
     const page = rows.slice(0, 100);
