@@ -2387,7 +2387,7 @@ struct AvatarView: View {
   /// frozen, hidden or reduced-motion avatar draws only when something changes, so a morph it began
   /// would hold its first frame, the old shape's samples and the old color, for the second a change
   /// keeps settling.
-  static func animatesChange(
+  nonisolated static func animatesChange(
     state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool,
     motionPaused: Bool = false
   ) -> Bool {

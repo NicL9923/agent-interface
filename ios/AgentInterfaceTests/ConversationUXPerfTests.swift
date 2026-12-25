@@ -244,8 +244,8 @@ import XCTest
   func testTurnPresentationMatchesTurnDerivationsAndHandlesDuplicateMessageIds() {
     let incoming = Message(id: "in", role: "user", text: "Message from Planner: Check the gate")
     let reply = Message(id: "reply", role: "assistant", text: "The gate is shut",
-      origin: MessageOrigin(kind: "agent", visibility: "activity", name: "Planner"),
-      toolCall: ToolCall(id: "read-1", name: "read_file", status: "completed"))
+      toolCall: ToolCall(id: "read-1", name: "read_file", status: "completed"),
+      origin: MessageOrigin(kind: "agent", visibility: "activity", name: "Planner"))
     let narration = Message(id: "narr", role: "assistant", text: "Passing that along.",
       toolCall: ToolCall(id: "handoff-1", name: "message_agent", arguments: #"{"target":"Planner","message":"Done"}"#, status: "completed"))
     let subagent = Message(id: "sub", role: "tool", text: "", toolName: "delegate_task",
