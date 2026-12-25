@@ -23,29 +23,51 @@ export function useReceiptCheck(
   useEffect(() => {
     if (!requestId) return;
     let live = true,
+      inFlight = false,
       delay = firstCheck,
       timer: ReturnType<typeof setTimeout> | undefined;
     const check = async () => {
-      if (navigator.onLine !== false && document.visibilityState !== "hidden") {
-        try {
-          const result = await apiRequest("GET /submissions/:id", { params: { id: requestId } });
-          if (!live) return;
-          if (result.status !== "uncertain") {
-            settleRef.current(result);
-            return;
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        if (navigator.onLine !== false && document.visibilityState !== "hidden") {
+          try {
+            const result = await apiRequest("GET /submissions/:id", { params: { id: requestId } });
+            if (!live) return;
+            if (result.status !== "uncertain") {
+              settleRef.current(result);
+              return;
+            }
+          } catch {
+            /* Unconfirmed until a reliable receipt. */
           }
-        } catch {
-          /* Unconfirmed until a reliable receipt. */
         }
+      } finally {
+        inFlight = false;
       }
       if (!live) return;
-      timer = setTimeout(() => void check(), delay);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void check();
+      }, delay);
       delay = Math.min(delay * 2, slowestCheck);
     };
+    const wake = () => {
+      if (!live || inFlight) return;
+      if (navigator.onLine === false || document.visibilityState === "hidden") return;
+      clearTimeout(timer);
+      timer = undefined;
+      delay = firstCheck;
+      void check();
+    };
+    window.addEventListener("online", wake);
+    document.addEventListener("visibilitychange", wake);
     void check();
     return () => {
       live = false;
       clearTimeout(timer);
+      window.removeEventListener("online", wake);
+      document.removeEventListener("visibilitychange", wake);
     };
   }, [requestId, scope]);
 }

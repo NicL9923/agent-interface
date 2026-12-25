@@ -11,7 +11,7 @@ import { Composer } from "../src/app/Composer";
 import { SENDING_ROW_MS, ownSentRows, useSentEchoes } from "../src/app/sent-echo";
 import type { Draft, Pending, SavedConversation } from "../src/app/storage";
 import { request } from "../src/client-api";
-import { mountRoot } from "./ui-harness";
+import { advance, mountRoot } from "./ui-harness";
 import {
   defaultPreferences,
   type Bootstrap,
@@ -540,4 +540,60 @@ it("useSentEchoes bails out on Date.now() changes once echoes settle or turn slo
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("backs off unconfirmed submission checks at 0, 2, 6, 14, 30, 60s and checks immediately on online", async () => {
+  vi.useFakeTimers({ now: 0 });
+  const checkTimes: number[] = [];
+  vi.mocked(request).mockImplementation(async (route) => {
+    if (route === "POST /bots/:id/messages") {
+      throw new Error("Network lost");
+    }
+    if (route === "GET /submissions/:id") {
+      checkTimes.push(Date.now());
+      return { requestId: "req-1", status: "uncertain" } as never;
+    }
+    return {} as never;
+  });
+
+  let submission!: ReturnType<typeof useSubmission>;
+  function Harness() {
+    const identityEpoch = useRef(0);
+    submission = useSubmission({
+      botId: "a",
+      userId: "one",
+      identityEpoch,
+      readDraft: () => ({ botId: "a", userId: "one", text: "Hello", attachments: [] }),
+      setDraft: vi.fn(),
+      draftReady: true,
+      reviewed: false,
+      connectionLost: false,
+      setError: vi.fn(),
+    });
+    return null;
+  }
+
+  const ui = mountRoot();
+  await ui.render(createElement(Harness));
+  await act(async () => {
+    await submission.send();
+  });
+  await advance(0);
+  expect(checkTimes).toEqual([0]);
+
+  await advance(60_000);
+  expect(checkTimes).toEqual([0, 2_000, 6_000, 14_000, 30_000, 60_000]);
+
+  await advance(30_000);
+  expect(checkTimes).toEqual([0, 2_000, 6_000, 14_000, 30_000, 60_000, 90_000]);
+
+  // Waking via online checks immediately and resets the backoff delay to 2s.
+  await advance(5_000);
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+  });
+  await advance(0);
+  expect(checkTimes.at(-1)).toBe(95_000);
+  await advance(2_000);
+  expect(checkTimes.at(-1)).toBe(97_000);
 });
