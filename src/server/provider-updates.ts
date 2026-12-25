@@ -27,6 +27,7 @@ const CODEX_NPM_LATEST_URL = "https://registry.npmjs.org/@openai/codex/latest";
 const CODEX_RELEASES_BASE = "https://github.com/openai/codex/releases/download";
 const PI_NPM_LATEST_URL = "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest";
 const CHECK_CACHE_TTL_MS = 15 * 60_000;
+const CHECK_FAILURE_RETRY_MS = 60_000;
 const CHECK_TIMEOUT_MS = 4_000;
 const UPDATE_TIMEOUT_MS = 180_000;
 /**
@@ -492,7 +493,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
 
   const latestCache = new Map<
     NativeHarnessKind,
-    { at: number; latestVersion: string | null; manifest?: AntigravityManifest }
+    { expiresAt: number; latestVersion: string | null; manifest?: AntigravityManifest }
   >();
   const states = new Map<
     NativeHarnessKind,
@@ -510,7 +511,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
     force = false,
   ): Promise<{ latestVersion: string | null; manifest?: AntigravityManifest }> {
     const cached = latestCache.get(harness);
-    if (!force && cached && now() - cached.at < CHECK_CACHE_TTL_MS) {
+    if (!force && cached && now() < cached.expiresAt) {
       return { latestVersion: cached.latestVersion, manifest: cached.manifest };
     }
     let latestVersion: string | null = null;
@@ -584,11 +585,30 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
         }
       }
     } catch {
-      // Keep previous cached version if a transient check fails.
-      if (cached) return { latestVersion: cached.latestVersion, manifest: cached.manifest };
+      latestVersion = null;
+      manifest = undefined;
     }
-    latestCache.set(harness, { at: now(), latestVersion, manifest });
-    return { latestVersion, manifest };
+    if (latestVersion) {
+      latestCache.set(harness, {
+        expiresAt: now() + CHECK_CACHE_TTL_MS,
+        latestVersion,
+        manifest,
+      });
+      return { latestVersion, manifest };
+    }
+    if (cached?.latestVersion) {
+      latestCache.set(harness, {
+        expiresAt: now() + CHECK_FAILURE_RETRY_MS,
+        latestVersion: cached.latestVersion,
+        manifest: cached.manifest,
+      });
+      return { latestVersion: cached.latestVersion, manifest: cached.manifest };
+    }
+    latestCache.set(harness, {
+      expiresAt: now() + CHECK_FAILURE_RETRY_MS,
+      latestVersion: null,
+    });
+    return { latestVersion: null };
   }
 
   async function executeUpdate(

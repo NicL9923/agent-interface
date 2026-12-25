@@ -605,4 +605,74 @@ describe("provider CLI updates", () => {
     expect(readlinkSync(link)).toBe(oldBin);
     expect((await updater.inspect("antigravity", "1.5.16")).state).toBe("failed");
   });
+
+  it("keeps the previous latest version on failed checks and retries after a short delay", async () => {
+    let clock = 1_000_000;
+    const responses = [
+      () => new Response("2.1.335\n", { status: 200 }),
+      () => new Response("unavailable", { status: 503 }),
+      () => new Response("2.1.340\n", { status: 200 }),
+    ];
+    let fetches = 0;
+    const updater = createProviderUpdater({
+      now: () => clock,
+      resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
+      fetchImpl: (async () => {
+        const next = responses[fetches];
+        fetches += 1;
+        if (!next) throw new Error("unexpected extra fetch");
+        return next();
+      }) as typeof fetch,
+    });
+
+    const first = await updater.inspect("claude-code", "2.1.330");
+    expect(first.latestVersion).toBe("2.1.335");
+    expect(first.updateAvailable).toBe(true);
+    expect(fetches).toBe(1);
+
+    // After cache expiry, a 503 keeps the known version instead of clearing it.
+    clock += 16 * 60_000;
+    const duringOutage = await updater.inspect("claude-code", "2.1.330");
+    expect(duringOutage.latestVersion).toBe("2.1.335");
+    expect(duringOutage.updateAvailable).toBe(true);
+    expect(fetches).toBe(2);
+
+    // Within the short retry delay, no extra request is sent.
+    clock += 30_000;
+    const throttled = await updater.inspect("claude-code", "2.1.330");
+    expect(throttled.latestVersion).toBe("2.1.335");
+    expect(fetches).toBe(2);
+
+    // Once the short retry delay elapses (far sooner than 15 minutes), it checks again.
+    clock += 31_000;
+    const recovered = await updater.inspect("claude-code", "2.1.330");
+    expect(recovered.latestVersion).toBe("2.1.340");
+    expect(recovered.updateAvailable).toBe(true);
+    expect(fetches).toBe(3);
+
+    // When there was no previous version, a failed check also retries after the short delay.
+    let missClock = 2_000_000;
+    let missFetches = 0;
+    const coldUpdater = createProviderUpdater({
+      now: () => missClock,
+      resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
+      fetchImpl: (async () => {
+        missFetches += 1;
+        return missFetches === 1
+          ? new Response("unavailable", { status: 503 })
+          : new Response("2.1.335\n", { status: 200 });
+      }) as typeof fetch,
+    });
+
+    expect((await coldUpdater.inspect("claude-code", "2.1.330")).latestVersion).toBeUndefined();
+    expect(missFetches).toBe(1);
+
+    missClock += 30_000;
+    expect((await coldUpdater.inspect("claude-code", "2.1.330")).latestVersion).toBeUndefined();
+    expect(missFetches).toBe(1);
+
+    missClock += 31_000;
+    expect((await coldUpdater.inspect("claude-code", "2.1.330")).latestVersion).toBe("2.1.335");
+    expect(missFetches).toBe(2);
+  });
 });
