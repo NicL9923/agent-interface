@@ -23,7 +23,7 @@ const json = (body: unknown, status = 200) =>
   });
 
 /** A tool server with its own sign-in, as the server would reach it over the network. */
-function toolServer() {
+function toolServer(metadata: Record<string, unknown>) {
   const exchanged: string[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     if (url === `${provider}/mcp`)
@@ -37,6 +37,7 @@ function toolServer() {
         token_endpoint: `${provider}/token`,
         registration_endpoint: `${provider}/register`,
         code_challenge_methods_supported: ["S256"],
+        ...metadata,
       });
     if (url === `${provider}/register`) return json({ client_id: "fixture-client" }, 201);
     if (url === `${provider}/token`) {
@@ -48,7 +49,7 @@ function toolServer() {
   return { exchanged, fetchImpl };
 }
 
-async function setup() {
+async function setup(metadata: Record<string, unknown> = {}) {
   const store = new Store(":memory:");
   store.managedBots.upsertCredential({
     id: "cred",
@@ -79,7 +80,7 @@ async function setup() {
       createdAt: 1,
       updatedAt: 1,
     });
-  const { exchanged, fetchImpl } = toolServer();
+  const { exchanged, fetchImpl } = toolServer(metadata);
   const integrations = createNativeIntegrationsHandler({
     store,
     env: {},
@@ -201,4 +202,26 @@ it("shows an app from before that return how to finish by hand", async () => {
   expect(page.body).toContain("copy this page's address");
   expect(await s.status(flow)).toBe("pending");
   expect(await s.paste(flow, origin + returned, s.native)).toBe("approved");
+});
+
+it.each([
+  ["another provider's name", {}, "&iss=https%3A%2F%2Fother.example.test", "error"],
+  [
+    "no name when it promised one",
+    { authorization_response_iss_parameter_supported: true },
+    "",
+    "error",
+  ],
+  [
+    "its own name",
+    { authorization_response_iss_parameter_supported: true },
+    `&iss=${encodeURIComponent(provider)}`,
+    "approved",
+  ],
+])("checks who answered a sign-in: %s", async (_, metadata, suffix, expected) => {
+  const s = await setup(metadata);
+  const { flow, cookie, returned } = await s.start(s.web);
+  await s.app.inject({ url: returned + suffix, cookies: { [cookie!.name]: cookie!.value } });
+  expect(await s.status(flow)).toBe(expected);
+  expect(s.exchanged).toEqual(expected === "approved" ? ["fixture-code"] : []);
 });

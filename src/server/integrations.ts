@@ -276,6 +276,7 @@ export async function installIntegrationsRoutes(
       .object({
         state: z.string().min(20).max(200),
         code: z.string().max(10000).optional(),
+        iss: z.string().max(2048).optional(),
         error: z.string().max(200).optional(),
         error_description: z.string().max(1000).optional(),
       })

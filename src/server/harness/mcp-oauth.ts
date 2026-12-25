@@ -45,6 +45,8 @@ export interface PendingOAuthFlow {
   scope: SecretScope;
   expectedRecordRevision: string;
   oauth: StoredMcpOAuth;
+  /** The provider said every answer names its issuer (RFC 9207), so one that does not is refused. */
+  answersNameIssuer: boolean;
   codeVerifier: string;
   signInReturn: IntegrationSignInReturn;
   authUrl: string;
@@ -136,7 +138,7 @@ export async function discoverMcpOAuth(
   existingOAuth?: StoredMcpOAuth,
   requestedScopes?: string,
   staticClient?: StaticOAuthClient,
-): Promise<StoredMcpOAuth> {
+): Promise<{ oauth: StoredMcpOAuth; answersNameIssuer: boolean }> {
   const safeMcpUrl = validateMcpServerUrl(mcpUrl, { requireHttpsUnlessLoopback: true });
   const parsedMcp = new URL(safeMcpUrl);
   const canonicalMcp = canonicalResourceUrl(safeMcpUrl);
@@ -375,15 +377,18 @@ export async function discoverMcpOAuth(
   }
 
   return {
-    authorizationEndpoint,
-    tokenEndpoint,
-    ...(registrationEndpoint ? { registrationEndpoint } : {}),
-    issuer,
-    resource,
-    clientId,
-    ...(clientSecret ? { clientSecret } : {}),
-    redirectUri,
-    ...(scope ? { scope } : {}),
+    oauth: {
+      authorizationEndpoint,
+      tokenEndpoint,
+      ...(registrationEndpoint ? { registrationEndpoint } : {}),
+      issuer,
+      resource,
+      clientId,
+      ...(clientSecret ? { clientSecret } : {}),
+      redirectUri,
+      ...(scope ? { scope } : {}),
+    },
+    answersNameIssuer: authMeta.authorization_response_iss_parameter_supported === true,
   };
 }
 
@@ -476,7 +481,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     });
     const baselineExisting = existing ? mcpStore.getVersioned(scope, existing.name) : undefined;
     const initialRevision = baselineExisting?.recordRevision;
-    const oauth = await discoverMcpOAuth(
+    const { oauth, answersNameIssuer } = await discoverMcpOAuth(
       outboundFetch,
       url,
       validRedirect,
@@ -545,6 +550,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       scope,
       expectedRecordRevision,
       oauth,
+      answersNameIssuer,
       codeVerifier,
       signInReturn,
       authUrl: authUrl.toString(),
@@ -639,6 +645,19 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     if (nowMs() > flow.expiresAtMs || flow.status !== "pending") {
       flow.status = "expired";
       flow.message = "This browser sign-in expired. Start Connect again.";
+      return toFlowResponse(flow);
+    }
+
+    // RFC 9207: the code may only go to the provider that issued it.
+    const answeredBy = callbackUrl.searchParams.get("iss");
+    if (
+      answeredBy === null
+        ? flow.answersNameIssuer
+        : answeredBy.replace(/\/+$/, "") !== flow.oauth.issuer
+    ) {
+      flow.status = "error";
+      flow.settledKind = "instructions";
+      flow.message = "The answer came from a different sign-in provider, so nothing was connected.";
       return toFlowResponse(flow);
     }
 
