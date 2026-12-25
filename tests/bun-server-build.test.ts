@@ -276,7 +276,7 @@ it(
         child.once("error", (error) => (output += error.message));
         child.once("close", (code, signal) => resolve([code, signal]));
       });
-      const watchdog = setTimeout(() => child.kill("SIGKILL"), 10_000);
+      const watchdog = setTimeout(() => child.kill("SIGKILL"), 25_000);
       try {
         await expect
           .poll(
@@ -286,7 +286,8 @@ it(
               });
               return response.json();
             },
-            { timeout: 5_000 },
+            // A guard against a hang, not a speed rule: a busy machine can take seconds to start Bun.
+            { timeout: 20_000 },
           )
           .toEqual({ ok: true });
         child.kill("SIGTERM");
