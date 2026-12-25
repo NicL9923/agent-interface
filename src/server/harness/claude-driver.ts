@@ -13,8 +13,8 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chown, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir, userInfo } from "node:os";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
@@ -40,7 +40,6 @@ import {
   saysSignedOut,
 } from "./driver.js";
 import {
-  assertValidOsUsername,
   createCrossUserStagingDir,
   filterHarnessEnv,
   grantStagingFileReadAcl,
@@ -427,13 +426,6 @@ interface LaunchContext {
   allowUserSwitch: boolean;
 }
 
-interface LaunchUser {
-  name: string;
-  uid: number;
-  gid: number;
-  home: string;
-}
-
 interface PendingQuestion {
   input: Record<string, unknown>;
   /** HarnessQuestion id → the question text Claude keys its answers by. */
@@ -470,17 +462,14 @@ async function openClaudeSession(
   const uid = ctx.getuid();
   const osUser = spec.osUser?.trim() || undefined;
   // Claude Code refuses bypassPermissions as root, so fail before spawning with a clear reason.
-  if (spec.fullPermissions && uid === 0 && (!osUser || osUser === "root")) {
+  if (spec.fullPermissions && uid === 0) {
     throw new Error(
-      "Claude Code refuses full permissions (bypassPermissions) when running as root. Set a non-root osUser for this bot.",
+      "Claude Code refuses full permissions (bypassPermissions) when running as root.",
     );
   }
-  const sudoUser = uid !== 0 && ctx.allowUserSwitch ? otherHarnessUser(osUser) : undefined;
-  const launchUser = sudoUser ? undefined : await resolveLaunchUser(osUser, uid);
-  if (spec.fullPermissions && uid === 0 && launchUser?.uid === 0) {
-    throw new Error(
-      `Claude Code refuses full permissions (bypassPermissions) when running as root, and osUser "${osUser}" is uid 0.`,
-    );
+  const sudoUser = otherHarnessUser(osUser);
+  if (sudoUser && !ctx.allowUserSwitch) {
+    throw new Error("Claude Code must be launched by the session's Unix account");
   }
 
   let tempDir: string | undefined;
@@ -519,21 +508,10 @@ async function openClaudeSession(
   // No built-in tools, and with no --mcp-config, no MCP servers from the user's own setup.
   if (spec.noTools) args.push("--tools", "", "--strict-mcp-config");
 
-  // Cross-user spawns (both sudo and direct UID drops) must never inherit ambient server environment variables.
+  // Cross-user spawns must never inherit ambient server environment variables.
   let env: ChildEnv = sudoUser
     ? childEnv({ inherit: "nothing", values: spec.env })
-    : launchUser
-      ? childEnv({
-          inherit: "locale",
-          values: {
-            ...filterHarnessEnv(spec.env),
-            HOME: launchUser.home,
-            USER: launchUser.name,
-            LOGNAME: launchUser.name,
-            PATH: `${launchUser.home}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
-          },
-        })
-      : ctx.environment(spec);
+    : ctx.environment(spec);
 
   try {
     const privateFiles: string[] = [];
@@ -554,9 +532,6 @@ async function openClaudeSession(
     }
     if (sudoUser) {
       for (const file of privateFiles) await grantStagingFileReadAcl(file, sudoUser);
-    } else if (launchUser && tempDir) {
-      await chown(tempDir, launchUser.uid, launchUser.gid);
-      for (const file of privateFiles) await chown(file, launchUser.uid, launchUser.gid);
     }
   } catch (error) {
     await cleanupTemp();
@@ -581,7 +556,6 @@ async function openClaudeSession(
         stdio: ["pipe", "pipe", "pipe"],
         // A process group lets close() reach tool subprocesses when it has to force-kill.
         detached: process.platform !== "win32",
-        ...(launchUser ? { uid: launchUser.uid, gid: launchUser.gid } : {}),
       });
     }
   } catch (error) {
@@ -1443,55 +1417,6 @@ function compareVersions(left: string, right: string): number {
     if (difference !== 0) return difference;
   }
   return 0;
-}
-
-/** Resolves the account to drop to. Only root can switch users; anyone else runs as themselves. */
-async function resolveLaunchUser(
-  osUser: string | undefined,
-  uid: number | undefined,
-): Promise<LaunchUser | undefined> {
-  if (!osUser) return undefined;
-  let current: string | undefined;
-  try {
-    current = userInfo().username;
-  } catch {
-    current = undefined;
-  }
-  if (osUser === current) return undefined;
-  assertValidOsUsername(osUser, `Invalid osUser "${osUser}".`);
-  if (uid !== 0) {
-    throw new Error(
-      `Claude Code cannot run as osUser "${osUser}": switching users needs the server to run as root, and it runs as "${current ?? uid}".`,
-    );
-  }
-  const env = childEnv();
-  const [userId, groupId] = await Promise.all([
-    runCommand("id", ["-u", osUser], env, 5_000),
-    runCommand("id", ["-g", osUser], env, 5_000),
-  ]);
-  const parsedUid = Number.parseInt(userId.stdout.trim(), 10);
-  const parsedGid = Number.parseInt(groupId.stdout.trim(), 10);
-  if (userId.code !== 0 || !Number.isInteger(parsedUid) || !Number.isInteger(parsedGid)) {
-    throw new Error(`Unknown osUser "${osUser}".`);
-  }
-  const home =
-    process.platform === "darwin"
-      ? (
-          await runCommand(
-            "dscl",
-            [".", "-read", `/Users/${osUser}`, "NFSHomeDirectory"],
-            env,
-            5_000,
-          )
-        ).stdout
-          .split(":")
-          .slice(1)
-          .join(":")
-          .trim()
-      : ((await runCommand("getent", ["passwd", osUser], env, 5_000)).stdout.trim().split(":")[5] ??
-        "");
-  if (!home) throw new Error(`Could not find the home directory of osUser "${osUser}".`);
-  return { name: osUser, uid: parsedUid, gid: parsedGid, home };
 }
 
 /** `--mcp-config` file shape: `{ mcpServers: { name: { type, command | url, ... } } }`. */

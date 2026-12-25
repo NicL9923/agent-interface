@@ -437,11 +437,10 @@ describe("full permissions guard", () => {
     ).rejects.toThrow(/refuses full permissions/);
   });
 
-  it("lets a root server hand full permissions to a non-root osUser", async () => {
-    // The guard passes; the lookup of this made-up account is what stops the launch.
+  it("refuses bypassPermissions as root even when a non-root osUser is set", async () => {
     await expect(
-      asRoot().openSession(spec({ fullPermissions: true, osUser: "wildbots-no-such-user" })),
-    ).rejects.toThrow(/Unknown osUser "wildbots-no-such-user"/);
+      asRoot().openSession(spec({ fullPermissions: true, osUser: "wildbots-other-user" })),
+    ).rejects.toThrow(/refuses full permissions.*root/);
   });
 
   it("allows root without full permissions", async () => {
@@ -450,10 +449,10 @@ describe("full permissions guard", () => {
     expect(launch().argv).not.toContain("bypassPermissions");
   });
 
-  it("refuses to switch users when the server is not root", async () => {
+  it("refuses to switch users without allowUserSwitch", async () => {
     await expect(
       driver({}, { getuid: () => 1000 }).openSession(spec({ osUser: "someone-else" })),
-    ).rejects.toThrow(/switching users needs the server to run as root/);
+    ).rejects.toThrow(/session's Unix account/);
   });
 
   it("passes bypassPermissions with its acknowledgement flag for a non-root server", async () => {
