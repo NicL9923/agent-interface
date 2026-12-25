@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ApiError, request } from "../client-api";
+import { routeUrl } from "../shared/api";
 import type { ComputerHandoff, ComputerStatus } from "../shared/computer";
+import { useAction } from "../app/use-action";
+import { useResource } from "../app/use-resource";
 import { rememberSettled } from "../app/waiting-input";
 import { attentionAnchor } from "../app/transcript-logic";
 import { Icon } from "./Icon";
@@ -35,67 +38,46 @@ export function ComputerHandoffCard({
   disconnected: boolean;
 }) {
   const name = assistantName || "The assistant";
-  const [status, setStatus] = useState<ComputerStatus | null>(null);
-  const [declining, setDeclining] = useState(false);
   const [accepted, setAccepted] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const live = useRef(true);
-  useEffect(
-    () => () => {
-      live.current = false;
-    },
-    [],
-  );
-  useEffect(() => {
-    const controller = new AbortController();
-    const refresh = async () => {
-      try {
-        const next = await request("GET /computer", { signal: controller.signal });
-        if (!controller.signal.aborted) setStatus(next);
-      } catch {
-        /* The card keeps its last known status; Take over still opens the computer view. */
-      }
-    };
-    void refresh();
-    const timer = setInterval(() => {
-      if (document.visibilityState !== "hidden") void refresh();
-    }, 4000);
-    return () => {
-      controller.abort();
-      clearInterval(timer);
-    };
-  }, []);
+  const computer = useResource<ComputerStatus>(routeUrl("GET /computer", {}), {
+    enabled: !accepted,
+    load: (_, signal) => request("GET /computer", { signal }),
+    pollMs: 4000,
+  });
+  const status = computer.data;
+  const declineAction = useAction();
+  const declining = declineAction.busy;
+  const error = declineAction.error;
   const control = status?.control;
   const mine = control?.kind === "human" && !!control.mine;
   const elsewhere = control?.kind === "human" && !control.mine;
   const unavailable = status && (!status.available || !status.running);
-  async function decline() {
-    if (declining || accepted) return;
-    setDeclining(true);
-    setError("");
-    try {
-      const result = await request("POST /bots/:id/computer-handoffs/:requestId", {
-        params: { id: botId, requestId },
-        body: { decision: "decline", epoch: handoff.epoch, sessionId: handoff.sessionId },
-      });
-      if (!live.current) return;
-      if (result.status === "expired")
-        setError("This request had already closed. Refresh the conversation to see what happened.");
-      else {
-        const text = `You chose Not now. ${name} will continue without it.`;
-        setAccepted(text);
-        rememberSettled(botId, requestId, text);
-      }
-    } catch (cause) {
-      if (live.current)
-        setError(
+  function decline() {
+    if (accepted) return;
+    void declineAction.run(
+      () =>
+        request("POST /bots/:id/computer-handoffs/:requestId", {
+          params: { id: botId, requestId },
+          body: { decision: "decline", epoch: handoff.epoch, sessionId: handoff.sessionId },
+        }),
+      {
+        onSuccess: (result) => {
+          if (result.status === "expired") {
+            declineAction.setError(
+              "This request had already closed. Refresh the conversation to see what happened.",
+            );
+          } else {
+            const text = `You chose Not now. ${name} will continue without it.`;
+            setAccepted(text);
+            rememberSettled(botId, requestId, text);
+          }
+        },
+        onError: (cause) =>
           cause instanceof ApiError && cause.status < 500
             ? cause.message
             : "Couldn't reach WildBots. Try Not now again.",
-        );
-    } finally {
-      if (live.current) setDeclining(false);
-    }
+      },
+    );
   }
   if (accepted) return <SettledReceipt requestId={requestId} text={accepted} />;
   const stateClass =
@@ -155,7 +137,7 @@ export function ComputerHandoffCard({
             type="button"
             className="with-progress"
             disabled={disconnected || declining}
-            onClick={() => void decline()}
+            onClick={decline}
           >
             {declining && <Icon name="spinner" className="spin" size={16} />}
             {declining ? "Sending…" : "Not now"}

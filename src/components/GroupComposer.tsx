@@ -1,0 +1,343 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useInsertionEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
+import { insertMention, matchMembers, mentionAt } from "../app/mentions";
+import { quoteBlock } from "../app/transcript-logic";
+import { GROUP_LIMITS, type GroupMember } from "../shared/collaboration";
+import { Icon } from "./Icon";
+import { imeKey } from "../app/ime";
+import { sendsOnKey, useEnterSends } from "../app/enter-key";
+import { saved, type GroupComposerHandle, type PendingMessage } from "./group-chat-helpers";
+
+/** How long draft edits wait before flushing to localStorage. */
+const DRAFT_SAVE_MS = 250;
+
+export interface GroupComposerProps {
+  handleRef: RefObject<GroupComposerHandle | null>;
+  storageKey: string;
+  members: GroupMember[];
+  pending: PendingMessage | null;
+  busy: boolean;
+  writable: boolean;
+  status: string;
+  threadId: string;
+  replyingToLabel: string;
+  onSend: (draftText: string) => void;
+  onNewTopic: () => void;
+  onDiscardPending: () => void;
+  onStorageError: (message: string) => void;
+  onAnnounce: (text: string) => void;
+}
+
+export const GroupComposer = memo(function GroupComposer({
+  handleRef,
+  storageKey,
+  members,
+  pending,
+  busy,
+  writable,
+  status,
+  threadId,
+  replyingToLabel,
+  onSend,
+  onNewTopic,
+  onDiscardPending,
+  onStorageError,
+  onAnnounce,
+}: GroupComposerProps) {
+  const [draft, setDraft] = useState(() => saved<string>(`${storageKey}:draft`) || "");
+  // Typing @ offers the room's assistants by handle or name.
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionList = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<number | null>(null);
+  const draftRef = useRef(draft);
+  const draftDirty = useRef(false);
+  const draftTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const mentionStart = useRef<number | undefined>(undefined);
+  const keyRef = useRef(storageKey);
+  useInsertionEffect(() => {
+    keyRef.current = storageKey;
+  });
+  // On a touch screen with no mouse or trackpad, Return starts a new line. Ctrl+Enter and Cmd+Enter
+  // send everywhere. See enter-key.ts.
+  const enterSends = useEnterSends();
+  const writeDraftNow = useCallback(
+    (targetKey: string, text: string) => {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = undefined;
+      draftDirty.current = false;
+      try {
+        if (text) {
+          localStorage.setItem(`${targetKey}:draft`, JSON.stringify(text));
+        } else {
+          localStorage.removeItem(`${targetKey}:draft`);
+        }
+      } catch {
+        onStorageError("This browser cannot save your group draft.");
+      }
+    },
+    [onStorageError],
+  );
+  const scheduleDraft = useCallback(
+    (text: string) => {
+      draftRef.current = text;
+      draftDirty.current = true;
+      setDraft(text);
+      clearTimeout(draftTimer.current);
+      draftTimer.current = setTimeout(() => {
+        writeDraftNow(keyRef.current, draftRef.current);
+      }, DRAFT_SAVE_MS);
+    },
+    [writeDraftNow],
+  );
+  const saveDraftImmediate = useCallback(
+    (text: string) => {
+      draftRef.current = text;
+      setDraft(text);
+      writeDraftNow(keyRef.current, text);
+    },
+    [writeDraftNow],
+  );
+  const clearDraft = useCallback(() => {
+    clearTimeout(draftTimer.current);
+    draftTimer.current = undefined;
+    draftDirty.current = false;
+    draftRef.current = "";
+    setDraft("");
+    try {
+      localStorage.removeItem(`${keyRef.current}:draft`);
+    } catch {
+      // Nothing to clear when browser storage is unavailable.
+    }
+  }, []);
+  useEffect(() => {
+    const activeKey = storageKey;
+    const flush = () => {
+      if (!draftDirty.current) return;
+      writeDraftNow(activeKey, draftRef.current);
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
+  }, [storageKey, writeDraftNow]);
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      focus: () => field.current?.focus(),
+      quote: (text: string) => {
+        const quoted = `${quoteBlock(text)}\n\n`;
+        const current = draftRef.current;
+        const next = current.trim() ? `${current.trimEnd()}\n\n${quoted}` : quoted;
+        caret.current = next.length;
+        scheduleDraft(next);
+        onAnnounce("Quoted in your message.");
+        requestAnimationFrame(() => {
+          const input = field.current ?? document.getElementById("group-message");
+          if (input instanceof HTMLTextAreaElement) {
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+          }
+        });
+      },
+      clearDraft,
+    }),
+    [clearDraft, onAnnounce, scheduleDraft],
+  );
+  const suggestions = mention ? matchMembers(members, mention.query) : [];
+  const suggesting = suggestions.length > 0;
+  const chosen = suggestions[Math.min(mentionIndex, suggestions.length - 1)];
+  const closeMention = () => {
+    mentionStart.current = undefined;
+    setMention(null);
+  };
+  const findMention = (input: HTMLTextAreaElement) => {
+    const found =
+      input.selectionStart === input.selectionEnd
+        ? mentionAt(input.value, input.selectionStart)
+        : null;
+    if (found?.start !== mentionStart.current) {
+      mentionStart.current = found?.start;
+      setMentionIndex(0);
+    }
+    setMention((current) =>
+      current?.start === found?.start && current?.query === found?.query ? current : found,
+    );
+  };
+  const accept = (handle: string) => {
+    if (!mention) return;
+    const next = insertMention(draftRef.current, mention, handle);
+    caret.current = next.caret;
+    scheduleDraft(next.text);
+    closeMention();
+  };
+  useLayoutEffect(() => {
+    if (caret.current === null || !field.current) return;
+    field.current.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  }, [draft]);
+  return (
+    <footer className="composer-area group-composer-area shrink-0">
+      <form
+        className="composer group-composer mx-auto w-full max-w-[860px] !grid-cols-[minmax(0,1fr)] ![grid-template-areas:'thread'_'input'_'lead'] [&_.composer-tools]:ml-0 [&_.composer-tools]:justify-between [&_.composer-tools]:justify-self-stretch [&_.composer-tools]:pt-0 [&_.composer-tools]:pr-1 [&_.composer-tools]:pb-0.5 [&_.composer-tools]:pl-2.5 [&_textarea]:max-h-[min(200px,30vh)]"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSend(draftRef.current);
+        }}
+      >
+        {threadId && (
+          <div
+            className="group-thread m-0 mb-2 flex items-start justify-between gap-3 border-b border-line py-2 text-[0.8125rem] text-message-meta [grid-area:thread]"
+            role="status"
+          >
+            <span className="min-w-0">
+              <strong className="block text-ink">Replying in thread</strong>
+              <small className="mt-1 line-clamp-2 text-[inherit]">
+                {replyingToLabel || "Earlier messages in this thread"}
+              </small>
+            </span>
+            <button
+              type="button"
+              className="shrink-0 whitespace-nowrap !border-0 !px-1.5 !py-0.5 text-[0.8125rem] text-brand phone:min-h-[44px]"
+              onClick={onNewTopic}
+            >
+              New topic
+            </button>
+          </div>
+        )}
+        <label className="sr-only" htmlFor="group-message">
+          Message the group
+        </label>
+        {suggesting && (
+          <ul
+            className="mention-list absolute bottom-[calc(100%+6px)] left-0 z-5 m-0 max-h-[220px] min-w-[220px] max-w-[calc(100%-24px)] list-none overflow-y-auto rounded-xl border border-line bg-surface p-1.5 shadow-[0_10px_30px_#0003]"
+            id={mentionList}
+            role="listbox"
+            aria-label="Assistants in this group"
+          >
+            {suggestions.map((member) => (
+              <li
+                key={member.member_id}
+                id={`${mentionList}-${member.member_id}`}
+                className="flex cursor-pointer items-baseline gap-2 rounded-lg px-2.5 py-2 text-sm aria-selected:bg-accent-soft [&_small]:text-muted-text"
+                role="option"
+                aria-selected={member === chosen}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => accept(member.handle)}
+              >
+                <strong>{member.display_name || member.profile}</strong>
+                <small>@{member.handle}</small>
+              </li>
+            ))}
+          </ul>
+        )}
+        <textarea
+          ref={field}
+          id="group-message"
+          rows={2}
+          placeholder="Message the group"
+          aria-describedby="group-status"
+          value={pending?.text || draft}
+          disabled={busy || !!pending || !writable}
+          maxLength={GROUP_LIMITS.maxMessage}
+          aria-autocomplete="list"
+          aria-controls={suggesting ? mentionList : undefined}
+          aria-activedescendant={
+            suggesting && chosen ? `${mentionList}-${chosen.member_id}` : undefined
+          }
+          onChange={(event) => {
+            scheduleDraft(event.target.value);
+            findMention(event.target);
+          }}
+          onSelect={(event) => findMention(event.currentTarget)}
+          onBlur={closeMention}
+          onKeyDown={(event) => {
+            if (imeKey(event.nativeEvent)) return;
+            if (suggesting) {
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                setMentionIndex(
+                  (index) =>
+                    (Math.min(index, suggestions.length - 1) +
+                      (event.key === "ArrowDown" ? 1 : -1) +
+                      suggestions.length) %
+                    suggestions.length,
+                );
+                return;
+              }
+              // Plain Enter picks the member. Ctrl+Enter and Cmd+Enter are left to send, as they do everywhere.
+              if (
+                (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.metaKey) ||
+                event.key === "Tab"
+              ) {
+                event.preventDefault();
+                if (chosen) accept(chosen.handle);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                closeMention();
+                return;
+              }
+            }
+            if (sendsOnKey(event.nativeEvent, enterSends)) {
+              event.preventDefault();
+              if (!busy && writable && draftRef.current.trim())
+                event.currentTarget.form?.requestSubmit();
+            }
+          }}
+          enterKeyHint={enterSends ? "send" : "enter"}
+        />
+        <div className="composer-tools flex items-center gap-1 justify-self-start [grid-area:lead]">
+          <span
+            id="group-status"
+            role="status"
+            className="group-status text-[0.8125rem] text-muted-text"
+          >
+            {status}
+          </span>
+          {pending ? (
+            <div className="group-retry-actions flex flex-wrap gap-2">
+              <button type="submit" className="primary" disabled={busy || !writable}>
+                Retry same saved message
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  const restored = pending.text;
+                  onDiscardPending();
+                  saveDraftImmediate(restored);
+                }}
+              >
+                Discard & edit
+              </button>
+            </div>
+          ) : (
+            <button
+              type="submit"
+              className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
+              aria-label={busy ? "Sending…" : "Send to group"}
+              disabled={busy || !writable || !draft.trim()}
+            >
+              <Icon name="send" size={19} />
+            </button>
+          )}
+        </div>
+      </form>
+    </footer>
+  );
+});

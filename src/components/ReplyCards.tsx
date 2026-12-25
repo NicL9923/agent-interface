@@ -29,6 +29,7 @@ import type {
 import { EmailDraftCard, useRevisedDraft } from "./EmailDraftCard";
 import { FormReplyCard } from "./FormReplyCard";
 import { When } from "./When";
+import { downloadIcs } from "../lib/ics";
 
 const REPLY_CARD_CLASS =
   "reply-card rounded-[14px] border border-line bg-raised p-[18px] phone:p-3.5 [&_h3]:mt-[7px] [&_h3]:mb-3.5 [&_h3]:text-[1.1875rem] [&_h4]:my-[5px] [&_small]:block [&_small]:leading-[1.5] [&_.actions]:my-3.5 [&_.actions]:mb-2.5 [&_.actions]:flex [&_.actions]:flex-wrap [&_.actions]:gap-2.5 [&_.actions_button]:inline-flex [&_.actions_button]:min-h-10 [&_.actions_button]:items-center [&_.actions_button]:gap-[7px] [&_.button-link]:inline-flex [&_.button-link]:min-h-10 [&_.button-link]:items-center [&_.button-link]:gap-[7px]";
@@ -38,14 +39,7 @@ function CalendarProposal({ card }: { card: EventCard }) {
   const [open, setOpen] = useState(false);
   const titleId = useId();
   function download() {
-    const url = URL.createObjectURL(
-      new Blob([eventCalendarFile(card)], { type: "text/calendar;charset=utf-8" }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${card.id}.ics`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadIcs(card.title, eventCalendarFile(card), `${card.id}.ics`);
   }
   return (
     <>

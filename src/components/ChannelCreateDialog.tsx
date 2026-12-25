@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { request } from "../client-api";
+import { useAction } from "../app/use-action";
 import type { Bot } from "../shared/types";
 import { Icon } from "./Icon";
 import { Button } from "./ui/button";
@@ -21,8 +22,8 @@ export function ChannelCreateDialog({
   const topicId = useId();
   const [topic, setTopic] = useState("");
   const [description, setDescription] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const create = useAction();
+  const { busy, error } = create;
   const pendingRequest = useRef<{ key: string; requestId: string } | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -38,7 +39,7 @@ export function ChannelCreateDialog({
     else onClose();
   };
 
-  async function submit(event: React.FormEvent) {
+  function submit(event: React.FormEvent) {
     event.preventDefault();
     const cleaned = topic.trim().replace(/^#+/, "").trim();
     const trimmedDescription = description.trim();
@@ -48,22 +49,23 @@ export function ChannelCreateDialog({
       pendingRequest.current = { key, requestId: crypto.randomUUID() };
     }
     const { requestId } = pendingRequest.current;
-    setBusy(true);
-    setError("");
-    try {
-      const result = await request("POST /channels", {
-        body: {
-          requestId,
-          topic: cleaned,
-          ...(trimmedDescription ? { description: trimmedDescription } : {}),
+    void create.run(
+      () =>
+        request("POST /channels", {
+          body: {
+            requestId,
+            topic: cleaned,
+            ...(trimmedDescription ? { description: trimmedDescription } : {}),
+          },
+        }),
+      {
+        onSuccess: (result) => {
+          pendingRequest.current = null;
+          onCreated(result.bot.id);
         },
-      });
-      pendingRequest.current = null;
-      onCreated(result.bot.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create topic channel.");
-      setBusy(false);
-    }
+        onError: (err) => (err instanceof Error ? err.message : "Could not create topic channel."),
+      },
+    );
   }
 
   return (
@@ -98,10 +100,7 @@ export function ChannelCreateDialog({
           <Icon name="close" />
         </Button>
       </header>
-      <form
-        className="sheet-body brain-dump-form grid gap-3"
-        onSubmit={(event) => void submit(event)}
-      >
+      <form className="sheet-body brain-dump-form grid gap-3" onSubmit={submit}>
         {showingConfirmDiscard && (
           <div className="capability-note" role="alert">
             <p>Discard your unsaved changes?</p>

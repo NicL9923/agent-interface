@@ -5,6 +5,7 @@ import { MAX_ACCOUNT_LABEL, type NativeHarnessKind } from "../shared/harness";
 import type { ProviderAccount, ProviderAccountsOverview } from "../shared/provider-accounts";
 import { harnessLabel } from "../app/harness";
 import { clearModelCache } from "../app/model-cache";
+import { useAction } from "../app/use-action";
 import { useConfirmFocus } from "../app/use-confirm-focus";
 import { useResource } from "../app/use-resource";
 import { Button } from "./ui/button";
@@ -51,13 +52,13 @@ export function ProviderAccountsPanel({
     harness?: NativeHarnessKind;
     account?: ProviderAccount;
   } | null>(null);
+  const action = useAction();
   const [busyAction, setBusyAction] = useState<{
     id: string;
-    kind: "sign_out" | "rotate" | "rename" | "remove" | "update";
+    kind: "sign_out" | "rotate" | "rename" | "remove" | "update" | "refresh";
   } | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const refreshing = busyAction?.kind === "refresh";
+  const { error, notice } = action;
   const [rotatingId, setRotatingId] = useState("");
   const [newKey, setNewKey] = useState("");
   const [renamingId, setRenamingId] = useState("");
@@ -77,17 +78,17 @@ export function ProviderAccountsPanel({
   const refresh = async (force = false) => {
     clearModelCache();
     if (force) {
-      setRefreshing(true);
-      setError("");
-      try {
-        const next = await request("GET /provider-accounts", { query: { refresh: "1" } });
-        setData(next);
-        onChanged?.();
-      } catch (cause) {
-        setError((cause as Error).message);
-      } finally {
-        setRefreshing(false);
-      }
+      await action.run(async ({ current }) => {
+        setBusyAction({ id: "refresh", kind: "refresh" });
+        try {
+          const next = await request("GET /provider-accounts", { query: { refresh: "1" } });
+          if (!current()) return;
+          setData(next);
+          onChanged?.();
+        } finally {
+          if (current()) setBusyAction(null);
+        }
+      });
       return;
     }
     await reload();
@@ -100,48 +101,48 @@ export function ProviderAccountsPanel({
     fn: () => Promise<void>,
     success?: string,
   ): Promise<boolean> => {
-    setBusyAction({ id, kind });
-    setError("");
-    setNotice("");
-    try {
-      await fn();
-      if (success) setNotice(success);
-      await refresh();
-      return true;
-    } catch (cause) {
-      setError((cause as Error).message);
-      return false;
-    } finally {
-      setBusyAction(null);
-    }
+    let ok = false;
+    await action.run(
+      async ({ current }) => {
+        setBusyAction({ id, kind });
+        try {
+          await fn();
+          ok = true;
+          await refresh();
+        } finally {
+          if (current()) setBusyAction(null);
+        }
+      },
+      { success },
+    );
+    return ok;
   };
 
   const updateProviderCli = async (harness: NativeHarnessKind, displayName: string) => {
-    setBusyAction({ id: `cli:${harness}`, kind: "update" });
-    setError("");
-    setNotice("");
-    try {
-      const result = await request("POST /provider-accounts/providers/:harness/update", {
-        params: { harness },
-      });
-      setNotice(result.message || `Updated ${displayName}.`);
-      clearModelCache();
-      setData((current) =>
-        current
-          ? {
-              ...current,
-              methods: current.methods.map((item) =>
-                item.harness === harness ? result.method : item,
-              ),
-            }
-          : current,
-      );
-      onChanged?.();
-    } catch (cause) {
-      setError((cause as Error).message);
-    } finally {
-      setBusyAction(null);
-    }
+    await action.run(async ({ current }) => {
+      setBusyAction({ id: `cli:${harness}`, kind: "update" });
+      try {
+        const result = await request("POST /provider-accounts/providers/:harness/update", {
+          params: { harness },
+        });
+        if (!current()) return;
+        action.setNotice(result.message || `Updated ${displayName}.`);
+        clearModelCache();
+        setData((currentData) =>
+          currentData
+            ? {
+                ...currentData,
+                methods: currentData.methods.map((item) =>
+                  item.harness === harness ? result.method : item,
+                ),
+              }
+            : currentData,
+        );
+        onChanged?.();
+      } finally {
+        if (current()) setBusyAction(null);
+      }
+    });
   };
 
   const rotateKey = async (event: FormEvent, account: ProviderAccount) => {
@@ -394,7 +395,7 @@ export function ProviderAccountsPanel({
         <Button
           ref={refreshButtonRef}
           type="button"
-          disabled={loading || refreshing || busyAction !== null}
+          disabled={loading || action.busy}
           onClick={() => void refresh(true)}
         >
           <Icon name="refresh" size={16} className={refreshing ? "spin" : undefined} />
@@ -501,7 +502,7 @@ export function ProviderAccountsPanel({
                           <Button
                             type="button"
                             className="primary"
-                            disabled={updating || busyAction !== null}
+                            disabled={updating || action.busy}
                             onClick={() =>
                               void updateProviderCli(method.harness, method.displayName)
                             }
@@ -560,7 +561,7 @@ export function ProviderAccountsPanel({
           onClose={() => setConnectTarget(null)}
           onConnected={(account) => {
             setConnectTarget(null);
-            setNotice(`Connected ${account.label}.`);
+            action.setNotice(`Connected ${account.label}.`);
             void refresh();
           }}
         />

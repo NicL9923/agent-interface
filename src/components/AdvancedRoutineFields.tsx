@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { request } from "../client-api";
+import { routeUrl } from "../shared/api";
+import { useResource } from "../app/use-resource";
 import { formatModelSlugName } from "../shared/model-name";
 import type { ModelCatalog, Routine, Skill } from "../shared/types";
 import { Button } from "./ui/button";
@@ -19,59 +21,31 @@ export function AdvancedRoutineFields({
   editing: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const [loaded, setLoaded] = useState<{
-    key: string;
-    skills?: Skill[];
-    catalog?: ModelCatalog;
-    errors: string[];
-  }>({ key: "", errors: [] });
-  const [retry, setRetry] = useState(0);
-  const loadKey = open ? `${value.botId}:${retry}` : "";
-  useEffect(() => {
-    if (!open || !loadKey) return;
-    const controller = new AbortController();
-    const params = { id: value.botId },
-      signal = controller.signal;
-    void Promise.allSettled([
-      request("GET /bots/:id/skills", { params, signal }).then((rows) => {
+  const skillsResource = useResource<Skill[]>(
+    open ? routeUrl("GET /bots/:id/skills", { id: value.botId }) : null,
+    {
+      load: (_, signal) => request("GET /bots/:id/skills", { params: { id: value.botId }, signal }),
+      validate: (rows) => {
         if (!Array.isArray(rows)) throw new Error("Unreadable skills catalog");
-        if (!controller.signal.aborted)
-          setLoaded((prev) =>
-            prev.key === loadKey
-              ? { ...prev, skills: rows }
-              : { key: loadKey, skills: rows, errors: [] },
-          );
-      }),
-      request("GET /models", { query: { botId: value.botId }, signal }).then((rows) => {
+      },
+      errorMessage: (cause) =>
+        `Could not load skills. ${cause instanceof Error ? cause.message : "Try again."}`,
+    },
+  );
+  const modelsResource = useResource<ModelCatalog>(
+    open ? routeUrl("GET /models", {}, { botId: value.botId }) : null,
+    {
+      load: (_, signal) => request("GET /models", { query: { botId: value.botId }, signal }),
+      validate: (rows) => {
         if (!Array.isArray(rows.providers)) throw new Error("Unreadable model catalog");
-        if (!controller.signal.aborted)
-          setLoaded((prev) =>
-            prev.key === loadKey
-              ? { ...prev, catalog: rows }
-              : { key: loadKey, catalog: rows, errors: [] },
-          );
-      }),
-    ]).then((results) => {
-      if (!controller.signal.aborted) {
-        const nextErrors = results.flatMap((result, index) =>
-          result.status === "rejected"
-            ? [
-                `Could not load ${["skills", "models"][index]}. ${result.reason instanceof Error ? result.reason.message : "Try again."}`,
-              ]
-            : [],
-        );
-        setLoaded((prev) =>
-          prev.key === loadKey
-            ? { ...prev, errors: nextErrors }
-            : { key: loadKey, errors: nextErrors },
-        );
-      }
-    });
-    return () => controller.abort();
-  }, [open, loadKey, value.botId]);
-  const skills = loaded.key === loadKey ? loaded.skills : undefined;
-  const catalog = loaded.key === loadKey ? loaded.catalog : undefined;
-  const errors = loaded.key === loadKey ? loaded.errors : [];
+      },
+      errorMessage: (cause) =>
+        `Could not load models. ${cause instanceof Error ? cause.message : "Try again."}`,
+    },
+  );
+  const skills = skillsResource.data ?? undefined;
+  const catalog = modelsResource.data ?? undefined;
+  const errors = [skillsResource.error, modelsResource.error].filter(Boolean);
   const set = (patch: Partial<Draft>) => onChange({ ...value, ...patch });
   const toggle = (items: string[], id: string, checked: boolean) =>
     checked ? [...items, id] : items.filter((item) => item !== id);
@@ -100,7 +74,13 @@ export function AdvancedRoutineFields({
               {errors.map((error) => (
                 <p key={error}>{error}</p>
               ))}
-              <Button type="button" onClick={() => setRetry((n) => n + 1)}>
+              <Button
+                type="button"
+                onClick={() => {
+                  void skillsResource.reload();
+                  void modelsResource.reload();
+                }}
+              >
                 Retry advanced choices
               </Button>
             </div>

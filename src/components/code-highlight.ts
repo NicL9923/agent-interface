@@ -22,6 +22,7 @@ import swift from "highlight.js/lib/languages/swift";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
+import { escapeHtml } from "../lib/escape-html";
 
 for (const [name, language] of Object.entries({
   bash,
@@ -68,15 +69,6 @@ const MAX_LENGTH = 100_000;
  */
 export const HIGHLIGHT_LIMITS = { CHUNK: 2_000, MAX_LINE: 1_000, BUDGET_MS: 150, JOINED: 8_000 };
 const results = new Map<string, string>();
-
-const escapes: Record<string, string> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&#x27;",
-};
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (c) => escapes[c]);
 
 /**
  * A block cut into pieces to highlight one at a time, each up to CHUNK characters. Past half a

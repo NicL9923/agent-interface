@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, write } from "../src/client-api";
+import { ComputerHandoffCard } from "../src/components/ComputerHandoffCard";
 import { GroupRoomView } from "../src/components/GroupChats";
 import { GROUP_FALLBACK_POLL_MS } from "../src/app/use-session";
 import { RoutineEnhancements } from "../src/components/RoutineEnhancements";
@@ -51,17 +52,19 @@ beforeEach(() => {
           }
         : path.startsWith("/groups/")
           ? { room, driver_status: { working: false, blocked: false, pending_actions: [] } }
-          : path === "/today?pending=1"
-            ? {
-                generatedAt: "2026-10-14T12:00:00Z",
-                frontier: "0",
-                hasMore: false,
-                since: "2026-10-14T00:00:00Z",
-                unavailableBots: [],
-                items: [],
-                events: [],
-              }
-            : { requestId: "run", status: "accepted" },
+          : path === "/computer"
+            ? { available: true, running: true, control: { kind: "idle" } }
+            : path === "/today?pending=1"
+              ? {
+                  generatedAt: "2026-10-14T12:00:00Z",
+                  frontier: "0",
+                  hasMore: false,
+                  since: "2026-10-14T00:00:00Z",
+                  unavailableBots: [],
+                  items: [],
+                  events: [],
+                }
+              : { requestId: "run", status: "accepted" },
   );
   ({ root } = mountRoot());
 });
@@ -111,6 +114,24 @@ describe("background polls in a hidden tab", () => {
         }),
       (path) => path === "/routines/r1/runs/run",
       5_000,
+    ],
+    [
+      "a computer handoff card",
+      () =>
+        createElement(ComputerHandoffCard, {
+          handoff: {
+            reason: "Enter a code.",
+            whatToDo: "Sign in and hand back.",
+            epoch: "e1",
+            sessionId: "s1",
+          },
+          requestId: "req-1",
+          botId: "ranch",
+          assistantName: "Ranch",
+          disconnected: false,
+        }),
+      (path) => path === "/computer",
+      4_000,
     ],
   ])(
     "pauses %s while hidden and refreshes it as soon as it is shown",

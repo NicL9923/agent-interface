@@ -1,4 +1,7 @@
 import type { Block, Inline, ListItem } from "./markdown-parser";
+import { escapeHtml } from "../lib/escape-html";
+
+export { escapeHtml };
 
 /**
  * Escaped HTML for the parsed tree. Every character of reply text passes through `escapeHtml`, and
@@ -12,9 +15,6 @@ export interface RenderOptions {
   /** Typesets TeX once the math module has loaded; null or a failure leaves the TeX source. */
   tex?: ((source: string, display: boolean) => string | null) | null;
 }
-
-const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
-export const escapeHtml = (value: string) => value.replace(/[&<>"]/g, (c) => ESCAPES[c]);
 
 /**
  * A URL with a protocol other than the web's, mail's or chat's is not followed at all, as
