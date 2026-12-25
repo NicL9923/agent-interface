@@ -31,6 +31,8 @@ import { Shimmer } from "../components/Shimmer";
 import { ComputerPeek } from "../components/ComputerPeek";
 import { WorkTape } from "./WorkTape";
 import { receipt } from "../shared/discovery";
+import { toolTitle } from "../shared/tool-name";
+import { decisionStates } from "../shared/unread";
 import { activityAction } from "../shared/activity-sentence";
 import { MAX_ATTACHMENTS } from "../shared/uploads";
 import { messageOrigin } from "../shared/message-origin";
@@ -299,7 +301,11 @@ export const Conversation = memo(function Conversation({
   });
   const running = !!conversation && activeStates.includes(conversation.activity.state);
   // The running turn's one live row: the current tool's receipt, and in Advanced, the latest reasoning line.
-  const liveTool = runningCall ? `${receipt(runningCall).label} · ${runningCall.name}` : undefined;
+  // While a person has to decide, the tool that asked them is not getting on with anything.
+  const liveTool =
+    runningCall && !decisionStates.has(state)
+      ? `${receipt(runningCall).label} · ${toolTitle(runningCall.name)}`
+      : undefined;
   const liveThought =
     advanced && running && !connectionShown ? latestReasoning(conversation!.messages) : undefined;
   // The running turn's tools so far. The server lists only the current turn's calls while it runs.
@@ -655,6 +661,7 @@ export const Conversation = memo(function Conversation({
               onScroll={onScroll}
               role="region"
               aria-label="Conversation"
+              data-focus-next="#message"
               tabIndex={0}
               // Scopes the find ::highlight rules in styles.css to a transcript that is searching.
               data-find-highlights={finding && findable ? "" : undefined}
@@ -1250,7 +1257,7 @@ const TurnView = memo(function TurnView({
             : ""
         : reply
           ? ""
-          : message.toolName || message.role;
+          : (message.toolName && toolTitle(message.toolName)) || message.role;
     // Accepted, it reads as any other message until the server's own copy takes its place.
     const delivery = outgoingId === message.id && outgoing !== "accepted" ? outgoing : undefined;
     const streaming = message.id.endsWith("-inflight");

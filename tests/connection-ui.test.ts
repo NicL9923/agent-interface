@@ -522,6 +522,18 @@ describe("setup and recovery interface", () => {
     expect(container.textContent).not.toContain("Start on the computer running this app");
   });
 
+  it("says the app cannot be reached when signing in fails, without mentioning a draft", async () => {
+    authConfig = { localDevAuth: true };
+    vi.mocked(write).mockRejectedValue(
+      new ApiError("Your draft is kept.", 0, "CONNECTION_UNAVAILABLE"),
+    );
+    await act(async () => root.render(createElement(SignIn, { onSuccess: vi.fn() })));
+    await act(async () => button("Enter local workspace", container).click());
+    const alert = container.querySelector('[role="alert"]')!.textContent;
+    expect(alert).toContain("Can't reach the app.");
+    expect(alert).not.toContain("draft");
+  });
+
   it("keeps a Google script failure visible during config polling and retries the script explicitly", async () => {
     authConfig = { localDevAuth: false, googleClientId: "household-client" };
     await act(async () => root.render(createElement(SignIn, { onSuccess: vi.fn() })));

@@ -4,6 +4,7 @@ import { request } from "../../client-api";
 import type { Bootstrap, Routine } from "../../shared/types";
 import { routineRoomChoices, type GroupCatalog } from "../../shared/collaboration";
 import type { useAction } from "../use-action";
+import { takesLostFocus } from "../keep-focus";
 import { useResource } from "../use-resource";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -100,6 +101,8 @@ export function RoutineManager({
   const editor = useRef<HTMLFormElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const editButtons = useRef(new Map<string, HTMLButtonElement>());
+  /** A routine saved for the first time, whose row takes focus once the reloaded list shows it. */
+  const newRoutine = useRef("");
   function focusRoutine(id: string) {
     const button = editButtons.current.get(id);
     button?.scrollIntoView({ block: "nearest" });
@@ -420,8 +423,12 @@ export function RoutineManager({
               </Button>
               <Button
                 ref={(node) => {
-                  if (node) editButtons.current.set(routine.id, node);
-                  else editButtons.current.delete(routine.id);
+                  if (node) {
+                    editButtons.current.set(routine.id, node);
+                    if (newRoutine.current !== routine.id) return;
+                    newRoutine.current = "";
+                    focusRoutine(routine.id);
+                  } else editButtons.current.delete(routine.id);
                 }}
                 onClick={() => requestEditorAction({ kind: "edit", routine })}
               >
@@ -454,10 +461,16 @@ export function RoutineManager({
                   >
                     Confirm delete
                   </Button>
-                  <Button onClick={() => setDeleteId("")}>Cancel</Button>
+                  <Button ref={takesLostFocus} onClick={() => setDeleteId("")}>
+                    Cancel
+                  </Button>
                 </>
               ) : (
-                <Button className="danger" onClick={() => setDeleteId(routine.id)}>
+                <Button
+                  ref={takesLostFocus}
+                  className="danger"
+                  onClick={() => setDeleteId(routine.id)}
+                >
                   Delete
                 </Button>
               )}
@@ -493,11 +506,12 @@ export function RoutineManager({
                 : undefined,
             };
             const savedId = editing;
-            await (savedId
+            const saved = await (savedId
               ? request("PUT /routines/:id", { params: { id: savedId }, body })
               : request("POST /routines", { body }));
             resetEditor();
             if (savedId) focusRoutine(savedId);
+            else newRoutine.current = saved.id;
           });
         }}
       >

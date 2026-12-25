@@ -808,7 +808,7 @@ struct MessageView: View {
     case "user":
       guard let sender = message.sender else { return sharedChat && !ownRows.contains(message.id) ? SentEcho.unknownSender : "" }
       return sender.id == userId ? "" : sender.name
-    case "tool": return message.toolName ?? "Tool"
+    case "tool": return message.toolName.map(WorkTape.toolTitle) ?? "Tool"
     default: return message.role.capitalized
     }
   }

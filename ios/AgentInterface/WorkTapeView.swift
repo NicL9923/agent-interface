@@ -130,8 +130,20 @@ enum WorkTape {
     }
   }
 
+  /// A tool's name as people read it, mirroring `toolTitle` in `src/shared/tool-name.ts`:
+  /// "mcp__wildbots__action_confirm" is "Action confirm".
+  static func toolTitle(_ name: String) -> String {
+    let own = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: #"^(?:mcp__\S+?__|mcp_[^_\s]+_|[^/\s]+/)(?=\S)"#, with: "", options: .regularExpression)
+    // A dot joins words in "calendar.create_event", and belongs to one in "Read notes.txt".
+    let joiners = own.contains(where: \.isWhitespace) ? "_+" : "[_.]+"
+    let words = own.replacingOccurrences(of: joiners, with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return words.isEmpty ? name : words.prefix(1).uppercased() + words.dropFirst()
+  }
+
   static func stepAccessibilityLabel(_ call: ToolCall) -> String {
-    "\(call.name), \(statusLabel(call.status))"
+    "\(toolTitle(call.name)), \(statusLabel(call.status))"
   }
 
   static func tapeAccessibilityLabel(count: Int) -> String {

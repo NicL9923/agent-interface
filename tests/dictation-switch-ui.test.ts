@@ -216,7 +216,7 @@ describe("dictation across a chat switch in the app", () => {
     expect(composer().disabled).toBe(false);
 
     await press("Record voice");
-    expect(buttonNamed("Stop recording, 0 seconds")).toBeTruthy();
+    expect(buttonNamed("Stop recording · 0s")).toBeTruthy();
     const recorder = FakeRecorder.made[0]!;
 
     await openChat("Kitchen");

@@ -315,7 +315,7 @@ private struct ActivityGroupDisclosure: View {
     }
   }
   private func activityTitle(_ message: Message) -> String {
-    let title = message.presentationOrigin?.title ?? message.toolName ?? message.activityGroup
+    let title = message.presentationOrigin?.title ?? message.toolName.map(WorkTape.toolTitle) ?? message.activityGroup
     let time = message.createdAt.map { When.format($0, inline: true) } ?? ""
     return time.isEmpty ? title : "\(title) · \(time)"
   }

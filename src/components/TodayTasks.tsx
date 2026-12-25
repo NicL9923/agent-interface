@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { request } from "../client-api";
+import { takesLostFocus } from "../app/keep-focus";
 import { useAction } from "../app/use-action";
 import { isTimeInQuietHours } from "../shared/quiet-hours";
 import {
@@ -252,6 +253,7 @@ export function TaskCard({
               <label className="grid min-w-0 gap-1 text-sm">
                 Follow-up date and time (local)
                 <Input
+                  ref={takesLostFocus}
                   type="datetime-local"
                   required
                   disabled={busy}
@@ -368,6 +370,7 @@ export function TaskCard({
                 )}
                 {!done && !deliveryPending && (
                   <Button
+                    ref={takesLostFocus}
                     disabled={busy}
                     onClick={() => {
                       const date = task.followUpAt ? new Date(task.followUpAt) : new Date();

@@ -3,6 +3,7 @@ import type { Avatar as AvatarConfig } from "../shared/types";
 import { useEffect, useInsertionEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon.js";
 import type { VoiceState } from "../shared/voice.js";
+import { takesLostFocus } from "../app/keep-focus";
 import { createDictation, useDictationSession, useVoiceSlot, type Dictation } from "./dictation";
 
 export interface VoiceControlsProps {
@@ -98,8 +99,8 @@ export function VoiceControls({
         {state === "recording" ? (
           <button
             type="button"
+            ref={takesLostFocus}
             className="voice-recording !text-danger"
-            aria-label={`Stop recording, ${elapsed} seconds`}
             onClick={stopRecording}
           >
             <span className="sr-only">Stop recording · </span>

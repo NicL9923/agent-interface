@@ -458,7 +458,7 @@ describe("native harness runtime", () => {
     });
     const waiting = await runtime.conversation(planner.id, { history: false });
     const [question] = waiting.attention!;
-    expect(waiting.activity).toMatchObject({ state: "waiting", runId: turnId });
+    expect(waiting.activity).toMatchObject({ state: "blocked", runId: turnId });
     expect(question).toMatchObject({
       kind: "clarify",
       detail: "Choose a size",
@@ -482,6 +482,42 @@ describe("native harness runtime", () => {
       text: "Selected",
     });
   });
+
+  it.each(["approved", "declined", "expired"] as const)(
+    "says it needs approval until the approval is %s, on the roster too",
+    async (outcome) => {
+      const { runtime, planner, codex, store } = await setup();
+      const start = await runtime.submit(submission(planner.id, "send it"));
+      const session = await nextSession(codex, start.runId);
+      const turnId = start.runId!;
+      const states = async () => [
+        (await runtime.conversation(planner.id, { history: false })).activity.state,
+        (await runtime.listBots()).find(({ id }) => id === planner.id)!.activity,
+      ];
+      const ask = { type: "tool.started", turnId, callId: "1", name: "action_confirm" } as const;
+      session.emit(ask);
+      expect(await states()).toEqual(["working", "working"]);
+
+      const told = vi.fn();
+      const unwatch = runtime.watchRoster!(told);
+      const asked = store.confirmations.createPending({
+        botId: planner.id,
+        kind: "send_email",
+        title: "Order feed",
+        summary: "Eight bags",
+      });
+      await vi.waitFor(() => expect(told).toHaveBeenCalled());
+      unwatch();
+      expect(await states()).toEqual(["waiting", "waiting"]);
+      // More of the reply arriving does not hide that someone has to decide.
+      session.emit({ type: "text.delta", turnId, delta: "Ready when you are." });
+      expect(await states()).toEqual(["waiting", "waiting"]);
+
+      if (outcome === "expired") store.confirmations.expire(asked.id);
+      else store.confirmations.decide(planner.id, asked.id, outcome, "sam");
+      expect(await states()).toEqual(["working", "working"]);
+    },
+  );
 
   it("marks a single recommended question option and ignores ambiguous markers", async () => {
     const { runtime, planner, codex } = await setup();

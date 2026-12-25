@@ -109,6 +109,21 @@ export class ApiError extends Error {
     super(message);
   }
 }
+const sessionLost = new Set<() => void>();
+/** Hears each request the server refused because its sign-in ended, whichever part of the page sent it. */
+export function onSessionLost(listener: () => void) {
+  sessionLost.add(listener);
+  return () => {
+    sessionLost.delete(listener);
+  };
+}
+/** The error for a refused request. A bootstrap's own refusal tells its caller, so it is not told twice. */
+function refusal(path: string, ...details: ConstructorParameters<typeof ApiError>) {
+  const error = new ApiError(...details);
+  if (error.status === 401 && error.code === "session_expired" && !path.startsWith("/bootstrap"))
+    for (const listener of sessionLost) listener();
+  return error;
+}
 async function send<T>(path: string, init: ApiInit, retried: boolean): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type"))
@@ -182,7 +197,8 @@ async function send<T>(path: string, init: ApiInit, retried: boolean): Promise<T
           : typeof data.error === "string"
             ? data.error
             : `Request failed (${response.status})`;
-      throw new ApiError(
+      throw refusal(
+        path,
         detail,
         response.status,
         code as ErrorCode | undefined,
@@ -336,6 +352,11 @@ export type StreamOptions = {
    * duplicate read on the first connect while still catching up on reconnects.
    */
   onOpen?: (reconnected: boolean) => void;
+  /**
+   * Called the first time in an outage that the server answers and turns the stream away, as it does
+   * once a sign-in ends. EventSource hides the status, so the caller asks another way.
+   */
+  onRefused?: () => void;
 };
 /**
  * Calls onChange for each change notice on a server event stream, and each time it
@@ -394,6 +415,7 @@ export function changeStream(
     graced = false;
   let failures = 0,
     retryAt = 0;
+  let refused = false;
   // The earliest moment another forced attempt may start in this outage; 0 until the first one.
   let forcedNext = 0;
   // Whether a revival signal arrived while the stream was paused, to be answered when it opens again.
@@ -598,6 +620,7 @@ export function changeStream(
   const notifyOpen = () => {
     const reconnected = openedOnce;
     openedOnce = true;
+    refused = false;
     if (options.onOpen) options.onOpen(reconnected);
     else onChange();
   };
@@ -681,7 +704,12 @@ export function changeStream(
     };
     // A refusal, which EventSource never retries, or a drop, which it would retry on the server's 3 seconds.
     current.onerror = () => {
-      if (current === source) fail();
+      if (current !== source) return;
+      const turnedAway = current.readyState === EventSource.CLOSED;
+      fail();
+      if (!turnedAway || refused) return;
+      refused = true;
+      options.onRefused?.();
     };
   };
   return { open, suspend, close, reconnect, probe };
@@ -847,7 +875,8 @@ export function uploadFile<T>(
         if (request.status >= 200 && request.status < 300) resolve(data as T);
         else
           reject(
-            new ApiError(
+            refusal(
+              path,
               data?.detail || data?.error || `Upload failed (${request.status})`,
               request.status,
               data?.code,

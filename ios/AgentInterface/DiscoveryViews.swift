@@ -750,10 +750,10 @@ struct ActionReceiptView: View {
     // Read whole once opened; the preview keeps the outcome the label reads.
     let shown = loader.whole ?? store.shownToolCall(call, messageId: messageId)
     let shownResult = shown.result == call.result ? result : Self.parseResult(shown.result)
-    DisclosureGroup("\(label) · \(call.name)", isExpanded: $expanded) {
+    DisclosureGroup("\(label) · \(WorkTape.toolTitle(call.name))", isExpanded: $expanded) {
       Text("Outcome reported by the tool. Review its result to confirm what changed.").font(.caption).foregroundStyle(Palette.muted)
       if let load = loader.load { ToolCallNoteView(load: load) { loader.attempt += 1 } }
-      ToolOutputView(text: Self.receiptText(for: shown), label: "Result from \(call.name)").font(.footnote)
+      ToolOutputView(text: Self.receiptText(for: shown), label: "Result from \(WorkTape.toolTitle(call.name))").font(.footnote)
       ForEach(["url", "html_url", "web_url", "link"], id: \.self) { key in
         if let value = shownResult[key] as? String, let url = URL(string: value), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
           Link("Open reported result", destination: url)

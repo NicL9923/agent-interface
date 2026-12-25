@@ -429,8 +429,7 @@ export function createSubmissionController({
     if (turnEngine.active(botId) !== current || current.stopping) throw requestNotPending();
     if (refused) turnEngine.dropQuestion(current, requestId);
     else current.questions.delete(requestId);
-    if (!current.questions.size && current.activity.state === "waiting")
-      current.activity.state = nativeVault.hasPending(botId) ? "blocked" : "working";
+    turnEngine.showWhoItWaitsFor(current);
     structural(botId, undefined, true);
     rosterChanged();
     if (current.terminal) turnEngine.terminal(current, current.terminal);

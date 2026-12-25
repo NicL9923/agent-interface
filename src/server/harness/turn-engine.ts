@@ -121,6 +121,8 @@ export type ActiveTurn = {
   artifacts: Map<string, FileRef>;
   unattachedArtifacts: Set<string>;
   questions: Map<string, PendingQuestion>;
+  /** The approvals this turn is waiting on. */
+  approvals: Set<string>;
   /** What was asked by each question that closed without an answer, to tell the person. */
   unanswered: string[];
   activity: Activity;
@@ -395,6 +397,30 @@ export function createTurnEngine({
     };
   }
 
+  /**
+   * What a running turn is doing once it has begun: held by a question or a secure request
+   * ("blocked"), held by an approval ("waiting"), or working.
+   */
+  function showWhoItWaitsFor(turn: ActiveTurn) {
+    turn.activity.state =
+      turn.questions.size || nativeVault.hasPending(turn.bot.id)
+        ? "blocked"
+        : turn.approvals.size
+          ? "waiting"
+          : "working";
+  }
+
+  /** An approval belongs to whatever turn is running, as the tool that asks for it holds that turn open. */
+  const unwatchApprovals = store.confirmations.onChange(({ id, botId, status }) => {
+    const turn = active(botId);
+    if (!turn || turn.stopping || isClosed()) return;
+    if (status === "pending") turn.approvals.add(id);
+    else if (!turn.approvals.delete(id)) return;
+    showWhoItWaitsFor(turn);
+    structural(botId, undefined, true);
+    rosterChanged();
+  });
+
   const isAwaitingHuman = (turn: ActiveTurn) =>
     turn.questions.size > 0 ||
     nativeVault.hasPending(turn.bot.id) ||
@@ -476,8 +502,7 @@ export function createTurnEngine({
     if (!pending) return false;
     turn.questions.delete(id);
     turn.unanswered.push(pending.request.detail ?? pending.request.title);
-    if (!turn.questions.size && turn.activity.state === "waiting")
-      turn.activity.state = nativeVault.hasPending(turn.bot.id) ? "blocked" : "working";
+    if (turn.activity.state === "blocked") showWhoItWaitsFor(turn);
     return true;
   }
 
@@ -934,7 +959,7 @@ export function createTurnEngine({
           turn.rawReasoning += event.delta;
           turn.reply.reasoning = turn.redactStream(turn.rawReasoning);
         }
-        if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
+        showWhoItWaitsFor(turn);
         changed(botId, "inflight", undefined, firstText);
         return;
       }
@@ -965,7 +990,7 @@ export function createTurnEngine({
           startedAt: nowIso(),
           ...(turn.handoffOrigin && { origin: turn.handoffOrigin }),
         });
-        if (!turn.questions.size && !nativeVault.hasPending(botId)) turn.activity.state = "working";
+        showWhoItWaitsFor(turn);
         structural(botId, turn);
         return;
       }
@@ -1032,7 +1057,7 @@ export function createTurnEngine({
             }),
           },
         });
-        turn.activity.state = "waiting";
+        showWhoItWaitsFor(turn);
         // Question cards require an immediate conversation refetch even if the stream supports live turn rows.
         structural(botId, undefined, true);
         rosterChanged();
@@ -1328,6 +1353,7 @@ export function createTurnEngine({
       artifacts: new Map(),
       unattachedArtifacts: new Set(),
       questions: new Map(),
+      approvals: new Set(),
       unanswered: [],
     };
     coordinator.reserve(botId, turn);
@@ -1787,6 +1813,8 @@ export function createTurnEngine({
     recordArtifact,
     terminal,
     dropQuestion,
+    showWhoItWaitsFor,
+    unwatchApprovals,
     drain,
     saveOutcome,
     settleLeftovers,

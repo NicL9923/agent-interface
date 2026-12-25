@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { ApiError } from "../client-api";
 import { signInWith } from "../app/account-change";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
@@ -50,7 +51,14 @@ export function SignIn() {
   const { data: config, error: configError } = auth;
   const signing = useAction();
   const { busy } = signing;
-  const signIn = (path: string, body: unknown) => signing.run(() => signInWith(path, body));
+  const signIn = (path: string, body: unknown) =>
+    signing.run(() => signInWith(path, body), {
+      // The general message reassures about a draft, and there is none here.
+      onError: (cause) =>
+        cause instanceof ApiError && cause.code === "CONNECTION_UNAVAILABLE"
+          ? "Can't reach the app. Check your connection, then try again."
+          : undefined,
+    });
   const button = useGoogleButton(
     google,
     config?.googleClientId,
@@ -82,7 +90,7 @@ export function SignIn() {
       >
         <div className="sign-in-intro min-w-0 [&_.avatar-trio]:m-0 [&_.avatar-trio]:mb-7 [&_.avatar-trio]:justify-center [&_.avatar-trio]:gap-3.5 phone:[&_.avatar-trio]:mb-[22px] [@media(max-height:640px)]:[&_.avatar-trio]:mb-4">
           <AvatarTrio />
-          <h1 className="m-0 mb-3.5 [font-size:clamp(2.125rem,4vw,2.875rem)] leading-[1.08] tracking-[-1.2px] text-balance">
+          <h1 className="m-0 mb-3.5 [font-size:clamp(min(2.125rem,17vw),4vw,2.875rem)] leading-[1.08] [overflow-wrap:anywhere] tracking-[-1.2px] text-balance">
             {needsSetup ? "Let's get your household ready." : "Your assistants are waiting."}
           </h1>
           <p className="mx-auto my-0 max-w-[360px] text-base leading-[1.55] text-pretty">

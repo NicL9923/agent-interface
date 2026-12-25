@@ -499,6 +499,24 @@ describe("routines in Automation", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it("moves focus to a routine saved for the first time once the list shows it", async () => {
+    await h.open();
+    vi.useFakeTimers();
+    vi.mocked(write).mockResolvedValueOnce({ ...preview, schedule: "0 8 * * 6" });
+    h.serve("/routines", []);
+    await click("Automation");
+    await act(async () => h.container.querySelector<HTMLButtonElement>(".routine-preset")!.click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    h.serve("/routines", [morning]);
+    vi.mocked(write).mockResolvedValueOnce(morning);
+    await click("Save paused routine");
+    const card = h.container.querySelector(".routine-card")!;
+    expect(document.activeElement?.textContent).toBe("Edit");
+    expect(card.contains(document.activeElement)).toBe(true);
+  });
+
   it("previews the paused weekly recipe automatically and keeps local time across fall-back", async () => {
     await h.open();
     await click("Automation");

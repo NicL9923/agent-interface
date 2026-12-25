@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { request } from "../client-api";
+import { takesLostFocus } from "../app/keep-focus";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { routeUrl } from "../shared/api";
@@ -129,8 +130,14 @@ export function TodayReminders() {
                   {mine && reminder.creator.id !== data.you && ` · from ${reminder.creator.name}`}
                 </span>
               </div>
+              {/* Keyed apart, or React turns the focused Back button into Cancel reminder. */}
               {snoozing === reminder.id ? (
-                <div className={buttonRow} role="group" aria-label={`Snooze ${reminder.text}`}>
+                <div
+                  key="snooze"
+                  className={buttonRow}
+                  role="group"
+                  aria-label={`Snooze ${reminder.text}`}
+                >
                   {SNOOZE_CHOICES.map((choice) => (
                     <Button
                       key={choice.id}
@@ -149,10 +156,12 @@ export function TodayReminders() {
                       {choice.label}
                     </Button>
                   ))}
-                  <Button onClick={() => setSnoozing("")}>Back</Button>
+                  <Button ref={takesLostFocus} onClick={() => setSnoozing("")}>
+                    Back
+                  </Button>
                 </div>
               ) : (
-                <div className={buttonRow}>
+                <div key="actions" className={buttonRow}>
                   {mine && (
                     <>
                       <Button
@@ -164,6 +173,7 @@ export function TodayReminders() {
                         Done
                       </Button>
                       <Button
+                        ref={takesLostFocus}
                         disabled={action.busy}
                         aria-label={`Snooze: ${reminder.text}`}
                         onClick={() => setSnoozing(reminder.id)}

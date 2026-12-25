@@ -339,11 +339,7 @@ export function createHarnessRuntime({
     requireBot,
     onChanged: (botId) => {
       const current = coordinator.active(botId);
-      if (current && !current.stopping) {
-        if (nativeVault.hasPending(botId)) current.activity.state = "blocked";
-        else if (current.questions.size) current.activity.state = "waiting";
-        else current.activity.state = "working";
-      }
+      if (current && !current.stopping) turnEngine.showWhoItWaitsFor(current);
       if (!closed) {
         structural(botId);
         rosterChanged();
@@ -799,6 +795,7 @@ export function createHarnessRuntime({
     close() {
       return (closing ??= (async () => {
         closed = true;
+        turnEngine.unwatchApprovals();
         const maintenancePromises = maintenance.abortAll();
         modelCatalog.clearProbeCache();
         nativeVault.close();

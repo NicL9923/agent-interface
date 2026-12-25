@@ -73,6 +73,17 @@ import XCTest
     }
   }
 
+  func testToolNamesReadAsWordsLikeTheWeb() throws {
+    struct ParityFile: Decodable {
+      struct Row: Decodable { var name: String; var shown: String }
+      var toolNames: [Row]
+    }
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/ui-parity.json")
+    let rows = try JSONDecoder().decode(ParityFile.self, from: Data(contentsOf: url)).toolNames
+    XCTAssertFalse(rows.isEmpty)
+    for row in rows { XCTAssertEqual(WorkTape.toolTitle(row.name), row.shown, row.name) }
+  }
+
   func testAnExampleRequestFillsTheDraftAndKeepsWhatWasTyped() {
     XCTAssertEqual(ExampleRequest.all.count, 3)
     XCTAssertEqual(ExampleRequest.draft(adding: "Help me plan my week.", to: ""), "Help me plan my week.")

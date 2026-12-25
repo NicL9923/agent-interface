@@ -207,7 +207,7 @@ struct LiveWork: Equatable {
   var reasoning: String?
   @MainActor init(groups: [CoordinationGroup], reasoning: [String], toolCalls: [ToolCall]?) {
     let calls = groups.flatMap(\.messages).compactMap(\.toolCall) + (toolCalls ?? [])
-    receipt = calls.last { $0.status == "running" }.map { "\(ActionReceiptView(call: $0).label) · \($0.name)" }
+    receipt = calls.last { $0.status == "running" }.map { "\(ActionReceiptView(call: $0).label) · \(WorkTape.toolTitle($0.name))" }
     self.reasoning = reasoning.last.flatMap { part in
       part.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
     }

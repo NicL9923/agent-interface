@@ -8,6 +8,7 @@ import { ActionReceipt } from "../../components/ActionReceipt";
 import { When } from "../../components/When";
 import { messageOrigin } from "../../shared/message-origin";
 import { withoutBotTag } from "../../shared/event-copy";
+import { toolTitle } from "../../shared/tool-name";
 import { foldSummary, isHumanMessage, turnDuration, workGroups } from "../transcript-logic";
 import type { useConversation } from "../use-conversation";
 import { useToolCallDetails } from "./tool-call-details";
@@ -265,7 +266,7 @@ export function ToolCalls({
               <details className="message-detail text-xs text-muted-text [&_p]:leading-[1.6] [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:py-2">
                 <summary>
                   {withoutBotTag(messageOrigin(message)?.title ?? "") ||
-                    message.toolName ||
+                    (message.toolName && toolTitle(message.toolName)) ||
                     group.label}
                   {message.createdAt && (
                     <>
@@ -314,7 +315,7 @@ export function ToolCallDetail({
       data-tool-call-id={call.id}
     >
       <summary>
-        <span>{call.name}</span>
+        <span title={call.name}>{toolTitle(call.name)}</span>
         <span
           className={`tool-call-status tool-call-${call.status} shrink-0 text-[0.625rem] ${call.status === "running" ? "text-brand" : call.status === "failed" ? "text-danger" : "text-muted-text"}`}
         >
@@ -355,7 +356,7 @@ export function ToolCallDetail({
       {call.arguments !== undefined && (
         <>
           <h3>Arguments</h3>
-          <pre role="region" tabIndex={0} aria-label={`Arguments for ${call.name}`}>
+          <pre role="region" tabIndex={0} aria-label={`Arguments for ${toolTitle(call.name)}`}>
             {call.arguments}
           </pre>
         </>
@@ -363,7 +364,7 @@ export function ToolCallDetail({
       {call.result !== undefined && (
         <>
           <h3>Result</h3>
-          <pre role="region" tabIndex={0} aria-label={`Result from ${call.name}`}>
+          <pre role="region" tabIndex={0} aria-label={`Result from ${toolTitle(call.name)}`}>
             {call.result}
           </pre>
         </>
@@ -371,7 +372,12 @@ export function ToolCallDetail({
       {call.error && (
         <>
           <h3 className="danger">Error</h3>
-          <pre className="danger" role="region" tabIndex={0} aria-label={`Error from ${call.name}`}>
+          <pre
+            className="danger"
+            role="region"
+            tabIndex={0}
+            aria-label={`Error from ${toolTitle(call.name)}`}
+          >
             {call.error}
           </pre>
         </>
