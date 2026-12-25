@@ -90,7 +90,8 @@ Chrome needs its [sandbox](Hosting.md#browser-sandbox).
 
 By default, Chrome sends HTTP, HTTPS and WebSocket traffic from all tabs and workers
 through a loopback proxy. It checks all resolved addresses and connects to a checked
-IP, blocking local and private destinations even during manual desktop use.
+IP, blocking local and private destinations even during manual desktop use. The
+server's own public addresses are blocked too, except on ports 80 and 443.
 To allow specific LAN or tailnet devices (such as a KVM), set
 `COMPUTER_ALLOWED_PRIVATE_HOSTS` to a comma-separated list of hostnames, `*.domain`
 wildcards, or non-loopback private IP literals. Any page can then reach them, but
