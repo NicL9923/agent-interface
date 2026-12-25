@@ -381,6 +381,23 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 50_000, limit: limit), "50,000 of 50,000 characters")
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 50_012, limit: limit), "Instructions are 12 characters over the 50,000 limit. Shorten the text to save.")
   }
+  @MainActor func testPausingOrResumingARoutinePatchesOnlyEnabledState() async throws {
+    let server = FakeServer(), store = AppStore()
+    server.reply = .init(status: 200, body: #"{"ok":true}"#)
+    try await RoutineSettingsActions.setEnabled(false, for: "r1/../x", api: server.api(), store: store)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "PATCH")
+    XCTAssertEqual(server.lastRequest?.url?.path(percentEncoded: true), "/api/routines/r1%2F%2E%2E%2Fx/state")
+    let pausedBody = try server.lastJSON()
+    XCTAssertEqual(Set(pausedBody.keys), ["enabled"])
+    XCTAssertEqual(pausedBody["enabled"] as? Bool, false)
+
+    try await RoutineSettingsActions.setEnabled(true, for: "r1", api: server.api(), store: store)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "PATCH")
+    XCTAssertEqual(server.lastRequest?.url?.path(percentEncoded: true), "/api/routines/r1/state")
+    let resumedBody = try server.lastJSON()
+    XCTAssertEqual(Set(resumedBody.keys), ["enabled"])
+    XCTAssertEqual(resumedBody["enabled"] as? Bool, true)
+  }
   // MARK: Model picker
 
   func testModelPickerRefreshAndStarFollowTheWebRules() {

@@ -332,15 +332,9 @@ export function RoutineManager({
                 disabled={busy}
                 onClick={() =>
                   void action(() =>
-                    request("PUT /routines/:id", {
+                    request("PATCH /routines/:id/state", {
                       params: { id: routine.id },
-                      body: {
-                        ...routine,
-                        enabled: !routine.enabled,
-                        recipientIds: routine.recipientIds || [],
-                        // Pausing leaves where it posts alone.
-                        roomIds: undefined,
-                      },
+                      body: { enabled: !routine.enabled },
                     }),
                   )
                 }

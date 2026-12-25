@@ -12,6 +12,19 @@ enum RoutineAdvancedLoadRules {
   }
 }
 
+enum RoutineSettingsActions {
+  @MainActor
+  static func setEnabled(_ enabled: Bool, for routineId: String, api: APIClient, store: AppStore) async throws {
+    let _: EmptyResponse = try await store.confirmingIfAsked {
+      try await api.write(
+        "/routines/\(APIClient.component(routineId))/state",
+        ["enabled": enabled],
+        method: "PATCH"
+      )
+    }
+  }
+}
+
 // Automation (routines) section for `BotSettingsView`.
 extension BotSettingsView {
   var automationPage: some View {
@@ -123,13 +136,7 @@ extension BotSettingsView {
               action {
                 guard let api = store.api else { return }
                 let startedScope = store.scope
-                var next = routine
-                next.enabled.toggle()
-                // Pausing leaves where it posts alone.
-                next.roomIds = nil
-                let _: Routine = try await store.confirmingIfAsked {
-                  try await api.write("/routines/\(APIClient.component(routine.id))", next, method: "PUT")
-                }
+                try await RoutineSettingsActions.setEnabled(!routine.enabled, for: routine.id, api: api, store: store)
                 guard store.scope == startedScope, store.api === api else { return }
                 await loadRoutines()
               }

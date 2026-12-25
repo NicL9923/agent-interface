@@ -22,7 +22,7 @@ const saveRoutine = vi.fn<NonNullable<Runtime["saveRoutine"]>>(async (input, id)
   ...input,
   id: id ?? "new",
 }));
-const setRoutineEnabled = vi.fn(async () => {});
+const setRoutineEnabled = vi.fn<NonNullable<Runtime["setRoutineEnabled"]>>(async () => {});
 const deleteRoutine = vi.fn(async () => {});
 
 async function start(admins: string) {
@@ -169,5 +169,57 @@ describe("turning a script routine on and off", () => {
     expect((await state(person("two", false), "script1", false)).statusCode).toBe(200);
     expect((await state(person("two", false), "plain1", true)).statusCode).toBe(200);
     expect(setRoutineEnabled).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a concurrent prompt edit and unattended allowance intact when another member pauses", async () => {
+    rows = [
+      {
+        ...plain,
+        id: "plain1",
+        enabled: true,
+        allowUnattendedActions: true,
+      },
+    ];
+    saveRoutine.mockImplementationOnce(async (input, id) => {
+      const updated = { ...rows.find((row) => row.id === id), ...input, id: id ?? "new" };
+      rows = rows.map((row) => (row.id === updated.id ? updated : row));
+      return updated;
+    });
+    setRoutineEnabled.mockImplementationOnce(async (botId, id, enabled) => {
+      rows = rows.map((row) => (row.botId === botId && row.id === id ? { ...row, enabled } : row));
+    });
+    const before = await created.app.inject({
+      method: "GET",
+      url: "/api/routines",
+      headers: person("two", false),
+    });
+    expect(before.statusCode).toBe(200);
+    expect(before.json()[0].prompt).toBe("Check the ranch");
+
+    const edited = await save(
+      admin(),
+      {
+        ...plain,
+        prompt: "Check the north pasture gate",
+        enabled: true,
+        allowUnattendedActions: true,
+      },
+      "plain1",
+    );
+    expect(edited.statusCode).toBe(200);
+
+    const paused = await state(person("two", false), "plain1", false);
+    expect(paused.statusCode).toBe(200);
+    const after = await created.app.inject({
+      method: "GET",
+      url: "/api/routines",
+      headers: person("two", false),
+    });
+    expect(after.json()[0]).toMatchObject({
+      id: "plain1",
+      enabled: false,
+      prompt: "Check the north pasture gate",
+      allowUnattendedActions: true,
+    });
   });
 });

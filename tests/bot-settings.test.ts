@@ -787,15 +787,13 @@ describe("routines in Automation", () => {
       { ...routine, id: "r1", name: "Morning", roomIds: ["team"] },
       { ...routine, id: "r2", name: "Evening" },
     ]);
-    h.serveWrite("PUT /routines/r1");
+    h.serveWrite("PATCH /routines/r1/state", { ok: true });
     await click("Automation");
     const [first, second] = h.container.querySelectorAll(".routine-card");
     expect(first.textContent).toContain("Posts inWeekend plans");
-    // Pausing never touches where a routine posts.
+    // Pausing patches only enabled state and never sends a stale whole routine or room list.
     await click("Pause", first);
-    expect(
-      (vi.mocked(write).mock.calls.at(-1)![1] as { roomIds?: string[] }).roomIds,
-    ).toBeUndefined();
+    expect(write).toHaveBeenLastCalledWith("/routines/r1/state", { enabled: false }, "PATCH");
     const editor = h.container.querySelector(".routine-manager > form")!;
     const rooms = () =>
       Array.from(editor.querySelectorAll("fieldset")).find(

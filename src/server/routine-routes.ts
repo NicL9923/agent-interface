@@ -112,7 +112,7 @@ export function installRoutineRoutes(
   /** How two saved values compare: a client's empty value and a missing one are the same thing. */
   const value = (field: unknown) =>
     JSON.stringify(Array.isArray(field) && !field.length ? null : field || null);
-  /** Both apps pause with a whole save. One that changes nothing else only stops the script. */
+  /** Older apps pause with a whole save. One that changes nothing else only stops the script. */
   const onlyPauses = (input: ApiBody<"POST /routines">, current: Routine | undefined) =>
     !!current &&
     !input.enabled &&
