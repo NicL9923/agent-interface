@@ -5,7 +5,8 @@
  * stays that member's, wherever it ran. Everyone else sees its messages as placeholders without
  * reasoning, tools or files, and gets none of its live tool calls, questions, approvals, queued
  * text, search matches, notification text, recall or learned memory. Sharing or deleting the
- * private assistant later does not reveal what it already said.
+ * private assistant later does not reveal what it already said. A group chat with a private
+ * assistant in it is private the same way, for every assistant that answers there.
  *
  * What the turn was asked to put somewhere the household keeps, such as a list or a task, stays
  * there: that is a write by the assistant asked, with that place's own rules.
@@ -95,6 +96,18 @@ export function recallable(
   if (!owners.length) return true;
   const audience = new Set([...privateOwners(turn, ownerOf), ownerOf(botId)]);
   return owners.every((owner) => audience.has(owner));
+}
+
+/**
+ * The provenance of a group chat's turns: only a member who sees every assistant in the chat reads
+ * it, so what a shared one hears there is that member's too.
+ */
+export function roomOrigin(
+  memberBotIds: readonly string[],
+  ownerOf: PrivateOwner,
+): MessageOrigin | undefined {
+  const privateTo = unique(memberBotIds.map(ownerOf));
+  return privateTo.length ? { kind: "agent", visibility: "activity", privateTo } : undefined;
 }
 
 /** Where a hand-off's content came from, captured as it is sent. */

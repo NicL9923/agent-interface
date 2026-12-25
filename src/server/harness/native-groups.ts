@@ -23,6 +23,7 @@ import {
 } from "../group-coordinator.js";
 import type { GroupOpening, NativeGroupMessage, NativeGroupRoom } from "../store-groups.js";
 import type { Store } from "../store.js";
+import { roomOrigin } from "../turn-privacy.js";
 
 const LOG_PAGE_LIMIT = 200;
 
@@ -200,6 +201,9 @@ export function createNativeGroupAdapter({
           ...(origin.senderKind === "human" && origin.senderId
             ? { requester: origin.senderId }
             : {}),
+          handoffOrigin: roomOrigin(room.memberBotIds, (id) =>
+            store.presentations.privateOwner(id),
+          ),
         },
       );
       if (typeof result === "string") return { text: result };

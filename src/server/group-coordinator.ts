@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { GROUP_LIMITS } from "../shared/collaboration.js";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import type { ManagedBotRecord } from "../shared/harness.js";
-import type { FileRef } from "../shared/types.js";
+import type { FileRef, MessageOrigin } from "../shared/types.js";
 import type { HarnessEvent } from "./harness/driver.js";
 import {
   createTurnWatchdog,
@@ -100,6 +100,8 @@ export interface GroupContinuation {
   notes: string;
   /** The household member whose message started this round. None for a routine's post. */
   requester?: string;
+  /** Set when only some members can read this room. */
+  handoffOrigin?: MessageOrigin;
 }
 
 export function withRoomNotes(prompt: string, notes: string) {
