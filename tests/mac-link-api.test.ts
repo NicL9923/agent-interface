@@ -554,6 +554,35 @@ describe("assistant requests through MacBroker", () => {
     expect(await link.next("ack")).toEqual({ type: "ack", id: "inv-cancel-1" });
   });
 
+  it("delivers cancel after reconnect when aborted while the Mac socket is down", async () => {
+    const s = await setup();
+    const mac = await s.enroll("Studio");
+    const first = await s.connect(mac);
+    const controller = new AbortController();
+    const call = s.invoke({
+      invocationId: "inv-cancel-reconnect",
+      action: "run",
+      args: { command: "sleep 60", timeoutSeconds: 60 },
+      signal: controller.signal,
+    });
+    const sent = await first.next("invoke");
+    expect(sent.id).toBe("inv-cancel-reconnect");
+
+    const gone = s.closed(first.socket);
+    first.socket.close();
+    await gone;
+
+    controller.abort();
+    expect((await call).json()).toMatchObject({ ok: false, error: { code: "cancelled" } });
+
+    const second = await s.connect(mac);
+    expect(await second.next("cancel")).toEqual({ type: "cancel", id: "inv-cancel-reconnect" });
+
+    const third = await s.connect(mac);
+    await third.settled();
+    expect(third.received("cancel")).toEqual([]);
+  });
+
   it("refuses early what the Mac's grants refuse, and says why", async () => {
     const s = await setup();
     const mac = await s.enroll();
@@ -783,6 +812,63 @@ describe("broker timing", () => {
     const late = new FakeSocket();
     b.macs.attach(b.device, late as unknown as WebSocket);
     expect(late.closedWith).toBe(1001);
+  });
+
+  it("drops queued cancels when they expire or when the Mac is revoked", async () => {
+    const b = broker();
+    const firstAbort = new AbortController();
+    const first = b.macs.invoke({
+      invocationId: "inv-expire",
+      assistantId: "patch",
+      scheduled: false,
+      mayAct: true,
+      action: "run",
+      args: { command: "sleep 5", timeoutSeconds: 5 },
+      signal: firstAbort.signal,
+    });
+    const secondAbort = new AbortController();
+    const second = b.macs.invoke({
+      invocationId: "inv-revoke",
+      assistantId: "patch",
+      scheduled: false,
+      mayAct: true,
+      action: "run",
+      args: { command: "sleep 60", timeoutSeconds: 60 },
+      signal: secondAbort.signal,
+    });
+    b.socket.terminate();
+    firstAbort.abort();
+    secondAbort.abort();
+    expect(await first).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    expect(await second).toMatchObject({ ok: false, error: { code: "cancelled" } });
+
+    await vi.advanceTimersByTimeAsync(5_000 + GRACE_MS + 1);
+    const reconnected = new FakeSocket();
+    b.macs.attach(b.device, reconnected as unknown as WebSocket);
+    reconnected.hello();
+    expect(reconnected.sent.filter((m) => m.type === "cancel")).toEqual([
+      { type: "cancel", id: "inv-revoke" },
+    ]);
+
+    const thirdAbort = new AbortController();
+    const third = b.macs.invoke({
+      invocationId: "inv-after-revoke",
+      assistantId: "patch",
+      scheduled: false,
+      mayAct: true,
+      action: "run",
+      args: { command: "sleep 60", timeoutSeconds: 60 },
+      signal: thirdAbort.signal,
+    });
+    reconnected.terminate();
+    thirdAbort.abort();
+    expect(await third).toMatchObject({ ok: false, error: { code: "cancelled" } });
+    b.macs.revoked(b.device.id);
+    const postRevoke = new FakeSocket();
+    b.macs.attach(b.device, postRevoke as unknown as WebSocket);
+    postRevoke.hello();
+    expect(postRevoke.sent.filter((m) => m.type === "cancel")).toEqual([]);
+    b.macs.close();
   });
 });
 

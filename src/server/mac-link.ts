@@ -188,6 +188,8 @@ export function actionTimeout(action: Action, args: Record<string, unknown>) {
 export class MacBroker {
   private readonly links = new Map<string, Link>();
   private readonly pending = new Map<string, Pending>();
+  /** Cancellations that could not be sent while the Mac was offline, keyed by device then invocation ID. */
+  private readonly undelivered = new Map<string, Map<string, number>>();
   /** Access notices already sent, one per Mac, assistant and ability until that is allowed. */
   private readonly requested = new Set<string>();
   private generation = 0;
@@ -277,6 +279,7 @@ export class MacBroker {
           ? (raw as { id?: unknown }).id
           : undefined;
       if (typeof id === "string" && id.length >= 1 && id.length <= 100) {
+        this.dropUndeliveredCancel(link.device.id, id);
         this.send(link, { type: "ack", id });
         if (this.pending.get(id)?.deviceId === link.device.id)
           this.settle(
@@ -305,7 +308,10 @@ export class MacBroker {
         latestVersion: macVersion.MARKETING_VERSION,
         assistants,
       };
-      if (this.send(link, welcome) === "sent") link.offered = JSON.stringify(assistants);
+      if (this.send(link, welcome) === "sent") {
+        link.offered = JSON.stringify(assistants);
+        this.flushUndeliveredCancels(link);
+      }
       this.touch(link, true);
       return;
     }
@@ -319,6 +325,7 @@ export class MacBroker {
       return;
     }
     // Acknowledge every result, even one nobody waits for any more, so the Mac stops resending it.
+    this.dropUndeliveredCancel(link.device.id, message.id);
     this.send(link, { type: "ack", id: message.id });
     const pending = this.pending.get(message.id);
     if (!pending || pending.deviceId !== link.device.id) return;
@@ -397,8 +404,49 @@ export class MacBroker {
     Deferred.doneUnsafe(pending.deferred, Exit.succeed(outcome));
   }
 
+  private recordUndeliveredCancel(deviceId: string, invocationId: string, expiresAt: number) {
+    let entries = this.undelivered.get(deviceId);
+    if (!entries) {
+      entries = new Map();
+      this.undelivered.set(deviceId, entries);
+    }
+    entries.set(invocationId, expiresAt);
+  }
+
+  private dropUndeliveredCancel(deviceId: string, invocationId: string) {
+    const entries = this.undelivered.get(deviceId);
+    if (!entries) return;
+    entries.delete(invocationId);
+    if (entries.size === 0) this.undelivered.delete(deviceId);
+  }
+
+  private flushUndeliveredCancels(link: Link) {
+    const entries = this.undelivered.get(link.device.id);
+    if (!entries) return;
+    const now = this.now();
+    for (const [id, expiresAt] of [...entries]) {
+      if (expiresAt <= now) {
+        entries.delete(id);
+        continue;
+      }
+      if (this.send(link, { type: "cancel", id }) === "sent") entries.delete(id);
+    }
+    if (entries.size === 0) this.undelivered.delete(link.device.id);
+  }
+
+  private pruneUndeliveredCancels() {
+    const now = this.now();
+    for (const [deviceId, entries] of this.undelivered) {
+      for (const [id, expiresAt] of entries) {
+        if (expiresAt <= now) entries.delete(id);
+      }
+      if (entries.size === 0) this.undelivered.delete(deviceId);
+    }
+  }
+
   /** Drops links that went quiet, links whose person left the household, and pings the rest. */
   heartbeat() {
+    this.pruneUndeliveredCancels();
     for (const link of [...this.links.values()]) {
       const user = this.store.accounts.getUser(link.device.userId);
       if (
@@ -429,6 +477,7 @@ export class MacBroker {
 
   /** Tells a revoked Mac to delete its credential, disconnects it and closes what waited on it. */
   revoked(deviceId: string) {
+    this.undelivered.delete(deviceId);
     const link = this.links.get(deviceId);
     if (link) {
       this.send(link, { type: "revoked" });
@@ -585,7 +634,12 @@ export class MacBroker {
     const onAbort = () => {
       if (this.pending.get(request.invocationId)?.deferred !== deferred) return;
       const currentLink = this.links.get(mac.id);
-      if (currentLink) this.send(currentLink, { type: "cancel", id: request.invocationId });
+      if (
+        !currentLink?.state ||
+        this.send(currentLink, { type: "cancel", id: request.invocationId }) !== "sent"
+      ) {
+        this.recordUndeliveredCancel(mac.id, request.invocationId, this.now() + timeout + GRACE_MS);
+      }
       this.settle(
         request.invocationId,
         failure("cancelled", `The action on ${mac.name} was cancelled.`),
@@ -653,6 +707,7 @@ export class MacBroker {
 
   close() {
     this.closed = true;
+    this.undelivered.clear();
     void this.scope.close();
     const links = [...this.links.values()];
     this.links.clear();
