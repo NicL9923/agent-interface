@@ -117,6 +117,7 @@ public struct Invocation: Equatable, Sendable {
   public var scheduled: Bool
   public var action: String
   public var args: [String: JSONValue]
+  /// Validated as part of the wire frame, though the Mac takes command timeouts from `args.timeoutSeconds`.
   public var timeoutMs: Int?
   /// Identifies what was asked, so a reused ID with different arguments is caught. It covers the
   /// assistant, the scheduled flag, the action and its arguments, not display names or deadlines.

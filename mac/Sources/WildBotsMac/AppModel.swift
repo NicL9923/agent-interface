@@ -381,8 +381,8 @@ enum Defaults {
 
   private func handle(_ event: DispatchEvent) {
     switch event {
-    case .activeCount(let count):
-      activeCount = count
+    case .activeCount:
+      activeCount = dispatcher.activeCount
     case .recorded(let entry):
       activity = activityLog.entries
       if entry.scheduled, !entry.wasRefused, notifyUnattended { Notifier.unattended(entry) }

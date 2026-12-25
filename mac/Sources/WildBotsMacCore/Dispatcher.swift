@@ -44,7 +44,7 @@ public struct HostEnvironment: Sendable, Equatable {
     let caches = home + "/Library/Caches/" + ProtectedPaths.appSupportName
     try FileManager.default.createDirectory(atPath: caches, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let certificates = CertificateBundle(path: canonical(caches) + "/ca-roots.pem")
-    certificates.export()
+    certificates.exportInBackground()
     return HostEnvironment(
       home: home, appDataDir: support, tempRoot: canonicalTemp, developerDir: detectDeveloperDir(),
       certificates: certificates)
