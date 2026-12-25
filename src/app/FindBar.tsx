@@ -6,13 +6,15 @@ import { Icon } from "../components/Icon";
 import type { SavedConversation } from "./storage";
 import { localMatches, mergeFindMatches } from "./transcript-logic";
 import type { FindMatch } from "./transcript-logic";
-import { shownMessages, matchRanges } from "./find-ranges";
+import { shownMessages, matchStaticRanges } from "./find-ranges";
 import { useStableCallback } from "./use-stable-callback";
 import { imeKey } from "./ime";
 
 /** Server search waits for a pause in typing, and needs at least this many characters. */
 const SEARCH_DELAY = 300;
 const SEARCH_MIN = 2;
+/** Streamed conversation updates with the same query share one scan per window. */
+const CONVERSATION_SCAN_DELAY = 250;
 const highlights = () =>
   typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined"
     ? CSS.highlights
@@ -56,16 +58,38 @@ export function FindBar({
     input.current?.focus();
     input.current?.select();
   }, []);
-  // Loaded matches follow what is on screen, including replies still arriving. A new query brings
-  // its newest loaded match into view, without loading anything.
+  const scanState = useRef<{
+    query: string;
+    scroll: HTMLDivElement | null;
+    timer?: ReturnType<typeof setTimeout>;
+  }>({ query: "", scroll: null });
+  useEffect(() => () => clearTimeout(scanState.current.timer), []);
+  // Loaded matches follow what is on screen, including replies still arriving. A new query scans
+  // at once; streamed conversation updates with the same query coalesce into a trailing scan.
   useEffect(() => {
-    const controller = new AbortController();
-    queueMicrotask(() => {
-      if (controller.signal.aborted) return;
+    const sameSearch =
+      scanState.current.query === query && scanState.current.scroll === scroll.current;
+    scanState.current.query = query;
+    scanState.current.scroll = scroll.current;
+    const runScan = () => {
       setLocal({
         needle,
         matches: scroll.current ? localMatches(shownMessages(scroll.current), query) : [],
       });
+    };
+    if (sameSearch) {
+      if (!needle || scanState.current.timer !== undefined) return;
+      scanState.current.timer = setTimeout(() => {
+        scanState.current.timer = undefined;
+        runScan();
+      }, CONVERSATION_SCAN_DELAY);
+      return;
+    }
+    clearTimeout(scanState.current.timer);
+    scanState.current.timer = undefined;
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) runScan();
     });
     return () => {
       controller.abort();
@@ -135,7 +159,7 @@ export function FindBar({
       const item = container.querySelector<HTMLElement>(
         `article[data-message-id="${CSS.escape(id)}"]`,
       );
-      return item ? matchRanges(item, needle) : [];
+      return item ? matchStaticRanges(item, needle) : [];
     };
     registry.set("find-match", new Highlight(...local.flatMap((match) => ranges(match.messageId))));
     if (current?.loaded) registry.set("find-current", new Highlight(...ranges(current.messageId)));

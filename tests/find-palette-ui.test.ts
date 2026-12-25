@@ -3,9 +3,10 @@ import { act, createElement as h, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "../src/app/CommandPalette";
 import { FindBar } from "../src/app/FindBar";
-import { matchRanges, shownMessages } from "../src/app/find-ranges";
+import { matchRanges, matchStaticRanges, shownMessages } from "../src/app/find-ranges";
 import { defaultPreferences, type Bootstrap } from "../src/shared/types";
-import { mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
+import type { SavedConversation } from "../src/app/storage";
+import { advance, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
 
 const key = (element: Element, key: string, options: KeyboardEventInit = {}) =>
   act(async () => {
@@ -158,5 +159,111 @@ describe("find ranges", () => {
     const item = document.createElement("article");
     item.innerHTML = `<div class="message-text">anything</div>`;
     expect(matchRanges(item, "")).toEqual([]);
+    expect(matchStaticRanges(item, "")).toEqual([]);
+  });
+
+  it("coalesces rapid conversation updates into one scan and rebuilds static highlights from current nodes", async () => {
+    vi.useFakeTimers();
+    const scroll = document.createElement("div");
+    scroll.innerHTML =
+      '<article data-message-id="m1"><div class="message-text">North latch ok</div></article><article data-message-id="m2"><div class="message-text">Checking...</div></article>';
+    document.body.append(scroll);
+
+    class FakeStaticRange {
+      startContainer: Node;
+      startOffset: number;
+      endContainer: Node;
+      endOffset: number;
+      collapsed: boolean;
+      constructor(init: StaticRangeInit) {
+        this.startContainer = init.startContainer;
+        this.startOffset = init.startOffset;
+        this.endContainer = init.endContainer;
+        this.endOffset = init.endOffset;
+        this.collapsed =
+          init.startContainer === init.endContainer && init.startOffset === init.endOffset;
+      }
+    }
+    class FakeHighlight extends Set<AbstractRange> {
+      constructor(...ranges: AbstractRange[]) {
+        super(ranges);
+      }
+    }
+    const registry = new Map<string, FakeHighlight>();
+    const originalCss = globalThis.CSS;
+    vi.stubGlobal("StaticRange", FakeStaticRange);
+    vi.stubGlobal("Highlight", FakeHighlight);
+    vi.stubGlobal("CSS", {
+      escape: originalCss?.escape?.bind(originalCss) ?? ((s: string) => s),
+      highlights: registry,
+    });
+
+    const makeConvo = (text: string): SavedConversation => ({
+      botId: "one",
+      messages: [
+        { id: "m1", role: "assistant", text: "North latch ok" },
+        { id: "m2", role: "assistant", text },
+      ],
+      files: [],
+      activity: { state: "thinking", runId: "r1" },
+      draft: null,
+      readPosition: null,
+    });
+
+    const mount = mountRoot();
+    await mount.render(
+      h(FindBar, {
+        botId: "one",
+        conversation: makeConvo("Checking..."),
+        scroll: { current: scroll },
+        openMessage: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    const input = mount.container.querySelector<HTMLInputElement>("input")!;
+    await typeInto(input, "latch");
+    expect(mount.container.querySelector("[role=status]")?.textContent).toBe("1 of 1");
+    const firstRanges = [...(registry.get("find-match") ?? [])];
+    expect(firstRanges).toHaveLength(1);
+    expect(firstRanges[0]).toBeInstanceOf(FakeStaticRange);
+
+    const querySpy = vi.spyOn(scroll, "querySelectorAll");
+    // Fire ten conversation updates inside 250 ms; only the final update contains "latch" in m2,
+    // and m1's text node is also replaced to verify highlights rebuild from fresh nodes.
+    for (let i = 1; i <= 10; i++) {
+      const m2Text = i === 10 ? "South latch tightened" : `Streaming chunk ${i}`;
+      scroll.querySelector('[data-message-id="m1"] .message-text')!.textContent = `North latch ok`;
+      scroll.querySelector('[data-message-id="m2"] .message-text')!.textContent = m2Text;
+      await mount.render(
+        h(FindBar, {
+          botId: "one",
+          conversation: makeConvo(m2Text),
+          scroll: { current: scroll },
+          openMessage: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+      await advance(20);
+    }
+    // Still inside the 250 ms window: no rescan has run yet.
+    expect(querySpy).not.toHaveBeenCalled();
+
+    // Advance past 250 ms: exactly one trailing scan runs, counting the match in the final text
+    // and rebuilding highlights against the current text nodes.
+    await advance(60);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(mount.container.querySelector("[role=status]")?.textContent).toBe("1 of 2");
+    const m1CurrentTextNode = scroll.querySelector(
+      '[data-message-id="m1"] .message-text',
+    )!.firstChild;
+    const m2CurrentTextNode = scroll.querySelector(
+      '[data-message-id="m2"] .message-text',
+    )!.firstChild;
+    const rebuiltRanges = [...(registry.get("find-match") ?? [])];
+    expect(rebuiltRanges).toHaveLength(2);
+    expect(rebuiltRanges.map((r) => r.startContainer)).toEqual([
+      m1CurrentTextNode,
+      m2CurrentTextNode,
+    ]);
   });
 });
