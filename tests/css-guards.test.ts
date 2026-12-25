@@ -158,7 +158,7 @@ describe("CSS keyframes", () => {
       // Driven by the transcript's scroll offset, not by time, and it only fades a border, a color and a shadow in;
       // nothing translates or scales, and it is already inside an @supports for scroll timelines.
       [/^\.chat-header-identity$/, "scroll-driven header lift"],
-      // Set only while a view transition runs, and navigation-morph.ts starts none when reduced motion is asked for,
+      // Set only while a view transition runs, and none starts when reduced motion is asked for,
       // so `data-navigation` never appears under it.
       [
         /^:root\[data-navigation="(forward|back)"\]::view-transition-(old|new)\(root\)$/,

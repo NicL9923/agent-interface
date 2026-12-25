@@ -2098,7 +2098,7 @@ describe("send anchor", () => {
     await act(async () => hook.history.anchorSend("request-1"));
     const output = document.createElement("pre");
     output.tabIndex = 0;
-    // As transcript.css styles a tool's output.
+    // As a tool's output box is styled.
     output.style.overflowY = "auto";
     output.style.overscrollBehaviorY = "contain";
     container.querySelector(".transcript")!.append(output);

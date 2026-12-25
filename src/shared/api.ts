@@ -240,12 +240,6 @@ export interface ClientErrorReport {
   release?: string;
 }
 
-/**
- * JSON routes under /api by "METHOD /path", with what clients send and what the server answers.
- * The server registers these through apiRoute, which checks each handler's return against
- * `response` and its body schema against `body`. The web client calls them through request(),
- * which infers the same types. Routes not listed here still use untyped api<T>().
- */
 export type SaveItem =
   | {
       kind: "session";
@@ -286,6 +280,12 @@ export interface DirectRoute {
   certificateSha256: string;
 }
 
+/**
+ * JSON routes under /api by "METHOD /path", with what clients send and what the server answers.
+ * The server registers these through apiRoute, which checks each handler's return against
+ * `response` and its body schema against `body`. The web client calls them through request(),
+ * which infers the same types. Routes not listed here still use untyped api<T>().
+ */
 export interface ApiRoutes {
   "GET /today": { query: { since?: string; pending?: "1" }; response: TodayOverview };
   "PUT /today/reviewed": {
@@ -411,10 +411,10 @@ export interface ApiRoutes {
   "GET /bots/:id/skills": { response: Skill[] };
   "PUT /bots/:id/skills": { body: { ids: string[] }; response: Ok };
 
-  /** `before` asks for the `turns` turns before a message the client holds, and only those: see `ConversationPage.before`. */
   /**
-   * `compactTools` asks for previews of settled tool calls' long fields: see `ToolCall.compacted`. With
-   * `livePreviews`, the running turn's `toolCalls` are previewed too.
+   * `before` asks for the `turns` turns before a message the client holds, and only those: see
+   * `ConversationPage.before`. `compactTools` asks for previews of settled tool calls' long fields:
+   * see `ToolCall.compacted`. With `livePreviews`, the running turn's `toolCalls` are previewed too.
    */
   "GET /bots/:id/conversation": {
     query: {

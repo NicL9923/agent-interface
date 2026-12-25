@@ -46,8 +46,8 @@ import XCTest
       // The system subheadline grows from normal to the largest accessibility size;
       // testHomeSummaryAndTodayHeadingScaleWithDynamicType measures the rendered labels.
       case ("home", .dynamicType, "Shared assistant", _): return true
-      // #412: the system toolbar Close. Its accent label on dark glass measures 5.2:1 from the pixels of
-      // ios/evidence/issue-412-before-settings-default.png; the audit misreads the translucent material.
+      // #412: the system toolbar Close. Its accent label on dark glass measures 5.2:1 in rendered
+      // pixels; the audit misreads the translucent material.
       case ("settings", .contrast, "Close", _), ("settings", .dynamicType, "Close", _): return true
       // #412: SwiftUI's Form Display picker rows report partial Dynamic Type scaling and sub-pixel /
       // scroll-edge clipping in iOS 27's audit once visible above the fold; adaptivePicker stacks

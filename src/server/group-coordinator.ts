@@ -647,15 +647,15 @@ export function formatGroupPrompt(
   ].join("\n");
 }
 
+/** The abort reason for a closing server, which unlike a stop is reported after the restart. */
+const SHUTDOWN = Symbol("shutdown");
+
 /**
  * Runs each person's message as a bounded discussion. The named bots, or the lead when nobody is named, take
  * turns one at a time; a reply that names another member queues that member. No message ever starts more
  * than the room's `maxRounds` turns, so two bots naming each other cannot talk forever. One discussion runs
  * per room: a second message waits for it to finish or be stopped.
  */
-/** The abort reason for a closing server, which unlike a stop is reported after the restart. */
-const SHUTDOWN = Symbol("shutdown");
-
 export class GroupCoordinator {
   private readonly running = new Map<string, AbortController>();
   private readonly listeners = new Map<string, Set<(event: GroupRoomEvent) => void>>();
