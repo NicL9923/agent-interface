@@ -53,6 +53,20 @@ describe("static island HTML never carries markup from the reply", () => {
     expect(out).not.toContain("<a");
     expect(out).toBe("<p><span>x</span> <span>y</span></p>");
   });
+
+  it.each(["&constructor;", "&toString;", "&valueOf;"])(
+    "leaves Object.prototype property name %s as literal text",
+    (entity) => {
+      expect(inlines(entity)).toEqual([{ type: "text", value: entity }]);
+      expect(html(entity)).toBe(`<p>${entity.replace("&", "&amp;")}</p>`);
+      expect(html(`a ${entity} b`)).toBe(`<p>a ${entity.replace("&", "&amp;")} b</p>`);
+    },
+  );
+
+  it("leaves &__proto__; as literal text without matching a prototype property", () => {
+    expect(html('[x](https://x.test "&__proto__;")')).toContain('title="&amp;__proto__;"');
+    expect(html("&__proto__;")).toBe("<p>&amp;<strong>proto</strong>;</p>");
+  });
 });
 
 describe("GFM", () => {
