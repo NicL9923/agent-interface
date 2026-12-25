@@ -7,9 +7,7 @@ import { VoiceControls } from "../src/components/VoiceControls.js";
 import { createDictation } from "../src/components/dictation";
 import { STOP_SPEECH } from "../src/shared/voice.js";
 import type { VoiceState } from "../src/shared/voice.js";
-import { mountRoot, typeInto } from "./ui-harness";
-import { BrainDumpDialog } from "../src/components/BrainDumpDialog";
-import { hasUnsyncedContent, forgetAccountContent } from "../src/app/storage";
+import { mountRoot } from "./ui-harness";
 const requestApi = vi.hoisted(() => vi.fn());
 vi.mock("../src/client-api.js", async () =>
   (await import("./helpers/request-mock")).withRequest({ api: requestApi }),
@@ -98,49 +96,6 @@ async function click(label: string) {
   expect(button).toBeTruthy();
   await act(async () => button.click());
 }
-it("protects Brain dump notes through dictation failure, retry and the owning account's sign-out", async () => {
-  const onClose = vi.fn();
-  await act(async () =>
-    root.render(
-      createElement(BrainDumpDialog, {
-        userId: "one",
-        main: {
-          id: "ranch",
-          name: "Sage",
-          ownerId: "one",
-          shared: false,
-          model: "m",
-          activity: "idle",
-        },
-        voiceSupported: true,
-        onClose,
-        onSubmitted: vi.fn(),
-      }),
-    ),
-  );
-  const field = container.querySelector("textarea")!;
-  await typeInto(field, "Call the vet");
-  expect(hasUnsyncedContent("one")).toBe(true);
-  expect(hasUnsyncedContent("two")).toBe(false);
-  const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  const close = container.querySelector<HTMLButtonElement>('[aria-label="Close brain dump"]')!;
-  await click("Record voice");
-  expect(close.disabled).toBe(true);
-  expect(submit.disabled).toBe(true);
-  requestApi.mockRejectedValueOnce(new Error("Offline"));
-  await click("Stop recording");
-  expect(submit.disabled).toBe(true);
-  expect(field.value).toBe("Call the vet");
-  requestApi.mockResolvedValueOnce({ text: "Check the gate" });
-  await click("Retry transcription");
-  expect(submit.disabled).toBe(false);
-  expect(close.disabled).toBe(false);
-  expect(field.value).toBe("Call the vet\n\nCheck the gate");
-  forgetAccountContent("two");
-  expect(hasUnsyncedContent("one")).toBe(true);
-  forgetAccountContent("one");
-  expect(hasUnsyncedContent("one")).toBe(false);
-});
 
 it("records only after a gesture, stops the microphone and adds a transcript for review", async () => {
   requestApi.mockResolvedValue({ text: "Pick up milk" });

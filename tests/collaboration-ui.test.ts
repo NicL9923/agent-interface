@@ -1325,3 +1325,77 @@ it("keeps the next oldest page at the reader position when Load more is pressed"
   expect(panel.scrollTop).toBe(600);
   expect(container.textContent).toContain("History 3");
 });
+
+describe("GroupRoomView stream effect live guard", () => {
+  it("does not trigger a queued retry reload after unmount", async () => {
+    FakeEventSource.reset();
+    vi.stubGlobal("EventSource", FakeEventSource);
+    let resolveReload!: (value: unknown) => void;
+    let roomReads = 0;
+    const roomState = {
+      state: {
+        room: {
+          room_id: "room-1",
+          title: "Barn Crew",
+          members: [{ id: "ranch", handle: "ranch", name: "Ranch", kind: "bot" }],
+          created_by: "one",
+        },
+        driver: { state: "idle" },
+      },
+      events: [],
+      cursor: 1,
+      has_more: false,
+    };
+
+    vi.mocked(api).mockImplementation((path) => {
+      if (String(path).startsWith("/groups/room-1/log")) {
+        roomReads++;
+        if (roomReads === 1) return Promise.resolve(roomState) as never;
+        return new Promise((resolve) => {
+          resolveReload = resolve;
+        }) as never;
+      }
+      return Promise.resolve({}) as never;
+    });
+
+    const boot = {
+      user: { id: "one", name: "One", email: "one@example.test" },
+      household: [],
+      preferences: { theme: "system", presentation: "simple", startPage: "assistant" },
+      bots: [{ id: "ranch", name: "Ranch", shared: true, model: "m", activity: "idle" }],
+      capabilities: {
+        uploads: { supported: false },
+        generatedFiles: { supported: false },
+      },
+      connection: { connected: true },
+      csrfToken: "csrf",
+    } as unknown as Bootstrap;
+
+    const ui = mountRoot();
+    await ui.render(
+      createElement(GroupRoomView, {
+        roomId: "room-1",
+        bootstrap: boot,
+        canSend: true,
+        onChanged: vi.fn(),
+      }),
+    );
+    expect(roomReads).toBe(1);
+
+    // First GROUPS_EVENT starts reload #2 (in flight); second GROUPS_EVENT sets `again = true`.
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(GROUPS_EVENT));
+      window.dispatchEvent(new CustomEvent(GROUPS_EVENT));
+    });
+    expect(roomReads).toBe(2);
+
+    // Unmount before reload #2 settles; finally MUST NOT fire reload #3.
+    await act(async () => {
+      ui.root.unmount();
+    });
+    await act(async () => {
+      resolveReload(roomState);
+    });
+    expect(roomReads).toBe(2);
+  });
+});

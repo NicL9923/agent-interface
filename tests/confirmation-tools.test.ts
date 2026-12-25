@@ -1,9 +1,16 @@
 import { afterEach, expect, it } from "vitest";
+import { createApp } from "../src/server/app.js";
+import { loadConfig } from "../src/server/config.js";
 import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
 import { Store } from "../src/server/store.js";
+import { fakeRuntime, signIn } from "./helpers/server.js";
 
 const stores: Store[] = [];
-afterEach(() => stores.splice(0).forEach((store) => store.close()));
+const apps: Awaited<ReturnType<typeof createApp>>["app"][] = [];
+afterEach(async () => {
+  for (const app of apps.splice(0)) await app.close();
+  stores.splice(0).forEach((store) => store.close());
+});
 
 const request = { kind: "send_email", title: "Send", summary: "Send the update to the team" };
 
@@ -102,4 +109,61 @@ it("refuses a confirmation when redaction expands a field past its character lim
     ),
   ).rejects.toThrow(/fields/);
   expect(store.confirmations.listPendingForBots(["ranch"])).toEqual([]);
+});
+
+it("returns pending confirmations in GET /api/bots/:id/conversation", async () => {
+  const origin = "https://app.example.invalid";
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    GOOGLE_CLIENT_ID: "fixture-client",
+    HOUSEHOLD_EMAILS: "admin@example.invalid",
+  });
+  const runtime = fakeRuntime({
+    close: async () => {},
+    status: async () => ({ connected: true }),
+    capabilities: async () =>
+      ({
+        avatarMetadata: { supported: false },
+        chat: { supported: true },
+      }) as never,
+    listBots: async () => [
+      {
+        id: "main-bot",
+        name: "Main",
+        shared: false,
+        ownerId: "admin",
+        model: "test",
+        activity: "idle",
+      },
+    ],
+    conversation: async () => ({
+      botId: "main-bot",
+      sessionId: "s1",
+      messages: [],
+      approvals: [],
+      files: [],
+      activity: { state: "idle" },
+    }),
+  });
+  const { app, store } = await createApp(config, runtime, { background: false });
+  apps.push(app);
+  const admin = signIn(store, origin, "admin");
+  store.presentations.savePresentation("main-bot", { shared: false, ownerId: "admin" });
+  store.confirmations.createPending({
+    botId: "main-bot",
+    kind: "send_email",
+    title: "Send invoice",
+    summary: "Email the monthly invoice to vendor",
+  });
+
+  const conv = await app.inject({
+    method: "GET",
+    url: "/api/bots/main-bot/conversation",
+    headers: admin,
+  });
+  expect(conv.statusCode).toBe(200);
+  expect(conv.json().confirmations).toHaveLength(1);
+  expect(conv.json().confirmations[0].title).toBe("Send invoice");
 });

@@ -1,11 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { botFixture } from "./helpers/runtime-fixtures.js";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import { afterEach, expect, it, vi } from "vitest";
+import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import { installAuth } from "../src/server/auth.js";
 import { Store } from "../src/server/store.js";
 import { installCollaborationRoutes } from "../src/server/collaboration.js";
+import type { GroupRequest, GroupResponse } from "../src/shared/collaboration.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
 const apps: ReturnType<typeof Fastify>[] = [];
@@ -485,4 +488,86 @@ it("saves a room's purpose, notes and lead for anyone who can open it, with chec
   expect(saves[1].requestId).toBe(saves[2].requestId);
   expect(saves[1].requestId).toMatch(/^context:[0-9a-f]{64}$/);
   expect(saves[1].requestId).not.toContain(requestId);
+});
+
+it("supports PATCH and DELETE /api/groups/:roomId", async () => {
+  const origin = "https://app.example.invalid";
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    GOOGLE_CLIENT_ID: "fixture-client",
+    HOUSEHOLD_EMAILS: "admin@example.invalid",
+  });
+  const groupRequest = vi.fn(async (req: GroupRequest): Promise<GroupResponse> => {
+    if (req.operation === "state") {
+      return {
+        room: {
+          room_id: req.roomId,
+          name: "Old",
+          members: [
+            { member_id: "ranch", profile: "ranch", display_name: "Ranch" },
+            { member_id: "kitchen", profile: "kitchen", display_name: "Kitchen" },
+          ],
+          status: "active",
+          max_rounds: 4,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        canSend: true,
+      } as unknown as GroupResponse;
+    }
+    if (req.operation === "update") {
+      return {
+        room: {
+          room_id: req.roomId,
+          name: req.name ?? "Renamed",
+          members: [],
+          status: "active",
+          max_rounds: req.maxRounds ?? 4,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      } as unknown as GroupResponse;
+    }
+    if (req.operation === "archive") {
+      return { archived: true as const };
+    }
+    return { supported: true, rooms: [], canSend: true } as unknown as GroupResponse;
+  });
+  const runtime = fakeRuntime({
+    close: async () => {},
+    groupRequest,
+    listBots: async () => [
+      { id: "ranch", name: "Ranch", shared: true, model: "test", activity: "idle" },
+      { id: "kitchen", name: "Kitchen", shared: true, model: "test", activity: "idle" },
+    ],
+  });
+  const { app, store } = await createApp(config, runtime, { background: false });
+  apps.push(app as unknown as ReturnType<typeof Fastify>);
+  const admin = signIn(store, origin, "admin");
+
+  const patchRes = await app.inject({
+    method: "PATCH",
+    url: "/api/groups/room-1",
+    headers: admin,
+    payload: { requestId: randomUUID(), name: "Renamed", maxRounds: 6 },
+  });
+  expect(patchRes.statusCode).toBe(200);
+  expect(groupRequest).toHaveBeenCalledWith(
+    expect.objectContaining({
+      operation: "update",
+      roomId: "room-1",
+      name: "Renamed",
+      maxRounds: 6,
+    }),
+  );
+
+  const delRes = await app.inject({
+    method: "DELETE",
+    url: "/api/groups/room-1",
+    headers: admin,
+  });
+  expect(delRes.statusCode).toBe(200);
+  expect(delRes.json()).toEqual({ archived: true });
 });

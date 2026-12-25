@@ -975,4 +975,86 @@ describe("native vault adapter", () => {
     expect(await respond(anyones.id, "two")).toEqual({ status: "ok" });
     expect(await open).toMatchObject({ status: "submitted", save: { createdBy: "two" } });
   });
+
+  it("updates saved vault logins via update_login", async () => {
+    const store = new Store(":memory:");
+    cleanups.push(() => store.close());
+    store.managedBots.upsertCredential({
+      id: "cred-1",
+      label: "Key",
+      kind: "api_key",
+      vendor: "openai",
+      envVar: "TEST_KEY",
+      allowedHarnesses: ["codex"],
+    });
+    const bot: ManagedBotRecord = {
+      id: "b1",
+      name: "Bot One",
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "m1",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      ownerId: "u1",
+      ownerOsUser: "alice",
+      shared: false,
+      credentialId: "cred-1",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+      createdAt: 1_790_000_000_000,
+      updatedAt: 1_790_000_000_000,
+    };
+    store.managedBots.upsertManagedBot(bot);
+    const handler = createNativeVaultService({
+      store,
+      requireBot: (id) => {
+        const found = store.managedBots.getManagedBot(id);
+        if (!found) throw new Error("not found");
+        return found;
+      },
+    }).handle;
+
+    const added = (await handler({
+      operation: "add_login",
+      canManageHousehold: true,
+      profile: "b1",
+      actor: "u1",
+      login: {
+        label: "Portal",
+        origin: "https://portal.example",
+        identifierType: "email",
+        identifier: "old@example.com",
+        password: "secret-1",
+      },
+    })) as { id: string };
+
+    const updated = (await handler({
+      operation: "update_login",
+      canManageHousehold: true,
+      profile: "b1",
+      actor: "u1",
+      itemId: added.id,
+      login: {
+        label: "Portal Updated",
+        identifier: "new@example.com",
+        password: "secret-2",
+      },
+    })) as { id: string };
+    expect(updated.id).toBe(added.id);
+    const overview = (await handler({
+      operation: "overview",
+      profile: "b1",
+      canManageHousehold: true,
+    })) as {
+      items: Array<{ id: string; label: string; identifier: string }>;
+    };
+    expect(overview.items[0]).toMatchObject({
+      id: added.id,
+      label: "Portal Updated",
+      identifier: "new@example.com",
+    });
+  });
 });

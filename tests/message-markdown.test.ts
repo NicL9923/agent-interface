@@ -742,7 +742,7 @@ describe("a streamed reply once saved", () => {
     expect(await streamedThenSaved(text)).toBe(await openedFresh(text));
   });
 
-  it("shows the two inputs this round found in blocks as the whole parse does", async () => {
+  it("shows link definitions and no-break-space lines while streaming as the whole parse does", async () => {
     for (const text of reported.slice(0, 2))
       expect(await renderAs(createElement(StreamingMarkdown, { text }))).toBe(
         await openedFresh(text),

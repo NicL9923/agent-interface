@@ -416,4 +416,37 @@ describe("native shared computer service and vault browser tools", () => {
       password: "household-ha-secret-pw",
     });
   });
+
+  it("tracks native computer handoffs and resolves them on decline", async () => {
+    const desktop = await fakeDesktop();
+    try {
+      const computer = createNativeComputerService(desktop.config, {
+        externalProcesses: desktop.external,
+        botName: (id) => (id === "b1" ? "Bot One" : id),
+      });
+      const controller = new AbortController();
+      const outcomePromise = computer.requestHandoff(
+        { botId: "b1", sessionId: "s1", reason: "2FA prompt", whatToDo: "Enter the code" },
+        controller.signal,
+      );
+      const listed = computer.listHandoffs("b1");
+      expect(listed).toHaveLength(1);
+      const handoff = listed[0]!;
+      const declined = await computer.computerRequest({
+        action: "handoff",
+        profile: "b1",
+        requestId: handoff.id,
+        decision: "decline",
+        epoch: handoff.computer!.epoch,
+        sessionId: handoff.computer!.sessionId,
+        actorId: "u1",
+        actorName: "Alice",
+      });
+      expect(declined).toEqual({ status: "ok" });
+      expect(await outcomePromise).toBe("declined");
+      expect(computer.listHandoffs("b1")).toHaveLength(0);
+    } finally {
+      await desktop.close();
+    }
+  });
 });

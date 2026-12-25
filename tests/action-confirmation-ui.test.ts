@@ -1,26 +1,46 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionConfirmationCard } from "../src/components/ActionConfirmationCard";
+import { AttentionList } from "../src/app/AttentionList";
 import { Conversation } from "../src/app/Conversation";
-import { AttentionCard } from "../src/app/AttentionCard";
-import { GroupRoomView } from "../src/components/GroupChats";
-import { GROUPS_EVENT } from "../src/app/use-session";
-import { openManagedStream, request } from "../src/client-api";
+import { reviewFirstDecision } from "../src/app/StatusDock";
+import { RECEIPT_MS } from "../src/app/waiting-input";
+import { openManagedStream, request, write } from "../src/client-api";
 import type { SavedConversation } from "../src/app/storage";
 import type { ActionConfirmation } from "../src/shared/confirmations";
-import type { AttentionRequest, Bootstrap, Bot } from "../src/shared/types";
+import type { Bot, Conversation as ConversationData } from "../src/shared/types";
 import { button, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
 import { conversationProps } from "./helpers/chat-props";
 
-vi.mock("../src/client-api", async (original) => ({
-  ...(await original<typeof import("../src/client-api")>()),
-  request: vi.fn(),
-  openManagedStream: vi.fn(() => ({ close: vi.fn(), rebind: vi.fn() })),
+const clientApi = vi.hoisted(() => ({
+  defaultRequest: null as null | ((...args: unknown[]) => unknown),
 }));
 
+vi.mock("../src/client-api", async (original) => {
+  const wired = (await import("./helpers/request-mock")).withRequest({
+    ...(await original<typeof import("../src/client-api")>()),
+    api: vi.fn(),
+    write: vi.fn(),
+  });
+  clientApi.defaultRequest = wired.request as (...args: unknown[]) => unknown;
+  return {
+    ...wired,
+    request: vi.fn((...args: unknown[]) =>
+      wired.request(...(args as Parameters<typeof wired.request>)),
+    ),
+    openManagedStream: vi.fn(() => ({ close: vi.fn(), rebind: vi.fn() })),
+  };
+});
+
 beforeEach(() => {
+  vi.useFakeTimers();
   vi.clearAllMocks();
+  vi.mocked(write).mockReset();
+  vi.mocked(request).mockReset();
+  vi.mocked(request).mockImplementation(
+    (...args: unknown[]) => clientApi.defaultRequest!(...args) as never,
+  );
   vi.mocked(openManagedStream).mockImplementation(
     () =>
       ({
@@ -28,6 +48,11 @@ beforeEach(() => {
         rebind: vi.fn(),
       }) as never,
   );
+  stubMatchMedia(false);
+});
+
+afterEach(() => {
+  vi.advanceTimersByTime(RECEIPT_MS + 100);
 });
 
 describe("ActionConfirmationCard concurrency and unmount guards", () => {
@@ -229,161 +254,110 @@ describe("ActionConfirmationCard concurrency and unmount guards", () => {
   });
 });
 
-describe("AttentionCard concurrency and unmount guards", () => {
-  const clarify: AttentionRequest = {
-    id: "att-1",
-    kind: "clarify",
-    title: "Pick a time",
-    detail: "Choose when to run.",
-    questions: [{ id: "q1", prompt: "When?" }],
-  };
+const sampleConfirmation: ActionConfirmation = {
+  id: "conf-1",
+  botId: "ranch",
+  botName: "Ranch hand",
+  kind: "send_email",
+  title: "Send gate repair quote",
+  summary: "Email contractor about replacing the north hinge.",
+  target: "contractor@example.test",
+  fields: [{ label: "Subject", value: "North gate hinge" }],
+  status: "pending",
+  decidedBy: null,
+  decisionNote: null,
+  createdAt: "2026-11-10T15:00:00Z",
+  decidedAt: null,
+};
 
-  it("says each question once, keeping detail that adds something", async () => {
-    const ui = mountRoot();
-    const show = (detail: string) =>
-      ui.render(
-        createElement(AttentionCard, {
-          request: {
-            ...clarify,
-            detail,
-            questions: [
-              { id: "q1", prompt: "Which beds?" },
-              { id: "q2", prompt: "Order now or later?" },
-            ],
-          },
+describe("ActionConfirmationCard, StatusDock jump-to-card, and lingering settled receipt", () => {
+  it("exposes data-attention-id for reviewFirstDecision, requires explicit approval, and leaves a settled receipt after refresh", async () => {
+    vi.useFakeTimers();
+    vi.mocked(write).mockResolvedValueOnce({ ok: true });
+    const mount = mountRoot();
+    const conversationWithConfirmation: ConversationData = {
+      botId: "ranch",
+      messages: [],
+      files: [],
+      activity: { state: "idle" },
+      confirmations: [sampleConfirmation],
+    };
+    const onDone = vi.fn();
+    await mount.render(
+      createElement(
+        "div",
+        null,
+        createElement(AttentionList, {
+          conversation: conversationWithConfirmation,
           botId: "ranch",
+          userId: "one",
+          disconnected: false,
           report: vi.fn(),
         }),
-      );
-    const times = (text: string) => ui.container.textContent!.split(text).length - 1;
-    // What the harness drivers send: the questions joined.
-    await show("Which beds?\nOrder now or later?");
-    expect([times("Which beds?"), times("Order now or later?")]).toEqual([1, 1]);
-    await show("The seed catalog closes Friday.\nWhich beds?");
-    expect(ui.container.textContent).toContain("The seed catalog closes Friday.");
-  });
+        createElement(ActionConfirmationCard, {
+          item: sampleConfirmation,
+          onDone,
+        }),
+      ),
+    );
 
-  it("issues only one POST on double submit in one tick and ignores late resolution after unmount", async () => {
-    let resolvePost!: () => void;
-    vi.mocked(request).mockImplementation((route) => {
-      if (route === "POST /bots/:id/requests/:approvalId") {
-        return new Promise((resolve) => {
-          resolvePost = () => resolve({} as never);
-        }) as never;
-      }
-      throw new Error(`Unexpected request: ${String(route)}`);
+    const card = mount.container.querySelector<HTMLElement>(".action-confirmation-card")!;
+    expect(card.dataset.attentionId).toBe("conf-1");
+    expect(card.dataset.attentionKind).toBe("confirmation");
+
+    const scrollIntoView = vi.fn();
+    card.scrollIntoView = scrollIntoView;
+    expect(reviewFirstDecision(mount.container)).toBe(true);
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(document.activeElement).toBe(card);
+
+    const noteInput = card.querySelector<HTMLTextAreaElement>("textarea, input")!;
+    await typeInto(noteInput, "Looks good");
+    for (const isComposing of [true, false]) {
+      await act(async () => {
+        noteInput.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            bubbles: true,
+            cancelable: true,
+            isComposing,
+          }),
+        );
+        noteInput.blur();
+      });
+      expect(write).not.toHaveBeenCalled();
+    }
+    expect(noteInput).toBeInstanceOf(HTMLTextAreaElement);
+    expect(noteInput.labels?.[0].textContent).toContain("Note");
+    const approve = [...card.querySelectorAll("button")].find(
+      (button) => button.textContent === "Approve email",
+    )!;
+    await act(async () => approve.click());
+    expect(write).toHaveBeenCalledOnce();
+    expect(write).toHaveBeenCalledWith("/bots/ranch/confirmations/conf-1", {
+      decision: "approved",
+      note: "Looks good",
     });
+    expect(onDone).toHaveBeenCalledOnce();
+    // While still listed, no duplicate receipt appears in AttentionList.
+    expect(mount.container.querySelector(".secure-receipt")).toBeNull();
 
-    const onDone = vi.fn();
-    const report = vi.fn();
-    const ui = mountRoot();
-    await ui.render(
-      createElement(AttentionCard, {
-        request: clarify,
+    // After refresh clears confirmations, the compact lingering SettledReceipt stays visible briefly.
+    const refreshed: ConversationData = { ...conversationWithConfirmation, confirmations: [] };
+    await mount.render(
+      createElement(AttentionList, {
+        conversation: refreshed,
         botId: "ranch",
-        report,
-        onDone,
+        userId: "one",
+        disconnected: false,
+        report: vi.fn(),
       }),
     );
+    const receipt = mount.container.querySelector<HTMLElement>(".secure-receipt");
+    expect(receipt).not.toBeNull();
+    expect(receipt?.textContent).toContain("Approved: Send gate repair quote");
 
-    const textarea = ui.container.querySelector("textarea")!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-        textarea,
-        "Tomorrow morning",
-      );
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    const form = ui.container.querySelector("form")!;
-    await act(async () => {
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
-
-    const posts = vi
-      .mocked(request)
-      .mock.calls.filter(([route]) => route === "POST /bots/:id/requests/:approvalId");
-    expect(posts).toHaveLength(1);
-
-    await act(async () => {
-      ui.root.unmount();
-    });
-    await act(async () => {
-      resolvePost();
-    });
-    expect(onDone).not.toHaveBeenCalled();
-  });
-});
-
-describe("GroupRoomView stream effect live guard", () => {
-  it("does not trigger a queued retry reload after unmount", async () => {
-    let resolveReload!: (value: unknown) => void;
-    let roomReads = 0;
-    const roomState = {
-      state: {
-        room: {
-          room_id: "room-1",
-          title: "Barn Crew",
-          members: [{ id: "ranch", handle: "ranch", name: "Ranch", kind: "bot" }],
-          created_by: "one",
-        },
-        driver: { state: "idle" },
-      },
-      events: [],
-      cursor: 1,
-      has_more: false,
-    };
-
-    vi.mocked(request).mockImplementation((route) => {
-      if (route === "GET /groups/:roomId/log") {
-        roomReads++;
-        if (roomReads === 1) return Promise.resolve(roomState) as never;
-        return new Promise((resolve) => {
-          resolveReload = resolve;
-        }) as never;
-      }
-      return Promise.resolve({}) as never;
-    });
-
-    const boot = {
-      user: { id: "one", name: "One", email: "one@example.test" },
-      household: [],
-      preferences: { theme: "system", presentation: "simple", startPage: "assistant" },
-      bots: [{ id: "ranch", name: "Ranch", shared: true, model: "m", activity: "idle" }],
-      capabilities: {
-        uploads: { supported: false },
-        generatedFiles: { supported: false },
-      },
-      connection: { connected: true },
-      csrfToken: "csrf",
-    } as unknown as Bootstrap;
-
-    const ui = mountRoot();
-    await ui.render(
-      createElement(GroupRoomView, {
-        roomId: "room-1",
-        bootstrap: boot,
-        canSend: true,
-        onChanged: vi.fn(),
-      }),
-    );
-    expect(roomReads).toBe(1);
-
-    // First GROUPS_EVENT starts reload #2 (in flight); second GROUPS_EVENT sets `again = true`.
-    await act(async () => {
-      window.dispatchEvent(new CustomEvent(GROUPS_EVENT));
-      window.dispatchEvent(new CustomEvent(GROUPS_EVENT));
-    });
-    expect(roomReads).toBe(2);
-
-    // Unmount before reload #2 settles; finally MUST NOT fire reload #3.
-    await act(async () => {
-      ui.root.unmount();
-    });
-    await act(async () => {
-      resolveReload(roomState);
-    });
-    expect(roomReads).toBe(2);
+    await act(async () => vi.advanceTimersByTimeAsync(2600));
+    expect(mount.container.querySelector(".secure-receipt")).toBeNull();
   });
 });

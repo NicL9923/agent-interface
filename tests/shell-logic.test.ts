@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import { rankItems, scoreText, step, type PaletteItem } from "../src/app/palette";
+import {
+  pinnedShortcutBots,
+  rankItems,
+  scoreText,
+  step,
+  type PaletteItem,
+} from "../src/app/palette";
+import { botCapability } from "../src/app/harness";
 import {
   applePlatform,
   formatCombo,
@@ -14,7 +21,13 @@ import { sortDock, type DockItem } from "../src/app/StatusDock";
 import { insertMention, matchMembers, mentionAt } from "../src/app/mentions";
 import { badgeCount, badgeTitle } from "../src/app/badge";
 import { moveSectionEdit, togglePinEdit } from "../src/app/home-undo";
-import { defaultPreferences, type Bot, type Message, type Preferences } from "../src/shared/types";
+import {
+  defaultPreferences,
+  type Bootstrap,
+  type Bot,
+  type Message,
+  type Preferences,
+} from "../src/shared/types";
 import type { GroupMember } from "../src/shared/collaboration";
 
 describe("palette ranking", () => {
@@ -317,6 +330,80 @@ describe("home undo", () => {
     ]);
     expect(moveSectionEdit(prefs, "y", "Why", null).message).toBe(
       "Removed Why from Around the house",
+    );
+  });
+});
+
+describe("capability, shortcut order, prompt recall, and paste name helpers", () => {
+  it("resolves per-bot capabilities with fallback to bootstrap and safe default", () => {
+    const boot = {
+      capabilities: {
+        steering: { supported: true },
+        chat: { supported: true },
+      },
+    } as unknown as Bootstrap;
+    const bot = {
+      capabilities: {
+        steering: { supported: false, reason: "Pi queues turns" },
+        queueManagement: { supported: true },
+      },
+    } as unknown as Bot;
+    expect(botCapability(boot, bot, "steering")).toEqual({
+      supported: false,
+      reason: "Pi queues turns",
+    });
+    expect(botCapability(boot, bot, "queueManagement")).toEqual({ supported: true });
+    expect(botCapability(boot, bot, "chat")).toEqual({ supported: true });
+    expect(botCapability(boot, undefined, "queueManagement")).toEqual({ supported: false });
+  });
+
+  it("orders pinnedShortcutBots with main assistant first even when absent from favorites and excludes nested channels", () => {
+    const bots = [
+      { id: "a", name: "Alpha", shared: false, ownerId: "u1", model: "m", activity: "idle" },
+      { id: "b", name: "Beta", shared: true, model: "m", activity: "idle" },
+      { id: "c", name: "Gamma", shared: true, model: "m", activity: "idle" },
+      { id: "t", name: "#Taxes", shared: false, ownerId: "u1", model: "m", activity: "idle" },
+    ] as Bot[];
+    const prefs = { ...defaultPreferences, mainBotId: "a", favorites: ["c", "a", "b"] };
+    expect(pinnedShortcutBots(prefs, bots).map((b) => b.id)).toEqual(["a", "c", "b"]);
+    // Main still takes slot 1 (Cmd+1) even when not in favorites.
+    const notInFavorites = { ...defaultPreferences, mainBotId: "a", favorites: ["c", "b"] };
+    expect(pinnedShortcutBots(notInFavorites, bots).map((b) => b.id)).toEqual(["a", "c", "b"]);
+    // Nested topic channels of the main assistant are excluded when channels are passed.
+    const withChannel = { ...defaultPreferences, mainBotId: "a", favorites: ["t", "c"] };
+    const channels = [
+      {
+        botId: "t",
+        parentBotId: "a",
+        ownerId: "u1",
+        topic: "Taxes",
+        name: "#Taxes",
+        description: "",
+        createdAt: "2026-12-01T12:00:00Z",
+      },
+    ];
+    expect(pinnedShortcutBots(withChannel, bots, channels).map((b) => b.id)).toEqual(["a", "c"]);
+  });
+
+  it("recalls unattributed user prompts on private assistants and ownRows", () => {
+    const messages = [
+      { id: "m1", role: "user" as const, text: "First question" },
+      { id: "m2", role: "assistant" as const, text: "Answer" },
+      { id: "m3", role: "user" as const, text: "Second question" },
+    ];
+    expect(ownPrompts(messages, "u1")).toEqual([]);
+    expect(ownPrompts(messages, "u1", { privateAssistant: true })).toEqual([
+      "Second question",
+      "First question",
+    ]);
+    expect(ownPrompts(messages, "u1", { ownRows: new Set(["m3"]) })).toEqual(["Second question"]);
+  });
+
+  it("deduplicates pasted text attachment filenames against existing draft files", () => {
+    const big = "x".repeat(LARGE_PASTE_BYTES + 10);
+    expect(largePasteFile(big, ["Pasted text.txt"])?.name).toBe("Pasted text (2).txt");
+    expect(largePasteFile(big, ["Pasted text.txt", "Pasted text (2).txt"])?.name).toBe(
+      "Pasted text (3).txt",
     );
   });
 });

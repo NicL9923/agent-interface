@@ -423,3 +423,64 @@ describe("voice picker", () => {
     await act(async () => mount.root.unmount());
   });
 });
+
+describe("TalkPanel live captions auto-scroll", () => {
+  const makeTalk = (you: string, assistant: string): Talk => ({
+    status: "speaking",
+    muted: false,
+    captions: { you, assistant },
+    error: "",
+    notice: "",
+    start: vi.fn(),
+    end: vi.fn(),
+    toggleMute: vi.fn(),
+    dismiss: vi.fn(),
+    explain: vi.fn(),
+  });
+
+  it("auto-scrolls captions to the bottom on update unless the user scrolled up", async () => {
+    const mount = mountRoot();
+    await mount.render(
+      createElement(TalkPanel, { talk: makeTalk("Hello", "First line"), name: "Ranch hand" }),
+    );
+    const box = mount.container.querySelector<HTMLDivElement>(".talk-captions")!;
+    Object.defineProperties(box, {
+      scrollHeight: { configurable: true, get: () => 300 },
+      clientHeight: { configurable: true, get: () => 100 },
+    });
+    // Initial render auto-scrolls when captions update.
+    await mount.render(
+      createElement(TalkPanel, {
+        talk: makeTalk("Hello", "First line and second line"),
+        name: "Ranch hand",
+      }),
+    );
+    expect(box.scrollTop).toBe(300);
+
+    // User intentionally scrolls up inside captions.
+    box.scrollTop = 20;
+    await act(async () => {
+      box.dispatchEvent(new Event("scroll"));
+    });
+    await mount.render(
+      createElement(TalkPanel, {
+        talk: makeTalk("Hello", "First line, second line, and third line"),
+        name: "Ranch hand",
+      }),
+    );
+    expect(box.scrollTop).toBe(20);
+
+    // User scrolls back to the bottom -> auto-scroll resumes.
+    box.scrollTop = 195;
+    await act(async () => {
+      box.dispatchEvent(new Event("scroll"));
+    });
+    await mount.render(
+      createElement(TalkPanel, {
+        talk: makeTalk("Hello", "Fourth line"),
+        name: "Ranch hand",
+      }),
+    );
+    expect(box.scrollTop).toBe(300);
+  });
+});

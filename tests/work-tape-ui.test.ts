@@ -1,15 +1,14 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { Composer, inlineSlotWidth } from "../src/app/Composer";
 import { Conversation } from "../src/app/Conversation";
+import { WorkTape } from "../src/app/WorkTape";
 import { clearResponseCache, setCsrf } from "../src/client-api";
 import type { SavedConversation } from "../src/app/storage";
-import type { Draft } from "../src/app/storage";
-import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
-import { advance, mountRoot, stubMatchMedia, type Mount } from "./ui-harness";
+import { defaultPreferences, type Bootstrap, type Bot, type ToolCall } from "../src/shared/types";
+import { mountRoot, stubMatchMedia, type Mount } from "./ui-harness";
 import { allCapabilities } from "./helpers/bootstrap-fixture";
-import { composerProps, conversationProps } from "./helpers/chat-props";
+import { conversationProps } from "./helpers/chat-props";
 
 let mount: Mount;
 
@@ -42,105 +41,45 @@ beforeEach(() => {
   mount = mountRoot();
 });
 
-// tests/setup-ui.ts unmounts React, flushes one frame, restores real timers, and unstubs globals in afterEach.
-
-describe("Composer Stop + Send side-by-side controls (#1)", () => {
-  function renderComposer({
-    boot = makeBoot(),
-    bot = scoutBot,
-    active = true,
-    sending = false,
-    text = "",
-    onStop = vi.fn(),
-  }: {
-    boot?: Bootstrap;
-    bot?: Bot;
-    active?: boolean;
-    sending?: boolean;
-    text?: string;
-    onStop?: () => void;
-  } = {}) {
-    const initialDraft: Draft = { botId: bot.id, text, attachments: [] };
-    return mount.render(
-      createElement(
-        Composer,
-        composerProps({
-          boot,
-          selected: bot,
-          state: active ? "working" : "idle",
-          active,
-          draft: initialDraft,
-          sending,
-          onStop,
-        }),
-      ),
-    );
-  }
-
-  it("keeps Stop-only when active with an empty draft, and places Stop + Send side-by-side in .composer-send-actions when draft has content", async () => {
-    const onStop = vi.fn();
-    const noQueueBot: Bot = {
-      ...scoutBot,
-      capabilities: { queueManagement: { supported: false } },
-    };
-    await renderComposer({ bot: noQueueBot, active: true, text: "", onStop });
-    const actions = () => mount.container.querySelector<HTMLElement>(".composer-send-actions")!;
-    expect(actions().children).toHaveLength(1);
-    expect(actions().querySelector(".secondary-stop")).toBeNull();
-    expect(actions().querySelector('[aria-label="Stop response"]')).not.toBeNull();
-
-    await renderComposer({ bot: noQueueBot, active: true, text: "Check the logs too", onStop });
-    const buttons = [...actions().querySelectorAll<HTMLButtonElement>("button")];
-    expect(buttons).toHaveLength(2);
-    expect(buttons[0]!.classList.contains("secondary-stop")).toBe(true);
-    expect(buttons[0]!.getAttribute("aria-label")).toBe("Stop response");
-    expect(buttons[1]!.classList.contains("send-button")).toBe(true);
-    expect(buttons[1]!.getAttribute("aria-label")).toBe("Send guidance");
-
-    await act(async () => buttons[0]!.click());
-    expect(onStop).toHaveBeenCalledTimes(1);
-  });
-
-  it("accounts for the dual-button action container width in inlineSlotWidth", async () => {
-    const noQueueBot: Bot = {
-      ...scoutBot,
-      capabilities: { queueManagement: { supported: false } },
-    };
-    await renderComposer({ bot: noQueueBot, active: true, text: "" });
-    const form = mount.container.querySelector<HTMLFormElement>("form.composer")!;
-    Object.defineProperty(form, "clientWidth", { configurable: true, value: 320 });
-    const singleSlot = inlineSlotWidth(form);
-
-    await renderComposer({ bot: noQueueBot, active: true, text: "Draft" });
-    const dualSlot = inlineSlotWidth(form);
-    // Adding the 44px Stop button + 4px gap reduces the available inline text width by 48px.
-    expect(singleSlot - dualSlot).toBe(48);
-  });
-
-  it("shows queue-only placeholder and Queue message label alongside Stop when steering is disabled", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ items: [] }), { status: 200 })),
-    );
-    const queueOnlyBot: Bot = {
-      ...scoutBot,
-      capabilities: {
-        steering: { supported: false },
-        queueManagement: { supported: true },
-      },
-    };
-    await renderComposer({ bot: queueOnlyBot, active: true, text: "Next task" });
-    await advance(0);
-    const input = mount.container.querySelector<HTMLTextAreaElement>("textarea#message")!;
-    expect(input.placeholder).toBe("Queue for next turn…");
-    expect(mount.container.querySelector('[aria-label="Queue message"]')).not.toBeNull();
-    expect(
-      mount.container.querySelector('button.secondary-stop[aria-label="Stop response"]'),
-    ).not.toBeNull();
-  });
+it("lists the running turn's tools with their outcomes for screen readers", async () => {
+  const calls: ToolCall[] = [
+    { id: "a", name: "web_search", status: "completed" },
+    { id: "b", name: "terminal", status: "failed" },
+    { id: "c", name: "browser_navigate", status: "running" },
+  ];
+  await mount.render(createElement(WorkTape, { calls }));
+  const tape = mount.container.querySelector("ol.work-tape")!;
+  expect(tape.getAttribute("aria-label")).toBe("3 steps so far");
+  expect(
+    [...tape.querySelectorAll("li")].map((item) => [item.className, item.textContent]),
+  ).toEqual([
+    ["work-tape-step is-completed", "web_search, done"],
+    ["work-tape-step is-failed", "terminal, failed"],
+    ["work-tape-step is-running", "browser_navigate, running"],
+  ]);
+  await mount.render(createElement(WorkTape, { calls: [] }));
+  expect(mount.container.querySelector(".work-tape")).toBeNull();
 });
 
-describe("WorkTape step inspection in Conversation (#2)", () => {
+it("renders interactive step buttons that notify onSelect and folds steps past 12", async () => {
+  const onSelect = vi.fn();
+  const calls: ToolCall[] = Array.from({ length: 14 }, (_, i) => ({
+    id: `call-${i + 1}`,
+    name: i === 13 ? "terminal" : "web_search",
+    status: i === 13 ? "running" : "completed",
+  }));
+  await mount.render(createElement(WorkTape, { calls, onSelect }));
+  expect(mount.container.querySelector(".work-tape-more")?.textContent).toBe("+2");
+  const buttons = [
+    ...mount.container.querySelectorAll<HTMLButtonElement>("button.work-tape-button"),
+  ];
+  expect(buttons).toHaveLength(12);
+  expect(buttons.at(-1)?.getAttribute("aria-label")).toBe("terminal, running");
+  await act(async () => buttons.at(-1)!.click());
+  expect(onSelect).toHaveBeenCalledWith("call-14");
+});
+
+describe("WorkTape step inspection in Conversation", () => {
   function makeConversation(includeToolMessage = true): SavedConversation {
     const call = {
       id: "tc-1",

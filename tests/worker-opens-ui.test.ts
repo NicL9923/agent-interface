@@ -4,6 +4,8 @@ import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
+import { initialPanel } from "../src/app/view";
+import { destinationOf } from "../src/app/worker-opens";
 import { clearResponseCache } from "../src/client-api";
 import { defaultPreferences, type Bootstrap, type Conversation } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
@@ -219,6 +221,26 @@ describe("a notification tapped while the app is open", () => {
     const answer = await hear({ type: "OPEN_CHAT", url: "/?bot=ranch" }, null);
     expect(answer).not.toHaveBeenCalled();
     expect(transcript()).toContain("home says howdy");
+  });
+
+  it("parses service worker open destinations for today, outputs, find, group, and bot", () => {
+    expect(destinationOf("/?view=today")).toEqual({ view: "today" });
+    expect(destinationOf("/?view=outputs")).toEqual({ view: "outputs" });
+    expect(destinationOf("/?view=find")).toEqual({ view: "find" });
+    // A reconnect notification opens the model accounts.
+    expect(destinationOf("/?view=accounts")).toEqual({ view: "accounts" });
+    history.replaceState(null, "", "/?view=accounts");
+    expect(initialPanel()).toEqual({ kind: "preferences", destination: { kind: "accounts" } });
+    history.replaceState(null, "", "/?bot=home");
+    expect(destinationOf("/?view=group&room=room-42")).toEqual({
+      view: "group",
+      roomId: "room-42",
+    });
+    expect(destinationOf("/?bot=ranch&routine=rt-1")).toEqual({
+      botId: "ranch",
+      routineId: "rt-1",
+      messageId: undefined,
+    });
   });
 });
 
