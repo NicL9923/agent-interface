@@ -180,6 +180,16 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(try status(#"{"available":true,"control":{"kind":"idle"}}"#).detail, "Watching. Assistants can use this computer.")
   }
 
+  func testComputerRowOpensWhileEitherDesktopOrTerminalIsAvailable() throws {
+    func status(_ json: String) throws -> ComputerStatus { try JSONDecoder().decode(ComputerStatus.self, from: Data(json.utf8)) }
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"},"terminal":{"available":true}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"},"terminal":{"available":false}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":false,"control":{"kind":"idle"},"terminal":{"available":true}}"#).opensAnything)
+    XCTAssertFalse(try status(#"{"available":false,"control":{"kind":"idle"},"terminal":{"available":false}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"}}"#).opensAnything)
+    XCTAssertFalse(try status(#"{"available":false,"control":{"kind":"idle"}}"#).opensAnything)
+  }
+
   // MARK: Macs
 
   func testMacsRowSummarizesLinkedMacsAndEachShowsOnlineOrLastSeen() throws {

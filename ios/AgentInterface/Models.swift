@@ -478,6 +478,8 @@ struct ComputerStatus: Decodable, Equatable {
     }
     private enum CodingKeys: String, CodingKey { case available, target, reason, confirmationRequired }
   }
+  /// Whether opening the Computer screen can reach the desktop or the terminal.
+  var opensAnything: Bool { available || terminal?.available == true }
   /// What the Settings row says under "Computer", worded like the web panel.
   var detail: String {
     guard available else {
