@@ -761,5 +761,3 @@ export function createLaunchPolicy({
     buildSessionSpec,
   };
 }
-
-export type HarnessLaunchPolicy = ReturnType<typeof createLaunchPolicy>;

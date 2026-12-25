@@ -28,7 +28,7 @@ const LOGIN_PREFIX = "login:";
 const IDENTIFIER_TYPES = new Set(["email", "phone", "username"]);
 const SECRET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-interface StoredLogin {
+export interface StoredLogin {
   id: string;
   kind?: string;
   label: string;
@@ -39,6 +39,43 @@ interface StoredLogin {
   otpSecret?: string;
   createdAt?: string;
   allowedOrigins?: string[];
+}
+
+export function parseStoredLogin(secretName: string, rawJson: string): StoredLogin | undefined {
+  let parsed: Partial<StoredLogin>;
+  try {
+    parsed = JSON.parse(rawJson) as Partial<StoredLogin>;
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== "object") return undefined;
+  const id =
+    typeof parsed.id === "string" && parsed.id.trim()
+      ? parsed.id.trim()
+      : secretName.slice(LOGIN_PREFIX.length);
+  const label = typeof parsed.label === "string" ? parsed.label.trim() : "";
+  const origin = typeof parsed.origin === "string" ? parsed.origin.trim() : "";
+  const identifier = typeof parsed.identifier === "string" ? parsed.identifier.trim() : "";
+  if (!id || !label || !origin || !identifier) return undefined;
+  const identifierType = IDENTIFIER_TYPES.has(parsed.identifierType ?? "")
+    ? (parsed.identifierType as VaultLogin["identifierType"])
+    : "username";
+  return {
+    id,
+    ...(typeof parsed.kind === "string" ? { kind: parsed.kind } : {}),
+    label,
+    origin,
+    identifierType,
+    identifier,
+    ...(typeof parsed.password === "string" ? { password: parsed.password } : {}),
+    ...(typeof parsed.otpSecret === "string" ? { otpSecret: parsed.otpSecret } : {}),
+    ...(typeof parsed.createdAt === "string" && parsed.createdAt.trim()
+      ? { createdAt: parsed.createdAt }
+      : {}),
+    allowedOrigins: Array.isArray(parsed.allowedOrigins)
+      ? parsed.allowedOrigins.filter((item): item is string => typeof item === "string")
+      : [origin],
+  };
 }
 
 export type LoginInputOutcome =
@@ -60,7 +97,6 @@ type PendingSecureEntry = {
   expectedOrigin?: string;
   loginLabel?: string;
   settle: (outcome: unknown) => void;
-  cleanup: () => void;
 };
 
 const LOCAL_SOURCE: VaultSource = {
@@ -120,36 +156,16 @@ function toVaultLogin(
   createdAtMs: number,
   scope: VaultItemScope = "bot",
 ): VaultLogin | undefined {
-  let parsed: Partial<StoredLogin>;
-  try {
-    parsed = JSON.parse(rawJson) as Partial<StoredLogin>;
-  } catch {
-    return undefined;
-  }
-  if (!parsed || typeof parsed !== "object") return undefined;
-  const id =
-    typeof parsed.id === "string" && parsed.id.trim()
-      ? parsed.id.trim()
-      : secretName.slice(LOGIN_PREFIX.length);
-  const label = typeof parsed.label === "string" ? parsed.label.trim() : "";
-  const origin = typeof parsed.origin === "string" ? parsed.origin.trim() : "";
-  const identifier = typeof parsed.identifier === "string" ? parsed.identifier.trim() : "";
-  const identifierType = IDENTIFIER_TYPES.has(parsed.identifierType ?? "")
-    ? (parsed.identifierType as VaultLogin["identifierType"])
-    : "username";
-  if (!id || !label || !origin || !identifier) return undefined;
-  const createdAt =
-    typeof parsed.createdAt === "string" && parsed.createdAt.trim()
-      ? parsed.createdAt
-      : new Date(createdAtMs).toISOString();
+  const parsed = parseStoredLogin(secretName, rawJson);
+  if (!parsed) return undefined;
   return {
-    id,
+    id: parsed.id,
     kind: "login",
-    label,
-    origin,
-    createdAt,
-    identifier,
-    identifierType,
+    label: parsed.label,
+    origin: parsed.origin,
+    createdAt: parsed.createdAt ?? new Date(createdAtMs).toISOString(),
+    identifier: parsed.identifier,
+    identifierType: parsed.identifierType,
     hasOtp: typeof parsed.otpSecret === "string" && parsed.otpSecret.trim().length > 0,
     backend: "local",
     scope,
@@ -318,7 +334,6 @@ export function createNativeVaultService({
           secure: entry.secure,
         },
         settle: (outcome) => finish(outcome as T),
-        cleanup,
       });
       onChanged?.(entry.botId);
     });

@@ -384,7 +384,6 @@ it("sends cancel only for the active turn and can start another after cancellati
   });
   await session.startTurn({ turnId: "failed", text: "Fail" });
   await expect(wait("turn.failed", "failed")).resolves.toMatchObject({
-    recoverable: true,
     message: "Grok prompt failed",
   });
   await session.startTurn({ turnId: "retry", text: "Stream" });
@@ -437,7 +436,10 @@ it("fails the active turn and reports a bounded diagnostic when the child dies u
   expect(closed.reason).toContain("SIGKILL");
   expect(closed.reason).toContain("Grok fixture crashed");
   expect(closed.reason?.length).toBeLessThan(4200);
-  await expect(wait("turn.failed", "crash")).resolves.toMatchObject({ recoverable: false });
+  await expect(wait("turn.failed", "crash")).resolves.toMatchObject({
+    type: "turn.failed",
+    turnId: "crash",
+  });
   await expect(session.startTurn({ turnId: "stale", text: "Hello" })).rejects.toThrow("closed");
 });
 

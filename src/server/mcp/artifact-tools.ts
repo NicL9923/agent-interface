@@ -13,12 +13,12 @@ import {
   validateDisplayFilename,
 } from "../../shared/uploads.js";
 import type { FileSigner } from "../file-signer.js";
-import type {
-  McpBotContext,
-  McpToolDefinition,
-  McpToolProvider,
-  McpToolResult,
-} from "./wildbots-mcp.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+} from "./tool-types.js";
 
 const MAX_INLINE_CONTENT_CHARS = 48_000;
 const MAX_REDACT_TEXT_BYTES = 4 * 1024 * 1024;
@@ -45,7 +45,7 @@ const definitions: readonly McpToolDefinition[] = [
   {
     name: "file_share",
     description:
-      "Share a file with the user as a downloadable WildBots artifact. Provide either a workspace file 'path' (for any binary or large file you wrote in your workspace) or UTF-8 text 'content' together with 'name'. Returns a signed file reference with a '/api/files/...' url you can link in Markdown, and adds the file to the conversation's Outputs panel and reply chips.",
+      "Share a file with the user as a downloadable artifact in Outputs. Pass either a workspace file 'path' or UTF-8 'content' with 'name'.",
     inputSchema: {
       type: "object",
       properties: {
@@ -54,27 +54,26 @@ const definitions: readonly McpToolDefinition[] = [
           minLength: 1,
           maxLength: 1024,
           description:
-            "Path to a regular file inside your current workspace directory (relative path like 'report.pdf' or absolute path inside your workspace). Symlinks outside the workspace and hidden or secret-named files are refused.",
+            "Regular file path inside your workspace (relative or absolute). Hidden, secret-named, and outside-workspace files are refused.",
         },
         content: {
           type: "string",
           maxLength: MAX_INLINE_CONTENT_CHARS,
           description:
-            "UTF-8 text content to save and share directly (up to 48,000 characters; requires 'name'). For larger or binary files, write the file in your workspace and pass 'path' instead.",
+            "UTF-8 text to share directly (up to 48,000 characters; requires 'name'). For larger or binary files, pass 'path'.",
         },
         name: {
           type: "string",
           minLength: 1,
           maxLength: 255,
           description:
-            "Display filename including extension (for example 'budget-summary.md' or 'chart.png'). Required when passing 'content'; optional override when passing 'path'.",
+            "Display filename with extension (required with 'content'; optional with 'path').",
         },
         mime: {
           type: "string",
           minLength: 3,
           maxLength: MAX_MIME_LENGTH,
-          description:
-            "Optional MIME type override (for example 'text/markdown' or 'application/pdf'). Usually inferred from the filename extension.",
+          description: "Optional MIME type override; inferred from the extension by default.",
         },
       },
       required: [],
@@ -139,13 +138,6 @@ async function ensureArtifactBotDir(outputDir: string, botId: string): Promise<s
   if (!(await lstat(destination)).isDirectory())
     throw new Error("Invalid artifact output directory.");
   return realpath(destination);
-}
-
-function textResult(value: Record<string, unknown>): McpToolResult {
-  return {
-    content: [{ type: "text", text: JSON.stringify(value) }],
-    structuredContent: value,
-  };
 }
 
 export function createArtifactMcpTools({
@@ -406,7 +398,7 @@ export function createArtifactMcpTools({
         const file = await trackPreparation(ctx.botId, () =>
           stageFromWorkspacePath(ctx, rawPath, args.name, args.mime, signal),
         );
-        return textResult({ file });
+        return jsonResult({ file });
       }
       if (typeof args.content !== "string") {
         throw new InvalidInput("Provide UTF-8 text for 'content'.");
@@ -418,7 +410,7 @@ export function createArtifactMcpTools({
       const file = await trackPreparation(ctx.botId, () =>
         stageFromContent(ctx, rawContent, args.name, args.mime, signal),
       );
-      return textResult({ file });
+      return jsonResult({ file });
     },
   };
 }

@@ -3,9 +3,11 @@ import { z } from "zod";
 import type { BrowserPageBridge } from "../harness/native-computer.js";
 import {
   normalizeVaultOrigin,
+  parseStoredLogin,
   type CodeInputOutcome,
   type CodeInputRequest,
   type LoginInputOutcome,
+  type StoredLogin,
 } from "../harness/native-vault.js";
 import { visibleScopes, type SecretRepository } from "../store-secrets.js";
 import {
@@ -13,27 +15,17 @@ import {
   sharedComputerLock,
   type ComputerLeaseLock,
 } from "./computer-tools.js";
+import { toolFailure } from "./mac-tools.js";
+import { mcpInputSchema } from "./schema.js";
 import {
-  toolFailure,
-  toolResult,
+  jsonResult,
+  type McpBotContext,
   type McpToolDefinition,
   type McpToolProvider,
-} from "./mac-tools.js";
-import { mcpInputSchema } from "./schema.js";
-import type { McpBotContext } from "./wildbots-mcp.js";
+  type McpToolResult,
+} from "./tool-types.js";
 
 const LOGIN_PREFIX = "login:";
-
-interface StoredLogin {
-  id: string;
-  label: string;
-  origin: string;
-  identifierType: "email" | "phone" | "username";
-  identifier: string;
-  password?: string;
-  otpSecret?: string;
-  allowedOrigins?: string[];
-}
 
 const emptySchema = z.strictObject({});
 const loginId = z
@@ -136,43 +128,6 @@ export function generateTotpCode(secret: string, nowMs = Date.now()): string {
   return String(code).padStart(6, "0");
 }
 
-function parseStoredLogin(name: string, raw: string): StoredLogin | undefined {
-  try {
-    const parsed = JSON.parse(raw) as Partial<StoredLogin>;
-    if (!parsed || typeof parsed !== "object") return undefined;
-    const id =
-      typeof parsed.id === "string" && parsed.id.trim()
-        ? parsed.id.trim()
-        : name.slice(LOGIN_PREFIX.length);
-    if (
-      !id ||
-      typeof parsed.label !== "string" ||
-      typeof parsed.origin !== "string" ||
-      typeof parsed.identifier !== "string"
-    )
-      return undefined;
-    return {
-      id,
-      label: parsed.label.trim(),
-      origin: parsed.origin.trim(),
-      identifierType:
-        parsed.identifierType === "email" ||
-        parsed.identifierType === "phone" ||
-        parsed.identifierType === "username"
-          ? parsed.identifierType
-          : "username",
-      identifier: parsed.identifier.trim(),
-      ...(typeof parsed.password === "string" ? { password: parsed.password } : {}),
-      ...(typeof parsed.otpSecret === "string" ? { otpSecret: parsed.otpSecret } : {}),
-      allowedOrigins: Array.isArray(parsed.allowedOrigins)
-        ? parsed.allowedOrigins.filter((item): item is string => typeof item === "string")
-        : [parsed.origin.trim()],
-    };
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * WildBots MCP tools for vault-safe browser sign-in.
  * Passwords and TOTP seeds are decrypted inside the server process, verified against the active
@@ -205,7 +160,7 @@ export function createVaultMcpTools({
     signal: AbortSignal,
   ) => Promise<CodeInputOutcome>;
   now?: () => number;
-}): McpToolProvider {
+}) {
   const definitions = [
     listDef,
     ...(browserBridge ? [fillLoginDef, fillTotpDef] : []),
@@ -236,8 +191,13 @@ export function createVaultMcpTools({
   ];
 
   return {
-    listTools: () => definitions,
-    async callTool(ctx, name, args, signal) {
+    listTools: (_ctx?: McpBotContext) => definitions,
+    async callTool(
+      ctx: McpBotContext,
+      name: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ): Promise<McpToolResult> {
       const effectiveSignal = signal ?? new AbortController().signal;
       try {
         if (name === "vault_list_logins") {
@@ -253,7 +213,7 @@ export function createVaultMcpTools({
             hasOtp: Boolean(item.otpSecret?.trim()),
             scope: item.scope,
           }));
-          return toolResult({ ok: true, value: { logins } });
+          return jsonResult({ ok: true, value: { logins } });
         }
 
         if ((name === "vault_login_fill" || name === "vault_totp_fill") && ctx.mayAct !== true)
@@ -297,7 +257,7 @@ export function createVaultMcpTools({
               "Saved login not found in this assistant's vault.",
             );
           const { current, filled } = outcome;
-          return toolResult({
+          return jsonResult({
             ok: true,
             value: {
               loginId: current.id,
@@ -347,7 +307,7 @@ export function createVaultMcpTools({
               ? toolFailure("no_otp", "This saved login does not have an authenticator secret.")
               : toolFailure("login_not_found", "Saved login not found in this assistant's vault.");
           const { current, filled } = outcome;
-          return toolResult({
+          return jsonResult({
             ok: true,
             value: {
               loginId: current.id,
@@ -381,8 +341,8 @@ export function createVaultMcpTools({
             effectiveSignal,
           );
           if (outcome.status === "cancelled")
-            return toolResult({ ok: true, value: { status: "cancelled" } });
-          return toolResult({
+            return jsonResult({ ok: true, value: { status: "cancelled" } });
+          return jsonResult({
             ok: true,
             value: {
               status: "saved",
@@ -420,7 +380,7 @@ export function createVaultMcpTools({
             effectiveSignal,
           );
           if (outcome.status === "cancelled")
-            return toolResult({ ok: true, value: { status: "cancelled" } });
+            return jsonResult({ ok: true, value: { status: "cancelled" } });
           // A person may answer long after the request; the assistant could have changed since.
           const filled = await lock.run((lease) => {
             assertSession(ctx);
@@ -434,7 +394,7 @@ export function createVaultMcpTools({
               lease,
             );
           }, signal);
-          return toolResult({
+          return jsonResult({
             ok: true,
             value: {
               status: "filled",
@@ -454,5 +414,5 @@ export function createVaultMcpTools({
         return toolFailure("failed", secrets.redactForBot(ctx.botId, message));
       }
     },
-  };
+  } satisfies McpToolProvider;
 }

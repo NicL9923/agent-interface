@@ -309,7 +309,6 @@ describe("Phase 1: persisted providerSessionId resumption & recovery", () => {
       type: "turn.failed",
       turnId: r2.runId!,
       message: "session not found",
-      recoverable: false,
       resumeFailed: true,
     });
     live.emit({ type: "session.closed", reason: "session not found", unexpected: true });

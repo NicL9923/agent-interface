@@ -5,7 +5,12 @@ import { PRIVATE_MESSAGE_TEXT, recallable } from "../turn-privacy.js";
 import type { TurnOrigin } from "./confirmation-tools.js";
 import type { TranscriptRepository } from "../store-transcripts.js";
 import { mcpInputSchema } from "./schema.js";
-import type { McpBotContext, McpToolDefinition, McpToolProvider } from "./wildbots-mcp.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+} from "./tool-types.js";
 
 const MAX_MESSAGE_CHARS = 2_000;
 
@@ -122,9 +127,7 @@ export function createTranscriptMcpTools({
           ...(hit.createdAt ? { createdAt: hit.createdAt } : {}),
           snippet: redact(ctx.botId, hit.snippet),
         }));
-        return {
-          content: [{ type: "text", text: JSON.stringify(safeHits, null, 2) }],
-        };
+        return jsonResult(safeHits);
       }
 
       if (name === "conversation_read") {
@@ -162,9 +165,7 @@ export function createTranscriptMcpTools({
                 : PRIVATE_MESSAGE_TEXT,
             };
           });
-        return {
-          content: [{ type: "text", text: JSON.stringify(formatted, null, 2) }],
-        };
+        return jsonResult(formatted);
       }
 
       return {

@@ -291,7 +291,6 @@ describe("antigravity ACP driver", () => {
         type: "turn.failed",
         turnId: "t-quota",
         message: "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-        recoverable: true,
       });
 
       const warningEvents = await collect("t-warn", "NormalWarning");
@@ -356,7 +355,6 @@ describe("antigravity ACP driver", () => {
         type: "turn.failed",
         turnId: "t-retry",
         message: "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-        recoverable: true,
       });
     } finally {
       await session.close();
@@ -634,7 +632,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         expect.objectContaining({
           type: "turn.failed",
           turnId: "t-silent-err",
-          recoverable: true,
         }),
       );
       expect(getAntigravityQuotaHit(geminiDir)?.resetAt).toBe("2030-01-01T00:00:00.000Z");
@@ -806,7 +803,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         expect.objectContaining({
           type: "turn.failed",
           turnId: "t-crash",
-          recoverable: false,
         }),
       );
       expect(events).toContainEqual(
@@ -1347,7 +1343,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           type: "turn.failed",
           turnId: "t2",
           message: "session not found",
-          recoverable: false,
           resumeFailed: true,
         },
         { type: "session.closed", reason: "session not found", unexpected: true },
@@ -1438,7 +1433,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           type: "turn.failed",
           turnId: "t2",
           message: "service unavailable",
-          recoverable: false,
         },
         { type: "session.closed", reason: "service unavailable", unexpected: true },
       ]);

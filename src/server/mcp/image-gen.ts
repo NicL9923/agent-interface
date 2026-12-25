@@ -13,12 +13,22 @@ export interface ImageGenerationOptions {
   /** Host-owned storage. Keep it outside any bot's writable workspace. */
   outputDir: string;
   files: FileSigner;
-  /** Additional trusted origins for image URLs returned by the API. */
-  downloadOrigins?: readonly string[];
+  timeoutMs?: number;
 }
 
 const maxJsonBytes = Math.ceil(MAX_UPLOAD_BYTES / 3) * 4 + 64 * 1024;
 const providerError = () => new Conflict("The image provider did not return a usable image.");
+
+function statusError(status: number): Conflict {
+  if (status === 401 || status === 403)
+    return new Conflict(
+      "The image service refused the server's key. Ask whoever runs WildBots to check it.",
+    );
+  if (status === 429) return new Conflict("The image service is over its limit. Try again later.");
+  if (status === 400)
+    return new Conflict("The image service refused this request. Try a different description.");
+  return providerError();
+}
 
 function endpoint(baseUrl: string): URL {
   const url = new URL(baseUrl);
@@ -83,7 +93,7 @@ export async function generateImageTool({
   outputDir,
   botId,
   files,
-  downloadOrigins = [],
+  timeoutMs = 120_000,
   signal,
 }: ImageGenerationOptions & {
   prompt: string;
@@ -93,7 +103,7 @@ export async function generateImageTool({
   signal?: AbortSignal;
 }): Promise<FileRef> {
   const url = endpoint(baseUrl);
-  const timeout = AbortSignal.timeout(120_000);
+  const timeout = AbortSignal.timeout(timeoutMs);
   const fetchSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let image: Buffer;
   try {
@@ -104,6 +114,10 @@ export async function generateImageTool({
       signal: fetchSignal,
       redirect: "error",
     });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw statusError(response.status);
+    }
     const { data } = JSON.parse((await readResponse(response, maxJsonBytes)).toString("utf8")) as {
       data?: { b64_json?: unknown; url?: unknown }[];
     };
@@ -114,20 +128,18 @@ export async function generateImageTool({
         throw providerError();
     } else if (typeof item?.url === "string") {
       const download = new URL(item.url);
-      if (
-        download.username ||
-        download.password ||
-        (download.origin !== url.origin &&
-          (download.protocol !== "https:" || !downloadOrigins.includes(download.origin)))
-      )
+      if (download.username || download.password || download.origin !== url.origin)
         throw providerError();
       image = await readResponse(
         await fetch(download, { signal: fetchSignal, redirect: "error" }),
         MAX_UPLOAD_BYTES,
       );
     } else throw providerError();
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    if (timeout.aborted)
+      throw new Conflict("The image took too long. Try again or ask for lower quality.");
+    if (error instanceof Conflict) throw error;
     throw providerError();
   }
   if (!validBotId(botId)) throw new Error("Invalid assistant ID.");

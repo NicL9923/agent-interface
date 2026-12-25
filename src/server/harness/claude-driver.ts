@@ -13,17 +13,15 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chown, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir, userInfo } from "node:os";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import type { ModelInfo, ModelProvider, ReasoningLevel } from "../../shared/types.js";
 import {
   checkVendorKey,
-  imageMimeTypeFromBytes,
-  normalizeModelImageMime,
-  type HarnessAttachment,
+  readModelImage,
   type HarnessAccountContext,
   type HarnessAuthContext,
   type HarnessAuthStatus,
@@ -37,11 +35,11 @@ import {
   type HarnessSessionSpec,
   type HarnessTurnInput,
   BACKGROUND_HOLD_MS,
+  MCP_TOOL_TIMEOUT_MS,
   deliverHarnessEvent,
   saysSignedOut,
 } from "./driver.js";
 import {
-  assertValidOsUsername,
   createCrossUserStagingDir,
   filterHarnessEnv,
   grantStagingFileReadAcl,
@@ -50,11 +48,10 @@ import {
 } from "./process-spawn.js";
 import { runAsAccount, startPasteCodeLogin } from "./account-login.js";
 import { childEnv, type ChildEnv } from "../child-env.js";
-import { execFile, spawn } from "../child-process.js";
+import { spawn } from "../child-process.js";
+import { compareVersions, probeCliVersion, runCli } from "./cli-probe.js";
 import { createJsonlFramer } from "./jsonl-framer.js";
 import { createModelCache } from "./model-cache.js";
-
-export { createJsonlFramer as createClaudeJsonlFramer } from "./jsonl-framer.js";
 
 /** One entry of the bundled Claude catalog. `minVersion` is the oldest CLI that serves it. */
 export interface ClaudeCatalogModel {
@@ -156,8 +153,6 @@ const STREAM_ARGS = [
 const DEFAULT_WAKE_GRACE_MS = 3_000;
 const DEFAULT_WAIT_REPORT_MS = 30_000;
 
-/** Linux caps one argv string at 128 KiB; longer prompts go through a file. */
-const INLINE_SYSTEM_PROMPT_LIMIT = 64 * 1024;
 const STDERR_TAIL_LIMIT = 4096;
 /** Longest text to keep from a reply being written while no turn runs. */
 const MAX_LATE_TEXT = 256 * 1024;
@@ -209,27 +204,27 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
       values: ctx?.env,
     });
 
-  const probe = async (): Promise<HarnessProbeResult> => {
-    const result = await runCommand(
+  const probe = (): Promise<HarnessProbeResult> =>
+    probeCliVersion({
       command,
-      [...prefixArgs, "--version"],
-      baseEnv(),
-      probeTimeoutMs,
-    );
-    if (result.error) return { available: false, reason: result.error };
-    if (result.code !== 0) {
-      const detail = lastLine(result.stderr) || lastLine(result.stdout);
-      return {
-        available: false,
-        reason: `\`${command} --version\` exited with ${result.code}${detail ? `: ${detail}` : ""}`,
-      };
-    }
-    const version = parseCliVersion(`${result.stdout}\n${result.stderr}`);
-    if (!version) {
-      return { available: false, reason: `\`${command} --version\` printed no version` };
-    }
-    return { available: true, version };
-  };
+      args: [...prefixArgs, "--version"],
+      env: baseEnv(),
+      timeoutMs: probeTimeoutMs,
+      maxBytes: 1024 * 1024,
+      label: "Claude Code",
+      streams: "both",
+      parseVersion: parseCliVersion,
+      messages: {
+        missing: `Claude Code CLI (\`${command}\`) was not found on PATH`,
+        timeout: `\`${command}\` timed out after ${probeTimeoutMs} ms`,
+        noVersion: `\`${command} --version\` printed no version`,
+        nonZero: (code, stdout, stderr) => {
+          const detail = lastLine(stderr) || lastLine(stdout);
+          return `\`${command} --version\` exited with ${code}${detail ? `: ${detail}` : ""}`;
+        },
+        error: (error) => describeSpawnError(command, error),
+      },
+    });
 
   const accountCommand = (ctx: HarnessAccountContext, ...args: string[]) => ({
     command,
@@ -255,13 +250,20 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
       if (result.code === null) return unanswered;
       output = result.output;
     } else {
-      const result = await runCommand(
-        command,
-        [...prefixArgs, "auth", "status", "--json"],
-        baseEnv(ctx),
-        probeTimeoutMs,
-      );
-      if (result.error) return { state: "unavailable", detail: result.error };
+      const result = await runCli(command, [...prefixArgs, "auth", "status", "--json"], {
+        env: baseEnv(ctx),
+        timeoutMs: probeTimeoutMs,
+        maxBytes: 1024 * 1024,
+      });
+      if (result.kind === "missing")
+        return { state: "unavailable", detail: describeSpawnError(command, result.error) };
+      if (result.kind === "timeout")
+        return {
+          state: "unavailable",
+          detail: `\`${command}\` timed out after ${probeTimeoutMs} ms`,
+        };
+      if (result.kind === "error")
+        return { state: "unavailable", detail: describeSpawnError(command, result.error) };
       output = result.stdout;
     }
     const signedOut: HarnessAuthStatus = {
@@ -369,14 +371,16 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
         };
       },
       async logout(ctx) {
-        const result = await runCommand(
-          command,
-          [...prefixArgs, "auth", "logout"],
-          baseEnv(ctx),
-          probeTimeoutMs,
-        );
+        const result = await runCli(command, [...prefixArgs, "auth", "logout"], {
+          env: baseEnv(ctx),
+          timeoutMs: probeTimeoutMs,
+          maxBytes: 1024 * 1024,
+        });
         modelCache.invalidate(ctx.cacheKey ?? "");
-        if (result.error) throw new Error(result.error);
+        if (result.kind === "missing" || result.kind === "error")
+          throw new Error(describeSpawnError(command, result.error));
+        if (result.kind === "timeout")
+          throw new Error(`\`${command}\` timed out after ${probeTimeoutMs} ms`);
       },
       validateKey: (key, signal) => checkVendorKey("anthropic", key, signal),
     },
@@ -430,13 +434,6 @@ interface LaunchContext {
   allowUserSwitch: boolean;
 }
 
-interface LaunchUser {
-  name: string;
-  uid: number;
-  gid: number;
-  home: string;
-}
-
 interface PendingQuestion {
   input: Record<string, unknown>;
   /** HarnessQuestion id → the question text Claude keys its answers by. */
@@ -473,17 +470,14 @@ async function openClaudeSession(
   const uid = ctx.getuid();
   const osUser = spec.osUser?.trim() || undefined;
   // Claude Code refuses bypassPermissions as root, so fail before spawning with a clear reason.
-  if (spec.fullPermissions && uid === 0 && (!osUser || osUser === "root")) {
+  if (spec.fullPermissions && uid === 0) {
     throw new Error(
-      "Claude Code refuses full permissions (bypassPermissions) when running as root. Set a non-root osUser for this bot.",
+      "Claude Code refuses full permissions (bypassPermissions) when running as root.",
     );
   }
-  const sudoUser = uid !== 0 && ctx.allowUserSwitch ? otherHarnessUser(osUser) : undefined;
-  const launchUser = sudoUser ? undefined : await resolveLaunchUser(osUser, uid);
-  if (spec.fullPermissions && uid === 0 && launchUser?.uid === 0) {
-    throw new Error(
-      `Claude Code refuses full permissions (bypassPermissions) when running as root, and osUser "${osUser}" is uid 0.`,
-    );
+  const sudoUser = otherHarnessUser(osUser);
+  if (sudoUser && !ctx.allowUserSwitch) {
+    throw new Error("Claude Code must be launched by the session's Unix account");
   }
 
   let tempDir: string | undefined;
@@ -522,33 +516,18 @@ async function openClaudeSession(
   // No built-in tools, and with no --mcp-config, no MCP servers from the user's own setup.
   if (spec.noTools) args.push("--tools", "", "--strict-mcp-config");
 
-  // Cross-user spawns (both sudo and direct UID drops) must never inherit ambient server environment variables.
+  // Cross-user spawns must never inherit ambient server environment variables.
   let env: ChildEnv = sudoUser
     ? childEnv({ inherit: "nothing", values: spec.env })
-    : launchUser
-      ? childEnv({
-          inherit: "locale",
-          values: {
-            ...filterHarnessEnv(spec.env),
-            HOME: launchUser.home,
-            USER: launchUser.name,
-            LOGNAME: launchUser.name,
-            PATH: `${launchUser.home}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
-          },
-        })
-      : ctx.environment(spec);
+    : ctx.environment(spec);
 
   try {
     const privateFiles: string[] = [];
     if (spec.systemPrompt) {
-      if (Buffer.byteLength(spec.systemPrompt) <= INLINE_SYSTEM_PROMPT_LIMIT) {
-        args.push("--append-system-prompt", spec.systemPrompt);
-      } else {
-        const file = join(await ensureTempDir(), "system-prompt.md");
-        await writeFile(file, spec.systemPrompt, { mode: fileMode });
-        privateFiles.push(file);
-        args.push("--append-system-prompt-file", file);
-      }
+      const file = join(await ensureTempDir(), "system-prompt.md");
+      await writeFile(file, spec.systemPrompt, { mode: fileMode });
+      privateFiles.push(file);
+      args.push("--append-system-prompt-file", file);
     }
     if (spec.mcpServers && spec.mcpServers.length > 0) {
       const file = join(await ensureTempDir(), "mcp.json");
@@ -561,9 +540,6 @@ async function openClaudeSession(
     }
     if (sudoUser) {
       for (const file of privateFiles) await grantStagingFileReadAcl(file, sudoUser);
-    } else if (launchUser && tempDir) {
-      await chown(tempDir, launchUser.uid, launchUser.gid);
-      for (const file of privateFiles) await chown(file, launchUser.uid, launchUser.gid);
     }
   } catch (error) {
     await cleanupTemp();
@@ -588,7 +564,6 @@ async function openClaudeSession(
         stdio: ["pipe", "pipe", "pipe"],
         // A process group lets close() reach tool subprocesses when it has to force-kill.
         detached: process.platform !== "win32",
-        ...(launchUser ? { uid: launchUser.uid, gid: launchUser.gid } : {}),
       });
     }
   } catch (error) {
@@ -896,7 +871,6 @@ class ClaudeSession implements HarnessSession {
           type: "turn.failed",
           turnId: turn.id,
           message: `${reason}${this.stderrSuffix()}`,
-          recoverable: false,
         });
       } else {
         this.emit({ type: "turn.completed", turnId: turn.id, stopReason: "interrupted" });
@@ -1315,7 +1289,6 @@ class ClaudeSession implements HarnessSession {
           errors.join("\n") ||
           (typeof frame.result === "string" && frame.result) ||
           `Claude Code turn ended with ${typeof frame.subtype === "string" ? frame.subtype : "an error"}`,
-        recoverable: !isNoConversation,
       });
     }
   }
@@ -1396,109 +1369,9 @@ class ClaudeSession implements HarnessSession {
   }
 }
 
-interface CommandResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  error?: string;
-}
-
-function runCommand(
-  command: string,
-  args: string[],
-  env: ChildEnv,
-  timeoutMs: number,
-): Promise<CommandResult> {
-  return new Promise((resolve) => {
-    execFile(
-      command,
-      args,
-      { env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 },
-      (error, stdout, stderr) => {
-        const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
-        if (failure && typeof failure.code === "string") {
-          resolve({ code: null, stdout, stderr, error: describeSpawnError(command, failure) });
-        } else if (failure?.killed) {
-          resolve({
-            code: null,
-            stdout,
-            stderr,
-            error: `\`${command}\` timed out after ${timeoutMs} ms`,
-          });
-        } else {
-          resolve({
-            code: failure ? (typeof failure.code === "number" ? failure.code : 1) : 0,
-            stdout,
-            stderr,
-          });
-        }
-      },
-    );
-  });
-}
-
 /** Same pattern as t3code's `parseGenericCliVersion`: `2.1.330 (Claude Code)` → `2.1.330`. */
 export function parseCliVersion(output: string): string | undefined {
   return output.match(/\bv?(\d+\.\d+\.\d+)\b/)?.[1];
-}
-
-function compareVersions(left: string, right: string): number {
-  const a = left.split(".").map(Number);
-  const b = right.split(".").map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
-}
-
-/** Resolves the account to drop to. Only root can switch users; anyone else runs as themselves. */
-async function resolveLaunchUser(
-  osUser: string | undefined,
-  uid: number | undefined,
-): Promise<LaunchUser | undefined> {
-  if (!osUser) return undefined;
-  let current: string | undefined;
-  try {
-    current = userInfo().username;
-  } catch {
-    current = undefined;
-  }
-  if (osUser === current) return undefined;
-  assertValidOsUsername(osUser, `Invalid osUser "${osUser}".`);
-  if (uid !== 0) {
-    throw new Error(
-      `Claude Code cannot run as osUser "${osUser}": switching users needs the server to run as root, and it runs as "${current ?? uid}".`,
-    );
-  }
-  const env = childEnv();
-  const [userId, groupId] = await Promise.all([
-    runCommand("id", ["-u", osUser], env, 5_000),
-    runCommand("id", ["-g", osUser], env, 5_000),
-  ]);
-  const parsedUid = Number.parseInt(userId.stdout.trim(), 10);
-  const parsedGid = Number.parseInt(groupId.stdout.trim(), 10);
-  if (userId.code !== 0 || !Number.isInteger(parsedUid) || !Number.isInteger(parsedGid)) {
-    throw new Error(`Unknown osUser "${osUser}".`);
-  }
-  const home =
-    process.platform === "darwin"
-      ? (
-          await runCommand(
-            "dscl",
-            [".", "-read", `/Users/${osUser}`, "NFSHomeDirectory"],
-            env,
-            5_000,
-          )
-        ).stdout
-          .split(":")
-          .slice(1)
-          .join(":")
-          .trim()
-      : ((await runCommand("getent", ["passwd", osUser], env, 5_000)).stdout.trim().split(":")[5] ??
-        "");
-  if (!home) throw new Error(`Could not find the home directory of osUser "${osUser}".`);
-  return { name: osUser, uid: parsedUid, gid: parsedGid, home };
 }
 
 /** `--mcp-config` file shape: `{ mcpServers: { name: { type, command | url, ... } } }`. */
@@ -1513,6 +1386,7 @@ export function claudeMcpConfig(servers: readonly HarnessMcpServerSpec[]): {
         type: "http",
         url: server.url,
         ...(server.headers ? { headers: server.headers } : {}),
+        timeout: MCP_TOOL_TIMEOUT_MS,
       };
     } else {
       if (!server.command) throw new Error(`MCP server "${server.name}" needs a command.`);
@@ -1521,6 +1395,7 @@ export function claudeMcpConfig(servers: readonly HarnessMcpServerSpec[]): {
         command: server.command,
         args: server.args ?? [],
         ...(server.env ? { env: server.env } : {}),
+        timeout: MCP_TOOL_TIMEOUT_MS,
       };
     }
   }
@@ -1533,9 +1408,12 @@ async function userContent(input: HarnessTurnInput): Promise<Record<string, unkn
   const content: Record<string, unknown>[] = [];
   const references: string[] = [];
   for (const attachment of input.attachments ?? []) {
-    const imageMime = normalizeModelImageMime(attachment.mime);
-    if (imageMime) {
-      content.push(await imageBlock(attachment, imageMime));
+    const image = await readModelImage(attachment);
+    if (image) {
+      content.push({
+        type: "image",
+        source: { type: "base64", media_type: image.mimeType, data: image.data },
+      });
     } else {
       references.push(`- ${attachment.name} (${attachment.mime}): ${attachment.path}`);
     }
@@ -1546,23 +1424,6 @@ async function userContent(input: HarnessTurnInput): Promise<Record<string, unkn
       : text;
   content.push({ type: "text", text: body });
   return content;
-}
-
-async function imageBlock(
-  attachment: HarnessAttachment,
-  mediaType: string,
-): Promise<Record<string, unknown>> {
-  const data = await readFile(attachment.path);
-  const sniffed = imageMimeTypeFromBytes(data);
-  const resolvedMediaType = sniffed && normalizeModelImageMime(sniffed) ? sniffed : mediaType;
-  return {
-    type: "image",
-    source: {
-      type: "base64",
-      media_type: resolvedMediaType,
-      data: data.toString("base64"),
-    },
-  };
 }
 
 function toolResultText(content: unknown): string {

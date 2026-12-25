@@ -26,6 +26,7 @@ import {
   type ServiceTier,
 } from "../../shared/types.js";
 import {
+  MCP_TOOL_TIMEOUT_MS,
   checkVendorKey,
   isModelImageMime,
   reasoningInfo,
@@ -51,7 +52,7 @@ import {
   type JsonRpcRespond,
 } from "./json-rpc-stdio.js";
 import { childEnv } from "../child-env.js";
-import { execFileAsync } from "../child-process.js";
+import { probeCliVersion } from "./cli-probe.js";
 import { createModelCache } from "./model-cache.js";
 import { otherHarnessUser } from "./process-spawn.js";
 
@@ -149,7 +150,8 @@ function render(value: unknown): string | undefined {
   return value == null ? undefined : typeof value === "string" ? value : JSON.stringify(value);
 }
 
-function mcpConfig(servers: HarnessMcpServerSpec[]) {
+export function codexMcpConfig(servers: readonly HarnessMcpServerSpec[]) {
+  const toolTimeoutSec = MCP_TOOL_TIMEOUT_MS / 1000;
   return Object.fromEntries(
     servers.map((server) => {
       if (!server.name || !(server.transport === "stdio" ? server.command : server.url))
@@ -157,8 +159,17 @@ function mcpConfig(servers: HarnessMcpServerSpec[]) {
       return [
         server.name,
         server.transport === "stdio"
-          ? { command: server.command, args: server.args, env: server.env }
-          : { url: server.url, http_headers: server.headers },
+          ? {
+              command: server.command,
+              args: server.args,
+              env: server.env,
+              tool_timeout_sec: toolTimeoutSec,
+            }
+          : {
+              url: server.url,
+              http_headers: server.headers,
+              tool_timeout_sec: toolTimeoutSec,
+            },
       ];
     }),
   );
@@ -422,29 +433,25 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       supportsReasoning: true,
       supportsSpeed: true,
     },
-    async probe() {
-      try {
-        const { stdout } = await execFileAsync(command, options.versionArgs ?? ["--version"], {
-          env: environment(),
-          timeout: options.probeTimeoutMs ?? 3_000,
-          killSignal: "SIGKILL",
-          maxBuffer: 4096,
-          windowsHide: true,
-        });
-        const version = /(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)/u.exec(stdout)?.[1];
-        return version
-          ? { available: true, version }
-          : { available: false, reason: "Codex did not report a version" };
-      } catch (error) {
-        const { code, killed } = error as NodeJS.ErrnoException & { killed?: boolean };
-        const reason =
-          code === "ENOENT"
-            ? "Codex executable was not found"
-            : killed
-              ? "Codex version probe did not finish"
-              : "Codex version probe failed";
-        return { available: false, reason };
-      }
+    probe() {
+      return probeCliVersion({
+        command,
+        args: options.versionArgs ?? ["--version"],
+        env: environment(),
+        timeoutMs: options.probeTimeoutMs ?? 3_000,
+        maxBytes: 4096,
+        label: "Codex",
+        streams: "stdout",
+        parseVersion: (output) =>
+          /(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)/u.exec(output)?.[1],
+        messages: {
+          missing: "Codex executable was not found",
+          timeout: "Codex version probe did not finish",
+          noVersion: "Codex did not report a version",
+          nonZero: () => "Codex version probe failed",
+          error: () => "Codex version probe failed",
+        },
+      });
     },
     listModels(ctx) {
       return modelCache.get(keyOf(ctx), () =>
@@ -656,7 +663,7 @@ class CodexSession implements HarnessSession {
       const effort = codexEffort(spec.reasoning, this.launch.model);
       const config = {
         model_reasoning_effort: effort,
-        mcp_servers: spec.mcpServers && mcpConfig(spec.mcpServers),
+        mcp_servers: spec.mcpServers && codexMcpConfig(spec.mcpServers),
         ...(spec.noTools && NO_TOOLS_CONFIG),
       };
       await initialize(this.#rpc);

@@ -1,11 +1,11 @@
 import { existsSync } from "node:fs";
-import { childEnv } from "../src/server/child-env.js";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_CLI_PROBE_MAX_BYTES } from "../src/server/harness/cli-probe.js";
 import type {
   HarnessEvent,
   HarnessSession,
@@ -13,11 +13,9 @@ import type {
 } from "../src/server/harness/driver.js";
 import {
   createPiDriver,
-  DEFAULT_RUN_ONCE_MAX_BYTES,
   PI_BRIDGE_EXTENSION_SOURCE,
   PI_MCP_CONFIG_ENV,
   piThinkingLevel,
-  runOnce,
   type PiDriverOptions,
 } from "../src/server/harness/pi-driver.js";
 import { createWildbotsMcpServer } from "../src/server/mcp/wildbots-mcp.js";
@@ -323,6 +321,23 @@ describe("turns", () => {
     expect(prompt!["message"]).toBe(
       `look\n\nAttached files:\n- photo.png (image/png): ${imagePath}\n- notes.pdf (application/pdf): ${pdfPath}`,
     );
+  });
+
+  it("sniffs image magic bytes so JPEG data in a .png attachment uses image/jpeg", async () => {
+    const imagePath = path.join(dir, "photo.png");
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    await writeFile(imagePath, jpegBytes);
+    const { session, waitFor } = await openRecorded(driver());
+    await session.startTurn({
+      turnId: "t1",
+      text: "look",
+      attachments: [{ id: "a1", name: "photo.png", mime: "image/png", path: imagePath }],
+    });
+    await waitFor("turn.completed");
+    const [prompt] = await commands("prompt");
+    expect(prompt!["images"]).toEqual([
+      { type: "image", data: jpegBytes.toString("base64"), mimeType: "image/jpeg" },
+    ]);
   });
 
   it("maps tool execution start and end, including failed tools", async () => {
@@ -725,7 +740,6 @@ describe("unexpected exit", () => {
     });
     expect(events.find((e) => e.type === "turn.failed")).toMatchObject({
       turnId: "t1",
-      recoverable: true,
     });
     expect(await bridgeDirs()).toEqual([]);
     await expect(session.startTurn({ turnId: "t2", text: "hi" })).rejects.toThrow("closed");
@@ -816,50 +830,11 @@ describe("listModels caching and runOnce bounds", () => {
     expect(await commands("get_available_models")).toHaveLength(5);
   });
 
-  it("caps runOnce stdout and stderr byte output and rejects oversized --version output", async () => {
-    // Within-limit output preserves multi-byte UTF-8 cleanly.
-    const ok = await runOnce(
-      process.execPath,
-      ["-e", 'process.stdout.write("héllo 🤠"); process.stderr.write("warn");'],
-      childEnv(),
-      2_000,
-      64,
-    );
-    expect(ok).toEqual({ kind: "exit", code: 0, stdout: "héllo 🤠", stderr: "warn" });
-
-    // Oversized stdout trips ERR_CHILD_PROCESS_STDIO_MAXBUFFER and kills the child.
-    const stdoutOverflow = await runOnce(
-      process.execPath,
-      ["-e", 'process.stdout.write("a".repeat(200));'],
-      childEnv(),
-      2_000,
-      64,
-    );
-    expect(stdoutOverflow.kind).toBe("error");
-    if (stdoutOverflow.kind === "error") {
-      expect(stdoutOverflow.error.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
-      expect(stdoutOverflow.error.message).toContain("stdout exceeded 64 bytes");
-    }
-
-    // Oversized stderr also trips ERR_CHILD_PROCESS_STDIO_MAXBUFFER.
-    const stderrOverflow = await runOnce(
-      process.execPath,
-      ["-e", 'process.stderr.write("e".repeat(200));'],
-      childEnv(),
-      2_000,
-      64,
-    );
-    expect(stderrOverflow.kind).toBe("error");
-    if (stderrOverflow.kind === "error") {
-      expect(stderrOverflow.error.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
-      expect(stderrOverflow.error.message).toContain("stderr exceeded 64 bytes");
-    }
-
-    // End-to-end probe() fails cleanly when --version floods beyond DEFAULT_RUN_ONCE_MAX_BYTES.
+  it("rejects oversized --version output cleanly in probe()", async () => {
     const noisyScript = path.join(dir, "noisy-pi.mjs");
     await writeFile(
       noisyScript,
-      `process.stdout.write("x".repeat(${DEFAULT_RUN_ONCE_MAX_BYTES + 1024}));\n`,
+      `process.stdout.write("x".repeat(${DEFAULT_CLI_PROBE_MAX_BYTES + 1024}));\n`,
     );
     const noisyDriver = createPiDriver({
       command: process.execPath,

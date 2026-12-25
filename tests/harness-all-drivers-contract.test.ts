@@ -17,7 +17,7 @@ import {
 } from "./helpers/harness-driver-contract.js";
 
 /**
- * Runs the shared HarnessDriver contract against all four Wave 2 drivers, each talking to its stdio mock
+ * Runs the shared HarnessDriver contract against all five harness drivers, each talking to its stdio mock
  * in `tests/fixtures/harness/`. Setting `HARNESS_CONTRACT_DIR` switches a mock into contract mode: it
  * plays the `HarnessScript` named by the turn text (`contract text`, `contract tool`, ...) and records
  * each long-lived process as `<pid>.pid` in that directory, which is how `live()` and `kill()` find it.

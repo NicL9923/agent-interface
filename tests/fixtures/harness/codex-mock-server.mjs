@@ -368,10 +368,16 @@ for await (const line of input) {
         assert.deepEqual(params.config, {
           model_reasoning_effort: "high",
           mcp_servers: {
-            local: { command: "mcp-tool", args: ["--demo"], env: { NAME: "value" } },
+            local: {
+              command: "mcp-tool",
+              args: ["--demo"],
+              env: { NAME: "value" },
+              tool_timeout_sec: 86_400,
+            },
             remote: {
               url: "https://example.invalid/mcp",
               http_headers: { Authorization: "example" },
+              tool_timeout_sec: 86_400,
             },
           },
         });

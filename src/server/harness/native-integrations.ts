@@ -827,10 +827,10 @@ export function createNativeIntegrationsHandler({
             return toMcpConnection(bot, { server: current, scope: entry.scope });
           }
           if (current.auth === "oauth" && needsOAuthRefresh(current, nowMs())) {
-            current = await oauthManager.refreshOAuthServer({
-              server: current,
-              scope: entry.scope,
-            });
+            current = await oauthManager.refreshOAuthServer(
+              { server: current, scope: entry.scope },
+              { bypassCooldown: true },
+            );
             if (!current) throw new NotFound("Custom MCP connection not found.");
           }
           let expectedRevision = current.recordRevision!;
@@ -853,10 +853,10 @@ export function createNativeIntegrationsHandler({
             (probe.httpStatus === 401 || probe.status === "expired") &&
             current.oauth?.refreshToken
           ) {
-            current = await oauthManager.refreshOAuthServer({
-              server: current,
-              scope: entry.scope,
-            });
+            current = await oauthManager.refreshOAuthServer(
+              { server: current, scope: entry.scope },
+              { bypassCooldown: true },
+            );
             if (!current) throw new NotFound("Custom MCP connection not found.");
             if (current.lastStatus === "expired") {
               return toMcpConnection(bot, { server: current, scope: entry.scope });
@@ -946,10 +946,20 @@ export function createNativeIntegrationsHandler({
               requestedScopes: input.fields?.oauthScopes,
             });
           }
-          const token = input.fields?.token?.trim() ? input.fields.token.trim() : existing.token;
+          const submittedToken = input.fields?.token?.trim();
+          const token = submittedToken || existing.token;
           const url = validateMcpServerUrl(input.fields?.url?.trim() || existing.url, {
             requireHttpsUnlessLoopback: Boolean(token),
           });
+          if (
+            !submittedToken &&
+            existing.token &&
+            new URL(url).origin !== new URL(existing.url).origin
+          ) {
+            throw new InvalidInput(
+              "Enter the access token again to use a different server address.",
+            );
+          }
           const probe = await runProbe(url, token);
           const checkedAt = now();
           oauthManager.cancelPendingFlowsFor(entry.scope, name);
@@ -1049,18 +1059,20 @@ export function createNativeIntegrationsHandler({
     const initialScopes = new Map(
       initialEntries.map(({ server, scope }) => [server.name, `${scope.kind}:${scope.id}`]),
     );
-    // Phase 1: perform any needed OAuth token refreshes while re-reading live storage before each refresh.
-    for (const entry of initialEntries) {
-      const current = mcpStore.get(entry.scope, entry.server.name);
-      if (!current) continue;
-      if (
-        current.auth === "oauth" &&
-        isSafeCredentialUrl(current.url) &&
-        needsOAuthRefresh(current, nowMs())
-      ) {
-        await oauthManager.refreshOAuthServer({ server: current, scope: entry.scope });
-      }
-    }
+    // Phase 1: perform any needed OAuth token refreshes in parallel while re-reading live storage before each refresh.
+    await Promise.all(
+      initialEntries.map(async (entry) => {
+        const current = mcpStore.get(entry.scope, entry.server.name);
+        if (!current) return;
+        if (
+          current.auth === "oauth" &&
+          isSafeCredentialUrl(current.url) &&
+          needsOAuthRefresh(current, nowMs())
+        ) {
+          await oauthManager.refreshOAuthServer({ server: current, scope: entry.scope });
+        }
+      }),
+    );
     // Phase 2 (purely synchronous): re-read live storage and the bot's enabled list after all awaits
     // settle so neither a disconnected connection nor a shadowed broader-scope fallback can leak in.
     const freshBot = store.managedBots.getManagedBot(botId);

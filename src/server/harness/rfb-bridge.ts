@@ -89,7 +89,10 @@ export class RfbBridge extends EventEmitter implements DisplayBridge {
       this.destroyTimer = undefined;
     }
     if (this.readyState === WebSocket.CLOSED) return;
-    this.readyState = WebSocket.CLOSED;
-    this.socket.destroy();
+    if (this.readyState !== WebSocket.CLOSING) {
+      this.closeCode = 1006;
+      this.readyState = WebSocket.CLOSING;
+    }
+    if (!this.socket.destroyed) this.socket.destroy();
   }
 }

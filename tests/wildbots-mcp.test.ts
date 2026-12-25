@@ -20,13 +20,9 @@ import { fileSigner } from "../src/server/file-signer.js";
 import type { BrowserPageBridge } from "../src/server/harness/native-computer.js";
 import { createWorkspaceFileStore } from "../src/server/harness/workspace-files.js";
 import { createArtifactMcpTools } from "../src/server/mcp/artifact-tools.js";
-import { createComputerMcpTools } from "../src/server/mcp/computer-tools.js";
-import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
 import { createMacMcpTools } from "../src/server/mcp/mac-tools.js";
 import { assertRe2SafeJsonSchema, mcpInputSchema } from "../src/server/mcp/schema.js";
-import { createTaskMcpTools } from "../src/server/mcp/task-tools.js";
-import { createTranscriptMcpTools } from "../src/server/mcp/transcript-tools.js";
-import { createVaultMcpTools } from "../src/server/mcp/vault-tools.js";
+import { wildbotsToolProviders } from "../src/server/mcp/tool-providers.js";
 import {
   createWildbotsMcpServer,
   type McpToolDefinition,
@@ -35,11 +31,12 @@ import {
   type SecretInputRequest,
   type WildbotsMcpOptions,
 } from "../src/server/mcp/wildbots-mcp.js";
-import { memoryToolProvider, wildbotsServer } from "../src/server/native-harness.js";
+import { wildbotsServer } from "../src/server/native-harness.js";
 import { SecretRepository, type SecretScope } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 import type { FileRef } from "../src/shared/types.js";
+import { cleanupTurnFixtures, turnFixture } from "./turn-engine-fixture.js";
 
 const personal = { botId: "personal", ownerId: "alice" as string | undefined, shared: false };
 const shared = { botId: "shared", ownerId: undefined as string | undefined, shared: true };
@@ -255,6 +252,255 @@ describe("WildBots loopback MCP", () => {
     expect((await send(idle, rpc("ping"))).status).toBe(401);
   });
 
+  it("keeps a chat turn's MCP token alive past 30 minutes of silence and on the next turn", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const waitImmediate = async (check: () => boolean) => {
+      for (let i = 0; i < 500; i += 1) {
+        if (check()) return;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      throw new Error("Timed out waiting for turn state.");
+    };
+    let mcp: Server | undefined;
+    try {
+      const fixture = await turnFixture({
+        defaultMcpServers: (bot) => (mcp ? [wildbotsServer(mcp, bot)] : []),
+      });
+      mcp = await createWildbotsMcpServer({
+        store: fixture.store,
+        secrets: new SecretRepository(fixture.store),
+        turnRunning: () => true,
+      });
+      fixture.store.managedBots.upsertManagedBot({
+        ...fixture.store.managedBots.getManagedBot(fixture.bot.id)!,
+        enabledMcpServers: ["wildbots"],
+      });
+
+      await fixture.submit("req-1", "Long quiet turn");
+      await waitImmediate(() => (fixture.driver.opened[0]?.turns.length ?? 0) >= 1);
+      const liveSession = fixture.driver.opened[0]!;
+      const mcpSpec = liveSession.spec.mcpServers?.find((s) => s.name === "wildbots");
+      expect(mcpSpec?.url).toBeDefined();
+      const mcpHandle: Session = { spec: mcpSpec!, touch: () => {}, revoke: () => {} };
+      await connect(mcpHandle);
+
+      // A long quiet tool stays within the 45-minute tool-idle watchdog but outlasts the 30-minute MCP TTL.
+      liveSession.emit({
+        type: "tool.started",
+        turnId: liveSession.turnId,
+        callId: "build-1",
+        name: "shell",
+      });
+      vi.advanceTimersByTime(31 * 60_000);
+      expect((await send(mcpHandle, rpc("tools/list"))).status).toBe(200);
+      liveSession.emit({
+        type: "tool.completed",
+        turnId: liveSession.turnId,
+        callId: "build-1",
+        name: "shell",
+        output: "ok",
+      });
+
+      liveSession.complete("Done.");
+      await waitImmediate(
+        () =>
+          fixture.store.transcripts.listPage(fixture.bot.id, { limit: 10 }).messages.length >= 2,
+      );
+
+      await fixture.submit("req-2", "Second turn on reused session");
+      await waitImmediate(() => (fixture.driver.opened[0]?.turns.length ?? 0) >= 2);
+      expect(fixture.driver.opened).toHaveLength(1);
+      expect((await send(mcpHandle, rpc("tools/list"))).status).toBe(200);
+
+      liveSession.complete("Second done.");
+    } finally {
+      await mcp?.close();
+      await cleanupTurnFixtures();
+    }
+  });
+
+  it("keeps a routine run's MCP token alive past its TTL during silence", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const waitImmediate = async (check: () => boolean) => {
+      for (let i = 0; i < 500; i += 1) {
+        if (check()) return;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      throw new Error("Timed out waiting for routine state.");
+    };
+    let mcp: Server | undefined;
+    try {
+      const fixture = await turnFixture({
+        defaultMcpServers: (bot) => (mcp ? [wildbotsServer(mcp, bot)] : []),
+      });
+      // NativeScheduler caps routine runs at 15 minutes; a 10-minute TTL tested at 11 minutes
+      // crosses expiry while staying within the scheduler limit and requires the 5-minute keepalive.
+      mcp = await createWildbotsMcpServer({
+        store: fixture.store,
+        secrets: new SecretRepository(fixture.store),
+        turnRunning: () => true,
+        sessionTtlMs: 10 * 60_000,
+      });
+      fixture.store.managedBots.upsertManagedBot({
+        ...fixture.store.managedBots.getManagedBot(fixture.bot.id)!,
+        enabledMcpServers: ["wildbots"],
+      });
+
+      const routine = await fixture.routine();
+      await routine.run("run-quiet");
+      await waitImmediate(() => (fixture.driver.opened[0]?.turns.length ?? 0) >= 1);
+      const liveSession = fixture.driver.opened[0]!;
+      const mcpSpec = liveSession.spec.mcpServers?.find((s) => s.name === "wildbots");
+      expect(mcpSpec?.url).toBeDefined();
+      const mcpHandle: Session = { spec: mcpSpec!, touch: () => {}, revoke: () => {} };
+      await connect(mcpHandle);
+
+      liveSession.emit({
+        type: "tool.started",
+        turnId: liveSession.turnId,
+        callId: "build-1",
+        name: "shell",
+      });
+      vi.advanceTimersByTime(11 * 60_000);
+      expect((await send(mcpHandle, rpc("tools/list"))).status).toBe(200);
+      liveSession.emit({
+        type: "tool.completed",
+        turnId: liveSession.turnId,
+        callId: "build-1",
+        name: "shell",
+        output: "ok",
+      });
+
+      liveSession.complete("Brief ready.");
+      await waitImmediate(() => routine.latest()?.status === "completed");
+      expect((await send(mcpHandle, rpc("tools/list"))).status).toBe(401);
+    } finally {
+      await mcp?.close();
+      await cleanupTurnFixtures();
+    }
+  });
+
+  it("switches slow tools/call responses to SSE keepalives after 10 seconds while fast calls stay JSON", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const slowStarted = deferred<void>();
+    const slowFinished = deferred<McpToolResult>();
+    const mcp = await listen({
+      extraToolProviders: [
+        {
+          listTools: () => [
+            { name: "fast_tool", description: "Fast", inputSchema: { type: "object" } },
+            { name: "slow_tool", description: "Slow", inputSchema: { type: "object" } },
+          ],
+          callTool(_ctx, name) {
+            if (name === "fast_tool") return { content: [{ type: "text", text: "quick" }] };
+            slowStarted.resolve();
+            return slowFinished.promise;
+          },
+        },
+      ],
+    });
+    const session = await connect(mcp.createSessionSpec(personal));
+
+    // Fast call stays plain JSON.
+    const fast = await send(session, rpc("tools/call", { name: "fast_tool", arguments: {} }, 10));
+    expect(fast.status).toBe(200);
+    expect(fast.headers.get("content-type")).toContain("application/json");
+    expect(await fast.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: 10,
+      result: { content: [{ type: "text", text: "quick" }] },
+    });
+
+    // Slow call over 10s switches to text/event-stream with keepalive comments, then returns result.
+    const slowPromise = send(session, rpc("tools/call", { name: "slow_tool", arguments: {} }, 11));
+    await slowStarted.promise;
+    vi.advanceTimersByTime(12_000);
+    const slowResponse = await slowPromise;
+    expect(slowResponse.status).toBe(200);
+    expect(slowResponse.headers.get("content-type")).toContain("text/event-stream");
+
+    vi.advanceTimersByTime(15_000);
+    slowFinished.resolve({ content: [{ type: "text", text: "done after wait" }] });
+    const body = await slowResponse.text();
+    expect(body).toContain(": keepalive");
+    const dataLine = body
+      .split("\n")
+      .map((line) => (line.startsWith("data:") ? line.slice(5).trim() : ""))
+      .find(Boolean);
+    expect(dataLine).toBeDefined();
+    expect(JSON.parse(dataLine!)).toMatchObject({
+      jsonrpc: "2.0",
+      id: 11,
+      result: { content: [{ type: "text", text: "done after wait" }] },
+    });
+  });
+
+  it("ends an SSE tool stream cleanly and aborts the tool on cancellation or session revocation", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const signals: AbortSignal[] = [];
+    let currentStarted = deferred<void>();
+    const mcp = await listen({
+      extraToolProviders: [
+        {
+          listTools: () => [
+            { name: "wait_human", description: "Wait", inputSchema: { type: "object" } },
+          ],
+          callTool(_ctx, _name, _args, signal) {
+            signals.push(signal);
+            currentStarted.resolve();
+            return new Promise<McpToolResult>(() => {});
+          },
+        },
+      ],
+    });
+
+    // 1. Mid-stream notifications/cancelled ends the stream, aborts the tool, and keeps the session valid.
+    const session = await connect(mcp.createSessionSpec(personal));
+    const cancelledCall = send(
+      session,
+      rpc("tools/call", { name: "wait_human", arguments: {} }, 20),
+    );
+    await currentStarted.promise;
+    vi.advanceTimersByTime(12_000);
+    const cancelledRes = await cancelledCall;
+    expect(cancelledRes.status).toBe(200);
+    expect(cancelledRes.headers.get("content-type")).toContain("text/event-stream");
+
+    const cancelNotice = await send(session, {
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 20 },
+    });
+    expect(cancelNotice.status).toBe(202);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(await cancelledRes.text()).toContain(": keepalive");
+    expect((await send(session, rpc("ping"), {}, session.spec.headers!.Authorization)).status).toBe(
+      200,
+    );
+
+    // 2. Mid-stream session revocation ends the stream and aborts the tool.
+    currentStarted = deferred<void>();
+    const revokedCall = send(session, rpc("tools/call", { name: "wait_human", arguments: {} }, 21));
+    await currentStarted.promise;
+    vi.advanceTimersByTime(12_000);
+    const revokedRes = await revokedCall;
+    expect(revokedRes.status).toBe(200);
+    expect(revokedRes.headers.get("content-type")).toContain("text/event-stream");
+
+    session.revoke();
+    expect(signals[1]!.aborted).toBe(true);
+    expect(await revokedRes.text()).toContain(": keepalive");
+    expect((await send(session, rpc("ping"))).status).toBe(401);
+  });
+
   it("validates the request envelope, origin, and protocol version on the loopback endpoint", async () => {
     const session = (await listen()).createSessionSpec(shared);
     expect((await send(session, rpc("ping"), { Origin: "https://untrusted.example" })).status).toBe(
@@ -265,8 +511,13 @@ describe("WildBots loopback MCP", () => {
     expect(get.headers.get("allow")).toBe("POST");
     const wrongType = await send(session, rpc("ping"), { "Content-Type": "text/plain" });
     expect(wrongType.status).toBe(415);
-    const oversized = await send(session, " ".repeat(65_537));
+    const oversized = await send(session, " ".repeat(8 * 1024 * 1024 + 1));
     expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Request is larger than 8 MiB." },
+    });
     const malformed = await send(session, "{");
     expect(malformed.status).toBe(400);
     expect(await malformed.json()).toMatchObject({ id: null, error: { code: -32700 } });
@@ -298,6 +549,54 @@ describe("WildBots loopback MCP", () => {
     expect(
       await (await send(session, rpc("tools/call", { name: "secret_list", arguments: [] }))).json(),
     ).toMatchObject({ error: { message: "Invalid tool call parameters" } });
+  });
+
+  it("accepts advertised large inputs for mac_write_file (1 MiB) and file_share (48,000 CJK chars)", async () => {
+    const relayCalls: unknown[] = [];
+    store.presentations.savePresentation(personal.botId, {
+      shared: false,
+      ownerId: personal.ownerId,
+    });
+    const workspaceDir = join(directory, "workspace");
+    await mkdir(workspaceDir, { recursive: true });
+    const mcp = await listen({
+      extraToolProviders: [
+        createMacMcpTools({
+          store,
+          relay: {
+            invoke: async (request) => {
+              relayCalls.push(request);
+              return { ok: true, value: { written: true } };
+            },
+          },
+        }),
+        createArtifactMcpTools({
+          outputDir: join(directory, "artifacts"),
+          files: fileSigner(store.files.fileKeys()),
+          resolveWorkspaceDir: () => workspaceDir,
+        }),
+      ],
+    });
+    const session = await connect(mcp.createSessionSpec(personal));
+
+    const oneMib = "a".repeat(1_048_576);
+    const writeReply = await call(session, "mac_write_file", {
+      path: "big.txt",
+      content: oneMib,
+    });
+    expect(writeReply.result.isError).toBeUndefined();
+    expect(relayCalls).toHaveLength(1);
+    expect((relayCalls[0] as { args: { content: string } }).args.content.length).toBe(1_048_576);
+
+    const cjk = "漢".repeat(48_000);
+    const shareReply = await call(session, "file_share", {
+      name: "notes.txt",
+      content: cjk,
+    });
+    expect(shareReply.result.isError).toBeUndefined();
+    expect(shareReply.result.structuredContent).toMatchObject({
+      file: { name: "notes.txt", size: Buffer.byteLength(cjk, "utf8") },
+    });
   });
 
   it("lists and calls only enabled tools with the server-owned chat session context", async () => {
@@ -989,6 +1288,63 @@ describe("WildBots MCP callbacks", () => {
     }
   });
 
+  it("maps image service HTTP statuses and timeouts to distinct messages without leaking provider text or keys", async () => {
+    const apiKey = "sk-synthetic-secret-image-key";
+    let mode: number | "timeout" = 500;
+    const provider = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (mode === "timeout") return;
+        res.statusCode = mode;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            error: {
+              message: `raw provider detail leaking ${apiKey} at http://127.0.0.1/internal`,
+            },
+          }),
+        );
+      });
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    try {
+      const address = provider.address();
+      if (!address || typeof address === "string") throw new Error("No provider address");
+      const mcp = await listen({
+        imageGeneration: {
+          files: fileSigner(store.files.fileKeys()),
+          outputDir: join(directory, "generated-errors"),
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          apiKey,
+          timeoutMs: 60,
+        },
+      });
+      const session = await connect(mcp.createSessionSpec(personal));
+      const cases: Array<[number | "timeout", string]> = [
+        [401, "The image service refused the server's key. Ask whoever runs WildBots to check it."],
+        [403, "The image service refused the server's key. Ask whoever runs WildBots to check it."],
+        [429, "The image service is over its limit. Try again later."],
+        [400, "The image service refused this request. Try a different description."],
+        ["timeout", "The image took too long. Try again or ask for lower quality."],
+        [502, "The image provider did not return a usable image."],
+      ];
+      for (const [scenario, expectedMessage] of cases) {
+        mode = scenario;
+        const { result } = await call(session, "image_generate", { prompt: "a barn at sunrise" });
+        expect(result.isError, String(scenario)).toBe(true);
+        const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+        expect(text, String(scenario)).toBe(expectedMessage);
+        expect(text).not.toContain(apiKey);
+        expect(text).not.toContain("raw provider detail");
+        expect(text).not.toContain("127.0.0.1");
+      }
+    } finally {
+      provider.closeAllConnections();
+      await new Promise<void>((resolve) => provider.close(() => resolve()));
+    }
+  });
+
   it("refuses secret_request immediately on scheduled runs without invoking onSecretRequest", async () => {
     const onSecretRequest = vi.fn(async (): Promise<SecretInputOutcome> => ({
       status: "submitted",
@@ -1095,7 +1451,7 @@ describe("WildBots MCP callbacks", () => {
 });
 
 describe("MCP tool schema registry and RE2 safety guard", () => {
-  it("advertises RE2-safe object schemas without $schema across all 9 MCP providers for personal and shared contexts", async () => {
+  it("advertises RE2-safe object schemas without $schema across all MCP providers for personal and shared contexts", async () => {
     store.presentations.savePresentation(personal.botId, {
       shared: false,
       ownerId: personal.ownerId,
@@ -1128,30 +1484,29 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
         outputDir: artifactsDir,
         files,
       },
-      extraToolProviders: [
-        createArtifactMcpTools({
+      extraToolProviders: wildbotsToolProviders({
+        store,
+        config: { householdEmails: [], localDevAuth: true, production: false },
+        artifacts: {
           outputDir: artifactsDir,
           files,
           resolveWorkspaceDir: () => directory,
-        }),
-        memoryToolProvider(store.memory),
-        createTranscriptMcpTools({
-          presentations: store.presentations,
-          turnOrigin: () => undefined,
-          transcripts: store.transcripts,
-          redact: (botId, value) => secrets.redactForBot(botId, value),
-        }),
-        createTaskMcpTools(store.tasks),
-        createConfirmationMcpTools(store.confirmations, { turnOrigin: () => undefined }),
-        createMacMcpTools({
-          store,
-          relay: {
-            invoke: async () => {
-              throw new Error("Unexpected relay.invoke call");
-            },
+        },
+        redactForBot: (botId, value) => secrets.redactForBot(botId, value),
+        turnOrigin: () => undefined,
+        requester: () => undefined,
+        macRelay: {
+          invoke: async () => {
+            throw new Error("Unexpected relay.invoke call");
           },
-        }),
-        createVaultMcpTools({
+        },
+        google: {
+          connected: () => ["calendar", "gmail"],
+          callTool: async () => {
+            throw new Error("Unexpected google.callTool call");
+          },
+        },
+        vault: {
           secrets,
           assertSession: () => {},
           browserBridge: unusedBrowserBridge,
@@ -1161,8 +1516,8 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
           onRequestCode: async () => {
             throw new Error("Unexpected onRequestCode call");
           },
-        }),
-        createComputerMcpTools({
+        },
+        computer: {
           backend: {
             execute: async () => {
               throw new Error("Unexpected backend.execute call");
@@ -1171,25 +1526,25 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
           onHandoffRequest: async () => {
             throw new Error("Unexpected onHandoffRequest call");
           },
-        }),
-      ],
+        },
+      }),
     });
 
-    const listFor = async (ctx: typeof personal | typeof shared) => {
-      const session = await connect(mcp.createSessionSpec(ctx));
+    const listFor = async (ctx: typeof personal | typeof shared, ownerOnly = false) => {
+      const session = await connect(mcp.createSessionSpec({ ...ctx, ownerOnly }));
       const response = await send(session, rpc("tools/list"));
       expect(response.status).toBe(200);
       const { result } = (await response.json()) as RpcReply<{ tools: McpToolDefinition[] }>;
       return result.tools;
     };
 
-    const personalTools = await listFor(personal);
-    const sharedTools = await listFor(shared);
+    const personalTools = await listFor(personal, true);
+    const sharedTools = await listFor(shared, false);
 
     const personalNames = new Set(personalTools.map((tool) => tool.name));
     const sharedNames = new Set(sharedTools.map((tool) => tool.name));
 
-    // Confirm every one of the 9 providers contributed its tools.
+    // Confirm every provider contributed its tools.
     for (const expected of [
       "secret_list",
       "secret_request",
@@ -1200,6 +1555,8 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
       "skill_list",
       "conversation_search",
       "task_list",
+      "reminder_create",
+      "list_read",
       "action_confirm",
       "vault_list_logins",
       "vault_login_fill",
@@ -1213,7 +1570,11 @@ describe("MCP tool schema registry and RE2 safety guard", () => {
     }
     expect(personalNames.has("mac_list")).toBe(true);
     expect(personalNames.has("mac_run")).toBe(true);
+    expect(personalNames.has("google_calendar_list_events")).toBe(true);
+    expect(personalNames.has("gmail_search_threads")).toBe(true);
     expect(sharedNames.has("mac_list")).toBe(false);
+    expect(sharedNames.has("google_calendar_list_events")).toBe(false);
+    expect(sharedNames.has("gmail_search_threads")).toBe(false);
 
     for (const [label, tools] of [
       ["personal", personalTools],

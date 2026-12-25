@@ -44,7 +44,7 @@ import {
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import { createModelCache } from "./model-cache.js";
 import { childEnv, type ChildEnv } from "../child-env.js";
-import { execFileAsync } from "../child-process.js";
+import { probeCliVersion } from "./cli-probe.js";
 import { checkVendorKey, deliverHarnessEvent } from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
@@ -283,7 +283,7 @@ class GrokSession implements HarnessSession {
     void client.closed.then(({ reason, unexpected }) => {
       this.closedEvent = { type: "session.closed", reason: reason.message, unexpected };
       this.cancelQuestions();
-      if (unexpected && this.turn) this.failTurn(this.turn, reason, false);
+      if (unexpected && this.turn) this.failTurn(this.turn, reason);
       this.emit(this.closedEvent);
       this.listeners.clear();
     });
@@ -318,7 +318,7 @@ class GrokSession implements HarnessSession {
     try {
       attachments = await Promise.all((input.attachments ?? []).map(acpAttachmentBlock));
     } catch (error) {
-      this.failTurn(turn, error, true);
+      this.failTurn(turn, error);
       return;
     }
     if (this.turn !== turn || this.closing || this.closedEvent) return;
@@ -338,7 +338,7 @@ class GrokSession implements HarnessSession {
     );
     void Promise.race([request, turn.complete.promise])
       .then((response) => this.completeTurn(turn, acpRecord(response)))
-      .catch((error: unknown) => this.failTurn(turn, error, error instanceof AcpRpcError));
+      .catch((error: unknown) => this.failTurn(turn, error));
   }
 
   async answerQuestion(requestId: string, answers: Record<string, string>): Promise<void> {
@@ -525,19 +525,17 @@ class GrokSession implements HarnessSession {
         this.failTurn(
           turn,
           acpString(result?.message) ?? `Grok stopped the turn: ${reason ?? "missing stop reason"}`,
-          true,
         );
     }
   }
 
-  private failTurn(turn: ActiveTurn, error: unknown, recoverable: boolean) {
+  private failTurn(turn: ActiveTurn, error: unknown) {
     if (this.turn !== turn) return;
     this.clearTurn(turn);
     this.emit({
       type: "turn.failed",
       turnId: turn.id,
       message: acpErrorMessage(error),
-      recoverable,
     });
   }
 
@@ -637,29 +635,23 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
       supportsReasoning: true,
       supportsSpeed: false,
     },
-    async probe() {
-      try {
-        const { stdout, stderr } = await execFileAsync(command, args(["--version"]), {
-          env: environment(),
-          timeout: options.probeTimeoutMs ?? 10_000,
-          killSignal: "SIGKILL",
-          maxBuffer: 4096,
-          windowsHide: true,
-        });
-        const version = /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(`${stdout}\n${stderr}`)?.[0];
-        return version
-          ? { available: true, version }
-          : { available: false, reason: "Grok returned no version" };
-      } catch (error) {
-        const failure = error as NodeJS.ErrnoException & { killed?: boolean };
-        const reason =
-          failure.code === "ENOENT"
-            ? "Grok CLI is missing or not on PATH"
-            : failure.killed
-              ? "Grok version probe timed out"
-              : acpErrorMessage(error);
-        return { available: false, reason };
-      }
+    probe() {
+      return probeCliVersion({
+        command,
+        args: args(["--version"]),
+        env: environment(),
+        timeoutMs: options.probeTimeoutMs ?? 10_000,
+        maxBytes: 4096,
+        label: "Grok",
+        streams: "both",
+        parseVersion: (output) => /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(output)?.[0],
+        messages: {
+          missing: "Grok CLI is missing or not on PATH",
+          timeout: "Grok version probe timed out",
+          noVersion: "Grok returned no version",
+          error: (error) => acpErrorMessage(error),
+        },
+      });
     },
     listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
       return modelCache.get(ctx?.cacheKey ?? "", async () => {

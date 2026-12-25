@@ -3,12 +3,13 @@ import { actorName, LIST_LIMITS, type ListItem } from "../../shared/lists.js";
 import { wireList } from "../lists.js";
 import type { ListAuthor, ListRecord } from "../store-lists.js";
 import type { Store } from "../store.js";
-import type {
-  McpBotContext,
-  McpToolDefinition,
-  McpToolProvider,
-  McpToolResult,
-} from "./wildbots-mcp.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+  type McpToolResult,
+} from "./tool-types.js";
 
 const actions = ["check", "uncheck", "remove", "restore"] as const;
 const listName = {
@@ -77,9 +78,6 @@ const definitions: readonly McpToolDefinition[] = [
   },
 ];
 
-function textResult(value: Record<string, unknown>): McpToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
-}
 const strings = (value: unknown, what: string): string[] => {
   if (
     !Array.isArray(value) ||
@@ -134,7 +132,7 @@ export function createListMcpTools({
       if (name === "list_read") {
         const lists = store.lists.all();
         if (!args.list)
-          return textResult({
+          return jsonResult({
             lists: lists.map((list) => ({
               name: list.name,
               unchecked: list.items.filter((i) => !i.checked).length,
@@ -146,7 +144,7 @@ export function createListMcpTools({
           throw new NotFound(
             `There is no list named ${args.list}. Lists: ${lists.map((l) => l.name).join(", ")}.`,
           );
-        return textResult({ list: shown(ctx, found) });
+        return jsonResult({ list: shown(ctx, found) });
       }
       if (name === "list_add") {
         if (!args.list) throw new InvalidInput("Name the list.");
@@ -161,7 +159,7 @@ export function createListMcpTools({
           texts.map((text) => ({ text: redacted(text) })),
           by,
         );
-        return textResult({
+        return jsonResult({
           added: result.added.length,
           alreadyThere: texts.length - result.added.length,
           list: shown(ctx, result.list),
@@ -183,7 +181,7 @@ export function createListMcpTools({
           }
           return [...lists];
         });
-        return textResult({ lists: changed.map((id) => shown(ctx, store.lists.get(id))) });
+        return jsonResult({ lists: changed.map((id) => shown(ctx, store.lists.get(id))) });
       }
       throw new NotFound("Unknown tool.");
     },

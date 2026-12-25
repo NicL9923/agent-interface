@@ -10,7 +10,7 @@
  * `id`, events never do; extension dialogs block until an `extension_ui_response`).
  */
 import type { ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -18,7 +18,8 @@ import { StringDecoder } from "node:string_decoder";
 import type { ModelProvider, ReasoningLevel } from "../../shared/types.js";
 import { childEnv, type ChildEnv, INHERITED_ENVIRONMENT } from "../child-env.js";
 import { spawn } from "../child-process.js";
-import { checkVendorKey, deliverHarnessEvent, normalizeModelImageMime } from "./driver.js";
+import { DEFAULT_CLI_PROBE_MAX_BYTES, probeCliVersion } from "./cli-probe.js";
+import { checkVendorKey, deliverHarnessEvent, readModelImage } from "./driver.js";
 import type {
   HarnessAuthContext,
   HarnessDriver,
@@ -39,8 +40,6 @@ import {
 } from "./process-spawn.js";
 import { createJsonlFramer } from "./jsonl-framer.js";
 import { createModelCache } from "./model-cache.js";
-
-export { createJsonlFramer } from "./jsonl-framer.js";
 
 export interface PiDriverOptions {
   /** Executable to run. Defaults to `pi` on PATH. */
@@ -66,7 +65,6 @@ export interface PiDriverOptions {
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_TERMINATION_GRACE_MS = 1_000;
-export const DEFAULT_RUN_ONCE_MAX_BYTES = 64 * 1024;
 const STDOUT_DRAIN_AFTER_EXIT_MS = 250;
 
 export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh"] as const;
@@ -154,7 +152,6 @@ function fallbackModelProviders(warning: string): ModelProvider[] {
   }));
 }
 
-/** Groups Pi `get_available_models` entries (already filtered to configured auth) by provider. */
 const PI_REASONING_LEVELS: readonly ReasoningLevel[] = [
   "none",
   "minimal",
@@ -164,6 +161,7 @@ const PI_REASONING_LEVELS: readonly ReasoningLevel[] = [
   "xhigh",
 ];
 
+/** Groups Pi `get_available_models` entries (already filtered to configured auth) by provider. */
 export function piModelProviders(models: unknown): ModelProvider[] {
   const byProvider = new Map<string, ModelProvider>();
   if (!Array.isArray(models)) return [];
@@ -932,7 +930,6 @@ class PiHarnessSession implements HarnessSession {
           type: "turn.failed",
           turnId: turn.turnId,
           message: `Pi stopped unexpectedly: ${detail}.`,
-          recoverable: true,
         });
       }
       this.emit({ type: "session.closed", reason: detail, unexpected: true });
@@ -1210,11 +1207,8 @@ async function buildPromptPayload(input: HarnessTurnInput): Promise<{
   const files: string[] = [];
   for (const attachment of input.attachments ?? []) {
     files.push(`- ${attachment.name} (${attachment.mime}): ${attachment.path}`);
-    const imageMime = normalizeModelImageMime(attachment.mime);
-    if (imageMime) {
-      const bytes = await readFile(attachment.path);
-      images.push({ type: "image", data: bytes.toString("base64"), mimeType: imageMime });
-    }
+    const image = await readModelImage(attachment);
+    if (image) images.push({ type: "image", ...image });
   }
   const message =
     files.length === 0 ? input.text : `${input.text}\n\nAttached files:\n${files.join("\n")}`;
@@ -1233,81 +1227,6 @@ const CAPABILITIES: HarnessDriverCapabilities = {
   supportsSpeed: false,
 };
 
-export type RunOnceResult =
-  | { kind: "exit"; code: number | null; stdout: string; stderr: string }
-  | { kind: "error"; error: NodeJS.ErrnoException }
-  | { kind: "timeout" };
-
-export function runOnce(
-  command: string,
-  args: string[],
-  env: ChildEnv,
-  timeoutMs: number,
-  maxBytes = DEFAULT_RUN_ONCE_MAX_BYTES,
-): Promise<RunOnceResult> {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let settled = false;
-
-    const finish = (result: RunOnceResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-
-    const failOverflow = (stream: "stdout" | "stderr") => {
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.kill("SIGKILL");
-      const error: NodeJS.ErrnoException = new Error(`${stream} exceeded ${maxBytes} bytes`);
-      error.code = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-      finish({ kind: "error", error });
-    };
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (settled) return;
-      stdoutBytes += chunk.length;
-      if (stdoutBytes > maxBytes) {
-        failOverflow("stdout");
-        return;
-      }
-      stdoutChunks.push(chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      if (settled) return;
-      stderrBytes += chunk.length;
-      if (stderrBytes > maxBytes) {
-        failOverflow("stderr");
-        return;
-      }
-      stderrChunks.push(chunk);
-    });
-    child.stdout.on("error", () => undefined);
-    child.stderr.on("error", () => undefined);
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish({ kind: "timeout" });
-    }, timeoutMs);
-    timer.unref?.();
-    child.once("error", (error: NodeJS.ErrnoException) => {
-      finish({ kind: "error", error });
-    });
-    child.once("close", (code) => {
-      finish({
-        kind: "exit",
-        code,
-        stdout: Buffer.concat(stdoutChunks, stdoutBytes).toString("utf8"),
-        stderr: Buffer.concat(stderrChunks, stderrBytes).toString("utf8"),
-      });
-    });
-  });
-}
-
 export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
   const command = options.command ?? "pi";
   const prefixArgs = options.args ?? [];
@@ -1321,37 +1240,28 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
     now: options.now,
   });
 
-  async function probe(): Promise<HarnessProbeResult> {
-    const result = await runOnce(command, [...prefixArgs, "--version"], baseEnv(), probeTimeoutMs);
-    if (result.kind === "error") {
-      return {
-        available: false,
-        reason:
-          result.error.code === "ENOENT"
-            ? `Pi CLI (${command}) was not found. Install it with npm install -g @earendil-works/pi-coding-agent.`
-            : result.error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-              ? `Pi CLI --version output exceeded the size limit: ${result.error.message}.`
-              : `Pi CLI could not start: ${result.error.message}`,
-      };
-    }
-    if (result.kind === "timeout") {
-      return {
-        available: false,
-        reason: `Pi CLI timed out running --version after ${probeTimeoutMs}ms.`,
-      };
-    }
-    const version = /\d+\.\d+\.\d+(?:[-+][\w.-]+)?/.exec(result.stdout)?.[0];
-    if (result.code !== 0) {
-      return {
-        available: false,
-        ...optional("version", version),
-        reason: `Pi CLI exited with code ${result.code} running --version.`,
-      };
-    }
-    if (version === undefined) {
-      return { available: false, reason: "Could not read the Pi version from `pi --version`." };
-    }
-    return { available: true, version };
+  function probe(): Promise<HarnessProbeResult> {
+    return probeCliVersion({
+      command,
+      args: [...prefixArgs, "--version"],
+      env: baseEnv(),
+      timeoutMs: probeTimeoutMs,
+      maxBytes: DEFAULT_CLI_PROBE_MAX_BYTES,
+      label: "Pi CLI",
+      streams: "stdout",
+      parseVersion: (output) => /\d+\.\d+\.\d+(?:[-+][\w.-]+)?/.exec(output)?.[0],
+      includeVersionOnNonZero: true,
+      messages: {
+        missing: `Pi CLI (${command}) was not found. Install it with npm install -g @earendil-works/pi-coding-agent.`,
+        timeout: `Pi CLI timed out running --version after ${probeTimeoutMs}ms.`,
+        noVersion: "Could not read the Pi version from `pi --version`.",
+        nonZero: (code) => `Pi CLI exited with code ${code} running --version.`,
+        error: (error) =>
+          error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+            ? `Pi CLI --version output exceeded the size limit: ${error.message}.`
+            : `Pi CLI could not start: ${error.message}`,
+      },
+    });
   }
 
   function listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {

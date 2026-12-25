@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
   NATIVE_HARNESS_KINDS,
@@ -121,6 +122,37 @@ export function materializeMcpServers(
   }
 }
 
+/** Period between proactive MCP session keepalive touches during an active turn. */
+export const MCP_KEEPALIVE_INTERVAL_MS = 5 * 60_000;
+
+/**
+ * Tool-call timeout advertised to MCP clients so tools that wait on a person (confirmations,
+ * vault prompts, desktop handoffs) are bounded by the turn watchdog rather than the client's
+ * default tool timeout.
+ */
+export const MCP_TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
+
+/**
+ * Runs an unref'd interval that calls `touch` every 5 minutes so an MCP bearer token stays valid
+ * through long quiet turns. Returns an idempotent stop callback.
+ */
+export function keepAlive(touch: () => void, intervalMs = MCP_KEEPALIVE_INTERVAL_MS): () => void {
+  const timer = setInterval(() => {
+    try {
+      touch();
+    } catch {
+      // Best-effort keepalive.
+    }
+  }, intervalMs);
+  timer.unref();
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+  };
+}
+
 export interface HarnessSessionSpec {
   botId: string;
   /** WildBots-owned logical session ID. */
@@ -201,6 +233,21 @@ export function imageMimeTypeFromBytes(bytes: Uint8Array): string | undefined {
   if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8))
     return "image/webp";
   return undefined;
+}
+
+/**
+ * Reads an attachment as base64 when its declared MIME is a supported model image, replacing the
+ * declared type with the magic-byte type when those bytes identify another supported model image.
+ */
+export async function readModelImage(
+  attachment: HarnessAttachment,
+): Promise<{ data: string; mimeType: string } | undefined> {
+  const declared = normalizeModelImageMime(attachment.mime);
+  if (!declared) return undefined;
+  const bytes = await readFile(attachment.path);
+  const sniffed = imageMimeTypeFromBytes(bytes);
+  const mimeType = (sniffed ? normalizeModelImageMime(sniffed) : undefined) ?? declared;
+  return { data: bytes.toString("base64"), mimeType };
 }
 
 const LINUX_CA_BUNDLE_CANDIDATES = [
@@ -316,7 +363,6 @@ export interface UsageCost {
 export type HarnessEvent =
   | { type: "session.ready"; providerSessionId: string }
   | { type: "turn.started"; turnId: string }
-  /** The provider summarized its own context, so it may no longer hold what it was sent earlier. */
   /**
    * The provider compacted the session's context, so what it was told may be gone. A fact about
    * the session: report it whenever it happens, with the running turn's id when there is one.
@@ -387,7 +433,6 @@ export type HarnessEvent =
       type: "turn.failed";
       turnId: string;
       message: string;
-      recoverable?: boolean;
       /**
        * The driver could not restore the provider session (for example a hidden respawn that
        * runs `session/resume`) before the turn produced any output. The turn engine treats this
@@ -586,7 +631,7 @@ export interface HarnessSession {
 export const BACKGROUND_HOLD_MS = 30 * 60_000;
 
 /**
- * Contract for one wrapped agent harness (Codex, Claude Code, Grok, Pi).
+ * Contract for one wrapped agent harness (Codex, Claude Code, Grok, Pi, Antigravity).
  * Pattern adapted from pingdotgg/t3code (MIT License, Copyright (c) 2026 T3 Tools Inc.).
  */
 export interface HarnessDriver {
