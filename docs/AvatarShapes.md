@@ -57,7 +57,7 @@ shapes omit `radius` and use the blob's 42-unit sphere. Override `radius` or `ha
 ## Morphing between shapes
 
 On iOS, changing shape morphs the body over 280 ms: `AvatarGeometry.points` in
-`ios/AgentInterface/AvatarView.swift` resamples the outer contour into 72 evenly spaced points
+`ios/AgentInterface/AvatarGeometry.swift` resamples the outer contour into 72 evenly spaced points
 ordered clockwise from the top so outlines do not invert mid-morph. Holes (such as a mug's
 handle) are not sampled and appear once the morph finishes. On web, `src/components/Avatar.tsx`
 draws the shape's outline path directly.

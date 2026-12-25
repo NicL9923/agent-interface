@@ -358,7 +358,7 @@ it("keeps two bots that share a name apart in motion timing", () => {
 describe("avatar shapes", () => {
   // The native copies of these outlines and faces are checked in tests/avatar-art-parity.test.ts.
   it("writes every outline as closed contours the native reader can parse", () => {
-    // ios/AgentInterface/AvatarView.swift reads absolute M L H V Q C Z and nothing else, so an
+    // ios/AgentInterface/AvatarGeometry.swift reads absolute M L H V Q C Z and nothing else, so an
     // arc or a relative command would draw a different shape there without failing.
     const contours = /^(?:M[\d. -]+(?:[LHVQC][\d. -]+)+Z ?)+$/;
     expect(avatarShapes.filter((shape) => !contours.test(shapes[shape].path))).toEqual([]);

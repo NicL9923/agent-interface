@@ -2,7 +2,7 @@ import XCTest
 
 @testable import AgentInterface
 
-/// Checks AvatarView.swift's motion model and AvatarConductor.swift against the web's. The
+/// Checks AvatarMotion.swift's motion model and AvatarConductor.swift against the web's. The
 /// samples in Motion/avatar-motion.json come from `avatarPose`, `expressionFor`, `pitchEyes`,
 /// `tickMarks`, `motionSeed`, `ringOffset` and a scripted household run through the conductor
 /// in src/components, written by tests/avatar-motion-parity.test.ts. After an intended web
