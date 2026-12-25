@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InvalidInput } from "../src/shared/errors.js";
 import type { ComputerAttachment, ComputerStatus } from "../src/shared/computer.js";
 import {
@@ -190,8 +190,10 @@ describe("native shared computer service and vault browser tools", () => {
 
     await computer.close();
 
-    // Bridge must be terminated (CLOSED = 3) and the TCP peer must observe disconnect.
-    expect(bridge.readyState).toBe(3);
+    // The bridge must stop accepting data at once (CLOSING = 2), then close (CLOSED = 3) when its
+    // socket does, and the TCP peer must observe the disconnect.
+    expect(bridge.readyState).toBeGreaterThanOrEqual(2);
+    await vi.waitFor(() => expect(bridge.readyState).toBe(3));
     await Promise.race([
       serverDisconnected,
       new Promise<never>((_, reject) =>

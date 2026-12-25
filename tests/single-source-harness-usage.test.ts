@@ -1138,7 +1138,7 @@ describe("4. Driver normalization & config alignment", () => {
         model: "claude-opus-5-5",
         fullPermissions: false,
       }),
-    ).rejects.toThrow(/Invalid osUser "Bad\.User\$"/);
+    ).rejects.toThrow("Invalid Unix user for a harness process.");
   });
 
   it("normalizes WILDBOTS_FALLBACK_HARNESS aliases in loadConfig", () => {

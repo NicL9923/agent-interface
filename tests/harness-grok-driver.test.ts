@@ -447,9 +447,14 @@ it.each([
   { scenario: "malformed", reason: /malformed JSON/ },
   { scenario: "bad-version", reason: /unsupported ACP protocol version: 99/ },
   { scenario: "missing-session", reason: /did not return an ACP session ID/ },
-  { scenario: "startup-timeout", reason: /timed out after 500 ms: initialize/ },
-])("reaps the child on $scenario during startup", async ({ scenario, reason }) => {
-  const { open, messages } = await fixture(scenario, { requestTimeoutMs: 500 });
+  // Only this one waits the limit out. For the rest, a slow start must not look like a timeout.
+  {
+    scenario: "startup-timeout",
+    reason: /timed out after 500 ms: initialize/,
+    options: { requestTimeoutMs: 500 },
+  },
+])("reaps the child on $scenario during startup", async ({ scenario, reason, options }) => {
+  const { open, messages } = await fixture(scenario, options);
   await expect(open()).rejects.toThrow(reason);
   const [{ pid }] = await messages();
   expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);

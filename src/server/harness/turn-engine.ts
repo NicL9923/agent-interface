@@ -1092,6 +1092,8 @@ export function createTurnEngine({
     const preparedMcpServers = target.driver.capabilities.supportsMcp
       ? await prepareMcpServersFor(bot, { mayAct: options.mayAct })
       : undefined;
+    // The store may already be shut, and building the prompt reads it.
+    if (isClosed()) return;
     const promptParts = promptBuilder.promptPartsFor(bot, options.prompt);
     const spec = launchPolicy.buildSessionSpec({
       bot,
@@ -1132,7 +1134,7 @@ export function createTurnEngine({
         runId,
       );
       const mayAct = !isBotHandoff || ACTING_HANDOFF_RE.test(turn.item.requestId);
-      const { spec, metadata, promptParts } = await prepareSession(bot, target, {
+      const prepared = await prepareSession(bot, target, {
         cwd,
         mayAct,
         scheduled: isBotHandoff,
@@ -1140,7 +1142,8 @@ export function createTurnEngine({
         turnOrigin: turn.handoffOrigin,
         prompt: { topic: isBotHandoff ? "" : turn.item.text },
       });
-      if (isClosed() || active(bot.id) !== turn || turn.stopping) return;
+      if (!prepared || isClosed() || active(bot.id) !== turn || turn.stopping) return;
+      const { spec, metadata, promptParts } = prepared;
       const session = await coordinator.open(
         bot.id,
         turn,
@@ -1545,13 +1548,15 @@ export function createTurnEngine({
     groupCoordinator.reserve(slotKey, turn);
     let retireOnExit = false;
     try {
-      const { spec, metadata, promptParts } = await prepareSession(bot, target, {
+      const prepared = await prepareSession(bot, target, {
         cwd,
         mayAct,
         scheduled: true,
         ownerOnly: false,
         prompt: { includeProgress: false },
       });
+      if (!prepared) throw new Error("Group harness session closed before starting the turn.");
+      const { spec, metadata, promptParts } = prepared;
       const session = await groupCoordinator.open(
         slotKey,
         turn,
@@ -1714,14 +1719,20 @@ export function createTurnEngine({
         try {
           const target = launchPolicy.resolvePrimary(bot);
           const cwd = await workspaceFiles.cwdFor(bot);
-          const { spec, metadata } = await prepareSession(bot, target, {
+          const prepared = await prepareSession(bot, target, {
             cwd,
             mayAct: true,
             scheduled: false,
             ownerOnly: true,
           });
-          if (isClosed() || isDeleting(botId) || active(botId)) return;
-          await coordinator.warm(botId, target.driver, spec, listenFor(bot.id), metadata);
+          if (!prepared || isClosed() || isDeleting(botId) || active(botId)) return;
+          await coordinator.warm(
+            botId,
+            target.driver,
+            prepared.spec,
+            listenFor(bot.id),
+            prepared.metadata,
+          );
         } catch (error) {
           logStage(
             "warn",
