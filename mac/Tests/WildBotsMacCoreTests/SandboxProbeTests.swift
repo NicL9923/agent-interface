@@ -10,11 +10,13 @@ final class SandboxProbeTests: XCTestCase {
   var box: Sandbox!
   var extraFolders: [String] = []
   var certificateBundle: String?
+  var customToolRoots: [String]?
 
   override func setUpWithError() throws {
     box = try Sandbox()
     extraFolders = []
     certificateBundle = nil
+    customToolRoots = nil
   }
 
   @discardableResult
@@ -27,7 +29,8 @@ final class SandboxProbeTests: XCTestCase {
     let policy = SandboxPolicy.build(
       SandboxConfig(
         home: box.home, grantedFolders: [box.granted] + extraFolders, tempDir: temp, appDataDir: box.appData,
-        developerDir: environment.developerDir, certificateBundle: certificateBundle))
+        developerDir: environment.developerDir, certificateBundle: certificateBundle,
+        toolRoots: customToolRoots ?? SandboxPolicy.toolRoots))
     var env = environment.commandEnvironment(tempDir: temp, certificateBundle: certificateBundle)
     env["G"] = box.granted
     env["OUT"] = box.outside
@@ -283,6 +286,38 @@ final class SandboxProbeTests: XCTestCase {
     try assertDenied(#"cat "$HOME/.local/share/other/data.txt""#, leaking: "neighbour-value")
     try assertDenied(#"ls "$HOME/.local/share""#, leaking: "other")
     XCTAssertNil(box.read(box.home + "/.bun/bin/evil"))
+  }
+
+  func testHomebrewVarServiceDataIsDeniedWhileToolsAndLinkedStayReadable() throws {
+    let fakeBrew = box.root + "/fake-brew"
+    let tool = fakeBrew + "/bin/tool"
+    box.write(tool, "#!/bin/sh\necho from-tool\n")
+    XCTAssertEqual(chmod(tool, 0o755), 0)
+    box.write(fakeBrew + "/var/db/secret", "local-db-secret")
+    box.write(fakeBrew + "/var/homebrew/linked/demo", "linked-ok")
+    box.write(fakeBrew + "/etc/openssl.cnf", "openssl-config")
+    customToolRoots = [fakeBrew] + SandboxPolicy.toolRoots
+
+    let ok = try sandboxed("\"\(tool)\" && cat \"\(fakeBrew)/var/homebrew/linked/demo\" && cat \"\(fakeBrew)/etc/openssl.cnf\"")
+    XCTAssertEqual(ok.exitCode, 0, ok.stderr)
+    XCTAssertTrue(ok.stdout.contains("from-tool"))
+    XCTAssertTrue(ok.stdout.contains("linked-ok"))
+    XCTAssertTrue(ok.stdout.contains("openssl-config"))
+
+    try assertDenied("cat \"\(fakeBrew)/var/db/secret\"", leaking: "local-db-secret")
+    try assertDenied("ls \"\(fakeBrew)/var\"", leaking: "db")
+
+    // Verify real Homebrew tools on this Mac still work when installed.
+    customToolRoots = nil
+    if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/brew") {
+      let brew = try sandboxed("/opt/homebrew/bin/brew list --formula | head -n 1")
+      XCTAssertEqual(brew.exitCode, 0, brew.stderr)
+    }
+    if FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/python3") {
+      let py = try sandboxed("/opt/homebrew/bin/python3 -c 'print(42)'")
+      XCTAssertEqual(py.exitCode, 0, py.stderr)
+      XCTAssertEqual(py.stdout, "42\n")
+    }
   }
 
   // MARK: Certificates (#516)

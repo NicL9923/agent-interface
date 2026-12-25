@@ -69,7 +69,8 @@ Settings.
   profiles, Mail, Messages and this app's own settings.
 - **Commands** run with `sandbox-exec` under a closed-by-default policy adapted from
   [Codex's macOS sandbox](https://github.com/openai/codex/tree/main/codex-rs/sandboxing/src)
-  (Apache-2.0). They can read the system and developer tool folders (see the
+  (Apache-2.0). They can read the system and developer tool folders (excluding Homebrew `var`
+  service data except `var/homebrew/linked`, while keeping `etc` for tool configs; see the
   [sandbox notes](../mac/Sandbox/README.md)), read and write your granted folders and
   a private temporary folder, which `TMPDIR` names, and open network connections.
   HTTPS tools check certificates against a copy of Apple's system roots, so

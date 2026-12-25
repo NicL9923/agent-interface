@@ -15,10 +15,12 @@ public struct SandboxConfig: Equatable, Sendable {
   public var developerDir: String?
   /// The exported public CA bundle: that one file, read only.
   public var certificateBundle: String?
+  /// Developer tool roots allowed read/execute. Homebrew-style roots also deny `var` except `var/homebrew/linked`.
+  public var toolRoots: [String]
 
   public init(
     home: String, grantedFolders: [String], tempDir: String, appDataDir: String, developerDir: String? = nil,
-    certificateBundle: String? = nil
+    certificateBundle: String? = nil, toolRoots: [String] = SandboxPolicy.toolRoots
   ) {
     self.home = home
     self.grantedFolders = grantedFolders
@@ -26,6 +28,7 @@ public struct SandboxConfig: Equatable, Sendable {
     self.appDataDir = appDataDir
     self.developerDir = developerDir
     self.certificateBundle = certificateBundle
+    self.toolRoots = toolRoots
   }
 }
 
@@ -33,11 +36,12 @@ public struct SandboxConfig: Equatable, Sendable {
 /// base, its minimal platform read list and its network helpers (Sandbox/README.md), then adds
 /// WildBots' own rules. Seatbelt applies the last matching rule, so the denies come last.
 public enum SandboxPolicy {
-  /// Developer tools that commands may read and run, but never change.
-  static let toolRoots = [
-    "/opt/homebrew", "/usr/local", "/Library/Developer", "/Library/Frameworks", "/System/Library",
-    "/System/Cryptexes", "/private/var/select",
+  /// System tool roots that do not hold Homebrew-style `var` service databases.
+  static let systemToolRoots = [
+    "/Library/Developer", "/Library/Frameworks", "/System/Library", "/System/Cryptexes", "/private/var/select",
   ]
+  /// Developer tools that commands may read and run, but never change.
+  public static let toolRoots = ["/opt/homebrew", "/usr/local"] + systemToolRoots
 
   public static func build(_ config: SandboxConfig) -> String {
     var lines: [String] = [
@@ -56,10 +60,21 @@ public enum SandboxPolicy {
       "",
       "; Developer tools: read and execute, never write.",
     ]
-    var tools = toolRoots.map { "(subpath \(quote($0)))" }
+    var tools = config.toolRoots.map { "(subpath \(quote($0)))" }
     tools.append("(regex #\"^/Applications/Xcode[^/]*\\.app(/|$)\")")
     if let developer = config.developerDir { tools.append("(subpath \(quote(developer)))") }
     lines.append("(allow file-read* file-map-executable \(tools.joined(separator: " ")))")
+    let varRoots = config.toolRoots.filter { !systemToolRoots.contains($0) }
+    if !varRoots.isEmpty {
+      let deniedVars = varRoots.map { "(subpath \(quote($0 + "/var")))" }.joined(separator: " ")
+      let linkedDirs = varRoots.map { "(subpath \(quote($0 + "/var/homebrew/linked")))" }.joined(separator: " ")
+      let varAncestors = varRoots.flatMap { ["(literal \(quote($0 + "/var")))", "(literal \(quote($0 + "/var/homebrew")))"] }
+        .joined(separator: " ")
+      lines.append("; Homebrew service data under var stays closed; linked formula metadata stays readable.")
+      lines.append("(deny file-read* \(deniedVars))")
+      lines.append("(allow file-read-metadata file-test-existence \(varAncestors))")
+      lines.append("(allow file-read* \(linkedDirs))")
+    }
     let homeToolPaths = ToolFolders.readable.map { config.home + "/" + $0 }
     let homeTools = homeToolPaths.map { "(subpath \(quote($0)))" }
     lines.append("(allow file-read* file-map-executable \(homeTools.joined(separator: " ")))")
