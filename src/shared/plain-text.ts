@@ -602,11 +602,29 @@ export function markdownPlain(markdown: string, cut = false): string {
   return oneLine(blockWords(blocks, false)) || oneLine(blockWords(blocks, true));
 }
 
+const CARD_KEY = /"[a-zA-Z]+"\s*:/g;
+/** The fields of a reply card that a person reads as words. */
+const CARD_WORDS =
+  /"(?:title|text|time|detail|location|description|subject|body|label|help)"\s*:\s*"((?:[^"\\]|\\.)*)/g;
+
+/** A reply card quoted in a snippet as the words on the card. A snippet can start or stop inside the card's JSON. */
+function cardWords(snippet: string): string {
+  const keys = [...snippet.matchAll(CARD_KEY)];
+  if (keys.length < 2) return snippet;
+  const words = [...snippet.matchAll(CARD_WORDS)].map((match) => match[1]!.trim()).filter(Boolean);
+  if (!words.length) return snippet;
+  const before = snippet.slice(0, keys[0]!.index).replace(/(?:```\s*agent-ui\s*)?[\s{[]*$/, "");
+  // Ending in a quote and a comma, it is the tail of a value, and one without a word is a cut time or number.
+  const value = /^(.*)"[\s}\],{[]*$/s.exec(before);
+  const lead = value ? (/\p{L}{2}/u.test(value[1]!) ? value[1]! : "") : before;
+  const after = /[}\]]\s*```([^`]*)$/.exec(snippet)?.[1] ?? "";
+  return [lead.trim(), words.join(" · "), after.trim()].filter(Boolean).join(" ");
+}
+
 /** A search snippet as plain words. A snippet can quote stored JSON, so its escaped line breaks become real ones. */
 export function snippetPlain(snippet: string): string {
   // Each pattern matches one escape at a time, so a long run of backslashes is read once.
-  const text = snippet
-    .slice(0, READ_CHARS * 2)
+  const text = cardWords(snippet.slice(0, READ_CHARS * 2))
     .replace(/\\n/g, "\n")
     .replace(/\\[rt]/g, " ")
     .replace(/\\"/g, '"');

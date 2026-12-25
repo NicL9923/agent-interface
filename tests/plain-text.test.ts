@@ -83,6 +83,26 @@ it("flattens a search snippet, and escaped line breaks become spaces", () => {
   expect(snippetPlain("Shift with a >>> 2 <<< b")).toBe("Shift with a >>> 2 <<< b");
 });
 
+it("shows the words on a reply card, not its JSON, wherever the snippet cuts it", () => {
+  const card = `{"version":1,"cards":[{"id":"vet","type":"event","title":"Vet visit","start":"2027-01-09T10:00:00-06:00","location":"Barn","description":"Yearly \\"shots\\"."}]}`;
+  expect(snippetPlain(`Here you go.\n\n\`\`\`agent-ui\n${card}\n\`\`\`\n\nAll set.`)).toBe(
+    'Here you go. Vet visit · Barn · Yearly "shots". All set.',
+  );
+  // Cut inside a time, and inside the last title.
+  expect(
+    snippetPlain(
+      `…09T10:00:00-06:00","location":"Barn","description":"Yearly shots."},{"id":"reply","type":"email","title":"Reply to S…`,
+    ),
+  ).toBe("Barn · Yearly shots. · Reply to S…");
+  expect(snippetPlain(`…meet at the barn"},{"id":"b","text":"Scrub the trough"}`)).toBe(
+    "…meet at the barn Scrub the trough",
+  );
+  // JSON that is not a card, and a sentence that only quotes one key, stay as written.
+  const plain = `{"port": 4310, "host": "localhost"}`;
+  expect(snippetPlain(plain)).toBe(plain);
+  expect(snippetPlain(`Set "title": "Barn" in the file`)).toBe(`Set "title": "Barn" in the file`);
+});
+
 /** The parser reads at most this many characters of any input (READ_CHARS times two in plain-text.ts). */
 const WINDOW = 2000;
 
