@@ -852,6 +852,63 @@ describe("durable Move to draft handoff in Composer", () => {
     await renderComposer(false);
     expect(draft.text).toBe("Do not drop me");
   });
+
+  it("disables queued message actions while the connection is lost", async () => {
+    routes["GET /api/bots/ranch/queue"] = () => ({
+      body: { items: [item("q1", "Hold until back online")] },
+    });
+    const renderComposer = (connectionLost: boolean) =>
+      mount.render(
+        createElement(Composer, {
+          boot: fullBoot,
+          selected: codex,
+          botId: codex.id,
+          prompts: [],
+          state: "working",
+          active: true,
+          connectionLost,
+          connectionShown: connectionLost,
+          draft: { botId: "ranch", userId: "one", text: "", attachments: [] },
+          setDraft: vi.fn(),
+          draftReady: true,
+          uploads: [],
+          refusals: [],
+          dismissRefusals: vi.fn(),
+          previews: {},
+          uploading: false,
+          upload: vi.fn(),
+          retryUpload: vi.fn(),
+          cancelUpload: vi.fn(),
+          pending: null,
+          receipt: null,
+          sending: false,
+          send: vi.fn(async () => {}),
+          retry: vi.fn(),
+          discard: vi.fn(),
+          reviewed: false,
+          setReviewed: vi.fn(),
+          stopping: false,
+          onStop: vi.fn(),
+        }),
+      );
+
+    await renderComposer(true);
+    await advance(0);
+    for (const label of [
+      "Cancel queued message 1",
+      "Send queued message 1 now",
+      "Move queued message 1 to draft",
+    ])
+      expect(labelled(label).disabled, label).toBe(true);
+
+    await renderComposer(false);
+    for (const label of [
+      "Cancel queued message 1",
+      "Send queued message 1 now",
+      "Move queued message 1 to draft",
+    ])
+      expect(labelled(label).disabled, label).toBe(false);
+  });
 });
 
 it.each([true, false])(

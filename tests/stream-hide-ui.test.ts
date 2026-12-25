@@ -285,6 +285,28 @@ describe("a stream hidden and shown during an outage keeps its retry budget", ()
     expect([attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)]).toEqual([2, 2, 2]);
   });
 
+  it("answers a network return heard while hidden only once, even after the forced gap has passed", async () => {
+    await mountRoot().render(createElement(Chat));
+    await refuse(CHAT);
+    await hide();
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await show();
+    expect(attempts(CHAT)).toBe(2);
+    // Refused at 0, 1.5 and 4.5 seconds, so the next retry is due at 10.5. The gap ended at 3.
+    await refuse(CHAT);
+    await advance(1_500);
+    await refuse(CHAT);
+    await advance(3_000);
+    await refuse(CHAT);
+    expect(attempts(CHAT)).toBe(4);
+    await advance(500);
+    await hide();
+    await show();
+    expect(attempts(CHAT)).toBe(4);
+  });
+
   it("still connects at once on the first network return after a hide and show", async () => {
     await mountRoot().render(createElement(Chat));
     await refuse(CHAT);
