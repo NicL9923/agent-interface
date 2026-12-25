@@ -396,3 +396,10 @@ it(
     }
   },
 );
+
+it("resolves SystemTerminal unavailable asynchronously when disabled", async () => {
+  const terminal = new SystemTerminal(undefined);
+  expect(await terminal.isAvailable()).toBe(false);
+  expect(await terminal.getReason()).toContain("not enabled");
+  expect(await terminal.sessions()).toEqual([]);
+});

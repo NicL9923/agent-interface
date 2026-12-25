@@ -8,6 +8,7 @@ import {
   contentSecurityPolicy,
   installSecurityHeaders,
 } from "../src/server/security-headers.js";
+import { timingSafeEqualText } from "../src/server/timing-safe.js";
 import { fakeRuntime } from "./helpers/server.js";
 
 const origin = "http://127.0.0.1:3000";
@@ -226,4 +227,16 @@ it("accepts violation reports without an Origin, logs each distinct one once wit
       },
     }),
   ]);
+});
+
+it("handles equal, unequal, multibyte UTF-8 length mismatches, and non-strings safely in timingSafeEqualText", () => {
+  expect(timingSafeEqualText("secret-token", "secret-token")).toBe(true);
+  expect(timingSafeEqualText("secret-token", "secret-tokeN")).toBe(false);
+  // Equal UTF-16 code-unit length (1) but unequal UTF-8 byte length (2 vs 1): must return false without throwing.
+  expect(timingSafeEqualText("é", "a")).toBe(false);
+  expect(timingSafeEqualText("é", "é")).toBe(true);
+  expect(timingSafeEqualText(undefined, "token")).toBe(false);
+  expect(timingSafeEqualText(["token"], "token")).toBe(false);
+  expect(timingSafeEqualText("token", null)).toBe(false);
+  expect(timingSafeEqualText("token", undefined)).toBe(false);
 });

@@ -419,4 +419,189 @@ describe("retention pruning and bounded routine runs", () => {
     expect(marker("gone")).toBeUndefined();
     expect(marker("kept")).toBeDefined();
   });
+
+  it("prunes 90-day settled history while keeping recent rows, uncertain submissions, and live participants", () => {
+    const store = createStore();
+    store.accounts.user({ id: "one", name: "One", email: "one@example.invalid" });
+    const now = Date.UTC(2026, 10, 19);
+    const oldTs = now - 95 * day;
+    const recentTs = now - 10 * day;
+
+    store.db
+      .prepare(
+        "INSERT INTO submissions(request_id,bot_id,sender_id,payload,receipt,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .run(
+        "old-settled",
+        "ranch",
+        "one",
+        "{}",
+        JSON.stringify({ requestId: "old-settled", status: "accepted", runId: "run-old" }),
+        oldTs,
+      );
+    store.db
+      .prepare(
+        "INSERT INTO submissions(request_id,bot_id,sender_id,payload,receipt,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .run(
+        "old-uncertain",
+        "ranch",
+        "one",
+        "{}",
+        JSON.stringify({ requestId: "old-uncertain", status: "uncertain", runId: "run-uncertain" }),
+        oldTs,
+      );
+    store.db
+      .prepare(
+        "INSERT INTO submissions(request_id,bot_id,sender_id,payload,receipt,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .run(
+        "recent-settled",
+        "ranch",
+        "one",
+        "{}",
+        JSON.stringify({ requestId: "recent-settled", status: "accepted", runId: "run-recent" }),
+        recentTs,
+      );
+    store.db
+      .prepare(
+        "INSERT INTO approval_attribution(approval_id,bot_id,user_id,decision,created_at) VALUES(?,?,?,?,?)",
+      )
+      .run("a-old", "ranch", "one", "approve", oldTs);
+    store.db
+      .prepare(
+        "INSERT INTO approval_attribution(approval_id,bot_id,user_id,decision,created_at) VALUES(?,?,?,?,?)",
+      )
+      .run("a-new", "ranch", "one", "approve", recentTs);
+    store.db
+      .prepare(
+        "INSERT INTO retry_claims(bot_id,retry_of,run_id,request_id,created_at) VALUES(?,?,?,?,?)",
+      )
+      .run("ranch", "m-old", "run-old", "old-settled", oldTs);
+    store.db
+      .prepare(
+        "INSERT INTO retry_claims(bot_id,retry_of,run_id,request_id,created_at) VALUES(?,?,?,?,?)",
+      )
+      .run("ranch", "m-new", "run-recent", "recent-settled", recentTs);
+    store.db
+      .prepare("INSERT INTO group_senders(room_id,event_id,user_id,created_at) VALUES(?,?,?,?)")
+      .run("g1", "gm-old", "one", oldTs);
+    store.db
+      .prepare("INSERT INTO group_senders(room_id,event_id,user_id,created_at) VALUES(?,?,?,?)")
+      .run("g1", "gm-new", "one", recentTs);
+    store.db.prepare("INSERT INTO participants(run_id,user_id) VALUES(?,?)").run("run-old", "one");
+    store.db
+      .prepare("INSERT INTO participants(run_id,user_id) VALUES(?,?)")
+      .run("run-uncertain", "one");
+    store.db
+      .prepare("INSERT INTO participants(run_id,user_id) VALUES(?,?)")
+      .run("run-event", "one");
+    store.db
+      .prepare("INSERT INTO notification_events(id,value,created_at) VALUES(?,?,?)")
+      .run("ev-1", JSON.stringify({ id: "ev-1", runId: "run-event", botId: "ranch" }), recentTs);
+
+    store.retention.pruneRetention(now);
+
+    expect(store.submissions.submission("old-settled")).toBeUndefined();
+    expect(store.submissions.submission("old-uncertain")?.receipt.status).toBe("uncertain");
+    expect(store.submissions.submission("recent-settled")?.receipt.status).toBe("accepted");
+    expect(store.submissions.groupSenders("g1", ["gm-old", "gm-new"])).toEqual(
+      new Map([["gm-new", "one"]]),
+    );
+    expect(store.submissions.groupSenders("g1", [])).toEqual(new Map());
+    expect(store.submissions.participants("run-old")).toEqual([]);
+    expect(store.submissions.participants("run-uncertain")).toEqual(["one"]);
+    expect(store.submissions.participants("run-event")).toEqual(["one"]);
+    const remainingApprovals = store.db
+      .prepare("SELECT COUNT(*) AS n FROM approval_attribution")
+      .get() as { n: number };
+    const remainingRetries = store.db.prepare("SELECT COUNT(*) AS n FROM retry_claims").get() as {
+      n: number;
+    };
+    expect(remainingApprovals.n).toBe(1);
+    expect(remainingRetries.n).toBe(1);
+  });
+
+  it("prunes group send idempotency rows whose message aged out or is gone, and keeps recent ones", () => {
+    const store = createStore();
+    const now = Date.now();
+    store.db
+      .prepare(
+        "INSERT INTO native_group_rooms(id,name,lead_bot_id,member_bot_ids_json,created_by,created_at,updated_at) VALUES('g1','G','a','[]','one',?,?)",
+      )
+      .run(now, now);
+    const message = (id: string, createdAt: number) =>
+      store.db
+        .prepare(
+          "INSERT INTO native_group_messages(id,room_id,sender_kind,sender_id,sender_name,text,created_at) VALUES(?,'g1','human','one','One','hi',?)",
+        )
+        .run(id, createdAt);
+    message("m-old", now - 91 * day);
+    message("m-new", now - day);
+    const key = (name: string, value: string) =>
+      store.db.prepare("INSERT INTO metadata(key,value) VALUES(?,?)").run(name, value);
+    key("group_send:g1:req-old", "m-old");
+    key("group_send:g1:req-new", "m-new");
+    key("group_send:g1:req-gone", "m-missing");
+    // `_` is a LIKE wildcard; a key that only resembles the prefix must survive.
+    key("groupXsend:g1:req-other", "m-old");
+    key("settlement_backfill", "m-old");
+
+    store.retention.pruneRetention(now);
+
+    expect(
+      (
+        store.db
+          .prepare(
+            "SELECT key FROM metadata WHERE key LIKE 'group%' OR key='settlement_backfill' ORDER BY key",
+          )
+          .all() as { key: string }[]
+      ).map((row) => row.key),
+    ).toEqual(["groupXsend:g1:req-other", "group_send:g1:req-new", "settlement_backfill"]);
+  });
+
+  it("filters expired native sessions on read without mutating native_sessions until pruneRetention", () => {
+    const store = createStore();
+    store.accounts.user({ id: "one", name: "One", email: "one@example.invalid" });
+    const now = Date.now();
+    store.accounts.nativeSession("live-hash", "one", now + 60_000);
+    store.accounts.nativeSession("expired-hash", "one", now + 60_000);
+    store.devices.registerNativeDevice(
+      "one",
+      "live-hash",
+      "dev-live",
+      "a".repeat(64),
+      "production",
+    );
+    store.devices.registerNativeDevice(
+      "one",
+      "expired-hash",
+      "dev-old",
+      "b".repeat(64),
+      "production",
+    );
+
+    store.db
+      .prepare("UPDATE native_sessions SET expires=? WHERE hash=?")
+      .run(now - 1_000, "expired-hash");
+
+    // Read-path queries must exclude expired devices without deleting the session row.
+    expect(store.devices.nativeDevices("one", "production").map((d) => d.deviceId)).toEqual([
+      "dev-live",
+    ]);
+    expect(store.devices.allNativeDevices("production").map((d) => d.deviceId)).toEqual([
+      "dev-live",
+    ]);
+    const beforePrune = store.db
+      .prepare("SELECT COUNT(*) AS n FROM native_sessions WHERE hash=?")
+      .get("expired-hash") as { n: number };
+    expect(beforePrune.n).toBe(1);
+
+    // Retention sweep actually removes the expired native session and device.
+    store.retention.pruneRetention(now);
+    const afterPrune = store.db
+      .prepare("SELECT COUNT(*) AS n FROM native_sessions WHERE hash=?")
+      .get("expired-hash") as { n: number };
+    expect(afterPrune.n).toBe(0);
+  });
 });

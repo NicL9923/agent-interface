@@ -13,6 +13,7 @@ import { Store } from "../src/server/store.js";
 import type { EventLoopHistogram } from "../src/server/request-log.js";
 import type { Terminals } from "../src/server/computer.js";
 import { loadConfig, type Config } from "../src/server/config.js";
+import { etagMatches } from "../src/server/etag.js";
 import {
   attemptConnect,
   defaultMetadataProbe,
@@ -753,6 +754,19 @@ describe("logging", () => {
 });
 
 describe("ETags", () => {
+  it("matches exact, weak/strong normalized, multi-tag, array, and wildcard headers", () => {
+    const etag = 'W/"abc123"';
+    expect(etagMatches('W/"abc123"', etag)).toBe(true);
+    expect(etagMatches('"abc123"', etag)).toBe(true);
+    expect(etagMatches('"other", "abc123", W/"third"', etag)).toBe(true);
+    expect(etagMatches(['"other"', 'W/"abc123"'], etag)).toBe(true);
+    expect(etagMatches("*", etag)).toBe(true);
+    expect(etagMatches(' , "abc123" , ', etag)).toBe(true);
+    expect(etagMatches('"different"', etag)).toBe(false);
+    expect(etagMatches("", etag)).toBe(false);
+    expect(etagMatches(undefined, etag)).toBe(false);
+  });
+
   it("revalidates JSON reads with 304 and keeps them out of HTTP caches", async () => {
     const { app } = await setup();
     const headers = await login(app);
