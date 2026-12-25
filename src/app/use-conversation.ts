@@ -156,6 +156,19 @@ export function useConversation(
   // The latest settled reply, worded for a screen reader's live region.
   const [reply, setReply] = useState<{ botId: string; id: string; text: string } | null>(null);
   const positionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSavedPosition = useRef<{
+    userId?: string;
+    botId: string;
+    scrollTop: number;
+    messageId?: string;
+  } | null>(null);
+  const userIdRef = useRef(userId);
+  useInsertionEffect(() => {
+    userIdRef.current = userId;
+  });
+  useEffect(() => {
+    lastSavedPosition.current = null;
+  }, [botId, userId]);
   useEffect(
     () => () => {
       if (positionTimer.current) clearTimeout(positionTimer.current);
@@ -1065,6 +1078,7 @@ export function useConversation(
     }
     holdPlace();
     if (positionTimer.current) clearTimeout(positionTimer.current);
+    const positionUser = userId;
     const positionBot = botId;
     const visibleMessage = latest
       ? undefined
@@ -1073,14 +1087,31 @@ export function useConversation(
       ? conversation.messages.at(-1)?.id
       : (visibleMessage?.dataset.sourceMessageId ?? visibleMessage?.dataset.messageId);
     // Saving the scroll position is best effort; a failure leaves the previous position in place.
-    positionTimer.current = setTimeout(
-      () =>
-        void request("PUT /bots/:id/read-position", {
-          params: { id: positionBot },
-          body: { scrollTop: top, messageId },
-        }).catch(() => {}),
-      300,
-    );
+    positionTimer.current = setTimeout(() => {
+      const saved = lastSavedPosition.current;
+      if (
+        saved &&
+        saved.userId === positionUser &&
+        saved.botId === positionBot &&
+        saved.scrollTop === top &&
+        saved.messageId === messageId
+      )
+        return;
+      void request("PUT /bots/:id/read-position", {
+        params: { id: positionBot },
+        body: { scrollTop: top, messageId },
+      })
+        .then(() => {
+          if (userIdRef.current === positionUser && botIdRef.current === positionBot)
+            lastSavedPosition.current = {
+              userId: positionUser,
+              botId: positionBot,
+              scrollTop: top,
+              messageId,
+            };
+        })
+        .catch(() => {});
+    }, 300);
   };
   // Scrolling reports many events per frame. Placement is measured once per frame, with the
   // latest render's state, and at once before switching assistants.
