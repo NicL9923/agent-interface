@@ -138,6 +138,10 @@ it("shows the words on a reply card, not its JSON, wherever the snippet cuts it"
   expect(snippetPlain('…itle":"Vet visit","location":"Barn","start":"2027-01-09T…')).toBe(
     "…Vet visit Barn",
   );
+  expect(snippetPlain('…cards":[{"title":"Vet visit…')).toBe("Vet visit…");
+  expect(snippetPlain('…items":[{"text":"Buy hay…')).toBe("Buy hay…");
+  expect(snippetPlain('…cards":[{"id":"vet…')).toBe("…");
+  expect(snippetPlain('…:"Preferred day","help":"Pick one"}')).toBe("…Preferred day Pick one");
   // JSON that is not a card, and a sentence that only quotes one key, stay as written.
   const quoting = 'She wrote "done", "text": "call the vet" in her notes.';
   expect(snippetPlain(quoting)).toBe(quoting);

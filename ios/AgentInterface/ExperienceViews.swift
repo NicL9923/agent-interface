@@ -113,6 +113,7 @@ private struct ReconnectRead: ViewModifier {
   var read: () async -> Void
   @Environment(AppStore.self) private var store
   @State private var repeats = 0
+  @State private var lastRepeat = ContinuousClock.now
   @State private var check: Task<Void, Never>?
   private var unreached: Bool { APIError.saysUnreachable(error) }
   func body(content: Content) -> some View {
@@ -129,6 +130,8 @@ private struct ReconnectRead: ViewModifier {
   }
   private func schedule() {
     check?.cancel()
+    // An error long after the last repeat is a new loss, so its waits start short again.
+    if repeats > 0, ContinuousClock.now - lastRepeat > .seconds(60) { repeats = 0 }
     check = unreached ? Task { await lookAgain() } : nil
   }
   /// The store learns of a loss on its next poll, and a short one can be over by then. If it still counts the
@@ -142,7 +145,7 @@ private struct ReconnectRead: ViewModifier {
   }
   /// On its own, since the read clears the error and that cancels the check.
   private func readAgain() {
-    Task { await read(); repeats += 1 }
+    Task { await read(); lastRepeat = .now; repeats += 1 }
   }
 }
 extension View {

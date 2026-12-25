@@ -70,7 +70,7 @@ struct RoutineResultsView: View {
       // The output read starts with the opened result and does not wait for the list.
       .task(id: "\(store.scope ?? ""):\(botId):\(routineId):\(revision)") { await load() }
       .task(id: "\(store.scope ?? ""):\(selected):\(revision)") { await loadOutput() }
-      .readsAgainOnReconnect(after: error) {
+      .readsAgainOnReconnect(after: rows.isEmpty || output == nil ? error : nil) {
         let opened = selected
         if rows.isEmpty { await load() }
         // A list that opens its first result reads that result by itself.

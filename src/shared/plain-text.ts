@@ -622,7 +622,9 @@ function cardWords(snippet: string): string {
     keys.length < 2 &&
     !(
       snippet.startsWith("…") &&
-      /(?:(?:["\d}\]]|true|false|null)\s*,|^…\s*[,{[])\s*[{[]*\s*$/.test(opening)
+      /(?:(?:["\d}\]]|true|false|null)\s*,|^…\s*[,{[]|^…[a-zA-Z]*"\s*:\s*[{[])\s*[{[]*\s*$/.test(
+        opening,
+      )
     )
   )
     return snippet;
@@ -632,7 +634,7 @@ function cardWords(snippet: string): string {
   const before = opening
     .replace(/(?:```\s*agent-ui\s*)?[\s{[]*$/, "")
     // Cut inside a key, the rest of it and any value that is not words.
-    .replace(/^…[a-zA-Z]*"\s*:\s*(?:"|(?:true|false|null|[\d.]+)?[\s}\],{[]*$)/, "…")
+    .replace(/^…(?:[a-zA-Z]*")?\s*:\s*(?:"|(?:true|false|null|[\d.]+)?[\s}\],{[]*$)/, "…")
     // Cut between two values, only their punctuation is left, or the end of a number.
     .replace(/^…(?:true|false|null|[\d.]+(?=\s*[}\],]))?[\s}\],{[]*$/, "");
   // Ending in a quote and a comma, it is the tail of a value, and one without a word is a cut time or number.

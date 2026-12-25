@@ -296,6 +296,7 @@ struct PreferencesView: View {
           if macScope != store.scope { macs = MacSettingsState(); macScope = store.scope }
           await macs.load(store)
         }
+        .readsAgainOnReconnect(after: macs.list == nil ? macs.failure : nil) { await macs.load(store) }
         .householdListBackground().navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         #if DEBUG
         .navigationDestination(isPresented: $captureComputerOpen) { ComputerView() }

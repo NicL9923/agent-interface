@@ -124,7 +124,8 @@ struct OutputsView: View {
     }
     .refreshable { await load() }
     .readsAgainOnReconnect(after: error) { await load() }
-    .task(id: filter.path) {
+    // An ended sign-in stops a read, so signing in again starts it over.
+    .task(id: "\(store.publishableScope ?? "") \(filter.path)") {
       // A return from the source conversation retains the filters, expansion and scroll position.
       guard loadedPath != filter.path || error != nil else { return }
       await load(debounce: !JS.trim(filter.query).isEmpty)
