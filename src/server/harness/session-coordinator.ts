@@ -4,6 +4,7 @@ import { Cause, Effect, Exit, Fiber, Scope } from "effect";
 import { fromPromise, makeManagedScope, type ManagedScope } from "../effect-support.js";
 import type { Store } from "../store.js";
 import {
+  keepAlive,
   materializeMcpServers,
   mcpServerFingerprint,
   type HarnessDriver,
@@ -82,10 +83,14 @@ export interface HarnessSessionCoordinatorOptions {
   ) => void;
 }
 
+const EVENT_TOUCH_INTERVAL_MS = 60_000;
+
 type LiveSession<T> = {
   session: HarnessSession;
   scope: Scope.Closeable;
   touchMcp: () => void;
+  stopKeepAlive?: () => void;
+  lastEventTouchAt?: number;
   harness: HarnessDriverId;
   model: string;
   fingerprint: string;
@@ -310,6 +315,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (slot?.active === turn) {
       slot.active = undefined;
       if (slot.phase.kind === "live") {
+        this.stopTurnKeepAlive(slot.phase.session);
         slot.phase.session.touchMcp();
         slot.phase.session.idleSince = this.now();
         this.enforceIdleLimit();
@@ -317,6 +323,20 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       }
       this.prune(botId, slot);
     }
+  }
+
+  private startTurnKeepAlive(live: LiveSession<T>) {
+    this.stopTurnKeepAlive(live);
+    live.lastEventTouchAt = this.now();
+    live.stopKeepAlive = keepAlive(() => {
+      live.lastEventTouchAt = this.now();
+      live.touchMcp();
+    });
+  }
+
+  private stopTurnKeepAlive(live: LiveSession<T>) {
+    live.stopKeepAlive?.();
+    live.stopKeepAlive = undefined;
   }
 
   async open(
@@ -353,6 +373,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         live.openMode = "reused";
       }
       live.touchMcp();
+      this.startTurnKeepAlive(live);
       return live.session;
     }
 
@@ -413,7 +434,11 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         opened.contextWindow,
         onEvent,
       );
-      return this.liveOf(slot) === entry && slot.active === turn ? opened.session : undefined;
+      if (this.liveOf(slot) === entry && slot.active === turn) {
+        this.startTurnKeepAlive(entry);
+        return opened.session;
+      }
+      return undefined;
     })();
     slot.phase = { kind: "opening", epoch, promise: opening };
     try {
@@ -890,6 +915,14 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         }
         entry.onEvent(active, event);
       } else if (active && event.turnId === active.runId) {
+        const now = this.now();
+        if (
+          entry.lastEventTouchAt === undefined ||
+          now - entry.lastEventTouchAt >= EVENT_TOUCH_INTERVAL_MS
+        ) {
+          entry.lastEventTouchAt = now;
+          entry.touchMcp();
+        }
         if (event.type === "usage.reported") {
           const { contextTokens: nextTokens, contextWindow: nextWindow } = event;
           if (nextTokens !== undefined && Number.isFinite(nextTokens) && nextTokens >= 0)
@@ -922,11 +955,15 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     });
     if (this.liveOf(slot) !== entry) {
       unsubscribe();
+      this.stopTurnKeepAlive(entry);
     } else {
       Effect.runSync(
         Scope.addFinalizer(
           scope,
-          Effect.sync(() => unsubscribe()),
+          Effect.sync(() => {
+            this.stopTurnKeepAlive(entry);
+            unsubscribe();
+          }),
         ),
       );
     }

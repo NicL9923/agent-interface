@@ -21,6 +21,7 @@ import { LiveTools } from "../live-tools.js";
 import { queuePause } from "../queue-pause.js";
 import type { Store } from "../store.js";
 import {
+  keepAlive,
   materializeMcpServers,
   type HarnessDriver,
   type HarnessEvent,
@@ -1437,11 +1438,16 @@ export function createTurnEngine({
         : undefined;
     // A cancel (such as deleting the assistant) that lands before the session opens must not open one.
     signal.throwIfAborted();
-    const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey, {
+    const {
+      mcpServers,
+      touch: touchMcp,
+      revoke: revokeMcp,
+    } = materializeMcpServers(rawMcpServers, sessionKey, {
       scheduled: true,
       mayAct,
       ownerOnly,
     });
+    const stopKeepAlive = keepAlive(touchMcp);
     let session;
     try {
       session = await target.driver.openSession(
@@ -1456,6 +1462,7 @@ export function createTurnEngine({
         }),
       );
     } catch (error) {
+      stopKeepAlive();
       revokeMcp();
       throw error;
     }
@@ -1477,6 +1484,7 @@ export function createTurnEngine({
       if (result.files.length) onArtifacts?.([...result.files]);
       return result.text;
     } finally {
+      stopKeepAlive();
       revokeMcp();
       await session.close().catch((error: unknown) => {
         logStage(

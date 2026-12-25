@@ -40,6 +40,7 @@ import { SecretRepository, type SecretScope } from "../src/server/store-secrets.
 import { Store } from "../src/server/store.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 import type { FileRef } from "../src/shared/types.js";
+import { cleanupTurnFixtures, turnFixture } from "./turn-engine-fixture.js";
 
 const personal = { botId: "personal", ownerId: "alice" as string | undefined, shared: false };
 const shared = { botId: "shared", ownerId: undefined as string | undefined, shared: true };
@@ -245,6 +246,138 @@ describe("WildBots loopback MCP", () => {
     await new Promise((resolve) => setTimeout(resolve, 130));
     expect(() => idle.touch()).not.toThrow();
     expect((await send(idle, rpc("ping"))).status).toBe(401);
+  });
+
+  it("keeps a chat turn's MCP token alive past 30 minutes of silence and on the next turn", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const waitImmediate = async (check: () => boolean) => {
+      for (let i = 0; i < 500; i += 1) {
+        if (check()) return;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      throw new Error("Timed out waiting for turn state.");
+    };
+    let mcp: Server | undefined;
+    try {
+      const fixture = await turnFixture({
+        defaultMcpServers: (bot) => (mcp ? [wildbotsServer(mcp, bot)] : []),
+      });
+      mcp = await createWildbotsMcpServer({
+        store: fixture.store,
+        secrets: new SecretRepository(fixture.store),
+        turnRunning: () => true,
+      });
+      fixture.store.managedBots.upsertManagedBot({
+        ...fixture.store.managedBots.getManagedBot(fixture.bot.id)!,
+        enabledMcpServers: ["wildbots"],
+      });
+
+      await fixture.submit("req-1", "Long quiet turn");
+      await waitImmediate(() => (fixture.driver.opened[0]?.turns.length ?? 0) >= 1);
+      const liveSession = fixture.driver.opened[0]!;
+      const mcpSpec = liveSession.spec.mcpServers?.find((s) => s.name === "wildbots");
+      expect(mcpSpec?.url).toBeDefined();
+      const mcpHandle: Session = { spec: mcpSpec!, touch: () => {}, revoke: () => {} };
+      await connect(mcpHandle);
+
+      // A long quiet tool stays within the 45-minute tool-idle watchdog but outlasts the 30-minute MCP TTL.
+      liveSession.emit({
+        type: "tool.started",
+        turnId: liveSession.turnId,
+        callId: "build-1",
+        name: "shell",
+      });
+      vi.advanceTimersByTime(31 * 60_000);
+      expect((await send(mcpHandle, rpc("tools/list"))).status).toBe(200);
+      liveSession.emit({
+        type: "tool.completed",
+        turnId: liveSession.turnId,
+        callId: "build-1",
+        name: "shell",
+        output: "ok",
+      });
+
+      liveSession.complete("Done.");
+      await waitImmediate(
+        () =>
+          fixture.store.transcripts.listPage(fixture.bot.id, { limit: 10 }).messages.length >= 2,
+      );
+
+      await fixture.submit("req-2", "Second turn on reused session");
+      await waitImmediate(() => (fixture.driver.opened[0]?.turns.length ?? 0) >= 2);
+      expect(fixture.driver.opened).toHaveLength(1);
+      expect((await send(mcpHandle, rpc("tools/list"))).status).toBe(200);
+
+      liveSession.complete("Second done.");
+    } finally {
+      await mcp?.close();
+      await cleanupTurnFixtures();
+    }
+  });
+
+  it("keeps a routine run's MCP token alive past its TTL during silence", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const waitImmediate = async (check: () => boolean) => {
+      for (let i = 0; i < 500; i += 1) {
+        if (check()) return;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      throw new Error("Timed out waiting for routine state.");
+    };
+    let mcp: Server | undefined;
+    try {
+      const fixture = await turnFixture({
+        defaultMcpServers: (bot) => (mcp ? [wildbotsServer(mcp, bot)] : []),
+      });
+      // NativeScheduler caps routine runs at 15 minutes; a 10-minute TTL tested at 11 minutes
+      // crosses expiry while staying within the scheduler limit and requires the 5-minute keepalive.
+      mcp = await createWildbotsMcpServer({
+        store: fixture.store,
+        secrets: new SecretRepository(fixture.store),
+        turnRunning: () => true,
+        sessionTtlMs: 10 * 60_000,
+      });
+      fixture.store.managedBots.upsertManagedBot({
+        ...fixture.store.managedBots.getManagedBot(fixture.bot.id)!,
+        enabledMcpServers: ["wildbots"],
+      });
+
+      const routine = await fixture.routine();
+      await routine.run("run-quiet");
+      await waitImmediate(() => (fixture.driver.opened[0]?.turns.length ?? 0) >= 1);
+      const liveSession = fixture.driver.opened[0]!;
+      const mcpSpec = liveSession.spec.mcpServers?.find((s) => s.name === "wildbots");
+      expect(mcpSpec?.url).toBeDefined();
+      const mcpHandle: Session = { spec: mcpSpec!, touch: () => {}, revoke: () => {} };
+      await connect(mcpHandle);
+
+      liveSession.emit({
+        type: "tool.started",
+        turnId: liveSession.turnId,
+        callId: "build-1",
+        name: "shell",
+      });
+      vi.advanceTimersByTime(11 * 60_000);
+      expect((await send(mcpHandle, rpc("tools/list"))).status).toBe(200);
+      liveSession.emit({
+        type: "tool.completed",
+        turnId: liveSession.turnId,
+        callId: "build-1",
+        name: "shell",
+        output: "ok",
+      });
+
+      liveSession.complete("Brief ready.");
+      await waitImmediate(() => routine.latest()?.status === "completed");
+      expect((await send(mcpHandle, rpc("tools/list"))).status).toBe(401);
+    } finally {
+      await mcp?.close();
+      await cleanupTurnFixtures();
+    }
   });
 
   it("validates the request envelope, origin, and protocol version on the loopback endpoint", async () => {

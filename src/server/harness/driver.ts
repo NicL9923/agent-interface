@@ -121,6 +121,30 @@ export function materializeMcpServers(
   }
 }
 
+/** Period between proactive MCP session keepalive touches during an active turn. */
+export const MCP_KEEPALIVE_INTERVAL_MS = 5 * 60_000;
+
+/**
+ * Runs an unref'd interval that calls `touch` every 5 minutes so an MCP bearer token stays valid
+ * through long quiet turns. Returns an idempotent stop callback.
+ */
+export function keepAlive(touch: () => void, intervalMs = MCP_KEEPALIVE_INTERVAL_MS): () => void {
+  const timer = setInterval(() => {
+    try {
+      touch();
+    } catch {
+      // Best-effort keepalive.
+    }
+  }, intervalMs);
+  timer.unref();
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+  };
+}
+
 export interface HarnessSessionSpec {
   botId: string;
   /** WildBots-owned logical session ID. */

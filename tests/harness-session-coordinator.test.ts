@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   HarnessDriver,
   HarnessEvent,
@@ -78,6 +78,7 @@ class FakeDriver implements HarnessDriver {
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -367,5 +368,86 @@ describe("HarnessSessionCoordinator", () => {
     expect(driver.opened[1]!.closed).toBe(true);
     expect(coordinator.session("alpha")).toBeUndefined();
     coordinator.release("alpha", turn);
+  });
+
+  it("keeps the MCP session alive during a silent turn and throttles event touches, then stops on release and disposal", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const store = new Store(":memory:");
+    const coordinator = new HarnessSessionCoordinator<{ runId: string; promptSeq: number }>(
+      store.transcripts,
+      0.75,
+      { idleTtlMs: 60_000, now: () => Date.now() },
+    );
+    const driver = new FakeDriver();
+    cleanups.push(async () => {
+      await coordinator.close().catch(() => {});
+      store.close();
+    });
+
+    let touches = 0;
+    const mcpSpec: Omit<HarnessSessionSpec, "sessionKey"> = {
+      botId: "alpha",
+      cwd: "/tmp",
+      model: "model-1",
+      fullPermissions: true,
+      mcpServers: [
+        {
+          name: "wildbots",
+          transport: "http",
+          fingerprint: "wildbots:alpha",
+          open: () => ({
+            spec: {
+              name: "wildbots",
+              transport: "http",
+              url: "http://127.0.0.1:9999/mcp",
+            },
+            touch: () => {
+              touches += 1;
+            },
+          }),
+        },
+      ],
+    };
+
+    const turn1 = { runId: "run-1", promptSeq: 1 };
+    coordinator.reserve("alpha", turn1);
+    await coordinator.open("alpha", turn1, driver, mcpSpec, () => {});
+    const session = driver.opened[0]!;
+    expect(touches).toBe(0);
+
+    // Silent turn touches every 5 minutes.
+    vi.advanceTimersByTime(30 * 60_000);
+    expect(touches).toBe(6);
+
+    // Driver events touch at most once per minute.
+    vi.advanceTimersByTime(60_000);
+    session.emit({ type: "text.delta", turnId: "run-1", delta: "a" });
+    session.emit({ type: "text.delta", turnId: "run-1", delta: "b" });
+    expect(touches).toBe(7);
+
+    vi.advanceTimersByTime(30_000);
+    session.emit({ type: "text.delta", turnId: "run-1", delta: "c" });
+    expect(touches).toBe(7);
+
+    vi.advanceTimersByTime(30_000);
+    session.emit({ type: "text.delta", turnId: "run-1", delta: "d" });
+    expect(touches).toBe(8);
+
+    // Releasing the turn touches once and clears the active-turn interval.
+    coordinator.release("alpha", turn1);
+    expect(touches).toBe(9);
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(touches).toBe(9);
+
+    // Disposal mid-turn also clears the active-turn interval.
+    const turn2 = { runId: "run-2", promptSeq: 2 };
+    coordinator.reserve("alpha", turn2);
+    await coordinator.open("alpha", turn2, driver, mcpSpec, () => {});
+    const afterOpen = touches;
+    await coordinator.retireSession("alpha");
+    vi.advanceTimersByTime(15 * 60_000);
+    expect(touches).toBe(afterOpen);
   });
 });
