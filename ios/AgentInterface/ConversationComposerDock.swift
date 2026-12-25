@@ -28,63 +28,6 @@ extension ConversationView {
     readSaveTask = store.markReadSoon(place)
   }
 
-  /// The tool the working avatar can hold, as the web picks it: the latest running call while connected.
-  /// Beside it, the running turn's tool-step tape, the current tool's receipt and, in Advanced
-  /// presentation, the latest line of reasoning. A failed turn offers Retry here.
-  func liveActivity(_ proxy: ScrollViewProxy) -> some View {
-    let live = LiveWork(turn: store.turns.last, toolCalls: store.conversation?.toolCalls)
-    let working = [.thinking, .working].contains(store.activity)
-    let recovering = store.activity == .failed || store.activity == .interrupted
-    let turnCalls = working && store.activity != .disconnected ? (store.conversation?.toolCalls ?? []) : []
-    return HStack(alignment: recovering ? .top : .center, spacing: 12) {
-      AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: store.activity == .blocked ? .idle : store.activity, size: 52, name: bot.name, botId: bot.id,
-        prop: store.activity != .disconnected ? AvatarProp.from(toolCalls: store.conversation?.toolCalls) : nil)
-      VStack(alignment: .leading, spacing: 4) {
-        if recovering {
-          Text(store.activity == .failed ? "\(bot.name) couldn't finish." : "\(bot.name)'s task was interrupted.")
-            .font(.body.weight(.semibold)).accessibilityIdentifier("recoveryTitle")
-          if let detail = store.conversation?.activity.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
-            Text(detail).font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4).accessibilityIdentifier("recoveryDetail")
-          }
-          if store.activity == .interrupted {
-            Text("Review the last actions above before continuing.").font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4)
-          }
-          if let reference = store.conversation?.activity.reference {
-            Text("Reference \(reference)").font(.caption).foregroundStyle(Palette.muted).textSelection(.enabled)
-              .padding(.top, 4).accessibilityIdentifier("recoveryReference")
-          }
-        } else {
-          ShimmerText(
-            text: ActivitySentence.text(name: bot.name, state: store.activity, detail: store.conversation?.activity.detail),
-            moving: [.thinking, .working, .waiting].contains(store.activity))
-        }
-        if working && !turnCalls.isEmpty {
-          WorkTapeView(calls: turnCalls) { callId in
-            inspectToolCall(callId, proxy: proxy)
-          }
-        }
-        if working, let receipt = live.receipt {
-          HStack(spacing: 8) {
-            Text(receipt).font(.caption).foregroundStyle(Palette.muted).lineLimit(1).accessibilityIdentifier("liveReceipt")
-            if ComputerHandoff.usesComputer(store.conversation?.toolCalls?.last { $0.status == "running" }?.name) {
-              Button { store.openComputer = ComputerOpening(take: false) } label: {
-                Label("Watch", systemImage: "desktopcomputer").font(.caption.weight(.semibold)).padding(.horizontal, 6).frame(minHeight: 44)
-                  .contentShape(Rectangle())
-              }.buttonStyle(.borderless)
-                .accessibilityLabel("Watch \(bot.name) on the computer").accessibilityIdentifier("liveWatch")
-            }
-          }
-        }
-        if working && advanced, let line = live.reasoning {
-          Text(line).font(.caption).italic().foregroundStyle(Palette.muted).lineLimit(2).accessibilityIdentifier("liveReasoning")
-        }
-        if let offer = store.retryOffer { retryControls(offer) }
-        if let refusal = store.retryRefusal { refusedRetry(refusal) }
-      }
-      Spacer(minLength: 0)
-    }.padding(.vertical, 8).accessibilityElement(children: .contain).accessibilityIdentifier("liveActivity")
-  }
-
   /// Expands the latest turn's work disclosure (and matching tool call if present) and scrolls it into view.
   func inspectToolCall(_ callId: String, proxy: ScrollViewProxy) {
     var target: (turn: ConversationTurn, groups: [CoordinationGroup])?
@@ -117,15 +60,83 @@ extension ConversationView {
     }
   }
 
+  var composer: some View {
+    ComposerView(bot: bot, focused: $composerFocused) { latestTrigger += 1 }
+  }
+}
+
+/// The running turn's live activity row. Reads `store.turns` and `store.conversation` inside its
+/// own view so streamed patches do not re-evaluate `ConversationView.body`.
+struct LiveActivityRow: View {
+  var bot: Bot
+  var advanced: Bool
+  var inspect: (String) -> Void
+  var focusComposer: () -> Void
+  @Environment(AppStore.self) private var store
+
+  var body: some View {
+    let live = LiveWork(turn: store.turns.last, toolCalls: store.conversation?.toolCalls)
+    let working = [.thinking, .working].contains(store.activity)
+    let recovering = store.activity == .failed || store.activity == .interrupted
+    let turnCalls = working && store.activity != .disconnected ? (store.conversation?.toolCalls ?? []) : []
+    HStack(alignment: recovering ? .top : .center, spacing: 12) {
+      AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: store.activity == .blocked ? .idle : store.activity, size: 52, name: bot.name, botId: bot.id,
+        prop: store.activity != .disconnected ? AvatarProp.from(toolCalls: store.conversation?.toolCalls) : nil)
+      VStack(alignment: .leading, spacing: 4) {
+        if recovering {
+          Text(store.activity == .failed ? "\(bot.name) couldn't finish." : "\(bot.name)'s task was interrupted.")
+            .font(.body.weight(.semibold)).accessibilityIdentifier("recoveryTitle")
+          if let detail = store.conversation?.activity.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+            Text(detail).font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4).accessibilityIdentifier("recoveryDetail")
+          }
+          if store.activity == .interrupted {
+            Text("Review the last actions above before continuing.").font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4)
+          }
+          if let reference = store.conversation?.activity.reference {
+            Text("Reference \(reference)").font(.caption).foregroundStyle(Palette.muted).textSelection(.enabled)
+              .padding(.top, 4).accessibilityIdentifier("recoveryReference")
+          }
+        } else {
+          ShimmerText(
+            text: ActivitySentence.text(name: bot.name, state: store.activity, detail: store.conversation?.activity.detail),
+            moving: [.thinking, .working, .waiting].contains(store.activity))
+        }
+        if working && !turnCalls.isEmpty {
+          WorkTapeView(calls: turnCalls) { callId in
+            inspect(callId)
+          }
+        }
+        if working, let receipt = live.receipt {
+          HStack(spacing: 8) {
+            Text(receipt).font(.caption).foregroundStyle(Palette.muted).lineLimit(1).accessibilityIdentifier("liveReceipt")
+            if ComputerHandoff.usesComputer(store.conversation?.toolCalls?.last { $0.status == "running" }?.name) {
+              Button { store.openComputer = ComputerOpening(take: false) } label: {
+                Label("Watch", systemImage: "desktopcomputer").font(.caption.weight(.semibold)).padding(.horizontal, 6).frame(minHeight: 44)
+                  .contentShape(Rectangle())
+              }.buttonStyle(.borderless)
+                .accessibilityLabel("Watch \(bot.name) on the computer").accessibilityIdentifier("liveWatch")
+            }
+          }
+        }
+        if working && advanced, let line = live.reasoning {
+          Text(line).font(.caption).italic().foregroundStyle(Palette.muted).lineLimit(2).accessibilityIdentifier("liveReasoning")
+        }
+        if let offer = store.retryOffer { retryControls(offer) }
+        if let refusal = store.retryRefusal { refusedRetry(refusal) }
+      }
+      Spacer(minLength: 0)
+    }.padding(.vertical, 8).accessibilityElement(children: .contain).accessibilityIdentifier("liveActivity")
+  }
+
   /// A retry the runtime refused, which stays refused: the reason, and the message back in the composer.
-  @ViewBuilder func refusedRetry(_ refusal: AppStore.RetryRefusal) -> some View {
+  @ViewBuilder private func refusedRetry(_ refusal: AppStore.RetryRefusal) -> some View {
     Text(refusal.text).font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4).accessibilityIdentifier("retryRefused")
     Button("Put my message in the message box") {
       guard let left = store.putRetriedMessageInDraft(refusal.message) else {
         AccessibilityNotification.Announcement("Your message is still sending. Try again once it has gone.").post()
         return
       }
-      composerFocused = true
+      focusComposer()
       AccessibilityNotification.Announcement(left > 0
         ? "Your message is in the message box, without \(left) of its files: a message can carry only \(UploadRules.maxAttachments)."
         : "Your message is in the message box.").post()
@@ -135,7 +146,7 @@ extension ConversationView {
   }
 
   /// Retry for a failed turn, and while its outcome is unknown, what is being done about it.
-  @ViewBuilder func retryControls(_ offer: AppStore.RetryOffer) -> some View {
+  @ViewBuilder private func retryControls(_ offer: AppStore.RetryOffer) -> some View {
     if offer.checking {
       Text(offer.resendable ? "Checking whether the retry arrived… Retry sends the same request again, so it can't run twice." : RetryTurn.unconfirmedNotice)
         .font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4).accessibilityIdentifier("retryChecking")
@@ -154,32 +165,38 @@ extension ConversationView {
         : "Sends your last message again. Your draft stays as it is.")
       .accessibilityIdentifier("retryTurn")
   }
+}
 
-  /// The watch-only desktop view docked above the composer while the turn's tools use the computer.
-  /// Dismissing collapses it to a compact restore pill for the remainder of the turn.
-  @ViewBuilder var computerPeek: some View {
-    switch computerPeekPresence {
-    case .peek:
-      let turn = store.turns.last?.id
-      ComputerPeekView(name: bot.name, open: { store.openComputer = ComputerOpening(take: false) }, dismiss: { peekDismissedTurn = turn })
-        .transition(reduceMotion ? .identity : .opacity)
-    case .restore:
-      ComputerPeekRestorePill(label: "Show live desktop", systemImage: "desktopcomputer", identifier: "computerPeekRestore") {
-        peekDismissedTurn = nil
-      }.transition(reduceMotion ? .identity : .opacity)
-    case .hidden:
-      EmptyView()
-    }
-  }
+/// The watch-only desktop view docked above the composer while the turn's tools use the computer.
+/// Reads `store.conversation?.toolCalls` and `store.turns.last` here rather than in `ConversationView`.
+struct ComputerPeekOverlay: View {
+  var botName: String
+  @Binding var dismissedTurn: String?
+  @Environment(AppStore.self) private var store
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  /// Which of the peek or its restore pill shows, the value their appearance animates on.
-  var computerPeekPresence: ComputerPeekRules.Presence {
+  private var presence: ComputerPeekRules.Presence {
     ComputerPeekRules.presence(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active,
-      toolNames: store.conversation?.toolCalls?.map(\.name) ?? [], turn: store.turns.last?.id, dismissedTurn: peekDismissedTurn)
+      toolNames: store.conversation?.toolCalls?.map(\.name) ?? [], turn: store.turns.last?.id, dismissedTurn: dismissedTurn)
   }
 
-  var composer: some View {
-    ComposerView(bot: bot, focused: $composerFocused) { latestTrigger += 1 }
+  var body: some View {
+    let current = presence
+    Group {
+      switch current {
+      case .peek:
+        let turn = store.turns.last?.id
+        ComputerPeekView(name: botName, open: { store.openComputer = ComputerOpening(take: false) }, dismiss: { dismissedTurn = turn })
+          .transition(reduceMotion ? .identity : .opacity)
+      case .restore:
+        ComputerPeekRestorePill(label: "Show live desktop", systemImage: "desktopcomputer", identifier: "computerPeekRestore") {
+          dismissedTurn = nil
+        }.transition(reduceMotion ? .identity : .opacity)
+      case .hidden:
+        EmptyView()
+      }
+    }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: current)
   }
 }
 

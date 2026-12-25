@@ -58,6 +58,54 @@ extension View {
   func appStore(_ store: AppStore) -> some View { environment(store) }
 }
 
+/// Reads `store.turns`, `store.outgoing`, `store.replyFiles`, `store.draftRevisions` and routine
+/// run slots so streamed turn patches stay out of `ConversationView.body`.
+struct TranscriptTurnsHost: View {
+  var botId: String
+  var advanced: Bool
+  var inspectedToolCall: InspectedToolCall?
+  var unreadAnchor: TranscriptUnreadAnchor?
+  var routineRuns: RoutineRunsFeed
+  var runPlacement: RoutineRunPlacement
+  @Environment(AppStore.self) private var store
+
+  private var runSlots: [[RoutineRun]] {
+    guard !routineRuns.runs.isEmpty, store.supports(.routines),
+      let request = RoutineRunsRequest(scope: store.scope, botId: botId, conversation: store.conversation),
+      request.window == routineRuns.window,
+      let conversation = store.conversation
+    else { return [] }
+    let hidden = Set((store.currentPreferences?.hiddenRoutineRuns ?? []).filter { $0.botId == botId }.map(\.routineId))
+    return runPlacement.slots(runs: routineRuns.runs, conversation: conversation, hidden: hidden, turnTimes: store.turns.map(\.startedAt))
+  }
+
+  var body: some View {
+    DayKeyedTranscriptTurns(
+      turns: store.turns, advanced: advanced, delivery: store.outgoing,
+      liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: botId,
+      replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall,
+      unreadAnchor: unreadAnchor)
+  }
+}
+
+/// Polls routine runs for the open conversation in a child view so `ConversationView.body` does
+/// not observe `store.conversation`.
+struct RoutineRunsPoller: View {
+  var botId: String
+  var feed: RoutineRunsFeed
+  @Environment(AppStore.self) private var store
+
+  private var request: RoutineRunsRequest? {
+    guard store.supports(.routines) else { return nil }
+    return RoutineRunsRequest(scope: store.scope, botId: botId, conversation: store.conversation)
+  }
+
+  var body: some View {
+    let runsRequest = request
+    Color.clear.task(id: runsRequest) { await feed.poll(store, request: runsRequest) }
+  }
+}
+
 /// Reads only `MinuteClock.shared.dayKey` so day rollovers re-render the transcript without invalidating `ConversationView`.
 struct DayKeyedTranscriptTurns: View {
   var turns: [ConversationTurn]

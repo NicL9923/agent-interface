@@ -345,7 +345,9 @@ import Foundation
         selectedBotId selectionGeneration selections senderAvatars sending sendingRequests sessionExpired signingIn
         spotlight staleRosterSince stayHome streamHeardAt streamPingInterval submissionChecks suspended todayRequest transcript turns
         draftRetryTasks preferencesEditEpoch preferencesSync submissions unconfirmedDepartures uploads viewingBotId widgetSnapshotURL windowGeneration uploads.items
-        waitingPlaceholder pendingDecisionCount lastVisibleMessageId voiceRecordingURLs conversationChangeChecked liveCoalescing liveFlush
+        waitingPlaceholder pendingDecisionCount lastVisibleMessageId hasConversation conversationBotId earlierCount
+        conversationSessionId lastMessageId transcriptIsEmpty transcriptMessageCount attention confirmations
+        voiceRecordingURLs conversationChangeChecked liveCoalescing liveFlush
         hydratingBootSnapshot leftForBackground publishedSurfaces routineAlarmRefresh rosterStreamLive toolCallDetails
         """.split(whereSeparator: \.isWhitespace).map(String.init))
     /// Each stored property of the store as text. Tasks and closures are handles, not state. Identities, clocks
