@@ -266,11 +266,6 @@ export const COMMENT_PATH_ALLOWLIST = [
     reason: "Upstream Pi CLI protocol document outside this repository.",
   },
   {
-    file: "ios/AgentInterface/AvatarConductor.swift",
-    path: "src/components/avatar-conductor.ts",
-    reason: "Companion web conductor reference handled in another change.",
-  },
-  {
     file: "ios/AgentInterface/ConversationModels.swift",
     path: "src/shared/recommended.ts",
     reason: "Shared recommended-option helper restored in another change.",

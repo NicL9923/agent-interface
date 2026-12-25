@@ -352,7 +352,7 @@ describe("avatar animation loop", () => {
   });
 });
 
-it("keeps two bots that share a name apart in the motion conductor", () => {
+it("keeps two bots that share a name apart in motion timing", () => {
   expect(motionOwner("ranch", "Helper", "a")).not.toBe(motionOwner("kitchen", "Helper", "b"));
   expect(motionOwner("ranch", "Helper", "a")).toBe(motionOwner("ranch", "Renamed", "b"));
   expect(motionOwner(undefined, "Welcome 1", "a")).toBe(motionOwner(undefined, "Welcome 1", "b"));

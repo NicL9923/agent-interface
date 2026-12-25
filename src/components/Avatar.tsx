@@ -31,16 +31,13 @@ import {
   idleQuietAt,
   motionClock,
   motionSeed,
-  orbitArcs,
   perspective,
-  pitchEyes,
   popIn,
   project,
   propMotion,
   ringOffset,
   smoothstep,
   soloPlan,
-  tickMarks,
   vibeTempo,
   type AvatarProp,
   type Expression,
@@ -122,13 +119,6 @@ const eyeHalfWidths: Record<Eyes, number> = {
   cyclops: 14,
   none: 0,
 };
-const trailColors = ["#ff729d", "#85bcfb", "#b790fc", "#92d899"];
-const trailOrbits = [
-  [58, 13, -0.24],
-  [56, 16, 0.16],
-  [60, 11, 0.38],
-  [54, 18, -0.48],
-] as const;
 
 function isDarkThemeActive(): boolean {
   if (typeof document === "undefined") return false;
@@ -258,19 +248,6 @@ function observeVisibility(element: Element, listener: VisibilityListener): () =
       sharedVisibilityObserver = null;
     }
   };
-}
-
-/** Trails from the current pose, or residual trails still sweeping after a change. */
-function trailsAt(
-  pose: { trails: number; sweep: number },
-  t: number,
-  carry: number,
-  carrySweep: number,
-) {
-  const residual = carry * (1 - smoothstep(t / 0.6));
-  return pose.trails >= residual
-    ? { level: pose.trails, sweep: pose.sweep }
-    : { level: residual, sweep: carrySweep + t * 7 };
 }
 
 const morphTargets = (state: ActivityState) => ({
@@ -430,10 +407,6 @@ export const Avatar = memo(function Avatar({
     since: 0,
     plan: basePlan,
     elapsed: 0,
-    level: 0,
-    sweep: 0,
-    carry: 0,
-    carrySweep: 0,
     now: 0,
     prop,
     propSince: 0,
@@ -466,14 +439,11 @@ export const Avatar = memo(function Avatar({
   useLayoutEffect(() => {
     const clock = motion.current;
     if (clock.state === state) return;
-    // Keep residual trails sweeping while the next state settles in.
     motion.current = {
       ...clock,
       state,
       since: performance.now(),
       elapsed: 0,
-      carry: clock.level,
-      carrySweep: clock.sweep,
     };
   }, [state]);
   useEffect(() => {
@@ -483,10 +453,6 @@ export const Avatar = memo(function Avatar({
       motion.current = {
         ...motion.current,
         elapsed: 0,
-        level: 0,
-        sweep: 0,
-        carry: 0,
-        carrySweep: 0,
         boopAt: null,
       };
       setSnapshot({
@@ -517,13 +483,7 @@ export const Avatar = memo(function Avatar({
           return state === "idle" && !settling && !booping ? IDLE_FRAME_MS : size >= 56 ? 0 : 24;
         }
 
-        const trail = trailsAt(
-          avatarPose(state, t, false, clock.prop, plan),
-          t,
-          clock.carry,
-          clock.carrySweep,
-        );
-        motion.current = { ...clock, elapsed: t, now, plan, ...trail, boopAt: nextBoopAt };
+        motion.current = { ...clock, elapsed: t, now, plan, boopAt: nextBoopAt };
         expression.current = approach(expression.current, expressionFor(state, t, plan), dt);
         const targets = morphTargets(state);
         const k = 1 - Math.exp(-dt / 0.13);
@@ -753,11 +713,6 @@ export const Avatar = memo(function Avatar({
       scaleY: vibePose.scaleY * boop.scaleY,
       lift: vibePose.lift + boop.lift,
     };
-    const { level: trailLevel, sweep } = still
-      ? { level: 0, sweep: 0 }
-      : fresh
-        ? trailsAt(rawPose, 0, clock.level, clock.sweep)
-        : trailsAt(rawPose, t, clock.carry, clock.carrySweep);
     const face = still ? expressionFor(state, Infinity) : snapshot.expression;
     const { bang } = still ? morphTargets(state) : snapshot.morph;
     const symbolic = bang;
@@ -799,25 +754,9 @@ export const Avatar = memo(function Avatar({
     const eyeOffset = spread * fit;
     const center = project(pose.gazeX * 2 * reach, pose.yaw, faceRadius);
     const open = Math.max(face.open * pose.blink * eyeHeight * eyeScale, 0.04);
-    // A pitched face rolls everything painted on it around the sphere.
-    const roll = pitchEyes(pose.pitch, faceRadius);
     // Dots replace pills outright; other eye styles shrink toward a dot instead.
     const pill = style === "oval";
     const dotShrink = pill ? 1 + 0.12 * face.dot : 1 - 0.3 * face.dot;
-    const trailArcs =
-      trailLevel > 0.01
-        ? trailOrbits.map(([rx, ry, tilt], i) => orbitArcs(-sweep - i * 0.9, 1.5, rx, ry, tilt))
-        : [];
-    const trailLayer = (part: "back" | "front") =>
-      trailLevel > 0.01 && (
-        <g fill="none" strokeWidth="3" strokeLinecap="round" opacity={trailLevel * 0.9}>
-          {trailArcs.map((arcs, i) =>
-            arcs[part].map((d) => (
-              <path key={`${trailColors[i]}:${d}`} d={d} stroke={trailColors[i]} />
-            )),
-          )}
-        </g>
-      );
 
     const flairData = flair !== "none" ? flairStrokes(flair, motionClock(t, plan), still) : null;
     const flairBack = flairData && flairData.back.length > 0 && (
@@ -1286,21 +1225,6 @@ export const Avatar = memo(function Avatar({
       </g>
     );
 
-    // Emphasis marks are lost at list sizes, so only larger avatars draw them.
-    const ticks = size >= 40 && pose.ticks > 0.01 && (
-      <g
-        fill="none"
-        stroke={color}
-        strokeWidth="4.2"
-        strokeLinecap="round"
-        opacity={Math.min(pose.ticks, 1)}
-        className="avatar-ticks"
-      >
-        {tickMarks(pose.ticks, pose.tickSide, anchor.top).map((d) => (
-          <path key={d} d={d} />
-        ))}
-      </g>
-    );
     const bodyScale = 1 - 0.45 * symbolic;
     const bodyTransform = [
       `translate(${pose.shiftX} ${pose.lift})`,
@@ -1337,7 +1261,6 @@ export const Avatar = memo(function Avatar({
           )}
         </defs>
         <g opacity={1 - smoothstep(symbolic)} transform={bodyTransform}>
-          {trailLayer("back")}
           {flairBack}
           <path d={bodyPath} fill={bodyFill} className="avatar-body" />
           {finish === "grain" && (
@@ -1355,20 +1278,12 @@ export const Avatar = memo(function Avatar({
               />
             )}
             {patternLayer}
-            {roll.visible && (
-              <g
-                transform={
-                  pose.pitch
-                    ? `translate(0 ${anchor.cy + roll.y}) scale(1 ${roll.scale}) translate(0 ${-anchor.cy})`
-                    : undefined
-                }
-              >
-                {blushLayer}
-                <g fill={eyeInk}>{eyesLayer}</g>
-                {mouthLayer}
-                {eyewearLayer}
-              </g>
-            )}
+            <g>
+              {blushLayer}
+              <g fill={eyeInk}>{eyesLayer}</g>
+              {mouthLayer}
+              {eyewearLayer}
+            </g>
           </g>
           {edge && finish !== "ink" && (
             <path d={bodyPath} fill="none" stroke={edge} strokeWidth="2.2" />
@@ -1384,9 +1299,7 @@ export const Avatar = memo(function Avatar({
             />
           )}
           {headwearLayer}
-          {ticks}
           {flairFront}
-          {trailLayer("front")}
         </g>
         {heldProp}
         {/* The symbol stands in for the body, so a very light one keeps the body's soft edge. */}
@@ -1394,7 +1307,7 @@ export const Avatar = memo(function Avatar({
           {bang > 0.01 && (
             <g
               opacity={smoothstep(bang)}
-              transform={`translate(50 50) rotate(${pose.symbolTilt} 0 30) scale(${0.4 + 0.6 * bang}) translate(-50 -50)`}
+              transform={`translate(50 50) scale(${0.4 + 0.6 * bang}) translate(-50 -50)`}
             >
               <path d="M42.5 21 Q50 12 57.5 21 L54.5 61 Q50 68 45.5 61Z" />
               <circle cx="50" cy="79" r="7.5" />
