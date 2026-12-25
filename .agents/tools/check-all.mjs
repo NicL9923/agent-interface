@@ -536,6 +536,9 @@ export function containerCommand(podman, root, image, name, timeoutSec, argv) {
     `--pids-limit=${CONTAINER_PIDS_LIMIT}`,
     "-v",
     `${root}:${root}`,
+    // Playwright's image can ship an older Node than package.json allows, so the host's checked one runs instead.
+    "-v",
+    `${process.execPath}:/usr/local/bin/node:ro`,
     "-w",
     root,
     "-e",

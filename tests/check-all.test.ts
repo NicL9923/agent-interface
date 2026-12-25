@@ -331,6 +331,8 @@ exec "$@"
       ["./node_modules/.bin/playwright", "test", "--project=webkit"],
     );
     expect(cmd).not.toContain("E2E_PORT");
+    // The host's Node runs in the container: the image's own can be older than package.json allows.
+    expect(cmd).toContain(`${process.execPath}:/usr/local/bin/node:ro`);
     const shIdx = cmd.indexOf("sh");
     expect(shIdx).toBeGreaterThan(-1);
     const shArgs = cmd.slice(shIdx + 1);
