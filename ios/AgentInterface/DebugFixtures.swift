@@ -681,7 +681,7 @@
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       case .signIn?:
-        let data = try! JSONSerialization.data(withJSONObject: ["error": "Sign in required", "code": APIClient.sessionExpiredCode])
+        let data = try! JSONSerialization.data(withJSONObject: ["error": "Sign in required", "code": APIError.sessionExpiredCode])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       default: break
