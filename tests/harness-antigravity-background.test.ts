@@ -116,7 +116,11 @@ describe("a reply that leaves work running", () => {
   it.each(["command", "subagent", "settled", "settled, then a tool"])(
     "keeps the process and the turn until the %s reports back",
     async (scenario) => {
-      const { session, count, completion, held } = await start();
+      const { session, count, completion, held } = await start(
+        scenario === "command" || scenario === "subagent"
+          ? { unsettledReplyVerifyGraceMs: 250 }
+          : {},
+      );
       await session.startTurn({ turnId: "t1", text: scenario });
       await held();
       expect(count("turn.completed")).toBe(0);
@@ -220,7 +224,10 @@ describe("a reply that leaves work running", () => {
   });
 
   it("still waits for new work, and recovers a wedged prompt, after giving up on old work", async () => {
-    const { session, events, completion } = await start({ backgroundHoldMs: 150 });
+    const { session, events, completion } = await start({
+      backgroundHoldMs: 150,
+      unsettledReplyVerifyGraceMs: 250,
+    });
     await session.startTurn({ turnId: "t1", text: "command" });
     await completion("t1");
     await session.startTurn({ turnId: "t2", text: "another" });
@@ -250,7 +257,7 @@ describe("a reply that leaves work running", () => {
     );
     mkdirSync(subagents, { recursive: true });
     writeFileSync(join(subagents, "c1.json"), "{");
-    const { session, count, completion } = await start();
+    const { session, count, completion } = await start({ unsettledReplyVerifyGraceMs: 250 });
     await session.startTurn({ turnId: "t1", text: "2+3" });
     expect(await completion("t1")).toMatchObject({ text: "5", stopReason: "end_turn" });
     expect(count("turn.waiting")).toBe(0);
