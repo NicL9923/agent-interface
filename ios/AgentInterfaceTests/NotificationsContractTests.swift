@@ -189,6 +189,32 @@ import Foundation
         XCTAssertEqual(notifications.devicePuts(server), 1); XCTAssertEqual(value.deviceNotifications, .enabledState)
         XCTAssertEqual(notifications.requests, 0)
     }
+    func testSynchronizeSkipsUnchangedRegistrationUntilTokenOrAgeChanges() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        let notifications = NotificationHarness(.authorized, store: value), controller = notifications.controller
+        var currentTime = Date(timeIntervalSince1970: 1_800_000_000)
+        controller.now = { currentTime }
+        controller.token = String(repeating: "aa", count: 32)
+        await controller.synchronize()
+        let configsAfterFirst = server.requestCount("/api/native/push/config")
+        XCTAssertEqual(notifications.devicePuts(server), 1)
+        XCTAssertEqual(value.deviceNotifications, .enabledState)
+
+        // Second synchronize with nothing changed skips both config and device PUT.
+        await controller.synchronize()
+        XCTAssertEqual(notifications.devicePuts(server), 1)
+        XCTAssertEqual(server.requestCount("/api/native/push/config"), configsAfterFirst)
+
+        // New APNs token invalidates cached acknowledgement and registers again.
+        controller.token = String(repeating: "bb", count: 32)
+        await controller.synchronize()
+        XCTAssertEqual(notifications.devicePuts(server), 2)
+
+        // After 24 hours the cached acknowledgement expires and registers again.
+        currentTime = currentTime.addingTimeInterval(NotificationController.registrationRefreshAge)
+        await controller.synchronize()
+        XCTAssertEqual(notifications.devicePuts(server), 3)
+    }
     func testTurningOffDuringAnInFlightRegistrationEndsUnregistered() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let notifications = NotificationHarness(.authorized, store: value), controller = notifications.controller

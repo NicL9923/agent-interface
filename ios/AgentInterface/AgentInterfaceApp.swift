@@ -66,8 +66,8 @@ import UserNotifications
         }
         // The store times a lost connection from this, so every screen shows it the same way.
         .onChange(of: NetworkReachability.shared.offline, initial: true) { _, offline in store.deviceOffline = offline }
-        .onChange(of: store.connected) { _, connected in
-          if connected {
+        .onChange(of: store.householdReachable) { _, reachable in
+          if reachable {
             Task { await NotificationController.shared.synchronizeSoon() }
             Task { await CrashReporter.shared.flush() }
           }
@@ -77,6 +77,7 @@ import UserNotifications
         .onChange(of: store.scope) { old, new in
           BiometricGate.shared.lock()
           CriticalAlarmManager.shared.handleScopeChange(from: old, to: new)
+          NotificationController.shared.clearAcknowledgedRegistration()
           DraggableManagedFile.cleanupTemporaryFiles(maxAge: 0)
           if new == nil {
             RoutineSnapshotStore.write(nil)
@@ -233,7 +234,18 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   weak var store: AppStore? { didSet { if let store, let earlyAsk { self.earlyAsk = nil; store.queueAsk(earlyAsk) } } }
   /// A Siri or Shortcuts question that arrived before the store was ready.
   var earlyAsk: AskRequest?
-  var token: String?
+  var token: String? { didSet { if token != oldValue { lastAcknowledged = nil } } }
+  static let registrationRefreshAge: TimeInterval = 24 * 60 * 60
+  var now: @MainActor () -> Date = Date.init
+  private struct AcknowledgedRegistration: Equatable {
+    var scope: String
+    var token: String
+    var intent: NotificationIntent?
+    var status: UNAuthorizationStatus
+    var at: Date
+  }
+  private var lastAcknowledged: AcknowledgedRegistration?
+  func clearAcknowledgedRegistration() { lastAcknowledged = nil }
   var navigationAt: Date?
   var navigationScope: String?
   var pendingBotId: String? { didSet { if pendingBotId != nil { navigationAt = Date(); navigationScope = store?.scope } } }
@@ -413,28 +425,43 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   private func isGranted(_ status: UNAuthorizationStatus) -> Bool { status == .authorized || status == .provisional || status == .ephemeral }
   private func synchronizeDevice() async {
     if busy { syncAfterBusy = true; return }
-    guard let session = session() else { return }
+    guard let session = session() else { lastAcknowledged = nil; return }
     let store = session.store, api = session.api
+    if lastAcknowledged?.scope != session.scope { lastAcknowledged = nil }
     do {
       let status = await permissions.status()
       guard session.current else { return }
       if status == .denied {
+        lastAcknowledged = nil
         unregister()
         token = nil
         let _: EmptyResponse = try await api.write("/native/push/device", ["deviceId": deviceId], method: "DELETE")
         if session.current && !busy { store.deviceNotifications = .blocked }
         return
       }
+      let intent = NotificationIntent.read(store)
+      if let acknowledged = lastAcknowledged,
+        let token,
+        acknowledged.scope == session.scope,
+        acknowledged.token == token,
+        acknowledged.intent == intent,
+        acknowledged.status == status,
+        now().timeIntervalSince(acknowledged.at) < Self.registrationRefreshAge
+      {
+        if session.current && !busy { store.deviceNotifications = .enabledState }
+        return
+      }
       let config: PushConfig = try await api.get("/native/push/config")
       guard session.current, !busy else { return }
-      guard config.available else { store.deviceNotifications = .unconfigured; return }
-      let intent = NotificationIntent.read(store)
+      guard config.available else { lastAcknowledged = nil; store.deviceNotifications = .unconfigured; return }
       if status == .notDetermined {
+        lastAcknowledged = nil
         store.deviceNotifications = .ready(prompt: intent == nil && !NotificationIntent.prompted(store))
         return
       }
       // Someone who allowed notifications before the switch existed keeps them until they turn them off.
       if intent == .off {
+        lastAcknowledged = nil
         // Removing again is harmless and clears a registration a failed cleanup left behind.
         let _: EmptyResponse = try await api.write("/native/push/device", ["deviceId": deviceId], method: "DELETE")
         guard session.current else { return }
@@ -442,8 +469,9 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         if busy { syncAfterBusy = true } else if NotificationIntent.read(store) != .off { synchronizeAgain = true } else { store.deviceNotifications = .disabledByChoice }
         return
       }
-      try await sendRegistration(with: session)
+      try await sendRegistration(with: session, status: status, intent: intent)
     } catch {
+      lastAcknowledged = nil
       if session.current && !busy { store.deviceNotifications = .failed(error.localizedDescription) }
       retryAfterConflict(error, session)
     }
@@ -457,6 +485,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   /// app stays open, so this does, once that session can have ended, for as long as this account is signed in.
   private func retryAfterConflict(_ error: Error, _ session: Session) {
     guard (error as? APIError)?.status == 409, session.current else { return }
+    lastAcknowledged = nil
     conflictRetry?.cancel()
     let delay = conflictRetryDelay
     conflictRetry = Task { [weak self] in
@@ -466,18 +495,31 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
     }
   }
   /// Sends this device's token to the server, or asks iOS for one first.
-  private func sendRegistration(with session: Session) async throws {
+  private func sendRegistration(
+    with session: Session,
+    status: UNAuthorizationStatus,
+    intent: NotificationIntent?
+  ) async throws {
     if let token {
       let _: EmptyResponse = try await session.api.write("/native/push/device", PushDevice(deviceId: deviceId, token: token), method: "PUT")
       guard session.current else { return }
       // Turned off while this registration was in flight: the server must end without it.
       if NotificationIntent.read(session.store) == .off {
+        lastAcknowledged = nil
         let _: EmptyResponse = try await session.api.write("/native/push/device", ["deviceId": deviceId], method: "DELETE")
         if session.current { session.store.deviceNotifications = .disabledByChoice }
         return
       }
+      lastAcknowledged = AcknowledgedRegistration(
+        scope: session.scope,
+        token: token,
+        intent: NotificationIntent.read(session.store) ?? intent,
+        status: status,
+        at: now()
+      )
       session.store.deviceNotifications = .enabledState
     } else {
+      lastAcknowledged = nil
       register()
       session.store.deviceNotifications = .registering
     }
@@ -486,6 +528,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   func enable() async {
     guard !busy, let session = session(), session.store.deviceNotifications.canEnable else { return }
     let store = session.store
+    lastAcknowledged = nil
     busy = true
     NotificationIntent.rememberPrompt(store)
     store.deviceNotifications.busy = true
@@ -501,9 +544,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       }
       guard isGranted(status) else { store.deviceNotifications = .blocked; return }
       NotificationIntent.write(.on, store)
-      try await sendRegistration(with: session)
+      try await sendRegistration(with: session, status: status, intent: .on)
       if session.current { store.deviceNotifications.prompt = false }
     } catch {
+      lastAcknowledged = nil
       if session.current { store.deviceNotifications.enabled = false; store.deviceNotifications.error = error.localizedDescription }
       retryAfterConflict(error, session)
     }
@@ -512,6 +556,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   func disable() async {
     guard !busy, let session = session() else { return }
     let store = session.store
+    lastAcknowledged = nil
     busy = true
     store.deviceNotifications.busy = true
     store.deviceNotifications.error = nil
@@ -525,6 +570,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
       token = nil
       store.deviceNotifications = .disabledByChoice
     } catch {
+      lastAcknowledged = nil
       // The server may still deliver here, so the switch stays on and the check can be retried.
       NotificationIntent.write(.on, key: intent)
       if session.current { store.deviceNotifications.error = error.localizedDescription }
@@ -546,6 +592,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
   }
   func retry() async {
     guard let store, !busy else { return }
+    lastAcknowledged = nil
     store.deviceNotifications.checking = true
     store.deviceNotifications.error = nil
     await synchronize()
