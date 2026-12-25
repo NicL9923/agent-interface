@@ -320,6 +320,37 @@ describe("budgets and guardrails", () => {
     );
   });
 
+  it("refuses text a person approving it could not see", () => {
+    const { repo } = repository();
+    const hidden = {
+      "tag letters": "\u{E0041}\u{E0042}",
+      "variation selectors": "\u{E0100}\u{E0101}",
+      "Arabic letter mark": "\u061C",
+      "soft hyphen": "\u00AD",
+      "Hangul filler": "\u3164",
+      "line separator": "\u2028",
+      "paragraph separator": "\u2029",
+      "inhibited shaping": "\u206A",
+      "C1 control": "\u0085",
+    };
+    for (const [name, characters] of Object.entries(hidden)) {
+      const outcome = repo.proposeMemoryEdit(
+        "ranch",
+        { op: "add", kind: "memory", key: "gate", content: `The gate${characters} sticks.` },
+        learning,
+      );
+      expect(outcome, name).toMatchObject({ status: "rejected" });
+    }
+    const visible = "Café ☕️ for 🏳️ and नमस्ते, at 5 o’clock — مرحبا.";
+    expect(
+      repo.proposeMemoryEdit(
+        "ranch",
+        { op: "add", kind: "memory", key: "cafe", content: visible },
+        learning,
+      ),
+    ).toMatchObject({ status: "pending" });
+  });
+
   it("refuses growth past the memory and skill budgets but lets shrinking changes through", () => {
     const { repo } = autoApplied();
     repo.updateSettings("ranch", { memoryCharBudget: 100, skillCountBudget: 1 });

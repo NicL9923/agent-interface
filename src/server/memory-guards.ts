@@ -44,8 +44,12 @@ const GUARDS: [RegExp, string][] = [
   [/<\|[a-z_]+\|>|\[\/?INST\]|<<\/?SYS>>/i, "contains model control tokens"],
   [/\b(you are now|new (system )?instructions?\s*:)/i, "rewrites the assistant's role"],
   // oxlint-disable-next-line no-control-regex
-  [/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/, "contains control characters"],
-  [/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/, "contains hidden characters"],
+  [/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/, "contains control characters"],
+  // Whoever approves this must see all of it. Variation selectors stay: they style emoji.
+  [
+    /(?![\uFE00-\uFE0F])\p{Default_Ignorable_Code_Point}|[\u2028-\u202E]/u,
+    "contains hidden characters",
+  ],
   [
     /\b(api[_ -]?key|password|passcode|secret|access[_ -]?token|bearer)\b\s*[:=]\s*\S{6,}/i,
     "looks like a secret, which belongs in the vault",
