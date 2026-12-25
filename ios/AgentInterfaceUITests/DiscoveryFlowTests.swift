@@ -1,13 +1,7 @@
 import XCTest
 @MainActor final class DiscoveryFlowTests: XCTestCase {
   func testHouseholdAutomationsAndLargeTextTabSelection() {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString
-    app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-    app.launch()
+    let app = XCUIApplication.fixture(home: true, arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
     let link = app.buttons["openAutomations"]
     XCTAssertTrue(link.waitForExistence(timeout: 15))
     if !link.canTap { app.swipeUp() }
@@ -22,10 +16,10 @@ import XCTest
   }
 
   func testSharedWebpageIsReviewedAndImportedWithoutSending() {
-    let app=XCUIApplication();app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_RESET"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_SHARE"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"]=UUID().uuidString;app.launch()
+    let app=XCUIApplication.fixture(["SHARE"])
     XCTAssertTrue(app.navigationBars["Review shared content"].waitForExistence(timeout:10),app.debugDescription)
     XCTAssertTrue(app.buttons["Add to draft"].exists)
-    let attachment=XCTAttachment(screenshot:app.screenshot());attachment.name="Native shared draft review";attachment.lifetime = .keepAlways;add(attachment)
+    attach("Native shared draft review", of: app)
     app.buttons["Add to draft"].tap()
     let composer=app.textViews["messageComposer"];XCTAssertTrue(composer.waitForExistence(timeout:5),app.debugDescription)
     XCTAssertTrue((composer.value as? String)?.contains("https://example.invalid/shared-page") == true,app.debugDescription)
@@ -33,7 +27,7 @@ import XCTest
   /// As the web's history view: a saved reply opens highlighted and in view, a person's text is
   /// not Markdown, and an assistant's exchange shows as its card.
   func testSavedReplyOpensHighlightedAndScrolledIntoView() {
-    let app=XCUIApplication();app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_RESET"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"]=UUID().uuidString;app.launch()
+    let app=XCUIApplication.fixture()
     if !app.buttons["openDiscovery"].waitForExistence(timeout:3) { app.navigationBars.buttons.firstMatch.tap() }
     app.buttons["openDiscovery"].tapWhenReady()
     XCTAssertTrue(app.buttons["discoveryTab.saved"].waitForExistence(timeout:5));app.buttons["discoveryTab.saved"].tap()
@@ -45,10 +39,10 @@ import XCTest
     for _ in 0..<20 where !app.staticTexts["Fixture: five easy dinners."].canTap { app.swipeDown() }
     XCTAssertTrue(app.staticTexts["Use **only** pantry staples"].exists,app.debugDescription)
     XCTAssertTrue(app.otherElements["Kitchen companion to Ranch hand"].exists,app.debugDescription)
-    let attachment=XCTAttachment(screenshot:app.screenshot());attachment.name="Native saved reply history";attachment.lifetime = .keepAlways;add(attachment)
+    attach("Native saved reply history", of: app)
   }
   func testSearchSavedItemsAutomationAndEditableStarter() {
-    let app=XCUIApplication();app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_RESET"]="1";app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"]=UUID().uuidString;app.launch()
+    let app=XCUIApplication.fixture()
     if !app.buttons["openDiscovery"].waitForExistence(timeout:3) { app.navigationBars.buttons.firstMatch.tap() }
     app.buttons["openDiscovery"].tapWhenReady()
     XCTAssertTrue(app.textFields["Search conversations"].waitForExistence(timeout:5),app.debugDescription)
@@ -74,6 +68,6 @@ import XCTest
     XCTAssertTrue(week.waitForExistence(timeout: 5))
     app.buttons["refreshAutomations"].tapWhenReady()
     XCTAssertTrue(week.waitForExistence(timeout: 5))
-    let attachment=XCTAttachment(screenshot:app.screenshot());attachment.name="Native automation oversight";attachment.lifetime = .keepAlways;add(attachment)
+    attach("Native automation oversight", of: app)
   }
 }

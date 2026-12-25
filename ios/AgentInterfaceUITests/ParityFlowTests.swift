@@ -7,29 +7,12 @@ import UIKit
     continueAfterFailure = false
     if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
   }
-  private func launch(home: Bool = false) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    if home { app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1" }
-    app.launch()
-    return app
-  }
   private func home(_ app: XCUIApplication) {
     // iPhone goes back to home, the root of its stack; iPad brings back its sidebar.
     if app.buttons["openSettings"].canTap { return }
     if app.buttons["Show Sidebar"].exists { app.buttons["Show Sidebar"].tap() }
     else { app.navigationBars.buttons.firstMatch.tap() }
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 5))
-  }
-  private func capture(_ name: String) throws {
-    let screenshot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
   }
   private func scroll(_ app: XCUIApplication, to element: XCUIElement, up: Bool = true) {
     let surface = app.collectionViews.firstMatch
@@ -47,7 +30,7 @@ import UIKit
     close.tap()
   }
   func testAnUnreadReplyIsMarkedUntilItsChatIsOpened() {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     let row = app.buttons["bot.personal"]
     XCTAssertTrue(row.waitForExistence(timeout: 15))
     XCTAssertTrue(row.wait(until: "value == %@", "Unread"), "VoiceOver hears the unread reply")
@@ -59,7 +42,7 @@ import UIKit
     XCTAssertTrue(row.wait(until: "value != %@", "Unread"))
   }
   func testSwipingARowPinsItAndCommandShortcutsOpenAndFind() throws {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 15))
     let preview = app.staticTexts["The north gate battery needs replacing."]
     XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 5)); XCTAssertTrue(preview.exists)
@@ -81,7 +64,7 @@ import UIKit
     }
   }
   func testHomePinsSettingsAutosaveAndAdvancedComposer() throws {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 15))
     XCTAssertTrue(app.buttons["bot.ranch"].exists)
     XCTAssertTrue(app.staticTexts["The north gate battery needs replacing."].exists)
@@ -144,7 +127,7 @@ import UIKit
     try capture("composer-typing")
   }
   func testAssistantCardFollowsAndMovesIntoANewHomeSection() throws {
-    let app = launch()
+    let app = XCUIApplication.fixture()
     app.openBotProfile("Ranch hand")
     try capture("assistant-card")
     let follow = app.switches["followBot"]
@@ -173,7 +156,7 @@ import UIKit
     try capture("home-section")
   }
   func testAssistantCatalogAndUnsavedChangesAreProtected() throws {
-    let app = launch()
+    let app = XCUIApplication.fixture()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
     // Settings opens on its list of sections: the name is in Profile, the model in Behavior.
     app.openAssistantSettings("Ranch hand")
@@ -204,14 +187,7 @@ import UIKit
     try capture("assistant-model-catalog")
   }
   func testComputerRowReportsWhoHasControlAndDisablesWhenUnavailable() throws {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_COMPUTER_UNAVAILABLE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_TERMINAL_UNAVAILABLE"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(["COMPUTER_UNAVAILABLE", "TERMINAL_UNAVAILABLE"], home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10)); app.openSettingsFromProfileMenu()
     let row = app.revealInSettings("sharedComputer")
     XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -219,13 +195,7 @@ import UIKit
     XCTAssertFalse(row.isEnabled)
   }
   func testSettingsFailureCanRetryAfterDismissingTheError() throws {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_PREFERENCES_FAILURE"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(["PREFERENCES_FAILURE"], home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10)); app.openSettingsFromProfileMenu()
     app.switches["advancedDetails"].tapWhenReady()
     let retry = app.buttons["Retry saving settings"]
@@ -241,12 +211,7 @@ import UIKit
     try capture("settings-save-recovered")
   }
   func testMixedReplyShowsTextOnceAndToolOnlyInsideActivity() {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_MIXED_TOOL"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(["MIXED_TOOL"])
     let reply = app.staticTexts["Fixture single visible reply"]
     XCTAssertTrue(reply.waitForExistence(timeout: 10))
     XCTAssertEqual(app.staticTexts.matching(identifier: "Fixture single visible reply").count, 1)
@@ -261,12 +226,7 @@ import UIKit
   }
   func testLongToolOutputsScrollInsideCompactReceipts() throws {
     for presentation in ["simple", "advanced"] {
-      let app = XCUIApplication()
-      app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-      app.launchEnvironment["AGENT_INTERFACE_UI_LONG_TOOL"] = presentation
-      app.launch()
+      let app = XCUIApplication.fixture(values: ["LONG_TOOL": presentation])
       app.buttons["turnWork"].tapWhenReady()
       let tools = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Tool calls")).firstMatch
       XCTAssertTrue(tools.waitForExistence(timeout: 10)); tools.tap()
@@ -277,8 +237,7 @@ import UIKit
       let long = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "fixture_long")).firstMatch
       XCTAssertLessThan(long.frame.minY - short.frame.maxY, 100, "Short output must not reserve a full-height empty box")
       long.tap()
-      let beforeScroll = XCTAttachment(screenshot: app.screenshot())
-      beforeScroll.name = "Before scrolling \(presentation) tool output"; beforeScroll.lifetime = .keepAlways; add(beforeScroll)
+      attach("Before scrolling \(presentation) tool output", of: app)
       let outputs = app.scrollViews.matching(NSPredicate(format: "label BEGINSWITH %@", "Result"))
       XCTAssertTrue(outputs.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
       let output = try XCTUnwrap(outputs.allElementsBoundByIndex.last)
@@ -289,20 +248,14 @@ import UIKit
       output.swipeUp()
       XCTAssertLessThan(text.frame.minY, before, "The output itself must scroll")
       XCTAssertEqual(output.frame.minY, outer.minY, accuracy: 2, "Scrolling output must keep the receipt in place")
-      let capture = XCTAttachment(screenshot: app.screenshot())
-      capture.name = "Bounded \(presentation) tool output"; capture.lifetime = .keepAlways; add(capture)
+      attach("Bounded \(presentation) tool output", of: app)
       app.terminate()
     }
   }
   /// Like the web, a chat opens at its latest message, pages in earlier turns near the top, and
   /// the jump control returns to the end.
   func testLongChatOpensAtLatestPagesEarlierAndJumpsBack() {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_LONG_HISTORY"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(["LONG_HISTORY"])
     let latest = app.staticTexts["Fixture answer 60."]
     expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: latest)
     waitForExpectations(timeout: 10)
@@ -346,14 +299,7 @@ import UIKit
 
     // Delayed uncached open from Home, followed by cached reopens. The fixture answers Home's read-ahead
     // only once the chat opens, and every read after the delay, which outlasts a slow host's tap.
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_RICH_HISTORY"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_CONVERSATION_DELAY_MS"] = "6000"
-    app.launch()
+    let app = XCUIApplication.fixture(["RICH_HISTORY"], values: ["CONVERSATION_DELAY_MS": "6000"], home: true)
     XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 10))
     app.buttons["bot.ranch"].tapWhenReady()
     // The uncached loading placeholder must show first, or the ScrollView swap this test is about never ran.
@@ -378,7 +324,7 @@ import UIKit
     }
   }
   func testTodayAndTabletLayout() throws {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     XCTAssertTrue(app.buttons["openToday"].waitForExistence(timeout: 10))
     app.buttons["openToday"].tap()
     XCTAssertTrue(app.staticTexts["Since you were away"].waitForExistence(timeout: 10))
@@ -399,26 +345,15 @@ import UIKit
     XCUIDevice.shared.orientation = .portrait
   }
 
-  /// A launch with extra fixture switches, always on the home list.
-  private func launch(_ switches: [String]) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    for name in switches { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = "1" }
-    app.launch()
-    return app
-  }
   func testSavedSignInShowsOutageStateInsteadOfSignInControls() {
-    let app = launch(["OUTAGE"])
+    let app = XCUIApplication.fixture(["OUTAGE"], home: true)
     XCTAssertTrue(app.staticTexts["Can't reach the app right now. We'll keep trying."].waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.buttons["Try again"].exists)
     XCTAssertTrue(app.buttons["Change server"].waitForExistence(timeout: 5), "A wrong address must not strand anyone: " + app.debugDescription)
     XCTAssertFalse(app.buttons["householdSignIn"].exists)
   }
   func testHomeWithoutARuntimeShowsSetupPanelAndExplainsBlockedCreate() {
-    let app = launch(["DISCONNECTED"])
+    let app = XCUIApplication.fixture(["DISCONNECTED"], home: true)
     XCTAssertTrue(app.staticTexts["Set up your assistants"].waitForExistence(timeout: 10), app.debugDescription)
     XCTAssertTrue(app.staticTexts["Pick up with your assistants"].exists)
     XCTAssertTrue(app.buttons["Check connection"].exists)
@@ -426,7 +361,7 @@ import UIKit
     XCTAssertTrue(app.staticTexts["Assistant setup is unavailable while the server is disconnected."].waitForExistence(timeout: 5))
   }
   func testNotificationPromptAsksIosOnlyAfterEnableAndSettingsSwitchFollows() {
-    let app = launch(["PUSH"])
+    let app = XCUIApplication.fixture(["PUSH"], home: true)
     XCTAssertTrue(app.staticTexts["Enable notifications on this device?"].waitForExistence(timeout: 10), app.debugDescription)
     app.buttons["enableNotifications"].tap()
     expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.staticTexts["Enable notifications on this device?"]); waitForExpectations(timeout: 5)
@@ -444,7 +379,7 @@ import UIKit
     expectation(for: NSPredicate(format: "label CONTAINS %@", "Off"), evaluatedWith: toggle); waitForExpectations(timeout: 10)
   }
   func testNotNowHidesNotificationPromptAndSettingsCanStillEnable() {
-    let app = launch(["PUSH"])
+    let app = XCUIApplication.fixture(["PUSH"], home: true)
     XCTAssertTrue(app.buttons["notNowNotifications"].waitForExistence(timeout: 10))
     app.buttons["notNowNotifications"].tap()
     XCTAssertTrue(app.staticTexts["Enable notifications on this device?"].waitForDisappearance())
@@ -456,7 +391,7 @@ import UIKit
     XCTAssertEqual(toggle.value as? String, "0"); XCTAssertTrue(toggle.isEnabled)
   }
   func testProviderAccountsShowsCliUpdatesAndInstallsUpdate() {
-    let app = launch(["HOME"])
+    let app = XCUIApplication.fixture(home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10))
     app.openSettingsFromProfileMenu()
     app.revealInSettings("modelAccounts").tapWhenReady()
@@ -473,13 +408,7 @@ import UIKit
     XCTAssertTrue(app.staticTexts["Up to date"].firstMatch.waitForExistence(timeout: 5))
   }
   func testModelPickerFilterPillsFilterProviders() {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_MULTI_PROVIDER"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(["MULTI_PROVIDER"], home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10))
     app.openSettingsFromProfileMenu()
     let advanced = app.switches["advancedDetails"]

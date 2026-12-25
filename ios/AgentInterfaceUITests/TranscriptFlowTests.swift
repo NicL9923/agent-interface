@@ -4,22 +4,7 @@ import XCTest
 /// across unloaded history, folded work, code and tables, quoting, and holding a sent message at the top.
 @MainActor final class TranscriptFlowTests: XCTestCase {
   private func launch(_ environment: [String: String] = [:]) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    for (key, value) in environment { app.launchEnvironment[key] = value }
-    app.launch()
-    return app
-  }
-  /// Attaches a screenshot, and writes it where AGENT_INTERFACE_SCREENSHOT_DIR points.
-  private func capture(_ app: XCUIApplication, _ name: String) throws {
-    let screenshot = app.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
+    XCUIApplication.fixture(values: environment)
   }
   /// Chooses a context menu item. A menu can ignore a tap while it is still opening, so the choice
   /// is repeated only while the menu stays open.
@@ -37,7 +22,7 @@ import XCTest
   }
 
   func testDivergingDraftsCanBeComparedAndSelectedBeforeSending() throws {
-    let app = launch(["AGENT_INTERFACE_UI_DRAFT_CONFLICT": "1"])
+    let app = launch(["DRAFT_CONFLICT": "1"])
     let composer = app.textViews["messageComposer"]
     XCTAssertTrue(composer.waitForExistence(timeout: 15), app.debugDescription)
     composer.typeWhenFocused("Phone draft")
@@ -47,14 +32,14 @@ import XCTest
     compare.tapWhenReady()
     XCTAssertTrue(app.staticTexts["Phone draft"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Saved on my laptop"].exists)
-    try capture(app, "draft-comparison")
+    try capture("draft-comparison", of: app)
     app.buttons["useOtherDraft"].tapWhenReady()
     XCTAssertTrue(composer.wait(until: "value == %@", "Saved on my laptop"))
     XCTAssertTrue(app.buttons["sendMessage"].isEnabled)
   }
 
   func testATypedStopPhraseKeepsTheDraftAndSaysNothingWasSent() throws {
-    let app = launch(["AGENT_INTERFACE_UI_STOP_PHRASE": "1"])
+    let app = launch(["STOP_PHRASE": "1"])
     let composer = app.textViews["messageComposer"]
     XCTAssertTrue(composer.waitForExistence(timeout: 15), app.debugDescription)
     composer.typeWhenFocused("stop")
@@ -67,11 +52,11 @@ import XCTest
   }
 
   func testQuestionOptionsAdvanceAndSendEveryAnswer() throws {
-    let app = launch(["AGENT_INTERFACE_UI_QUESTION": "2"])
+    let app = launch(["QUESTION": "2"])
     let send = app.buttons["Send answers"]
     XCTAssertTrue(send.waitForExistence(timeout: 10))
     XCTAssertFalse(send.isEnabled)
-    try capture(app, "question-options")
+    try capture("question-options", of: app)
     let second = app.buttons["questionOption-plan-1"]
     second.tapWhenReady()
     XCTAssertTrue(second.wait(until: "isSelected == true"), "VoiceOver reads the chosen option as selected")
@@ -88,7 +73,7 @@ import XCTest
     let note = app.descendants(matching: .any).matching(identifier: "questionAnswer-note").firstMatch
     note.revealAboveComposer()
     note.typeWhenFocused("Bring gloves")
-    try capture(app, "question-answered")
+    try capture("question-answered", of: app)
     if !send.canTap { app.scrollViews["conversationTranscript"].swipeUp() }
     XCTAssertTrue(send.wait(until: "isEnabled == true"))
     send.tapWhenReady()
@@ -97,23 +82,23 @@ import XCTest
   }
 
   func testAFailedTurnRetriesAndLeavesTheDraftAlone() throws {
-    let app = launch(["AGENT_INTERFACE_UI_RETRY": "1"])
+    let app = launch(["RETRY": "1"])
     let retry = app.buttons["retryTurn"]
     XCTAssertTrue(retry.waitForExistence(timeout: 15), app.debugDescription)
     let composer = app.textViews["messageComposer"]
     composer.typeWhenFocused("Keep this draft")
     app.buttons["hideKeyboard"].tapWhenReady()
     XCTAssertTrue(composer.waitForKeyboardFocus(false))
-    try capture(app, "retry-offered")
+    try capture("retry-offered", of: app)
     retry.tapWhenReady()
     XCTAssertTrue(app.staticTexts["Retried retry-prompt: the north gate is closed and the battery reads 80%."].waitForExistence(timeout: 10))
     XCTAssertTrue(retry.waitForDisappearance(), "An answered turn offers no Retry")
     XCTAssertEqual(composer.value as? String, "Keep this draft", "Retry never touches the draft")
-    try capture(app, "retry-answered")
+    try capture("retry-answered", of: app)
   }
 
   func testARefusedRetryExplainsItselfAndPutsTheMessageBackOnRequest() throws {
-    let app = launch(["AGENT_INTERFACE_UI_RETRY": "refused"])
+    let app = launch(["RETRY": "refused"])
     let retry = app.buttons["retryTurn"]
     XCTAssertTrue(retry.waitForExistence(timeout: 15), app.debugDescription)
     let composer = app.textViews["messageComposer"]
@@ -126,13 +111,13 @@ import XCTest
     XCTAssertEqual(refused.label, "WildBots didn't take the retry. The gate service is offline.")
     XCTAssertTrue(retry.waitForDisappearance(), "A refused retry stays refused")
     XCTAssertEqual(composer.value as? String, "My note", "Nothing changes the draft by itself")
-    try capture(app, "retry-refused")
+    try capture("retry-refused", of: app)
     app.buttons["retryPutBack"].tapWhenReady()
     XCTAssertTrue(composer.wait(until: "value == %@", "My note\n\nIs the north gate closed?"), String(describing: composer.value))
   }
 
   func testFindCountsUnloadedHistoryAndOpensTheChatThere() throws {
-    let app = launch(["AGENT_INTERFACE_UI_LONG_HISTORY": "1"])
+    let app = launch(["LONG_HISTORY": "1"])
     XCTAssertTrue(app.staticTexts["Fixture answer 60."].waitForExistence(timeout: 15))
     app.openBotProfile("Ranch hand")
     app.buttons["profileFind"].tapWhenReady()
@@ -143,12 +128,12 @@ import XCTest
     let status = app.staticTexts["findStatus"]
     XCTAssertTrue(status.wait(until: "label == %@", "11 matches"), status.label)
     XCTAssertFalse(app.staticTexts["Fixture question 30"].exists, "Turn 30 is not loaded yet")
-    try capture(app, "find-merged")
+    try capture("find-merged", of: app)
     app.buttons["Next match"].tapWhenReady()
     let three = app.staticTexts["Fixture question 3"]
     XCTAssertTrue(three.waitUntilHittable(timeout: 15), "The chat reloads at the unloaded match and shows it")
     XCTAssertTrue(status.wait(until: "label == %@", "1 of 11"), status.label)
-    try capture(app, "find-opened-earlier")
+    try capture("find-opened-earlier", of: app)
     // Loaded from turn 3 on, the next match is already there.
     app.buttons["Next match"].tapWhenReady()
     XCTAssertTrue(status.wait(until: "label == %@", "2 of 11"), status.label)
@@ -156,7 +141,7 @@ import XCTest
   }
 
   func testQuietHoursExplainASkippedRunAndShowItsNextOccurrence() {
-    let app = launch(["AGENT_INTERFACE_UI_ROUTINE_RUNS": "1", "AGENT_INTERFACE_UI_SKIPPED_RUN": "1"])
+    let app = launch(["ROUTINE_RUNS": "1", "SKIPPED_RUN": "1"])
     let skipped = app.buttons["routineRun-rr-quiet"]
     XCTAssertTrue(skipped.waitForExistence(timeout: 15))
     XCTAssertTrue(skipped.label.hasPrefix("Feed inventory, Skipped"), skipped.label)
@@ -166,7 +151,7 @@ import XCTest
   }
 
   func testRoutineRunsSitAmongTurnsAndOpenToTheirOutput() throws {
-    let app = launch(["AGENT_INTERFACE_UI_ROUTINE_RUNS": "1", "AGENT_INTERFACE_UI_THEME": "light"])
+    let app = launch(["ROUTINE_RUNS": "1", "THEME": "light"])
     let valid = app.buttons["routineRun-rr-cert-2"]
     XCTAssertTrue(valid.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertTrue(app.buttons["routineRun-rr-cert-1"].exists)
@@ -178,7 +163,7 @@ import XCTest
     XCTAssertEqual(valid.value as? String, collapsed)
     XCTAssertGreaterThanOrEqual(valid.frame.height, 44)
     XCTAssertTrue(app.staticTexts["All 3 certificates are valid for at least 60 days."].exists)
-    try capture(app, "routine-runs-collapsed")
+    try capture("routine-runs-collapsed", of: app)
 
     valid.tapWhenReady()
     XCTAssertTrue(valid.wait(until: "value == %@", "Expanded"))
@@ -188,7 +173,7 @@ import XCTest
     XCTAssertTrue(app.buttons["routineRunResults"].exists)
     XCTAssertGreaterThanOrEqual(app.buttons["routineRunHide"].frame.height, 44)
     XCTAssertFalse(app.staticTexts["All 3 certificates are valid for at least 60 days."].exists, "Opened, the output replaces the preview")
-    try capture(app, "routine-runs-expanded")
+    try capture("routine-runs-expanded", of: app)
     valid.tapWhenReady()
     XCTAssertTrue(valid.wait(until: "value == %@", collapsed))
     XCTAssertTrue(app.buttons["routineRunSave"].waitForDisappearance())
@@ -205,43 +190,43 @@ import XCTest
 
     app.terminate()
     guard ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] != nil else { return }
-    let dark = launch(["AGENT_INTERFACE_UI_ROUTINE_RUNS": "1", "AGENT_INTERFACE_UI_THEME": "dark"])
+    let dark = launch(["ROUTINE_RUNS": "1", "THEME": "dark"])
     let failed = dark.buttons["routineRun-rr-cert-1"]
     XCTAssertTrue(failed.waitForExistence(timeout: 15))
     // The first run sits above the first message, so it can open under the header; bring it into view.
     let header = dark.buttons["botProfile"]
     for _ in 0..<4 where header.exists && failed.frame.minY < header.frame.maxY { dark.scrollViews["conversationTranscript"].swipeDown() }
-    try capture(dark, "routine-runs-dark-collapsed")
+    try capture("routine-runs-dark-collapsed", of: dark)
     failed.tapWhenReady()
     XCTAssertTrue(dark.buttons["routineRunSave"].waitUntilHittable())
-    try capture(dark, "routine-runs-dark-expanded")
+    try capture("routine-runs-dark-expanded", of: dark)
   }
 
   func testFinishedWorkFoldsAndCodeAndTablesOfferTheirCopies() throws {
-    let app = launch(["AGENT_INTERFACE_UI_WORK": "1"])
+    let app = launch(["WORK": "1"])
     let work = app.buttons["turnWork"]
     XCTAssertTrue(work.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertEqual(work.label, "Worked for 2m 14s · 1 tool call, 1 subagent")
     XCTAssertEqual(work.value as? String, "Collapsed")
     XCTAssertFalse(app.buttons["Tool calls"].exists, "Tool calls stay inside the fold")
     XCTAssertTrue(app.buttons["Copy code"].exists)
-    try capture(app, "work-folded")
+    try capture("work-folded", of: app)
     work.tapWhenReady()
     XCTAssertTrue(app.buttons["Tool calls"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.buttons["Subagents"].exists)
     XCTAssertTrue(work.wait(until: "value == %@", "Expanded"))
-    try capture(app, "work-expanded")
+    try capture("work-expanded", of: app)
     let cell = app.staticTexts["North"]
     for _ in 0..<4 where !cell.canTap { app.swipeUp() }
     cell.press(forDuration: 1)
     XCTAssertTrue(app.buttons["Copy as Markdown"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.buttons["Copy as CSV"].exists)
-    try capture(app, "table-copy-menu")
+    try capture("table-copy-menu", of: app)
     choose(app.buttons["Copy as CSV"])
   }
 
   func testCodeAndFigureHeaderButtonsMeetMinimumTouchTarget() {
-    let app = launch(["AGENT_INTERFACE_UI_CODE_FIGURES": "1"])
+    let app = launch(["CODE_FIGURES": "1"])
     let copyButton = app.buttons["codeCopyButton"]
     XCTAssertTrue(copyButton.waitForExistence(timeout: 15), app.debugDescription)
     for id in ["codeCopyButton", "codeWrapToggle", "codeCollapseToggle", "figureSourceToggle"] {
@@ -252,7 +237,7 @@ import XCTest
   }
 
   func testProgressLinesStayAboveTheFoldedWorkAndTheAnswer() throws {
-    let app = launch(["AGENT_INTERFACE_UI_PROGRESS": "1"])
+    let app = launch(["PROGRESS": "1"])
     let work = app.buttons["turnWork"]
     XCTAssertTrue(work.waitForExistence(timeout: 15), app.debugDescription)
     let progress = { (prefix: String) in app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch }
@@ -267,16 +252,16 @@ import XCTest
     XCTAssertLessThan(work.frame.maxY, answer.frame.minY)
     XCTAssertTrue(work.label.contains("3 tool calls"), work.label)
     XCTAssertFalse(app.buttons["Tool calls"].exists, "Tool calls stay inside the fold")
-    try capture(app, "progress-folded")
+    try capture("progress-folded", of: app)
     work.tapWhenReady()
     XCTAssertTrue(app.buttons["Tool calls"].waitForExistence(timeout: 5))
-    try capture(app, "progress-expanded")
+    try capture("progress-expanded", of: app)
   }
 
   /// Chat style is a saved setting that applies at once: Bubbles sets the answer's prose inside its
   /// bubble, Classic lays it flat at the column edge, and the choice is still there when Settings reopens.
   func testChatStyleSettingSwitchesTheTranscript() throws {
-    let app = launch(["AGENT_INTERFACE_UI_PROGRESS": "1"])
+    let app = launch(["PROGRESS": "1"])
     let answer = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "It will be")).firstMatch
     XCTAssertTrue(answer.waitForExistence(timeout: 15), app.debugDescription)
     let bubbled = answer.frame.minX
@@ -300,7 +285,7 @@ import XCTest
   /// A scheduled delivery reads as flat Markdown at the full column width, labeled at the leading edge, as on
   /// the web. Only words a person sent sit in the person's bubble at the trailing edge.
   func testAScheduledDeliveryStaysOutOfThePersonsBubble() throws {
-    let app = launch(["AGENT_INTERFACE_UI_BUBBLE_REVIEW": "1"])
+    let app = launch(["BUBBLE_REVIEW": "1"])
     let tables = app.scrollViews.matching(NSPredicate(format: "label == %@", "Table"))
     XCTAssertTrue(waitFor { tables.count == 2 }, app.debugDescription)
     let ordered = tables.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }
@@ -318,8 +303,8 @@ import XCTest
   /// what they chose last, though the change back matches what the server held before. Each save takes 15
   /// seconds here, and reopening a menu takes XCTest about 5.
   func testAChoiceChangedBackWhileItsSaveIsOutStays() throws {
-    let app = launch(["AGENT_INTERFACE_UI_PROGRESS": "1", "AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_OWN_BUBBLE": "tint",
-      "AGENT_INTERFACE_UI_PREFERENCES_DELAY_MS": "15000"])
+    let app = launch(["PROGRESS": "1", "CHAT_STYLE": "bubbles", "OWN_BUBBLE": "tint",
+      "PREFERENCES_DELAY_MS": "15000"])
     XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "It will be")).firstMatch.waitForExistence(timeout: 15), app.debugDescription)
     if !app.profileMenu.exists { app.navigationBars.buttons.firstMatch.tap() }
     app.openSettingsFromProfileMenu()
@@ -360,7 +345,7 @@ import XCTest
     let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"]!).appendingPathComponent("stream")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     for style in ["bubbles", "classic"] {
-      let app = launch(["AGENT_INTERFACE_UI_STREAM_SETTLE": "1", "AGENT_INTERFACE_UI_CHAT_STYLE": style, "AGENT_INTERFACE_UI_THEME": "light"])
+      let app = launch(["STREAM_SETTLE": "1", "CHAT_STYLE": style, "THEME": "light"])
       XCTAssertTrue(app.textViews["messageComposer"].waitForExistence(timeout: 15))
       let reply = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "Checking the gates")).firstMatch
       let last = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "I'll remind you")).firstMatch
@@ -404,64 +389,58 @@ import XCTest
   func testChatBubbleScreens() throws {
     try XCTSkipIf(ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] == nil, "Set AGENT_INTERFACE_SCREENSHOT_DIR to capture")
     func shoot(_ name: String, _ environment: [String: String], arguments: [String] = [], ready: String = "turnWork") throws {
-      let app = XCUIApplication()
-      app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-      for (key, value) in environment { app.launchEnvironment[key] = value }
-      app.launchArguments += arguments
-      app.launch()
+      let app = XCUIApplication.fixture(values: environment, arguments: arguments)
       let device = app.frame.width > 700 ? "ipad" : "iphone"
       XCTAssertTrue(app.descendants(matching: .any)[ready].waitForExistence(timeout: 15), app.debugDescription)
-      try capture(app, "\(device)-\(name)")
+      try capture("\(device)-\(name)", of: app)
       app.scrollViews["conversationTranscript"].swipeDown()
-      try capture(app, "\(device)-\(name)-start")
+      try capture("\(device)-\(name)-start", of: app)
       app.scrollViews["conversationTranscript"].swipeUp(); app.scrollViews["conversationTranscript"].swipeUp()
-      try capture(app, "\(device)-\(name)-end")
+      try capture("\(device)-\(name)-end", of: app)
       app.terminate()
     }
     // The app's own theme setting, which every simulator honors, rather than the device appearance.
     for theme in ["light", "dark"] {
       for (style, own) in [("bubbles", "tint"), ("bubbles", "solid"), ("classic", "tint"), ("classic", "solid")] {
-        try shoot("progress-\(style)-\(own)-\(theme)", ["AGENT_INTERFACE_UI_PROGRESS": "1", "AGENT_INTERFACE_UI_THEME": theme,
-          "AGENT_INTERFACE_UI_CHAT_STYLE": style, "AGENT_INTERFACE_UI_OWN_BUBBLE": own])
+        try shoot("progress-\(style)-\(own)-\(theme)", ["PROGRESS": "1", "THEME": theme,
+          "CHAT_STYLE": style, "OWN_BUBBLE": own])
       }
-      try shoot("work-bubbles-solid-\(theme)", ["AGENT_INTERFACE_UI_WORK": "1", "AGENT_INTERFACE_UI_THEME": theme,
-        "AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_OWN_BUBBLE": "solid"])
+      try shoot("work-bubbles-solid-\(theme)", ["WORK": "1", "THEME": theme,
+        "CHAT_STYLE": "bubbles", "OWN_BUBBLE": "solid"])
       // The end of the chat against the floating composer, and a list that holds a code block.
       for style in ["bubbles", "classic"] {
-        try shoot("nested-code-\(style)-\(theme)", ["AGENT_INTERFACE_UI_NESTED_CODE": "1", "AGENT_INTERFACE_UI_THEME": theme,
-          "AGENT_INTERFACE_UI_CHAT_STYLE": style], ready: "Copy code")
+        try shoot("nested-code-\(style)-\(theme)", ["NESTED_CODE": "1", "THEME": theme,
+          "CHAT_STYLE": style], ready: "Copy code")
       }
     }
-    // Review fixes: a quote in a bubble with a table after it, a scheduled delivery holding a table, and solid
+    // The crowded cases: a quote in a bubble with a table after it, a scheduled delivery holding a table, and solid
     // bubbles with Increase Contrast on and while a message is on its way.
     for theme in ["light", "dark"] {
-      try shoot("review-solid-\(theme)", ["AGENT_INTERFACE_UI_BUBBLE_REVIEW": "1", "AGENT_INTERFACE_UI_THEME": theme,
-        "AGENT_INTERFACE_UI_OWN_BUBBLE": "solid"], ready: "Which one first?")
-      try shoot("review-contrast-\(theme)", ["AGENT_INTERFACE_UI_BUBBLE_REVIEW": "1", "AGENT_INTERFACE_UI_THEME": theme,
-        "AGENT_INTERFACE_UI_OWN_BUBBLE": "solid", "AGENT_INTERFACE_UI_INCREASE_CONTRAST": "1"], ready: "Which one first?")
-      let app = launch(["AGENT_INTERFACE_UI_BUBBLE_REVIEW": "1", "AGENT_INTERFACE_UI_THEME": theme, "AGENT_INTERFACE_UI_OWN_BUBBLE": "solid",
-        "AGENT_INTERFACE_UI_SEND_HOLD": "1"])
+      try shoot("review-solid-\(theme)", ["BUBBLE_REVIEW": "1", "THEME": theme,
+        "OWN_BUBBLE": "solid"], ready: "Which one first?")
+      try shoot("review-contrast-\(theme)", ["BUBBLE_REVIEW": "1", "THEME": theme,
+        "OWN_BUBBLE": "solid", "INCREASE_CONTRAST": "1"], ready: "Which one first?")
+      let app = launch(["BUBBLE_REVIEW": "1", "THEME": theme, "OWN_BUBBLE": "solid",
+        "SEND_HOLD": "1"])
       let composer = app.textViews["messageComposer"]
       XCTAssertTrue(composer.waitForExistence(timeout: 15))
       composer.tapWhenReady()
       composer.typeText("Thanks, heading out now.")
       app.buttons["sendMessage"].tapWhenReady()
       XCTAssertTrue(app.staticTexts["Thanks, heading out now."].waitForExistence(timeout: 5))
-      try capture(app, "iphone-review-sending-\(theme)")
+      try capture("iphone-review-sending-\(theme)", of: app)
       app.terminate()
     }
-    try shoot("progress-bubbles-accessibility-xl", ["AGENT_INTERFACE_UI_PROGRESS": "1"],
+    try shoot("progress-bubbles-accessibility-xl", ["PROGRESS": "1"],
       arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
   }
 
   func testAdvancedWorkKeepsReasoningInsideTheFold() throws {
-    let app = launch(["AGENT_INTERFACE_UI_WORK": "1", "AGENT_INTERFACE_UI_WORK_PRESENTATION": "advanced"])
+    let app = launch(["WORK": "1", "WORK_PRESENTATION": "advanced"])
     let work = app.buttons["turnWork"]
     XCTAssertTrue(work.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertFalse(app.buttons["Reasoning"].exists, "Reasoning folds with the rest of the work")
-    try capture(app, "work-advanced")
+    try capture("work-advanced", of: app)
     work.tapWhenReady()
     app.buttons["Reasoning"].tapWhenReady()
     XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "The gate log shows a low battery.")).firstMatch
@@ -470,13 +449,13 @@ import XCTest
   }
 
   func testTheRunningTurnShowsOneLiveRowBesideTheAvatar() throws {
-    let app = launch(["AGENT_INTERFACE_UI_LIVE_ACTIVITY": "1"])
+    let app = launch(["LIVE_ACTIVITY": "1"])
     XCTAssertTrue(app.staticTexts["Ranch hand is checking the latest forecast..."].waitForExistence(timeout: 15))
     XCTAssertTrue(app.staticTexts["liveReceipt"].waitForExistence(timeout: 5))
     XCTAssertEqual(app.staticTexts["liveReasoning"].label, "Fixture exposed reasoning: current weather needs a fresh forecast.")
     XCTAssertFalse(app.buttons["Tool calls"].exists, "The running turn's tool calls stay in its fold")
     XCTAssertFalse(app.buttons["retryTurn"].exists, "Work in progress offers no Retry")
-    try capture(app, "working-live")
+    try capture("working-live", of: app)
   }
 
   func testQuoteInReplyAddsTheReplyToTheDraft() throws {
@@ -486,7 +465,7 @@ import XCTest
     app.staticTexts["Your household assistant"].press(forDuration: 1)
     choose(app.buttons["Quote in reply"])
     XCTAssertTrue(composer.wait(until: "value BEGINSWITH %@", "> # Your household assistant\n>\n> I can help"), String(describing: composer.value))
-    try capture(app, "quote-in-draft")
+    try capture("quote-in-draft", of: app)
   }
 
   /// The edit menu's item: a menu item on iPhone, a button in some iOS releases' compact menu.
@@ -506,7 +485,7 @@ import XCTest
     text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 30, dy: 30)).doubleTap()
     let copy = editMenuItem(app, "Copy")
     XCTAssertTrue(copy.waitForExistence(timeout: 5), app.debugDescription)
-    try capture(app, "select-text")
+    try capture("select-text", of: app)
     copy.tap()
     app.navigationBars["Select text"].buttons["Done"].tapWhenReady()
     XCTAssertTrue(text.waitForDisappearance(timeout: 5))
@@ -520,7 +499,7 @@ import XCTest
   }
 
   func testASentMessageStaysNearTheTopWhileItsReplyGrows() throws {
-    let app = launch(["AGENT_INTERFACE_UI_LONG_HISTORY": "1"])
+    let app = launch(["LONG_HISTORY": "1"])
     XCTAssertTrue(app.staticTexts["Fixture answer 60."].waitForExistence(timeout: 15))
     let composer = app.textViews["messageComposer"]
     composer.typeWhenFocused("Anchor this message")
@@ -532,7 +511,7 @@ import XCTest
     XCTAssertTrue(waitFor { sent.hasFrame && sent.frame.minY < transcript.frame.minY + transcript.frame.height * 0.3 },
       "The sent message sits near the top: \(sent.frame) in \(transcript.frame)")
     XCTAssertFalse(app.buttons["Jump to latest"].exists, "Nothing is below it to jump to")
-    try capture(app, "send-anchored")
+    try capture("send-anchored", of: app)
     // Reading back stops following and lets go of the sent message: the reader stays where they went.
     transcript.swipeDown()
     XCTAssertTrue(app.buttons["Jump to latest"].waitForExistence(timeout: 5))
@@ -550,7 +529,7 @@ import XCTest
   /// keyboard leaving afterwards grows the room below the sent message, and that must not pull them
   /// back to it.
   func testADraggedAwayReaderStaysWhereTheyWentAsTheKeyboardDrops() throws {
-    let app = launch(["AGENT_INTERFACE_UI_LONG_HISTORY": "1"])
+    let app = launch(["LONG_HISTORY": "1"])
     XCTAssertTrue(app.staticTexts["Fixture answer 60."].waitForExistence(timeout: 15))
     let composer = app.textViews["messageComposer"]
     composer.typeWhenFocused("Keep my place")
@@ -575,7 +554,7 @@ import XCTest
   /// screen, as the web does at the true end: the reply's last line shows above the message box, with
   /// no "new message" pill.
   func testAShortChatPulledDownFollowsAReplyTallerThanTheScreen() throws {
-    let app = launch(["AGENT_INTERFACE_UI_STREAM_SETTLE": "short"])
+    let app = launch(["STREAM_SETTLE": "short"])
     let ask = app.staticTexts["How did the gates do overnight?"]
     XCTAssertTrue(ask.waitForExistence(timeout: 15))
     let transcript = app.scrollViews["conversationTranscript"]

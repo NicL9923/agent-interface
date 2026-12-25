@@ -2,12 +2,7 @@ import XCTest
 
 @MainActor final class ExperienceFlowTests: XCTestCase {
   func testInlineHtmlRunsLocalControlsAndResets() {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_INLINE_UI"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launch()
+    let app = XCUIApplication.fixture(["INLINE_UI"])
     let compare = app.webViews.buttons["Compare supply"]
     // A web view's first load on CI's simulator can take well over 15 seconds.
     XCTAssertTrue(compare.waitForExistence(timeout: 40), app.debugDescription)
@@ -15,26 +10,19 @@ import XCTest
     compare.waitForStableFrame()
     compare.tapWhenReady()
     XCTAssertTrue(app.webViews.staticTexts["40 days"].waitForExistence(timeout: 5))
-    capture(app, name: "Native inline UI expanded")
+    attach("Native inline UI expanded", of: app)
     app.buttons["Reset view"].tap()
     XCTAssertTrue(app.webViews.staticTexts["24 days"].waitForExistence(timeout: 5))
   }
   private func launch(review: Bool = false, decisions: Bool = false, retryChecklist: Bool = false) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_EXPERIENCE"] = "1"
-    if retryChecklist { app.launchEnvironment["AGENT_INTERFACE_UI_CHECKLIST_RETRY"] = "1" }
-    if decisions { app.launchEnvironment["AGENT_INTERFACE_UI_DECISIONS"] = "1" }
-    if review { app.launchEnvironment["AGENT_INTERFACE_UI_TODAY_REVIEW"] = "1" }
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launch(); return app
+    var switches = ["EXPERIENCE"]
+    if retryChecklist { switches.append("CHECKLIST_RETRY") }
+    if decisions { switches.append("DECISIONS") }
+    if review { switches.append("TODAY_REVIEW") }
+    return XCUIApplication.fixture(switches)
   }
   private func tab(_ name: String, app: XCUIApplication) {
     app.selectSettingsTab(name)
-  }
-  private func capture(_ app: XCUIApplication, name: String) {
-    let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
   }
   func testChecklistRetainsBothChangesWhenTheFirstWriteFails() {
     let app = launch(retryChecklist: true)
@@ -59,7 +47,7 @@ import XCTest
     milk.tap(); XCTAssertTrue(milk.waitForExistence(timeout: 5));
     let checked = NSPredicate(format: "value == %@", "Checked")
     expectation(for: checked, evaluatedWith: milk); waitForExpectations(timeout: 5)
-    capture(app, name: "Native interactive checklist")
+    attach("Native interactive checklist", of: app)
     app.openAssistantSettings("Ranch hand"); tab("Memory", app: app)
     XCTAssertTrue(app.staticTexts["What this assistant remembers"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Assistant: default")).firstMatch.exists)
@@ -77,7 +65,7 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Saved."].waitForExistence(timeout: 5))
     XCTAssertTrue(fact.exists); XCTAssertFalse(app.buttons["memoryDiscard.memory"].exists)
     XCTAssertFalse(app.staticTexts["Nothing saved here yet. Add a fact you want this profile to remember."].exists)
-    capture(app, name: "Native profile memory")
+    attach("Native profile memory", of: app)
     tab("Routines", app: app)
     app.buttons["routineTemplate.meals"].tapWhenReady()
     let form = app.collectionViews["routineEditorForm"]
@@ -91,7 +79,7 @@ import XCTest
     XCTAssertTrue(app.buttons["Enable weekly routine"].wait(until: "enabled == true"))
     XCTAssertTrue(form.staticTexts["Next runs"].waitForExistence(timeout: 5))
     form.swipeUp()
-    capture(app, name: "Native routine timezone preview")
+    attach("Native routine timezone preview", of: app)
   }
   func testClearingFilterRestoresMemoryAndKeepsNewDraftVisible() {
     let app = launch()
@@ -248,12 +236,12 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Fixture routine completed"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.buttons["refreshToday"].exists)
     XCTAssertTrue(app.staticTexts["Your assistants, at a glance"].exists)
-    capture(app, name: "Native Today overview")
+    attach("Native Today overview", of: app)
     app.buttons["today.event.fixture-completed"].tap()
     XCTAssertTrue(app.buttons["Record voice"].waitForExistence(timeout: 5)); app.buttons["Record voice"].tap()
     let stop = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop recording")).firstMatch
     XCTAssertTrue(stop.waitForExistence(timeout: 5)); XCTAssertTrue(app.buttons["Cancel voice"].exists)
-    capture(app, name: "Native voice recording")
+    attach("Native voice recording", of: app)
     stop.tap()
     // As on the web, stopping transcribes at once and the text joins the draft, with no review step.
     XCTAssertTrue(app.staticTexts["Added to your draft. Review it before sending."].waitForExistence(timeout: 5))
@@ -275,7 +263,7 @@ import XCTest
     XCTAssertTrue(message("Run completed. Fixture first run completed").waitForExistence(timeout: 5))
     app.buttons["Run now"].tap()
     XCTAssertTrue(message("Fixture second run uses a fresh request ID").waitForExistence(timeout: 5))
-    capture(app, name: "Native routine trial recovery")
+    attach("Native routine trial recovery", of: app)
   }
 
   func testListenToReplyPlaysServerAudioWithAnExplicitStop() {
@@ -283,10 +271,10 @@ import XCTest
     // Each reply carries its own speaker button, so the one nearest the composer is the latest reply's.
     let listen = app.buttons.matching(identifier: "listenToReply")
     XCTAssertTrue(listen.firstMatch.waitForExistence(timeout: 10))
-    capture(app, name: "Native reply action row")
+    attach("Native reply action row", of: app)
     listen.element(boundBy: listen.count - 1).tapWhenReady()
     XCTAssertTrue(app.buttons["Stop speaking"].waitForExistence(timeout: 3))
-    capture(app, name: "Native reply speaking")
+    attach("Native reply speaking", of: app)
     app.buttons["Stop speaking"].tapWhenReady()
     XCTAssertTrue(app.buttons["Listen to reply"].firstMatch.waitForExistence(timeout: 3))
   }
@@ -296,7 +284,7 @@ import XCTest
     app.openAssistantSettings("Ranch hand"); tab("Routines", app: app)
     app.buttons["View results"].firstMatch.tapWhenReady()
     XCTAssertTrue(app.staticTexts["Fixture saved routine output: the pasture gate is closed."].waitForExistence(timeout: 5))
-    capture(app, name: "Native routine saved output")
+    attach("Native routine saved output", of: app)
     app.terminate(); app = launch()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10))
     if !app.buttons["newMenu"].canTap { app.navigationBars.buttons.firstMatch.tap() }
@@ -317,7 +305,7 @@ import XCTest
     XCTAssertTrue(composer.waitForExistence(timeout: 5), app.debugDescription); composer.typeWhenFocused("Check the gate together")
     app.buttons["Send to group"].tap()
     XCTAssertTrue(app.staticTexts["Check the gate together"].waitForExistence(timeout: 5))
-    capture(app, name: "Native group discussion")
+    attach("Native group discussion", of: app)
   }
 
   func testTodayAcknowledgesEachReturnedPageWithoutDroppingLateImports() {
@@ -335,7 +323,7 @@ import XCTest
     app.collectionViews["todayOverview"].swipeUp(); marker.tap()
     XCTAssertTrue(app.staticTexts["Fixture late imported completion"].waitForExistence(timeout: 5))
     XCTAssertTrue(marker.wait(until: "label == %@", "Mark caught up"), marker.label)
-    capture(app, name: "Native Today preserves late imported event")
+    attach("Native Today preserves late imported event", of: app)
     marker.tap()
     let cleared = NSPredicate(format: "exists == false")
     expectation(for: cleared, evaluatedWith: app.staticTexts["Fixture late imported completion"])
