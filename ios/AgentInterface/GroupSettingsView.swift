@@ -22,6 +22,7 @@ struct GroupSettingsView: View {
   @State private var selectedIds: [String]
   @State private var sharing: GroupRosterReview?
   @State private var confirmArchive = false
+  @State private var confirmDiscard = false
   @State private var busy = false
   @State private var error: String?
   init(
@@ -72,6 +73,12 @@ struct GroupSettingsView: View {
     GroupRosterReview(current: currentIds, proposed: selectedIds, bots: bots)
   }
   private var rosterChanged: Bool { Set(currentIds) != Set(selectedIds) }
+  private var dirty: Bool {
+    nameChanged || roundsChanged || rosterChanged
+      || purpose != context.purpose
+      || notes != context.notes
+      || lead != Self.initialLead(context, members: members)
+  }
   private func memberID(_ id: String) -> String {
     members.first { $0.profile == id }?.member_id ?? id
   }
@@ -151,7 +158,11 @@ struct GroupSettingsView: View {
     .disabled(busy)
     // Bind both the roster and draft notes to the audience shown when editing began.
     .onAppear { if editingBots == nil { editingBots = bots } }
-    .interactiveDismissDisabled(busy)
+    .interactiveDismissDisabled(dirty || busy)
+    .confirmationDialog("Discard your unsaved changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+      Button("Discard changes", role: .destructive) { dismiss() }
+      Button("Keep editing", role: .cancel) {}
+    }
     .alert("Share \(displayName)?", isPresented: Binding(get: { sharing != nil }, set: { if !$0 { sharing = nil } }), presenting: sharing) { reviewed in
       Button("Keep private", role: .cancel) {}.keyboardShortcut(.defaultAction)
       Button("Share conversation", role: .destructive) { Task { await save(confirmed: reviewed) } }
@@ -166,7 +177,11 @@ struct GroupSettingsView: View {
     }
     .navigationTitle("Group settings").navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
+      ToolbarItem(placement: .cancellationAction) {
+        Button("Cancel") {
+          if dirty { confirmDiscard = true } else { dismiss() }
+        }.disabled(busy)
+      }
       ToolbarItem(placement: .confirmationAction) {
         Button(busy ? "Saving…" : "Save") {
           if let review, review.widensAccess { sharing = review }

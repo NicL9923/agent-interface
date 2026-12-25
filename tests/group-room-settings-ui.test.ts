@@ -4,6 +4,7 @@ import type { Root } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import { api, write } from "../src/client-api";
 import { GroupRoomView } from "../src/components/GroupChats";
+import { ChannelCreateDialog } from "../src/components/ChannelCreateDialog";
 import { defaultPreferences, type Bootstrap } from "../src/shared/types";
 import type { GroupState } from "../src/shared/collaboration";
 import { click, mountRoot, typeInto } from "./ui-harness";
@@ -349,4 +350,123 @@ it("keeps a private roster edit unsaved until the household history warning is c
     "/groups/room/context",
     "/groups/room/context",
   ]);
+});
+
+it("asks before discarding unsaved edits in Group settings on Escape, Close, and Cancel, and closes immediately when unchanged", async () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  await render();
+  await click("Group settings");
+  // Unchanged form closes immediately.
+  await click("Cancel");
+  expect(container.querySelector("dialog")).toBeNull();
+
+  // Reopen, edit notes, and test Close, Cancel, and Escape.
+  await click("Group settings");
+  const notes = container.querySelector<HTMLTextAreaElement>("dialog textarea")!;
+  await typeInto(notes, "Important gate notes");
+
+  // Close button asks before discarding.
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('dialog button[aria-label="Close"]')!.click();
+  });
+  expect(container.querySelector("dialog")).not.toBeNull();
+  expect(container.querySelector("dialog")!.textContent).toContain("Discard your unsaved changes?");
+  expect(document.activeElement?.textContent).toBe("Keep editing");
+  await click("Keep editing");
+  expect(container.querySelector<HTMLTextAreaElement>("dialog textarea")!.value).toBe(
+    "Important gate notes",
+  );
+
+  // Cancel button asks before discarding.
+  await click("Cancel");
+  expect(container.querySelector("dialog")!.textContent).toContain("Discard your unsaved changes?");
+  await click("Keep editing");
+  expect(container.querySelector<HTMLTextAreaElement>("dialog textarea")!.value).toBe(
+    "Important gate notes",
+  );
+
+  // Escape (cancel event) asks before discarding.
+  const dialog = container.querySelector<HTMLDialogElement>("dialog")!;
+  let defaultPrevented = false;
+  await act(async () => {
+    const cancel = new Event("cancel", { cancelable: true });
+    dialog.dispatchEvent(cancel);
+    defaultPrevented = cancel.defaultPrevented;
+  });
+  expect(defaultPrevented).toBe(true);
+  expect(container.querySelector("dialog")!.textContent).toContain("Discard your unsaved changes?");
+
+  await click("Discard changes");
+  expect(container.querySelector("dialog")).toBeNull();
+});
+
+it("asks before discarding typed text in ChannelCreateDialog on Escape, Close, and Cancel, and closes immediately when unchanged", async () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  const main = {
+    id: "ranch",
+    name: "Ranch hand",
+    model: "m",
+    shared: true,
+    activity: "idle" as const,
+  };
+  const onClose = vi.fn();
+  await act(async () =>
+    root.render(
+      createElement(ChannelCreateDialog, {
+        main,
+        onClose,
+        onCreated: vi.fn(),
+      }),
+    ),
+  );
+  // Unchanged dialog closes immediately.
+  await click("Cancel");
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  onClose.mockClear();
+  const topic = container.querySelector<HTMLInputElement>("dialog input")!;
+  await typeInto(topic, "Barn repairs");
+
+  // Close button asks.
+  await act(async () => {
+    container
+      .querySelector<HTMLButtonElement>('dialog button[aria-label="Close channel creator"]')!
+      .click();
+  });
+  expect(onClose).not.toHaveBeenCalled();
+  expect(container.querySelector("dialog")!.textContent).toContain("Discard your unsaved changes?");
+  expect(document.activeElement?.textContent).toBe("Keep editing");
+  await click("Keep editing");
+  expect(container.querySelector<HTMLInputElement>("dialog input")!.value).toBe("Barn repairs");
+
+  // Cancel button asks.
+  await click("Cancel");
+  expect(onClose).not.toHaveBeenCalled();
+  expect(container.querySelector("dialog")!.textContent).toContain("Discard your unsaved changes?");
+  await click("Keep editing");
+
+  // Escape asks.
+  const dialog = container.querySelector<HTMLDialogElement>("dialog")!;
+  let defaultPrevented = false;
+  await act(async () => {
+    const cancel = new Event("cancel", { cancelable: true });
+    dialog.dispatchEvent(cancel);
+    defaultPrevented = cancel.defaultPrevented;
+  });
+  expect(defaultPrevented).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(container.querySelector("dialog")!.textContent).toContain("Discard your unsaved changes?");
+
+  await click("Discard changes");
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

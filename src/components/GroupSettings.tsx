@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { Dialog } from "./ui/dialog";
@@ -66,12 +66,15 @@ export function GroupSettings({
   const [purpose, setPurpose] = useState(context.purpose);
   const [notes, setNotes] = useState(context.notes);
   // A lead who has left the room is no choice at all.
-  const [lead, setLead] = useState(
+  const initialLead =
     context.routing === "lead" &&
-      members.some((member) => member.member_id === context.lead_member_id)
+    members.some((member) => member.member_id === context.lead_member_id)
       ? context.lead_member_id
-      : "",
-  );
+      : "";
+  const [lead, setLead] = useState(initialLead);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const choosableBots = editingBots.filter((bot) => !isReservedGroupHandle(bot.id));
   const effectiveMembers = memberIds.map((id) => {
     const existing = members.find((member) => member.profile === id);
@@ -88,6 +91,20 @@ export function GroupSettings({
   const rosterChanged = !sameGroupMembers(memberIds, initialMemberIds);
   const roomMetaChanged =
     roomName.trim() !== name.trim() || maxRounds !== initialMaxRounds || rosterChanged;
+  const unsaved =
+    roomMetaChanged ||
+    purpose !== context.purpose ||
+    notes !== context.notes ||
+    lead !== initialLead;
+  const showingConfirmDiscard = confirmDiscard && unsaved;
+  useEffect(() => {
+    if (showingConfirmDiscard) keepEditing.current?.focus();
+  }, [showingConfirmDiscard]);
+  const requestClose = () => {
+    if (busy) return;
+    if (unsaved) setConfirmDiscard(true);
+    else onClose();
+  };
   const lookup = (id: string) => editingBots.find((bot) => bot.id === id);
   const currentAudience = groupAudience(initialMemberIds, lookup);
   const proposedAudience = groupAudience(memberIds, lookup);
@@ -164,14 +181,32 @@ export function GroupSettings({
   };
   return (
     <Dialog
+      ref={dialog}
       className="settings-sheet group-create-sheet"
       aria-labelledby={titleId}
       initialFocus="input"
-      onCancel={onClose}
-      onClose={onClose}
+      onCancel={(event) => {
+        if (busy) {
+          event.preventDefault();
+          return;
+        }
+        if (!unsaved) return onClose();
+        event.preventDefault();
+        setConfirmDiscard(true);
+      }}
+      onClose={() => {
+        if (dialog.current?.open) return;
+        if (busy) {
+          dialog.current?.showModal();
+          return;
+        }
+        if (!unsaved) return onClose();
+        dialog.current?.showModal();
+        setConfirmDiscard(true);
+      }}
     >
       <header className="sheet-header">
-        <Button className="sheet-close" aria-label="Close" onClick={onClose}>
+        <Button className="sheet-close" aria-label="Close" onClick={requestClose}>
           <Icon name="close" />
         </Button>
         <h2 id={titleId}>Group settings</h2>
@@ -183,6 +218,19 @@ export function GroupSettings({
           void save();
         }}
       >
+        {showingConfirmDiscard && (
+          <div className="capability-note" role="alert">
+            <p>Discard your unsaved changes?</p>
+            <div className="actions">
+              <Button type="button" className="danger" onClick={onClose}>
+                Discard changes
+              </Button>
+              <Button type="button" ref={keepEditing} onClick={() => setConfirmDiscard(false)}>
+                Keep editing
+              </Button>
+            </div>
+          </div>
+        )}
         <p className="muted">
           Every assistant in {roomName || name} reads these from the next message on.
         </p>
@@ -321,7 +369,7 @@ export function GroupSettings({
                 Archive group
               </button>
             ))}
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={busy} onClick={requestClose}>
             Cancel
           </button>
           <button

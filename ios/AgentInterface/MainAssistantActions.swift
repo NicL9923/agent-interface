@@ -179,6 +179,10 @@ private struct MainActionEditor: View {
     return draft.checkingDelivery ? "Check delivery" : "Triage with \(main.name)"
   }
   private var voicePending: Bool { voice.state != .idle || voice.recording != nil }
+  private var unsavedChannel: Bool {
+    action == .channel && (!JS.trim(topic).isEmpty || !JS.trim(focus).isEmpty)
+  }
+  @State private var confirmDiscard = false
   private var canSubmit: Bool {
     guard available, !busy else { return false }
     if action == .channel { return channel != nil }
@@ -206,11 +210,17 @@ private struct MainActionEditor: View {
       .navigationTitle(action == .capture ? "Brain dump" : "New topic channel").navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") { dismiss() }.disabled(busy || voicePending).accessibilityIdentifier("cancelMainAction")
+          Button("Cancel") {
+            if unsavedChannel { confirmDiscard = true } else { dismiss() }
+          }.disabled(busy || voicePending).accessibilityIdentifier("cancelMainAction")
         }
       }
     }
-    .interactiveDismissDisabled(busy || voicePending)
+    .interactiveDismissDisabled(busy || voicePending || unsavedChannel)
+    .confirmationDialog("Discard your unsaved changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+      Button("Discard changes", role: .destructive) { dismiss() }
+      Button("Keep editing", role: .cancel) {}
+    }
     .onAppear { [store] in
       focused = true
       guard action == .capture else { return }
