@@ -416,11 +416,14 @@ extension AppStore {
 
   /// Read account-scoped records once when the sign-out sheet opens, including chats off screen.
   func hasLocalSignOutWork() -> Bool {
-    guard let draftPrefix = key(.draft, ""), let formPrefix = key(.formReply, "") else { return false }
+    guard let draftPrefix = key(.draft, ""), let formPrefix = key(.formReply, ""),
+      let secondaryPrefix = key(.secondaryDraft, "") else { return false }
     for name in UserDefaults.standard.dictionaryRepresentation().keys {
       if name.hasPrefix(draftPrefix), let saved: Draft = read(name), saved.dirty == true || saved.otherDraft != nil { return true }
       if name.hasPrefix(formPrefix), let form: SavedFormReply = read(name), form.elsewhere != true,
         form.state == "editing" || form.state == "checking" { return true }
+      if name.hasPrefix(secondaryPrefix), let saved: SecondaryChatDraftState = read(name),
+        !saved.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saved.pending != nil { return true }
     }
     return false
   }
@@ -464,8 +467,10 @@ extension AppStore {
         }
       }
       guard self.api === api else { return false }
+      let leavingScope = scope
       clearOfflineLibrary()
       clearNotificationPrefetch()
+      SecondaryChatModel.clearAll(forScope: leavingScope)
       try? SecureToken.save(nil, host: api.baseURL.absoluteString)
       UserDefaults.standard.removeObject(forKey: DeviceDefaults.signedInScope)
       replaceClient(token: nil)
@@ -485,8 +490,10 @@ extension AppStore {
   /// notification extension fetched for it, keeps the open draft on this device under that account's name, hands the server a new client signed in with `nextToken`,
   /// then clears what the account owns.
   func leaveAccount(nextToken: String?) {
+    let leavingScope = scope
     clearOfflineLibrary()
     clearNotificationPrefetch()
+    SecondaryChatModel.clearAll(forScope: leavingScope)
     persistDraft()
     replaceClient(token: nextToken)
     resetAccountContent()

@@ -1224,6 +1224,124 @@ import os
     store.suspend()
   }
 
+  func testSecondaryChatPersistsDraftAndPendingAcrossRebuild() async throws {
+    let submissionState = OSAllocatedUnfairLock(initialState: (admitted: false, checks: 0))
+    let server = FakeServer { request in
+      if request.httpMethod == "POST" {
+        return .init(status: 503, body: #"{"error":"unavailable"}"#)
+      }
+      if request.url?.path.hasPrefix("/api/submissions/") == true {
+        let reqId = request.url?.lastPathComponent ?? ""
+        let admitted = submissionState.withLock { state -> Bool in
+          state.checks += 1
+          return state.admitted
+        }
+        if admitted {
+          return .init(body: #"{"requestId":"\#(reqId)","status":"accepted","turn":"started"}"#)
+        }
+        return .init(body: #"{"requestId":"\#(reqId)","status":"uncertain"}"#)
+      }
+      return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"approvals":[],"attention":[],"files":[]}"#)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = server.api(token: "tok")
+    store.bootstrap = try sampleBootstrap()
+    let scope = try XCTUnwrap(store.scope)
+    defer {
+      store.suspend()
+      SecondaryChatModel.clearAll(forScope: scope)
+      FakeExchange.remove(host: server.origin.host!)
+    }
+
+    let first = SecondaryChatModel(botId: "kitchen")
+    first.draftSaveDelay = .milliseconds(20)
+    await first.load(using: store)
+    first.draft = "Unsent secondary note"
+    try await Task.sleep(for: .milliseconds(100))
+
+    // Main window draft key stays untouched; secondary uses its own scoped key.
+    XCTAssertNil(UserDefaults.standard.data(forKey: try XCTUnwrap(store.key(.draft, "kitchen"))))
+    XCTAssertTrue(store.hasLocalSignOutWork())
+
+    let rebuilt = SecondaryChatModel(botId: "kitchen")
+    await rebuilt.load(using: store)
+    XCTAssertEqual(rebuilt.draft, "Unsent secondary note")
+
+    // Drop a send response and rebuild: the original pending request ID survives and reconciles.
+    await rebuilt.send(using: store)
+    let requestId = try XCTUnwrap(rebuilt.pending?.requestId)
+    let afterCrash = SecondaryChatModel(botId: "kitchen")
+    await afterCrash.load(using: store)
+    XCTAssertEqual(afterCrash.pending?.requestId, requestId)
+
+    // Discard checks the server first: when the server already admitted it, no draft text returns.
+    submissionState.withLock { $0.admitted = true }
+    await afterCrash.discardPending(using: store)
+    XCTAssertNil(afterCrash.pending)
+    XCTAssertEqual(afterCrash.draft, "")
+    XCTAssertNil(UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")))
+    XCTAssertGreaterThanOrEqual(submissionState.withLock { $0.checks }, 1)
+
+    // Account change clears all secondary keys for the previous scope.
+    afterCrash.draft = "Another note"
+    afterCrash.flushDraftSave()
+    XCTAssertNotNil(UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")))
+    store.leaveAccount(nextToken: "tok2")
+    XCTAssertNil(UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")))
+  }
+
+  func testSecondaryChatStreamsChangesAndAvoidsPollingDuringIdleMinute() async throws {
+    let server = NativeMockServer()
+    server.addFamilyBot()
+    server.serveEventStreams()
+    let store = AppStore(host: server.origin.absoluteString, widgetSnapshotURL: nil, hydrateBootSnapshot: false)
+    store.api = FakeExchange.client(for: server, token: "synthetic-native-session")
+    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: server.bootstrapData())
+    defer {
+      store.suspend()
+      FakeExchange.remove(host: server.origin.host!)
+    }
+
+    var time = ContinuousClock.now
+    let model = SecondaryChatModel(botId: "bot")
+    model.now = { time }
+    let pauses = HeldPauses()
+    model.sleep = { delay in
+      try await pauses.pause(delay)
+    }
+
+    let loop = Task { await model.runLoop(using: store) { true } }
+    defer { loop.cancel() }
+
+    // Wait for initial load and live conversation stream to connect.
+    try await until { server.conversationStreams.count == 1 && server.conversationQueries.count == 1 && pauses.waiting == 1 }
+    server.sendLive("ping", raw: "10")
+    try await until { model.streamingChanges }
+    let readsAfterOpen = server.conversationQueries.count
+
+    // Advance across an idle minute while stream stays alive with pings: zero extra conversation reads.
+    for _ in 0..<6 {
+      time += .seconds(10)
+      server.sendLive("ping", raw: "10")
+    }
+    XCTAssertEqual(server.conversationQueries.count, readsAfterOpen, "Idle minute over a live stream must not poll conversation")
+    XCTAssertEqual(model.nextPollInterval, .seconds(120), "Live stream uses 2-minute fallback interval")
+
+    // A stream change notice triggers an immediate refresh.
+    server.notifyChange()
+    try await until { server.conversationQueries.count == readsAfterOpen + 1 }
+
+    // Without a live stream, idle conversations fall back to 30 seconds rather than 5 seconds.
+    server.conversationStreams.last?.endStream()
+    try await until { !model.streamingChanges }
+    XCTAssertEqual(model.nextPollInterval, .seconds(30))
+
+    loop.cancel()
+    pauses.release()
+    await loop.value
+  }
+
   func testSecondaryFileOpenRelayPreservesIdentityAndForwardsAfterRefill() {
     let relay = SecondaryFileOpenRelay()
     let copy = relay

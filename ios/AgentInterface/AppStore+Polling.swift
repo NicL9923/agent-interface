@@ -46,6 +46,32 @@ enum SSESupport {
   }
 }
 
+/// Parses SSE `event:` / `data:` lines shared by household, main-chat, and secondary-window streams.
+struct SSEFrameParser {
+  private(set) var event = ""
+
+  enum Frame: Equatable {
+    case ping(seconds: Int?)
+    case data(event: String, payload: String, rawLine: String)
+  }
+
+  mutating func feed(_ line: String) -> Frame? {
+    if line.hasPrefix("event:") {
+      event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+      return nil
+    }
+    guard line.hasPrefix("data:") else { return nil }
+    let currentEvent = event
+    event = ""
+    let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+    if currentEvent == "ping" || line == "data: ping" {
+      let seconds = Int(payload).flatMap { (1...60).contains($0) ? $0 : nil }
+      return .ping(seconds: seconds)
+    }
+    return .data(event: currentEvent, payload: payload, rawLine: line)
+  }
+}
+
 /// Cancels a hung SSE stream task when no bytes/frames arrive within the silence timeout.
 /// Updates `lastHeardAt` cheaply on every line without rescheduling the timer on busy streams.
 @MainActor final class SSESilenceWatchdog {
@@ -445,7 +471,7 @@ extension AppStore {
           if isReconnect || !recentBootstrap {
             self.requestBootstrapRefresh()
           }
-          var event = ""
+          var parser = SSEFrameParser()
           for try await line in stream.lines {
             guard !Task.isCancelled, self.api === api else {
               stream.task.cancel()
@@ -455,38 +481,36 @@ extension AppStore {
             rosterHeardAt = heardAt
             self.rosterStreamHeardAt = heardAt
             watchdog.heard()
-            if line.hasPrefix("event:") {
-              event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-            } else if line.hasPrefix("data:") {
-              let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-              if event == "ping" || line == "data: ping" {
-                if let seconds = Int(payload), (1...60).contains(seconds) {
-                  rosterPingInterval = .seconds(seconds)
-                  watchdog.updateTimeout(SSESupport.silenceTimeout(pingInterval: rosterPingInterval))
-                }
-              } else if event == "state" {
+            guard let frame = parser.feed(line) else { continue }
+            switch frame {
+            case .ping(let seconds):
+              if let seconds {
+                rosterPingInterval = .seconds(seconds)
+                watchdog.updateTimeout(SSESupport.silenceTimeout(pingInterval: rosterPingInterval))
+              }
+            case .data(let event, let payload, let rawLine):
+              if event == "state" {
                 if let data = payload.data(using: .utf8),
                   let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let digest = object["rosterDigest"] as? String
                 {
                   self.lastRosterDigest = digest
                 }
-              } else if line == "data: roster" {
+              } else if rawLine == "data: roster" {
                 self.requestBootstrapRefresh()
-              } else if line == "data: groups" {
+              } else if rawLine == "data: groups" {
                 self.groupNoticeScope = self.scope
                 self.requestGroupsRefresh()
               }
-              event = ""
-              self.rosterStreamLive = true
-              if !recovered, SSESupport.shouldResetFailures(
-                openedAt: openedAt,
-                now: rosterHeardAt,
-                pingInterval: rosterPingInterval
-              ) {
-                recovered = true
-                failures = 0
-              }
+            }
+            self.rosterStreamLive = true
+            if !recovered, SSESupport.shouldResetFailures(
+              openedAt: openedAt,
+              now: rosterHeardAt,
+              pingInterval: rosterPingInterval
+            ) {
+              recovered = true
+              failures = 0
             }
           }
         } catch {}
@@ -582,7 +606,7 @@ extension AppStore {
           if isReconnect || !recentChat {
             self.requestConversationRefresh()
           }
-          var event = ""
+          var parser = SSEFrameParser()
           reading: for try await line in stream.lines {
             guard !Task.isCancelled, self.api === api else {
               stream.task.cancel()
@@ -591,12 +615,18 @@ extension AppStore {
             let heardAt = self.now()
             self.streamHeardAt = heardAt
             watchdog.heard()
-            if line.hasPrefix("event:") { event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
-            if line.hasPrefix("data:") {
+            guard let frame = parser.feed(line) else { continue }
+            switch frame {
+            case .ping(let seconds):
+              if let seconds {
+                self.streamPingInterval = .seconds(seconds)
+                watchdog.updateTimeout(self.effectiveStreamSilence)
+              }
+            case .data(let event, _, let rawLine):
               if event == "turn" {
                 // The running turn whole (saved messages + live reply), decoded away from the main actor.
                 var decodedTurn: TurnEvent?
-                if let data = String(line.dropFirst(5)).data(using: .utf8),
+                if let data = String(rawLine.dropFirst(5)).data(using: .utf8),
                   let decoded: TurnEvent = try? await APIClient.decoded(data, from: "/api/bots/events")
                 {
                   decodedTurn = decoded
@@ -617,7 +647,7 @@ extension AppStore {
               } else if event == "inflight" {
                 // The whole reply so far (older `?inflight=2` / `?inflight=1` servers), decoded away from the main actor.
                 var patch: Inflight?
-                if let data = String(line.dropFirst(5)).data(using: .utf8),
+                if let data = String(rawLine.dropFirst(5)).data(using: .utf8),
                   let decoded: Inflight = try? await APIClient.decoded(data, from: "/api/bots/events") {
                   patch = decoded
                 }
@@ -630,7 +660,7 @@ extension AppStore {
                 // Decoded away from the main actor like the whole events, so a fast reply's growth
                 // never parses JSON on it. The next line waits for this one, so order holds.
                 var delta: InflightDelta?
-                if let data = String(line.dropFirst(5)).data(using: .utf8),
+                if let data = String(rawLine.dropFirst(5)).data(using: .utf8),
                   let decoded: InflightDelta = try? await APIClient.decoded(data, from: "/api/bots/events")
                 {
                   delta = decoded
@@ -659,12 +689,6 @@ extension AppStore {
                   if grown != pending.turn { self.pendingTurn = PendingTurn(turn: grown, ask: pending.ask) }
                 }
                 self.showLive(next, coalesce: true)
-              } else if event == "ping" || line == "data: ping" {
-                let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                if let seconds = Int(payload), (1...60).contains(seconds) {
-                  self.streamPingInterval = .seconds(seconds)
-                  watchdog.updateTimeout(self.effectiveStreamSilence)
-                }
               } else if event == "queue" {
                 // Only the queue changed; the conversation is as it was.
                 self.queueNotices += 1
@@ -682,15 +706,14 @@ extension AppStore {
                 if let pending = self.pendings[id] { self.submissionChecks[pending.requestId] = nil }
                 self.requestConversationRefresh()
               }
-              event = ""
-              if !recovered, SSESupport.shouldResetFailures(
-                openedAt: openedAt,
-                now: heardAt,
-                pingInterval: self.streamPingInterval
-              ) {
-                recovered = true
-                failures = 0
-              }
+            }
+            if !recovered, SSESupport.shouldResetFailures(
+              openedAt: openedAt,
+              now: heardAt,
+              pingInterval: self.streamPingInterval
+            ) {
+              recovered = true
+              failures = 0
             }
           }
         } catch {}

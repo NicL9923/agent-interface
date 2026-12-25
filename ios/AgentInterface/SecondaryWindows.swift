@@ -34,6 +34,14 @@ struct ComputerWindowView: View {
   }
 }
 
+/// Persisted per-scope draft and unconfirmed send state for a secondary iPad conversation window,
+/// stored apart from the main window's draft key so two windows on the same assistant never clash.
+struct SecondaryChatDraftState: Codable, Equatable {
+  var draft: String
+  var pending: PendingSubmission?
+  var pendingDraftText: String?
+}
+
 /// Lightweight, independent state for a secondary iPad conversation window so it can show and
 /// reply to another assistant side-by-side without clobbering the main window's selected chat.
 /// Reuses the original `PendingSubmission.requestId` across retries and preserves edits made while
@@ -44,7 +52,12 @@ struct ComputerWindowView: View {
   var needsReview: Bool {
     conversation?.attention?.isEmpty == false || conversation?.confirmations?.isEmpty == false
   }
-  var draft = ""
+  var draft = "" {
+    didSet {
+      guard !restoringState, draft != oldValue else { return }
+      scheduleDraftSave()
+    }
+  }
   var pending: PendingSubmission?
   /// Original untrimmed draft text captured at send time so reconciliation clears the draft cleanly
   /// even when it had leading/trailing whitespace, while preserving any later user edit.
@@ -63,10 +76,113 @@ struct ComputerWindowView: View {
   @ObservationIgnored private var hapticCount = 0
   /// The ETag of the conversation shown, so an unchanged poll is neither decoded nor redrawn.
   @ObservationIgnored private var applied: String?
+  @ObservationIgnored var defaults: UserDefaults = .standard
+  @ObservationIgnored var draftSaveDelay: Duration = .milliseconds(200)
+  @ObservationIgnored var now: () -> ContinuousClock.Instant = { .now }
+  @ObservationIgnored var sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  @ObservationIgnored private var persistedScope: String?
+  @ObservationIgnored private var restoringState = false
+  @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
+  @ObservationIgnored private var streamHeardAt: ContinuousClock.Instant?
+  @ObservationIgnored private var streamPingInterval: Duration = SSESupport.legacyPingInterval
+  @ObservationIgnored private var lastLoadedAt: ContinuousClock.Instant?
+  @ObservationIgnored private var refreshing = false
+  @ObservationIgnored private var refreshAgain = false
+
+  static let fallbackActiveInterval: Duration = .seconds(5)
+  static let fallbackIdleInterval: Duration = .seconds(30)
 
   init(botId: String) { self.botId = botId }
 
-  func attach(_ store: AppStore) { self.store = store }
+  static func storageKey(scope: String, botId: String) -> String {
+    "native.\(scope).\(AppStore.StorageKind.secondaryDraft.rawValue).\(botId)"
+  }
+
+  static func clearAll(forScope scope: String?, defaults: UserDefaults = .standard) {
+    guard let scope, !scope.isEmpty else { return }
+    let prefix = "native.\(scope).\(AppStore.StorageKind.secondaryDraft.rawValue)."
+    for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+      defaults.removeObject(forKey: key)
+    }
+  }
+
+  var effectiveStreamSilence: Duration {
+    SSESupport.silenceTimeout(pingInterval: streamPingInterval)
+  }
+
+  var streamingChanges: Bool {
+    guard let heard = streamHeardAt else { return false }
+    return now() - heard < effectiveStreamSilence
+  }
+
+  var nextPollInterval: Duration {
+    if streamingChanges { return AppStore.streamFallbackInterval }
+    if conversation?.activity.state.active == true || pending != nil {
+      return Self.fallbackActiveInterval
+    }
+    return Self.fallbackIdleInterval
+  }
+
+  func attach(_ store: AppStore) {
+    self.store = store
+    restoreStateIfNeeded(for: store)
+  }
+
+  private func restoreStateIfNeeded(for store: AppStore) {
+    guard let scope = store.scope else { return }
+    guard persistedScope != scope else { return }
+    persistedScope = scope
+    let key = Self.storageKey(scope: scope, botId: botId)
+    guard let data = defaults.data(forKey: key),
+      let saved = try? JSONDecoder().decode(SecondaryChatDraftState.self, from: data)
+    else { return }
+    restoringState = true
+    defer { restoringState = false }
+    if draft.isEmpty { draft = saved.draft }
+    if pending == nil {
+      pending = saved.pending
+      pendingDraftText = saved.pendingDraftText
+    }
+  }
+
+  private func scheduleDraftSave() {
+    draftSaveTask?.cancel()
+    let delay = draftSaveDelay
+    draftSaveTask = Task { [weak self] in
+      if delay > .zero {
+        try? await Task.sleep(for: delay)
+      }
+      guard !Task.isCancelled, let self else { return }
+      self.draftSaveTask = nil
+      self.persistState()
+    }
+  }
+
+  func flushDraftSave() {
+    draftSaveTask?.cancel()
+    draftSaveTask = nil
+    persistState()
+  }
+
+  private func persistState() {
+    guard let scope = persistedScope ?? store?.scope else { return }
+    let key = Self.storageKey(scope: scope, botId: botId)
+    if draft.isEmpty && pending == nil && pendingDraftText == nil {
+      defaults.removeObject(forKey: key)
+      return
+    }
+    let state = SecondaryChatDraftState(draft: draft, pending: pending, pendingDraftText: pendingDraftText)
+    if let data = try? JSONEncoder().encode(state) {
+      defaults.set(data, forKey: key)
+    }
+  }
+
+  private func clearPersistedState() {
+    draftSaveTask?.cancel()
+    draftSaveTask = nil
+    guard let scope = persistedScope ?? store?.scope else { return }
+    defaults.removeObject(forKey: Self.storageKey(scope: scope, botId: botId))
+  }
 
   static func shouldPoll(sceneActive: Bool, deviceOffline: Bool, sessionExpired: Bool) -> Bool {
     sceneActive && !deviceOffline && !sessionExpired
@@ -82,19 +198,28 @@ struct ComputerWindowView: View {
   }
 
   func reset() {
+    draftSaveTask?.cancel()
+    draftSaveTask = nil
+    restoringState = true
     conversation = nil
     draft = ""
     pending = nil
     pendingDraftText = nil
+    restoringState = false
+    persistedScope = nil
     error = nil
     readFailed = false
     sending = false
     loading = false
     applied = nil
+    streamHeardAt = nil
+    streamPingInterval = SSESupport.legacyPingInterval
+    lastLoadedAt = nil
   }
 
   func load(using store: AppStore) async {
     self.store = store
+    restoreStateIfNeeded(for: store)
     guard let api = store.api, store.scope != nil, !store.sessionExpired else {
       conversation = nil
       return
@@ -110,6 +235,7 @@ struct ComputerWindowView: View {
       // A 304 or an identical copy leaves the shown conversation alone, so the poll redraws nothing.
       if let fetched = response.value, fetched != conversation { conversation = fetched }
       applied = response.etag
+      lastLoadedAt = now()
       if readFailed { readFailed = false }
       if error != nil { error = nil }
     } catch {
@@ -120,6 +246,115 @@ struct ComputerWindowView: View {
     }
   }
 
+  /// Coalesced refresh triggered by bot stream notices.
+  func requestRefresh(using store: AppStore) {
+    if refreshing {
+      refreshAgain = true
+      return
+    }
+    refreshing = true
+    Task { [weak self] in
+      guard let self else { return }
+      defer { self.refreshing = false }
+      repeat {
+        self.refreshAgain = false
+        await self.reconcilePending(using: store)
+        await self.load(using: store)
+      } while self.refreshAgain && !Task.isCancelled
+    }
+  }
+
+  /// Follows the assistant's SSE event stream while active and falls back to a 2-minute poll while
+  /// streaming (or 5 s while running / 30 s while idle if the stream is unavailable).
+  func runLoop(using store: AppStore, active: @escaping @MainActor () -> Bool) async {
+    attach(store)
+    guard active() else { return }
+    await reconcilePending(using: store)
+    await load(using: store)
+    let streamTask = Task { [weak self] in
+      await self?.watchStream(using: store, active: active)
+    }
+    defer {
+      streamTask.cancel()
+      streamHeardAt = nil
+      streamPingInterval = SSESupport.legacyPingInterval
+    }
+    while !Task.isCancelled && active() {
+      let interval = nextPollInterval
+      do {
+        try await sleep(interval)
+      } catch {
+        return
+      }
+      guard !Task.isCancelled && active() else { return }
+      if streamingChanges, let last = lastLoadedAt, now() - last < AppStore.streamFallbackInterval {
+        continue
+      }
+      await reconcilePending(using: store)
+      await load(using: store)
+    }
+  }
+
+  private func watchStream(using store: AppStore, active: @escaping @MainActor () -> Bool) async {
+    var failures = 0
+    while !Task.isCancelled && active() {
+      guard let api = store.api, let scope = store.scope, !store.sessionExpired else { return }
+      do {
+        let stream = try await api.events("/api/bots/\(APIClient.component(botId))/events?ping=10&state=1")
+        guard !Task.isCancelled, store.scope == scope, store.api === api, active() else {
+          stream.task.cancel()
+          return
+        }
+        let openedAt = now()
+        streamHeardAt = openedAt
+        var recovered = false
+        let watchdog = SSESilenceWatchdog(
+          timeout: effectiveStreamSilence,
+          clock: now
+        ) { [weak self] in
+          stream.task.cancel()
+          self?.streamHeardAt = nil
+        }
+        defer { watchdog.stop() }
+        var parser = SSEFrameParser()
+        for try await line in stream.lines {
+          guard !Task.isCancelled, store.scope == scope, store.api === api, active() else {
+            stream.task.cancel()
+            return
+          }
+          let heardAt = now()
+          streamHeardAt = heardAt
+          watchdog.heard()
+          guard let frame = parser.feed(line) else { continue }
+          switch frame {
+          case .ping(let seconds):
+            if let seconds {
+              streamPingInterval = .seconds(seconds)
+              watchdog.updateTimeout(effectiveStreamSilence)
+            }
+          case .data(let event, _, _):
+            if event != "state" && event != "queue" {
+              requestRefresh(using: store)
+            }
+          }
+          if !recovered, SSESupport.shouldResetFailures(
+            openedAt: openedAt,
+            now: heardAt,
+            pingInterval: streamPingInterval
+          ) {
+            recovered = true
+            failures = 0
+          }
+        }
+      } catch {}
+      streamHeardAt = nil
+      streamPingInterval = SSESupport.legacyPingInterval
+      guard !Task.isCancelled, !store.sessionExpired, active() else { return }
+      failures += 1
+      try? await SSESupport.sleep(failures: failures)
+    }
+  }
+
   /// Retries one specific uncertain submission by its original `requestId`. Never falls through
   /// to the new-send path if reconciliation already confirmed and cleared `pending`.
   func retryPending(requestId: String, using store: AppStore) async {
@@ -127,6 +362,8 @@ struct ComputerWindowView: View {
   }
 
   func send(using store: AppStore, retryRequestId: String? = nil) async {
+    self.store = store
+    restoreStateIfNeeded(for: store)
     guard !sending, let api = store.api, store.householdReachable, !store.sessionExpired else { return }
     let scope = store.scope
     let startedToken = api.token
@@ -154,6 +391,7 @@ struct ComputerWindowView: View {
       )
       pending = submission
     }
+    flushDraftSave()
     sending = true
     error = nil
     defer { sending = false }
@@ -169,13 +407,17 @@ struct ComputerWindowView: View {
       guard store.scope == scope, store.api === api else { return }
       if let failure = error as? APIError, (400..<500).contains(failure.status) {
         let originalDraft = pendingDraftText ?? submission.text
+        restoringState = true
         pending = nil
         pendingDraftText = nil
         if draft.isEmpty { draft = originalDraft }
+        restoringState = false
+        flushDraftSave()
         self.error = failure.message
         buzz(.failed)
       } else {
         // Keep `pending` with its original `requestId` so Retry / status check never delivers twice.
+        flushDraftSave()
         self.error = "Checking whether the assistant accepted this message. The original request ID is preserved."
       }
     }
@@ -183,6 +425,8 @@ struct ComputerWindowView: View {
 
   /// Checks the server receipt for an uncertain submission without resending.
   func reconcilePending(using store: AppStore) async {
+    self.store = store
+    restoreStateIfNeeded(for: store)
     guard !sending, let existing = pending, let api = store.api, !store.sessionExpired else { return }
     let scope = store.scope
     let originalDraft = pendingDraftText ?? existing.text
@@ -199,10 +443,12 @@ struct ComputerWindowView: View {
   private func applyReceipt(_ receipt: Receipt, submittedText: String) {
     if receipt.status == "uncertain" {
       // Non-terminal: keep `pending` with its original `requestId` until confirmed or explicitly retried.
+      flushDraftSave()
       error = receipt.message ?? "Checking whether the assistant accepted this message. The original request ID is preserved."
       return
     }
     let originalDraft = pendingDraftText ?? submittedText
+    restoringState = true
     pending = nil
     pendingDraftText = nil
     if receipt.admitted {
@@ -212,13 +458,32 @@ struct ComputerWindowView: View {
       if let msg = receipt.message { error = msg }
       if draft.isEmpty { draft = originalDraft }
     }
+    restoringState = false
+    if receipt.admitted && draft.isEmpty {
+      clearPersistedState()
+    } else {
+      flushDraftSave()
+    }
+  }
+
+  /// Reconciles with the server once before discarding an unconfirmed send, so a message the
+  /// server already admitted clears cleanly without putting its text back in the draft box.
+  func discardPending(using store: AppStore) async {
+    self.store = store
+    restoreStateIfNeeded(for: store)
+    await reconcilePending(using: store)
+    guard pending != nil else { return }
+    discardPending()
   }
 
   func discardPending() {
+    restoringState = true
     if let text = pendingDraftText ?? pending?.text, draft.isEmpty { draft = text }
     pending = nil
     pendingDraftText = nil
     error = nil
+    restoringState = false
+    clearPersistedState()
   }
 }
 
@@ -277,7 +542,7 @@ struct SecondaryConversationWindow: View {
                 Task { await model.retryPending(requestId: requestId, using: store) }
               }
               .font(.caption.weight(.semibold))
-              Button("Discard", role: .destructive) { model.discardPending() }
+              Button("Discard", role: .destructive) { Task { await model.discardPending(using: store) } }
                 .font(.caption)
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
@@ -301,6 +566,7 @@ struct SecondaryConversationWindow: View {
           FilePreview(file: file).ignoresSafeArea()
         }
         .onAppear { model.attach(store) }
+        .onDisappear { model.flushDraftSave() }
         .task(id: SecondaryChatModel.pollKey(
           scope: store.scope,
           botId: botId,
@@ -308,29 +574,12 @@ struct SecondaryConversationWindow: View {
           deviceOffline: store.deviceOffline,
           sessionExpired: store.sessionExpired
         )) {
-          model.attach(store)
-          guard SecondaryChatModel.shouldPoll(
-            sceneActive: scenePhase == .active,
-            deviceOffline: store.deviceOffline,
-            sessionExpired: store.sessionExpired
-          ) else { return }
-          await model.reconcilePending(using: store)
-          await model.load(using: store)
-          while !Task.isCancelled && SecondaryChatModel.shouldPoll(
-            sceneActive: scenePhase == .active,
-            deviceOffline: store.deviceOffline,
-            sessionExpired: store.sessionExpired
-          ) {
-            // Timer: secondary window refresh interval while active.
-            try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled && SecondaryChatModel.shouldPoll(
+          await model.runLoop(using: store) {
+            SecondaryChatModel.shouldPoll(
               sceneActive: scenePhase == .active,
               deviceOffline: store.deviceOffline,
               sessionExpired: store.sessionExpired
-            ) {
-              await model.reconcilePending(using: store)
-              await model.load(using: store)
-            }
+            )
           }
         }
       } else {
