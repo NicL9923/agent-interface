@@ -217,18 +217,12 @@ export function nextEcho(
   if (active(conversation.activity.state)) return next.ran ? next : { ...next, ran: true };
   return next.ran || now - (next.acceptedAt ?? now) > ECHO_PATIENCE ? null : next;
 }
-type SingleEchoInput = Parameters<typeof nextEcho>[1];
-export type EchoInput =
-  | (SingleEchoInput & { submissions?: undefined })
-  | {
-      submissions: SubmissionMap;
-      pending?: undefined;
-      receipt?: undefined;
-      sending?: undefined;
-      conversation: SavedConversation | null;
-      sender?: Pick<User, "id" | "name">;
-      now: number;
-    };
+export type EchoInput = {
+  submissions: SubmissionMap;
+  conversation: SavedConversation | null;
+  sender?: Pick<User, "id" | "name">;
+  now: number;
+};
 
 function botSubmissionOf(submissions: SubmissionMap, botId: string) {
   const state = submissions[botId];
@@ -239,55 +233,65 @@ function botSubmissionOf(submissions: SubmissionMap, botId: string) {
   };
 }
 
+function acceptedReceipts(submissions: SubmissionMap): SubmissionReceipt[] {
+  const receipts: SubmissionReceipt[] = [];
+  for (const sub of Object.values(submissions)) {
+    if (
+      sub.kind === "settled" &&
+      sub.receipt.status === "accepted" &&
+      sub.receipt.turn !== "none"
+    ) {
+      receipts.push(sub.receipt);
+    }
+  }
+  return receipts;
+}
+
+function echoDeadline(list: readonly SentEcho[]) {
+  return Math.min(
+    ...list.map((echo) =>
+      echo.status === "sending" && !echo.slow
+        ? (echo.sendingSince ?? 0) + SENDING_ROW_MS
+        : echo.copiedAt !== undefined
+          ? echo.copiedAt + COPY_HANDOFF_MS
+          : Infinity,
+    ),
+  );
+}
+
 /**
  * Every echo after a change. A message the runtime accepted stays until its own copy arrives, even
  * when another is sent meanwhile, such as guidance after a photo whose row is saved only when its
- * run ends. When per-bot `submissions` are supplied, switching bots preserves other bots' echoes
- * and receipts. The same list comes back when nothing changed.
+ * run ends. Per-bot `submissions` preserve other bots' echoes and receipts when switching bots. The
+ * same list comes back when nothing changed.
  */
 export function nextEchoes(echoes: SentEcho[], input: EchoInput): SentEcho[] {
-  let next: SentEcho[];
-  if (input.submissions) {
-    const { submissions, conversation, sender, now } = input;
-    next = echoes.flatMap((echo) => {
-      const sub = botSubmissionOf(submissions, echo.request.botId);
-      const advanced = nextEcho(echo, {
-        pending: sub.pending?.requestId === echo.request.requestId ? sub.pending : null,
-        receipt: sub.receipt,
-        sending: sub.sending,
-        conversation,
-        sender,
-        now,
-      });
-      return advanced ? [advanced] : [];
+  const { submissions, conversation, sender, now } = input;
+  const next = echoes.flatMap((echo) => {
+    const sub = botSubmissionOf(submissions, echo.request.botId);
+    const advanced = nextEcho(echo, {
+      pending: sub.pending?.requestId === echo.request.requestId ? sub.pending : null,
+      receipt: sub.receipt,
+      sending: sub.sending,
+      conversation,
+      sender,
+      now,
     });
-    for (const sub of Object.values(submissions)) {
-      if (sub.kind !== "sending" && sub.kind !== "unconfirmed") continue;
-      if (echoes.some((echo) => echo.request.requestId === sub.pending.requestId)) continue;
-      const created = nextEcho(null, {
-        pending: sub.pending,
-        receipt: null,
-        sending: sub.kind === "sending",
-        conversation,
-        sender,
-        now,
-      });
-      if (created) next.push(created);
-    }
-  } else {
-    const { pending } = input;
-    next = echoes.flatMap((echo) => {
-      const advanced = nextEcho(echo, {
-        ...input,
-        pending: pending?.requestId === echo.request.requestId ? pending : null,
-      });
-      return advanced ? [advanced] : [];
+    return advanced ? [advanced] : [];
+  });
+  // A send gets one echo; once it leaves, the same pending submission never brings it back.
+  for (const sub of Object.values(submissions)) {
+    if (sub.kind !== "sending" && sub.kind !== "unconfirmed") continue;
+    if (echoes.some((echo) => echo.request.requestId === sub.pending.requestId)) continue;
+    const created = nextEcho(null, {
+      pending: sub.pending,
+      receipt: null,
+      sending: sub.kind === "sending",
+      conversation,
+      sender,
+      now,
     });
-    // A send gets one echo; once it leaves, the same pending submission never brings it back.
-    if (pending && !echoes.some((echo) => echo.request.requestId === pending.requestId)) {
-      const created = nextEcho(null, input);
-      if (created) next.push(created);
-    }
+    if (created) next.push(created);
   }
   return next.length === echoes.length && next.every((echo, index) => echo === echoes[index])
     ? echoes
@@ -441,36 +445,17 @@ export function nextSends(
   sends: OwnSend[],
   before: SentEcho[],
   after: SentEcho[],
-  input:
-    | Pick<SingleEchoInput, "receipt" | "sender" | "conversation">
-    | {
-        submissions: SubmissionMap;
-        sender?: Pick<User, "id" | "name">;
-        conversation: SavedConversation | null;
-      },
+  input: {
+    receipts: readonly SubmissionReceipt[];
+    sender?: Pick<User, "id" | "name">;
+    conversation: SavedConversation | null;
+  },
 ): OwnSend[] {
-  const { sender, conversation } = input;
+  const { receipts, sender, conversation } = input;
   let next = sends.filter((send) => send.senderId === sender?.id);
-  const receipts: SubmissionReceipt[] = [];
-  if ("submissions" in input && input.submissions) {
-    for (const sub of Object.values(input.submissions)) {
-      if (
-        sub.kind === "settled" &&
-        sub.receipt.status === "accepted" &&
-        sub.receipt.turn !== "none"
-      ) {
-        receipts.push(sub.receipt);
-      }
-    }
-  } else if (
-    "receipt" in input &&
-    input.receipt?.status === "accepted" &&
-    input.receipt.turn !== "none"
-  ) {
-    receipts.push(input.receipt);
-  }
   if (sender) {
     for (const receipt of receipts) {
+      if (receipt.status !== "accepted" || receipt.turn === "none") continue;
       const echo = before.find(
         (each) => each.request.requestId === receipt.requestId && each.sender.id === sender.id,
       );
@@ -510,27 +495,19 @@ export type EchoState = { echoes: SentEcho[]; sends: OwnSend[] };
 /** Both lists after a change, together so a send ends in the same step as its echo. */
 export const advance = (current: EchoState, input: EchoInput): EchoState => {
   const echoes = nextEchoes(current.echoes, input);
-  const sends = nextSends(current.sends, current.echoes, echoes, input);
+  const sends = nextSends(current.sends, current.echoes, echoes, {
+    receipts: acceptedReceipts(input.submissions),
+    sender: input.sender,
+    conversation: input.conversation,
+  });
   return echoes === current.echoes && sends === current.sends ? current : { echoes, sends };
 };
 /**
  * Follows submissions across assistants, and keeps each echo until the runtime's copy replaces it. Also
  * keeps the person's accepted sends, for as long as this mounted app lives (see OwnSend).
  */
-export function useSentEchoes(
-  input:
-    | Omit<SingleEchoInput, "now">
-    | {
-        submissions: SubmissionMap;
-        conversation: SavedConversation | null;
-        sender?: Pick<User, "id" | "name">;
-      },
-) {
-  const { conversation, sender } = input;
-  const submissions = "submissions" in input ? input.submissions : undefined;
-  const pending = "submissions" in input ? undefined : input.pending;
-  const receipt = "submissions" in input ? undefined : input.receipt;
-  const sending = "submissions" in input ? undefined : input.sending;
+export function useSentEchoes(input: Omit<EchoInput, "now">) {
+  const { submissions, conversation, sender } = input;
   const [{ echoes, sends, now: echoNow }, setState] = useState<EchoState & { now: number }>(() => ({
     echoes: [],
     sends: [],
@@ -564,7 +541,7 @@ export function useSentEchoes(
           after: anchor,
         };
         const next = nextSends(current.sends, [echo], [echo], {
-          receipt: formReceipt,
+          receipts: [formReceipt],
           sender: { id: senderId, name: "" },
           conversation: null,
         });
@@ -572,48 +549,22 @@ export function useSentEchoes(
       });
     };
   };
-  const echoDeadline = (list: readonly SentEcho[]) =>
-    Math.min(
-      ...list.map((echo) =>
-        echo.status === "sending" && !echo.slow
-          ? (echo.sendingSince ?? 0) + SENDING_ROW_MS
-          : echo.copiedAt !== undefined
-            ? echo.copiedAt + COPY_HANDOFF_MS
-            : Infinity,
-      ),
-    );
   const step = useCallback(
     () =>
       setState((current) => {
         const now = Date.now();
-        const next = advance(
-          current,
-          submissions
-            ? { submissions, conversation, sender, now }
-            : {
-                pending: pending ?? null,
-                receipt: receipt ?? null,
-                sending: sending ?? false,
-                conversation,
-                sender,
-                now,
-              },
-        );
+        const next = advance(current, { submissions, conversation, sender, now });
         const nextDeadline = echoDeadline(next.echoes);
         const crossed =
           nextDeadline !== Infinity && current.now < nextDeadline && now >= nextDeadline;
         return next === current && !crossed ? current : { ...next, now };
       }),
-    [submissions, pending, receipt, sending, conversation, sender],
+    [submissions, conversation, sender],
   );
   const hasWork =
     echoes.length > 0 ||
     sends.some((send) => send.senderId !== sender?.id) ||
-    (submissions
-      ? Object.values(submissions).some(
-          (sub) => sub.kind === "sending" || sub.kind === "unconfirmed",
-        )
-      : Boolean(pending || sending));
+    Object.values(submissions).some((sub) => sub.kind === "sending" || sub.kind === "unconfirmed");
   useEffect(() => {
     if (!hasWork) return;
     const controller = new AbortController();
@@ -632,15 +583,7 @@ export function useSentEchoes(
     return () => clearTimeout(timer);
   }, [waiting, step]);
   // The early row's two bounds: a request still out, and the server's copy without the turn's report.
-  const deadline = Math.min(
-    ...echoes.map((echo) =>
-      echo.status === "sending" && !echo.slow
-        ? (echo.sendingSince ?? 0) + SENDING_ROW_MS
-        : echo.copiedAt !== undefined
-          ? echo.copiedAt + COPY_HANDOFF_MS
-          : Infinity,
-    ),
-  );
+  const deadline = echoDeadline(echoes);
   useEffect(() => {
     if (deadline === Infinity) return;
     const timer = setTimeout(step, Math.max(0, deadline - Date.now()));
