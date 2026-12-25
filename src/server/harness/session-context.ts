@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { InvokeModel, TranscriptLine } from "../memory-learning.js";
+import { oneLine } from "../memory-prompt.js";
 import { messageOrigin } from "../../shared/message-origin.js";
 import { asOneEntry, cleanSpeakerName } from "../speaker.js";
 import type { SessionCheckpointSummary, SessionStateRepository } from "../store-sessions.js";
@@ -55,10 +56,6 @@ function clip(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, Math.max(0, limit - 1))}…`;
 }
 
-function singleLine(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
-
 /** The role a transcript line shows. What another assistant sent is saved as this one's prompt. */
 const writtenBy = (message: TranscriptMessage) =>
   message.role === "user" && messageOrigin(message)?.kind === "agent"
@@ -76,7 +73,7 @@ function formatHandoffLine(message: TranscriptMessage): string | undefined {
   }
   if (message.role === "tool") {
     const name = cleanSpeakerName(message.toolName || message.toolCall?.name) || "tool";
-    return `[tool:${name}] ${clip(singleLine(trimmed), HANDOFF_TOOL_CHARS)}`;
+    return `[tool:${name}] ${clip(oneLine(trimmed), HANDOFF_TOOL_CHARS)}`;
   }
   return undefined;
 }
