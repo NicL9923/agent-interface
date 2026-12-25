@@ -134,7 +134,7 @@ import XCTest
     // One shape from each group after Classic. The seasonal pumpkin brings its orange, and the
     // shapes on either side keep whatever color is chosen at the time.
     // The picker shows one group's tiles at a time, as on the web, so each shape needs its group's tab first.
-    for (group, shape, color) in [("Objects", "mug", "#1084FE"), ("Seasonal", "pumpkin", "#FF6700"), ("Creatures", "tars", "#FF6700")] {
+    for (group, shape, color) in [("Objects", "mug", "Blue"), ("Seasonal", "pumpkin", "Orange"), ("Creatures", "tars", "Orange")] {
       let tab = app.segmentedControls["avatarShapeGroup"].buttons[group]
       scrollTo(tab, up: true)
       tab.tap()
@@ -153,7 +153,7 @@ import XCTest
       // Profile reopens on the saved shape's group, so its tile shows without choosing the tab again.
       scrollTo(app.buttons["avatarTile.shape.\(shape)"], up: true)
       XCTAssertTrue(app.buttons["avatarTile.shape.\(shape)"].wait(until: "selected == true"), "\(shape) stays selected")
-      let swatch = app.buttons["Color \(color)"]
+      let swatch = app.buttons[color]
       scrollTo(swatch, up: true)
       XCTAssertTrue(swatch.wait(until: "selected == true"), "\(shape) saved in \(color)")
     }

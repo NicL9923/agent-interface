@@ -266,8 +266,20 @@ import os
     let kept = try XCTUnwrap(UserDefaults.standard.data(forKey: key))
     store.leaveAccount(nextToken: "tok2")
     XCTAssertEqual(UserDefaults.standard.data(forKey: key), kept)
-    // Signing out clears it. The window closes after that, and must not write the draft back.
-    SecondaryChatModel.clearAll(forScope: scope)
+    // That member's own window for the same assistant opens empty.
+    store.bootstrap = try sampleBootstrap(user: "two")
+    let theirs = SecondaryChatModel(botId: "kitchen")
+    theirs.attach(store)
+    XCTAssertEqual(theirs.draft, "")
+    XCTAssertNil(theirs.pending)
+    // Back on this account, the draft is there until signing out clears it. The window closes after that, and must not
+    // write the draft back.
+    store.bootstrap = try sampleBootstrap()
+    let returned = SecondaryChatModel(botId: "kitchen")
+    returned.attach(store)
+    XCTAssertEqual(returned.draft, "Another note")
+    let signedOut = await store.signOut(localOnly: true)
+    XCTAssertTrue(signedOut)
     XCTAssertEqual(afterCrash.draft, "Another note")
     afterCrash.flushDraftSave()
     XCTAssertNil(UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")))

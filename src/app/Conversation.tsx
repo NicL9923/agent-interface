@@ -413,7 +413,12 @@ export const Conversation = memo(function Conversation({
   const [regeneratingBotId, setRegeneratingBotId] = useState<string | null>(null);
   const regenerating = regeneratingBotId === botId;
   const regenInFlight = useRef(false);
-  const regenRequest = useRef<{ botId: string; replyId: string; requestId: string } | null>(null);
+  const regenRequest = useRef<{
+    botId: string;
+    replyId: string;
+    requestId: string;
+    uncertain?: boolean;
+  } | null>(null);
   const botRef = useRef(botId);
   useInsertionEffect(() => {
     botRef.current = botId;
@@ -433,12 +438,11 @@ export const Conversation = memo(function Conversation({
       return;
     const forBot = botId;
     const promptMessage = regenTarget.prompt;
-    const reused =
-      regenRequest.current?.botId === forBot && regenRequest.current.replyId === replyId
-        ? regenRequest.current.requestId
-        : undefined;
-    const requestId = reused ?? crypto.randomUUID();
-    regenRequest.current = { botId: forBot, replyId, requestId };
+    const earlier = regenRequest.current;
+    const reused = earlier?.botId === forBot && earlier.replyId === replyId ? earlier : undefined;
+    const requestId = reused?.requestId ?? crypto.randomUUID();
+    const sent = { botId: forBot, replyId, requestId, uncertain: reused?.uncertain };
+    regenRequest.current = sent;
     const clearRequest = () => {
       if (regenRequest.current?.requestId === requestId) regenRequest.current = null;
     };
@@ -454,8 +458,12 @@ export const Conversation = memo(function Conversation({
             text: promptMessage.text,
             attachments: promptMessage.files ?? [],
             ...(reviewed ? { reviewedInterruption: true } : {}),
+            // Without this the server repeats the same uncertain receipt. With it, the server asks the
+            // assistant first and sends the prompt only if it never arrived.
+            ...(sent.uncertain ? { reviewedUncertain: true } : {}),
           },
         });
+        if (receiptResult.status === "uncertain") sent.uncertain = true;
         if (botRef.current !== forBot) return;
         if (receiptResult.status === "uncertain") {
           setError(

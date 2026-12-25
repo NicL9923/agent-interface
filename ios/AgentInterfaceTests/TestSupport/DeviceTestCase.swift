@@ -17,11 +17,11 @@ import XCTest
     return url
   }
 
-  func sampleBootstrap(pinned: [String] = ["kitchen"], main: String? = nil) throws -> Bootstrap {
+  func sampleBootstrap(user: String = "one", pinned: [String] = ["kitchen"], main: String? = nil) throws -> Bootstrap {
     let bots = [
       fixtureBot("kitchen", activity: .waiting), fixtureBot("ranch", shared: false, owner: "one", activity: .working), fixtureBot("garden"),
     ]
-    return try minimalBootstrap(bots: bots) {
+    return try minimalBootstrap(user: user, bots: bots) {
       $0.preferences.favorites = pinned
       $0.preferences.mainBotId = main
     }
