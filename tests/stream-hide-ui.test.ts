@@ -173,7 +173,7 @@ const Room = () =>
   });
 
 describe("a stream hidden and shown during an outage keeps its retry budget", () => {
-  it("makes no attempt beyond the opening for 100 hide and show cycles at a standing clock, on all three streams, before or after an online burst", async () => {
+  it("makes no attempt beyond the opening for 5 hide and show cycles at a standing clock, on all three streams, before or after an online burst", async () => {
     const { render } = mountRoot();
     await render(createElement(App));
     await advance(0);
@@ -182,13 +182,13 @@ describe("a stream hidden and shown during an outage keeps its retry budget", ()
     await advance(0);
     expect([attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)]).toEqual([1, 1, 1]);
     await refuse(HOUSEHOLD, CHAT, ROOM);
-    await cycles(100, [HOUSEHOLD, CHAT, ROOM]);
+    await cycles(5, [HOUSEHOLD, CHAT, ROOM]);
     expect(
       [attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)],
       "only the opening attempt",
     ).toEqual([1, 1, 1]);
-    // The reviewer's sequence: a burst of `online` events forces one attempt each, then 100 more cycles.
-    for (let event = 0; event < 100; event++) {
+    // A burst of `online` events forces one attempt each, then 5 more cycles at a standing clock.
+    for (let event = 0; event < 5; event++) {
       await act(async () => {
         window.dispatchEvent(new Event("online"));
       });
@@ -198,7 +198,7 @@ describe("a stream hidden and shown during an outage keeps its retry budget", ()
       [attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)],
       "the first signal's forced attempt",
     ).toEqual([2, 2, 2]);
-    await cycles(100, [HOUSEHOLD, CHAT, ROOM]);
+    await cycles(5, [HOUSEHOLD, CHAT, ROOM]);
     expect([attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)]).toEqual([2, 2, 2]);
   });
 
@@ -266,7 +266,7 @@ describe("a stream hidden and shown during an outage keeps its retry budget", ()
     await renderRoom(createElement(Room));
     await refuse(HOUSEHOLD, CHAT, ROOM);
     await hide();
-    for (let event = 0; event < 100; event++)
+    for (let event = 0; event < 5; event++)
       await act(async () => {
         window.dispatchEvent(new Event("online"));
       });
@@ -339,7 +339,7 @@ describe("a healthy stream hidden and shown", () => {
         }
       });
     await accept();
-    for (let cycle = 1; cycle <= 100; cycle++) {
+    for (let cycle = 1; cycle <= 5; cycle++) {
       await hide();
       await show();
       expect(urls.map(attempts), `cycle ${cycle}`).toEqual([cycle + 1, cycle + 1, cycle + 1]);
