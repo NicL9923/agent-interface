@@ -1253,7 +1253,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       command: process.execPath,
       args: [script],
       geminiDir: join(dir, "profile"),
-      requestTimeoutMs: 250,
+      probeSwitchTimeoutMs: 250,
     });
 
     const providers = await driver.listModels();

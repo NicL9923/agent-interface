@@ -137,6 +137,8 @@ export interface AntigravityDriverOptions {
   env?: Record<string, string>;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** How long listing models waits for one model switch, at most 3 seconds. */
+  probeSwitchTimeoutMs?: number;
   /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
   allowUserSwitch?: boolean;
   promptTimeoutMs?: number;
@@ -1914,7 +1916,10 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
             reasoningByModel.set(initialModelId, reasoningFromConfigOptions(initialConfig));
           }
           let switched = false;
-          const probeSwitchTimeoutMs = Math.min(options.requestTimeoutMs ?? 30_000, 3_000);
+          const probeSwitchTimeoutMs = Math.min(
+            options.probeSwitchTimeoutMs ?? options.requestTimeoutMs ?? 30_000,
+            3_000,
+          );
           const probeBudgetMs = Math.min(options.requestTimeoutMs ?? 30_000, 10_000);
           const probeDeadline = (options.now ?? Date.now)() + probeBudgetMs;
           const switchProbeModel = async (modelId: string): Promise<"ok" | "skip" | "abort"> => {
