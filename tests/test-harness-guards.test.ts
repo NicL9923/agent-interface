@@ -331,3 +331,29 @@ describe("fast temp directory helper", () => {
     teardown!();
   });
 });
+
+describe("vi.waitFor defaults", () => {
+  it("polls frequently by default while still honoring caller timeout overrides", async () => {
+    let attempts = 0;
+    await vi.waitFor(() => {
+      attempts += 1;
+      if (attempts < 3) throw new Error("not yet");
+    });
+    expect(attempts).toBe(3);
+
+    await expect(
+      vi.waitFor(() => {
+        throw new Error("numeric timeout");
+      }, 20),
+    ).rejects.toThrow("numeric timeout");
+
+    await expect(
+      vi.waitFor(
+        () => {
+          throw new Error("object timeout");
+        },
+        { timeout: 20, interval: 5 },
+      ),
+    ).rejects.toThrow("object timeout");
+  });
+});

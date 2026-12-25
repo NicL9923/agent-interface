@@ -614,7 +614,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         stopReason: "end_turn",
       });
       const firstPid = Number(readFileSync(pidLog, "utf8").trim().split("\n")[0]);
-      await vi.waitFor(() => expect(isPidAlive(firstPid)).toBe(false), { timeout: 2_000 });
+      await vi.waitFor(() => expect(isPidAlive(firstPid)).toBe(false));
 
       // 2. Next turn launches a fresh process PID and succeeds; a planner step with tool calls does NOT prematurely complete.
       const toolEvents = await runTurn("t-tools-pending", "still-running-tools");
@@ -714,7 +714,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         stopReason: "interrupted",
       });
       const pid1 = Number(readFileSync(pidLog, "utf8").trim().split("\n")[0]);
-      await vi.waitFor(() => expect(isPidAlive(pid1)).toBe(false), { timeout: 2_000 });
+      await vi.waitFor(() => expect(isPidAlive(pid1)).toBe(false));
 
       // 2. Wedged cancel: prompt ignores session/cancel; driver still interrupts cleanly and recycles.
       await session.startTurn({ turnId: "t2", text: "wedged-cancel" });
@@ -731,7 +731,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const pids2 = readFileSync(pidLog, "utf8").trim().split("\n").map(Number);
       expect(pids2).toHaveLength(2);
       expect(pids2[1]).not.toBe(pid1);
-      await vi.waitFor(() => expect(isPidAlive(pids2[1]!)).toBe(false), { timeout: 2_000 });
+      await vi.waitFor(() => expect(isPidAlive(pids2[1]!)).toBe(false));
 
       // 3. Subsequent turn runs on a third fresh PID.
       await session.startTurn({ turnId: "t3", text: "ok" });
@@ -1523,7 +1523,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await session.startTurn({ turnId: "t3", text: "third" });
       await t2;
       // Done once t3's own respawn has resumed and its prompt has reached the new process.
-      await vi.waitFor(() => expect(readFileSync(prompts, "utf8")).toBe("pp"), { timeout: 10_000 });
+      await vi.waitFor(() => expect(readFileSync(prompts, "utf8")).toBe("pp"));
       expect(events.filter((e) => e.type === "turn.failed")).toEqual([]);
       expect(events.filter((e) => e.type === "session.closed")).toEqual([]);
       // t3 waited for t2's respawn, then retried once on its own: two resumes, never overlapping.

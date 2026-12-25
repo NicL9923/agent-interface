@@ -5,7 +5,7 @@ afterEach(cleanupTurnFixtures);
 
 const lost = (session: { fail: (message: string, extra: { resumeFailed: boolean }) => void }) =>
   session.fail("session not found", { resumeFailed: true });
-const eventually = (check: () => unknown) => vi.waitFor(check, { interval: 5 });
+const eventually = (check: () => unknown) => vi.waitFor(check);
 
 /** A room whose pooled session has already answered once. */
 async function answeredRoom() {

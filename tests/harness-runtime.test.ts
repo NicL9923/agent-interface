@@ -1530,7 +1530,7 @@ describe("native harness runtime", () => {
     const turnB = await runtime.submit(submission(botB.id, "active-b", "Stay alive"));
     await nextSession(codex, turnB.runId);
     clock += 100;
-    await vi.waitFor(() => expect(sessionC.closed).toBe(true), { timeout: 1_000 });
+    await vi.waitFor(() => expect(sessionC.closed).toBe(true));
     expect(sessionB.closed).toBe(false);
     sessionB.emit({ type: "turn.completed", turnId: turnB.runId! });
   });

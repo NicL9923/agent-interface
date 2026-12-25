@@ -1129,7 +1129,7 @@ describe("background tasks", () => {
     session.yieldTurn!("t1");
     await completion("t1");
     release(how);
-    await vi.waitFor(() => expect(wakes()).toBe(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(wakes()).toBe(1));
     // The mock's last output can still be in the pipe.
     await new Promise((resolve) => setTimeout(resolve, 100));
     await session.startTurn({ turnId: "t2", text: "hello" });

@@ -801,7 +801,7 @@ exec ${JSON.stringify(process.execPath)} "$@"
         health: `if [ ! -e ${JSON.stringify(waiting)} ]; then touch ${JSON.stringify(waiting)}; read -r _ < ${JSON.stringify(resume)}; fi
 ${healthy ? `echo '{"ok":true}'; exit 0` : ""}`,
       });
-      await vi.waitFor(() => expect(existsSync(waiting)).toBe(true), { timeout: 10_000 });
+      await vi.waitFor(() => expect(existsSync(waiting)).toBe(true));
       run.child.stdout.destroy();
       run.child.stderr.destroy();
       writeFileSync(resume, "go\n");

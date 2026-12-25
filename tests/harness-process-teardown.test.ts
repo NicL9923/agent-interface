@@ -44,12 +44,9 @@ function supervise(childScript: string) {
     if (sup.exitCode === null && sup.signalCode === null) sup.kill("SIGKILL");
   });
   const waitFor = (text: string) =>
-    vi.waitFor(
-      () => {
-        if (!output.includes(text)) throw new Error(`Waiting for ${text}`);
-      },
-      { timeout: 3_000, interval: 10 },
-    );
+    vi.waitFor(() => {
+      if (!output.includes(text)) throw new Error(`Waiting for ${text}`);
+    });
   return { sup, waitFor, output: () => output };
 }
 
@@ -85,7 +82,7 @@ describe("cross-user process supervisor", () => {
     const orphan = Number(/orphan=(\d+)/.exec(output())![1]);
     const [code] = (await once(sup, "exit")) as [number | null];
     expect(code).toBe(3);
-    await vi.waitFor(() => expect(alive(orphan)).toBe(false), { timeout: 2_000 });
+    await vi.waitFor(() => expect(alive(orphan)).toBe(false));
   });
 
   it("relays SIGINT to the command and stays up while it handles the interrupt", async () => {

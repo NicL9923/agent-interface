@@ -28,7 +28,7 @@ const replies = ({ store, bot }: Fixture) =>
   store.transcripts
     .listPage(bot.id, { limit: 20 })
     .messages.filter(({ role }) => role === "assistant");
-const eventually = (check: () => unknown) => vi.waitFor(check, { timeout: 5000, interval: 20 });
+const eventually = (check: () => unknown) => vi.waitFor(check);
 /** A reply too large for the few pages left. */
 const longReply = "A long answer. ".repeat(30_000);
 
