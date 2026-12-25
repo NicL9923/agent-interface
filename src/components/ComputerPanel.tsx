@@ -1212,6 +1212,7 @@ function TerminalView({
       <div className="computer-screen-wrap terminal-wrap relative mx-[18px] flex min-h-[100px] flex-1 overflow-hidden rounded-xl bg-[#151c18] pt-3 pr-2.5 pb-2 pl-3.5 [color-scheme:dark] phone:mx-2 phone:rounded-lg phone:pt-2.5 phone:pr-1.5 phone:pb-1.5 phone:pl-2">
         <div
           ref={surface}
+          role="group"
           className="computer-terminal h-full min-h-0 w-full [&_.xterm]:h-full [&_.xterm-viewport]:bg-[#151c18]"
           aria-label="System terminal"
         />

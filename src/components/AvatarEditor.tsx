@@ -93,6 +93,23 @@ const defaultWisp: WispAvatar = {
 
 const wispColors = ["#D97757", ...avatarColors] as const;
 
+const presetColorNames: Record<string, string> = {
+  "#D97757": "Terracotta",
+  "#1084FE": "Blue",
+  "#FF6700": "Orange",
+  "#00BCA6": "Teal",
+  "#FF263C": "Red",
+  "#FF309B": "Pink",
+  "#9159FE": "Purple",
+  "#FF9800": "Amber",
+  "#97683D": "Brown",
+  "#292929": "Charcoal",
+};
+
+function avatarColorLabel(hex: string) {
+  return presetColorNames[hex.toUpperCase()] ?? `Color ${hex}`;
+}
+
 const wispInkSwatches = [
   { hex: "#141413", label: "Charcoal" },
   { hex: "#FAF9F5", label: "Cream" },
@@ -571,7 +588,7 @@ const AvatarOptionTiles = memo(function AvatarOptionTiles({
                     className="sr-only"
                     type="radio"
                     name={`${id}-color`}
-                    aria-label={`Color ${color}`}
+                    aria-label={avatarColorLabel(color)}
                     checked={sameHex(geometric.color, color)}
                     onChange={() => updateGeometric({ color })}
                   />
@@ -871,7 +888,7 @@ const AvatarOptionTiles = memo(function AvatarOptionTiles({
                     className="sr-only"
                     type="radio"
                     name={`${id}-color`}
-                    aria-label={`Color ${color}`}
+                    aria-label={avatarColorLabel(color)}
                     checked={sameHex(wisp.color, color)}
                     onChange={() => updateWisp({ color })}
                   />
@@ -921,7 +938,7 @@ const AvatarOptionTiles = memo(function AvatarOptionTiles({
                     className="sr-only"
                     type="radio"
                     name={`${id}-wisp-ink`}
-                    aria-label={`Ink color ${label} ${hex}`}
+                    aria-label={`Ink color ${label}`}
                     checked={sameHex(wisp.inkColor, hex)}
                     onChange={() => updateWisp({ inkColor: hex })}
                   />

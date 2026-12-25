@@ -241,6 +241,7 @@ export function OutputsPanel({
                   <button
                     type="button"
                     data-output={item.id}
+                    aria-current={selected?.id === item.id ? "true" : undefined}
                     className={`outputs-item grid w-full gap-1 rounded-xl border px-3 py-2.5 text-left [&_small]:text-xs [&_small]:text-muted-text [&_strong]:text-[0.9375rem] [&_strong]:[overflow-wrap:anywhere] ${selected?.id === item.id ? "selected border-brand bg-accent-soft" : "border-line bg-raised"}`}
                     onClick={() => open(item.id)}
                   >

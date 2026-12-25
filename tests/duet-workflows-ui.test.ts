@@ -681,6 +681,12 @@ it("renders cross-assistant deliverables in OutputsPanel", async () => {
   const onOpenMessage = vi.fn();
   await render(createElement(OutputsPanel, { bootstrap, onOpenMessage }));
   const mailtoLink = () => container.querySelector<HTMLAnchorElement>('a[href^="mailto:"]');
+  expect(
+    container.querySelector('[data-output="card:sage:m1:c1"]')?.getAttribute("aria-current"),
+  ).toBe("true");
+  expect(
+    container.querySelector('[data-output="card:sage:m2:c2"]')?.getAttribute("aria-current"),
+  ).toBeNull();
   expect(container.textContent).toContain("Follow-up with vet");
   expect(container.textContent).toContain("Confirming Friday at 2pm.");
   expect(mailtoLink()?.getAttribute("href")).toContain("mailto:vet@example.test");
@@ -690,6 +696,12 @@ it("renders cross-assistant deliverables in OutputsPanel", async () => {
   await act(async () => {
     container.querySelector<HTMLButtonElement>('[data-output="card:sage:m2:c2"]')!.click();
   });
+  expect(
+    container.querySelector('[data-output="card:sage:m2:c2"]')?.getAttribute("aria-current"),
+  ).toBe("true");
+  expect(
+    container.querySelector('[data-output="card:sage:m1:c1"]')?.getAttribute("aria-current"),
+  ).toBeNull();
   expect(container.textContent).toContain("Checking status of the transfer.");
   expect(container.textContent).not.toContain("Confirming Friday at 2pm.");
   expect(mailtoLink()?.getAttribute("href")).toContain("mailto:bank@example.test");
@@ -704,6 +716,45 @@ it("renders cross-assistant deliverables in OutputsPanel", async () => {
 
   await click("Open in chat");
   expect(onOpenMessage).toHaveBeenCalledWith("sage", "m1");
+});
+
+it("exposes aria-expanded and aria-controls on inline Today clarification rows", async () => {
+  vi.mocked(api).mockResolvedValue({
+    generatedAt: "2026-11-26T14:00:00Z",
+    frontier: "1",
+    hasMore: false,
+    since: "2026-11-25T14:00:00Z",
+    unavailableBots: [],
+    items: [
+      {
+        botId: "sage",
+        botName: "Sage",
+        activity: { state: "waiting" },
+        approvals: [],
+        attention: [
+          {
+            id: "q1",
+            kind: "clarify",
+            title: "Which barn?",
+            detail: "North or south barn?",
+            questions: [{ id: "q1", header: "Barn", prompt: "Which barn?" }],
+          },
+        ],
+        files: [],
+      },
+    ],
+    events: [],
+  });
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  const rowButton = container.querySelector<HTMLButtonElement>(".today-attention-entry button")!;
+  expect(rowButton.getAttribute("aria-expanded")).toBe("false");
+  const panelId = rowButton.getAttribute("aria-controls");
+  expect(panelId).toBeTruthy();
+  expect(document.getElementById(panelId!)).toBeNull();
+
+  await act(async () => rowButton.click());
+  expect(rowButton.getAttribute("aria-expanded")).toBe("true");
+  expect(document.getElementById(panelId!)).not.toBeNull();
 });
 
 it("does not replay the previous Outputs search query after clearing and typing a new one", async () => {

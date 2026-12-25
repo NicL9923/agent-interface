@@ -587,6 +587,9 @@ describe("shared computer", () => {
     );
     expect(document.activeElement).toBe(button("Terminal"));
     expect(button("Terminal").getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector('[aria-label="System terminal"]')?.getAttribute("role")).toBe(
+      "group",
+    );
     expect(Socket.instances).toHaveLength(1);
   });
 

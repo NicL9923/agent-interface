@@ -325,7 +325,7 @@ function LiveQueue({
                       <>
                         <button
                           type="button"
-                          className="queue-clear-confirm danger min-h-8 rounded-full px-2.5 py-1 text-xs"
+                          className="queue-clear-confirm danger min-h-8 rounded-full px-2.5 py-1 text-xs coarse:min-h-[44px]"
                           disabled={disabled || action.busy}
                           onClick={clearAll}
                         >
@@ -334,7 +334,7 @@ function LiveQueue({
                         <button
                           ref={keepClearAllRef}
                           type="button"
-                          className="queue-clear-keep min-h-8 rounded-full px-2.5 py-1 text-xs"
+                          className="queue-clear-keep min-h-8 rounded-full px-2.5 py-1 text-xs coarse:min-h-[44px]"
                           disabled={action.busy}
                           onClick={() => setConfirmClearAll(false)}
                         >
@@ -345,7 +345,7 @@ function LiveQueue({
                       <button
                         ref={clearAllTriggerRef}
                         type="button"
-                        className="queue-clear-all min-h-8 border-0 px-2 py-1 text-xs text-muted-text hover:enabled:text-danger"
+                        className="queue-clear-all min-h-8 border-0 px-2 py-1 text-xs text-muted-text hover:enabled:text-danger coarse:min-h-[44px]"
                         disabled={disabled || action.busy}
                         onClick={() => setConfirmClearAll(true)}
                       >
@@ -470,7 +470,7 @@ function LiveQueue({
                             {longText && (
                               <button
                                 type="button"
-                                className="queue-expand mt-0.5 inline-flex items-center border-0 bg-transparent p-0 text-xs font-medium text-brand hover:enabled:bg-transparent hover:enabled:underline"
+                                className="queue-expand mt-0.5 inline-flex items-center border-0 bg-transparent p-0 text-xs font-medium text-brand hover:enabled:bg-transparent hover:enabled:underline coarse:min-h-[44px]"
                                 aria-expanded={expanded}
                                 onClick={() => toggleExpanded(item.id)}
                               >
@@ -502,7 +502,7 @@ function LiveQueue({
                             <div className="queue-actions flex shrink-0 items-center gap-0.5 phone:w-full phone:justify-end">
                               <button
                                 type="button"
-                                className="icon-button h-9 w-9"
+                                className="icon-button h-9 w-9 coarse:h-[44px] coarse:w-[44px]"
                                 aria-label={`Edit queued message ${index + 1}`}
                                 title="Edit"
                                 ref={ref(`${item.id}:edit`)}
@@ -515,7 +515,7 @@ function LiveQueue({
                               </button>
                               <button
                                 type="button"
-                                className="icon-button h-9 w-9"
+                                className="icon-button h-9 w-9 coarse:h-[44px] coarse:w-[44px]"
                                 aria-label={`Move queued message ${index + 1} up`}
                                 title="Move up"
                                 ref={ref(`${item.id}:up`)}
@@ -526,7 +526,7 @@ function LiveQueue({
                               </button>
                               <button
                                 type="button"
-                                className="icon-button h-9 w-9"
+                                className="icon-button h-9 w-9 coarse:h-[44px] coarse:w-[44px]"
                                 aria-label={`Move queued message ${index + 1} down`}
                                 title="Move down"
                                 ref={ref(`${item.id}:down`)}
@@ -537,7 +537,7 @@ function LiveQueue({
                               </button>
                               <button
                                 type="button"
-                                className="queue-send flex min-h-9 items-center gap-1.5 rounded-[18px] px-3 py-1.5 text-[0.8125rem]"
+                                className="queue-send flex min-h-9 items-center gap-1.5 rounded-[18px] px-3 py-1.5 text-[0.8125rem] coarse:min-h-[44px]"
                                 aria-label={`Send queued message ${index + 1} now`}
                                 disabled={itemControlsDisabled || alreadyNext}
                                 onClick={() => sendNow(item)}
@@ -550,7 +550,7 @@ function LiveQueue({
                               {onMoveToDraft && (
                                 <button
                                   type="button"
-                                  className="icon-button queue-to-draft h-9 w-9"
+                                  className="icon-button queue-to-draft h-9 w-9 coarse:h-[44px] coarse:w-[44px]"
                                   aria-label={`Move queued message ${index + 1} to draft`}
                                   title="Move to draft"
                                   disabled={itemControlsDisabled || !canMoveToDraft}
@@ -573,7 +573,7 @@ function LiveQueue({
                               )}
                               <button
                                 type="button"
-                                className="icon-button queue-cancel h-9 w-9 hover:enabled:text-danger"
+                                className="icon-button queue-cancel h-9 w-9 hover:enabled:text-danger coarse:h-[44px] coarse:w-[44px]"
                                 aria-label={`Cancel queued message ${index + 1}`}
                                 title="Cancel"
                                 disabled={itemControlsDisabled}
@@ -608,7 +608,7 @@ function LiveQueue({
                 {onMoveToDraft && (
                   <button
                     type="button"
-                    className="primary min-h-9 rounded-full px-3 py-1 text-xs"
+                    className="primary min-h-9 rounded-full px-3 py-1 text-xs coarse:min-h-[44px]"
                     disabled={disabled || !canMoveToDraft}
                     onClick={() => {
                       onMoveToDraft({ id: unsavedEdit.id, text: unsavedEdit.text }, bot.id);
@@ -621,7 +621,7 @@ function LiveQueue({
                 )}
                 <button
                   type="button"
-                  className="min-h-9 rounded-full px-3 py-1 text-xs"
+                  className="min-h-9 rounded-full px-3 py-1 text-xs coarse:min-h-[44px]"
                   onClick={() => {
                     setEditing(null);
                     setAnnouncement("Discarded unsaved edit.");

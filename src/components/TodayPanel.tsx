@@ -1042,12 +1042,15 @@ export function TodayPanel({
     const clarify = copy.inlineClarify
       ? item.attention.find((req) => req.kind === "clarify")
       : undefined;
-    const isExpanded = clarify && expandedQuestion === `${item.botId}:${clarify.id}`;
+    const isExpanded = Boolean(clarify && expandedQuestion === `${item.botId}:${clarify.id}`);
+    const panelId = clarify ? `today-inline-${item.botId}-${clarify.id}` : undefined;
     return (
       <div key={item.botId} className="today-attention-entry">
         <button
           className={`${TODAY_ROW_CLASS} relative rounded-none px-0 py-4 hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--raised))] focus-visible:rounded-[10px] focus-visible:outline-offset-[-3px] phone:gap-3 phone:px-0`}
           type="button"
+          aria-expanded={clarify ? isExpanded : undefined}
+          aria-controls={panelId}
           onClick={() =>
             clarify
               ? setExpandedQuestion(isExpanded ? null : `${item.botId}:${clarify.id}`)
@@ -1073,7 +1076,7 @@ export function TodayPanel({
           </span>
         </button>
         {isExpanded && clarify && (
-          <div className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
+          <div id={panelId} className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
             <AttentionCard
               request={clarify}
               botId={item.botId}

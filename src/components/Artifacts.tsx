@@ -704,7 +704,7 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
             <Button
               type="button"
               className={cn(
-                "min-h-8 rounded-md border-0 px-3 py-1 text-xs",
+                "min-h-8 rounded-md border-0 px-3 py-1 text-xs coarse:min-h-[44px]",
                 mode === "preview"
                   ? "bg-surface font-semibold text-ink shadow-xs"
                   : "bg-transparent text-muted-text",
@@ -717,7 +717,7 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
             <Button
               type="button"
               className={cn(
-                "min-h-8 rounded-md border-0 px-3 py-1 text-xs",
+                "min-h-8 rounded-md border-0 px-3 py-1 text-xs coarse:min-h-[44px]",
                 mode === "source"
                   ? "bg-surface font-semibold text-ink shadow-xs"
                   : "bg-transparent text-muted-text",
@@ -737,7 +737,7 @@ function TextPreview({ file, url }: { file: FileRef; url: string }) {
           </span>
           <Button
             type="button"
-            className="artifact-copy-button inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-3 py-1 text-xs text-ink hover:bg-accent-soft"
+            className="artifact-copy-button inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-raised px-3 py-1 text-xs text-ink hover:bg-accent-soft coarse:min-h-[44px]"
             onClick={() => void copy()}
           >
             <Icon name={copied ? "check" : "copy"} size={14} />

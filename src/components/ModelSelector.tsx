@@ -425,7 +425,7 @@ export function ModelSelector({
   };
 
   const pillClass =
-    "model-provider-pill inline-flex min-h-8 cursor-pointer items-center gap-[5px] rounded-full border border-line bg-surface px-2.5 py-1 text-[0.8125rem] font-medium text-muted-text hover:enabled:border-brand hover:enabled:bg-accent-soft hover:enabled:text-ink aria-pressed:border-brand aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-brand";
+    "model-provider-pill inline-flex min-h-8 cursor-pointer items-center gap-[5px] rounded-full border border-line bg-surface px-2.5 py-1 text-[0.8125rem] font-medium text-muted-text hover:enabled:border-brand hover:enabled:bg-accent-soft hover:enabled:text-ink aria-pressed:border-brand aria-pressed:bg-accent-soft aria-pressed:font-semibold aria-pressed:text-brand coarse:min-h-[44px]";
   const showFilterPills = allProviders.length >= 2 && !query;
   const content = (
     <div
@@ -579,7 +579,7 @@ export function ModelSelector({
                 </p>
                 <Button
                   type="button"
-                  className="primary model-provider-connect-btn min-h-9 px-3 py-1.5 text-[0.8125rem]"
+                  className="primary model-provider-connect-btn min-h-9 px-3 py-1.5 text-[0.8125rem] coarse:min-h-[44px]"
                   disabled={disabled}
                   onClick={() => onConnectProvider!(provider.harness!, provider)}
                 >
