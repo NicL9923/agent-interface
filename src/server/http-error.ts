@@ -21,6 +21,28 @@ export function httpError(
   return Object.assign(new Error(message), { statusCode, ...options });
 }
 
+const TOO_LONG_FIELDS: Record<string, string> = {
+  instructions: "Instructions",
+  description: "The description",
+  prompt: "The prompt",
+  script: "The script",
+  schedule: "The schedule",
+};
+
+function validationErrorMessage(error: z.ZodError): string {
+  for (const issue of error.issues) {
+    if (issue.code !== "too_big" || issue.origin !== "string") continue;
+    const field = [...issue.path]
+      .reverse()
+      .find((segment): segment is string => typeof segment === "string");
+    if (!field || !Object.hasOwn(TOO_LONG_FIELDS, field)) continue;
+    const max = Number(issue.maximum);
+    const limit = max.toLocaleString("en-US");
+    return `${TOO_LONG_FIELDS[field]} must be ${limit} ${max === 1 ? "character" : "characters"} or fewer.`;
+  }
+  return "Invalid request";
+}
+
 /**
  * The app's error responses. Tests install this same handler, so they see production's status and body.
  * A 4xx, including a runtime's `RuntimeRefusal`, sends its own message and code. A 5xx is logged and sends the
@@ -31,7 +53,7 @@ export function errorHandler(options: { production?: boolean } = {}) {
   return (error: FastifyError | Error, req: FastifyRequest, reply: FastifyReply) => {
     if (error instanceof z.ZodError)
       return reply.code(400).send({
-        error: "Invalid request",
+        error: validationErrorMessage(error),
         details: error.issues.map((x) => ({
           path: x.path,
           message: x.message,
