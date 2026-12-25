@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, schemaVersion } from "../src/server/store.js";
 import { defaultEventSource } from "../src/server/store-events.js";
+import { explainPrepared, growingTableScans } from "./helpers/query-plan.js";
 
 const legacySchema = readFileSync(new URL("./fixtures/schema-v0.sql", import.meta.url), "utf8");
 // Tables the previous release writes only with named columns, so new defaulted columns are safe.
@@ -75,10 +76,6 @@ const columns = (db: DatabaseSync, table: string) =>
   (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
     (column) => column.name,
   );
-const plan = (db: DatabaseSync, sql: string, ...values: (string | number)[]) =>
-  (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...values) as { detail: string }[])
-    .map((row) => row.detail)
-    .join("\n");
 
 describe("store migrations", () => {
   it("upgrades an unversioned installation in place without losing rows", () => {
@@ -143,71 +140,149 @@ describe("store migrations", () => {
     });
   });
 
-  it("serves polling lookups from indexes", () => {
+  it("serves polling, retention, and conversation lookups from indexes", () => {
     const store = open(legacyDatabase());
-    expect(
-      plan(
-        store.db,
-        "SELECT request_id FROM submissions WHERE bot_id=? AND json_extract(receipt,'$.messageId')=?",
-        "ranch",
-        "message-1",
-      ),
-    ).toContain("submissions_message");
-    expect(
-      plan(
-        store.db,
-        "SELECT request_id FROM submissions WHERE json_extract(receipt,'$.status')='uncertain' ORDER BY created_at",
-      ),
-    ).toContain("submissions_status");
-    expect(
-      plan(
-        store.db,
-        "SELECT * FROM outbox WHERE state='pending' AND next_attempt<=? ORDER BY rowid",
-        Date.now(),
-      ),
-    ).toContain("outbox_ready");
-    expect(
-      plan(
-        store.db,
-        `SELECT d.outbox_id,d.endpoint,o.user_id,o.payload,o.created_at,
-          e.value AS event_value,e.created_at AS discovered,
-          r.read_at,r.client_id AS reader,
-          EXISTS(SELECT 1 FROM chat_presence p WHERE p.user_id=o.user_id AND p.bot_id=r.bot_id AND p.updated_at>?) AS present
-        FROM delivered d
-        JOIN outbox o ON o.id=d.outbox_id
-        JOIN chat_reads r ON r.user_id=o.user_id AND r.bot_id=json_extract(o.payload,'$.botId')
-        LEFT JOIN notification_events e ON e.id=o.event_id
-        WHERE (d.endpoint LIKE 'apns:%' OR d.endpoint LIKE 'skipped:apns:%') AND o.created_at>?
-          AND NOT EXISTS(SELECT 1 FROM delivered c WHERE c.outbox_id=d.outbox_id AND c.endpoint='cleared:'||d.endpoint)
-        ORDER BY o.created_at`,
-        Date.now() - 45_000,
-        Date.now() - 7 * 86_400_000,
-      ),
-    ).toContain("outbox_created");
-    expect(
-      plan(
-        store.db,
-        `SELECT COUNT(DISTINCT COALESCE(run_id, message_id)) AS turns
-        FROM transcript_messages
-        WHERE bot_id IN (SELECT value FROM json_each(?))
-          AND role='assistant'
-          AND interim IS NOT 1
-          AND updated_at>=?`,
-        JSON.stringify(["ranch"]),
-        Date.now() - 86_400_000,
-      ),
-    ).toContain("transcript_assistant_updated");
-    const unmeteredPlan = plan(
-      store.db,
-      `SELECT COUNT(DISTINCT CASE WHEN t.run_id IS NOT NULL AND u.run_id IS NULL THEN t.run_id END) AS unmetered
-      FROM transcript_messages t
-      LEFT JOIN turn_usage u ON u.bot_id = t.bot_id AND u.run_id = t.run_id
-      WHERE t.bot_id=? AND t.role='assistant' AND t.interim IS NOT 1 AND t.updated_at>=?`,
-      "ranch",
-      Date.now() - 86_400_000,
+    const routine = store.nativeRoutines.create({
+      botId: "ranch",
+      name: "Daily",
+      kind: "cron",
+      scheduleExpr: "0 9 * * *",
+      prompt: "Check in",
+    });
+    const combinedDetail = (plans: ReturnType<typeof explainPrepared>) =>
+      plans.map((entry) => entry.detail).join("\n");
+
+    const submissionByMsg = explainPrepared(store, () =>
+      store.submissions.submissionForMessage("ranch", "message-1"),
     );
-    expect(unmeteredPlan).toContain("transcript_assistant_updated");
-    expect(unmeteredPlan).toContain("turn_usage_bot_run");
+    expect(growingTableScans(submissionByMsg)).toEqual([]);
+    expect(combinedDetail(submissionByMsg)).toContain("submissions_message");
+
+    const pendingSubmissions = explainPrepared(store, () => store.submissions.pending());
+    expect(growingTableScans(pendingSubmissions)).toEqual([]);
+    expect(combinedDetail(pendingSubmissions)).toContain("submissions_status");
+
+    const deliveryGroups = explainPrepared(store, () => store.notifications.deliveryGroups());
+    expect(growingTableScans(deliveryGroups)).toEqual([]);
+    expect(combinedDetail(deliveryGroups)).toContain("outbox_ready");
+
+    const readOnDevices = explainPrepared(store, () => store.notifications.readOnDevices());
+    expect(growingTableScans(readOnDevices)).toEqual([]);
+    expect(combinedDetail(readOnDevices)).toContain("outbox_created");
+
+    const assistantTurns = explainPrepared(store, () =>
+      store.transcripts.countAssistantTurns(["ranch"], Date.now() - 86_400_000),
+    );
+    expect(growingTableScans(assistantTurns)).toEqual([]);
+    expect(combinedDetail(assistantTurns)).toContain("transcript_assistant_updated");
+
+    const unmeteredRuns = explainPrepared(store, () =>
+      store.usage.countUnmeteredRuns("ranch", Date.now() - 86_400_000),
+    );
+    expect(growingTableScans(unmeteredRuns)).toEqual([]);
+    expect(combinedDetail(unmeteredRuns)).toContain("transcript_assistant_updated");
+    expect(combinedDetail(unmeteredRuns)).toContain("turn_usage_bot_run");
+
+    const routineRuns = explainPrepared(store, () => store.nativeRoutines.listRuns(routine.id));
+    expect(growingTableScans(routineRuns)).toEqual([]);
+    expect(combinedDetail(routineRuns)).toContain("native_routine_run_history");
+    expect(combinedDetail(routineRuns)).not.toMatch(/CORRELATED[\s\S]*SCAN saved_items/);
+
+    const events = explainPrepared(store, () =>
+      store.events.eventPage("one", 0, store.events.latestEventFrontier(), ["ranch"]),
+    );
+    expect(growingTableScans(events)).toEqual([]);
+
+    // The hourly participants cleanup intentionally scans submissions and notification_events once
+    // to build its run-ID set; every other retention delete must stay indexed.
+    const retention = explainPrepared(store, () => store.retention.pruneRetention());
+    expect(
+      growingTableScans(
+        retention.filter((entry) => !entry.sql.startsWith("DELETE FROM participants")),
+      ),
+    ).toEqual([]);
+
+    const conversationReads = explainPrepared(store, () => {
+      store.transcripts.listPage("ranch", { limit: 50 });
+      store.transcripts.historyPage("ranch", 0, 50);
+      store.transcripts.listRange("ranch", 1, 50);
+      store.transcripts.turnStartSeq("ranch", 50, 10);
+      store.transcripts.countBeforeSeq("ranch", 50);
+      store.transcripts.listConversationSince("ranch", 0, 50);
+      store.transcripts.listFilesBeforeSeq("ranch", 50);
+      store.transcripts.latestPreview("ranch");
+    });
+    expect(growingTableScans(conversationReads)).toEqual([]);
+    expect(combinedDetail(conversationReads)).toContain("transcript_files");
+  });
+
+  it("indexes every foreign key child column that can grow with traffic", () => {
+    const store = open(legacyDatabase());
+    // One row per signed-in device, so session cascades touch a tiny table.
+    const smallDeviceTables = new Set([
+      "native_devices.session_hash",
+      "live_activities.session_hash",
+      "live_activity_starts.session_hash",
+    ]);
+    const tables = (
+      store.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .all() as { name: string }[]
+    ).map((row) => row.name);
+    const unindexed: string[] = [];
+    for (const table of tables) {
+      const fkRows = store.db.prepare(`PRAGMA foreign_key_list("${table}")`).all() as {
+        id: number;
+        seq: number;
+        table: string;
+        from: string;
+      }[];
+      if (!fkRows.length) continue;
+      const fks = new Map<number, { seq: number; table: string; from: string }[]>();
+      for (const row of fkRows) {
+        // Users are never deleted, so references to users(id) never trigger parent-delete scans.
+        if (row.table === "users") continue;
+        const list = fks.get(row.id) ?? [];
+        list.push(row);
+        fks.set(row.id, list);
+      }
+      const pkCols = (
+        store.db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string; pk: number }[]
+      )
+        .filter((col) => col.pk > 0)
+        .sort((a, b) => a.pk - b.pk)
+        .map((col) => col.name);
+      const indexes = (
+        store.db.prepare(`PRAGMA index_list("${table}")`).all() as {
+          name: string;
+          partial: number;
+        }[]
+      )
+        .filter((idx) => idx.partial === 0)
+        .map((idx) =>
+          (
+            store.db.prepare(`PRAGMA index_info("${idx.name}")`).all() as {
+              seqno: number;
+              name: string | null;
+            }[]
+          )
+            .sort((a, b) => a.seqno - b.seqno)
+            .map((col) => col.name),
+        );
+      const candidates = [...(pkCols.length ? [pkCols] : []), ...indexes];
+      for (const cols of fks.values()) {
+        const childCols = cols.sort((a, b) => a.seq - b.seq).map((col) => col.from);
+        const key = `${table}.${childCols.join(",")}`;
+        if (smallDeviceTables.has(key)) continue;
+        const covered = candidates.some(
+          (candidate) =>
+            candidate.length >= childCols.length &&
+            childCols.every((col, index) => candidate[index] === col),
+        );
+        if (!covered) unindexed.push(key);
+      }
+    }
+    expect(unindexed).toEqual([]);
   });
 
   it("reopens a migrated database without changes", () => {
@@ -316,16 +391,6 @@ describe("rollback to the previous release", () => {
         expect(added.sql).toContain("INSERT INTO today_pending");
         continue;
       }
-      if (added.type === "trigger" && /^transcript_fts_(insert|update|delete)$/.test(added.name)) {
-        expect(added.tableName).toBe("transcript_messages");
-        continue;
-      }
-      if (added.type === "table" && added.name === "transcript_fts") {
-        expect(added.sql).toMatch(/^CREATE VIRTUAL TABLE transcript_fts USING fts5\(/);
-        continue;
-      }
-      // The ranked search index sits beside the old one, which the previous release keeps using.
-      // Its triggers run under that release's writes too, which the positional writes above cover.
       if (
         added.type === "trigger" &&
         /^transcript_search_(insert|update|delete)$/.test(added.name)

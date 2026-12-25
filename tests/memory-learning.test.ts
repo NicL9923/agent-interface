@@ -198,11 +198,11 @@ describe("review-required proposals", () => {
       ),
     ).toEqual({ status: "rejected", reason: 'Memory "kid.bedtime" is already proposed.' });
 
-    const approved = repo.approveProposal("ranch", pending.id, "user:two");
+    const approved = repo.approve("ranch", pending.id, "user:two");
     expect(approved).toMatchObject({ status: "applied", decidedBy: "user:two" });
     expect(repo.entry("ranch", "kid.bedtime")).toMatchObject({ status: "active", version: 1 });
     expect(repo.listPending("ranch")).toEqual([]);
-    expect(() => repo.approveProposal("ranch", pending.id, "user:two")).toThrow("already applied");
+    expect(() => repo.approve("ranch", pending.id, "user:two")).toThrow("already applied");
   });
 
   it("refuses an approval that would overwrite a change made after the proposal", () => {
@@ -224,8 +224,8 @@ describe("review-required proposals", () => {
     const second = applied(
       repo.proposeMemoryEdit("ranch", { op: "retire", key: "wifi.room" }, learning),
     );
-    repo.approveProposal("ranch", first.id, "user:one");
-    expect(() => repo.approveProposal("ranch", second.id, "user:one")).toThrow(
+    repo.approve("ranch", first.id, "user:one");
+    expect(() => repo.approve("ranch", second.id, "user:one")).toThrow(
       "changed after the proposal",
     );
     expect(repo.entry("ranch", "wifi.room")).toMatchObject({
@@ -584,7 +584,7 @@ describe("weekly cleaning", () => {
         { op: "add", kind: "memory", key, content },
         { origin: "learning", reason: "r" },
       );
-      if (out.status === "pending") repo.approveProposal("ranch", out.revision.id, "user:test");
+      if (out.status === "pending") repo.approve("ranch", out.revision.id, "user:test");
     }
     const pruner = vi.fn(async () => {
       throw new Error("The pruner should not run for one entry.");
@@ -650,7 +650,7 @@ describe("MCP tools", () => {
     });
     const [pending] = repo.listPending("ranch");
     expect(pending).toMatchObject({ actor: "bot", sourceTaskId: "task-1" });
-    repo.approveProposal("ranch", pending.id, "user:one");
+    repo.approve("ranch", pending.id, "user:one");
     expect(
       JSON.parse((await call(repo, "memory_search", { query: "boots" })).content[0].text),
     ).toEqual([{ key: "nic.boots", kind: "user", content: "Nic wears size 11 boots." }]);

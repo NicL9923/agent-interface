@@ -168,8 +168,6 @@ export type ExperienceRequests = {
 export type ExperienceRequest<K extends ExperienceOperation = ExperienceOperation> = {
   [O in K]: ExperienceRequests[O];
 }[K];
-export type ExperienceResponse<K extends ExperienceOperation = ExperienceOperation> =
-  ExperienceResults[K];
 export type ExperienceRequester = <R extends ExperienceRequest>(
   input: R,
 ) => Promise<ExperienceResult<R["operation"]>>;

@@ -42,12 +42,29 @@ const add = (store: Store, ...messages: TranscriptMessageInput[]) =>
 const found = (store: Store, query: string, limit = 10) =>
   store.transcripts.search([bot], query, { limit }).map((hit) => hit.messageId);
 
-/** A database as the previous release left it: its index only, which it still maintains. */
+/** A database as an older release left it: its unstemmed index only, which it still maintains. */
 function previousRelease(path: string, messages: readonly TranscriptMessageInput[]) {
   const store = open(path);
   store.db.exec(`DROP TRIGGER transcript_search_insert; DROP TRIGGER transcript_search_update;
     DROP TRIGGER transcript_search_delete; DROP TABLE transcript_search;
-    DROP TABLE transcript_search_state;`);
+    DROP TABLE transcript_search_state;
+    CREATE VIRTUAL TABLE transcript_fts USING fts5(
+      text, reasoning, tool_name, file_names, content='transcript_messages', content_rowid='row_id'
+    );
+    CREATE TRIGGER transcript_fts_insert AFTER INSERT ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
+      SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
+    END;
+    CREATE TRIGGER transcript_fts_delete AFTER DELETE ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
+      VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
+    END;
+    CREATE TRIGGER transcript_fts_update AFTER UPDATE ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
+      VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
+      INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
+      SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
+    END;`);
   store.transcripts.appendMessages(bot, messages, "native");
   close(store);
 }
@@ -208,6 +225,9 @@ describe("the ranked index on an existing database", () => {
     vi.runAllTimers();
     expect(indexed()).toBe(900);
     expect(found(store, "feed schedules", 1)).toEqual(["m899"]);
+    expect(
+      store.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'transcript_fts%'").all(),
+    ).toEqual([]);
     indexCheck(store);
   });
 

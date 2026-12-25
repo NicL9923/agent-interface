@@ -184,6 +184,9 @@ export class Store {
   transaction<T>(fn: () => T): T {
     return this.database.transaction(fn);
   }
+  changeMark(): string {
+    return this.database.changeMark();
+  }
   /** Advances whenever an assistant's sharing or owner changes, so a request can tell it changed meanwhile. */
   get privacyVersion() {
     return this.presentations.privacyVersion;

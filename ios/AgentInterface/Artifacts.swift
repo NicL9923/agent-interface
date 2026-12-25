@@ -168,8 +168,8 @@ enum Artifacts {
     close()
     return result
   }
-  /// The chips for a loaded window, attributed exactly as the file list shows the same files, as the
-  /// web's `windowReplyArtifacts`. A window that starts after the beginning needs the file-bearing
+  /// The chips for a loaded window, attributed exactly as the file list shows the same files, matching
+  /// the web's `unknownEarlierFiles` rule. A window that starts after the beginning needs the file-bearing
   /// messages before it: until they are known it has no chips.
   static func windowReplyFiles(_ conversation: Conversation?, earlier: [EarlierFiles.Entry]?) -> [String: [Artifact]] {
     guard let conversation else { return [:] }

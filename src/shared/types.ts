@@ -794,6 +794,22 @@ export interface Runtime {
     /** Which saved messages the person searching may read. Others never match. */
     readable: (botId: string, seq: number) => boolean,
   ) => Promise<SearchHit[]>;
+  /** One batch read of searchable routine run previews across the caller's visible assistants. */
+  searchRoutineRuns?: (
+    botIds: readonly string[],
+    query: string,
+  ) => Promise<
+    {
+      id: string;
+      routineId: string;
+      botId: string;
+      routineName: string;
+      title: string;
+      preview?: string;
+      startedAt: string;
+      finishedAt?: string;
+    }[]
+  >;
   vaultRequest?: (input: VaultRequest) => Promise<VaultResponse>;
   computerRequest?: (
     input: ComputerRequest,

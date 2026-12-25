@@ -27,6 +27,7 @@ import { WidgetRefresh } from "./widget-refresh.js";
 import { FailureTracker, quietLog, safeError, type Log } from "./logging.js";
 import { LiveActivities, type LiveActivitySender } from "./live-activity.js";
 import { badgeFor, rosterOnce } from "./badge.js";
+import { mapLimit } from "./concurrency.js";
 import { digestCopy } from "../shared/event-copy.js";
 import { isTimeInQuietHours } from "../shared/quiet-hours.js";
 import { defaultEventSource } from "./store-events.js";
@@ -144,6 +145,23 @@ const webPushDead = (error: unknown) => {
     (statusCode === 400 && typeof body === "string" && body.includes("BadDeviceToken"))
   );
 };
+const timeoutErrorCodes = new Set([
+  "ETIMEDOUT",
+  "ESOCKETTIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "ABORT_ERR",
+]);
+function isTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+  if (typeof err.code === "string" && timeoutErrorCodes.has(err.code)) return true;
+  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
+  if (typeof err.message === "string" && /\btime(?:d\s*)?out\b/i.test(err.message)) return true;
+  return err.cause !== undefined && err.cause !== error && isTimeoutError(err.cause);
+}
+type DeliveryGroup = ReturnType<Store["notifications"]["deliveryGroups"]>[number];
 /** Coalescing floor for event-driven worker wakes so roster bursts do not thrash reconciliation. */
 export const WORKER_WAKE_MS = 50;
 type Job = "runtime" | "outbox" | "live" | "widgets";
@@ -402,207 +420,226 @@ export class BackgroundWorker {
   private async deliver() {
     if (!this.send && !this.sendApns) return;
     const roster = rosterOnce(this.runtime);
+    const byUser = new Map<string, DeliveryGroup[]>();
     for (const item of this.store.notifications.deliveryGroups()) {
-      try {
-        // The groups were read before any was sent, and a send takes a while.
-        const pending = () => item.items.every((row) => this.store.notifications.isPending(row.id));
-        item.items = item.items.filter((row) => this.store.notifications.isPending(row.id));
-        const user = this.store.accounts.getUser(item.user_id);
-        if (!user || !allowedIdentity(this.config, user)) continue;
-        // Security alerts and reminders are never batched, so the group payload carries their kind.
-        const { kind, held } = JSON.parse(item.payload) as { kind?: string; held?: boolean };
-        const security = kind === "security";
-        // A reminder is a person's own request for an exact moment. It is about no assistant or chat,
-        // and only one someone else set waits out quiet hours.
-        const direct = security || kind === "reminder";
-        if (
-          !security &&
-          !(kind === "reminder" && !held) &&
-          inQuietHours(this.store.personalState.preferences(item.user_id).notifications)
-        )
-          continue;
-        // An assistant made private after this was queued, held by quiet hours or a digest, stays with its owner.
-        // News the person is reading in the chat, or already read there on any device, needs no alert.
-        if (!direct)
-          item.items = item.items.filter((row) => {
-            const due =
-              visibleTo(this.store, JSON.parse(row.payload).botId, item.user_id) &&
-              !this.store.notifications.seenInChat(row.id);
-            if (!due) this.store.notifications.finishDelivery(row.id, "suppressed");
-            return due;
-          });
-        if (!item.items.length) continue;
-        // Rebuild the frozen membership's display after revocation, preserving its
-        // tag and each endpoint's delivery receipts without exposing removed titles.
-        const original = JSON.parse(item.payload);
-        const itemPayloads = item.items.map((row) => JSON.parse(row.payload));
-        const display =
-          original.url === "/?view=today" ? { ...original, ...digestCopy(itemPayloads) } : original;
-        // The person's app badge as of this delivery, including what it is about to tell them.
-        const badge = badgeFor(await roster(), this.store, item.user_id, itemPayloads);
-        // Every payload carries the hashed account marker so the iOS app and notification service extension
-        // match it to the signed-in account and refuse actions for another account; the web service worker
-        // ignores `account` (browser subscriptions rebind on sign-in, guarded by `target.held()`).
-        const accountBody = {
-          ...display,
-          ...(badge === undefined ? {} : { badge }),
-          account: accountMarker(item.user_id),
-        };
-        const accountPayload = JSON.stringify(accountBody);
-        const subscriptions = this.send ? this.store.notifications.subscriptions(item.user_id) : [];
-        const devices =
-          this.sendApns && this.config.apns
-            ? this.store.devices.nativeDevices(item.user_id, this.config.apns.environment)
-            : [];
-        // Keep undelivered events durable until this person has a subscription.
-        if (!subscriptions.length && !devices.length) continue;
-        let failed: string | undefined;
-        // A send can take a while; an assistant made private meanwhile stops the rest of this
-        // delivery before its frozen payload reaches another endpoint. The next pass drops it.
-        // Reading the chat on one device meanwhile likewise stops the alert reaching the others.
-        const stillVisible = () =>
-          item.items.every(
-            (row) =>
-              direct ||
-              (visibleTo(this.store, JSON.parse(row.payload).botId, item.user_id) &&
-                !this.store.notifications.seenInChat(row.id)),
-          );
-        let revoked = false;
-        const sendBadge = badge === undefined ? undefined : this.sendBadge;
-        const webDevices = this.store.notifications.subscriptionDevices(item.user_id);
-        const targets: DeliveryTarget[] = [
-          ...subscriptions.map((subscription): DeliveryTarget => ({
-            endpoint: subscription.endpoint,
-            deviceId: webDevices.get(subscription.endpoint),
-            held: () =>
-              this.store.notifications.hasSubscription(item.user_id, subscription.endpoint),
-            deliver: async () => {
-              await this.send!(subscription, accountPayload);
-            },
-            channel: this.webPush,
-            dead: webPushDead,
-            drop: () => this.store.notifications.unsubscribe(item.user_id, subscription.endpoint),
-            describe: (error) =>
-              `Web Push ${(error as { statusCode?: number }).statusCode ?? "error"}: ${error instanceof Error ? error.message : String(error)}`,
-          })),
-          ...devices.map((device): DeliveryTarget => ({
-            endpoint: `apns:${device.environment}:${device.token}`,
-            deviceId: device.deviceId,
-            deliver: async () => {
-              await this.sendApns!(device, accountPayload);
-            },
-            channel: this.apns,
-            dead: isDeadApnsToken,
-            drop: () => this.store.devices.removeNativeDevice(item.user_id, device.deviceId),
-            describe: (error) => {
-              const apns = error instanceof ApnsError ? error : undefined;
-              return `APNs ${apns?.apnsStatus ?? "error"}: ${apns?.reason ?? (error instanceof Error ? error.message : String(error))}`;
-            },
-            quiet:
-              sendBadge &&
-              (async () => {
-                await sendBadge(device, badge!);
-              }),
-          })),
-        ];
-        const marked = (endpoint: string) =>
-          item.items.every((row) => this.store.notifications.delivered(row.id, endpoint));
-        // "sent" covers an earlier pass; a dead endpoint is recorded apart so it never counts as reached.
-        const attempt = async (
-          target: DeliveryTarget,
-        ): Promise<"sent" | "done" | "dead" | "failed" | "revoked"> => {
-          if (marked(target.endpoint)) return "sent";
-          if (marked(skippedEndpoint(target.endpoint)) || marked(deadEndpoint(target.endpoint)))
-            return "done";
-          if (!pending() || !stillVisible()) {
-            revoked = true;
-            return "revoked";
-          }
-          // Another member took this browser's endpoint since the subscriptions were read: nothing of this one goes there.
-          if (target.held && !target.held()) {
+      const list = byUser.get(item.user_id);
+      if (list) list.push(item);
+      else byUser.set(item.user_id, [item]);
+    }
+    await mapLimit([...byUser.values()], 4, async (groups) => {
+      const timedOut = new Map<string, string>();
+      for (const item of groups) await this.deliverGroup(item, roster, timedOut);
+    });
+  }
+  private async deliverGroup(
+    item: DeliveryGroup,
+    roster: ReturnType<typeof rosterOnce>,
+    timedOut: Map<string, string>,
+  ) {
+    try {
+      // The groups were read before any was sent, and a send takes a while.
+      const pending = () => item.items.every((row) => this.store.notifications.isPending(row.id));
+      item.items = item.items.filter((row) => this.store.notifications.isPending(row.id));
+      const user = this.store.accounts.getUser(item.user_id);
+      if (!user || !allowedIdentity(this.config, user)) return;
+      // Security alerts and reminders are never batched, so the group payload carries their kind.
+      const { kind, held } = JSON.parse(item.payload) as { kind?: string; held?: boolean };
+      const security = kind === "security";
+      // A reminder is a person's own request for an exact moment. It is about no assistant or chat,
+      // and only one someone else set waits out quiet hours.
+      const direct = security || kind === "reminder";
+      if (
+        !security &&
+        !(kind === "reminder" && !held) &&
+        inQuietHours(this.store.personalState.preferences(item.user_id).notifications)
+      )
+        return;
+      // An assistant made private after this was queued, held by quiet hours or a digest, stays with its owner.
+      // News the person is reading in the chat, or already read there on any device, needs no alert.
+      if (!direct)
+        item.items = item.items.filter((row) => {
+          const due =
+            visibleTo(this.store, JSON.parse(row.payload).botId, item.user_id) &&
+            !this.store.notifications.seenInChat(row.id);
+          if (!due) this.store.notifications.finishDelivery(row.id, "suppressed");
+          return due;
+        });
+      if (!item.items.length) return;
+      // Rebuild the frozen membership's display after revocation, preserving its
+      // tag and each endpoint's delivery receipts without exposing removed titles.
+      const original = JSON.parse(item.payload);
+      const itemPayloads = item.items.map((row) => JSON.parse(row.payload));
+      const display =
+        original.url === "/?view=today" ? { ...original, ...digestCopy(itemPayloads) } : original;
+      // The person's app badge as of this delivery, including what it is about to tell them.
+      const badge = badgeFor(await roster(), this.store, item.user_id, itemPayloads);
+      // Every payload carries the hashed account marker so the iOS app and notification service extension
+      // match it to the signed-in account and refuse actions for another account; the web service worker
+      // ignores `account` (browser subscriptions rebind on sign-in, guarded by `target.held()`).
+      const accountBody = {
+        ...display,
+        ...(badge === undefined ? {} : { badge }),
+        account: accountMarker(item.user_id),
+      };
+      const accountPayload = JSON.stringify(accountBody);
+      const subscriptions = this.send ? this.store.notifications.subscriptions(item.user_id) : [];
+      const devices =
+        this.sendApns && this.config.apns
+          ? this.store.devices.nativeDevices(item.user_id, this.config.apns.environment)
+          : [];
+      // Keep undelivered events durable until this person has a subscription.
+      if (!subscriptions.length && !devices.length) return;
+      let failed: string | undefined;
+      // A send can take a while; an assistant made private meanwhile stops the rest of this
+      // delivery before its frozen payload reaches another endpoint. The next pass drops it.
+      // Reading the chat on one device meanwhile likewise stops the alert reaching the others.
+      const stillVisible = () =>
+        item.items.every(
+          (row) =>
+            direct ||
+            (visibleTo(this.store, JSON.parse(row.payload).botId, item.user_id) &&
+              !this.store.notifications.seenInChat(row.id)),
+        );
+      let revoked = false;
+      const sendBadge = badge === undefined ? undefined : this.sendBadge;
+      const webDevices = this.store.notifications.subscriptionDevices(item.user_id);
+      const targets: DeliveryTarget[] = [
+        ...subscriptions.map((subscription): DeliveryTarget => ({
+          endpoint: subscription.endpoint,
+          deviceId: webDevices.get(subscription.endpoint),
+          held: () => this.store.notifications.hasSubscription(item.user_id, subscription.endpoint),
+          deliver: async () => {
+            await this.send!(subscription, accountPayload);
+          },
+          channel: this.webPush,
+          dead: webPushDead,
+          drop: () => this.store.notifications.unsubscribe(item.user_id, subscription.endpoint),
+          describe: (error) =>
+            `Web Push ${(error as { statusCode?: number }).statusCode ?? "error"}: ${error instanceof Error ? error.message : String(error)}`,
+        })),
+        ...devices.map((device): DeliveryTarget => ({
+          endpoint: `apns:${device.environment}:${device.token}`,
+          deviceId: device.deviceId,
+          deliver: async () => {
+            await this.sendApns!(device, accountPayload);
+          },
+          channel: this.apns,
+          dead: isDeadApnsToken,
+          drop: () => this.store.devices.removeNativeDevice(item.user_id, device.deviceId),
+          describe: (error) => {
+            const apns = error instanceof ApnsError ? error : undefined;
+            return `APNs ${apns?.apnsStatus ?? "error"}: ${apns?.reason ?? (error instanceof Error ? error.message : String(error))}`;
+          },
+          quiet:
+            sendBadge &&
+            (async () => {
+              await sendBadge(device, badge!);
+            }),
+        })),
+      ];
+      const marked = (endpoint: string) =>
+        item.items.every((row) => this.store.notifications.delivered(row.id, endpoint));
+      // "sent" covers an earlier pass; a dead endpoint is recorded apart so it never counts as reached.
+      const attempt = async (
+        target: DeliveryTarget,
+      ): Promise<"sent" | "done" | "dead" | "failed" | "revoked"> => {
+        if (marked(target.endpoint)) return "sent";
+        if (marked(skippedEndpoint(target.endpoint)) || marked(deadEndpoint(target.endpoint)))
+          return "done";
+        if (!pending() || !stillVisible()) {
+          revoked = true;
+          return "revoked";
+        }
+        // Another member took this browser's endpoint since the subscriptions were read: nothing of this one goes there.
+        if (target.held && !target.held()) {
+          for (const row of item.items)
+            this.store.notifications.markDelivered(row.id, deadEndpoint(target.endpoint));
+          return "dead";
+        }
+        // Skip an endpoint that already timed out in this pass so later items do not stack timeouts.
+        const priorTimeout = timedOut.get(target.endpoint);
+        if (priorTimeout !== undefined) {
+          failed = priorTimeout;
+          return "failed";
+        }
+        try {
+          await target.deliver();
+          for (const row of item.items)
+            this.store.notifications.markDelivered(row.id, target.endpoint);
+          target.channel.success();
+          return "sent";
+        } catch (error) {
+          if (target.dead(error)) {
+            target.drop();
             for (const row of item.items)
               this.store.notifications.markDelivered(row.id, deadEndpoint(target.endpoint));
             return "dead";
           }
-          try {
-            await target.deliver();
-            for (const row of item.items)
-              this.store.notifications.markDelivered(row.id, target.endpoint);
-            target.channel.success();
-            return "sent";
-          } catch (error) {
-            if (target.dead(error)) {
-              target.drop();
-              for (const row of item.items)
-                this.store.notifications.markDelivered(row.id, deadEndpoint(target.endpoint));
-              return "dead";
-            }
-            failed = target.describe(error);
-            target.channel.failure(failed);
-            return "failed";
-          }
-        };
-        // Left quiet because the person is using another device: an iPhone still gets the new badge.
-        // The badge is a courtesy, so its failure is never retried; a dead token is still dropped.
-        const skip = async (target: DeliveryTarget) => {
-          if (
-            marked(target.endpoint) ||
-            marked(skippedEndpoint(target.endpoint)) ||
-            marked(deadEndpoint(target.endpoint))
-          )
-            return;
-          try {
-            await target.quiet?.();
-          } catch (error) {
-            if (target.dead(error)) target.drop();
-            else this.clears.failure(error);
-          }
-          for (const row of item.items)
-            this.store.notifications.markDelivered(row.id, skippedEndpoint(target.endpoint));
-        };
-        // Only the devices the person is using get the alert, when one of them can take it. With none in
-        // use, or none of those reachable, every device does, as before. Security alerts reach every
-        // device, since the one in use could be the one the alert is about, and so do reminders, which
-        // must not be missed because of a stale sense of which device is in use.
-        const active = direct ? new Set<string>() : this.store.devices.activeDevices(item.user_id);
-        const focusedSet = new Set(
-          targets.filter((target) => target.deviceId !== undefined && active.has(target.deviceId)),
-        );
-        const focused = [...focusedSet];
-        const remaining = targets.filter((target) => !focusedSet.has(target));
-        const focusedOutcomes = await Promise.all(focused.map((target) => attempt(target)));
-        const reached = focusedOutcomes.includes("sent");
-        if (!revoked && remaining.length) {
-          if (reached) await Promise.all(remaining.map((target) => skip(target)));
-          else await Promise.all(remaining.map((target) => attempt(target)));
+          failed = target.describe(error);
+          if (isTimeoutError(error)) timedOut.set(target.endpoint, failed);
+          target.channel.failure(failed);
+          return "failed";
         }
-        if (revoked) continue;
-        let abandoned = 0;
-        for (const row of item.items) {
-          if (failed === undefined) this.store.notifications.finishDelivery(row.id);
-          else if (
-            this.store.notifications.retryDelivery(row.id, row.attempts + 1, failed.slice(0, 300))
-          )
-            abandoned++;
+      };
+      // Left quiet because the person is using another device: an iPhone still gets the new badge.
+      // The badge is a courtesy, so its failure is never retried; a dead token is still dropped.
+      const skip = async (target: DeliveryTarget) => {
+        if (
+          marked(target.endpoint) ||
+          marked(skippedEndpoint(target.endpoint)) ||
+          marked(deadEndpoint(target.endpoint))
+        )
+          return;
+        try {
+          await target.quiet?.();
+        } catch (error) {
+          if (target.dead(error)) target.drop();
+          else this.clears.failure(error);
         }
-        if (abandoned)
-          this.log.warn(
-            { notifications: abandoned, error: failed },
-            `Gave up delivering notifications after ${maxDeliveryAttempts} attempts`,
-          );
-      } catch (error) {
-        // One malformed notification must never block delivery of everything queued after it.
-        const message =
-          `Delivery error: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300);
-        let abandoned = 0;
         for (const row of item.items)
-          if (this.store.notifications.retryDelivery(row.id, row.attempts + 1, message))
-            abandoned++;
-        this.log.error(
-          { error: safeError(error), notifications: item.items.length, abandoned },
-          "Could not deliver a notification",
-        );
+          this.store.notifications.markDelivered(row.id, skippedEndpoint(target.endpoint));
+      };
+      // Only the devices the person is using get the alert, when one of them can take it. With none in
+      // use, or none of those reachable, every device does, as before. Security alerts reach every
+      // device, since the one in use could be the one the alert is about, and so do reminders, which
+      // must not be missed because of a stale sense of which device is in use.
+      const active = direct ? new Set<string>() : this.store.devices.activeDevices(item.user_id);
+      const focusedSet = new Set(
+        targets.filter((target) => target.deviceId !== undefined && active.has(target.deviceId)),
+      );
+      const focused = [...focusedSet];
+      const remaining = targets.filter((target) => !focusedSet.has(target));
+      const focusedOutcomes = await Promise.all(focused.map((target) => attempt(target)));
+      const reached = focusedOutcomes.includes("sent");
+      if (!revoked && remaining.length) {
+        if (reached) await Promise.all(remaining.map((target) => skip(target)));
+        else await Promise.all(remaining.map((target) => attempt(target)));
       }
+      if (revoked) return;
+      let abandoned = 0;
+      for (const row of item.items) {
+        if (failed === undefined) this.store.notifications.finishDelivery(row.id);
+        else if (
+          this.store.notifications.retryDelivery(row.id, row.attempts + 1, failed.slice(0, 300))
+        )
+          abandoned++;
+      }
+      if (abandoned)
+        this.log.warn(
+          { notifications: abandoned, error: failed },
+          `Gave up delivering notifications after ${maxDeliveryAttempts} attempts`,
+        );
+    } catch (error) {
+      // One malformed notification must never block delivery of everything queued after it.
+      const message =
+        `Delivery error: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300);
+      let abandoned = 0;
+      for (const row of item.items)
+        if (this.store.notifications.retryDelivery(row.id, row.attempts + 1, message)) abandoned++;
+      this.log.error(
+        { error: safeError(error), notifications: item.items.length, abandoned },
+        "Could not deliver a notification",
+      );
     }
   }
   /** Removes notifications read in one place from the person's other iPhones and iPads, and lowers their badge. */

@@ -585,16 +585,20 @@ describe("durable native scheduler", () => {
     await scheduler.tick();
     expect(executeRun).not.toHaveBeenCalled();
     expect(repository.listRuns(routine.id)).toMatchObject([
-      { status: "suppressed", outputText: null, delivered: false },
+      { status: "suppressed", outputHead: null, delivered: false },
     ]);
     now += 1000;
     await scheduler.tick();
-    expect(repository.listRuns(routine.id)[0]).toMatchObject({
+    const suppressedRun = repository.listRuns(routine.id)[0]!;
+    expect(suppressedRun).toMatchObject({
       status: "suppressed",
-      outputText: " **HEARTBEAT_OK!** ",
+      outputHead: " **HEARTBEAT_OK!** ",
       skipReason: "The heartbeat found nothing to report.",
       delivered: false,
     });
+    expect(repository.getRun(routine.botId, routine.id, suppressedRun.id)?.outputText).toBe(
+      " **HEARTBEAT_OK!** ",
+    );
     expect(onDeliver).not.toHaveBeenCalled();
 
     now += 1000;

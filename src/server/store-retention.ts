@@ -9,6 +9,7 @@ import type { MemorySkillsRepository } from "./store-memory.js";
 import type { NativeRoutineRepository } from "./store-native-routines.js";
 import type { ConfirmationRepository } from "./store-confirmations.js";
 import { forgetTurnUsage } from "./store-usage.js";
+import { summaryCheckedKey } from "./store-sessions.js";
 
 /** Removals that span every area: a deleted assistant's records, and rows past their retention. */
 export class RetentionRepository {
@@ -99,6 +100,7 @@ export class RetentionRepository {
       ])
         this.db.prepare(`DELETE FROM ${table} WHERE bot_id=?`).run(botId);
       forgetTurnUsage(this.db, botId);
+      this.db.prepare("DELETE FROM metadata WHERE key=?").run(summaryCheckedKey(botId));
       // A reminder belongs to the people it names, so it outlives the assistant that set it.
       this.db.prepare("UPDATE reminders SET bot_id=NULL WHERE bot_id=?").run(botId);
       // List items stay. Nulled so a later assistant reusing this ID is never credited with them.

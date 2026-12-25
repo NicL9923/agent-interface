@@ -1,7 +1,11 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { fileNames, transcriptSearchSchema } from "./transcript-search.js";
+import {
+  dropLegacyTranscriptFtsIfReady,
+  fileNames,
+  transcriptSearchSchema,
+} from "./transcript-search.js";
 
 // Each entry upgrades the database by one PRAGMA user_version. Keep them additive so the
 // previous release still runs if a deploy rolls back without restoring the database:
@@ -65,7 +69,6 @@ const additions = `
   CREATE TABLE IF NOT EXISTS bot_visibility_periods(bot_id TEXT NOT NULL,started_at INTEGER NOT NULL,owner_id TEXT,PRIMARY KEY(bot_id,started_at));
   -- Every name each assistant has had, so a renamed private one stays hidden in old agent messages.
   CREATE TABLE IF NOT EXISTS bot_names(bot_id TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(bot_id,name));
-  -- Draft revisions: a draft without a row here is at revision 0.
   -- One aggregate Live Activity push token per native installation, removed with its session.
   CREATE TABLE IF NOT EXISTS live_activities(device_id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),session_hash TEXT NOT NULL REFERENCES native_sessions(hash) ON DELETE CASCADE,token TEXT NOT NULL,environment TEXT NOT NULL,armed TEXT NOT NULL,armed_at INTEGER NOT NULL,last_state TEXT,sent_state TEXT,sent_at INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,UNIQUE(token,environment));
   -- One push-to-start token per native installation and account, removed with its session.
@@ -104,6 +107,7 @@ const additions = `
   CREATE TABLE IF NOT EXISTS approval_resolutions(approval_id TEXT PRIMARY KEY,bot_id TEXT NOT NULL,resolved_at INTEGER NOT NULL);
   -- Each run's finishes, failures and interruptions by ingestion order, which settle that run's approvals.
   CREATE TABLE IF NOT EXISTS run_settlements(bot_id TEXT NOT NULL,run_id TEXT NOT NULL,ingestion_id INTEGER NOT NULL REFERENCES notification_ingestion(id) ON DELETE CASCADE,PRIMARY KEY(bot_id,run_id,ingestion_id));
+  CREATE INDEX IF NOT EXISTS run_settlements_ingestion ON run_settlements(ingestion_id);
   -- The first request that retried each failed turn, by assistant, retried message and failed run
   -- ('' without one). Every later retry of that turn follows this request instead of running again.
   CREATE TABLE IF NOT EXISTS retry_claims(bot_id TEXT NOT NULL,retry_of TEXT NOT NULL,run_id TEXT NOT NULL,request_id TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(bot_id,retry_of,run_id));
@@ -128,6 +132,7 @@ const additions = `
   -- Each member's managed check-in routine, by assistant and routine ID. removed_at is set once the
   -- job is gone; the row stays so a run that settles later is still known as a check-in.
   CREATE TABLE IF NOT EXISTS check_in_jobs(bot_id TEXT NOT NULL,job_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),created_at INTEGER NOT NULL,removed_at INTEGER,PRIMARY KEY(bot_id,job_id));
+  -- Draft revisions: a draft without a row here is at revision 0.
   CREATE TABLE IF NOT EXISTS draft_revisions(user_id TEXT NOT NULL REFERENCES users(id),bot_id TEXT NOT NULL,revision INTEGER NOT NULL,reason TEXT NOT NULL,sent_revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,bot_id));
   -- Macs linked with WildBots for Mac. The credential is stored as its SHA-256 only. A revoked Mac
   -- keeps its row with revoked_at set, so its ID and credential can never be used again.
@@ -225,6 +230,7 @@ const additions = `
   );
   CREATE INDEX IF NOT EXISTS bot_queue_order ON bot_queue(bot_id,status,position);
   CREATE INDEX IF NOT EXISTS bot_queue_settled ON bot_queue(bot_id, status, settled_at desc);
+  CREATE INDEX IF NOT EXISTS bot_queue_settled_order ON bot_queue(bot_id,settled_at);
   CREATE INDEX IF NOT EXISTS bot_queue_settled_at ON bot_queue(settled_at) WHERE status IN ('completed','interrupted','cancelled');
   CREATE TABLE IF NOT EXISTS bot_conversation_versions(bot_id TEXT PRIMARY KEY NOT NULL,version INTEGER NOT NULL);
   -- END bot_queue
@@ -597,7 +603,6 @@ const additions = `
     summary_markdown TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   );
-  -- Where background review of each chat has got to: rows up to these sequences are done.
   -- The last running cost each provider session reported, to tell what one turn added.
   CREATE TABLE IF NOT EXISTS usage_cost_sessions(
     session_id TEXT PRIMARY KEY,
@@ -605,6 +610,7 @@ const additions = `
     total_usd REAL NOT NULL,
     updated_at INTEGER NOT NULL
   );
+  -- Where background review of each chat has got to: rows up to these sequences are done.
   CREATE TABLE IF NOT EXISTS bot_maintenance_cursors(
     bot_id TEXT PRIMARY KEY NOT NULL,
     learned_seq INTEGER NOT NULL,
@@ -631,32 +637,6 @@ const additions = `
   -- END turn_usage
   -- The last good provider usage read for each account, so Usage answers at once after a restart.
   CREATE TABLE IF NOT EXISTS account_usage_snapshots(key TEXT PRIMARY KEY,value TEXT NOT NULL,settled_at INTEGER NOT NULL);
-`;
-// FTS reads its content directly from the source table, including during rebuilds.
-// Maintain only the names with triggers so rollback writes keep the same index.
-const transcriptSearch = `
-  CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(
-    text, reasoning, tool_name, file_names, content='transcript_messages', content_rowid='row_id'
-  );
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_insert AFTER INSERT ON transcript_messages BEGIN
-    UPDATE transcript_messages SET file_names=${fileNames("new.files_json")}
-      WHERE row_id=new.row_id AND (new.files_json IS NOT NULL OR file_names IS NOT NULL);
-    INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
-    SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
-  END;
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_delete AFTER DELETE ON transcript_messages BEGIN
-    INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
-    VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
-  END;
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_update AFTER UPDATE ON transcript_messages
-  WHEN old.row_id IS NOT new.row_id OR old.text IS NOT new.text OR old.reasoning IS NOT new.reasoning OR old.tool_name IS NOT new.tool_name OR old.files_json IS NOT new.files_json BEGIN
-    INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
-    VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
-    UPDATE transcript_messages SET file_names=${fileNames("new.files_json")}
-      WHERE row_id=new.row_id AND (new.files_json IS NOT NULL OR file_names IS NOT NULL);
-    INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
-    SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
-  END;
 `;
 
 export const schemaVersion = migrations.length;
@@ -814,26 +794,18 @@ export class StoreDatabase {
     );
     migrate(this.db);
     this.db.exec(additions);
-    // Replace only the derived index, once. An older server's IF NOT EXISTS
-    // statements leave the new index and its maintenance triggers intact.
-    if (
-      !this.db
-        .prepare("SELECT 1 FROM pragma_table_info('transcript_fts') WHERE name='file_names'")
-        .get()
-    ) {
-      this.transaction(() => {
-        addColumn(this.db, "transcript_messages", "file_names", "TEXT");
-        this.db.exec(`DROP TRIGGER IF EXISTS transcript_fts_insert;
-          DROP TRIGGER IF EXISTS transcript_fts_update;
-          DROP TRIGGER IF EXISTS transcript_fts_delete;
-          DROP TABLE IF EXISTS transcript_fts;
-          UPDATE transcript_messages SET file_names=${fileNames("files_json")} WHERE files_json IS NOT NULL;
-          ${transcriptSearch}
-          INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');`);
-      });
-    }
+    this.transaction(() => {
+      if (addColumn(this.db, "transcript_messages", "file_names", "TEXT")) {
+        this.db.exec(
+          `UPDATE transcript_messages SET file_names=${fileNames("files_json")} WHERE files_json IS NOT NULL`,
+        );
+      }
+    });
     migrateUsageDetail(this.db);
-    this.transaction(() => this.db.exec(transcriptSearchSchema));
+    this.transaction(() => {
+      this.db.exec(transcriptSearchSchema);
+      dropLegacyTranscriptFtsIfReady(this);
+    });
     migrateTrackedTasks(this.db);
     migrateRoutineReceipts(this.db);
     this.transaction(() => migrateRoutineAllowance(this.db));
@@ -1102,6 +1074,18 @@ export class StoreDatabase {
           )
           .run(String(latest));
     });
+  }
+  /**
+   * Changes when either this connection writes (`total_changes()`) or another connection commits
+   * (`pragma_data_version`). Read before scanning so a concurrent write can only trigger an extra pass.
+   */
+  changeMark(): string {
+    const row = this.db
+      .prepare(
+        "SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version",
+      )
+      .get() as { writes: number; external: number };
+    return `${row.writes}:${row.external}`;
   }
   close() {
     this.db.close();

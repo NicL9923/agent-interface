@@ -95,7 +95,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
     expect(await runtime.skills(created.id)).toEqual([]);
 
     if (first.status === "pending") {
-      store.memory.approveSkillProposal(created.id, first.revision.id, "one");
+      store.memory.approve(created.id, first.revision.id, "one");
     }
     const second = store.memory.proposeSkillEdit(
       created.id,
@@ -109,7 +109,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
       { origin: "bot", reason: "Daily brief" },
     );
     if (second.status === "pending") {
-      store.memory.approveSkillProposal(created.id, second.revision.id, "one");
+      store.memory.approve(created.id, second.revision.id, "one");
     }
 
     // Both botDetail() and raw SQLite managed_bots.enabled_skills reflect bot_skills without drift.

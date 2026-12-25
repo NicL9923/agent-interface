@@ -155,8 +155,7 @@ function overfill(botId: string) {
       { op: "create", slug, title: slug, description: "Synthetic.", body: "1. Do it." },
       { origin: "learning", reason: "test" },
     );
-    if (outcome.status === "pending")
-      store.memory.approveProposal(botId, outcome.revision.id, "user:test");
+    if (outcome.status === "pending") store.memory.approve(botId, outcome.revision.id, "user:test");
   }
   expect(store.memory.listEntries(botId, "active")).toHaveLength(4);
   expect(store.memory.listSkills(botId, "active")).toHaveLength(2);

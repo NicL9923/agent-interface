@@ -13,6 +13,7 @@ export const cursorKey = (runtimeId: string) =>
 
 /** The durable event log, its discovery cursor, and each person's Today feed over it. */
 export class EventRepository {
+  private replayIdle?: { mark: string; now: number };
   // The presentation repository's sharing rules decide which events eventPage returns.
   constructor(
     private readonly database: StoreDatabase,
@@ -63,18 +64,119 @@ export class EventRepository {
     });
   }
   enqueueKnownEvents(now = Date.now()) {
+    // Take the mark before reading. The 24-hour window only shrinks as time passes, so an empty
+    // pass stays empty until a write on this or another connection advances the mark.
+    const mark = this.db.isTransaction ? undefined : this.database.changeMark();
+    if (
+      mark !== undefined &&
+      this.replayIdle &&
+      this.replayIdle.mark === mark &&
+      now >= this.replayIdle.now
+    )
+      return;
     // Late participants still receive recent events; a new follower never gets a month of history.
+    const since = now - 86400000;
     const rows = this.db
-      .prepare("SELECT value FROM notification_events WHERE created_at>=?")
-      .all(now - 86400000) as { value: string }[];
-    if (!rows.length) return;
-    const followers = this.notifications.loadFollowers();
-    const pending: (RuntimeEvent & { quiet?: boolean })[] = [];
-    for (const row of rows) {
-      const event = JSON.parse(row.value) as RuntimeEvent & { quiet?: boolean };
-      if (this.notifications.pendingRecipients(event, followers).length) pending.push(event);
+      .prepare(
+        `SELECT id,
+           json_extract(value,'$.botId') AS botId,
+           json_extract(value,'$.runId') AS runId,
+           json_extract(value,'$.routineId') AS routineId,
+           json_extract(value,'$.occurredAt') AS occurredAt,
+           json_extract(value,'$.quiet') AS quiet
+         FROM notification_events WHERE created_at>=?`,
+      )
+      .all(since) as {
+      id: string;
+      botId: string;
+      runId: string | null;
+      routineId: string | null;
+      occurredAt: unknown;
+      quiet: unknown;
+    }[];
+    if (!rows.length) {
+      if (mark !== undefined) this.replayIdle = { mark, now };
+      return;
     }
-    if (!pending.length) return;
+    const followers = this.notifications.loadFollowers();
+    const followersByBot = new Map<string, string[]>();
+    for (const entry of followers) {
+      for (const botId of entry.followBots) {
+        const list = followersByBot.get(botId);
+        if (list) list.push(entry.userId);
+        else followersByBot.set(botId, [entry.userId]);
+      }
+    }
+    const queued = new Map<string, Set<string>>();
+    for (const row of this.db
+      .prepare(
+        "SELECT o.event_id AS eventId, o.user_id AS userId FROM notification_events e JOIN outbox o ON o.event_id=e.id WHERE e.created_at>=?",
+      )
+      .all(since) as { eventId: string; userId: string }[]) {
+      let set = queued.get(row.eventId);
+      if (!set) queued.set(row.eventId, (set = new Set()));
+      set.add(row.userId);
+    }
+    const participants = new Map<string, string[]>();
+    for (const row of this.db
+      .prepare(
+        "SELECT DISTINCT p.run_id AS runId, p.user_id AS userId FROM notification_events e JOIN participants p ON p.run_id=json_extract(e.value,'$.runId') WHERE e.created_at>=?",
+      )
+      .all(since) as { runId: string; userId: string }[]) {
+      const list = participants.get(row.runId);
+      if (list) list.push(row.userId);
+      else participants.set(row.runId, [row.userId]);
+    }
+    const bots = [...new Set(rows.map((row) => row.botId))];
+    const receivers = new Map<string, ReturnType<PresentationRepository["receiver"]>>();
+    const receiverFor = (userId: string) => {
+      let receiver = receivers.get(userId);
+      if (!receiver) receivers.set(userId, (receiver = this.presentation.receiver(userId, bots)));
+      return receiver;
+    };
+    const routineCache = new Map<string, string[]>();
+    const pendingIds: string[] = [];
+    for (const row of rows) {
+      if (row.quiet) continue;
+      let direct: string[] = [];
+      if (row.routineId) {
+        const key = `${row.botId}\0${row.routineId}`;
+        let cached = routineCache.get(key);
+        if (!cached) {
+          cached = this.notifications.routineRecipients(row.botId, row.routineId);
+          routineCache.set(key, cached);
+        }
+        direct = cached;
+      } else if (row.runId) {
+        direct = participants.get(row.runId) ?? [];
+      }
+      const followed = followersByBot.get(row.botId) ?? [];
+      if (!direct.length && !followed.length) continue;
+      const already = queued.get(row.id);
+      const candidates =
+        direct.length && followed.length
+          ? new Set([...direct, ...followed])
+          : direct.length
+            ? direct
+            : followed;
+      for (const userId of candidates) {
+        if (!already?.has(userId) && receiverFor(userId).mayReceive(row.botId, row.occurredAt)) {
+          pendingIds.push(row.id);
+          break;
+        }
+      }
+    }
+    if (!pendingIds.length) {
+      if (mark !== undefined) this.replayIdle = { mark, now };
+      return;
+    }
+    const pending = (
+      this.db
+        .prepare(
+          "SELECT value FROM notification_events WHERE id IN (SELECT value FROM json_each(?))",
+        )
+        .all(JSON.stringify(pendingIds)) as { value: string }[]
+    ).map((row) => JSON.parse(row.value) as RuntimeEvent & { quiet?: boolean });
     this.database.transaction(() => {
       for (const event of pending) this.notifications.enqueue(event, followers);
     });
@@ -126,17 +228,31 @@ export class EventRepository {
   ) {
     const receiver = this.presentation.receiver(userId, botIds);
     if (!receiver.botIds.length) return { events: [], frontier: String(frontier), hasMore: false };
-    const since = initialSince ? Date.parse(initialSince) : null;
+    const parsedSince = initialSince ? Date.parse(initialSince) : null;
+    const since = parsedSince !== null && Number.isFinite(parsedSince) ? parsedSince : null;
+    let start = frontier;
+    if (since !== null) {
+      const floor = (
+        this.db
+          .prepare(
+            "SELECT min(i.id) - 1 AS floor FROM notification_events e JOIN notification_ingestion i ON i.event_id=e.id WHERE e.created_at>=?",
+          )
+          .get(since) as { floor: number | null }
+      ).floor;
+      start = floor === null ? Math.max(frontier, upperFrontier) : Math.max(frontier, floor);
+    }
+    const botPlaceholders = receiver.botIds.map(() => "?").join(",");
     // One ordered pass over light columns: whole events are read only for the page. Sharing is
     // checked here, once per assistant, instead of per row in SQL. Past a full page the rest is
     // never read; otherwise the pass has seen every visible event and so the newest one.
     const candidates = this.db
       .prepare(`SELECT i.id,e.id AS eventId,json_extract(e.value,'$.botId') AS botId,json_extract(e.value,'$.occurredAt') AS occurredAt,e.created_at AS createdAt,json_extract(e.value,'$.quiet') AS quiet
       FROM notification_ingestion i JOIN notification_events e ON e.id=i.event_id
-      WHERE i.id>? AND i.id<=? AND json_extract(e.value,'$.botId') IN (${receiver.botIds.map(() => "?").join(",")}) ORDER BY i.id`);
+      WHERE i.id>? AND i.id<=? AND json_extract(e.value,'$.botId') IN (${botPlaceholders}) ORDER BY i.id`);
     const rows: { id: number; eventId: string }[] = [];
     let last = frontier;
-    for (const row of candidates.iterate(frontier, upperFrontier, ...receiver.botIds) as Iterable<{
+    let sawVisible = false;
+    for (const row of candidates.iterate(start, upperFrontier, ...receiver.botIds) as Iterable<{
       id: number;
       eventId: string;
       botId: string;
@@ -145,11 +261,30 @@ export class EventRepository {
       quiet: unknown;
     }>) {
       if (!receiver.mayReceive(row.botId, row.occurredAt)) continue;
+      sawVisible = true;
       last = row.id;
       if (row.quiet) continue;
       if (since !== null && !(row.createdAt >= since)) continue;
       rows.push(row);
       if (rows.length > 100) break;
+    }
+    // When skipping ahead to initialSince saw no visible event, walk back from that floor to find
+    // the newest visible older event without ever returning the floor itself (which could reveal hidden activity).
+    if (!sawVisible && start > frontier) {
+      const older = this.db
+        .prepare(`SELECT i.id,json_extract(e.value,'$.botId') AS botId,json_extract(e.value,'$.occurredAt') AS occurredAt
+        FROM notification_ingestion i JOIN notification_events e ON e.id=i.event_id
+        WHERE i.id>? AND i.id<=? AND json_extract(e.value,'$.botId') IN (${botPlaceholders}) ORDER BY i.id DESC`);
+      for (const row of older.iterate(
+        frontier,
+        Math.min(start, upperFrontier),
+        ...receiver.botIds,
+      ) as Iterable<{ id: number; botId: string; occurredAt: unknown }>) {
+        if (receiver.mayReceive(row.botId, row.occurredAt)) {
+          last = row.id;
+          break;
+        }
+      }
     }
     const hasMore = rows.length > 100;
     const page = rows.slice(0, 100);

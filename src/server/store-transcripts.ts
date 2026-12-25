@@ -58,18 +58,16 @@ type MessageRow = {
   source_row_id: string | null;
 };
 
-// A tool row's `text` is its call's result, so `tool_call_json` need not repeat it. The release
-// before this reader cannot restore it, so rows keep both copies until no rollback reaches that
-// release. 2026-12-22: turn on once the release that added this reader is the previous one.
-const STORE_RESULT_ONCE = false;
+// A tool row's `text` is its call's result, so `tool_call_json` omits a matching result and sets
+// `resultInText: true`. `toolCallFromRow` keeps reading both shapes for older rows.
 
-/** `tool_call_json` for a message. With `once`, a result that repeats the text is left to `text`. */
-export function toolCallColumn(
-  { toolCall, text }: Pick<Message, "toolCall" | "text">,
-  once: boolean = STORE_RESULT_ONCE,
-): string | null {
+/** `tool_call_json` for a message, leaving a result that repeats `text` in `text`. */
+export function toolCallColumn({
+  toolCall,
+  text,
+}: Pick<Message, "toolCall" | "text">): string | null {
   if (!toolCall) return null;
-  if (!once || !text || toolCall.result !== text) return JSON.stringify(toolCall);
+  if (!text || toolCall.result !== text) return JSON.stringify(toolCall);
   const { result: _result, ...call } = toolCall;
   return JSON.stringify({ ...call, resultInText: true });
 }
@@ -78,6 +76,18 @@ export function toolCallColumn(
 export function toolCallFromRow(json: string, text: string): ToolCall {
   const { resultInText, ...call } = JSON.parse(json) as ToolCall & { resultInText?: true };
   return resultInText ? { ...call, result: text } : call;
+}
+
+/** Space-separated visible attachment names, stored in `file_names` so FTS5 snippets read them. */
+function fileNamesText(files: readonly FileRef[] | undefined): string | null {
+  if (!files?.length) return null;
+  const names = files
+    .filter(
+      (file): file is FileRef =>
+        Boolean(file) && typeof file === "object" && typeof file.name === "string",
+    )
+    .map((file) => file.name);
+  return names.length ? names.join(" ") : null;
 }
 
 function messageFromRow(row: MessageRow, owner: string | undefined): TranscriptMessage {
@@ -126,10 +136,10 @@ const fileRevisionSchema = `
     .join("")}
 `;
 
-/** One canonical ordering per bot. Append and snapshot inputs are oldest first. */
 /** A finished message with something in it: not a passing note between tool calls. */
 const SETTLED_TEXT = "interim IS NOT 1 AND trim(text, char(32,9,10,13))<>''";
 
+/** One canonical ordering per bot. Append and snapshot inputs are oldest first. */
 export class TranscriptRepository {
   private readonly previewCache = new Map<
     string,
@@ -467,6 +477,114 @@ export class TranscriptRepository {
     return this.messages(botId, rows).filter((message) => Boolean(message.files?.length));
   }
 
+  /**
+   * Reads the messages across `botIds` that can produce deliverables (files, interactive views,
+   * or reply cards), grouped per assistant in ascending `seq` order. File provenance reads every
+   * file-bearing row via `transcript_files` so an old user upload echoed later by a tool stays
+   * excluded; views and cards are read newest first via `transcript_assistant_updated`.
+   */
+  listDeliverableMessages(
+    botIds: readonly string[],
+    options: { kind?: "all" | "view" | "card" | "file"; limit?: number } = {},
+  ): Map<string, TranscriptMessage[]> {
+    const byBot = new Map<string, Map<number, MessageRow>>();
+    if (!botIds.length) return new Map();
+    const botsJson = JSON.stringify(botIds);
+    const kind = options.kind ?? "all";
+    const addRow = (row: MessageRow & { bot_id: string }) => {
+      let map = byBot.get(row.bot_id);
+      if (!map) byBot.set(row.bot_id, (map = new Map()));
+      map.set(row.seq, row);
+    };
+
+    if (kind === "all" || kind === "file") {
+      const fileRows = this.db
+        .prepare(
+          `SELECT * FROM transcript_messages
+           WHERE bot_id IN (SELECT value FROM json_each(?)) AND files_json IS NOT NULL
+           ORDER BY bot_id, seq`,
+        )
+        .all(botsJson) as (MessageRow & { bot_id: string })[];
+      const toolRunIds = new Set<string>();
+      for (const row of fileRows) {
+        addRow(row);
+        if (row.role === "tool" && row.run_id) toolRunIds.add(row.run_id);
+      }
+      if (toolRunIds.size) {
+        const replyRows = this.db
+          .prepare(
+            `SELECT * FROM transcript_messages
+             WHERE bot_id IN (SELECT value FROM json_each(?))
+               AND run_id IN (SELECT value FROM json_each(?))
+               AND role='assistant' AND interim IS NOT 1`,
+          )
+          .all(botsJson, JSON.stringify([...toolRunIds])) as (MessageRow & { bot_id: string })[];
+        for (const row of replyRows) addRow(row);
+      }
+    }
+
+    if (kind === "all" || kind === "view" || kind === "card") {
+      const fenceCondition =
+        kind === "view"
+          ? "instr(m.text, 'wildbots-html') > 0"
+          : kind === "card"
+            ? "instr(m.text, 'agent-ui') > 0"
+            : "(instr(m.text, 'wildbots-html') > 0 OR instr(m.text, 'agent-ui') > 0)";
+      const matchExpr =
+        kind === "view"
+          ? 'text : "wildbots html"'
+          : kind === "card"
+            ? 'text : "agent ui"'
+            : 'text : ("wildbots html" OR "agent ui")';
+      const limitClause = options.limit !== undefined ? "LIMIT ?" : "";
+      const stemmedReady =
+        (
+          this.db.prepare("SELECT low FROM transcript_search_state").get() as {
+            low: number;
+          }
+        ).low <= 0;
+      const blockRows = stemmedReady
+        ? (() => {
+            const stmt = this.db.prepare(
+              `SELECT m.* FROM transcript_search f
+               CROSS JOIN transcript_messages m ON m.row_id = f.rowid
+               WHERE transcript_search MATCH ?
+                 AND m.bot_id IN (SELECT value FROM json_each(?))
+                 AND m.role='assistant' AND m.interim IS NOT 1
+                 AND ${fenceCondition}
+               ORDER BY m.updated_at DESC, m.seq DESC
+               ${limitClause}`,
+            );
+            return (
+              options.limit !== undefined
+                ? stmt.all(matchExpr, botsJson, options.limit)
+                : stmt.all(matchExpr, botsJson)
+            ) as (MessageRow & { bot_id: string })[];
+          })()
+        : (() => {
+            const stmt = this.db.prepare(
+              `SELECT m.* FROM transcript_messages m
+               WHERE m.bot_id IN (SELECT value FROM json_each(?))
+                 AND m.role='assistant' AND m.interim IS NOT 1
+                 AND ${fenceCondition}
+               ORDER BY m.updated_at DESC, m.seq DESC
+               ${limitClause}`,
+            );
+            return (
+              options.limit !== undefined ? stmt.all(botsJson, options.limit) : stmt.all(botsJson)
+            ) as (MessageRow & { bot_id: string })[];
+          })();
+      for (const row of blockRows) addRow(row);
+    }
+
+    const result = new Map<string, TranscriptMessage[]>();
+    for (const [botId, rows] of byBot) {
+      const sorted = [...rows.values()].sort((a, b) => a.seq - b.seq);
+      result.set(botId, this.messages(botId, sorted));
+    }
+    return result;
+  }
+
   /** Rises whenever what `listFilesBeforeSeq` reads for `botId` may have changed. */
   filesRevision(botId: string): number {
     const row = this.db
@@ -654,20 +772,20 @@ export class TranscriptRepository {
     const row = this.db
       .prepare(
         `INSERT INTO transcript_messages(
-          bot_id,seq,message_id,run_id,role,text,reasoning,tool_name,tool_call_json,files_json,
+          bot_id,seq,message_id,run_id,role,text,reasoning,tool_name,tool_call_json,files_json,file_names,
           sender_id,sender_name,origin_json,steered,interim,created_at,updated_at,source_runtime,source_row_id
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(bot_id,message_id) DO UPDATE SET
           run_id=excluded.run_id, role=excluded.role, text=excluded.text,
           reasoning=excluded.reasoning, tool_name=excluded.tool_name, tool_call_json=excluded.tool_call_json,
-          files_json=excluded.files_json, sender_id=excluded.sender_id, sender_name=excluded.sender_name,
-          origin_json=excluded.origin_json, steered=excluded.steered, interim=excluded.interim,
-          created_at=excluded.created_at, updated_at=excluded.updated_at,
+          files_json=excluded.files_json, file_names=excluded.file_names, sender_id=excluded.sender_id,
+          sender_name=excluded.sender_name, origin_json=excluded.origin_json, steered=excluded.steered,
+          interim=excluded.interim, created_at=excluded.created_at, updated_at=excluded.updated_at,
           source_runtime=excluded.source_runtime, source_row_id=excluded.source_row_id
-        WHERE (run_id,role,text,reasoning,tool_name,tool_call_json,files_json,sender_id,sender_name,
+        WHERE (run_id,role,text,reasoning,tool_name,tool_call_json,files_json,file_names,sender_id,sender_name,
           origin_json,steered,interim,created_at,source_runtime,source_row_id)
         IS NOT (excluded.run_id,excluded.role,excluded.text,excluded.reasoning,excluded.tool_name,
-          excluded.tool_call_json,excluded.files_json,excluded.sender_id,excluded.sender_name,
+          excluded.tool_call_json,excluded.files_json,excluded.file_names,excluded.sender_id,excluded.sender_name,
           excluded.origin_json,excluded.steered,excluded.interim,excluded.created_at,
           excluded.source_runtime,excluded.source_row_id)
         RETURNING seq`,
@@ -683,6 +801,7 @@ export class TranscriptRepository {
         message.toolName ?? null,
         toolCallColumn(message),
         JSON.stringify(message.files) ?? null,
+        fileNamesText(message.files),
         message.sender?.id ?? null,
         message.sender?.name ?? null,
         JSON.stringify(message.origin) ?? null,

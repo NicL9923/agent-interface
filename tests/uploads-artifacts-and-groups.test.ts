@@ -543,6 +543,139 @@ describe("2. Artifacts MIME, CommonMark fences, inline UI, and Deliverables", ()
       ["file", "report.md", "a1"],
     ]);
   });
+
+  it("keeps older generated files, views, and cards after 130+ messages and still excludes echoed old user uploads", async () => {
+    const bots = Array.from({ length: 9 }, (_, i) =>
+      botFixture({ id: `bot-${i}`, name: `Bot ${i}` }),
+    );
+    const runtime = fakeRuntime({
+      close: async () => {},
+      listBots: async () => bots,
+      capabilities: async () => capabilitiesFixture(),
+    });
+    const built = await createApp(makeConfig(), runtime);
+    cleanups.push(() => built.app.close());
+    const headers = signIn(built.store, origin, "ada");
+
+    const oldUserUpload: FileRef = {
+      id: "old-user-upload",
+      name: "receipt.png",
+      mime: "image/png",
+      url: "/api/files/old-user-upload",
+    };
+    const generatedPdf: FileRef = {
+      id: "old-generated-pdf",
+      name: "plan.pdf",
+      mime: "application/pdf",
+      url: "/api/files/old-generated-pdf",
+    };
+    const viewText = [
+      "```wildbots-html",
+      JSON.stringify({ version: 1, title: "Old Calculator", html: "<p>42</p>" }),
+      "```",
+    ].join("\n");
+    const cardText = [
+      "```agent-ui",
+      JSON.stringify({
+        version: 1,
+        cards: [
+          {
+            id: "old-card",
+            type: "checklist",
+            title: "Old Checklist",
+            items: [{ id: "1", text: "Check fence" }],
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    const seed: Message[] = [
+      {
+        id: "m-user-upload",
+        role: "user",
+        text: "Please inspect this receipt",
+        files: [oldUserUpload],
+        createdAt: "2026-10-01T10:00:00Z",
+      },
+      {
+        id: "m-tool-pdf",
+        role: "tool",
+        runId: "run-pdf",
+        text: "saved",
+        files: [generatedPdf],
+        createdAt: "2026-10-01T10:01:00Z",
+      },
+      {
+        id: "m-assistant-pdf",
+        role: "assistant",
+        runId: "run-pdf",
+        text: "Here is your PDF.",
+        createdAt: "2026-10-01T10:01:05Z",
+      },
+      {
+        id: "m-view",
+        role: "assistant",
+        text: viewText,
+        createdAt: "2026-10-01T10:02:00Z",
+      },
+      {
+        id: "m-card",
+        role: "assistant",
+        text: cardText,
+        createdAt: "2026-10-01T10:03:00Z",
+      },
+      ...Array.from({ length: 135 }, (_, i) => ({
+        id: `filler-${i}`,
+        role: (i % 2 === 0 ? "tool" : "assistant") as "tool" | "assistant",
+        text: `Chatter ${i}`,
+        createdAt: new Date(Date.parse("2026-10-01T10:04:00Z") + i * 1000).toISOString(),
+      })),
+      // Tool echoes the user's old upload far past the 120-message mark: must stay excluded.
+      {
+        id: "m-echo-tool",
+        role: "tool",
+        runId: "run-echo",
+        text: "echoed",
+        files: [oldUserUpload],
+        createdAt: "2026-10-01T11:00:00Z",
+      },
+    ];
+    built.store.transcripts.appendMessages("bot-0", seed, "harness");
+
+    let statements = 0;
+    const origPrepare = built.store.db.prepare.bind(built.store.db);
+    built.store.db.prepare = ((sql: string) => {
+      statements++;
+      return origPrepare(sql);
+    }) as typeof built.store.db.prepare;
+    let res;
+    try {
+      res = await built.app.inject({ method: "GET", url: "/api/deliverables", headers });
+    } finally {
+      built.store.db.prepare = origPrepare;
+    }
+
+    expect(res.statusCode).toBe(200);
+    const items = res.json().items as { kind: string; title: string; messageId: string }[];
+    expect(items.map((item) => [item.kind, item.title, item.messageId])).toEqual([
+      ["card", "Old Checklist", "m-card"],
+      ["view", "Old Calculator", "m-view"],
+      ["file", "plan.pdf", "m-assistant-pdf"],
+    ]);
+    // Search by filename also finds the older generated PDF.
+    const searched = await built.app.inject({
+      method: "GET",
+      url: "/api/deliverables?q=plan.pdf",
+      headers,
+    });
+    expect(searched.statusCode).toBe(200);
+    expect(searched.json().items.map((item: { title: string }) => item.title)).toEqual([
+      "plan.pdf",
+    ]);
+    // Statement count across nine assistants must not rise past the previous 39-statement budget.
+    expect(statements).toBeLessThanOrEqual(39);
+  });
 });
 
 describe("3. Group chat limits, reserved handles, and mentions single source", () => {

@@ -281,7 +281,7 @@ describe("native harnesses in the live server", () => {
       { origin: "learning", reason: "test" },
     );
     if (memOut.status === "pending")
-      store.memory.approveProposal(scout.id, memOut.revision.id, "user:test");
+      store.memory.approve(scout.id, memOut.revision.id, "user:test");
     await send(scout.id, "Fourth turn after memory update.");
     await until(() => claude.session.turns.length === 2, "turn 4 dispatched on warm session");
     expect(claude.opened).toHaveLength(2);

@@ -342,7 +342,8 @@ describe("routine scripts and routine validation", () => {
       expect(runs[0]!.status).toBe("completed");
     });
 
-    const run = store.nativeRoutines.listRuns(routine.id)[0]!;
+    const listed = store.nativeRoutines.listRuns(routine.id)[0]!;
+    const run = store.nativeRoutines.getRun(bot.id, routine.id, listed.id)!;
     expect(run.outputText).not.toContain("super-secret-vault-key");
     expect(run.outputText).not.toContain("apns-secret-id");
     expect(run.outputText).not.toContain("vapid-secret-key");
@@ -822,7 +823,7 @@ describe("persistent session continuity", () => {
       { origin: "learning", reason: "test" },
     );
     if (proposed.status === "pending")
-      store.memory.approveProposal(bot.id, proposed.revision.id, "user:test");
+      store.memory.approve(bot.id, proposed.revision.id, "user:test");
     store.tasks.create({
       botId: bot.id,
       title: "Fix greenhouse latch",
@@ -1515,12 +1516,14 @@ describe("launch policy, collected turns, and canonical sessionId", () => {
         expect(store.queue.list(peer.id, { includeSettled: true })).toEqual([]);
       }
       expect(claude.opened).toHaveLength(0);
-      expect(store.nativeRoutines.listRuns(routine.id)[0]).toMatchObject({
+      const listed = store.nativeRoutines.listRuns(routine.id)[0]!;
+      expect(listed).toMatchObject({
         status: "failed",
         error:
           scenario === "interruption" ? expect.stringMatching(/interrupted/i) : "Lost connection",
-        outputText: null,
+        outputHead: null,
       });
+      expect(store.nativeRoutines.getRun(bot.id, routine.id, listed.id)?.outputText).toBeNull();
       expect(store.transcripts.listPage(bot.id, { limit: 10 }).messages).toEqual([]);
     },
   );

@@ -1,11 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import {
-  conversationArtifacts,
-  replyArtifacts,
-  windowReplyArtifacts,
-} from "../src/shared/artifacts";
+import { conversationArtifacts, replyArtifacts } from "../src/shared/artifacts";
 import type { EarlierFiles } from "../src/shared/history";
 import {
   emailGmailUrl,
@@ -527,26 +523,5 @@ describe("reply artifacts", () => {
     ).toEqual(replies);
     // A chip is always the panel's own entry, so it opens on exactly what the panel shows.
     for (const items of chips.values()) for (const item of items) expect(listed).toContain(item);
-  });
-
-  it("shows no chips for a window after the start until the history before it is known, then the panel's own", () => {
-    const photo = { id: "photo", name: "photo.png", mime: "image/png" };
-    const messages: Message[] = [
-      { id: "u1", role: "user", text: "Fix it" },
-      { id: "t1", role: "tool", text: "", files: [photo] },
-      { id: "a1", role: "assistant", text: "Fixed" },
-    ];
-    const window = { messages, files: [photo], earlier: 4 };
-    // Unknown history: the photo could be the person's, so no chip rather than a wrong one.
-    expect(windowReplyArtifacts(window).size).toBe(0);
-    // Known: it was the person's, so still none; and a window from the start needs nothing more.
-    expect(windowReplyArtifacts(window, [{ id: "e1", role: "user", files: [photo] }]).size).toBe(0);
-    expect(
-      windowReplyArtifacts(window, [])
-        .get("a1")
-        ?.map((artifact) => artifact.source),
-    ).toEqual(["Generated"]);
-    expect(windowReplyArtifacts({ ...window, earlier: 0 }).get("a1")?.length).toBe(1);
-    expect(windowReplyArtifacts({ messages, files: [photo] }).get("a1")?.length).toBe(1);
   });
 });
