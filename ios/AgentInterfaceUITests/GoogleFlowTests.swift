@@ -53,7 +53,6 @@ import XCTest
     }
     assertTouchTarget(reconnect, "integration.connect.github")
     reconnect.tapWhenReady()
-    XCTAssertTrue(reconnect.wait(until: "isEnabled == false", timeout: 10), app.debugDescription)
 
     let copyCode = app.buttons["integration.copyCode"]
     for _ in 0..<8 {
@@ -64,5 +63,10 @@ import XCTest
     XCTAssertEqual(copyCode.label, "Copy code")
     copyCode.tapWhenReady()
     XCTAssertTrue(copyCode.wait(until: "label == %@", "Copied"), app.debugDescription)
+
+    // The code opens above the row and can push it off screen, where the list drops it, so scroll back first.
+    for _ in 0..<8 where !reconnect.exists { app.swipeUp() }
+    XCTAssertTrue(reconnect.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertFalse(reconnect.isEnabled, "GitHub cannot be connected again while its sign-in waits")
   }
 }
