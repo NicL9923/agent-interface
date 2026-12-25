@@ -11,8 +11,16 @@ import {
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { createApnsSender } from "../src/server/apns.js";
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  ApnsError,
+  apnsBadgePayload,
+  apnsClearPayload,
+  apnsCollapseId,
+  apnsPayload,
+  apnsRefreshPayload,
+  createApnsSender,
+} from "../src/server/apns.js";
 
 const target = {
   deviceId: "device-1",
@@ -213,5 +221,197 @@ it("destroys an idle HTTP/2 session after idleTimeoutMs and reconnects for the n
     expect(harness.sessions).toHaveLength(2);
   } finally {
     sender.close();
+  }
+});
+
+it("pins headers, expiry, bodies and errors for every APNs push type", async () => {
+  vi.useFakeTimers();
+  const nowSec = 1_700_000_000;
+  vi.setSystemTime(nowSec * 1000);
+  const dir = mkdtempSync(join(tmpdir(), "apns-pin-"));
+  const keyFile = join(dir, "apns.p8");
+  writeFileSync(
+    keyFile,
+    generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({
+      type: "pkcs8",
+      format: "pem",
+    }),
+  );
+  cleanups.push(async () => {
+    vi.useRealTimers();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const sent: { origin: string; headers: Record<string, string>; body: string }[] = [];
+  let nextResult: { statusCode: number; reason?: string } = { statusCode: 200 };
+  const sender = createApnsSender(
+    {
+      teamId: "TEAM123456",
+      keyId: "KEY1234567",
+      topic: "test.app",
+      environment: "sandbox",
+      privateKeyFile: keyFile,
+    },
+    async (origin, headers, body) => {
+      sent.push({ origin, headers, body });
+      return nextResult;
+    },
+  )!;
+
+  const baseHeaders = (extra: Record<string, string>) => ({
+    ":method": "POST",
+    ":path": `/3/device/${target.token}`,
+    authorization: expect.stringMatching(/^bearer [^.]+\.[^.]+\.[^.]+$/),
+    "apns-topic": "test.app",
+    "content-type": "application/json",
+    ...extra,
+  });
+
+  // Alert with tag
+  await sender(target, payload);
+  expect(sent.at(-1)).toEqual({
+    origin: "https://api.sandbox.push.apple.com",
+    headers: baseHeaders({
+      "apns-push-type": "alert",
+      "apns-priority": "10",
+      "apns-expiration": String(nowSec + 86400),
+      "apns-collapse-id": apnsCollapseId("test"),
+    }),
+    body: apnsPayload(payload),
+  });
+
+  // Alert without tag omits collapse ID
+  const tagless = JSON.stringify({ title: "Hi", body: "Msg", url: "/", tag: "" });
+  await sender(target, tagless);
+  expect(sent.at(-1)!.headers["apns-collapse-id"]).toBeUndefined();
+
+  // Live Activity
+  const laBody = { aps: { event: "update", "content-state": { step: 1 } } };
+  await sender.liveActivity(target, laBody, 10);
+  expect(sent.at(-1)).toEqual({
+    origin: "https://api.sandbox.push.apple.com",
+    headers: baseHeaders({
+      "apns-topic": "test.app.push-type.liveactivity",
+      "apns-push-type": "liveactivity",
+      "apns-priority": "10",
+      "apns-expiration": String(nowSec + 900),
+    }),
+    body: JSON.stringify(laBody),
+  });
+
+  // Live Activity size limit
+  await expect(
+    sender.liveActivity(target, { aps: { pad: "x".repeat(4100) } }, 5),
+  ).rejects.toMatchObject({
+    name: "ApnsError",
+    message: "Live Activity payload exceeds APNs' 4096-byte limit",
+    apnsStatus: 413,
+    reason: "PayloadTooLarge",
+  });
+
+  // Clear without badge sends only background push
+  sent.length = 0;
+  await sender.clear(target, ["t1"]);
+  expect(sent).toEqual([
+    {
+      origin: "https://api.sandbox.push.apple.com",
+      headers: baseHeaders({
+        "apns-push-type": "background",
+        "apns-priority": "5",
+        "apns-expiration": String(nowSec + 86400),
+      }),
+      body: apnsClearPayload(["t1"]),
+    },
+  ]);
+
+  // Clear with badge sends background push followed by alert badge push
+  sent.length = 0;
+  await sender.clear(target, ["t1"], 3);
+  expect(sent).toEqual([
+    {
+      origin: "https://api.sandbox.push.apple.com",
+      headers: baseHeaders({
+        "apns-push-type": "background",
+        "apns-priority": "5",
+        "apns-expiration": String(nowSec + 86400),
+      }),
+      body: apnsClearPayload(["t1"], 3),
+    },
+    {
+      origin: "https://api.sandbox.push.apple.com",
+      headers: baseHeaders({
+        "apns-push-type": "alert",
+        "apns-priority": "5",
+        "apns-expiration": String(nowSec + 86400),
+      }),
+      body: apnsBadgePayload(3),
+    },
+  ]);
+
+  // Badge standalone
+  sent.length = 0;
+  await sender.badge(target, 0);
+  expect(sent).toEqual([
+    {
+      origin: "https://api.sandbox.push.apple.com",
+      headers: baseHeaders({
+        "apns-push-type": "alert",
+        "apns-priority": "5",
+        "apns-expiration": String(nowSec + 86400),
+      }),
+      body: apnsBadgePayload(0),
+    },
+  ]);
+  await expect(sender.badge(target, -1)).rejects.toThrow(
+    "A badge must be a whole number of zero or more",
+  );
+
+  // Widget refresh
+  sent.length = 0;
+  await sender.refresh(target);
+  expect(sent).toEqual([
+    {
+      origin: "https://api.sandbox.push.apple.com",
+      headers: baseHeaders({
+        "apns-push-type": "background",
+        "apns-priority": "5",
+        "apns-expiration": String(nowSec + 3600),
+      }),
+      body: apnsRefreshPayload(),
+    },
+  ]);
+
+  // Environment mismatch and error texts for every push type
+  const wrongEnv = { ...target, environment: "production" as const };
+  await expect(sender(wrongEnv, payload)).rejects.toThrow(
+    "APNs device environment does not match this host",
+  );
+  await expect(sender.liveActivity(wrongEnv, laBody, 5)).rejects.toThrow(
+    "APNs device environment does not match this host",
+  );
+  await expect(sender.clear(wrongEnv, ["t1"])).rejects.toThrow(
+    "APNs device environment does not match this host",
+  );
+  await expect(sender.badge(wrongEnv, 1)).rejects.toThrow(
+    "APNs device environment does not match this host",
+  );
+  await expect(sender.refresh(wrongEnv)).rejects.toThrow(
+    "APNs device environment does not match this host",
+  );
+
+  nextResult = { statusCode: 410, reason: "Unregistered" };
+  for (const [call, expectedMessage] of [
+    [() => sender(target, payload), "APNs rejected notification (410)"],
+    [() => sender.liveActivity(target, laBody, 5), "APNs rejected Live Activity update (410)"],
+    [() => sender.clear(target, ["t1"]), "APNs rejected notification clear (410)"],
+    [() => sender.badge(target, 2), "APNs rejected badge update (410)"],
+    [() => sender.refresh(target), "APNs rejected widget refresh (410)"],
+  ] as const) {
+    await expect(call()).rejects.toThrow(ApnsError);
+    await expect(call()).rejects.toMatchObject({
+      message: expectedMessage,
+      apnsStatus: 410,
+      reason: "Unregistered",
+    });
   }
 });
