@@ -213,6 +213,51 @@ it("creates one task and delivers once when POST /tasks repeats a requestId", as
   expect(submissions).toHaveLength(4);
 });
 
+it("hides a task if its assistant turns private while delivery is in flight", async () => {
+  let entered!: () => void;
+  const atSubmit = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { app, store } = await createApp(
+    loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: ":memory:" }),
+    fakeRuntime({
+      listBots: async () => [botFixture()],
+      submit: async ({ requestId }) => {
+        entered();
+        await held;
+        return { status: "accepted", requestId, messageId: "msg-private" };
+      },
+      close: async () => {},
+    }),
+    { background: false },
+  );
+  cleanups.push(() => app.close());
+  const one = await localLogin(app, "http://127.0.0.1:3000", "one");
+  store.presentations.savePresentation("shared", { shared: true });
+
+  const secretTitle = "Private payroll review";
+  const secretNotes = "Confidential figures for Q4";
+  const pending = app.inject({
+    method: "POST",
+    url: "/api/tasks",
+    headers: one,
+    payload: { botId: "shared", title: secretTitle, notes: secretNotes, notify: true },
+  });
+  await atSubmit;
+  store.presentations.savePresentation("shared", { shared: false, ownerId: "local-two" });
+  release();
+
+  const response = await pending;
+  expect(response.statusCode).toBe(404);
+  expect(response.json().code).toBe("assistant_not_found");
+  expect(response.body).not.toContain(secretTitle);
+  expect(response.body).not.toContain(secretNotes);
+});
+
 it("grounds managed reminders in task_list timestamps and keeps external actions gated", () => {
   const member = { member: "Sam", timezone: "America/Chicago" };
   for (const prompt of [
