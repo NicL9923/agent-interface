@@ -196,7 +196,7 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
     expect(cb.body).not.toContain(secretCode);
     expect(cb.body).not.toContain(state);
     expect(calls[0]).toMatchObject({
-      operation: "callback",
+      operation: "return",
       callbackUrl: `http://127.0.0.1:3000/integrations/mcp/callback?state=${state}&code=${secretCode}`,
     });
   });

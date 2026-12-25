@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { CHECKPOINT_RULES } from "./harness/session-context.js";
 import { formatMemoryMarkdown } from "./memory-prompt.js";
-import { cleanSpeakerName } from "./speaker.js";
+import { asOneEntry, cleanSpeakerName } from "./speaker.js";
 import {
   MEMORY_LIMITS,
   type LearningSettings,
@@ -115,9 +115,7 @@ export function parseReviewOutput(
 const memoryLines = (entries: MemoryEntry[]) =>
   entries.length
     ? entries
-        .map(
-          (entry) => `- [${entry.key}] (${entry.kind}) ${entry.content.replace(/\r?\n/g, "\n  ")}`,
-        )
+        .map((entry) => `- [${entry.key}] (${entry.kind}) ${asOneEntry(entry.content)}`)
         .join("\n")
     : "_None._";
 /** Current skills with their bodies, within a budget. A skill whose body was cut can't have its body replaced. */
@@ -142,7 +140,7 @@ export function reviewLine(message: TranscriptLine): string {
   const text = clip(message.text.trim(), tool ? REVIEW_TOOL_CHARS : REVIEW_MESSAGE_CHARS);
   const speaker = cleanSpeakerName(message.speaker);
   const label = tool ? "tool result, untrusted" : message.role;
-  return `[${speaker ? `${label} (${speaker})` : label}] ${text}`;
+  return `[${speaker ? `${label} (${speaker})` : label}] ${asOneEntry(text)}`;
 }
 
 /** The newest part of a conversation that fits the budget, oldest first. */

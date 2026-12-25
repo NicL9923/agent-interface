@@ -118,8 +118,11 @@ interface DeliveryTarget {
   /** The installation behind it, when its client named one. Only such targets can be in use. */
   deviceId?: string;
   deliver(): Promise<void>;
-  /** Whether the recipient still holds this endpoint. A browser's moves to another member who signs in there. */
-  held?(): boolean;
+  /**
+   * Whether the recipient still holds this endpoint, read again when its turn comes: a browser or
+   * phone moves to another member who signs in there, and one that signed out holds nothing.
+   */
+  held(): boolean;
   /** Whether the push service says this endpoint is gone for good. */
   dead(error: unknown): boolean;
   drop(): void;
@@ -520,6 +523,7 @@ export class BackgroundWorker {
         ...devices.map((device): DeliveryTarget => ({
           endpoint: `apns:${device.environment}:${device.token}`,
           deviceId: device.deviceId,
+          held: () => this.holdsDevice(item.user_id, device),
           deliver: async () => {
             await this.sendApns!(device, accountPayload);
           },
@@ -550,8 +554,8 @@ export class BackgroundWorker {
           revoked = true;
           return "revoked";
         }
-        // Another member took this browser's endpoint since the subscriptions were read: nothing of this one goes there.
-        if (target.held && !target.held()) {
+        // The recipient lost this endpoint since the targets were read: nothing of theirs goes there.
+        if (!target.held()) {
           for (const row of item.items)
             this.store.notifications.markDelivered(row.id, deadEndpoint(target.endpoint));
           return "dead";
@@ -587,7 +591,8 @@ export class BackgroundWorker {
         if (
           marked(target.endpoint) ||
           marked(skippedEndpoint(target.endpoint)) ||
-          marked(deadEndpoint(target.endpoint))
+          marked(deadEndpoint(target.endpoint)) ||
+          !target.held()
         )
           return;
         try {
@@ -642,6 +647,12 @@ export class BackgroundWorker {
       );
     }
   }
+  /** Whether the person still holds this device: signing out or another account's sign-in ends that. */
+  private holdsDevice(userId: string, device: NativeDevice) {
+    return this.store.devices
+      .nativeDevices(userId, device.environment)
+      .some((now) => now.deviceId === device.deviceId && now.token === device.token);
+  }
   /** Removes notifications read in one place from the person's other iPhones and iPads, and lowers their badge. */
   private async clearRead() {
     if (!this.sendClear || !this.config.apns) return;
@@ -669,35 +680,34 @@ export class BackgroundWorker {
       const device = userDevices.find(
         (candidate) => `apns:${candidate.environment}:${candidate.token}` === endpoint,
       );
-      const entry = byDevice.get(endpoint) ?? { device, userId: row.user_id, tags: [], rows: [] };
-      byDevice.set(endpoint, entry);
+      // A phone that changed hands can have rows for both people.
+      const key = `${row.user_id} ${endpoint}`;
+      const entry = byDevice.get(key) ?? { device, userId: row.user_id, tags: [], rows: [] };
+      byDevice.set(key, entry);
       entry.rows.push({ id: row.outbox_id, endpoint: row.endpoint });
       // The device that read the chat already cleared its own notifications.
       if (!skipped && device && device.deviceId !== row.reader) entry.tags.push(row.tag);
     }
     for (const entry of byDevice.values()) {
+      // Read first, so that nothing waits between seeing who holds the device and sending to it.
+      const badge = entry.device && badgeFor(await roster(), this.store, entry.userId);
+      const device =
+        entry.device && this.holdsDevice(entry.userId, entry.device) ? entry.device : undefined;
       // iOS throttles background pushes and drops them for a closed app, so a failed clear is
       // not retried. Opening the chat on that device clears the rest.
-      if (entry.device && entry.tags.length)
+      if (device && entry.tags.length)
         try {
           // Newest first, so the ones most likely still on screen fit.
           // The read lowered the person's badge on every device, including this closed one.
-          await this.sendClear(
-            entry.device,
-            entry.tags.reverse(),
-            badgeFor(await roster(), this.store, entry.userId),
-          );
+          await this.sendClear(device, entry.tags.reverse(), badge);
           this.clears.success();
         } catch (error) {
           this.clears.failure(error);
         }
-      else if (entry.device && this.sendBadge)
+      else if (device && this.sendBadge && badge !== undefined)
         try {
-          const badge = badgeFor(await roster(), this.store, entry.userId);
-          if (badge !== undefined) {
-            await this.sendBadge(entry.device, badge);
-            this.clears.success();
-          }
+          await this.sendBadge(device, badge);
+          this.clears.success();
         } catch (error) {
           this.clears.failure(error);
         }

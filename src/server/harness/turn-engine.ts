@@ -1447,7 +1447,7 @@ export function createTurnEngine({
     source: UsageSource,
     onArtifacts?: (files: FileRef[]) => void,
     observe?: (event: HarnessEvent) => void,
-    requester?: string,
+    group?: Pick<GroupContinuation, "requester" | "handoffOrigin">,
   ): Promise<string> {
     const cwd = await workspaceFiles.cwdFor(bot);
     const turnId = `${sessionKeyPrefix}-${attempt.runId}`;
@@ -1496,7 +1496,8 @@ export function createTurnEngine({
         {
           botId: bot.id,
           registry: collectedTurns,
-          requester,
+          requester: group?.requester,
+          handoffOrigin: group?.handoffOrigin,
           yieldToBackground: source === "group",
           onUsage: (usage) => emitTurnUsage(bot.id, source, turnId, target.model, usage),
           redactText: (value) => redactText(bot.id, value),
@@ -1586,6 +1587,7 @@ export function createTurnEngine({
         mayAct,
         scheduled: true,
         ownerOnly: false,
+        turnOrigin: continuation.handoffOrigin,
         prompt: { includeProgress: false },
       });
       if (!prepared) throw new Error("Group harness session closed before starting the turn.");
@@ -1632,6 +1634,7 @@ export function createTurnEngine({
           botId: bot.id,
           registry: collectedTurns,
           requester: continuation.requester,
+          handoffOrigin: continuation.handoffOrigin,
           yieldToBackground: true,
           onUsage: (usage) => emitTurnUsage(bot.id, "group", turnId, target.model, usage),
           redactText: (value) => redactText(bot.id, value),
@@ -1699,7 +1702,7 @@ export function createTurnEngine({
                 collected = files;
               },
               observe,
-              continuation.requester,
+              continuation,
             ),
           ),
         );

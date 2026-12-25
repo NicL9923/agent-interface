@@ -6,7 +6,7 @@ import {
   type ManagedBotRecord,
   type NativeHarnessKind,
 } from "../../shared/harness.js";
-import type { FileRef } from "../../shared/types.js";
+import type { FileRef, MessageOrigin } from "../../shared/types.js";
 import type { HarnessFallbackConfig } from "../config.js";
 import { assertCredentialPolicy } from "../credential-policy.js";
 import {
@@ -125,6 +125,8 @@ export interface CollectedTurn {
   toolDispatched?: boolean;
   /** The household member whose message a group turn is answering. */
   requester?: string;
+  /** Whose private words the turn holds, as for a hand-off's turn. */
+  handoffOrigin?: MessageOrigin;
 }
 
 /** The provider could not resume the session, and nothing ran: a fresh session can try again. */
@@ -161,6 +163,7 @@ export interface TurnPolicy {
   onUsage: (usage: TurnUsageAccumulator) => void;
   redactText?: (text: string) => string;
   requester?: string;
+  handoffOrigin?: MessageOrigin;
   /** Hears every event of this turn, for a caller that watches whether it is still working. */
   observe?: (event: HarnessEvent) => void;
   /** Where events come from, when the session's listener is already taken (a pooled session). */
@@ -181,6 +184,7 @@ export async function runTurn(
     botId,
     registry,
     requester,
+    handoffOrigin,
     onUsage,
     redactText = (value) => value,
     observe,
@@ -192,7 +196,7 @@ export async function runTurn(
   let text = "";
   let finished = false;
   let failure: string | undefined;
-  const turn: CollectedTurn = { botId, files: [], requester };
+  const turn: CollectedTurn = { botId, files: [], requester, handoffOrigin };
   let interrupted = false;
   let resumeFailed = false;
   const usage = createTurnUsage();

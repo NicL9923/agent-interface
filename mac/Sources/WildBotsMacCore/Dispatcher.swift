@@ -205,8 +205,42 @@ public final class Dispatcher: @unchecked Sendable {
     }
   }
 
+  /// An admitted action, with what it was allowed under.
+  private struct Running {
+    let flag: CancellationFlag
+    let invocation: Invocation
+    /// The folders it can reach: every one for a command's sandbox, the one holding its path for a
+    /// file action.
+    let folders: [String]
+
+    init(flag: CancellationFlag, invocation: Invocation, request: ActionRequest, snapshot: LiveSnapshot, home: String) {
+      self.flag = flag
+      self.invocation = invocation
+      switch request {
+      case .screenshot: folders = []
+      case .run: folders = snapshot.folders.map(\.path)
+      case .readFile(let path, _, _): folders = Self.folder(holding: path, snapshot, home)
+      case .writeFile(let path, _, _, _): folders = Self.folder(holding: path, snapshot, home)
+      case .listDir(let path, _, _): folders = Self.folder(holding: path ?? snapshot.folders.first?.path ?? "", snapshot, home)
+      }
+    }
+
+    /// Empty for a path that resolves to none, which the action itself refuses.
+    private static func folder(holding path: String, _ snapshot: LiveSnapshot, _ home: String) -> [String] {
+      (try? PathResolver.resolve(path, folders: snapshot.folders, home: home)).map { [$0.0.path] } ?? []
+    }
+
+    /// Whether `policy` would still let this action start with the access it has.
+    func isAllowed(by policy: PolicyDocument) -> Bool {
+      guard !policy.paused, let ability = ActionRequest.ability(for: invocation.action), let grant = policy.grant(for: invocation.assistantId),
+        grant.abilities.contains(ability), grant.unattended || !invocation.scheduled
+      else { return false }
+      return Set(folders).isSubset(of: policy.folders.map(\.path))
+    }
+  }
+
   private let lock = NSCondition()
-  private var running: [String: CancellationFlag] = [:]
+  private var running: [String: Running] = [:]
   private var pending: [String: PendingCancellation] = [:]
   /// Bumped by every `cancelAll`. An invocation admitted under a different value than it read
   /// its snapshot under was authorized before a Pause or Unlink, so it does not start.
@@ -271,7 +305,7 @@ public final class Dispatcher: @unchecked Sendable {
 
   private func collectAndCancelFlagsLocked(clearPending: Bool) -> [CancellationFlag] {
     cancelEpoch += 1
-    var flags = Array(running.values)
+    var flags = running.values.map(\.flag)
     for entry in pending.values {
       entry.cancelled = entry.cancelled ?? .paused
       if !flags.contains(where: { $0 === entry.flag }) {
@@ -294,7 +328,7 @@ public final class Dispatcher: @unchecked Sendable {
   public func cancel(id: String) {
     let flags = lock.withLock { () -> [CancellationFlag] in
       var matched: [CancellationFlag] = []
-      if let flag = running[id] { matched.append(flag) }
+      if let entry = running[id] { matched.append(entry.flag) }
       if let entry = pending[id] {
         entry.cancelled = entry.cancelled ?? .cancelled
         if !matched.contains(where: { $0 === entry.flag }) {
@@ -304,6 +338,15 @@ public final class Dispatcher: @unchecked Sendable {
       return matched
     }
     flags.forEach { $0.cancel(reason: .cancelled) }
+  }
+
+  /// The person changed what assistants may do: stops each running action the new policy would not
+  /// let start, including a command whose sandbox still holds a folder that was removed. Call it
+  /// after `snapshot` returns the new policy.
+  public func policyChanged() {
+    let policy = snapshot().policy
+    let flags = lock.withLock { running.values.filter { !$0.isAllowed(by: policy) }.map(\.flag) }
+    flags.forEach { $0.cancel(reason: policy.paused ? .paused : .notAllowed) }
   }
 
   /// Unlinking or revocation: stops everything and admits nothing until `openAdmission()`. An invocation
@@ -416,7 +459,9 @@ public final class Dispatcher: @unchecked Sendable {
       request = parsed
     }
 
-    let refusal: ActionError? = lock.withLock {
+    let entry = Running(
+      flag: flag, invocation: invocation, request: request, snapshot: current, home: environment.home)
+    var refusal: ActionError? = lock.withLock {
       // `cancel` marks the entry first and the flag just after, so either may hold the reason.
       let cancelled = flag.reason ?? pending[invocation.id].flatMap { $0.flag === flag ? $0.cancelled : nil }
       guard admitting, cancelEpoch == epoch else {
@@ -428,18 +473,27 @@ public final class Dispatcher: @unchecked Sendable {
       guard running.count < maxConcurrent else {
         return ActionError(.busy, "This Mac is already running \(maxConcurrent) actions. Try again shortly.")
       }
-      running[invocation.id] = flag
+      running[invocation.id] = entry
       return nil
     }
+    // Read again once it is listed as running: a change before this is seen here, and one after it
+    // finds the action in `policyChanged`.
+    var withdrawn = false
+    if refusal == nil {
+      let now = snapshot().policy
+      if !entry.isAllowed(by: now) {
+        release(invocation.id, flag)
+        withdrawn = !now.paused
+        refusal = withdrawn ? SafeFiles.noLongerAllowed : Self.stoppedBeforeStart
+      }
+    }
     if let refusal {
-      return finish(invocation, request: request, outcome: .failure(refusal), started: started, admitted: false)
+      return finish(
+        invocation, request: request, outcome: .failure(refusal), started: started, admitted: false, withdrawn: withdrawn)
     }
     onEvent(.activeCount(activeCount))
     var outcome = await perform(request, snapshot: current, cancel: flag)
-    lock.withLock {
-      if running[invocation.id] === flag { running[invocation.id] = nil }
-      if running.isEmpty { lock.broadcast() }
-    }
+    release(invocation.id, flag)
     // What a read gathered never leaves after Pause or Unlink. A write or command that already
     // finished reports what it did, because it did it.
     if case .success = outcome, flag.isCancelled, request.revealsOnly {
@@ -452,12 +506,20 @@ public final class Dispatcher: @unchecked Sendable {
     return finish(invocation, request: request, outcome: outcome, started: started, admitted: true)
   }
 
+  private func release(_ id: String, _ flag: CancellationFlag) {
+    lock.withLock {
+      if running[id]?.flag === flag { running[id] = nil }
+      if running.isEmpty { lock.broadcast() }
+    }
+  }
+
   private static let preExecutionRefusals: Set<ErrorCode> = [
     .outsideFolders, .protectedPath, .sandboxUnavailable, .screenLocked, .permissionNeeded,
   ]
 
   private func finish(
-    _ invocation: Invocation, request: ActionRequest?, outcome: ActionOutcome, started: Date, admitted: Bool = false
+    _ invocation: Invocation, request: ActionRequest?, outcome: ActionOutcome, started: Date, admitted: Bool = false,
+    withdrawn: Bool = false
   ) -> ActionOutcome {
     var note: String?
     switch outcome {
@@ -472,7 +534,7 @@ public final class Dispatcher: @unchecked Sendable {
       id: invocation.id, at: started, assistantId: invocation.assistantId, assistantName: invocation.assistantName,
       scheduled: invocation.scheduled, action: invocation.action, detail: request?.summary ?? "",
       outcome: outcome.errorCode?.rawValue ?? "ok", note: note, durationMs: Int(Date().timeIntervalSince(started) * 1000),
-      started: executed)
+      started: executed, withdrawn: withdrawn ? true : nil)
     return record(id: invocation.id, outcome: outcome, entry: entry)
   }
 
@@ -566,8 +628,8 @@ public final class Dispatcher: @unchecked Sendable {
       timeout: TimeInterval(timeout), cancel: cancel, cwdDescriptor: cwdFd,
       policyTemplate: policy.replacingOccurrences(of: tempDir, with: "<command-temp>"))
     if output.cancelled {
-      if cancel.reason == .cancelled {
-        return .failure(SafeFiles.cancelled)
+      if cancel.reason != .paused {
+        return .failure(SafeFiles.stoppedError(for: cancel))
       }
       return .failure(ActionError(.paused, "The command was stopped because assistants were paused or this Mac was unlinked."))
     }

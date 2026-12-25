@@ -3,7 +3,11 @@ import { isGooglePersonalMcpUrl, validateMcpServerUrl } from "./mcp-server-url.j
 import { createHash, randomBytes } from "node:crypto";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
-import type { IntegrationFlow, IntegrationStatus } from "../../shared/integrations.js";
+import type {
+  IntegrationFlow,
+  IntegrationSignInReturn,
+  IntegrationStatus,
+} from "../../shared/integrations.js";
 import { httpError } from "../http-error.js";
 import {
   canonicalResourceUrl,
@@ -30,6 +34,7 @@ export {
 export const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
 export const OAUTH_REFRESH_SKEW_MS = 60 * 1000;
 export const OAUTH_HTTP_TIMEOUT_MS = 10_000;
+const NATIVE_RETURN = "agentinterface://integrations/callback";
 
 export interface PendingOAuthFlow {
   flowId: string;
@@ -40,7 +45,10 @@ export interface PendingOAuthFlow {
   scope: SecretScope;
   expectedRecordRevision: string;
   oauth: StoredMcpOAuth;
+  /** The provider said every answer names its issuer (RFC 9207), so one that does not is refused. */
+  answersNameIssuer: boolean;
   codeVerifier: string;
+  signInReturn: IntegrationSignInReturn;
   authUrl: string;
   expiresAtMs: number;
   status: IntegrationFlow["status"];
@@ -130,7 +138,7 @@ export async function discoverMcpOAuth(
   existingOAuth?: StoredMcpOAuth,
   requestedScopes?: string,
   staticClient?: StaticOAuthClient,
-): Promise<StoredMcpOAuth> {
+): Promise<{ oauth: StoredMcpOAuth; answersNameIssuer: boolean }> {
   const safeMcpUrl = validateMcpServerUrl(mcpUrl, { requireHttpsUnlessLoopback: true });
   const parsedMcp = new URL(safeMcpUrl);
   const canonicalMcp = canonicalResourceUrl(safeMcpUrl);
@@ -369,15 +377,18 @@ export async function discoverMcpOAuth(
   }
 
   return {
-    authorizationEndpoint,
-    tokenEndpoint,
-    ...(registrationEndpoint ? { registrationEndpoint } : {}),
-    issuer,
-    resource,
-    clientId,
-    ...(clientSecret ? { clientSecret } : {}),
-    redirectUri,
-    ...(scope ? { scope } : {}),
+    oauth: {
+      authorizationEndpoint,
+      tokenEndpoint,
+      ...(registrationEndpoint ? { registrationEndpoint } : {}),
+      issuer,
+      resource,
+      clientId,
+      ...(clientSecret ? { clientSecret } : {}),
+      redirectUri,
+      ...(scope ? { scope } : {}),
+    },
+    answersNameIssuer: authMeta.authorization_response_iss_parameter_supported === true,
   };
 }
 
@@ -452,6 +463,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     existing,
     requestedScopes,
     staticClient,
+    signInReturn = { to: "person" },
   }: {
     bot: ManagedBotRecord;
     name: string;
@@ -461,6 +473,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     existing?: StoredMcpServer;
     requestedScopes?: string;
     staticClient?: StaticOAuthClient;
+    signInReturn?: IntegrationSignInReturn;
   }): Promise<IntegrationFlow> {
     pruneExpiredFlows();
     const validRedirect = validateHttpEndpointUrl(redirectUri, "OAuth redirect URI", {
@@ -468,7 +481,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     });
     const baselineExisting = existing ? mcpStore.getVersioned(scope, existing.name) : undefined;
     const initialRevision = baselineExisting?.recordRevision;
-    const oauth = await discoverMcpOAuth(
+    const { oauth, answersNameIssuer } = await discoverMcpOAuth(
       outboundFetch,
       url,
       validRedirect,
@@ -537,7 +550,9 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       scope,
       expectedRecordRevision,
       oauth,
+      answersNameIssuer,
       codeVerifier,
+      signInReturn,
       authUrl: authUrl.toString(),
       expiresAtMs,
       status: "pending",
@@ -558,8 +573,41 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     };
   }
 
+  /**
+   * The provider's answer arriving in a browser that nobody has signed in to. The state alone shows
+   * only that someone finished the provider's page, not that they are who asked, so it completes
+   * just in the browser that started. The app gets the answer back, and anyone else is told how to
+   * finish while signed in. The sign-in stays pending until one of those happens.
+   */
+  async function handleReturn(input: {
+    callbackUrl?: string;
+    browserKey?: string;
+  }): Promise<IntegrationFlow> {
+    const query = input.callbackUrl ? new URL(input.callbackUrl).searchParams : undefined;
+    const flow = flowsByState.get(query?.get("state") ?? "");
+    if (!flow || !query)
+      return {
+        kind: "instructions",
+        status: "expired",
+        message: "This browser sign-in link expired or was already used. Start Connect again.",
+      };
+    const { signInReturn } = flow;
+    if (
+      signInReturn.to === "browser" &&
+      input.browserKey &&
+      createHash("sha256").update(input.browserKey).digest("base64url") === signInReturn.keyHash
+    )
+      return handleCallback({ botId: flow.botId, callbackUrl: input.callbackUrl });
+    return {
+      kind: "instructions",
+      status: "pending",
+      message: "Finish this sign-in in WildBots.",
+      ...(signInReturn.to === "app" ? { url: `${NATIVE_RETURN}?${query}` } : {}),
+    };
+  }
+
   async function handleCallback(input: {
-    profile: string;
+    botId: string;
     flowId?: string;
     callbackUrl?: string;
   }): Promise<IntegrationFlow> {
@@ -585,7 +633,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
         message: "This browser sign-in link expired or was already used. Start Connect again.",
       } satisfies IntegrationFlow;
     }
-    if (input.profile !== "default" && flow.botId !== input.profile) {
+    if (flow.botId !== input.botId) {
       return {
         kind: "instructions",
         status: "expired",
@@ -597,6 +645,19 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     if (nowMs() > flow.expiresAtMs || flow.status !== "pending") {
       flow.status = "expired";
       flow.message = "This browser sign-in expired. Start Connect again.";
+      return toFlowResponse(flow);
+    }
+
+    // RFC 9207: the code may only go to the provider that issued it.
+    const answeredBy = callbackUrl.searchParams.getAll("iss");
+    if (
+      answeredBy.length
+        ? answeredBy.some((issuer) => issuer.replace(/\/+$/, "") !== flow.oauth.issuer)
+        : flow.answersNameIssuer
+    ) {
+      flow.status = "error";
+      flow.settledKind = "instructions";
+      flow.message = "The answer came from a different sign-in provider, so nothing was connected.";
       return toFlowResponse(flow);
     }
 
@@ -900,6 +961,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     pruneExpiredFlows,
     cancelPendingFlowsFor,
     startOAuthFlow,
+    handleReturn,
     handleCallback,
     getFlow,
     cancelFlow,

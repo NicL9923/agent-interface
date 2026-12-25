@@ -6,6 +6,8 @@ import { installAuth } from "../src/server/auth.js";
 import { Store } from "../src/server/store.js";
 import { loadConfig } from "../src/server/config.js";
 import { installVaultRoutes, nameRequesters } from "../src/server/vault.js";
+import { InvalidInput } from "../src/shared/errors.js";
+import { newOriginNeedsPassword } from "../src/shared/vault.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
 const origin = "https://vault.example.invalid";
@@ -129,6 +131,18 @@ it("uses strict native management contracts and keeps unavailable/errors model b
   expect(response.statusCode).toBe(409);
   expect(response.body).not.toContain(canary);
   expect(s.vaultRequest).toHaveBeenCalledTimes(2);
+});
+it("tells the caller when a login moved to another website needs its password", async () => {
+  const s = await setup();
+  s.vaultRequest.mockRejectedValueOnce(new InvalidInput(newOriginNeedsPassword));
+  const response = await s.app.inject({
+    method: "PATCH",
+    url: "/api/bots/shared/vault/logins/vault_1",
+    headers: s.headers,
+    payload: { origin: "https://moved.example.invalid" },
+  });
+  expect(response.statusCode).toBe(400);
+  expect(response.json().error).toBe(newOriginNeedsPassword);
 });
 it("does not replay uncertain secret submission and rejects overlapping mutation", async () => {
   const s = await setup();

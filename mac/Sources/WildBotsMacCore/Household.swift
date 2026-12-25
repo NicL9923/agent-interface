@@ -16,7 +16,8 @@ public struct HouseholdError: Error, LocalizedError, Equatable {
 
 public enum ServerAddress {
   /// A bare host becomes HTTPS. HTTP is accepted only for this Mac itself, for development.
-  /// Paths, queries and credentials in the address are refused rather than guessed at.
+  /// Paths, queries and credentials in the address are refused rather than guessed at. One server
+  /// has one spelling: a lowercase host, and a port only when it is not the scheme's own.
   public static func normalize(_ input: String) -> URL? {
     var text = input.trimmingCharacters(in: .whitespacesAndNewlines)
     if text.hasSuffix("/") { text.removeLast() }
@@ -30,8 +31,8 @@ public enum ServerAddress {
     guard scheme == "https" || (scheme == "http" && loopback) else { return nil }
     var clean = URLComponents()
     clean.scheme = scheme
-    clean.host = components.host
-    clean.port = components.port
+    clean.host = host
+    clean.port = components.port == (scheme == "https" ? 443 : 80) ? nil : components.port
     return clean.url
   }
 }

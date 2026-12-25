@@ -374,7 +374,7 @@ struct RoutineEditor: View {
       ForEach(RoutineSchedule.Frequency.allCases, id: \.self) { Text($0.rawValue).tag($0) }
     }
     if schedule.frequency == .custom {
-      HintField("Cron, interval (every 30m), or ISO time", text: $routine.schedule)
+      HintField("Schedule", hint: "Cron, interval (every 30m), or ISO time", text: $routine.schedule)
         .textInputAutocapitalization(.never).autocorrectionDisabled()
         .onChange(of: routine.schedule) { _, v in if !Utf16Limit.fits(v, RoutineLimits.schedule) { routine.schedule = Utf16Limit.clip(v, to: RoutineLimits.schedule) } }
     } else if schedule.frequency == .weekly || schedule.frequency == .daily || schedule.frequency == .weekdays {

@@ -16,6 +16,7 @@ import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools
 import { createTranscriptMcpTools } from "../src/server/mcp/transcript-tools.js";
 import { managedRunContext } from "../src/server/main-assistant.js";
 import { Store } from "../src/server/store.js";
+import { privateOwners } from "../src/server/turn-privacy.js";
 import type { WireQueueItem } from "../src/shared/queue.js";
 import { defaultPreferences, type TurnEvent } from "../src/shared/types.js";
 import { localLogin } from "./helpers/server.js";
@@ -157,7 +158,20 @@ async function setup() {
     });
     return found!;
   };
-  return { app, routes, base, store, runtime, owner, other, shared, secret, running, create };
+  return {
+    app,
+    routes,
+    base,
+    store,
+    runtime,
+    sessions,
+    owner,
+    other,
+    shared,
+    secret,
+    running,
+    create,
+  };
 }
 type Setup = Awaited<ReturnType<typeof setup>>;
 
@@ -456,6 +470,54 @@ describe("a turn that came from another member's private assistant", () => {
       `/api/search?q=${MARKER}`,
       "/api/today",
     ]) {
+      expect((await s.app.inject({ url, headers: s.other })).body).not.toContain(MARKER);
+      expect((await s.app.inject({ url, headers: s.owner })).body).toContain(MARKER);
+    }
+  });
+
+  it("stays private when it began in a group chat only one member can open", async () => {
+    const s = await setup();
+    const barn = await s.create("Barn", true);
+    const ask = async (roomId: string, members: string[]) => {
+      await s.runtime.groupRequest!({
+        operation: "create",
+        roomId,
+        name: "Planning",
+        members: members.map((profile) => ({ profile })),
+        actorId: "local-one",
+      } as never);
+      const before = s.sessions.length;
+      await s.runtime.groupRequest!({
+        operation: "send",
+        roomId,
+        requestId: randomUUID(),
+        text: `Plan for ${MARKER}`,
+        actorId: "local-one",
+      } as never);
+      await until(() => !!s.sessions[before]?.turn);
+      return s.sessions[before]!;
+    };
+    const holdsPrivate = (session: Session) =>
+      privateOwners(s.runtime.turnOrigin(s.shared.id, session.id), (id) =>
+        s.store.presentations.privateOwner(id),
+      );
+
+    const open = await ask("room-open", [s.shared.id, barn.id]);
+    expect(holdsPrivate(open)).toEqual([]);
+    open.emit({ type: "turn.completed", text: "Fine.", stopReason: "end_turn" });
+
+    const closed = await ask("room-closed", [s.shared.id, s.secret.id]);
+    expect(holdsPrivate(closed)).toEqual(["local-one"]);
+    await s.runtime.deliverBotMessage({
+      sourceBotId: s.shared.id,
+      sourceSessionKey: closed.id,
+      targetBotId: barn.id,
+      message: `relayed ${MARKER}`,
+    });
+    const next = await s.running(barn.id);
+    next.emit({ type: "turn.completed", text: `Barn heard ${MARKER}`, stopReason: "end_turn" });
+    await until(() => s.runtime.turn(barn.id) === undefined);
+    for (const url of [`/api/bots/${barn.id}/conversation`, `/api/search?q=${MARKER}`]) {
       expect((await s.app.inject({ url, headers: s.other })).body).not.toContain(MARKER);
       expect((await s.app.inject({ url, headers: s.owner })).body).toContain(MARKER);
     }

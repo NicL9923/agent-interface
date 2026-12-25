@@ -982,7 +982,7 @@ describe("shared browser egress wiring", () => {
 
     const argv = chrome.argv()!;
     expect(argv).toContain("--proxy-bypass-list=<-loopback>");
-    expect(argv).toContain("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+    expect(argv).toContain("--webrtc-ip-handling-policy=disable_non_proxied_udp");
     const proxyArgs = argv.filter((arg) => arg.startsWith("--proxy-server="));
     expect(proxyArgs).toHaveLength(1);
     const proxyPort = Number(

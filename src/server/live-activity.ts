@@ -248,6 +248,8 @@ export class LiveActivities {
     state: LiveState,
     observed: ObservedState,
   ) {
+    // Building the state waited on the runtime. Meanwhile the session may have ended or the app replaced this activity.
+    if (!this.store.devices.holdsLiveActivity(registration)) return;
     const now = this.now(),
       previous = registration.sentState;
     this.store.devices.liveActivityObserved(

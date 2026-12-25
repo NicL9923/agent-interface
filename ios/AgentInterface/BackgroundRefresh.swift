@@ -31,6 +31,11 @@ struct WidgetLiveMetadata: Equatable, Sendable {
   static var senderAvatars: SenderAvatars? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? SenderAvatars(root: NotificationSenders.root) : nil
   static var prefetchRoot: URL? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? NotificationPrefetchStore.root : nil
   static var watchBridge: WatchBridge = .shared
+  /// Removes every notification this device still shows. They name chats and quote replies, and a
+  /// device whose sign-in ended may go to someone else.
+  static var clearDelivered: @MainActor () -> Void = {
+    Task { await NotificationController.shared.removeDelivered(exceptFor: nil, leaving: true) }
+  }
   static var alarmManager: CriticalAlarmManager = .shared
   /// Whether a paired Apple Watch may run the app, which a background read keeps current too. Before
   /// the session finishes activating nothing is known, so it counts as yes.
@@ -79,6 +84,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     if let prefetchRoot { NotificationPrefetchStore.clear(root: prefetchRoot) }
     AuthenticatedImage.clearCaches()
     Task { await LiveActivityController.shared.endAll() }
+    clearDelivered()
     if let store = watchBridge.store, store.api?.baseURL == client.baseURL, store.api?.token == token {
       store.report(error)
     }

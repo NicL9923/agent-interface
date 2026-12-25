@@ -255,6 +255,36 @@ describe("browser egress proxy policy", () => {
     expect(dials).toHaveLength(2);
   });
 
+  it("treats this server's own public addresses as local, except for the websites it serves", async () => {
+    const upstream = await startUpstream();
+    const own = { ownAddresses: () => [PUBLIC_IP, "2001:db8:0:0::5"] };
+    const { proxy, dials } = await startProxy(upstream.port, own);
+    for (const authority of [
+      `${PUBLIC_IP}:9200`,
+      "public.example:22",
+      "[2001:db8::5]:8080",
+      `[::ffff:${PUBLIC_IP}]:9200`,
+    ]) {
+      const response = await rawExchange(proxy.port, `CONNECT ${authority} HTTP/1.1\r\n\r\n`);
+      expect(statusOf(response), authority).toBe(403);
+      expect(response).toContain(BLOCKED_BODY);
+    }
+    const plain = `GET http://public.example:9200/ HTTP/1.1\r\nHost: public.example\r\n\r\n`;
+    expect(statusOf(await rawExchange(proxy.port, plain))).toBe(403);
+    expect(dials).toEqual([]);
+
+    expect(statusOf(await tunnelRequest(proxy.port, "public.example:443"))).toBe(200);
+    expect(statusOf(await tunnelRequest(proxy.port, `${PUBLIC_IP}:80`))).toBe(200);
+    expect(statusOf(await tunnelRequest(proxy.port, "93.184.216.34:9200"))).toBe(200);
+    expect(dials).toEqual([`${PUBLIC_IP}:443`, `${PUBLIC_IP}:80`, "93.184.216.34:9200"]);
+
+    const allowed = await startProxy(upstream.port, {
+      ...own,
+      allowedPrivateHosts: ["public.example"],
+    });
+    expect(statusOf(await tunnelRequest(allowed.proxy.port, "public.example:9200"))).toBe(200);
+  });
+
   it("permits private and loopback hosts under allowPrivateHosts but still refuses metadata", async () => {
     const upstream = await startUpstream();
     const { proxy, dials } = await startProxy(upstream.port, { allowPrivateHosts: true });

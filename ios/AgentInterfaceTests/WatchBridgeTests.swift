@@ -651,6 +651,7 @@ import XCTest
     let prevBGAvatars = BackgroundRefresh.senderAvatars
     let prevBGPrefetch = BackgroundRefresh.prefetchRoot
     let prevBGWatch = BackgroundRefresh.watchBridge
+    let prevBGClear = BackgroundRefresh.clearDelivered
 
     let coldSpotlightDefaults = isolatedDefaults()
     let coldSpotlightIndex = RecordingSpotlight(holdingIndex: true)
@@ -693,7 +694,10 @@ import XCTest
     BackgroundRefresh.senderAvatars = SenderAvatars(root: tempSendersRoot)
     BackgroundRefresh.prefetchRoot = tempPrefetchRoot
     BackgroundRefresh.watchBridge = coldBridge
+    clearedDelivered = 0
+    BackgroundRefresh.clearDelivered = { [weak self] in self?.clearedDelivered += 1 }
     addTeardownBlock { @MainActor in
+      BackgroundRefresh.clearDelivered = prevBGClear
       BackgroundRefresh.client = prevBGClient
       BackgroundRefresh.snapshotURL = prevBGURL
       BackgroundRefresh.spotlight = prevBGSpotlight
@@ -706,6 +710,9 @@ import XCTest
       index: coldSpotlightIndex, accountFolder: accountDir, prefetchRoot: tempPrefetchRoot, transport: coldTransport
     )
   }
+
+  /// How often the notifications still on screen were removed.
+  private var clearedDelivered = 0
 
   /// A URL session that reaches `server`, for the clients the production action factory builds.
   private func session(to server: FakeServer) -> URLSession {
@@ -732,6 +739,7 @@ import XCTest
     XCTAssertEqual(coldSpotlightIndex.events, ["deleteAll:true"], "Cold /bootstrap 401 with no AppStore mounted must clear Spotlight directly")
     XCTAssertFalse(FileManager.default.fileExists(atPath: accountDir.path), "Cold expiry must remove NotificationSenders account folder")
     XCTAssertNil(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot), "Cold expiry must clear NotificationPrefetchStore config")
+    XCTAssertEqual(clearedDelivered, 1, "Cold expiry must remove the notifications still on screen")
   }
 
   func testAColdActionClientKeepsTheAppsGuardedSession() throws {

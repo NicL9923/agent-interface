@@ -165,6 +165,36 @@ import XCTest
     XCTAssertFalse(model.loading)
   }
 
+  /// A sign-in answer can come back while the list is loading, and it can be used only once.
+  func testAnActionTakesOverFromARunningLoad() async throws {
+    let server = FakeServer(answer: Self.integrationsCatalog)
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    let api = server.api()
+    let model = IntegrationsModel()
+    model.selectProfile("ranch")
+    let release = server.hold(path: "/api/integrations")
+    let load = Task { await model.refresh(api: api) }
+    try await until { server.requests.count == 1 }
+    XCTAssertTrue(model.loading)
+
+    let finished: String? = await model.performAction(api: api) {
+      XCTAssertTrue(model.busy)
+      XCTAssertFalse(model.loading)
+      let second: String? = await model.performAction(api: api) { "second" }
+      XCTAssertNil(second, "one action at a time")
+      return "first"
+    }
+    XCTAssertEqual(finished, "first")
+    XCTAssertFalse(model.busy)
+
+    release()
+    let late = await load.value
+    XCTAssertNil(late, "the load it replaced reports nothing")
+    XCTAssertNil(model.catalog)
+    await model.refresh(api: api)
+    XCTAssertEqual(model.catalog?.profile, "ranch")
+  }
+
   private nonisolated static func failingDisconnect(_ request: URLRequest) -> FakeServer.Reply {
     if request.url?.path.hasSuffix("/disconnect") == true {
       return FakeServer.Reply(status: 500, body: #"{"error":"Upstream error"}"#)
