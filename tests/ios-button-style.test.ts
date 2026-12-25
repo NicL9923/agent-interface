@@ -55,23 +55,20 @@ describe("iOS text contrast guard", () => {
     expect(violations).toEqual([]);
   });
 
-  it("gives every text field a readable hint, not the system's faint placeholder", () => {
+  it("makes every text field a HintField, which keeps its name for VoiceOver and a readable hint", () => {
     const violations = readdirSync(iosDir)
-      .filter((name) => name.endsWith(".swift"))
+      // HintField itself lives here.
+      .filter((name) => name.endsWith(".swift") && name !== "LiquidGlass.swift")
       .sort()
-      .flatMap((name) => {
-        const source = readFileSync(join(iosDir, name), "utf8");
-        return [
-          ...source.matchAll(
-            new RegExp(String.raw`\b(?:TextField|SecureField)\((?!hint:)${inside}\)`, "g"),
+      .flatMap((name) =>
+        readFileSync(join(iosDir, name), "utf8")
+          .split("\n")
+          .flatMap((line, index) =>
+            /\b(?:TextField|SecureField)\(/.test(line)
+              ? [`ios/AgentInterface/${name}:${index + 1}: ${line.trim()}`]
+              : [],
           ),
-        ].flatMap((match) =>
-          // The app's own prompts carry their color.
-          /prompt: Text\(.*\.foreground(?:Style|Color)\(Palette\./s.test(match[0])
-            ? []
-            : [`ios/AgentInterface/${name}:${source.slice(0, match.index).split("\n").length}`],
-        );
-      });
+      );
     expect(violations).toEqual([]);
   });
 });
