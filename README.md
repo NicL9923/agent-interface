@@ -96,6 +96,7 @@ operations.
 
 ```sh
 pnpm run verify:ci          # lint, format:check, typecheck, build, Vitest, and check:docs in parallel
+pnpm run test:changed       # Fast local Vitest run for changed files (does not replace verify:ci)
 pnpm run build:server:bun   # Bun server bundle
 pnpm run smoke:bun          # Bun runtime smoke test
 pnpm run test:bun           # Server tests under the pinned Bun

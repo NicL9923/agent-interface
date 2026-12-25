@@ -17,6 +17,7 @@
     "typecheck": "tsrs --noEmit",
     "lint": "oxlint --deny-warnings src scripts tests e2e .agents/tools ios/tools",
     "test": "vitest run",
+    "test:changed": "node scripts/test-changed.mjs",
     "test:e2e": "playwright test",
     "deploy": "tsx scripts/deploy.ts",
     "setup": "tsx scripts/setup.ts",
