@@ -46,6 +46,7 @@ function driver(env: Record<string, string> = {}, extra: PiDriverOptions = {}) {
     tempDir: dir,
     probeTimeoutMs: 2_000,
     terminationGraceMs: 500,
+    settleProbeMs: 50,
     ...extra,
   });
 }
