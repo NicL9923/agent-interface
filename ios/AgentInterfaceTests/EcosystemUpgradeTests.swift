@@ -415,6 +415,146 @@ import os
     store.suspend()
   }
 
+  func testWatchDictationPersistsWithoutStoreAcrossDelayAndBeforeBootstrap() async throws {
+    let baseURL = URL(string: "https://watch-dictate-\(UUID().uuidString.lowercased()).invalid")!
+    let scope = AppStore.scope(server: baseURL, userId: "one")
+    let additionsKey = "native.\(scope).draftAdditions"
+    let draftKey = "native.\(scope).draft.kitchen"
+    addTeardownBlock {
+      UserDefaults.standard.removeObject(forKey: additionsKey)
+      UserDefaults.standard.removeObject(forKey: draftKey)
+    }
+
+    // 1. Two dictated drafts with store == nil persist in order and survive into a fresh store.
+    let bridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    bridge.savedScope = { scope }
+    let first = WatchAction(scope: scope, kind: .queueDraft(botId: "kitchen", text: "First note"))
+    let second = WatchAction(scope: scope, kind: .queueDraft(botId: "kitchen", text: "Second note"))
+    let firstReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(first)])
+    let secondReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(second)])
+    XCTAssertEqual(firstReply["ok"] as? Bool, true)
+    XCTAssertEqual(secondReply["ok"] as? Bool, true)
+
+    let freshStore = AppStore()
+    freshStore.widgetSnapshotURL = nil
+    let api = APIClient(baseURL: baseURL)
+    api.token = "tok"
+    freshStore.api = api
+    freshStore.bootstrap = try sampleBootstrap()
+    freshStore.selectedBotId = "kitchen"
+    freshStore.draft = Draft(text: "", attachments: [], dirty: false)
+    freshStore.draftReady = true
+    await freshStore.deliverAdditions()
+    XCTAssertEqual(freshStore.draft.text, "First note\n\nSecond note")
+    XCTAssertFalse(freshStore.sending)
+    freshStore.suspend()
+
+    // 2. A Watch draft dictated ten minutes earlier does not lapse like an Ask.
+    UserDefaults.standard.removeObject(forKey: additionsKey)
+    UserDefaults.standard.removeObject(forKey: draftKey)
+    let delayedBridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    delayedBridge.savedScope = { scope }
+    let tenMinutesAgo = Date().addingTimeInterval(-10 * 60)
+    let delayed = WatchAction(scope: scope, kind: .queueDraft(botId: "kitchen", text: "Late note"))
+    let delayedReply = await delayedBridge.handle(
+      rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(delayed)],
+      now: tenMinutesAgo
+    )
+    XCTAssertEqual(delayedReply["ok"] as? Bool, true)
+
+    let laterStore = AppStore()
+    laterStore.widgetSnapshotURL = nil
+    laterStore.api = api
+    laterStore.bootstrap = try sampleBootstrap()
+    laterStore.selectedBotId = "kitchen"
+    laterStore.draft = Draft(text: "", attachments: [], dirty: false)
+    laterStore.draftReady = true
+    await laterStore.deliverAdditions()
+    XCTAssertEqual(laterStore.draft.text, "Late note")
+    XCTAssertFalse(laterStore.sending)
+    laterStore.suspend()
+
+    // 3. A mounted store whose bootstrap has not loaded yet keeps the draft instead of rejecting it.
+    UserDefaults.standard.removeObject(forKey: additionsKey)
+    UserDefaults.standard.removeObject(forKey: draftKey)
+    let unbootedStore = AppStore()
+    unbootedStore.widgetSnapshotURL = nil
+    unbootedStore.api = api
+    let unbootedBridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    unbootedBridge.store = unbootedStore
+    unbootedBridge.savedScope = { scope }
+    let early = WatchAction(scope: scope, kind: .queueDraft(botId: "kitchen", text: "Before roster"))
+    let earlyReply = await unbootedBridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(early)])
+    XCTAssertEqual(earlyReply["ok"] as? Bool, true)
+    unbootedStore.bootstrap = try sampleBootstrap()
+    unbootedStore.selectedBotId = "kitchen"
+    unbootedStore.draft = Draft(text: "", attachments: [], dirty: false)
+    unbootedStore.draftReady = true
+    await unbootedStore.deliverAdditions()
+    XCTAssertEqual(unbootedStore.draft.text, "Before roster")
+    XCTAssertFalse(unbootedStore.sending)
+    unbootedStore.suspend()
+  }
+
+  func testWatchBridgePreservesContextBeforeUnlockDuringSignInAndResyncsMismatchedScope() async throws {
+    // 1. Unreadable sign-in (before first unlock) must not queue a signed-out clear.
+    let lockedDefaults = isolatedDefaults()
+    let lockedTransport = SystemWatchTransport(
+      defaults: lockedDefaults,
+      savedScope: { nil },
+      signInUnreadable: { true }
+    )
+    let lockedBridge = WatchBridge(transport: lockedTransport, defaults: lockedDefaults)
+    lockedBridge.savedScope = { nil }
+    let lockedAction = WatchAction(scope: "any-scope", kind: .refresh)
+    let lockedReply = await lockedBridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(lockedAction)])
+    XCTAssertEqual(lockedReply["ok"] as? Bool, false)
+    XCTAssertEqual(lockedReply["error"] as? String, "Unlock your iPhone and try again.")
+    XCTAssertNil(lockedTransport.authoritativeContextToFlush(), "Unreadable sign-in must leave Watch context alone")
+
+    // 2. While signingIn is true, Watch must not be cleared.
+    let signingInTransport = FakeWatchTransport()
+    let signingInStore = AppStore()
+    signingInStore.widgetSnapshotURL = nil
+    signingInStore.signingIn = true
+    let signingInBridge = WatchBridge(transport: signingInTransport, defaults: isolatedDefaults())
+    signingInBridge.store = signingInStore
+    signingInBridge.savedScope = { nil }
+    let signingInReply = await signingInBridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(lockedAction)])
+    XCTAssertEqual(signingInReply["ok"] as? Bool, false)
+    XCTAssertEqual(signingInReply["error"] as? String, "Finish signing in on iPhone.")
+    XCTAssertTrue(signingInTransport.contexts.isEmpty, "Sign-in in progress must not send a context")
+    signingInStore.suspend()
+
+    // 3. Stale scope with a live sign-in syncs the current account's saved snapshot instead of wiping Watch.
+    let dir = temporaryDirectory()
+    let snapURL = dir.appendingPathComponent("widget-snapshot.json")
+    let staleTransport = FakeWatchTransport()
+    let store = AppStore()
+    store.widgetSnapshotURL = snapURL
+    let api = APIClient(baseURL: URL(string: "https://watch-stale.invalid")!)
+    api.token = "tok"
+    store.api = api
+    store.bootstrap = try sampleBootstrap()
+    let activeScope = try XCTUnwrap(store.scope)
+    let currentSnap = WidgetSnapshot(scope: activeScope, generatedAt: Date(), assistants: [
+      .init(id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Ready", lastMessageAt: nil, color: nil, pinned: true),
+    ])
+    XCTAssertTrue(WidgetSnapshotStore.write(currentSnap, to: snapURL))
+    let staleBridge = WatchBridge(transport: staleTransport, defaults: isolatedDefaults())
+    staleBridge.store = store
+    staleBridge.sync(currentSnap)
+    let sentBefore = staleTransport.contexts.count
+    let staleAction = WatchAction(scope: "old-account", kind: .stop(botId: "ranch", name: "Ranch", runId: "run-1"))
+    let staleReply = await staleBridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(staleAction)])
+    XCTAssertEqual(staleReply["ok"] as? Bool, false)
+    XCTAssertEqual(staleTransport.contexts.count, sentBefore + 1)
+    XCTAssertEqual(staleTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, false)
+    let pushedData = try XCTUnwrap(staleTransport.contexts.last?[WatchPayload.snapshotKey] as? Data)
+    XCTAssertEqual(try JSONDecoder().decode(WidgetSnapshot.self, from: pushedData), currentSnap)
+    store.suspend()
+  }
+
   func testCriticalAlarmsDedupOnApprovalIdForWaitingAssistants() async throws {
     let defaults = isolatedDefaults()
     let backend = FakeAlarmBackend()

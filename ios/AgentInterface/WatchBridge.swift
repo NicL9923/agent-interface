@@ -23,8 +23,13 @@ enum WatchContext: Codable, Equatable, Sendable {
 /// replay, sign-out clearing, scope enforcement, and action deduplication without a paired Watch.
 @MainActor protocol WatchTransport: AnyObject {
   var isSupported: Bool { get }
+  var isSignInUnreadable: Bool { get }
   func activate(delegate: @escaping @MainActor ([String: Any]) async -> [String: Any])
   func updateApplicationContext(_ context: [String: Any])
+}
+
+extension WatchTransport {
+  var isSignInUnreadable: Bool { false }
 }
 
 @MainActor final class SystemWatchTransport: NSObject, WatchTransport, WCSessionDelegate {
@@ -62,6 +67,7 @@ enum WatchContext: Codable, Equatable, Sendable {
   }
 
   var isSupported: Bool { WCSession.isSupported() }
+  var isSignInUnreadable: Bool { signInUnreadable() }
 
   func activate(delegate: @escaping @MainActor ([String: Any]) async -> [String: Any]) {
     onMessage = delegate
@@ -369,15 +375,35 @@ private final class SentReply: @unchecked Sendable {
     }
   }
 
+  private func currentSavedSnapshot() -> WidgetSnapshot? {
+    let url = store != nil ? store?.widgetSnapshotURL : BackgroundRefresh.snapshotURL
+    return WidgetSnapshotStore.read(from: url)
+  }
+
   func handle(rawMessage: [String: Any], now: Date = Date()) async -> [String: Any] {
     guard let data = rawMessage[WatchPayload.actionKey] as? Data,
       let action = try? JSONDecoder().decode(WatchAction.self, from: data)
     else {
       return ["ok": false, "error": "Unrecognized Watch request."]
     }
+    if store?.signingIn == true {
+      return ["ok": false, "error": "Finish signing in on iPhone."]
+    }
     let activeScope = activeAuthenticatedScope()
-    guard let activeScope, activeScope == action.scope else {
+    guard let activeScope else {
+      if store?.awaitingUnlock == true || transport.isSignInUnreadable {
+        return ["ok": false, "error": "Unlock your iPhone and try again."]
+      }
       sync(nil)
+      return ["ok": false, "error": "Sign in to this account on iPhone first."]
+    }
+    guard activeScope == action.scope else {
+      if let current = currentSavedSnapshot(), current.scope == activeScope {
+        lastSent = nil
+        sync(current)
+      } else {
+        sync(nil)
+      }
       return ["ok": false, "error": "Sign in to this account on iPhone first."]
     }
     if case .refresh = action.kind {
@@ -480,17 +506,25 @@ private final class SentReply: @unchecked Sendable {
       guard trimmed.utf16.count <= AppStore.maxMessageLength else {
         return WatchActionReply(ok: false, message: "Draft exceeds the 50,000 character limit.")
       }
-      guard let store else {
-        // Store isn't mounted yet; hand off as an Ask request (never auto-sent).
-        NotificationController.shared.ask(AskRequest(botId: botId, text: trimmed, scope: activeScope, at: now))
-        let msg = "Draft queued for review on iPhone."
-        recordOutcome(id: action.id, ok: true, message: msg, now: now)
-        return WatchActionReply(ok: true, message: msg)
+      let addition = DraftAddition(
+        id: action.id,
+        source: .watch,
+        botId: botId,
+        text: trimmed,
+        scope: activeScope,
+        at: now,
+        opens: false
+      )
+      guard let store, store.scope != nil else {
+        let saved = AppStore.appendSavedAddition(addition)
+        let msg = saved ? "Draft queued for review on iPhone." : "Could not save draft on iPhone."
+        if saved { recordOutcome(id: action.id, ok: true, message: msg, now: now) }
+        return WatchActionReply(ok: saved, message: msg)
       }
-      guard store.knownBot(botId) != nil else {
+      if store.bootstrap != nil, store.knownBot(botId) == nil {
         return WatchActionReply(ok: false, message: "That assistant is no longer available.")
       }
-      let held = store.hold(DraftAddition(source: .watch, botId: botId, text: trimmed, scope: activeScope, opens: false))
+      let held = store.hold(addition)
       let msg = held ? "Draft queued for review on iPhone." : "Account changed before the draft could be queued."
       if held { recordOutcome(id: action.id, ok: true, message: msg, now: now) }
       return WatchActionReply(ok: held, message: msg)
