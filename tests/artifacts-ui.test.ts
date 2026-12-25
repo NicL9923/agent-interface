@@ -26,18 +26,6 @@ beforeEach(() => {
       async () => new Response("Plain preview", { headers: { "Content-Type": "text/plain" } }),
     );
   vi.stubGlobal("fetch", fetchFile);
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   conversation = {
     botId: "ranch",
     messages: [],
@@ -250,7 +238,6 @@ describe("conversation artifacts", () => {
         .click(),
     );
     expect(container.querySelector("pre")?.textContent).toBe("Plain preview");
-    vi.useRealTimers();
   });
 
   it("keeps external files behind an explicit source link and rejects active URLs and documents", async () => {

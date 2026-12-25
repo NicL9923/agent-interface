@@ -128,41 +128,37 @@ describe("live talk", () => {
 
   it("reports the progress lines it said with each follow-up ask, and the request is never sent twice", async () => {
     vi.useFakeTimers();
-    try {
-      const answers = [
-        { state: "working", progress: { ids: ["n1"], text: "Checking the forecast." } },
-        { state: "done", text: "Sunny." },
-      ];
-      write.mockImplementation(async (path: string) =>
-        path.endsWith("/talk/session") ? session : answers.shift(),
-      );
-      const mount = mountRoot();
-      await mount.render(createElement(Harness, { botId: "ranch" }));
-      await act(async () => talk.start());
-      const message = JSON.stringify({
-        type: "response.function_call_arguments.done",
-        name: "ask_assistant",
-        call_id: "c1",
-        arguments: JSON.stringify({ request: "Weather?" }),
-      });
-      await act(async () =>
-        (peers[0]!.channel.onmessage as (event: { data: string }) => void)({ data: message }),
-      );
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_500);
-      });
-      const asks = write.mock.calls
-        .filter(([path]) => String(path).endsWith("/talk/ask"))
-        .map(([, body]) => body as { requestId: string; request: string; heard?: string[] });
-      expect(asks).toHaveLength(2);
-      // The first ask has heard nothing, so it sends no list. The follow-up names the line it said.
-      expect(asks[0]).not.toHaveProperty("heard");
-      expect(asks[1]).toMatchObject({ request: "Weather?", heard: ["n1"] });
-      expect(asks[1]!.requestId).toBe(asks[0]!.requestId);
-      await press("End talk");
-    } finally {
-      vi.useRealTimers();
-    }
+    const answers = [
+      { state: "working", progress: { ids: ["n1"], text: "Checking the forecast." } },
+      { state: "done", text: "Sunny." },
+    ];
+    write.mockImplementation(async (path: string) =>
+      path.endsWith("/talk/session") ? session : answers.shift(),
+    );
+    const mount = mountRoot();
+    await mount.render(createElement(Harness, { botId: "ranch" }));
+    await act(async () => talk.start());
+    const message = JSON.stringify({
+      type: "response.function_call_arguments.done",
+      name: "ask_assistant",
+      call_id: "c1",
+      arguments: JSON.stringify({ request: "Weather?" }),
+    });
+    await act(async () =>
+      (peers[0]!.channel.onmessage as (event: { data: string }) => void)({ data: message }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+    });
+    const asks = write.mock.calls
+      .filter(([path]) => String(path).endsWith("/talk/ask"))
+      .map(([, body]) => body as { requestId: string; request: string; heard?: string[] });
+    expect(asks).toHaveLength(2);
+    // The first ask has heard nothing, so it sends no list. The follow-up names the line it said.
+    expect(asks[0]).not.toHaveProperty("heard");
+    expect(asks[1]).toMatchObject({ request: "Weather?", heard: ["n1"] });
+    expect(asks[1]!.requestId).toBe(asks[0]!.requestId);
+    await press("End talk");
   });
 
   describe("when the page leaves", () => {
@@ -425,5 +421,66 @@ describe("voice picker", () => {
     await press("Stop Rex sample");
     expect(players[1]!.pause).toHaveBeenCalled();
     await act(async () => mount.root.unmount());
+  });
+});
+
+describe("TalkPanel live captions auto-scroll", () => {
+  const makeTalk = (you: string, assistant: string): Talk => ({
+    status: "speaking",
+    muted: false,
+    captions: { you, assistant },
+    error: "",
+    notice: "",
+    start: vi.fn(),
+    end: vi.fn(),
+    toggleMute: vi.fn(),
+    dismiss: vi.fn(),
+    explain: vi.fn(),
+  });
+
+  it("auto-scrolls captions to the bottom on update unless the user scrolled up", async () => {
+    const mount = mountRoot();
+    await mount.render(
+      createElement(TalkPanel, { talk: makeTalk("Hello", "First line"), name: "Ranch hand" }),
+    );
+    const box = mount.container.querySelector<HTMLDivElement>(".talk-captions")!;
+    Object.defineProperties(box, {
+      scrollHeight: { configurable: true, get: () => 300 },
+      clientHeight: { configurable: true, get: () => 100 },
+    });
+    // Initial render auto-scrolls when captions update.
+    await mount.render(
+      createElement(TalkPanel, {
+        talk: makeTalk("Hello", "First line and second line"),
+        name: "Ranch hand",
+      }),
+    );
+    expect(box.scrollTop).toBe(300);
+
+    // User intentionally scrolls up inside captions.
+    box.scrollTop = 20;
+    await act(async () => {
+      box.dispatchEvent(new Event("scroll"));
+    });
+    await mount.render(
+      createElement(TalkPanel, {
+        talk: makeTalk("Hello", "First line, second line, and third line"),
+        name: "Ranch hand",
+      }),
+    );
+    expect(box.scrollTop).toBe(20);
+
+    // User scrolls back to the bottom -> auto-scroll resumes.
+    box.scrollTop = 195;
+    await act(async () => {
+      box.dispatchEvent(new Event("scroll"));
+    });
+    await mount.render(
+      createElement(TalkPanel, {
+        talk: makeTalk("Hello", "Fourth line"),
+        name: "Ranch hand",
+      }),
+    );
+    expect(box.scrollTop).toBe(300);
   });
 });

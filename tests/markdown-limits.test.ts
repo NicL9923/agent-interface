@@ -45,10 +45,6 @@ describe("deeply nested replies", () => {
     ["strikethrough", nest("~~a ", "x", " a~~"), "del"],
   ];
 
-  it.each(shapes)("%s parse and render to HTML without overflowing", (_, text) => {
-    expect(() => parseMarkdown(text).map((block) => blockHtml(block, {}))).not.toThrow();
-  });
-
   it.each(shapes)(
     "%s render through MessageMarkdown, capped, with the rest as literal text",
     async (_, text, tag) => {
@@ -128,9 +124,10 @@ describe("a message that fails to render", () => {
 describe("parse time stays linear", () => {
   const fill = (unit: string, bytes: number) => unit.repeat(Math.ceil(bytes / unit.length));
   const KB = 1000;
-  // Before each scan was bounded, every shape took 8 s or more at these sizes (the cheapest,
-  // unclosed CDATA, grows from 0.5 s at 200 KB); after, the slowest takes about 200 ms on a busy
-  // machine. The budget is over 10x that, so load cannot flake it and a quadratic scan cannot pass.
+  // Before each scan was bounded, every shape took 8 s or more of CPU time at these sizes (the
+  // cheapest, unclosed CDATA, grows from 0.5 s at 200 KB); after, the slowest takes well under a
+  // second. Measuring CPU time keeps a busy host from failing correct code while a quadratic scan
+  // still blows past the budget.
   const BUDGET_MS = 2_500;
   const shapes: [string, string][] = [
     ["unclosed inline math openers", fill("$a ", 200 * KB)],
@@ -148,9 +145,10 @@ describe("parse time stays linear", () => {
     ["unclosed open brackets followed by links", "[".repeat(50 * KB) + fill("[a](b)", 50 * KB)],
   ];
   it.each(shapes)("%s", (_, text) => {
-    const started = performance.now();
+    const started = process.cpuUsage();
     parseMarkdown(text).map((block) => blockHtml(block, {}));
-    expect(performance.now() - started).toBeLessThan(BUDGET_MS);
+    const used = process.cpuUsage(started);
+    expect((used.user + used.system) / 1000).toBeLessThan(BUDGET_MS);
   });
 
   // Outputs as they were before the scans were bounded: the fixes change speed, not results.

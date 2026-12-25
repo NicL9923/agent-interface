@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { api, write } from "../src/client-api";
@@ -52,17 +53,6 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", FakeEventSource);
   stubMatchMedia();
   // Browser APIs jsdom lacks, which the real Avatar uses.
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
   history.replaceState(null, "", "/");
   unexpected = [];
   draft = null;
@@ -75,25 +65,7 @@ beforeEach(() => {
       { id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" },
       { id: "other", name: "Other", shared: true, model: "test", activity: "idle" },
     ],
-    capabilities: Object.fromEntries(
-      [
-        "chat",
-        "steering",
-        "approvals",
-        "uploads",
-        "generatedFiles",
-        "botConfiguration",
-        "tools",
-        "skills",
-        "routines",
-        "durableEvents",
-        "idempotency",
-        "imageGeneration",
-        "stop",
-        "portraitGeneration",
-        "avatarMetadata",
-      ].map((key) => [key, { supported: true }]),
-    ) as Bootstrap["capabilities"],
+    capabilities: allCapabilities(),
     connection: { connected: true },
     csrfToken: "csrf-one",
   };

@@ -21,9 +21,6 @@ import { insertMention, matchMembers, mentionAt } from "../src/app/mentions";
 import { badgeCount, badgeTitle, decisionStates } from "../src/app/badge";
 import { moveSectionEdit, togglePinEdit } from "../src/app/home-undo";
 import { botCapability, defaultHarness, harnessChoices } from "../src/app/harness";
-import { initialPanel } from "../src/app/view";
-import { destinationOf } from "../src/app/worker-opens";
-import { usesComputer } from "../src/components/ComputerHandoffCard";
 import { NATIVE_HARNESS_KINDS } from "../src/shared/harness";
 import {
   defaultPreferences,
@@ -343,7 +340,7 @@ describe("home undo", () => {
   });
 });
 
-describe("shell helpers and selectors", () => {
+describe("capability, shortcut order, prompt recall, and paste name helpers", () => {
   it("resolves per-bot capabilities with fallback to bootstrap and safe default", () => {
     const boot = {
       capabilities: {
@@ -364,17 +361,6 @@ describe("shell helpers and selectors", () => {
     expect(botCapability(boot, bot, "queueManagement")).toEqual({ supported: true });
     expect(botCapability(boot, bot, "chat")).toEqual({ supported: true });
     expect(botCapability(boot, undefined, "queueManagement")).toEqual({ supported: false });
-  });
-
-  it("matches computer and browser tools with and without MCP prefixes", () => {
-    expect(usesComputer("computer_use")).toBe(true);
-    expect(usesComputer("computer_click")).toBe(true);
-    expect(usesComputer("browser_navigate")).toBe(true);
-    expect(usesComputer("mcp__computer__computer_screenshot")).toBe(true);
-    expect(usesComputer("wildbots:browser_click")).toBe(true);
-    expect(usesComputer("file_read")).toBe(false);
-    expect(usesComputer("web_search")).toBe(false);
-    expect(usesComputer(undefined)).toBe(false);
   });
 
   it("orders pinnedShortcutBots with main assistant first even when absent from favorites and excludes nested channels", () => {
@@ -403,28 +389,6 @@ describe("shell helpers and selectors", () => {
       },
     ];
     expect(pinnedShortcutBots(withChannel, bots, channels).map((b) => b.id)).toEqual(["a", "c"]);
-  });
-
-  it("parses service worker open destinations for today, outputs, find, group, and bot", () => {
-    const origin = "https://app.example.invalid";
-    vi.stubGlobal("location", { origin });
-    expect(destinationOf("/?view=today")).toEqual({ view: "today" });
-    expect(destinationOf("/?view=outputs")).toEqual({ view: "outputs" });
-    expect(destinationOf("/?view=find")).toEqual({ view: "find" });
-    // A reconnect notification opens the model accounts.
-    expect(destinationOf("/?view=accounts")).toEqual({ view: "accounts" });
-    vi.stubGlobal("location", { origin, search: "?view=accounts" });
-    expect(initialPanel()).toEqual({ kind: "preferences", destination: { kind: "accounts" } });
-    vi.stubGlobal("location", { origin });
-    expect(destinationOf("/?view=group&room=room-42")).toEqual({
-      view: "group",
-      roomId: "room-42",
-    });
-    expect(destinationOf("/?bot=ranch&routine=rt-1")).toEqual({
-      botId: "ranch",
-      routineId: "rt-1",
-      messageId: undefined,
-    });
   });
 
   it("recalls unattributed user prompts on private assistants and ownRows", () => {

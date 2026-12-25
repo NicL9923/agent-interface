@@ -26,9 +26,8 @@ vi.mock("../src/client-api", async (original) =>
 const h = createBotSettingsHarness();
 
 describe("sections", () => {
-  beforeEach(() => h.open());
-
-  it("offers five sections and opens on Profile", () => {
+  it("offers five sections and opens on Profile", async () => {
+    await h.open({ initialTab: undefined });
     const nav = h.container.querySelector('[aria-label="Settings sections"]')!;
     expect(Array.from(nav.querySelectorAll("button")).map((item) => item.textContent)).toEqual([
       "Profile",
@@ -45,6 +44,7 @@ describe("sections", () => {
   });
 
   it("disables Save changes until something changes", async () => {
+    await h.open();
     expect(h.saveButton().disabled).toBe(true);
     await click("Save changes");
     expect(write).not.toHaveBeenCalled();
@@ -54,8 +54,6 @@ describe("sections", () => {
 });
 
 describe("skills in Behavior", () => {
-  beforeEach(() => h.open());
-
   const row = (name: string) =>
     Array.from(
       h.container.querySelectorAll<HTMLElement>(
@@ -72,7 +70,7 @@ describe("skills in Behavior", () => {
       }),
     );
     h.serveWrite("PUT /bots/shared/skills");
-    await click("Behavior");
+    await h.open();
     expect(h.container.textContent).toContain("Loading skills");
     expect(h.container.textContent).not.toContain("No skills were reported");
     await act(async () =>
@@ -86,7 +84,7 @@ describe("skills in Behavior", () => {
 
   it("explains a failed read and allows an explicit retry", async () => {
     h.serve("/bots/shared/skills", () => Promise.reject(new Error("Gateway unavailable")));
-    await click("Behavior");
+    await h.open();
     expect(h.container.textContent).toContain("Gateway unavailable");
     h.serve("/bots/shared/skills", []);
     await click("Retry loading skills");
@@ -96,7 +94,6 @@ describe("skills in Behavior", () => {
 });
 
 it("keeps required skills enabled when the server reports them disabled", async () => {
-  await h.open();
   h.serve("/bots/shared/skills", [
     {
       id: "required",
@@ -108,7 +105,7 @@ it("keeps required skills enabled when the server reports them disabled", async 
     { id: "optional", name: "optional", description: "Profile skill", enabled: false },
   ]);
   h.serveWrite("PUT /bots/shared/skills");
-  await click("Behavior");
+  await h.open();
   const required = h.checkbox("required");
   expect(required.checked).toBe(true);
   expect(required.disabled).toBe(true);
@@ -123,9 +120,8 @@ it("keeps required skills enabled when the server reports them disabled", async 
 });
 
 describe("one Save changes", () => {
-  beforeEach(() => h.open());
-
   it("saves each changed part in order and, after a failure, sends only what is still unsaved", async () => {
+    await h.open({ initialTab: "profile" });
     h.serve("/bots/shared/skills", [
       { id: "web", name: "Web search", description: "", enabled: true },
     ]);
@@ -154,29 +150,27 @@ describe("one Save changes", () => {
   });
 
   it("shows saving and saved on the button itself, then resets", async () => {
+    await h.open();
     await h.editInstructions();
     vi.useFakeTimers();
-    try {
-      let finish!: () => void;
-      vi.mocked(write).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = () => resolve({});
-          }),
-      );
-      await act(async () => h.saveButton().click());
-      expect(h.saveButton().textContent).toBe("Saving…");
-      expect(h.saveButton().disabled).toBe(true);
-      await act(async () => finish());
-      expect(h.saveButton().textContent).toBe("Saved");
-      await act(async () => vi.advanceTimersByTimeAsync(2600));
-      expect(h.saveButton().textContent).toBe("Save changes");
-    } finally {
-      vi.useRealTimers();
-    }
+    let finish!: () => void;
+    vi.mocked(write).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({});
+        }),
+    );
+    await act(async () => h.saveButton().click());
+    expect(h.saveButton().textContent).toBe("Saving…");
+    expect(h.saveButton().disabled).toBe(true);
+    await act(async () => finish());
+    expect(h.saveButton().textContent).toBe("Saved");
+    await act(async () => vi.advanceTimersByTimeAsync(2600));
+    expect(h.saveButton().textContent).toBe("Save changes");
   });
 
   it("appears on other sections only while changes are unsaved", async () => {
+    await h.open();
     await click("Automation");
     expect(h.saveButton()).toBeNull();
     await h.editInstructions();
@@ -186,7 +180,7 @@ describe("one Save changes", () => {
 });
 
 it("refuses to save an empty name from any section and takes you to it", async () => {
-  await h.open();
+  await h.open({ initialTab: "profile" });
   await typeInto(h.container.querySelector<HTMLInputElement>("#assistant-name")!, "  ");
   await h.editInstructions();
   await click("Save changes");
@@ -285,8 +279,6 @@ describe("harness", () => {
 });
 
 describe("skill reading in Behavior", () => {
-  beforeEach(() => h.open());
-
   const learningOverview = () => ({
     settings: {
       autoApply: false,
@@ -317,7 +309,7 @@ describe("skill reading in Behavior", () => {
       { id: "plain", name: "plain", description: "", enabled: true },
     ]);
     h.serve("/bots/shared/learning", learningOverview());
-    await click("Behavior");
+    await h.open();
     const rowFor = (name: string) =>
       Array.from(h.container.querySelectorAll(".capability-row")).find(
         (row) => row.querySelector("strong")?.textContent === name,
@@ -511,9 +503,6 @@ describe("routines in Automation", () => {
     await h.open();
     await click("Automation");
     vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
     vi.mocked(write).mockResolvedValueOnce({
       ...preview,
       schedule: "0 16 * * 0",

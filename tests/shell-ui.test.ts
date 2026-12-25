@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, Profiler } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
 import { App } from "../src/App";
@@ -40,25 +41,7 @@ vi.mock("../src/client-api", async (original) =>
 // Lets a test act inside a commit of the app, as a Profiler's onRender runs after that commit's DOM is in place.
 const seen = vi.hoisted(() => ({ onCommit: undefined as undefined | (() => void) }));
 
-const capabilities = Object.fromEntries(
-  [
-    "chat",
-    "steering",
-    "approvals",
-    "uploads",
-    "generatedFiles",
-    "botConfiguration",
-    "tools",
-    "skills",
-    "routines",
-    "durableEvents",
-    "idempotency",
-    "imageGeneration",
-    "stop",
-    "portraitGeneration",
-    "avatarMetadata",
-  ].map((key) => [key, { supported: true }]),
-) as Bootstrap["capabilities"];
+const capabilities = allCapabilities();
 let boot: Bootstrap;
 let conversation: Conversation;
 let mount: Mount;
@@ -76,18 +59,6 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", FakeEventSource);
   stubMatchMedia(reducedMotionOnly);
   history.replaceState(null, "", "/");
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   boot = {
     user: { id: "one", name: "One", email: "one@example.test" },
     household: [],

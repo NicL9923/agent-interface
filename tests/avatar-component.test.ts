@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mountRoot, stubMatchMedia } from "./ui-harness";
+import { mountRoot, renderedProps, stubMatchMedia } from "./ui-harness";
 import { Avatar, motionOwner } from "../src/components/Avatar";
 import { shapes } from "../src/components/avatar-shapes";
 import {
@@ -209,38 +209,34 @@ beforeEach(() => {
 describe("avatar animation loop", () => {
   it("lets a small avatar sleep between frames but keeps a large one on every display refresh", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const tick = async () => {
-        now += 1000 / 60;
-        const queued = [...frames.values()];
-        frames = new Map();
-        await act(async () => queued.forEach((callback) => callback(now)));
-      };
-      await act(async () =>
-        root.render(createElement(Avatar, { state: "working", size: 40, name: "Ranch hand" })),
-      );
-      // Past the 280 ms silhouette transition, which has its own frames.
-      await advance(0.5);
-      expect(frames.size).toBe(0);
-      const before = svg();
-      await act(async () => {
-        vi.advanceTimersByTime(24);
-      });
-      expect(frames.size).toBe(1);
-      await tick();
-      expect(svg()).not.toBe(before);
-      // Leaving the page must not leave a wake-up behind.
-      act(() => root.unmount());
-      await act(async () => {
-        vi.advanceTimersByTime(100);
-      });
-      expect(frames.size).toBe(0);
-      await render("working");
-      await advance(0.5);
-      expect(frames.size).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    const tick = async () => {
+      now += 1000 / 60;
+      const queued = [...frames.values()];
+      frames = new Map();
+      await act(async () => queued.forEach((callback) => callback(now)));
+    };
+    await act(async () =>
+      root.render(createElement(Avatar, { state: "working", size: 40, name: "Ranch hand" })),
+    );
+    // Past the 280 ms silhouette transition, which has its own frames.
+    await advance(0.5);
+    expect(frames.size).toBe(0);
+    const before = svg();
+    await act(async () => {
+      vi.advanceTimersByTime(24);
+    });
+    expect(frames.size).toBe(1);
+    await tick();
+    expect(svg()).not.toBe(before);
+    // Leaving the page must not leave a wake-up behind.
+    act(() => root.unmount());
+    await act(async () => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(frames.size).toBe(0);
+    await render("working");
+    await advance(0.5);
+    expect(frames.size).toBe(1);
   });
 
   it("draws several working avatars from one frame callback", async () => {
@@ -893,38 +889,34 @@ describe("interactive tap-to-boop", () => {
 
   it("drops idle wisps to the slow idle cadence after settling and reuses stroke DOM nodes", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await render(
-        "idle",
-        { mode: "wisp", variant: "loop", color: "#D97757", seed: 12 },
-        { size: 64 },
-      );
-      const strokeNode = container.querySelector(".avatar-wisp-front path");
-      expect(strokeNode).not.toBeNull();
-      // Settle past the 0.7 s entry window into slow idle cadence.
-      await advance(0.8);
-      expect(frames.size).toBe(0);
-      // 30 ms is shorter than IDLE_FRAME_MS (83 ms), so the wisp stays asleep.
-      await act(async () => {
-        vi.advanceTimersByTime(30);
-      });
-      expect(frames.size).toBe(0);
-      // Past 83 ms, it wakes up for one slow idle frame and updates the same DOM node in place.
-      const beforeD = strokeNode!.getAttribute("d");
-      await act(async () => {
-        vi.advanceTimersByTime(60);
-      });
-      expect(frames.size).toBe(1);
-      now += 90;
-      const queued = [...frames.values()];
-      frames = new Map();
-      await act(async () => queued.forEach((callback) => callback(now)));
-      const afterNode = container.querySelector(".avatar-wisp-front path");
-      expect(afterNode).toBe(strokeNode);
-      expect(afterNode!.getAttribute("d")).not.toBe(beforeD);
-    } finally {
-      vi.useRealTimers();
-    }
+    await render(
+      "idle",
+      { mode: "wisp", variant: "loop", color: "#D97757", seed: 12 },
+      { size: 64 },
+    );
+    const strokeNode = container.querySelector(".avatar-wisp-front path");
+    expect(strokeNode).not.toBeNull();
+    // Settle past the 0.7 s entry window into slow idle cadence.
+    await advance(0.8);
+    expect(frames.size).toBe(0);
+    // 30 ms is shorter than IDLE_FRAME_MS (83 ms), so the wisp stays asleep.
+    await act(async () => {
+      vi.advanceTimersByTime(30);
+    });
+    expect(frames.size).toBe(0);
+    // Past 83 ms, it wakes up for one slow idle frame and updates the same DOM node in place.
+    const beforeD = strokeNode!.getAttribute("d");
+    await act(async () => {
+      vi.advanceTimersByTime(60);
+    });
+    expect(frames.size).toBe(1);
+    now += 90;
+    const queued = [...frames.values()];
+    frames = new Map();
+    await act(async () => queued.forEach((callback) => callback(now)));
+    const afterNode = container.querySelector(".avatar-wisp-front path");
+    expect(afterNode).toBe(strokeNode);
+    expect(afterNode!.getAttribute("d")).not.toBe(beforeD);
   });
 });
 
@@ -1010,8 +1002,21 @@ describe("avatar observer and listener hygiene", () => {
     expect(removed).toBe(1);
   });
 
-  it("memoizes Avatar", () => {
-    expect((Avatar as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
+  it("draws nothing again when its parent renders with the same avatar", async () => {
+    const parent = () =>
+      root.render(
+        createElement(
+          "div",
+          { title: `${Math.random()}` },
+          createElement(Avatar, { state: "idle", size: 48, name: "One" }),
+        ),
+      );
+    await act(async () => parent());
+    const drawn = [...container.querySelectorAll("svg, svg *")];
+    expect(drawn.length).toBeGreaterThan(0);
+    const before = drawn.map(renderedProps);
+    await act(async () => parent());
+    expect(drawn.filter((element, index) => renderedProps(element) !== before[index])).toEqual([]);
   });
 
   it("falls back to the default geometric face when a portrait fails, recovers on a new src, and retries on online", async () => {

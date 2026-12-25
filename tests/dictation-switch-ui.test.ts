@@ -101,13 +101,6 @@ describe("dictation across a chat switch in the app", () => {
     FakeEventSource.reset();
     vi.stubGlobal("EventSource", FakeEventSource);
     stubMatchMedia(false);
-    vi.stubGlobal(
-      "IntersectionObserver",
-      class {
-        observe() {}
-        disconnect() {}
-      },
-    );
     saves = [];
     transcribed = [];
     const conversation = (botId: string): Conversation => ({

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -38,25 +39,7 @@ const bootstrap: Bootstrap = {
   household: [],
   preferences: { ...defaultPreferences, startPage: "assistant" },
   bots: [{ id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" }],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "test",
 };

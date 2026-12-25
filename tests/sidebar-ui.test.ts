@@ -17,11 +17,9 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
-  // A minute tick renders every timestamp again, on a real timer here, and a render outside act() fails the test, so a minute that
-  // turned mid-test failed correct code. A stopped Date never reaches the next minute, so a tick has nothing to render, and at the top
-  // of a minute the timer waits a full real minute between ticks. Timers stay real for the waits below; tests/setup-ui.ts restores Date after each test.
-  // Mid-August is outside every home season.
-  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 7, 15, 12) });
+  // Pinned clock keeps timestamps steady and lets focus waits run without real delays;
+  // tests/setup-ui.ts restores real timers after each test. Mid-August is outside every home season.
+  vi.useFakeTimers({ now: Date.UTC(2026, 7, 15, 12) });
   ({ container, root } = mountRoot());
   props = {
     boot: {
@@ -182,7 +180,7 @@ const key = async (target: Element, value: string, shiftKey = false) =>
   });
 const settleFocus = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(30);
   });
 
 it("opens the assistant menu by keyboard, navigates its actions, and restores row focus on Escape", async () => {
@@ -230,35 +228,6 @@ it("opens a right-click menu for its own assistant and invokes its settings", as
   expect(props.onBotSettings).toHaveBeenCalledExactlyOnceWith(props.boot.bots[1]);
   expect(props.onSelectBot).not.toHaveBeenCalled();
   expect(document.body.querySelector('[role="menu"]')).toBeNull();
-});
-
-it("opens on a held touch, cancels a scrolling touch, and suppresses selection after a long press", async () => {
-  await render();
-  const row = container.querySelector<HTMLButtonElement>(".pinned-bot")!;
-  const touch = async (type: string, x: number, y: number) =>
-    act(async () => {
-      const event = new Event(type, { bubbles: true, cancelable: true });
-      Object.defineProperty(event, "touches", {
-        value: type === "touchend" ? [] : [{ clientX: x, clientY: y }],
-      });
-      row.dispatchEvent(event);
-    });
-  await touch("touchstart", 30, 40);
-  await touch("touchmove", 30, 60);
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 520));
-  });
-  expect(document.body.querySelector('[role="menu"]')).toBeNull();
-  await touch("touchend", 30, 60);
-  await touch("touchstart", 30, 40);
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 520));
-  });
-  await settleFocus();
-  expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
-  await touch("touchend", 30, 40);
-  await act(async () => row.click());
-  expect(props.onSelectBot).not.toHaveBeenCalled();
 });
 
 it("moves an assistant to one home section from its menu, or starts a new section for it", async () => {

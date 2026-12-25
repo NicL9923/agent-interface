@@ -21,29 +21,6 @@ const key = (element: Element, key: string, options: KeyboardEventInit = {}) =>
 
 it("navigates the palette, selects a command and restores focus", async () => {
   stubMatchMedia();
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   const select = vi.fn();
   const boot = {
     preferences: defaultPreferences,

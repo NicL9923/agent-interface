@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, type ComponentType } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { authEpochKey, draftKey, signInHintKey } from "../src/app/storage";
 import { defaultPreferences, type Bootstrap, type Conversation } from "../src/shared/types";
@@ -12,25 +13,7 @@ import { advance, mountRoot, stubMatchMedia, typeInto, waitForUi } from "./ui-ha
 // server at fetch reads as each request goes out. A request the test did not configure is refused,
 // and the test fails on it after it ends.
 const NOW = Date.UTC(2026, 10, 10, 15);
-const capabilities = Object.fromEntries(
-  [
-    "chat",
-    "steering",
-    "approvals",
-    "uploads",
-    "generatedFiles",
-    "botConfiguration",
-    "tools",
-    "skills",
-    "routines",
-    "durableEvents",
-    "idempotency",
-    "imageGeneration",
-    "stop",
-    "portraitGeneration",
-    "avatarMetadata",
-  ].map((key) => [key, { supported: true }]),
-) as Bootstrap["capabilities"];
+const capabilities = allCapabilities();
 type Member = "one" | "two";
 const accounts: Record<Member, Bootstrap> = {
   one: {
@@ -278,29 +261,6 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("localStorage", sharedStorage);
   stubMatchMedia();
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   data.clear();
   queued = [];
   onWrite = undefined;

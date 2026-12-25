@@ -27,18 +27,6 @@ beforeEach(() => {
       if (path === "/mac/devices") return { available: false, devices: [] } as never;
       throw new Error("Unexpected request " + path);
     });
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   ({ container, root } = mountRoot());
   stubMatchMedia(reducedMotionOnly);
   saved = [];

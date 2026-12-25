@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import type { ReactElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, write } from "../src/client-api";
 import { SecureRequestCard } from "../src/components/SecureRequestCard";
 import { ComputerHandoffCard } from "../src/components/ComputerHandoffCard";
@@ -29,7 +29,6 @@ beforeEach(() => {
   vi.mocked(write).mockReset();
   ({ container, root } = mountRoot());
 });
-afterEach(() => vi.useRealTimers());
 async function render(element: ReactElement) {
   await act(async () => root.render(element));
 }

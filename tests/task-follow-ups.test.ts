@@ -466,3 +466,42 @@ it("trims task titles before enforcing TASK_LIMITS on POST /api/tasks", async ()
     ).statusCode,
   ).toBe(400);
 });
+
+it("wakes assigned bots on POST /api/tasks with notify", async () => {
+  const origin = "https://app.example.invalid";
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    GOOGLE_CLIENT_ID: "fixture-client",
+    HOUSEHOLD_EMAILS: "admin@example.invalid",
+  });
+  const submit = vi.fn(async () => ({
+    accepted: true,
+    sessionId: "s1",
+    requestId: "req-1",
+    status: "accepted" as const,
+  }));
+  const runtime = fakeRuntime({
+    close: async () => {},
+    submit,
+    listBots: async () => [
+      { id: "ranch", name: "Ranch", shared: true, model: "test", activity: "idle" },
+      { id: "kitchen", name: "Kitchen", shared: true, model: "test", activity: "idle" },
+    ],
+  });
+  const { app, store } = await createApp(config, runtime, { background: false });
+  try {
+    const admin = signIn(store, origin, "admin");
+    const taskRes = await app.inject({
+      method: "POST",
+      url: "/api/tasks",
+      headers: admin,
+      payload: { botId: "ranch", title: "Check fence", notify: true },
+    });
+    expect(taskRes.statusCode).toBe(200);
+    expect(submit).toHaveBeenCalledTimes(1);
+  } finally {
+    await app.close();
+  }
+});

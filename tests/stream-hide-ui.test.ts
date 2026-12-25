@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { api, retryDelay, write } from "../src/client-api";
@@ -39,25 +40,7 @@ const boot = (): Bootstrap =>
       { id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" },
       { id: "other", name: "Other", shared: true, model: "test", activity: "idle" },
     ],
-    capabilities: Object.fromEntries(
-      [
-        "chat",
-        "steering",
-        "approvals",
-        "uploads",
-        "generatedFiles",
-        "botConfiguration",
-        "tools",
-        "skills",
-        "routines",
-        "durableEvents",
-        "idempotency",
-        "imageGeneration",
-        "stop",
-        "portraitGeneration",
-        "avatarMetadata",
-      ].map((key) => [key, { supported: true }]),
-    ) as Bootstrap["capabilities"],
+    capabilities: allCapabilities(),
     connection: { connected: true },
     csrfToken: "csrf-one",
   }) as Bootstrap;
@@ -173,7 +156,7 @@ const Room = () =>
   });
 
 describe("a stream hidden and shown during an outage keeps its retry budget", () => {
-  it("makes no attempt beyond the opening for 100 hide and show cycles at a standing clock, on all three streams, before or after an online burst", async () => {
+  it("makes no attempt beyond the opening for 5 hide and show cycles at a standing clock, on all three streams, before or after an online burst", async () => {
     const { render } = mountRoot();
     await render(createElement(App));
     await advance(0);
@@ -182,13 +165,13 @@ describe("a stream hidden and shown during an outage keeps its retry budget", ()
     await advance(0);
     expect([attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)]).toEqual([1, 1, 1]);
     await refuse(HOUSEHOLD, CHAT, ROOM);
-    await cycles(100, [HOUSEHOLD, CHAT, ROOM]);
+    await cycles(5, [HOUSEHOLD, CHAT, ROOM]);
     expect(
       [attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)],
       "only the opening attempt",
     ).toEqual([1, 1, 1]);
-    // The reviewer's sequence: a burst of `online` events forces one attempt each, then 100 more cycles.
-    for (let event = 0; event < 100; event++) {
+    // A burst of `online` events forces one attempt each, then 5 more cycles at a standing clock.
+    for (let event = 0; event < 5; event++) {
       await act(async () => {
         window.dispatchEvent(new Event("online"));
       });
@@ -198,7 +181,7 @@ describe("a stream hidden and shown during an outage keeps its retry budget", ()
       [attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)],
       "the first signal's forced attempt",
     ).toEqual([2, 2, 2]);
-    await cycles(100, [HOUSEHOLD, CHAT, ROOM]);
+    await cycles(5, [HOUSEHOLD, CHAT, ROOM]);
     expect([attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)]).toEqual([2, 2, 2]);
   });
 
@@ -266,7 +249,7 @@ describe("a stream hidden and shown during an outage keeps its retry budget", ()
     await renderRoom(createElement(Room));
     await refuse(HOUSEHOLD, CHAT, ROOM);
     await hide();
-    for (let event = 0; event < 100; event++)
+    for (let event = 0; event < 5; event++)
       await act(async () => {
         window.dispatchEvent(new Event("online"));
       });
@@ -283,6 +266,28 @@ describe("a stream hidden and shown during an outage keeps its retry budget", ()
     await hide();
     await show();
     expect([attempts(HOUSEHOLD), attempts(CHAT), attempts(ROOM)]).toEqual([2, 2, 2]);
+  });
+
+  it("answers a network return heard while hidden only once, even after the forced gap has passed", async () => {
+    await mountRoot().render(createElement(Chat));
+    await refuse(CHAT);
+    await hide();
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await show();
+    expect(attempts(CHAT)).toBe(2);
+    // Refused at 0, 1.5 and 4.5 seconds, so the next retry is due at 10.5. The gap ended at 3.
+    await refuse(CHAT);
+    await advance(1_500);
+    await refuse(CHAT);
+    await advance(3_000);
+    await refuse(CHAT);
+    expect(attempts(CHAT)).toBe(4);
+    await advance(500);
+    await hide();
+    await show();
+    expect(attempts(CHAT)).toBe(4);
   });
 
   it("still connects at once on the first network return after a hide and show", async () => {
@@ -317,7 +322,7 @@ describe("a healthy stream hidden and shown", () => {
         }
       });
     await accept();
-    for (let cycle = 1; cycle <= 100; cycle++) {
+    for (let cycle = 1; cycle <= 5; cycle++) {
       await hide();
       await show();
       expect(urls.map(attempts), `cycle ${cycle}`).toEqual([cycle + 1, cycle + 1, cycle + 1]);

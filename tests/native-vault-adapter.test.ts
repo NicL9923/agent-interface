@@ -10,10 +10,8 @@ import {
   type ProfileVault,
   type VaultRequest,
 } from "../src/shared/vault.js";
-import { createNativeComputerService } from "../src/server/harness/native-computer.js";
 import { createNativeVaultService } from "../src/server/harness/native-vault.js";
 import { Store } from "../src/server/store.js";
-import { fakeDesktop } from "./helpers/fake-desktop.js";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
@@ -986,7 +984,7 @@ describe("native vault adapter", () => {
     expect(await open).toMatchObject({ status: "submitted", save: { createdBy: "two" } });
   });
 
-  it("updates saved vault logins via update_login and tracks native computer handoffs", async () => {
+  it("updates saved vault logins via update_login", async () => {
     const store = new Store(":memory:");
     cleanups.push(() => store.close());
     store.managedBots.upsertCredential({
@@ -1066,34 +1064,6 @@ describe("native vault adapter", () => {
       label: "Portal Updated",
       identifier: "new@example.com",
     });
-
-    const desktop = await fakeDesktop();
-    cleanups.push(desktop.close);
-    const computer = createNativeComputerService(desktop.config, {
-      externalProcesses: desktop.external,
-      botName: (id) => (id === "b1" ? "Bot One" : id),
-    });
-    const controller = new AbortController();
-    const outcomePromise = computer.requestHandoff(
-      { botId: "b1", sessionId: "s1", reason: "2FA prompt", whatToDo: "Enter the code" },
-      controller.signal,
-    );
-    const listed = computer.listHandoffs("b1");
-    expect(listed).toHaveLength(1);
-    const handoff = listed[0]!;
-    const declined = await computer.computerRequest({
-      action: "handoff",
-      profile: "b1",
-      requestId: handoff.id,
-      decision: "decline",
-      epoch: handoff.computer!.epoch,
-      sessionId: handoff.computer!.sessionId,
-      actorId: "u1",
-      actorName: "Alice",
-    });
-    expect(declined).toEqual({ status: "ok" });
-    expect(await outcomePromise).toBe("declined");
-    expect(computer.listHandoffs("b1")).toHaveLength(0);
   });
 
   it("validates vault origins, secret names, keys, limits, and uncertain HTTP statuses", () => {

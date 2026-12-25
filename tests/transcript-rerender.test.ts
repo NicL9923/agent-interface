@@ -6,6 +6,7 @@ import type { Bootstrap, Message, ToolCall } from "../src/shared/types";
 import type { SavedConversation } from "../src/app/storage";
 import { mountRoot, reducedMotionOnly, renderedProps, stubMatchMedia } from "./ui-harness";
 import type { Mount } from "./ui-harness";
+import { conversationProps } from "./helpers/chat-props";
 
 import { Conversation } from "../src/app/Conversation";
 
@@ -125,40 +126,33 @@ beforeEach(() => {
   mount = mountRoot();
 });
 const refs = { scroll: createRef<HTMLDivElement>(), endSpace: createRef<HTMLDivElement>() };
+// Stable defaults so repeated view() calls measure real memo bailouts rather than fresh callbacks.
+let baseConversationProps: Props;
+beforeEach(() => {
+  baseConversationProps = conversationProps({
+    boot,
+    selected: bot,
+    botId: "bot",
+    state: "working",
+    showActivity: true,
+    avatarState: "working",
+    notifications: { prompt: false } as Props["notifications"],
+    scroll: refs.scroll,
+    endSpace: refs.endSpace,
+    history: { earlier: false, complete: false, atLatest: true } as Props["history"],
+  });
+});
 async function view(conversation: SavedConversation, props: Partial<Props> = {}) {
   await mount.render(
     createElement(
       Profiler,
       { id: "transcript", onRender: observe },
       createElement(Conversation, {
-        boot,
-        selected: bot,
-        botId: "bot",
+        ...baseConversationProps,
         conversation,
         canonical: conversation,
-        ownRows: new Set<string>(),
-        echo: null,
-        state: "working",
-        showActivity: true,
-        avatarState: "working",
-        connectionLost: false,
-        offline: false,
-        appUnavailable: false,
-        checkingConnection: false,
-        reconnect: async () => {},
-        error: "",
-        setError: () => {},
-        notifications: { prompt: false } as Props["notifications"],
-        scroll: refs.scroll,
-        endSpace: refs.endSpace,
-        content: () => {},
-        history: { earlier: false, complete: false, atLatest: true } as Props["history"],
-        reply: null,
-        onScroll: () => {},
-        onCreate: () => {},
-        onDraft: () => 0,
         ...props,
-      } as Props),
+      }),
     ),
   );
 }

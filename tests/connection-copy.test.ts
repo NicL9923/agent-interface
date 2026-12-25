@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ConnectionAnnouncer,
   connectionCopy,
@@ -70,9 +70,6 @@ describe("what the live region says on outage and recovery", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     mount = mountRoot();
-  });
-  afterEach(() => {
-    vi.useRealTimers();
   });
   const say = (props: { shown: boolean; recoveries?: number }) =>
     mount.render(

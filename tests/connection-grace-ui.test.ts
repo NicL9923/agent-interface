@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { api, ApiError, write } from "../src/client-api";
@@ -82,17 +83,6 @@ beforeEach(() => {
   vi.stubGlobal("EventSource", FakeEventSource);
   stubMatchMedia();
   // Browser APIs jsdom lacks, which the real Avatar uses.
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
   history.replaceState(null, "", "/");
   failure = undefined;
   held = undefined;
@@ -104,25 +94,7 @@ beforeEach(() => {
     household: [],
     preferences: { ...structuredClone(defaultPreferences), startPage: "assistant" },
     bots: [{ id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" }],
-    capabilities: Object.fromEntries(
-      [
-        "chat",
-        "steering",
-        "approvals",
-        "uploads",
-        "generatedFiles",
-        "botConfiguration",
-        "tools",
-        "skills",
-        "routines",
-        "durableEvents",
-        "idempotency",
-        "imageGeneration",
-        "stop",
-        "portraitGeneration",
-        "avatarMetadata",
-      ].map((key) => [key, { supported: true }]),
-    ) as Bootstrap["capabilities"],
+    capabilities: allCapabilities(),
     connection: { connected: true },
     csrfToken: "csrf-one",
   };
@@ -824,18 +796,6 @@ describe("a failed conversation read", () => {
       expect(create.disabled).toBe(false);
       expect(create.hasAttribute("title")).toBe(false);
       // jsdom has no modal dialogs.
-      Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = true;
-        },
-      });
-      Object.defineProperty(HTMLDialogElement.prototype, "close", {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = false;
-        },
-      });
       await act(async () => create.click());
       await act(async () => {
         await vi.dynamicImportSettled();

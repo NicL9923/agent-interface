@@ -357,18 +357,6 @@ it("presents Apple as a local iPhone handoff rather than an unchecked server acc
 });
 
 it("renders IntegrationsDialog and submits scoped OAuth custom MCP connections", async () => {
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   vi.mocked(write).mockResolvedValueOnce({
     kind: "redirect",
     status: "pending",

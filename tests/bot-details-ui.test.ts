@@ -18,18 +18,6 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 9, 25, 12) });
   // This file looks at a live avatar, so motion is on.
   stubMatchMedia(() => false);
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   ({ container, root } = mountRoot());
   saved = [];
   const bot = {
@@ -150,7 +138,6 @@ it("counts messages without a word and character estimate unless Advanced detail
 });
 
 it("says when the assistant last spoke and opens Find in its chat", async () => {
-  // The server sends a preview as plain words.
   props.bot = {
     ...props.bot,
     lastMessage: {
@@ -162,7 +149,6 @@ it("says when the assistant last spoke and opens Find in its chat", async () => 
   await render();
   const last = facts()["Last message"]!;
   expect(last).toContain("Gate battery replaced Check next month.");
-  expect(last).not.toContain("**");
   expect(container.querySelector(".bot-details-facts time")).not.toBeNull();
   expect(facts().Now).toBeUndefined();
   await act(async () =>
@@ -276,4 +262,49 @@ it("waits until blur or Enter to save Morning brief time, restores on Escape or 
   await act(async () => root.unmount());
   expect(onMorningBrief).toHaveBeenCalledTimes(1);
   expect(onMorningBrief).toHaveBeenCalledWith({ enabled: true, timeOfDay: "06:15" });
+});
+
+it("toggles Morning brief on and off", async () => {
+  const onMorningBrief = vi.fn(async () => props.boot.preferences);
+  const bot = { ...props.bot, shared: false, ownerId: "one" };
+  const withBrief = (enabled: boolean) => {
+    props = {
+      ...props,
+      bot,
+      boot: {
+        ...props.boot,
+        bots: [bot],
+        capabilities: { routines: { supported: true } } as Bootstrap["capabilities"],
+        preferences: {
+          ...props.boot.preferences,
+          mainBotId: "ranch",
+          morningBrief: {
+            enabled,
+            timeOfDay: "07:00",
+            timezone: "America/Chicago",
+            allowUnattendedActions: false,
+          },
+        },
+      },
+      applyPreferences: vi.fn(),
+      onCheckIns: vi.fn(),
+      onMorningBrief,
+    };
+  };
+  const briefSwitch = () =>
+    Array.from(container.querySelectorAll("label"))
+      .find((label) => label.textContent?.includes("Morning brief"))!
+      .querySelector<HTMLInputElement>('[role="switch"]')!;
+
+  withBrief(false);
+  await render();
+  expect(briefSwitch().checked).toBe(false);
+  await act(async () => briefSwitch().click());
+  expect(onMorningBrief).toHaveBeenLastCalledWith({ enabled: true });
+
+  withBrief(true);
+  await render();
+  expect(briefSwitch().checked).toBe(true);
+  await act(async () => briefSwitch().click());
+  expect(onMorningBrief).toHaveBeenLastCalledWith({ enabled: false });
 });

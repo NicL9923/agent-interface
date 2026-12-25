@@ -101,21 +101,6 @@ beforeEach(() => {
 // tests/setup-ui.ts unmounts React, flushes one frame, and restores real timers in afterEach.
 
 describe("GroupChats ergonomics and thread navigation", () => {
-  it("uses a flex-column transcript and docked composer-area footer without sticky CSS hacks", async () => {
-    await renderGroup();
-    const panel = container.querySelector<HTMLElement>(".group-panel")!;
-    const scroller = container.querySelector<HTMLElement>(".group-transcript")!;
-    const footer = container.querySelector<HTMLElement>(
-      "footer.composer-area.group-composer-area",
-    )!;
-    const form = footer.querySelector<HTMLFormElement>("form.group-composer")!;
-    expect(panel).not.toBeNull();
-    expect(scroller).not.toBeNull();
-    expect(footer).not.toBeNull();
-    expect(form.className).not.toContain("!sticky");
-    expect(panel.className).not.toContain("--group-chrome");
-  });
-
   it("supports Copy with feedback and Quote inserting blockquote into the draft and focusing composer", async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });

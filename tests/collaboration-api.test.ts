@@ -17,7 +17,7 @@ import {
   type GroupResponse,
 } from "../src/shared/collaboration.js";
 import { InvalidInput } from "../src/shared/errors.js";
-import { defaultPreferences, type Bot } from "../src/shared/types.js";
+import { type Bot } from "../src/shared/types.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
 const apps: ReturnType<typeof Fastify>[] = [];
@@ -491,89 +491,7 @@ it("saves a room's purpose, notes and lead for anyone who can open it, with chec
   expect(saves[1].requestId).not.toContain(requestId);
 });
 
-it("returns pending confirmations in GET /api/bots/:id/conversation and channels in GET /api/bootstrap", async () => {
-  const origin = "https://app.example.invalid";
-  const config = loadConfig({
-    NODE_ENV: "production",
-    APP_ORIGIN: origin,
-    APP_DATABASE: ":memory:",
-    GOOGLE_CLIENT_ID: "fixture-client",
-    HOUSEHOLD_EMAILS: "admin@example.invalid",
-  });
-  const runtime = fakeRuntime({
-    close: async () => {},
-    status: async () => ({ connected: true }),
-    capabilities: async () =>
-      ({
-        avatarMetadata: { supported: false },
-        chat: { supported: true },
-      }) as never,
-    listBots: async () => [
-      {
-        id: "main-bot",
-        name: "Main",
-        shared: false,
-        ownerId: "admin",
-        model: "test",
-        activity: "idle",
-      },
-      {
-        id: "main-bot-taxes",
-        name: "Taxes",
-        shared: false,
-        ownerId: "admin",
-        model: "test",
-        activity: "idle",
-      },
-    ],
-    conversation: async () => ({
-      botId: "main-bot",
-      sessionId: "s1",
-      messages: [],
-      approvals: [],
-      files: [],
-      activity: { state: "idle" },
-    }),
-  });
-  const { app, store } = await createApp(config, runtime, { background: false });
-  cleanups.push(() => app.close());
-  const admin = signIn(store, origin, "admin");
-  store.presentations.savePresentation("main-bot", { shared: false, ownerId: "admin" });
-  store.presentations.savePresentation("main-bot-taxes", { shared: false, ownerId: "admin" });
-  store.personalState.savePreferences("admin", { ...defaultPreferences, mainBotId: "main-bot" });
-  store.confirmations.createPending({
-    botId: "main-bot",
-    kind: "send_email",
-    title: "Send invoice",
-    summary: "Email the monthly invoice to vendor",
-  });
-  store.channels.register({
-    botId: "main-bot-taxes",
-    parentBotId: "main-bot",
-    ownerId: "admin",
-    topic: "Taxes",
-  });
-
-  const conv = await app.inject({
-    method: "GET",
-    url: "/api/bots/main-bot/conversation",
-    headers: admin,
-  });
-  expect(conv.statusCode).toBe(200);
-  expect(conv.json().confirmations).toHaveLength(1);
-  expect(conv.json().confirmations[0].title).toBe("Send invoice");
-
-  const boot = await app.inject({
-    method: "GET",
-    url: "/api/bootstrap",
-    headers: admin,
-  });
-  expect(boot.statusCode).toBe(200);
-  expect(boot.json().channels).toHaveLength(1);
-  expect(boot.json().channels[0].topic).toBe("Taxes");
-});
-
-it("supports PATCH and DELETE /api/groups/:roomId and wakes assigned bots on POST /api/tasks with notify", async () => {
+it("supports PATCH and DELETE /api/groups/:roomId", async () => {
   const origin = "https://app.example.invalid";
   const config = loadConfig({
     NODE_ENV: "production",
@@ -618,16 +536,9 @@ it("supports PATCH and DELETE /api/groups/:roomId and wakes assigned bots on POS
     }
     return { supported: true, rooms: [], canSend: true } as unknown as GroupResponse;
   });
-  const submit = vi.fn(async () => ({
-    accepted: true,
-    sessionId: "s1",
-    requestId: "req-1",
-    status: "accepted" as const,
-  }));
   const runtime = fakeRuntime({
     close: async () => {},
     groupRequest,
-    submit,
     listBots: async () => [
       { id: "ranch", name: "Ranch", shared: true, model: "test", activity: "idle" },
       { id: "kitchen", name: "Kitchen", shared: true, model: "test", activity: "idle" },
@@ -660,15 +571,6 @@ it("supports PATCH and DELETE /api/groups/:roomId and wakes assigned bots on POS
   });
   expect(delRes.statusCode).toBe(200);
   expect(delRes.json()).toEqual({ archived: true });
-
-  const taskRes = await app.inject({
-    method: "POST",
-    url: "/api/tasks",
-    headers: admin,
-    payload: { botId: "ranch", title: "Check fence", notify: true },
-  });
-  expect(taskRes.statusCode).toBe(200);
-  expect(submit).toHaveBeenCalledTimes(1);
 });
 
 it("detects reserved group handles case-insensitively", () => {

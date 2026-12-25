@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
+import { initialPanel } from "../src/app/view";
+import { destinationOf } from "../src/app/worker-opens";
 import { clearResponseCache } from "../src/client-api";
 import { defaultPreferences, type Bootstrap, type Conversation } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
@@ -25,25 +28,7 @@ const bootstrap: Bootstrap = {
     { id: "home", name: "Home", shared: true, model: "test", activity: "idle" },
     { id: "ranch", name: "Ranch Hand", shared: true, model: "test", activity: "idle" },
   ],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "csrf",
 };
@@ -88,27 +73,6 @@ beforeEach(async () => {
   stubMatchMedia();
   // Browser APIs jsdom lacks, which the real app uses: SVG geometry for the avatar's shape,
   // visibility to pause it offscreen, and modal dialogs.
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
-  for (const [name, opened] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const)
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = opened;
-      },
-    });
   Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: workers });
   workers.controller = controller;
   history.replaceState(null, "", "/?bot=home");
@@ -225,25 +189,31 @@ describe("a notification tapped while the app is open", () => {
     expect(new URLSearchParams(location.search).get("view")).toBe("today");
   });
 
-  it.each([
-    ["another worker", { type: "OPEN_CHAT", url: "/?bot=ranch" }, {}],
-    ["no source", { type: "OPEN_CHAT", url: "/?bot=ranch" }, null],
-    ["another message type", { type: "WARM", url: "/?bot=ranch" }, controller],
-    ["no address", { type: "OPEN_CHAT" }, controller],
-    ["an address that is not text", { type: "OPEN_CHAT", url: ["/?bot=ranch"] }, controller],
-    [
-      "another origin",
-      { type: "OPEN_CHAT", url: "https://elsewhere.example/?bot=ranch" },
-      controller,
-    ],
-    ["another page", { type: "OPEN_CHAT", url: "/native/terminal?bot=ranch" }, controller],
-    ["no chat", { type: "OPEN_CHAT", url: "/?routine=morning" }, controller],
-    ["no data", undefined, controller],
-  ])("ignores a message from %s, leaving it unanswered", async (_name, data, source) => {
-    const answer = await hear(data, source);
-    expect(answer).not.toHaveBeenCalled();
-    expect(transcript()).toContain("home says howdy");
-    expect(calls.filter((path) => path.includes("/bots/ranch/"))).toEqual([]);
+  it("ignores and leaves unanswered every message that is not the worker naming a chat", async () => {
+    const ignored: [string, unknown, object | null][] = [
+      ["another worker", { type: "OPEN_CHAT", url: "/?bot=ranch" }, {}],
+      ["no source", { type: "OPEN_CHAT", url: "/?bot=ranch" }, null],
+      ["another message type", { type: "WARM", url: "/?bot=ranch" }, controller],
+      ["no address", { type: "OPEN_CHAT" }, controller],
+      ["an address that is not text", { type: "OPEN_CHAT", url: ["/?bot=ranch"] }, controller],
+      [
+        "another origin",
+        { type: "OPEN_CHAT", url: "https://elsewhere.example/?bot=ranch" },
+        controller,
+      ],
+      ["another page", { type: "OPEN_CHAT", url: "/native/terminal?bot=ranch" }, controller],
+      ["no chat", { type: "OPEN_CHAT", url: "/?routine=morning" }, controller],
+      ["no data", undefined, controller],
+    ];
+    for (const [name, data, source] of ignored) {
+      const answer = await hear(data, source);
+      expect(answer, name).not.toHaveBeenCalled();
+      expect(transcript(), name).toContain("home says howdy");
+      expect(
+        calls.filter((path) => path.includes("/bots/ranch/")),
+        name,
+      ).toEqual([]);
+    }
   });
 
   it("ignores a message without a source when no worker controls the page", async () => {
@@ -251,6 +221,26 @@ describe("a notification tapped while the app is open", () => {
     const answer = await hear({ type: "OPEN_CHAT", url: "/?bot=ranch" }, null);
     expect(answer).not.toHaveBeenCalled();
     expect(transcript()).toContain("home says howdy");
+  });
+
+  it("parses service worker open destinations for today, outputs, find, group, and bot", () => {
+    expect(destinationOf("/?view=today")).toEqual({ view: "today" });
+    expect(destinationOf("/?view=outputs")).toEqual({ view: "outputs" });
+    expect(destinationOf("/?view=find")).toEqual({ view: "find" });
+    // A reconnect notification opens the model accounts.
+    expect(destinationOf("/?view=accounts")).toEqual({ view: "accounts" });
+    history.replaceState(null, "", "/?view=accounts");
+    expect(initialPanel()).toEqual({ kind: "preferences", destination: { kind: "accounts" } });
+    history.replaceState(null, "", "/?bot=home");
+    expect(destinationOf("/?view=group&room=room-42")).toEqual({
+      view: "group",
+      roomId: "room-42",
+    });
+    expect(destinationOf("/?bot=ranch&routine=rt-1")).toEqual({
+      botId: "ranch",
+      routineId: "rt-1",
+      messageId: undefined,
+    });
   });
 });
 

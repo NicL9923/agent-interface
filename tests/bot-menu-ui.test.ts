@@ -25,6 +25,7 @@ let props: SidebarProps;
 let Sidebar: typeof import("../src/app/Sidebar").Sidebar;
 
 beforeEach(async () => {
+  vi.useFakeTimers();
   ({ container, root } = mountRoot());
   // A fresh copy of the menu loader, which otherwise remembers having loaded.
   vi.resetModules();
@@ -44,6 +45,7 @@ beforeEach(async () => {
       bots: [
         { id: "ranch", name: "Ranch hand", activity: "idle" },
         { id: "garden", name: "Garden planner", activity: "idle" },
+        { id: "barn", name: "Barn", activity: "idle" },
       ],
     } as Bootstrap,
     botId: "ranch",
@@ -74,7 +76,7 @@ const menus = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu
 const items = () => [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 const wait = (milliseconds: number) =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, milliseconds));
+    await vi.advanceTimersByTimeAsync(milliseconds);
   });
 /** Lets the held menu code arrive, as the network eventually delivers it. */
 const arrive = async () => {
@@ -148,14 +150,14 @@ it("opens the first menu key press once the code arrives", async () => {
 
 it("opens the first long press, even one that ends before the code arrives, without selecting the row", async () => {
   await render();
-  const row = rows()[0];
+  const row = container.querySelector<HTMLButtonElement>(".bot-row")!;
   await touch(row, "touchstart");
   await wait(520);
   await touch(row, "touchend");
   await act(async () => row.click());
   expect(props.onSelectBot).not.toHaveBeenCalled();
   await arrive();
-  await opened("Ranch hand");
+  await opened("Barn");
   expect(props.onSelectBot).not.toHaveBeenCalled();
 });
 
@@ -187,6 +189,9 @@ it("treats a quick tap or a scroll as a tap or a scroll, never as a long press",
   await touch(row, "touchstart");
   await touch(row, "touchcancel");
   await wait(520);
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
   expect(menus()).toEqual([]);
   await touch(row, "touchstart");
   await touch(row, "touchend");

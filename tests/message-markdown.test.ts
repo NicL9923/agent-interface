@@ -742,7 +742,7 @@ describe("a streamed reply once saved", () => {
     expect(await streamedThenSaved(text)).toBe(await openedFresh(text));
   });
 
-  it("shows the two inputs this round found in blocks as the whole parse does", async () => {
+  it("shows link definitions and no-break-space lines while streaming as the whole parse does", async () => {
     for (const text of reported.slice(0, 2))
       expect(await renderAs(createElement(StreamingMarkdown, { text }))).toBe(
         await openedFresh(text),
@@ -1112,21 +1112,9 @@ describe("streaming placeholders, code block upgrades, breaks, and first-party i
     );
     expect(container.querySelector(".markdown-code-toggle")).toBeNull();
     expect(container.querySelector(".markdown-code-body.is-collapsed")).toBeNull();
-    vi.useRealTimers();
   });
 
   it("renders first-party /api/files/ Markdown images as thumbnails opening an in-app lightbox", async () => {
-    for (const [name, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const) {
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value(this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
-    }
     await render(
       "![Pasture photo](/api/files/pasture-1) and ![External](https://cdn.example.test/a.png)",
     );

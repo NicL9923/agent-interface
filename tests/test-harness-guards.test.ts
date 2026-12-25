@@ -46,6 +46,21 @@ describe("act warning guard", () => {
       .filter((file) => own.test(readFileSync(new URL(file, directory), "utf8")));
     expect(offenders, "use quietConsoleErrors() from tests/act-guard.ts").toEqual([]);
   });
+
+  it("leaves fake-timer restoration in jsdom tests to setup-ui", () => {
+    const directory = new URL(".", import.meta.url);
+    // Split so Vitest's own environment scanner does not switch this node test file to jsdom.
+    const jsdomHeader = "// @" + "vitest-environment jsdom";
+    const offenders = readdirSync(directory, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
+      .filter((file) => {
+        const text = readFileSync(new URL(file, directory), "utf8");
+        return text.startsWith(jsdomHeader) && /\bvi\.useRealTimers\s*\(/.test(text);
+      });
+    expect(offenders, "tests/setup-ui.ts restores timers after it flushes the last frame").toEqual(
+      [],
+    );
+  });
   it("restores or snapshots every Object.defineProperty mutation on browser globals and prototypes", () => {
     const directory = new URL(".", import.meta.url);
     const setupSource = readFileSync(new URL("setup-ui.ts", directory), "utf8");

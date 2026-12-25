@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { api, write } from "../src/client-api";
 import { TodayReminders } from "../src/components/TodayReminders";
 import type { Reminder, ReminderList } from "../src/shared/reminders";
@@ -45,9 +45,6 @@ beforeEach(() => {
     .mockImplementation(async () => list as never);
   vi.mocked(write).mockReset().mockResolvedValue({});
   ({ container, root } = mountRoot());
-});
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 async function render() {

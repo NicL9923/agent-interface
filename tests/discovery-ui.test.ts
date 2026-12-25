@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { DiscoveryPanel } from "../src/components/DiscoveryPanel";
 import { ApiError, api, write } from "../src/client-api";
 import type { Bootstrap, Message } from "../src/shared/types";
-import { mountRoot, typeInto, click, stubNativeDialogs } from "./ui-harness";
+import { mountRoot, typeInto, click } from "./ui-harness";
 vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest(
     await (async (importOriginal) => ({
@@ -798,7 +798,6 @@ it("explains deliberate pause and preserves unknown and partial usage in the com
 });
 
 it("asks an administrator to confirm before resuming a script routine, then resumes it", async () => {
-  stubNativeDialogs();
   vi.mocked(api).mockImplementation(async (path) =>
     path === "/auth/config"
       ? { localDevAuth: true }

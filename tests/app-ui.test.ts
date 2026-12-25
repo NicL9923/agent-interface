@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { preferenceServer } from "./helpers/preference-server";
@@ -41,25 +42,7 @@ const bootstrap: Bootstrap = {
   household: [],
   preferences: { ...defaultPreferences, startPage: "assistant" },
   bots: [{ id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" }],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "test",
 };
@@ -215,26 +198,6 @@ describe("conversation state", () => {
     });
   });
 
-  it("reopens a refused household stream after failure", async () => {
-    await render();
-    const stream = [...FakeEventSource.streams].find(
-      (stream) => stream.url === "/api/events?ping=10",
-    )!;
-    await act(async () => stream.fail());
-    await advance(20_000);
-    expect(FakeEventSource.created.filter((url) => url === "/api/events?ping=10")).toHaveLength(2);
-  });
-  it("refreshes bootstrap on a household roster notice", async () => {
-    await render();
-    const reads = () =>
-      vi.mocked(api).mock.calls.filter(([path]) => path === "/bootstrap?roster=lean").length;
-    const before = reads();
-    await act(async () => {
-      for (const stream of FakeEventSource.streams)
-        if (stream.url === "/api/events?ping=10") stream.emit("roster", "roster");
-    });
-    expect(reads()).toBe(before + 1);
-  });
   it("patches an inflight reply without fetching the transcript", async () => {
     conversation = {
       ...conversation,
@@ -1040,18 +1003,6 @@ describe("conversation state", () => {
   });
 
   it("removes this device's push registration and browser subscription before signing out", async () => {
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, "close", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
     const order: string[] = [];
     const endpoint = "https://push.example.invalid/this-device";
     vi.stubGlobal("navigator", {
@@ -1116,18 +1067,6 @@ describe("conversation state", () => {
   });
 
   it("asks before signing out from the profile menu, and opens Usage from it", async () => {
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, "close", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
     const original = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
       if (path === "/usage/accounts")
@@ -1459,40 +1398,42 @@ describe("conversation state", () => {
       };
     };
 
-    it("keeps an accepted form answer as the viewer's steer", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "trip",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text", required: true }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form", role: "assistant", text: form });
+    const tripForm = (id: string, required = false) =>
+      "```agent-ui\n" +
+      JSON.stringify({
+        version: 1,
+        cards: [
+          {
+            id,
+            type: "form",
+            title: "Trip",
+            fields: [
+              { id: "city", label: "City", kind: "text", ...(required ? { required } : {}) },
+            ],
+          },
+        ],
+      }) +
+      "\n```";
+    const openForm = async (
+      id: string,
+      submission: () => unknown = () => ({ status: "uncertain" }),
+      required = false,
+    ) => {
+      const form = tripForm(id, required);
+      working({ id: `form-${id}`, role: "assistant", text: form });
       const serve = vi.mocked(api).getMockImplementation()!;
       vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve({ status: "uncertain" }) as never;
+        if (path.startsWith("/submissions/")) return Promise.resolve(submission()) as never;
         return serve(path, init);
       });
-      let finish!: (answer: unknown) => void;
-      onPostMessage(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      );
       await render();
       await act(async () => {
         await vi.dynamicImportSettled();
       });
-      await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
+      return form;
+    };
+    const answerForm = async (city = "Marfa") => {
+      await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, city);
       await act(async () =>
         container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
       );
@@ -1501,148 +1442,16 @@ describe("conversation state", () => {
           true,
         ),
       );
-      const body = vi
-        .mocked(write)
-        .mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
+      return vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
         requestId: string;
         text: string;
       };
-      await act(async () =>
-        finish({ requestId: body.requestId, status: "accepted", steered: true }),
-      );
-      working(
-        { id: "form", role: "assistant", text: form },
-        { id: "steer-row", role: "user", text: body.text, steered: true },
-        { id: "other-row", role: "user", text: body.text, sender: { id: "two", name: "Two" } },
-      );
-      await changed();
-      expect(labels()).toEqual(["steer-row:", "other-row:Two"]);
-    });
-
-    it.each(["rejected", "uncertain"])(
-      "does not claim a form answer with a %s receipt",
-      async (status) => {
-        const form =
-          "```agent-ui\n" +
-          JSON.stringify({
-            version: 1,
-            cards: [
-              {
-                id: "no-claim",
-                type: "form",
-                title: "Trip",
-                fields: [{ id: "city", label: "City", kind: "text" }],
-              },
-            ],
-          }) +
-          "\n```";
-        working({ id: "form-no-claim", role: "assistant", text: form });
-        const serve = vi.mocked(api).getMockImplementation()!;
-        vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-          if (path.startsWith("/submissions/"))
-            return Promise.resolve({ status: "uncertain" }) as never;
-          return serve(path, init);
-        });
-        onPostMessage((body) => ({
-          requestId: (body as { requestId: string }).requestId,
-          status,
-        }));
-        await render();
-        await act(async () => {
-          await vi.dynamicImportSettled();
-        });
-        await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-        await act(async () =>
-          container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
-        );
-        await waitForUi(() =>
-          expect(
-            vi.mocked(write).mock.calls.some(([path]) => path === "/bots/shared/messages"),
-          ).toBe(true),
-        );
-        const body = vi
-          .mocked(write)
-          .mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as { text: string };
-        working(
-          { id: "form-no-claim", role: "assistant", text: form },
-          { id: "other-row", role: "user", text: body.text },
-        );
-        await changed();
-        expect(labels()).toEqual(["other-row:Household member"]);
-      },
-    );
-
-    it("does not claim a different answer accepted under the same form request", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "other-answer",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-other-answer", role: "assistant", text: form });
-      const serve = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve({ status: "uncertain" }) as never;
-        return serve(path, init);
-      });
-      onPostMessage((body) => ({
-        requestId: (body as { requestId: string }).requestId,
-        status: "accepted",
-        text: "Different answers",
-      }));
-      await render();
-      await act(async () => {
-        await vi.dynamicImportSettled();
-      });
-      await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-      await act(async () =>
-        container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
-      );
-      await waitForUi(() =>
-        expect(vi.mocked(write).mock.calls.some(([path]) => path === "/bots/shared/messages")).toBe(
-          true,
-        ),
-      );
-      const body = vi
-        .mocked(write)
-        .mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as { text: string };
-      working(
-        { id: "form-other-answer", role: "assistant", text: form },
-        { id: "other-row", role: "user", text: body.text },
-      );
-      await changed();
-      expect(labels()).toEqual(["other-row:Household member"]);
-    });
-
-    it("keeps a form answer's ownership when its uncertain receipt settles after reopening the chat", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "reopen",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-reopen", role: "assistant", text: form });
+    };
+    const withOtherAssistant = async (
+      run: (openBot: (name: string) => Promise<void>) => Promise<void>,
+    ) => {
       bootstrap.bots.push({ ...bootstrap.bots[0], id: "other", name: "Other" });
       const serve = vi.mocked(api).getMockImplementation()!;
-      let body: { requestId: string; text: string } | undefined;
-      let accepted = false;
       vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
         if (path.startsWith("/bots/other/conversation?"))
           return Promise.resolve({
@@ -1653,79 +1462,100 @@ describe("conversation state", () => {
         if (path === "/bots/other/draft") return Promise.resolve(null) as never;
         if (path.startsWith("/bots/other/routine-runs"))
           return Promise.resolve({ runs: [], unavailable: [] }) as never;
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve(
-            body
-              ? {
-                  requestId: body.requestId,
-                  status: accepted ? "accepted" : "uncertain",
-                  text: body.text,
-                  steered: true,
-                }
-              : null,
-          ) as never;
         return serve(path, init);
       });
+      const openBot = (name: string) =>
+        act(async () =>
+          [...container.querySelectorAll<HTMLButtonElement>(".bot-item")]
+            .find((button) => button.textContent?.includes(name))!
+            .click(),
+        );
+      try {
+        await run(openBot);
+      } finally {
+        bootstrap.bots.pop();
+      }
+    };
+
+    it("keeps an accepted form answer as the viewer's steer", async () => {
+      let finish!: (answer: unknown) => void;
+      onPostMessage(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const form = await openForm("trip", undefined, true);
+      const body = await answerForm();
+      await act(async () =>
+        finish({ requestId: body.requestId, status: "accepted", steered: true }),
+      );
+      working(
+        { id: "form-trip", role: "assistant", text: form },
+        { id: "steer-row", role: "user", text: body.text, steered: true },
+        { id: "other-row", role: "user", text: body.text, sender: { id: "two", name: "Two" } },
+      );
+      await changed();
+      expect(labels()).toEqual(["steer-row:", "other-row:Two"]);
+    });
+
+    it.each([
+      ["a rejected receipt", "no-claim", { status: "rejected" }],
+      ["an uncertain receipt", "no-claim", { status: "uncertain" }],
+      [
+        "a different answer accepted under the same form request",
+        "other-answer",
+        { status: "accepted", text: "Different answers" },
+      ],
+    ])("does not claim a form answer with %s", async (_case, id, receipt) => {
+      onPostMessage((body) => ({
+        requestId: (body as { requestId: string }).requestId,
+        ...receipt,
+      }));
+      const form = await openForm(id);
+      const body = await answerForm();
+      working(
+        { id: `form-${id}`, role: "assistant", text: form },
+        { id: "other-row", role: "user", text: body.text },
+      );
+      await changed();
+      expect(labels()).toEqual(["other-row:Household member"]);
+    });
+
+    it("keeps a form answer's ownership when its uncertain receipt settles after reopening the chat", async () => {
+      let body: { requestId: string; text: string } | undefined;
+      let accepted = false;
       onPostMessage((value) => {
         body = value as typeof body;
         return { requestId: body!.requestId, status: "uncertain" };
       });
-      try {
-        await render();
-        await act(async () => {
-          await vi.dynamicImportSettled();
-        });
-        await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-        await act(async () =>
-          container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
+      await withOtherAssistant(async (openBot) => {
+        const form = await openForm("reopen", () =>
+          body
+            ? {
+                requestId: body.requestId,
+                status: accepted ? "accepted" : "uncertain",
+                text: body.text,
+                steered: true,
+              }
+            : null,
         );
-        await waitForUi(() => expect(body?.text).toContain("Marfa"));
-        const open = (name: string) =>
-          act(async () =>
-            [...container.querySelectorAll<HTMLButtonElement>(".bot-item")]
-              .find((button) => button.textContent?.includes(name))!
-              .click(),
-          );
-        await open("Other");
+        await answerForm();
+        expect(body?.text).toContain("Marfa");
+        await openBot("Other");
         accepted = true;
         working(
           { id: "form-reopen", role: "assistant", text: form },
           { id: "steer-row", role: "user", text: body!.text, steered: true },
         );
-        await open("Shared");
+        await openBot("Shared");
         await advance(0);
         expect(labels()).toEqual(["steer-row:"]);
-      } finally {
-        bootstrap.bots.pop();
-      }
+      });
     });
 
     it("does not send form answers after the account changes while their request ID is being derived", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "account-switch",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-account", role: "assistant", text: form });
-      const serve = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve({ status: "uncertain" }) as never;
-        return serve(path, init);
-      });
-      await render();
-      await act(async () => {
-        await vi.dynamicImportSettled();
-      });
+      await openForm("account-switch");
       await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
       const digest = crypto.subtle.digest.bind(crypto.subtle);
       let release!: () => void,
@@ -1763,41 +1593,16 @@ describe("conversation state", () => {
     });
 
     it("does not claim answers accepted elsewhere when a conflicting form receipt omits text", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "conflict",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-conflict", role: "assistant", text: form });
-      const serve = vi.mocked(api).getMockImplementation()!;
       let body: { requestId: string; text: string } | undefined;
-      vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
-        path.startsWith("/submissions/")
-          ? ((body ? { requestId: body.requestId, status: "accepted", steered: true } : null) as T)
-          : (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest),
-      );
       onPostMessage((value) => {
         body = value as typeof body;
         throw new ApiError("Another copy sent different answers", 409, "submission_conflict");
       });
-      await render();
-      await act(async () => {
-        await vi.dynamicImportSettled();
-      });
-      await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-      await act(async () =>
-        container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
+      const form = await openForm("conflict", () =>
+        body ? { requestId: body.requestId, status: "accepted", steered: true } : null,
       );
-      await waitForUi(() => expect(body?.text).toContain("Marfa"));
+      await answerForm();
+      expect(body?.text).toContain("Marfa");
       working(
         { id: "form-conflict", role: "assistant", text: form },
         { id: "other-row", role: "user", text: body!.text },
@@ -1807,37 +1612,6 @@ describe("conversation state", () => {
     });
 
     it("records the original chat's form answer when acceptance arrives after switching chats", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "switch",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-switch", role: "assistant", text: form });
-      bootstrap.bots.push({ ...bootstrap.bots[0], id: "other", name: "Other" });
-      const serve = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-        if (path.startsWith("/bots/other/conversation?"))
-          return Promise.resolve({
-            ...conversation,
-            botId: "other",
-            messages: [{ id: "other-anchor", role: "assistant", text: "Other chat" }],
-          }) as never;
-        if (path === "/bots/other/draft") return Promise.resolve(null) as never;
-        if (path.startsWith("/bots/other/routine-runs"))
-          return Promise.resolve({ runs: [], unavailable: [] }) as never;
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve({ status: "uncertain" }) as never;
-        return serve(path, init);
-      });
       let finish!: (answer: unknown) => void;
       onPostMessage(
         () =>
@@ -1845,33 +1619,10 @@ describe("conversation state", () => {
             finish = resolve;
           }),
       );
-      try {
-        await render();
-        await act(async () => {
-          await vi.dynamicImportSettled();
-        });
-        await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-        await act(async () =>
-          container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
-        );
-        await waitForUi(() =>
-          expect(
-            vi.mocked(write).mock.calls.some(([path]) => path === "/bots/shared/messages"),
-          ).toBe(true),
-        );
-        const body = vi
-          .mocked(write)
-          .mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
-          requestId: string;
-          text: string;
-        };
-        const open = (name: string) =>
-          act(async () =>
-            [...container.querySelectorAll<HTMLButtonElement>(".bot-item")]
-              .find((button) => button.textContent?.includes(name))!
-              .click(),
-          );
-        await open("Other");
+      await withOtherAssistant(async (openBot) => {
+        const form = await openForm("switch");
+        const body = await answerForm();
+        await openBot("Other");
         await act(async () =>
           finish({ requestId: body.requestId, status: "accepted", steered: true }),
         );
@@ -1879,12 +1630,10 @@ describe("conversation state", () => {
           { id: "form-switch", role: "assistant", text: form },
           { id: "steer-row", role: "user", text: body.text },
         );
-        await open("Shared");
+        await openBot("Shared");
         await advance(0);
         expect(labels()).toEqual(["steer-row:"]);
-      } finally {
-        bootstrap.bots.pop();
-      }
+      });
     });
 
     it("keeps a steer unlabeled when the server's copy replaces its echo, and labels another member's same words", async () => {
@@ -2023,27 +1772,6 @@ describe("conversation state", () => {
     Object.defineProperty(image(), "naturalHeight", { value: 600 });
     await act(async () => image().dispatchEvent(new Event("load")));
     expect(frame().style.aspectRatio).toBe("800 / 600");
-  });
-
-  it("keeps the transcript from re-rendering while typing", async () => {
-    conversation = {
-      ...conversation,
-      activity: { state: "idle" },
-      messages: [{ id: "answer", role: "assistant", text: "Ready when you are." }],
-    };
-    await render();
-    expect(container.querySelector(".message-markdown")?.textContent).toContain(
-      "Ready when you are.",
-    );
-    // A turn renders with the transcript, so the props React keeps on its element change only when the transcript renders again.
-    const turns = [...container.querySelectorAll<HTMLElement>(".conversation-turn")];
-    expect(turns.length).toBeGreaterThan(0);
-    const settled = turns.map(renderedProps);
-    const textarea = container.querySelector("textarea")!;
-    for (const text of ["H", "He", "Hey"]) await typeInto(textarea, text);
-    expect(textarea.value).toBe("Hey");
-    // Identity, not structure: a re-render gives equal-looking props a new object.
-    expect(turns.filter((turn, index) => renderedProps(turn) !== settled[index])).toHaveLength(0);
   });
 
   it("spins Send without a status bar until a send ends without a receipt", async () => {
@@ -2653,12 +2381,6 @@ describe("conversation state", () => {
     expect(pinned()).toEqual(["Shared", "Other"]);
     expect(document.body.querySelector(".bot-menu")).toBeNull();
     // Pinning also lives in the assistant's details, opened from the header.
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
     await act(async () =>
       container.querySelector<HTMLButtonElement>(".chat-header .chat-identity")!.click(),
     );
@@ -2670,26 +2392,6 @@ describe("conversation state", () => {
     await act(async () => toggle.click());
     expect(pinned()).toEqual(["Other"]);
     expect(container.querySelector('.bot-details [aria-pressed="false"]')?.textContent).toBe("Pin");
-  });
-
-  it("opens the pin menu on a held touch but not while the list scrolls", async () => {
-    await render();
-    const row = container.querySelector<HTMLButtonElement>(".bot-row")!;
-    const touch = (type: string, x: number, y: number) => {
-      const event = new Event(type, { bubbles: true, cancelable: true });
-      Object.defineProperty(event, "touches", {
-        value: type === "touchend" ? [] : [{ clientX: x, clientY: y }],
-      });
-      return act(async () => row.dispatchEvent(event));
-    };
-    await touch("touchstart", 20, 20);
-    for (let y = 22; y <= 60; y += 2) await touch("touchmove", 20, y);
-    await advance(600);
-    expect(document.body.querySelector(".bot-menu")).toBeNull();
-    await touch("touchend", 20, 60);
-    await touch("touchstart", 20, 20);
-    await advance(600);
-    expect(document.body.querySelector(".bot-menu")).not.toBeNull();
   });
 
   it("does not save the switch-time scroll clamp as the next assistant's reading position", async () => {
@@ -3760,16 +3462,6 @@ describe("reply announcements", () => {
 
 describe("chat style", () => {
   it("saves the chat style and own-message fill from Settings, and a classic reply drops its bubbles", async () => {
-    for (const [method, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, method, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
     conversation.messages = [
       {
         id: "u",
@@ -3844,16 +3536,6 @@ describe("chat style", () => {
   // Another device saved Classic while this tab held Bubbles. An answer brings Classic on screen while a save built
   // on Bubbles still waits. Picking Bubbles then equals what that save holds, so only the picker can say it changed.
   it("sends a chat style picked in Settings though a save still waiting holds the old one", async () => {
-    for (const [method, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, method, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
     const before = bootstrap.preferences;
     bootstrap.preferences = { ...before, chatStyle: "bubbles" };
     const bodies: Record<string, unknown>[] = [];
@@ -3921,16 +3603,6 @@ describe("chat style", () => {
   // This tab loaded before another device pinned an assistant and turned on quiet hours. A whole object from
   // Settings would write this tab's copy back over both.
   it("saves only the fields Settings changed, so another device's newer ones survive", async () => {
-    for (const [method, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, method, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
     const before = bootstrap.preferences;
     bootstrap.preferences = { ...before, defaultBotId: "shared" };
     const elsewhere: Preferences = {

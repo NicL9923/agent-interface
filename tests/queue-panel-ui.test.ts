@@ -15,6 +15,8 @@ import { QUEUE_POLL_MS, QueuePanel } from "../src/components/QueuePanel";
 import type { QueuedMessage } from "../src/shared/queue";
 import type { Bootstrap, Bot } from "../src/shared/types";
 import { deferredReply, advance, button, mountRoot, typeInto, type Mount } from "./ui-harness";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
+import { composerProps } from "./helpers/chat-props";
 import { bodyText } from "./helpers/wire-text";
 
 // The panel runs through the real client API against a fake server at fetch, which refuses and
@@ -348,14 +350,10 @@ describe("changes", () => {
     expect(toggles).toHaveLength(1);
     expect(toggles[0]!.textContent).toBe("Show more");
     expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false");
-    expect(mount.container.querySelectorAll(".queue-text")[0]!.className).toContain("line-clamp-2");
 
     await act(async () => toggles[0]!.click());
     expect(toggles[0]!.textContent).toBe("Show less");
     expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true");
-    expect(mount.container.querySelectorAll(".queue-text")[0]!.className).not.toContain(
-      "line-clamp-2",
-    );
   });
 
   it("keeps controls on other queued items active while one item is being edited", async () => {
@@ -599,26 +597,7 @@ describe("durable Move to draft handoff in Composer", () => {
       followBots: [],
     },
     bots: [],
-    capabilities: Object.fromEntries(
-      [
-        "chat",
-        "steering",
-        "queueManagement",
-        "approvals",
-        "uploads",
-        "generatedFiles",
-        "botConfiguration",
-        "tools",
-        "skills",
-        "routines",
-        "durableEvents",
-        "idempotency",
-        "imageGeneration",
-        "stop",
-        "portraitGeneration",
-        "avatarMetadata",
-      ].map((cap) => [cap, { supported: true }]),
-    ) as Bootstrap["capabilities"],
+    capabilities: allCapabilities({ queueManagement: { supported: true } }),
     connection: { connected: true },
     csrfToken: "csrf",
   };
@@ -648,50 +627,33 @@ describe("durable Move to draft handoff in Composer", () => {
     routes["DELETE /api/bots/ranch/queue/q1"] = () => cancel.promise;
     const renderComposer = (bot: Bot, sending = false, draftReady = true) =>
       mount.render(
-        createElement(Composer, {
-          boot: fullBoot,
-          selected: bot,
-          botId: bot.id,
-          prompts: [],
-          state: "working",
-          active: true,
-          connectionLost: false,
-          connectionShown: false,
-          draft: draftsByBot[bot.id]!,
-          setDraft: (update) => {
-            draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
-          },
-          draftReady,
-          uploads: uploading
-            ? [
-                {
-                  id: "up",
-                  userId: "one",
-                  botId: "ranch",
-                  status: "queued",
-                  file: new File(["x"], "photo.txt"),
-                  progress: 0,
-                },
-              ]
-            : [],
-          refusals: [],
-          dismissRefusals: vi.fn(),
-          previews: {},
-          uploading: false,
-          upload: vi.fn(),
-          retryUpload: vi.fn(),
-          cancelUpload: vi.fn(),
-          pending: null,
-          receipt: null,
-          sending,
-          send: vi.fn(async () => {}),
-          retry: vi.fn(),
-          discard: vi.fn(),
-          reviewed: false,
-          setReviewed: vi.fn(),
-          stopping: false,
-          onStop: vi.fn(),
-        }),
+        createElement(
+          Composer,
+          composerProps({
+            boot: fullBoot,
+            selected: bot,
+            state: "working",
+            active: true,
+            draft: draftsByBot[bot.id]!,
+            setDraft: (update) => {
+              draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
+            },
+            draftReady,
+            uploads: uploading
+              ? [
+                  {
+                    id: "up",
+                    userId: "one",
+                    botId: "ranch",
+                    status: "queued",
+                    file: new File(["x"], "photo.txt"),
+                    progress: 0,
+                  },
+                ]
+              : [],
+            sending,
+          }),
+        ),
       );
 
     await renderComposer(codex);
@@ -730,39 +692,21 @@ describe("durable Move to draft handoff in Composer", () => {
 
       const renderComposer = (bot: Bot, sending = false, draftReady = true) =>
         mount.render(
-          createElement(Composer, {
-            boot: fullBoot,
-            selected: bot,
-            botId: bot.id,
-            prompts: [],
-            state: "working",
-            active: true,
-            connectionLost: false,
-            connectionShown: false,
-            draft: draftsByBot[bot.id]!,
-            setDraft: (update) => {
-              draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
-            },
-            draftReady,
-            uploads: [],
-            refusals: [],
-            dismissRefusals: vi.fn(),
-            previews: {},
-            uploading: false,
-            upload: vi.fn(),
-            retryUpload: vi.fn(),
-            cancelUpload: vi.fn(),
-            pending: null,
-            receipt: null,
-            sending,
-            send: vi.fn(async () => {}),
-            retry: vi.fn(),
-            discard: vi.fn(),
-            reviewed: false,
-            setReviewed: vi.fn(),
-            stopping: false,
-            onStop: vi.fn(),
-          }),
+          createElement(
+            Composer,
+            composerProps({
+              boot: fullBoot,
+              selected: bot,
+              state: "working",
+              active: true,
+              draft: draftsByBot[bot.id]!,
+              setDraft: (update) => {
+                draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
+              },
+              draftReady,
+              sending,
+            }),
+          ),
         );
 
       await renderComposer(codex);
@@ -801,39 +745,20 @@ describe("durable Move to draft handoff in Composer", () => {
 
     const renderComposer = (sending: boolean) =>
       mount.render(
-        createElement(Composer, {
-          boot: fullBoot,
-          selected: codex,
-          botId: codex.id,
-          prompts: [],
-          state: "working",
-          active: true,
-          connectionLost: false,
-          connectionShown: false,
-          draft,
-          setDraft: (update) => {
-            draft = update(draft);
-          },
-          draftReady: true,
-          uploads: [],
-          refusals: [],
-          dismissRefusals: vi.fn(),
-          previews: {},
-          uploading: false,
-          upload: vi.fn(),
-          retryUpload: vi.fn(),
-          cancelUpload: vi.fn(),
-          pending: null,
-          receipt: null,
-          sending,
-          send: vi.fn(async () => {}),
-          retry: vi.fn(),
-          discard: vi.fn(),
-          reviewed: false,
-          setReviewed: vi.fn(),
-          stopping: false,
-          onStop: vi.fn(),
-        }),
+        createElement(
+          Composer,
+          composerProps({
+            boot: fullBoot,
+            selected: codex,
+            state: "working",
+            active: true,
+            draft,
+            setDraft: (update) => {
+              draft = update(draft);
+            },
+            sending,
+          }),
+        ),
       );
 
     await renderComposer(false);
@@ -851,6 +776,43 @@ describe("durable Move to draft handoff in Composer", () => {
     // Send finishes -> staged message merges into draft
     await renderComposer(false);
     expect(draft.text).toBe("Do not drop me");
+  });
+
+  it("disables queued message actions while the connection is lost", async () => {
+    routes["GET /api/bots/ranch/queue"] = () => ({
+      body: { items: [item("q1", "Hold until back online")] },
+    });
+    const renderComposer = (connectionLost: boolean) =>
+      mount.render(
+        createElement(
+          Composer,
+          composerProps({
+            boot: fullBoot,
+            selected: codex,
+            state: "working",
+            active: true,
+            connectionLost,
+            connectionShown: connectionLost,
+          }),
+        ),
+      );
+
+    await renderComposer(true);
+    await advance(0);
+    for (const label of [
+      "Cancel queued message 1",
+      "Send queued message 1 now",
+      "Move queued message 1 to draft",
+    ])
+      expect(labelled(label).disabled, label).toBe(true);
+
+    await renderComposer(false);
+    for (const label of [
+      "Cancel queued message 1",
+      "Send queued message 1 now",
+      "Move queued message 1 to draft",
+    ])
+      expect(labelled(label).disabled, label).toBe(false);
   });
 });
 

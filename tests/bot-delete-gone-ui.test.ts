@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { ApiError, api, write } from "../src/client-api";
@@ -30,25 +31,7 @@ const makeBootstrap = (bots: Bot[]): Bootstrap =>
     household: [],
     preferences: { ...structuredClone(defaultPreferences), startPage: "assistant" },
     bots,
-    capabilities: Object.fromEntries(
-      [
-        "chat",
-        "steering",
-        "approvals",
-        "uploads",
-        "generatedFiles",
-        "botConfiguration",
-        "tools",
-        "skills",
-        "routines",
-        "durableEvents",
-        "idempotency",
-        "imageGeneration",
-        "stop",
-        "portraitGeneration",
-        "avatarMetadata",
-      ].map((key) => [key, { supported: true }]),
-    ),
+    capabilities: allCapabilities(),
     connection: { connected: true },
     csrfToken: "csrf-one",
   }) as unknown as Bootstrap;
@@ -62,17 +45,6 @@ beforeEach(() => {
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
   stubMatchMedia(reducedMotionOnly);
-  for (const [name, open] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const) {
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = open;
-      },
-    });
-  }
   history.replaceState(null, "", "/?bot=shared");
   currentBots = [makeBot("shared", "Shared"), makeBot("other", "Other")];
   vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
