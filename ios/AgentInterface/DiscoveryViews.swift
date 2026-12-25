@@ -205,7 +205,7 @@ struct DiscoveryView: View {
         Section {
           let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 4))
           layout {
-            TextField("Answers, files, or a topic",text:Binding(get:{ query },set:{ query=Self.clip($0) })).submitLabel(.search).onSubmit { Task { await search() } }.accessibilityLabel("Search conversations").focused($searchFocused)
+            HintField("Search conversations", hint: "Answers, files, or a topic",text:Binding(get:{ query },set:{ query=Self.clip($0) })).submitLabel(.search).onSubmit { Task { await search() } }.focused($searchFocused)
             if searching { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
             if !query.isEmpty {
               Button { query = ""; searchFocused = true } label: {
@@ -266,7 +266,7 @@ struct DiscoveryView: View {
                     .font(.caption).foregroundStyle(Palette.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading)
               }.buttonStyle(.borderless).accessibilityFocused($resultFocus, equals: item.id).accessibilityIdentifier("savedItem-" + item.id)
-              Button(role: .destructive) { removeSaved(item) } label: { Text("Remove").frame(minWidth: 44, minHeight: 44) }
+              Button(role: .destructive) { removeSaved(item) } label: { Text("Remove").modifier(DangerInk()).frame(minWidth: 44, minHeight: 44) }
                 .buttonStyle(.borderless).disabled(busy).accessibilityLabel("Remove \(item.title)")
             }.swipeActions {
               Button(role: .destructive) { removeSaved(item) } label: { Label("Remove", systemImage: "trash") }.disabled(busy)
@@ -293,7 +293,7 @@ struct DiscoveryView: View {
             ForEach([7, 30, 90], id: \.self) { days in Text("Last \(days) days").tag(days) }
           }.disabled(busy).accessibilityIdentifier("usageTimeframe")
           ForEach(overview?.usage ?? [],id:\.botId) { usage in
-            VStack(alignment:.leading,spacing:4) { Text(name(usage.botId)).font(.headline);Text("\(usage.sessions) sessions · \(usage.inputTokens.formatted()) input / \(usage.cachedInputTokens.map { $0 > 0 ? "\($0.formatted()) cached / " : "" } ?? "")\(usage.outputTokens.formatted()) output tokens");Text("Reported cost: \(cost(usage.actualCost))\(usage.partial && usage.actualCost != nil ? " (partial)" : "") · Estimate: \(cost(usage.estimatedCost))") }.font(.footnote)
+            VStack(alignment:.leading,spacing:4) { Text(name(usage.botId)).font(.headline);Text("\(usage.sessions) \(usage.sessions == 1 ? "session" : "sessions") · \(usage.inputTokens.formatted()) input / \(usage.cachedInputTokens.map { $0 > 0 ? "\($0.formatted()) cached / " : "" } ?? "")\(usage.outputTokens.formatted()) output tokens");Text("Reported cost: \(cost(usage.actualCost))\(usage.partial && usage.actualCost != nil ? " (partial)" : "") · Estimate: \(cost(usage.estimatedCost))") }.font(.footnote)
           }
           if let overview, !overview.unavailableBots.isEmpty { Text("Usage unavailable for \(overview.unavailableBots.count) assistant(s).") }
           UsageBySourceRows(rows: overview?.usage ?? [])
@@ -339,6 +339,7 @@ struct DiscoveryView: View {
         if !searching && text != searchedQuery { await search() }
       }
       .refreshable { await load() }
+      .readsAgainOnReconnect(after: historyShown ? nil : error) { if tab == "search" { await search() } else { await load() } }
       .undoToast($undo, undo: restore)
   }
   /// The read-only history pushed from a search hit or saved item.
@@ -750,10 +751,10 @@ struct ActionReceiptView: View {
     // Read whole once opened; the preview keeps the outcome the label reads.
     let shown = loader.whole ?? store.shownToolCall(call, messageId: messageId)
     let shownResult = shown.result == call.result ? result : Self.parseResult(shown.result)
-    DisclosureGroup("\(label) · \(call.name)", isExpanded: $expanded) {
+    DisclosureGroup("\(label) · \(WorkTape.toolTitle(call.name))", isExpanded: $expanded) {
       Text("Outcome reported by the tool. Review its result to confirm what changed.").font(.caption).foregroundStyle(Palette.muted)
       if let load = loader.load { ToolCallNoteView(load: load) { loader.attempt += 1 } }
-      ToolOutputView(text: Self.receiptText(for: shown), label: "Result from \(call.name)").font(.footnote)
+      ToolOutputView(text: Self.receiptText(for: shown), label: "Result from \(WorkTape.toolTitle(call.name))").font(.footnote)
       ForEach(["url", "html_url", "web_url", "link"], id: \.self) { key in
         if let value = shownResult[key] as? String, let url = URL(string: value), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
           Link("Open reported result", destination: url)

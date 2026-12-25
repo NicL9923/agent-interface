@@ -18,7 +18,7 @@ import XCTest
     let app = launch()
     XCTAssertTrue(app.chatHeader("Ranch hand").waitForExistence(timeout: 10)); app.openAssistantSettings("Ranch hand")
     app.selectSettingsTab("Logins")
-    XCTAssertTrue(app.staticTexts["Assistant: default"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Assistant: Ranch hand"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Fixture school portal"].exists)
     attach("Native WildBots profile logins", of: app)
     app.buttons["vault.add"].tapWhenReady()

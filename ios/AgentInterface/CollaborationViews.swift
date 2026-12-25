@@ -30,7 +30,7 @@ struct RoutineResultsView: View {
   var body: some View {
     List {
       Section {
-        Text("Recent scheduled and manual runs saved by WildBots.").foregroundStyle(.secondary)
+        Text("Recent scheduled and manual runs saved by WildBots.").foregroundStyle(Palette.secondaryText)
         Button("Refresh results") { revision += 1 }.disabled(busy)
         if busy { ProgressView("Loading routine history…") }
         if let notice { NoticeBanner(message: notice) { self.notice = nil } }
@@ -58,7 +58,7 @@ struct RoutineResultsView: View {
       if let output {
         Section("Output") {
           Button("Save output") { Task { await saveOutput() } }
-          if output.previewOnly { Text("The server exposes a preview for this script run. Full output is available in the native cron output files.").font(.footnote).foregroundStyle(.secondary) }
+          if output.previewOnly { Text("The server exposes a preview for this script run. Full output is available in the native cron output files.").font(.footnote).foregroundStyle(Palette.secondaryText) }
           if output.messages.isEmpty { Text("No assistant output was saved for this run.") }
           ForEach(output.messages) { message in
             MarkdownView(text: message.text)
@@ -70,6 +70,12 @@ struct RoutineResultsView: View {
       // The output read starts with the opened result and does not wait for the list.
       .task(id: "\(store.scope ?? ""):\(botId):\(routineId):\(revision)") { await load() }
       .task(id: "\(store.scope ?? ""):\(selected):\(revision)") { await loadOutput() }
+      .readsAgainOnReconnect(after: rows.isEmpty || output == nil ? error : nil) {
+        let opened = selected
+        if rows.isEmpty { await load() }
+        // A list that opens its first result reads that result by itself.
+        if output == nil && selected == opened { await loadOutput() }
+      }
   }
   private func saveOutput() async {
     let pointer = SavedPointer(botId: botId, kind: "routine", routineId: routineId, resultId: selected, title: Utf16Limit.clip(rows.first { $0.id == selected }?.title ?? "Routine output", to: 120))
@@ -269,7 +275,7 @@ struct GroupCreateView: View {
       if let error { ErrorBanner(message: error) }
       if let pending { Text("\(pending.name) · \(pending.botIds.count) assistants. The saved request will be checked with the server.") }
       else {
-        TextField("Group name", text: Binding(get: { name }, set: { name = GroupLimits.clip($0, to: GroupLimits.name) }))
+        HintField("Group name", text: Binding(get: { name }, set: { name = GroupLimits.clip($0, to: GroupLimits.name) }))
         if botIds.count >= 2 && OnDeviceIntelligence.isAvailable {
           Button {
             suggestName()
@@ -538,7 +544,9 @@ struct RoomSessionState {
     sendPhase = .idle
   }
 
-  mutating func applyLoaded(_ value: GroupState, _ page: GroupPage) {
+  /// Returns the events that arrived while the room was open, which are news to its reader.
+  @discardableResult
+  mutating func applyLoaded(_ value: GroupState, _ page: GroupPage) -> [GroupEvent] {
     let previousCursor = cursor
     // Paging through a long backlog never pulls the reader to its end; opening the room does, at the end.
     suppressPageFollow = !opening && (more || page.has_more)
@@ -553,6 +561,7 @@ struct RoomSessionState {
     events = (events + added).sorted { $0.seq < $1.seq }
     cursor = page.cursor
     more = page.has_more
+    return opening || suppressPageFollow || previousCursor == 0 ? [] : added
   }
 
   /// Whether `event` is the server's copy of `send`.
@@ -683,14 +692,14 @@ struct GroupConversationView: View {
           Section {
             if session.isMissing { Text("That group chat is no longer available to you.").font(.footnote) }
             else if let error = session.error { ErrorBanner(message: error) }
-            if (session.state == nil || !shown) && session.error == nil && !session.isMissing { ProgressView("Opening group…") }
+            if (session.state == nil || !shown) && session.error == nil && !session.isMissing && !store.sessionExpired { ProgressView("Opening group…") }
           }
         }
         if shown {
           Section {
             ForEach(filteredTranscript) { entry in
-              if let handoff = GroupActivity.assignment(entry.event, members: members) {
-                Text(handoff).font(.footnote).foregroundStyle(Palette.muted).listRowBackground(Color.clear).id(entry.id)
+              if let line = GroupActivity.assignment(entry.event, members: members) ?? GroupActivity.notice(entry.event) {
+                Text(line).font(.footnote).foregroundStyle(Palette.muted).listRowBackground(Color.clear).id(entry.id)
               } else {
                 let startsThreadRun = entry.event.payload.thread_id != entry.previousThread
                 messageRow(entry.event, root: startsThreadRun ? entry.event.payload.thread_id.flatMap { index.roots[$0] } : nil,
@@ -714,7 +723,7 @@ struct GroupConversationView: View {
           }
           if session.state?.driver_status?.working == true || !(session.state?.driver_status?.pending_actions.isEmpty ?? true) {
             Section {
-              if session.state?.driver_status?.working == true { Button("Stop discussion", role: .destructive) { Task { await stop() } }.disabled(session.isBusy || !canSend || !store.householdReachable) }
+              if session.state?.driver_status?.working == true { Button(danger: "Stop discussion") { Task { await stop() } }.disabled(session.isBusy || !canSend || !store.householdReachable) }
               ForEach(session.state?.driver_status?.pending_actions ?? []) { action in
                 Text("The last turn from \(Self.requesterName(action, members: members)) is unconfirmed. Open this group again to review it before retrying.").font(.footnote)
               }
@@ -736,7 +745,7 @@ struct GroupConversationView: View {
           if session.state != nil {
             // The scroll target for the latest message. On iOS 17 its appearance also tells whether the end is on screen;
             // iOS 18+ reads the scroll geometry, since the list builds rows ahead of the screen.
-            Color.clear.frame(height: 1).id("group-end").listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+            Color.clear.frame(height: 1).id("group-end").accessibilityHidden(true).listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
               .onAppear { if #unavailable(iOS 18) { session.reachedLatestEdge(true) } }
               .onDisappear { if #unavailable(iOS 18) { session.atLatestEdge = false; session.followingLatest = false } }
           }
@@ -889,9 +898,8 @@ struct GroupConversationView: View {
           Text(context(root)).font(.caption).foregroundStyle(Palette.muted).lineLimit(1)
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
-      Button("Show all") { session.filterThreadId = nil }
+      Button(touch: "Show all") { session.filterThreadId = nil }
         .font(.footnote.weight(.semibold))
-        .frame(minHeight: 44).contentShape(Rectangle())
         .accessibilityIdentifier("groupShowAllMessages")
     }
     .padding(.horizontal, 14).padding(.vertical, 4)
@@ -987,15 +995,15 @@ struct GroupConversationView: View {
     .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
   }
   private var messages: [GroupEvent] { session.index.messages }
-  /// One row of the room: a message, knowing the thread of the message before it, or the lead's hand-off.
+  /// One row of the room: a message, knowing the thread of the message before it, the lead's hand-off or a notice.
   struct TranscriptEntry: Identifiable { var event: GroupEvent; var previousThread: String?; var id: String { event.id } }
-  /// Messages, with the lead's hand-offs between them.
+  /// Messages, with the lead's hand-offs and the room's notices between them.
   private var transcript: [TranscriptEntry] { session.index.transcript }
   static func transcript(_ events: [GroupEvent]) -> [TranscriptEntry] {
     var previous: String?
     var entries: [TranscriptEntry] = []
     for event in events {
-      if event.kind == "room.assignment" { entries.append(TranscriptEntry(event: event, previousThread: nil)) }
+      if event.kind == "room.assignment" || GroupActivity.notice(event) != nil { entries.append(TranscriptEntry(event: event, previousThread: nil)) }
       else if GroupTranscriptIndex.isMessage(event) {
         entries.append(TranscriptEntry(event: event, previousThread: previous)); previous = event.payload.thread_id
       }
@@ -1132,8 +1140,8 @@ struct GroupConversationView: View {
     .buttonStyle(.borderless)
   }
   private func replyInThread(_ event: GroupEvent, thread: String) -> some View {
-    Button("Reply in thread") { session.threadId = thread; session.replyToId = event.id; focusComposer() }
-      .font(.subheadline).buttonStyle(.borderless).frame(minHeight: 44).disabled(session.isBusy || session.pending != nil || !canSend)
+    Button(touch: "Reply in thread") { session.threadId = thread; session.replyToId = event.id; focusComposer() }
+      .font(.subheadline).buttonStyle(.borderless).disabled(session.isBusy || session.pending != nil || !canSend)
       .accessibilityLabel("Reply in thread to \(context(event))")
   }
   private var selectionBar: some View { Rectangle().fill(Palette.accent).frame(width: 3).padding(.vertical, 6).offset(x: -8) }
@@ -1238,11 +1246,15 @@ struct GroupConversationView: View {
     case nil: return
     case .unchanged?: if session.error != nil { session.error = nil }
     case .gone?: session.markMissing()
-    case .combined(let value, let page, let etag)?: session.applyLoaded(value, page); session.applied = etag
+    case .combined(let value, let page, let etag)?: announce(session.applyLoaded(value, page)); session.applied = etag
     case .separate(let value, let page, let downgraded)?:
       if downgraded { session.combined = false }
-      session.applyLoaded(value, page)
+      announce(session.applyLoaded(value, page))
     }
+  }
+  private func announce(_ arrived: [GroupEvent]) {
+    guard visible, let text = GroupActivity.announcement(arrived, userId: store.bootstrap?.user.id, author: { author($0) }) else { return }
+    AccessibilityNotification.Announcement(text).post()
   }
   /// Sends the box, or retries the saved message. A fresh message leaves the box at once and shows at the end
   /// of the transcript until the server's copy arrives; one that never left goes back in the box.
@@ -1360,12 +1372,12 @@ private struct GroupComposerView: View {
             Text("Replying in thread").font(.subheadline.bold())
             Text(replyContext).font(.footnote).foregroundStyle(Palette.muted).lineLimit(2)
           }.frame(maxWidth: .infinity, alignment: .leading)
-          Button("New topic", action: newTopic).font(.subheadline).frame(minHeight: 44)
+          Button(touch: "New topic") { newTopic() }.font(.subheadline)
         }
       }
       if let retry {
         Text(retry.text).font(.footnote).textSelection(.enabled)
-        Text("This message may have arrived. Retry the same saved message to check without sending a duplicate.").font(.caption).foregroundStyle(.secondary)
+        Text("This message may have arrived. Retry the same saved message to check without sending a duplicate.").font(.caption).foregroundStyle(Palette.secondaryText)
         Button(action: send) {
           HStack(spacing: 8) {
             if busy { ProgressView() }
@@ -1381,7 +1393,7 @@ private struct GroupComposerView: View {
           .transition(MentionSuggestions.transition(reduceMotion: reduceMotion))
         }
         HStack(alignment: .bottom, spacing: 4) {
-          TextField("Message the group", text: Binding(get: { draft.text }, set: { draft.edit(GroupLimits.clip($0, to: GroupLimits.message)) }), axis: .vertical)
+          HintField("Message the group", text: Binding(get: { draft.text }, set: { draft.edit(GroupLimits.clip($0, to: GroupLimits.message)) }), axis: .vertical)
             .lineLimit(1...6)
             .padding(.horizontal, 12).padding(.vertical, 11)
             .accessibilityLabel("Message the group").focused(focused).accessibilityIdentifier("groupComposer")
@@ -1436,7 +1448,7 @@ private struct GroupFindBar: View {
   var body: some View {
     HStack(spacing: 0) {
       Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).padding(.leading, 14).accessibilityHidden(true)
-      TextField("Find in group", text: $text)
+      HintField("Find in group", text: $text)
         .textFieldStyle(.plain)
         .submitLabel(.search)
         // Return scans at once when typing hasn't paused yet; after that it steps to the next older match.
@@ -1579,7 +1591,7 @@ struct GroupRoomRow: View {
               if let at = room.latest?.at, let date = ServerDate.parse(at) { AssistantListDate(date: date) }
             }
           }
-          Text(GroupRows.preview(room)).font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+          Text(GroupRows.preview(room)).font(.subheadline).foregroundStyle(Palette.secondaryText).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
     }.buttonStyle(TactilePressButtonStyle())
@@ -1601,7 +1613,7 @@ struct PendingGroupRow: View {
         VStack(alignment: .leading, spacing: 5) {
           Text("Finish creating group").font(.body.weight(.semibold)).foregroundStyle(Palette.accent)
           Text("\(request.name) · \(request.botIds.count) assistants. The saved request will be checked with the server.")
-            .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+            .font(.subheadline).foregroundStyle(Palette.secondaryText).lineLimit(3)
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
     }.buttonStyle(TactilePressButtonStyle()).accessibilityIdentifier("finishGroup")

@@ -602,11 +602,52 @@ export function markdownPlain(markdown: string, cut = false): string {
   return oneLine(blockWords(blocks, false)) || oneLine(blockWords(blocks, true));
 }
 
+const CARD_KEY = /"([a-zA-Z]+)"\s*:/g;
+/** The fields of a reply card that a person reads as words. */
+const CARD_WORDS =
+  /"(?:title|text|time|detail|location|description|subject|body|label|help|placeholder|submitLabel)"\s*:\s*"((?:[^"\\]|\\.)*)/g;
+/** The fields that hold none. */
+const CARD_SHAPE =
+  /^(?:version|cards|items|fields|options|id|type|kind|start|end|url|to|cc|required|value)$/;
+
+/** A reply card quoted in a snippet as the words on the card. A snippet can start or stop inside the card's JSON. */
+function cardWords(snippet: string): string {
+  const keys = [...snippet.matchAll(CARD_KEY)];
+  const first = keys[0];
+  if (!first) return snippet;
+  const opening = snippet.slice(0, first.index);
+  const cut = snippet.startsWith("…") || snippet.endsWith("…");
+  // One key is JSON only cut out right after another value. Alone, it may be a sentence that quotes one.
+  if (
+    keys.length < 2 &&
+    !(
+      snippet.startsWith("…") &&
+      /(?:(?:["\d}\]]|true|false|null)\s*,|^…\s*[,{[]|^…[a-zA-Z]*"\s*:\s*[{[])\s*[{[]*\s*$/.test(
+        opening,
+      )
+    )
+  )
+    return snippet;
+  const words = [...snippet.matchAll(CARD_WORDS)].map((match) => match[1]!.trim()).filter(Boolean);
+  // Without words it may be other JSON, unless it is cut out of something longer and has only a card's fields.
+  if (!words.length && !(cut && keys.every((key) => CARD_SHAPE.test(key[1]!)))) return snippet;
+  const before = opening
+    .replace(/(?:```\s*agent-ui\s*)?[\s{[]*$/, "")
+    // Cut inside a key, the rest of it and any value that is not words.
+    .replace(/^…(?:[a-zA-Z]*")?\s*:\s*(?:"|(?:true|false|null|[\d.]+)?[\s}\],{[]*$)/, "…")
+    // Cut between two values, only their punctuation is left, or the end of a number.
+    .replace(/^…(?:true|false|null|[\d.]+(?=\s*[}\],]))?[\s}\],{[]*$/, "");
+  // Ending in a quote and a comma, it is the tail of a value, and one without a word is a cut time or number.
+  const value = /^(.*)"[\s}\],{[]*$/s.exec(before);
+  const lead = value ? (/\p{L}{2}/u.test(value[1]!) ? value[1]! : "") : before;
+  const after = /[}\]]\s*```(.*)$/s.exec(snippet.slice(keys.at(-1)!.index))?.[1] ?? "";
+  return [lead.trim(), words.join(" · "), after.trim()].filter(Boolean).join(" ") || "…";
+}
+
 /** A search snippet as plain words. A snippet can quote stored JSON, so its escaped line breaks become real ones. */
 export function snippetPlain(snippet: string): string {
   // Each pattern matches one escape at a time, so a long run of backslashes is read once.
-  const text = snippet
-    .slice(0, READ_CHARS * 2)
+  const text = cardWords(snippet.slice(0, READ_CHARS * 2))
     .replace(/\\n/g, "\n")
     .replace(/\\[rt]/g, " ")
     .replace(/\\"/g, '"');

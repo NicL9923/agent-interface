@@ -98,10 +98,11 @@ struct WatchAssistantsWidgetView: View {
         Text("WildBots")
       case .accessoryCircular, .accessoryCorner:
         Image(systemName: "bubble.left.and.bubble.right")
+          .accessibilityLabel(entry.snapshot == nil ? "WildBots. Sign in on iPhone" : "WildBots. No assistants yet")
       default:
         VStack(alignment: .leading, spacing: 2) {
           Text("WildBots").font(.headline)
-          Text("Sign in on iPhone").font(.caption2).foregroundStyle(.secondary)
+          Text(entry.snapshot == nil ? "Sign in on iPhone" : "No assistants yet").font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }

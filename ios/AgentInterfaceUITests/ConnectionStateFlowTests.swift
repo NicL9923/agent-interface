@@ -104,6 +104,23 @@ import XCTest
     app.buttons["Cancel"].tapWhenReady()
   }
 
+  /// A sign-in that ends on a screen other than home says so there, and takes nothing away.
+  func testASignInThatEndsOnListsSaysSoAndKeepsWhatWasTyped() throws {
+    let (app, lostAt) = launch("sign-in", after: 35)
+    _ = openChat(app, before: lostAt)
+    app.navigationBars.buttons.firstMatch.tapWhenReady()
+    app.buttons["openLists"].tapWhenReady(timeout: 15)
+    let item = app.textFields["newListItem"]
+    XCTAssertTrue(item.waitForExistence(timeout: 10), app.debugDescription)
+    item.typeWhenFocused("Half a sack of oats")
+    XCTAssertLessThan(Date(), lostAt, "The item must be typed before the sign-in ends")
+    XCTAssertFalse(app.buttons["Sign in again"].exists)
+    XCTAssertTrue(app.buttons["Sign in again"].waitForExistence(timeout: 50), app.debugDescription)
+    XCTAssertTrue(app.navigationBars["Lists"].exists, "On the screen that stopped updating, not only at home")
+    XCTAssertEqual(item.value as? String, "Half a sack of oats")
+    XCTAssertFalse(app.staticTexts["Loading lists…"].exists, "Nothing is loading until the person signs in")
+  }
+
   /// An assistant's settings need the household, not the open chat: with the chat's reads failing, Save stays
   /// enabled and its tools step reaches the server as the profile does.
   func testOneChatsFailedReadsLeaveItsAssistantsSettingsSavable() throws {

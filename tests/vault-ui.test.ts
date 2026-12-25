@@ -249,7 +249,8 @@ it("preserves exact native environment values and labels their distinct storage"
 it("adds a login through the dedicated vault route and requires review after uncertainty", async () => {
   vi.mocked(api).mockResolvedValue(vault);
   vi.mocked(write).mockRejectedValue(new ApiError("password leaked upstream", 502));
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
+  expect(container.textContent).toContain("Assistant: Ranch Hand.");
   await click("Add login");
   await type("Label", "Ranch account");
   await type("Website address", "https://example.invalid");
@@ -288,7 +289,7 @@ it("requires local deletion confirmation and leaves external entries to their ow
     });
     return { removed: true };
   });
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   expect(container.querySelectorAll(".vault-entry button")).toHaveLength(2);
   expect(
     Array.from(container.querySelectorAll(".vault-entry button")).map((b) => b.textContent),
@@ -308,7 +309,7 @@ it("requires local deletion confirmation and leaves external entries to their ow
 });
 it("keeps the password when a website page was entered instead of an origin", async () => {
   vi.mocked(api).mockResolvedValue(vault);
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   await click("Add login");
   await type("Website address", "https://example.invalid/login?next=account");
   await type("Password", "preserved-password");
@@ -434,7 +435,7 @@ it("shows the address a code will be entered on and labels the assistant's own w
 
 it("focuses the add form, matches the identifier label, and returns to Add login on cancel", async () => {
   vi.mocked(api).mockResolvedValue(vault);
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   await click("Add login");
   expect(button("Add login").getAttribute("aria-expanded")).toBe("true");
   expect(document.activeElement?.getAttribute("placeholder")).toBe("Ranch supply account");
@@ -451,7 +452,7 @@ it("focuses the add form, matches the identifier label, and returns to Add login
 it("trims website origins, submits optional authenticator secrets, and clears them on hide", async () => {
   vi.mocked(api).mockResolvedValue(vault);
   vi.mocked(write).mockResolvedValue({ id: "vault_new" });
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   await click("Add login");
   await type("Label", "  Farm Portal  ");
   await type("Website address", "  https://portal.example.invalid  ");
@@ -494,7 +495,7 @@ it("manages named assistant secrets with inline validation and removal confirmat
   };
   vi.mocked(api).mockResolvedValueOnce(vault).mockResolvedValueOnce(withSecret);
   vi.mocked(write).mockResolvedValue({ name: "WEATHER_API_KEY" });
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   expect(container.textContent).toContain(
     "No saved API keys or custom secrets for this assistant.",
   );
@@ -556,7 +557,7 @@ it("always sends explicit scope=bot and canonical secret id when removing a secr
   };
   vi.mocked(api).mockResolvedValue(withIds);
   vi.mocked(write).mockResolvedValue({ removed: true });
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   const removeButtons = Array.from(container.querySelectorAll("button")).filter(
     (item) => item.textContent === "Remove...",
   );
@@ -587,7 +588,7 @@ const withTimers = async () => {
 
 it("disables Add login, Add secret and Reload while the view is locked, and drops half-done work", async () => {
   vi.mocked(api).mockResolvedValue(vault);
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   await click("Add login");
   await type("Label", "Feed store");
   await click("Lock view");
@@ -603,7 +604,7 @@ it("disables Add login, Add secret and Reload while the view is locked, and drop
 it("locks after five idle minutes, but typing starts the five minutes over", async () => {
   await withTimers();
   vi.mocked(api).mockResolvedValue(vault);
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   await click("Add login");
   await act(async () => vi.advanceTimersByTime(FIVE_MINUTES - 1_000));
   await type("Label", "Feed store");
@@ -632,7 +633,7 @@ it("tells secrets with one name apart by backend and scope", async () => {
   };
   expect(new Set(shared.secrets!.map(secretKey)).size).toBe(3);
   vi.mocked(api).mockResolvedValue(shared);
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   const removers = () =>
     Array.from(container.querySelectorAll("button")).filter(
       (item) => item.textContent === "Remove...",
@@ -647,7 +648,7 @@ it("tells secrets with one name apart by backend and scope", async () => {
 
 it("returns focus to the Edit button when an edit is cancelled", async () => {
   vi.mocked(api).mockResolvedValue(vault);
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   await click("Edit");
   expect(container.querySelector("form")).not.toBeNull();
   await click("Cancel");
@@ -657,7 +658,7 @@ it("returns focus to the Edit button when an edit is cancelled", async () => {
 it("returns focus to the Edit button after a saved edit", async () => {
   vi.mocked(api).mockResolvedValue(vault);
   vi.mocked(write).mockResolvedValue({});
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   await click("Edit");
   await submit();
   expect(write).toHaveBeenCalled();
@@ -667,7 +668,7 @@ it("returns focus to the Edit button after a saved edit", async () => {
 it("asks for a password again when an edit moves a login to another website", async () => {
   vi.mocked(api).mockResolvedValue(vault);
   vi.mocked(write).mockResolvedValue({});
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
   await click("Edit");
   const optional = "New password (leave blank to keep current)";
   await type("Website address", "https://EXAMPLE.invalid/");
@@ -715,7 +716,7 @@ it("moves focus into the new form across mode switches and returns to that form'
     ],
   };
   vi.mocked(api).mockResolvedValue(withSecret);
-  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
 
   const firstFormInput = () => container.querySelector<HTMLInputElement>("form input")!;
   const edits = () =>

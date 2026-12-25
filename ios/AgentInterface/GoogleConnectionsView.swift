@@ -193,9 +193,9 @@ struct GoogleConnectionSection: View {
           .accessibilityIdentifier("google.connect.\(item.service)")
       }
       if item.status != "not_connected" {
-        Button("Disconnect", role: .destructive) {
+        Button(danger: "Disconnect") {
           Task { if let api = store.api { await model.disconnect(item.service, api: api) } }
-        }.buttonStyle(.borderless).frame(minHeight: 44).disabled(model.busy)
+        }.buttonStyle(.borderless).disabled(model.busy)
           .accessibilityLabel("Disconnect \(item.name)")
           .accessibilityIdentifier("google.disconnect.\(item.service)")
       }
@@ -252,9 +252,9 @@ struct GoogleSetupView: View {
             Text("Current client ID: \(current). Saving a different one disconnects everyone.")
               .font(.footnote).textSelection(.enabled)
           }
-          TextField("Client ID", text: $clientId).textInputAutocapitalization(.never).autocorrectionDisabled()
+          HintField("Client ID", text: $clientId).textInputAutocapitalization(.never).autocorrectionDisabled()
             .accessibilityIdentifier("google.clientId")
-          SecureField("Client secret", text: $clientSecret).accessibilityIdentifier("google.clientSecret")
+          HintField(secure: "Client secret", text: $clientSecret).accessibilityIdentifier("google.clientSecret")
           if let error = model.error { Text(error).foregroundStyle(Palette.danger) }
           Button("Save Google setup") { save() }
             .disabled(model.busy || clientId.trimmingCharacters(in: .whitespaces).isEmpty || clientSecret.isEmpty)
@@ -262,7 +262,7 @@ struct GoogleSetupView: View {
         }
         if model.status?.configured == true {
           Section {
-            Button("Remove Google setup…", role: .destructive) { removing = true }.disabled(model.busy)
+            Button(danger: "Remove Google setup…") { removing = true }.disabled(model.busy)
               .accessibilityIdentifier("google.remove")
               .confirmationDialog("Remove the Google setup? Everyone's Google connections are disconnected.",
                 isPresented: $removing, titleVisibility: .visible) {

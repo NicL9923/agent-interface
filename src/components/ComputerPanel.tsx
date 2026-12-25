@@ -147,7 +147,7 @@ export function ComputerPanel({
       </header>
       <div ref={setLeaseBar} className="shrink-0" />
       <div
-        className="computer-tabs flex shrink-0 items-center gap-1 border-b border-line px-5 phone:px-2.5"
+        className="computer-tabs flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-5 phone:px-2.5"
         role="tablist"
         aria-label="Computer views"
       >

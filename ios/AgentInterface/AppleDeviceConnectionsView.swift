@@ -66,9 +66,9 @@ struct AppleDeviceConnectionsView: View {
     Form {
       Section {
         Label("On this iPhone", systemImage: "iphone").font(.headline)
-        Text("Choose calendars and reminder lists, preview a snapshot, then add it to \(botName)'s draft.").foregroundStyle(.secondary)
+        Text("Choose calendars and reminder lists, preview a snapshot, then add it to \(botName)'s draft.").foregroundStyle(Palette.secondaryText)
         if let time = UserDefaults.standard.object(forKey: sharedKey) as? Date {
-          Text("Last added to draft \(time.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+          Text("Last added to draft \(time.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(Palette.secondaryText)
         }
       } footer: { Text("WildBots cannot read this phone while the app is closed. Nothing is shared until you send the snapshot in your conversation.") }
       Section("Calendar access") {
@@ -117,13 +117,13 @@ struct AppleDeviceConnectionsView: View {
       if let snapshot {
         Section("Review before sharing") {
           Text(snapshot.itemSummary)
-          Text("Refreshed \(AppleSnapshotDates.instantLine(snapshot.capturedAt, zone: TimeZone(identifier: snapshot.timeZone) ?? .current))").font(.caption).foregroundStyle(.secondary)
+          Text("Refreshed \(AppleSnapshotDates.instantLine(snapshot.capturedAt, zone: TimeZone(identifier: snapshot.timeZone) ?? .current))").font(.caption).foregroundStyle(Palette.secondaryText)
           DisclosureGroup("Preview snapshot", isExpanded: $previewExpanded) {
             ForEach(Array(snapshot.events.enumerated()), id: \.offset) { _, event in
-              VStack(alignment: .leading) { Text(event.title); Text(event.calendar).font(.caption).foregroundStyle(.secondary); Text(AppleSnapshotDates.eventLine(event, zone: TimeZone(identifier: snapshot.timeZone) ?? .current)).font(.caption).foregroundStyle(.secondary) }
+              VStack(alignment: .leading) { Text(event.title); Text(event.calendar).font(.caption).foregroundStyle(Palette.secondaryText); Text(AppleSnapshotDates.eventLine(event, zone: TimeZone(identifier: snapshot.timeZone) ?? .current)).font(.caption).foregroundStyle(Palette.secondaryText) }
             }
             ForEach(Array(snapshot.reminders.enumerated()), id: \.offset) { _, reminder in
-              VStack(alignment: .leading) { Text(reminder.title); Text(reminder.list).font(.caption).foregroundStyle(.secondary); Text(AppleSnapshotDates.reminderLine(reminder, zone: TimeZone(identifier: snapshot.timeZone) ?? .current)).font(.caption).foregroundStyle(.secondary) }
+              VStack(alignment: .leading) { Text(reminder.title); Text(reminder.list).font(.caption).foregroundStyle(Palette.secondaryText); Text(AppleSnapshotDates.reminderLine(reminder, zone: TimeZone(identifier: snapshot.timeZone) ?? .current)).font(.caption).foregroundStyle(Palette.secondaryText) }
             }
           }
           Button("Add to \(botName)'s draft…") { confirmShare = true }.disabled(!store.connected || !store.supports(.uploads) || botId.isEmpty)
@@ -161,7 +161,7 @@ struct AppleDeviceConnectionsView: View {
     }
   }
   private func accessLabel(_ status: EKAuthorizationStatus) -> some View {
-    Label(status == .fullAccess ? "Allowed on this iPhone" : status == .denied ? "Permission denied" : status == .restricted ? "Restricted by iOS" : "Not allowed yet", systemImage: status == .fullAccess ? "checkmark.circle" : "lock").font(.footnote).foregroundStyle(.secondary)
+    Label(status == .fullAccess ? "Allowed on this iPhone" : status == .denied ? "Permission denied" : status == .restricted ? "Restricted by iOS" : "Not allowed yet", systemImage: status == .fullAccess ? "checkmark.circle" : "lock").font(.footnote).foregroundStyle(Palette.secondaryText)
   }
   private func membership(_ id: String, calendars: Bool) -> Binding<Bool> {
     Binding(get: { (calendars ? selectedCalendars : selectedLists).contains(id) }, set: { selected in

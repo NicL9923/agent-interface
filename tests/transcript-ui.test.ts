@@ -1491,7 +1491,7 @@ describe("turn work", () => {
       "Working · 1 tool call",
     );
     expect(container.querySelector(".activity-live-tool")?.textContent).toBe(
-      "Action in progress · calendar.create_event",
+      "Action in progress · Calendar create event",
     );
     expect(container.querySelector(".activity-watch")).toBeNull();
   });

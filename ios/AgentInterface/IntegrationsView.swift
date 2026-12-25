@@ -367,6 +367,7 @@ struct IntegrationsView: View {
         google.report = { store.report($0) }
         await loadGoogle()
       }
+      .readsAgainOnReconnect(after: google.error) { await loadGoogle() }
       .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refreshFlow(); await refresh(); await loadGoogle() } } }
       .sheet(item: $browser, onDismiss: { Task { await refreshFlow(); await refresh() } }) { IntegrationSafariView(url: $0.url).ignoresSafeArea() }
       .sheet(item: $editing, onDismiss: { openSignIn() }) { connection in
@@ -387,8 +388,8 @@ struct IntegrationsView: View {
                     ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
                   }
                 }
-                else if field.kind == "secret" { SecureField(field.label, text: fieldBinding(field.key)) }
-                else { TextField(field.label, text: fieldBinding(field.key)).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(field.kind == "url" ? .URL : .default) }
+                else if field.kind == "secret" { HintField(secure: field.label, text: fieldBinding(field.key)) }
+                else { HintField(field.label, text: fieldBinding(field.key)).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(field.kind == "url" ? .URL : .default) }
               }
             } footer: { Text("Credentials stay encrypted in WildBots. Secret fields are cleared after saving.") }
             if let error = model.actionError { Text(error).foregroundStyle(Palette.danger) }
@@ -428,7 +429,7 @@ struct IntegrationsView: View {
       if showsGoogle { GoogleConnectionSection(model: google) }
       if botId == nil {
         Section {
-          Text(IntegrationInput.intro).foregroundStyle(.secondary)
+          Text(IntegrationInput.intro).foregroundStyle(Palette.secondaryText)
           if (store.bootstrap?.bots.count ?? 0) > 1 {
             Picker("Connections for", selection: $selectedProfile) {
               ForEach(store.bootstrap?.bots ?? []) { Text($0.name).tag($0.id) }
@@ -452,7 +453,7 @@ struct IntegrationsView: View {
             }
           }
         }
-        if catalog.connections.isEmpty { Text("No connections are configured for this assistant yet.").foregroundStyle(.secondary) }
+        if catalog.connections.isEmpty { Text("No connections are configured for this assistant yet.").foregroundStyle(Palette.secondaryText) }
         if catalog.canManage {
           Section { Button("Add custom MCP connection", systemImage: "plus") { custom = true } }
         }
@@ -474,9 +475,9 @@ struct IntegrationsView: View {
   private var statusSection: some View {
     Section {
       HStack {
-        Text(catalog?.connectedSummary ?? "Checking connections…").foregroundStyle(.secondary)
+        Text(catalog?.connectedSummary ?? "Checking connections…").foregroundStyle(Palette.secondaryText)
         Spacer()
-        Button(model.loading ? "Refreshing…" : "Refresh status") { Task { await refresh(force: true) } }
+        Button(touch: model.loading ? "Refreshing…" : "Refresh status") { Task { await refresh(force: true) } }
           .disabled(model.loading || model.busy).accessibilityIdentifier("refreshIntegrations")
       }
     }
@@ -530,7 +531,7 @@ struct IntegrationsView: View {
       }
       if connection.actions.disconnect {
         Button(role: .destructive) { disconnecting = connection; showDisconnect = true } label: {
-          Text(connection.removal).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+          Text(connection.removal).modifier(DangerInk()).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }.disabled(model.busy || !canManage || !canWrite(connection.scope))
           .accessibilityIdentifier("integration.disconnect.\(connection.id)")
       }
@@ -551,19 +552,19 @@ struct IntegrationsView: View {
       if value.status == "pending" {
         if safeURL(value.url) != nil { Button("Open sign-in") { openSignIn() }.disabled(model.busy || signingIn) }
         if value.callbackInput == true {
-          TextField("Returned browser address", text: $callback).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+          HintField("Returned browser address", text: $callback).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
           Button("Finish connection") { Task { await finishFlow(cancel: false) } }.disabled(model.busy || callback.isEmpty)
         }
-        Button("Cancel sign-in", role: .destructive) { Task { await finishFlow(cancel: true) } }.disabled(model.busy)
+        Button(danger: "Cancel sign-in") { Task { await finishFlow(cancel: true) } }.disabled(model.busy)
       } else { Button("Dismiss") { flow = nil } }
     }
   }
   private var customForm: some View {
     NavigationStack {
       Form {
-        TextField("Connection name", text: $mcpName).textInputAutocapitalization(.never).autocorrectionDisabled()
-        Text("Use letters, numbers, underscores, or hyphens, up to 80 characters.").font(.caption).foregroundStyle(.secondary)
-        TextField("https://server-address", text: $mcpURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+        HintField("Connection name", text: $mcpName).textInputAutocapitalization(.never).autocorrectionDisabled()
+        Text("Use letters, numbers, underscores, or hyphens, up to 80 characters.").font(.caption).foregroundStyle(Palette.secondaryText)
+        HintField("Server address", hint: "https://server-address", text: $mcpURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
         if !mcpURL.isEmpty && !IntegrationInput.validServerURL(mcpURL) {
           Text("Enter the full server address, starting with https://.").font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("mcpURLError")
         }
@@ -575,16 +576,16 @@ struct IntegrationsView: View {
           if allowOwnerScope { Text("My personal assistants").tag("owner") }
           if catalog?.allowsHousehold == true { Text("Household (all assistants)").tag("household") }
         }
-        if mcpAuth == "bearer" { SecureField("Access token", text: $mcpToken) }
+        if mcpAuth == "bearer" { HintField(secure: "Access token", text: $mcpToken) }
         if mcpAuth == "oauth" {
-          TextField("OAuth scopes (optional)", text: $mcpOAuthScopes)
+          HintField("OAuth scopes (optional)", text: $mcpOAuthScopes)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
         }
         if mcpAuth == "oauth" && catalog?.allowsHousehold == true {
           Section {
-            TextField("Client ID", text: $mcpClientId).textInputAutocapitalization(.never).autocorrectionDisabled()
+            HintField("Client ID", text: $mcpClientId).textInputAutocapitalization(.never).autocorrectionDisabled()
               .accessibilityIdentifier("mcpClientId")
-            SecureField("Client secret", text: $mcpClientSecret).accessibilityIdentifier("mcpClientSecret")
+            HintField(secure: "Client secret", text: $mcpClientSecret).accessibilityIdentifier("mcpClientSecret")
           } header: {
             Text("Client created in advance (optional)")
           } footer: {

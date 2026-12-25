@@ -10,6 +10,18 @@
     { "state": "failed", "label": "Failed", "action": "having trouble" },
     { "state": "interrupted", "label": "Interrupted", "action": "stopped" }
   ],
+  "toolNames": [
+    { "name": "mcp__wildbots__action_confirm", "shown": "Action confirm" },
+    { "name": "mcp__home_tools__list_add", "shown": "List add" },
+    { "name": "mcp_wildbots_list_add", "shown": "List add" },
+    { "name": "wildbots/list_add", "shown": "List add" },
+    { "name": "web_search", "shown": "Web search" },
+    { "name": "Bash", "shown": "Bash" },
+    { "name": "calendar.create_event", "shown": "Calendar create event" },
+    { "name": "Read the gate log", "shown": "Read the gate log" },
+    { "name": "Read gate_log.txt", "shown": "Read gate log.txt" },
+    { "name": "mcp__broken__", "shown": "Mcp broken" }
+  ],
   "modelNames": [
     { "slug": "claude-opus-5-5", "formatted": "Claude Opus 5.5" },
     { "slug": "Claude-Opus-5-5", "formatted": "Claude Opus 5.5" },

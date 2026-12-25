@@ -542,6 +542,7 @@ import XCTest
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 15))
     let field = app.textFields["quickSwitcherField"]
     app.shortcut("k", shows: field)
+    XCTAssertEqual(field.label, "Go to an assistant, group chat or view", "VoiceOver names the field once it holds text too")
     XCTAssertTrue(field.waitForKeyboardFocus(), "The field is ready to type")
     field.typeText("kitch")
     XCTAssertTrue(app.buttons["quickSwitch.kitchen"].waitForExistence(timeout: 5))

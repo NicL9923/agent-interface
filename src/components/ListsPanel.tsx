@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { request } from "../client-api";
+import { takesLostFocus } from "../app/keep-focus";
 import { listFailure } from "../app/list-failure";
 import { useResource } from "../app/use-resource";
 import { routeUrl } from "../shared/api";
@@ -376,6 +377,8 @@ function Row({
     <li className="m-0 flex items-start gap-2 border-b border-line" data-item={item.id}>
       <label className="m-0 flex min-h-[44px] min-w-0 flex-1 cursor-pointer flex-row items-start gap-3 py-2.5">
         <Input
+          // Ticking moves the row to the other half of the list. Focus goes with it.
+          ref={takesLostFocus}
           type="checkbox"
           className="mt-0.5 h-5 w-5 shrink-0 accent-brand"
           checked={checked}
@@ -442,6 +445,7 @@ function AddItem({
       }}
     >
       <Input
+        ref={takesLostFocus}
         className="min-h-[44px] min-w-[min(100%,12rem)] flex-1"
         aria-label={`Add an item to ${list.name}`}
         placeholder="Add an item"

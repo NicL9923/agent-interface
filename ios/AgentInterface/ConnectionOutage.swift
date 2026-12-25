@@ -83,6 +83,8 @@ struct Outage: Equatable {
       if now - held.shownAt < Self.minimumShown { timed?.phase = .lingering } else { timed = nil }
     }
   }
+  /// Drops a loss that no longer matters, without counting a recovery: nothing came back.
+  mutating func drop() { timed = nil }
   /// When the next step falls due, or nil when nothing waits on the clock.
   var deadline: Instant? {
     guard let held = timed else { return nil }

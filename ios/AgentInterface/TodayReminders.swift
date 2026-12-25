@@ -142,8 +142,8 @@ struct TodayRemindersSection: View {
   }
 
   private var undoButton: some View {
-    Button("Undo") { Task { await model.restore(store) } }
-      .buttonStyle(.borderless).frame(minHeight: 44).disabled(model.busy).accessibilityIdentifier("reminderUndo")
+    Button(touch: "Undo") { Task { await model.restore(store) } }
+      .buttonStyle(.borderless).disabled(model.busy).accessibilityIdentifier("reminderUndo")
   }
 
   private func row(_ reminder: Reminder, you: String) -> some View {
@@ -170,7 +170,7 @@ struct TodayRemindersSection: View {
       } label: { label("Snooze") }
         .accessibilityLabel("Snooze: \(reminder.text)")
     }
-    Button(role: .destructive) { Task { await model.finish(store, reminder, cancel: true) } } label: { label("Cancel") }
+    Button(role: .destructive) { Task { await model.finish(store, reminder, cancel: true) } } label: { label("Cancel").modifier(DangerInk()) }
       .accessibilityLabel("Cancel reminder: \(reminder.text)")
   }
   /// A 44-point target, as every phone control.
@@ -193,7 +193,7 @@ struct NewReminderForm: View {
     NavigationStack {
       Form {
         if let error = model.error { ErrorBanner(message: error) }
-        TextField("Remind about", text: $text, axis: .vertical).lineLimit(1...6)
+        HintField("Remind about", text: $text, axis: .vertical).lineLimit(1...6)
           .accessibilityIdentifier("reminderText")
         DatePicker("Date and time", selection: $date, in: Date()..., displayedComponents: [.date, .hourAndMinute])
           .accessibilityIdentifier("reminderDate")
@@ -203,7 +203,7 @@ struct NewReminderForm: View {
           }.accessibilityIdentifier("reminderRecipient")
         }
         if trimmed.utf16.count > ReminderRules.textMax {
-          Text("Use up to \(ReminderRules.textMax) characters.").foregroundStyle(.secondary)
+          Text("Use up to \(ReminderRules.textMax) characters.").foregroundStyle(Palette.secondaryText)
         }
       }
       .disabled(model.busy).navigationTitle("New reminder").navigationBarTitleDisplayMode(.inline)

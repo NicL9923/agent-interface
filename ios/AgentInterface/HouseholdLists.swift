@@ -250,7 +250,7 @@ struct HouseholdListsView: View {
         items(list)
       } else if model.lists != nil {
         Text("No lists yet.").foregroundStyle(Palette.muted).listRowBackground(Color.clear)
-      } else if model.error == nil {
+      } else if model.error == nil && !store.sessionExpired {
         ProgressView("Loading lists…").frame(maxWidth: .infinity).listRowBackground(Color.clear)
       }
     }
@@ -258,7 +258,7 @@ struct HouseholdListsView: View {
     .navigationTitle("Lists").navigationBarTitleDisplayMode(.inline)
     .safeAreaInset(edge: .bottom) { undoBar }
     .alert("New list", isPresented: $naming) {
-      TextField("Name", text: $name)
+      HintField("Name", text: $name)
       Button("Cancel", role: .cancel) {}
       Button("Create") { let wanted = Utf16Limit.clip(name, to: ListRules.nameMax); Task { await model.create(store, wanted) } }
     }
@@ -272,9 +272,9 @@ struct HouseholdListsView: View {
     let checked = list.items.filter { $0.checked != nil }.sorted { ($0.checked?.at ?? "") > ($1.checked?.at ?? "") }
     Section {
       HStack {
-        TextField("Add an item", text: $text).focused($typing).submitLabel(.done).onSubmit { add() }
+        HintField("Add an item", text: $text).focused($typing).submitLabel(.done).onSubmit { add() }
           .frame(minHeight: 44).accessibilityIdentifier("newListItem")
-        Button("Add") { add() }.buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
+        Button(touch: "Add") { add() }.buttonStyle(.borderless)
           .disabled(model.adding || trimmed.isEmpty || trimmed.utf16.count > ListRules.textMax)
           .accessibilityIdentifier("addListItem")
       }
@@ -296,7 +296,7 @@ struct HouseholdListsView: View {
       }.listRowBackground(Palette.raised(scheme))
     }
     Section {
-      Button("Delete list", role: .destructive) { Task { await model.deleteList(store) } }
+      Button(danger: "Delete list") { Task { await model.deleteList(store) } }
         .frame(minHeight: 44).accessibilityIdentifier("deleteList")
     }.listRowBackground(Palette.raised(scheme))
   }
@@ -333,7 +333,7 @@ struct HouseholdListsView: View {
     }
   }
   private var undoButton: some View {
-    Button("Undo") { Task { await model.restore(store) } }.frame(minHeight: 44).accessibilityIdentifier("listUndo")
+    Button(touch: "Undo") { Task { await model.restore(store) } }.accessibilityIdentifier("listUndo")
   }
 
   private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -364,7 +364,7 @@ struct SaveToListButton: View {
         .confirmationDialog("Save to a list everyone in your household sees", isPresented: $choosing, titleVisibility: .visible) {
           ForEach(lists) { list in Button(list.name) { Task { await save(list) } } }
         }
-      if let result { Text(result).font(.footnote).foregroundStyle(.secondary) }
+      if let result { Text(result).font(.footnote).foregroundStyle(Palette.secondaryText) }
       if let error { ErrorBanner(message: error) }
     }
   }

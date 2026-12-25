@@ -53,9 +53,9 @@ it("lists the running turn's tools with their outcomes for screen readers", asyn
   expect(
     [...tape.querySelectorAll("li")].map((item) => [item.className, item.textContent]),
   ).toEqual([
-    ["work-tape-step is-completed", "web_search, done"],
-    ["work-tape-step is-failed", "terminal, failed"],
-    ["work-tape-step is-running", "browser_navigate, running"],
+    ["work-tape-step is-completed", "Web search, done"],
+    ["work-tape-step is-failed", "Terminal, failed"],
+    ["work-tape-step is-running", "Browser navigate, running"],
   ]);
   await mount.render(createElement(WorkTape, { calls: [] }));
   expect(mount.container.querySelector(".work-tape")).toBeNull();
@@ -74,7 +74,7 @@ it("renders interactive step buttons that notify onSelect and folds steps past 1
     ...mount.container.querySelectorAll<HTMLButtonElement>("button.work-tape-button"),
   ];
   expect(buttons).toHaveLength(12);
-  expect(buttons.at(-1)?.getAttribute("aria-label")).toBe("terminal, running");
+  expect(buttons.at(-1)?.getAttribute("aria-label")).toBe("Terminal, running");
   await act(async () => buttons.at(-1)!.click());
   expect(onSelect).toHaveBeenCalledWith("call-14");
 });
@@ -161,7 +161,7 @@ describe("WorkTape step inspection in Conversation", () => {
       expect(detail.open).toBe(false);
 
       const stepButton = mount.container.querySelector<HTMLButtonElement>(
-        'button.work-tape-button[aria-label="web_search, running"]',
+        'button.work-tape-button[aria-label="Web search, running"]',
       )!;
       expect(stepButton).not.toBeNull();
       // Under stubMatchMedia(false), reduced motion is enabled by default so scroll uses "auto".
@@ -211,7 +211,7 @@ describe("WorkTape step inspection in Conversation", () => {
     expect(toolCalls.open).toBe(false);
 
     const stepButton = mount.container.querySelector<HTMLButtonElement>(
-      'button.work-tape-button[aria-label="terminal, running"]',
+      'button.work-tape-button[aria-label="Terminal, running"]',
     )!;
     await act(async () => stepButton.click());
 

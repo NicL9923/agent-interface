@@ -83,6 +83,77 @@ it("flattens a search snippet, and escaped line breaks become spaces", () => {
   expect(snippetPlain("Shift with a >>> 2 <<< b")).toBe("Shift with a >>> 2 <<< b");
 });
 
+it("shows the words on a reply card, not its JSON, wherever the snippet cuts it", () => {
+  const card = `{"version":1,"cards":[{"id":"vet","type":"event","title":"Vet visit","start":"2027-01-09T10:00:00-06:00","location":"Barn","description":"Yearly \\"shots\\"."}]}`;
+  expect(snippetPlain(`Here you go.\n\n\`\`\`agent-ui\n${card}\n\`\`\`\n\nAll set.`)).toBe(
+    'Here you go. Vet visit · Barn · Yearly "shots". All set.',
+  );
+  // Cut inside a time, and inside the last title.
+  expect(
+    snippetPlain(
+      `…09T10:00:00-06:00","location":"Barn","description":"Yearly shots."},{"id":"reply","type":"email","title":"Reply to S…`,
+    ),
+  ).toBe("Barn · Yearly shots. · Reply to S…");
+  expect(snippetPlain(`…meet at the barn"},{"id":"b","text":"Scrub the trough"}`)).toBe(
+    "…meet at the barn Scrub the trough",
+  );
+  // A long value leaves room for one key, or for none that holds words.
+  expect(snippetPlain(`…Appointment","body":"Hi, can we move the checkup to next Tuesday…`)).toBe(
+    "…Appointment Hi, can we move the checkup to next Tuesday…",
+  );
+  expect(snippetPlain(`…09T10:00:00-06:00","description":"Yearly shots at the barn…`)).toBe(
+    "Yearly shots at the barn…",
+  );
+  expect(
+    snippetPlain(`…shots at the barn."},{"id":"vet","type":"event","start":"2027-01-09T…`),
+  ).toBe("…shots at the barn.");
+  expect(snippetPlain(`…","id":"vet","type":"event","start":"2027-01-09T…`)).toBe("…");
+  expect(snippetPlain(`${`\`\`\`agent-ui\n${card}\n\`\`\``}\n\nRun \`git pull\` after.`)).toBe(
+    'Vet visit · Barn · Yearly "shots". Run git pull after.',
+  );
+  // Cut only at the end, before any words.
+  expect(
+    snippetPlain(
+      '```agent-ui\n{"version":1,"cards":[{"id":"vet","type":"event","start":"2027-01-09T…',
+    ),
+  ).toBe("…");
+  expect(snippetPlain('…","id":"city","kind":"text","placeholder":"Austin","required":true…')).toBe(
+    "Austin",
+  );
+  expect(
+    snippetPlain('…","id":"trip","type":"form","submitLabel":"Send answers","fields":[…'),
+  ).toBe("Send answers");
+  expect(snippetPlain('…true,"help":"The day you prefer for the barn…')).toBe(
+    "The day you prefer for the barn…",
+  );
+  expect(snippetPlain('…},{"id":"vet","title":"Vet visit"}')).toBe("Vet visit");
+  expect(snippetPlain('…1,"help":"The day you prefer…')).toBe("The day you prefer…");
+  expect(snippetPlain('…,"title":"Vet visit"}')).toBe("Vet visit");
+  expect(snippetPlain('…{"title":"Vet visit"}')).toBe("Vet visit");
+  expect(snippetPlain('…,"required":true}]}\n```')).toBe("…");
+  // Cut inside a key.
+  expect(
+    snippetPlain('…version":1,"cards":[{"id":"vet","type":"event","start":"2027-01-09T…'),
+  ).toBe("…");
+  expect(snippetPlain('…itle":"Vet visit","location":"Barn","start":"2027-01-09T…')).toBe(
+    "…Vet visit Barn",
+  );
+  expect(snippetPlain('…cards":[{"title":"Vet visit…')).toBe("Vet visit…");
+  expect(snippetPlain('…items":[{"text":"Buy hay…')).toBe("Buy hay…");
+  expect(snippetPlain('…cards":[{"id":"vet…')).toBe("…");
+  expect(snippetPlain('…:"Preferred day","help":"Pick one"}')).toBe("…Preferred day Pick one");
+  // JSON that is not a card, and a sentence that only quotes one key, stay as written.
+  const quoting = 'She wrote "done", "text": "call the vet" in her notes.';
+  expect(snippetPlain(quoting)).toBe(quoting);
+  const counting = 'In step 1, "label": "Name" is optional.';
+  expect(snippetPlain(counting)).toBe(counting);
+  const plain = `{"port": 4310, "host": "localhost"}`;
+  expect(snippetPlain(plain)).toBe(plain);
+  expect(snippetPlain(`Set "title": "Barn" in the file`)).toBe(`Set "title": "Barn" in the file`);
+  const other = `{"id": 7, "type": "horse"}`;
+  expect(snippetPlain(other)).toBe(other);
+});
+
 /** The parser reads at most this many characters of any input (READ_CHARS times two in plain-text.ts). */
 const WINDOW = 2000;
 

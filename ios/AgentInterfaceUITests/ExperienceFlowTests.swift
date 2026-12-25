@@ -55,7 +55,7 @@ import XCTest
     attach("Native interactive checklist", of: app)
     app.openAssistantSettings("Ranch hand"); tab("Memory", app: app)
     XCTAssertTrue(app.staticTexts["What this assistant remembers"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Assistant: default")).firstMatch.exists)
+    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Assistant: Ranch hand")).firstMatch.exists)
     app.buttons["memoryForget.memory.1"].tap(); app.buttons["Forget entry"].tapWhenReady()
     XCTAssertTrue(app.staticTexts["Saved."].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Nothing saved here yet. Add a fact you want this profile to remember."].exists)
@@ -200,6 +200,10 @@ import XCTest
     app.buttons["clearTaskFollowUp"].tapWhenReady()
     XCTAssertTrue(followUp.wait(until: "label == %@", "Set follow-up"))
     let done = app.buttons["completeTask.tracked-1"]
+    for (button, name) in [(done, "Mark done"), (followUp, "Set follow-up"), (app.buttons["taskMore.tracked-1"], "More")] {
+      XCTAssertTrue(button.waitForFrame())
+      assertTouchTarget(button, name)
+    }
     done.tapWhenReady()
     XCTAssertTrue(done.waitForNonExistence(timeout: 10))
     app.buttons["undoToastAction"].tapWhenReady()

@@ -82,7 +82,7 @@ it("preserves another document's draft and original revision when saving profile
       ],
     })
     .mockRejectedValueOnce(new ApiError("Memory changed. Reload before saving.", 409));
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   const fields = container.querySelectorAll<HTMLTextAreaElement>("textarea");
   await typeInto(fields[0], "Changed first");
   await typeInto(fields[1], "My unsaved second edit");
@@ -162,14 +162,14 @@ it("counts Unicode scalars and known separator overhead without guessing unknown
 });
 it("does not announce a save on the first profile read", async () => {
   vi.mocked(api).mockResolvedValue(memoryForEditing());
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   expect(container.textContent).not.toContain("Saved in WildBots.");
   expect(container.textContent).toContain("About this profile");
 });
 it("keeps a filtered editor through replacement, blank input, focus changes and conflict", async () => {
   vi.mocked(api).mockResolvedValue(memoryForEditing());
   vi.mocked(write).mockRejectedValueOnce(new ApiError("A newer revision exists.", 409));
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   const filter = container.querySelector<HTMLInputElement>("input[type=search]")!;
   await typeInto(filter, "FIRST");
   const section = container.querySelector(".memory-document")!;
@@ -189,6 +189,7 @@ it("keeps a filtered editor through replacement, blank input, focus changes and 
   await click("Discard edits", section);
   expect(container.querySelector("textarea")).toBeNull();
   expect(container.textContent).toContain("No saved memories match");
+  expect(container.textContent).toContain("Assistant: Ranch Hand");
   await click("Clear filter");
   expect(document.activeElement).toBe(filter);
   expect(container.querySelectorAll("textarea")).toHaveLength(2);
@@ -203,7 +204,7 @@ it("keeps conflicted drafts selectable, confirms reload and preserves them if th
   vi.mocked(write).mockRejectedValueOnce(
     new ApiError("The server is being upgraded. Memory edits are paused.", 409),
   );
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   await typeInto(container.querySelector<HTMLTextAreaElement>("textarea")!, "Keep my draft");
   await click("Save memories", container.querySelector(".memory-document")!);
   const field = container.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -229,7 +230,7 @@ it("keeps conflicted drafts selectable, confirms reload and preserves them if th
 it("keeps the conflict explained after discarding the edited text", async () => {
   vi.mocked(api).mockResolvedValue(memoryForEditing());
   vi.mocked(write).mockRejectedValueOnce(new ApiError("Reload the newer profile memory.", 409));
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   await typeInto(container.querySelector<HTMLTextAreaElement>("textarea")!, "Edited");
   await click("Save memories", container.querySelector(".memory-document")!);
   await click("Discard edits");
@@ -245,7 +246,7 @@ it("blocks reload during a document write and restores it when the write settles
     finish = resolve;
   });
   vi.mocked(write).mockReturnValueOnce(pending);
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   await typeInto(container.querySelector<HTMLTextAreaElement>("textarea")!, "Edited");
   await click("Save memories", container.querySelector(".memory-document")!);
   const reload = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
@@ -272,7 +273,7 @@ it("accepts server normalization even when the saved document revision is unchan
   const memory = memoryForEditing();
   vi.mocked(api).mockResolvedValue(memory);
   vi.mocked(write).mockResolvedValue(memory);
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   await typeInto(container.querySelector<HTMLTextAreaElement>("textarea")!, " First ");
   await click("Save memories", container.querySelector(".memory-document")!);
   expect(container.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("First");
@@ -292,7 +293,7 @@ it.each(["saved", "failed"] as const)(
         fail = reject;
       }),
     );
-    await render(createElement(MemoryPanel, { botId: "ranch" }));
+    await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
     await typeInto(container.querySelector<HTMLTextAreaElement>("textarea")!, "Edited first");
     await click("Save memories", container.querySelector(".memory-document")!);
     const other = container.querySelectorAll<HTMLTextAreaElement>("textarea")[1];
@@ -319,7 +320,7 @@ it.each(["saved", "failed"] as const)(
 );
 it("keeps keyboard focus visible at the Memory heading after a clean reload", async () => {
   vi.mocked(api).mockResolvedValue(memoryForEditing());
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   const reload = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
     (button) => button.textContent === "Reload profile memory",
   )!;
@@ -329,7 +330,7 @@ it("keeps keyboard focus visible at the Memory heading after a clean reload", as
 });
 it("moves keyboard focus to a newly added memory above its Add button", async () => {
   vi.mocked(api).mockResolvedValue(memoryForEditing());
-  await render(createElement(MemoryPanel, { botId: "ranch" }));
+  await render(createElement(MemoryPanel, { name: "Ranch Hand", botId: "ranch" }));
   const section = container.querySelector('.memory-document[data-memory-target="memory"]')!;
   await click("Add memory", section);
   expect(document.activeElement).toBe(section.querySelectorAll("textarea")[1]);

@@ -315,7 +315,7 @@ private struct ActivityGroupDisclosure: View {
     }
   }
   private func activityTitle(_ message: Message) -> String {
-    let title = message.presentationOrigin?.title ?? message.toolName ?? message.activityGroup
+    let title = message.presentationOrigin?.title ?? message.toolName.map(WorkTape.toolTitle) ?? message.activityGroup
     let time = message.createdAt.map { When.format($0, inline: true) } ?? ""
     return time.isEmpty ? title : "\(title) · \(time)"
   }
@@ -609,24 +609,30 @@ struct TranscriptDisclosureStyle: DisclosureGroupStyle {
     let configuration: DisclosureGroupStyleConfiguration
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.disclosureIdentifier) private var identifier
+    @Environment(\.disclosureNested) private var nested
+    /// How far a row's 44 points reach past its place in the text. Open and nested rows sit 8 points from the
+    /// next one, so each takes half that gap and they never cover each other.
+    private var reachUp: CGFloat { nested ? 4 : 9 }
+    private var reachDown: CGFloat { nested || configuration.isExpanded ? 4 : 9 }
     var body: some View {
       VStack(alignment: .leading, spacing: 8) {
         Button {
           withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { configuration.isExpanded.toggle() }
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Palette.secondaryText)
               .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0)).accessibilityHidden(true)
             configuration.label.frame(maxWidth: .infinity, alignment: .leading)
-          }.padding(.vertical, 4).contentShape(Rectangle())
+          }.padding(.vertical, 13).contentShape(Rectangle())
         }.buttonStyle(.plain)
+          .padding(.top, -reachUp).padding(.bottom, -reachDown)
           .accessibilityIdentifier(identifier ?? "")
           .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
           .accessibilityHint(configuration.isExpanded ? "Hides the details" : "Shows the details")
         if configuration.isExpanded {
           // A disclosure's content starts again from the system style, so nested ones are styled here.
           configuration.content.padding(.leading, 18).frame(maxWidth: .infinity, alignment: .leading)
-            .environment(\.disclosureIdentifier, nil).disclosureGroupStyle(TranscriptDisclosureStyle())
+            .environment(\.disclosureIdentifier, nil).environment(\.disclosureNested, true).disclosureGroupStyle(TranscriptDisclosureStyle())
         }
       }
     }
@@ -738,11 +744,17 @@ struct ConversationContextSummary: Equatable {
 }
 
 private struct DisclosureIdentifierKey: EnvironmentKey { static let defaultValue: String? = nil }
+private struct DisclosureNestedKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
   /// The identifier a transcript disclosure gives its toggle, and not the rows inside it.
   var disclosureIdentifier: String? {
     get { self[DisclosureIdentifierKey.self] }
     set { self[DisclosureIdentifierKey.self] = newValue }
+  }
+  /// Whether a transcript disclosure lies inside another.
+  var disclosureNested: Bool {
+    get { self[DisclosureNestedKey.self] }
+    set { self[DisclosureNestedKey.self] = newValue }
   }
 }
 extension View {

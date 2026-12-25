@@ -64,19 +64,25 @@ struct WatchHomeView: View {
           }
           .id(snapshot.generatedAt)
         } else {
-          VStack(spacing: 10) {
-            Image(systemName: "bubble.left.and.bubble.right")
-              .font(.title2)
-              .foregroundStyle(.teal)
-            Text("Open WildBots on iPhone")
-              .font(.headline)
-              .multilineTextAlignment(.center)
-            Text("Sign in on iPhone to see assistants and queue drafts from your wrist.")
-              .font(.caption2)
-              .foregroundStyle(.secondary)
-              .multilineTextAlignment(.center)
+          // Scrolls, so large text is never cut off.
+          ScrollView {
+            VStack(spacing: 10) {
+              Image(systemName: "bubble.left.and.bubble.right")
+                .font(.title2)
+                .foregroundStyle(.teal)
+                .accessibilityHidden(true)
+              Text(session.snapshot == nil ? "Open WildBots on iPhone" : "No assistants yet")
+                .font(.headline)
+              Text(session.snapshot == nil
+                ? "Sign in on iPhone to see assistants and queue drafts from your wrist."
+                : "Create an assistant on iPhone to see it here.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding()
           }
-          .padding()
         }
       }
       .navigationTitle("WildBots")
@@ -105,13 +111,19 @@ struct WatchHomeView: View {
     }
   }
 
+  // Button labels set their own color: watchOS draws white on teal at 1.9:1 and red on dark red at 3.3:1.
   private func assistantRow(_ assistant: WidgetSnapshot.Assistant, snapshot: WidgetSnapshot) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        Text(assistant.name).font(.headline).lineLimit(1)
-        Spacer()
-        if let status = assistant.status {
-          Text(status).font(.caption2).foregroundStyle(color(assistant.standing))
+      // The status drops below a name that would otherwise be cut short beside it.
+      ViewThatFits(in: .horizontal) {
+        HStack {
+          Text(assistant.name).font(.headline).lineLimit(1)
+          Spacer()
+          status(assistant).lineLimit(1)
+        }
+        VStack(alignment: .leading, spacing: 2) {
+          Text(assistant.name).font(.headline).lineLimit(2)
+          status(assistant)
         }
       }
       if let request = assistant.declinable {
@@ -121,18 +133,14 @@ struct WatchHomeView: View {
         Text(preview).font(.caption2).foregroundStyle(.secondary).lineLimit(2).privacySensitive()
       }
       if assistant.needsAttention {
-        HStack(spacing: 6) {
-          Button("Review") { session.review(assistant) }
-            .buttonStyle(.borderedProminent)
-            .tint(.teal)
-          if assistant.declinable != nil {
-            Button("Decline", role: .destructive) { declining = assistant }
-              .buttonStyle(.bordered)
-          }
+        // Side by side while both words fit.
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 6) { reviewButtons(assistant) }
+          VStack(spacing: 6) { reviewButtons(assistant) }
         }
         .font(.caption2)
       } else if assistant.isWorking, let runId = assistant.runId, !runId.isEmpty {
-        Button("Stop", role: .destructive) { session.stop(assistant, runId: runId) }
+        Button(role: .destructive) { session.stop(assistant, runId: runId) } label: { Text("Stop").foregroundStyle(.white) }
           .buttonStyle(.bordered)
           .font(.caption2)
       } else if assistant.standing != .quiet && assistant.standing != .working {
@@ -142,6 +150,22 @@ struct WatchHomeView: View {
       }
     }
     .padding(.vertical, 2)
+  }
+
+  @ViewBuilder private func reviewButtons(_ assistant: WidgetSnapshot.Assistant) -> some View {
+    Button { session.review(assistant) } label: { Text("Review").foregroundStyle(.black) }
+      .buttonStyle(.borderedProminent)
+      .tint(.teal)
+    if assistant.declinable != nil {
+      Button(role: .destructive) { declining = assistant } label: { Text("Decline").foregroundStyle(.white) }
+        .buttonStyle(.bordered)
+    }
+  }
+
+  @ViewBuilder private func status(_ assistant: WidgetSnapshot.Assistant) -> some View {
+    if let status = assistant.status {
+      Text(status).font(.caption2).foregroundStyle(color(assistant.standing))
+    }
   }
 
   private func color(_ standing: WidgetSnapshot.Standing) -> Color {
@@ -155,7 +179,7 @@ struct WatchHomeView: View {
 
   private func pinnedRow(_ assistant: WidgetSnapshot.Assistant) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(assistant.name).font(.headline).lineLimit(1)
+      Text(assistant.name).font(.headline).lineLimit(2)
       TextFieldLink(prompt: Text("Draft for \(assistant.name)")) {
         Label("Dictate draft", systemImage: "mic.fill")
           .font(.caption2)

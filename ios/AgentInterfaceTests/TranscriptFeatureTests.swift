@@ -352,7 +352,7 @@ import XCTest
       Message(id: "r-inflight", role: "assistant", text: "", reasoning: "First thought.\n\n  Need a fresh forecast.  \n")]
     let turn = conversation(messages, .working).presentationTurns.last
     let live = LiveWork(turn: turn, toolCalls: [ToolCall(id: "done", name: "read", status: "completed"), ToolCall(id: "c", name: "web_search", status: "running")])
-    XCTAssertEqual(live.receipt, "Action in progress · web_search")
+    XCTAssertEqual(live.receipt, "Action in progress · Web search")
     XCTAssertEqual(live.reasoning, "Need a fresh forecast.")
     XCTAssertNil(LiveWork(turn: turn, toolCalls: [ToolCall(id: "done", name: "read", status: "completed")]).receipt)
   }

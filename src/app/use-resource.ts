@@ -7,7 +7,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { api, pollWhileVisible } from "../client-api";
+import { api, connectionLost, onAppBack, pollWhileVisible } from "../client-api";
 
 export type ResourceOptions<T> = {
   /** Extra values that restart the load. The data stays while the new load runs. */
@@ -50,7 +50,8 @@ export type Resource<T> = {
  * Loads a GET path and keeps its result, error and loading state. Each load aborts the one
  * before it, and nothing from an old path, an unmounted component or a dropped load is stored.
  * A null path has nothing to load and no data, and a reload kept from an older path does nothing.
- * Quiet refreshes (poll, wake) never stack and never raise `loading`.
+ * Quiet refreshes (poll, wake) never stack and never raise `loading`. A load that could not reach the
+ * app runs again, quietly, once the app answers anything.
  */
 const EMPTY_DEPS: readonly unknown[] = [];
 
@@ -90,6 +91,7 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
   const latest = useRef(options);
   const inflight = useRef<AbortController | undefined>(undefined);
   const mounted = useRef(true);
+  const unreached = useRef(false);
   // The path whose data this hook holds. A reload kept from a render for another path does nothing.
   const shownPath = useRef(path);
   useInsertionEffect(() => {
@@ -122,6 +124,7 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
       }
       inflight.current?.abort();
       const controller = (inflight.current = new AbortController());
+      unreached.current = false;
       if (markLoading) {
         setLoading(true);
         setError("");
@@ -138,6 +141,7 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
         setError("");
       } catch (cause) {
         if (controller.signal.aborted) return;
+        unreached.current = connectionLost(cause);
         setError(latest.current.errorMessage?.(cause) ?? (cause as Error).message);
       } finally {
         if (inflight.current === controller) {
@@ -169,7 +173,11 @@ export function useResource<T>(path: string | null, options: ResourceOptions<T> 
     if (!active) return;
     void load(false, false);
     const quiet = () => void load(true, false);
-    const stops: (() => void)[] = [];
+    const stops = [
+      onAppBack(() => {
+        if (unreached.current) quiet();
+      }),
+    ];
     if (wake) {
       const woken = () => {
         if (document.visibilityState !== "hidden") quiet();

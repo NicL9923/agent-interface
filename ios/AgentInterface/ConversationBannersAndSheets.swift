@@ -43,7 +43,7 @@ extension ConversationView {
     // until it reloads; the runtime itself is reachable, so the reconnect card would mislead.
     if let date = store.offlineSavedAt, store.householdConnected, !reachability.offline {
       Text("Saved on this device \(date.formatted(date: .abbreviated, time: .shortened)). Reloading this chat…")
-        .font(.caption).foregroundStyle(.secondary).padding(8).accessibilityIdentifier("chatSavedCopy")
+        .font(.caption).foregroundStyle(Palette.secondaryText).padding(8).accessibilityIdentifier("chatSavedCopy")
     }
     // A failed poll waits with the connection notice and gives way to it; see `chatErrorShown`.
     if let error = store.chatErrorBanner {
@@ -61,7 +61,7 @@ extension ConversationView {
     let current = findHits?.query == findQuery ? findHits : nil
     return VStack(spacing: 0) {
       if let current, current.failed || current.partial {
-        Text("Older matches may be missing.").font(.caption).foregroundStyle(.secondary)
+        Text("Older matches may be missing.").font(.caption).foregroundStyle(Palette.secondaryText)
       }
       findControls(position: position, count: matches.count, current: current)
     }
@@ -69,7 +69,7 @@ extension ConversationView {
 
   private func findControls(position: Int?, count: Int, current: FindHits?) -> some View {
     HStack {
-      TextField("Find in chat", text: $findQuery).textFieldStyle(.roundedBorder).submitLabel(.search)
+      HintField("Find in chat", text: $findQuery).textFieldStyle(.roundedBorder).submitLabel(.search)
         .onSubmit { find(1) }
         .accessibilityIdentifier("findConversation").focused($findFocused)
       Text(FindMatches.status(position: position, count: count)).font(.caption).monospacedDigit()
@@ -275,14 +275,13 @@ struct AttentionView: View {
         }
       }
       if options.isEmpty || answers.writing.contains(question.id) {
-        TextField(question.prompt, text: Binding(get: { answers.text[question.id] ?? "" }, set: { answers.text[question.id] = $0 }),
-          prompt: Text("Your answer").foregroundStyle(Palette.muted), axis: .vertical)
+        HintField(options.isEmpty ? question.prompt : "Your answer: \(question.prompt)", hint: "Your answer",
+          text: Binding(get: { answers.text[question.id] ?? "" }, set: { answers.text[question.id] = $0 }), axis: .vertical)
           .textFieldStyle(.plain).labelsHidden().focused($focusedQuestion, equals: question.id)
           .lineLimit(2...5)
           .padding(12).frame(minHeight: 44)
           .background(Palette.surface(scheme), in: RoundedRectangle(cornerRadius: 10))
           .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(focusedQuestion == question.id ? Palette.accent : Palette.line))
-          .accessibilityLabel(options.isEmpty ? question.prompt : "Your answer: \(question.prompt)")
           .accessibilityIdentifier("questionAnswer-\(question.id)")
       }
     }

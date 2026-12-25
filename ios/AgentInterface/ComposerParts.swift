@@ -90,11 +90,16 @@ struct ComposerTextView: UIViewRepresentable {
   var onPasteLongText: (String) -> Void = { _ in }
   var maximumLines = 6
 
+  /// The message's font at SwiftUI's own text size. A font that adjusts itself changes only after SwiftUI has
+  /// measured the box, which then keeps the height of the old size.
+  static func font(at size: DynamicTypeSize) -> UIFont {
+    .preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size)))
+  }
+
   func makeUIView(context: Context) -> ComposerUITextView {
     let view = ComposerUITextView()
     view.delegate = context.coordinator
-    view.font = .preferredFont(forTextStyle: .body)
-    view.adjustsFontForContentSizeCategory = true
+    view.font = Self.font(at: context.environment.dynamicTypeSize)
     view.backgroundColor = .clear
     view.textContainerInset = Self.contentInsets
     view.textContainer.lineFragmentPadding = 0
@@ -108,6 +113,8 @@ struct ComposerTextView: UIViewRepresentable {
   }
   func updateUIView(_ view: ComposerUITextView, context: Context) {
     context.coordinator.parent = self
+    let font = Self.font(at: context.environment.dynamicTypeSize)
+    if view.font != font { view.font = font }
     // Replacing the text mid-composition would drop the characters being composed.
     if view.text != text && view.markedTextRange == nil { view.text = text }
     if view.isEditable != editable { view.isEditable = editable }
@@ -144,7 +151,10 @@ struct ComposerTextView: UIViewRepresentable {
   /// A single line at rest; multiline drafts grow until they need to scroll.
   func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerUITextView, context: Context) -> CGSize? {
     guard let width = proposal.width, width > 0 else { return nil }
-    let line = uiView.font?.lineHeight ?? 22
+    // SwiftUI can measure before it updates the view.
+    let font = Self.font(at: context.environment.dynamicTypeSize)
+    if uiView.font != font { uiView.font = font }
+    let line = font.lineHeight
     let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
     return CGSize(width: width, height: Self.fittedHeight(fitted: fitted, line: line, maximumLines: maximumLines))
   }
@@ -305,7 +315,7 @@ struct DraftAttachmentChip: View {
       }.accessibilityLabel("Preview \(file.name)")
       VStack(alignment: .leading, spacing: 2) {
         Text(file.name).lineLimit(1)
-        Text(attachmentMeta(name: file.name, mime: file.mime, size: file.size)).font(.caption2).foregroundStyle(.secondary)
+        Text(attachmentMeta(name: file.name, mime: file.mime, size: file.size)).font(.caption2).foregroundStyle(Palette.secondaryText)
       }.frame(maxWidth: 160, alignment: .leading)
       Button {
         var next = store.draft
@@ -329,7 +339,7 @@ private struct UploadChip: View {
       thumbnail.frame(width: 40, height: 40)
       VStack(alignment: .leading, spacing: 2) {
         Text(upload.name).lineLimit(1)
-        Text(upload.caption).font(.caption2).foregroundStyle(failed ? Palette.danger : .secondary)
+        Text(upload.caption).font(.caption2).foregroundStyle(failed ? Palette.danger : Palette.secondaryText)
       }.frame(maxWidth: 160, alignment: .leading)
       if failed {
         Button { Task { await store.uploads.retry(upload.id) } } label: {

@@ -25,13 +25,16 @@ extension AppStore {
   func updateOutages() {
     let now = now()
     var app = appOutage, chat = chatOutage
-    app.update(down: householdDown, definite: householdDownForCertain, at: now)
+    if !sessionExpired { app.update(down: householdDown, definite: householdDownForCertain, at: now) }
     app.advance(to: now)
     // The chat's own loss is timed only while that chat is on screen. Leaving it is not its end, and
     // coming back to it starts its grace period again.
     let onScreen = followedBotId
-    chat.update(down: onScreen != nil && readFailedFor == onScreen, scope: onScreen ?? "", at: now)
+    if !sessionExpired { chat.update(down: onScreen != nil && readFailedFor == onScreen, scope: onScreen ?? "", at: now) }
     chat.advance(to: now)
+    // Nothing reconnects until the person signs in again, and that prompt says so. Neither loss is updated
+    // above, which would count its end as a recovery and announce it.
+    if sessionExpired { app.drop(); chat.drop() }
     if app != appOutage { appOutage = app }
     if chat != chatOutage { chatOutage = chat }
     scheduleOutageTimer()

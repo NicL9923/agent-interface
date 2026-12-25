@@ -174,7 +174,7 @@ struct RootView: View {
       if let date = store.offlineSavedAt, !store.householdConnected {
         // When the copy was saved, and nothing more: the header says the connection's state once.
         Text("Saved on this device \(date.formatted(date: .abbreviated, time: .shortened)).")
-          .font(.caption).foregroundStyle(.secondary).padding(8)
+          .font(.caption).foregroundStyle(Palette.secondaryText).padding(8)
       }
       if UIDevice.current.userInterfaceIdiom == .phone { compactNavigation } else { splitNavigation }
     }
@@ -208,8 +208,8 @@ struct RootView: View {
       })) {
         pushed(root).navigationDestination(for: HomeRoute.self) { pushed($0) }
       }.id(root)
-    } else if destination == .room, let room = openedRoom {
-      GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id)
+    } else if destination == .room, openedRoom != nil {
+      pushed(.room)
     } else if let bot = store.bot {
       ConversationView(bot: bot, edit: { settingsBot = bot }).id(bot.id)
     } else if store.bootstrap?.bots.isEmpty == true {
@@ -329,11 +329,20 @@ struct RootView: View {
         .navigationDestination(for: HomeRoute.self) { route in pushed(route) }
     }
   }
-  @ViewBuilder private func pushed(_ route: HomeRoute) -> some View {
+  private func pushed(_ route: HomeRoute) -> some View {
+    screen(route).safeAreaInset(edge: .top, spacing: 0) {
+      // A chat has its own prompt, which also says its draft is saved.
+      if store.sessionExpired && route != .chat {
+        SignInAgainNotice().frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal).padding(.vertical, 8).background(Palette.surface(scheme))
+      }
+    }
+  }
+  @ViewBuilder private func screen(_ route: HomeRoute) -> some View {
     switch route {
     case .today: today
-    case .outputs: OutputsView().id(store.publishableScope)
-    case .lists: HouseholdListsView().id(store.publishableScope)
+    case .outputs: OutputsView().id(store.scope)
+    case .lists: HouseholdListsView().id(store.scope)
     case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id) }
     case .search: DiscoveryView(session: discovery).id(ObjectIdentifier(discovery))
     case .chat:
@@ -473,18 +482,18 @@ struct ConnectionView: View {
         .font(.largeTitle.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         .accessibilityAddTraits(.isHeader)
       Text(store.api == nil ? WelcomeCopy.connectDetail : WelcomeCopy.signInDetail)
-        .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }
   }
   private var connectForm: some View {
     VStack(spacing: 14) {
-      TextField("App server address", text: Bindable(store).host, prompt: Text("assistants.example.com"))
+      HintField("App server address", hint: "assistants.example.com", text: Bindable(store).host)
         .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
         .submitLabel(.go).focused($addressFocused).onSubmit(connect)
         .padding(.horizontal, 16).frame(minHeight: 52)
         .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(addressFocused ? Palette.accent : Palette.line, lineWidth: 1))
-        .accessibilityLabel("App server address").accessibilityIdentifier("serverAddress")
+        .accessibilityIdentifier("serverAddress")
       primaryButton(store.loading ? "Checking server…" : "Continue", busy: store.loading, action: connect)
         .disabled(store.loading || hostEmpty).accessibilityIdentifier("connectServer")
     }
@@ -494,16 +503,16 @@ struct ConnectionView: View {
       Task { await store.signIn() }
     }.disabled(store.signingIn).accessibilityIdentifier("householdSignIn")
     if store.authConfig == nil && store.error == nil {
-      Text(WelcomeCopy.checkingSignIn).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("checkingSignIn")
+      Text(WelcomeCopy.checkingSignIn).font(.footnote).foregroundStyle(Palette.secondaryText).accessibilityIdentifier("checkingSignIn")
     }
     if store.authConfig?.localDevAuth == true {
       Text("This development server also offers local test accounts in the sign-in browser.")
         .fixedSize(horizontal: false, vertical: true)
-        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        .font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
     }
     // The server, and the two ways to recover from a wrong or sleeping one, in one quiet line.
     VStack(spacing: 6) {
-      Label(store.host, systemImage: "server.rack").font(.footnote).foregroundStyle(.secondary)
+      Label(store.host, systemImage: "server.rack").font(.footnote).foregroundStyle(Palette.secondaryText)
         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
       HStack(spacing: 18) {
         Button { Task { await store.restore() } } label: {
@@ -543,6 +552,16 @@ struct NoticeBanner: View {
       Button(action: dismiss) { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle()) }
         .padding(.vertical, -12).padding(.trailing, -12).accessibilityLabel("Dismiss")
     }.padding(12).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 12))
+  }
+}
+/// Why nothing on the screen updates or sends after a sign-in ends, and the way back.
+struct SignInAgainNotice: View {
+  @Environment(AppStore.self) private var store
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Sign in again to continue").font(.footnote).foregroundStyle(Palette.secondaryText)
+      Button(touch: "Sign in again") { Task { await store.signIn() } }
+    }
   }
 }
 struct ErrorBanner: View {
@@ -642,10 +661,7 @@ struct BotListView: View {
         }
         NotificationOnboardingCard()
         if store.sessionExpired {
-          VStack(alignment: .leading, spacing: 8) {
-            Text("Sign in again to continue").font(.footnote).foregroundStyle(.secondary)
-            Button("Sign in again") { Task { await store.signIn() } }
-          }
+          SignInAgainNotice()
         }
         if let bootstrap = store.bootstrap {
           WrapLayout(spacing: 10, lineSpacing: 8) { householdLinks }
@@ -823,7 +839,7 @@ struct BotListView: View {
     } label: {
       AccountAvatar(member: store.bootstrap?.user, size: 40)
         .overlay(alignment: .bottomTrailing) {
-          Circle().fill(HomeConnectionStatus.of(lost: lost, offline: offlineShown).color)
+          Circle().fill(HomeConnectionStatus.of(lost: lost, offline: offlineShown, signedOut: store.sessionExpired).color)
             .frame(width: 10, height: 10).overlay(Circle().stroke(homeBackground, lineWidth: 2))
         }.contentShape(Circle())
     }.buttonStyle(.plain).accessibilityLabel("Account menu").accessibilityIdentifier("openSettings")
@@ -839,11 +855,11 @@ struct BotListView: View {
     } else {
       VStack(spacing: 12) {
         Text("No assistants yet").font(.title3.bold())
-        Text("Create one to help your household plan, remember and get things done.").foregroundStyle(.secondary).multilineTextAlignment(.center)
+        Text("Create one to help your household plan, remember and get things done.").foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
         Button("Create an assistant", action: createOrExplain).buttonStyle(.accentProminent)
           .opacity(store.assistantSetupBlock == nil ? 1 : 0.4).accessibilityHint(store.assistantSetupBlock ?? "")
           .accessibilityIdentifier("createAssistant")
-        if let reason = store.assistantSetupBlock { Text(reason).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+        if let reason = store.assistantSetupBlock { Text(reason).font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center) }
       }.frame(maxWidth: .infinity)
     }
   }
@@ -857,7 +873,7 @@ struct BotListView: View {
       HStack(spacing: 7) {
         SyncSpinner(spinning: !offlineShown)
         Text(offlineShown ? "Offline" : "Reconnecting").font(.subheadline).foregroundStyle(Palette.muted)
-      }.fixedSize()
+      }.fixedSize().frame(minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityIdentifier("homeSync")
       .accessibilityHint("Loaded conversations and drafts are kept. Tap to reconnect now.")
   }
@@ -946,7 +962,7 @@ struct BotListView: View {
           }
           if activity.captioned { ActivityLabel(state: why?.needs == true ? .blocked : activity) }
           if let why {
-            Text(why.text).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(why.text).font(.caption).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
               .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
           }
         }
@@ -989,7 +1005,7 @@ struct BotListView: View {
           else {
             Text(bot.lastMessage?.text.isEmpty == false ? bot.lastMessage!.text : bot.shared ? "Shared assistant" : "Personal assistant")
               .font(unread ? .subheadline.weight(.medium) : .subheadline)
-              .foregroundStyle(unread ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+              .foregroundStyle(unread ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.secondaryText)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
@@ -1158,7 +1174,7 @@ struct AssistantListDate: View {
   var date: Date
   private let clock = MinuteClock.shared
   var body: some View {
-    Text(When.listDate(date, now: clock.now)).font(.caption).foregroundStyle(.secondary).fixedSize()
+    Text(When.listDate(date, now: clock.now)).font(.caption).foregroundStyle(Palette.secondaryText).fixedSize()
   }
 }
 

@@ -48,7 +48,7 @@ extension BotSettingsView {
           }
           .accessibilityIdentifier("mcpServer.\(name)")
           if unconfigured && (form.enabledMcpServers ?? []).contains(name) {
-            Button("Remove", role: .destructive) {
+            Button(danger: "Remove") {
               form.enabledMcpServers = McpServerChoices.toggled(form.enabledMcpServers ?? [], name, on: false)
             }
             .font(.caption)

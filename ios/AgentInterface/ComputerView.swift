@@ -40,6 +40,16 @@ enum DesktopLink {
     guard attempt < 5 else { return nil }
     return .seconds(min(8, 1 << attempt))
   }
+  /// What stands in for the desktop until it shows, and whether waiting will help. As the web panel does, a
+  /// desktop the server says is unavailable gets no spinner.
+  static func placeholder(_ phase: ConnectionRetryPhase, available: Bool) -> (title: String, waiting: Bool) {
+    switch phase {
+    case .failed: ("Desktop connection unavailable", false)
+    case .connected, .ended: ("", false)
+    case .opening, .reconnecting, .waitingRetry:
+      available ? (phase == .opening ? "Opening desktop" : "Reconnecting desktop", true) : ("Desktop unavailable", false)
+    }
+  }
   /// The viewer may load only the app server's viewer page. Links on the desktop open nothing.
   static func allows(_ url: URL, base: URL) -> Bool {
     // A blank page is the only page from elsewhere, as a web view starts on it.
@@ -106,9 +116,9 @@ struct ComputerView: View {
   var body: some View {
     VStack(spacing: 0) {
       toolbar
-      if let message = error ?? desktop.error ?? displaced ?? status?.reason { notice(message) }
+      if let message = error ?? desktop.error ?? displaced ?? (status?.reason == ownerLabel ? nil : status?.reason) { notice(message) }
       else if let info {
-        Text(info).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        Text(info).font(.footnote).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 12).padding(.bottom, 8).accessibilityIdentifier("computerInfo")
       }
       screen.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -185,8 +195,7 @@ struct ComputerView: View {
           Circle().fill(phase == .connected ? Palette.accent : Palette.muted).frame(width: 8, height: 8).accessibilityHidden(true)
           Text(ownerLabel).font(.subheadline.weight(.semibold))
         }
-        Text(controlHint)
-          .font(.caption).foregroundStyle(.secondary)
+        if status?.available != false { Text(controlHint).font(.caption).foregroundStyle(Palette.secondaryText) }
       }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
         .accessibilityIdentifier("computerStatus")
       Button(desktop.submitting ? "Updating…" : desktop.held ? "Hand back" : "Take over") {
@@ -286,13 +295,14 @@ struct ComputerView: View {
           .accessibilityIdentifier("computerScreen")
       }
       if phase != .connected {
+        let placeholder = DesktopLink.placeholder(phase, available: status?.available != false)
         VStack(spacing: 10) {
           Image(systemName: "desktopcomputer").font(.title).foregroundStyle(Palette.muted)
-          Text(phaseLabel).font(.headline)
+          Text(placeholder.title).font(.headline)
           if case .failed(let reason) = phase {
-            Text(reason).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(reason).font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
             Button("Reconnect") { Task { await attach(fresh: true) } }.buttonStyle(.bordered).accessibilityIdentifier("computerReconnect")
-          } else { ProgressView() }
+          } else if placeholder.waiting { ProgressView() }
         }.padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)).padding()
           .accessibilityElement(children: .contain).accessibilityIdentifier("computerConnection")
       }
@@ -301,28 +311,20 @@ struct ComputerView: View {
   /// The viewer takes input only while this viewer holds the desktop, no control change is on its
   /// way, and the page is connected; a dropped connection watches until it reconnects.
   private var input: Bool { desktop.input && phase == .connected }
-  private var phaseLabel: String {
-    switch phase {
-    case .opening: "Opening desktop"
-    case .reconnecting, .waitingRetry: "Reconnecting desktop"
-    case .failed: "Desktop connection unavailable"
-    case .connected, .ended: ""
-    }
-  }
   private var footer: some View {
     VStack(alignment: .leading, spacing: 8) {
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 16) { links }.fixedSize(horizontal: true, vertical: false)
-        VStack(alignment: .leading, spacing: 12) { links }
+        VStack(alignment: .leading, spacing: 0) { links }
       }.font(.footnote)
-      Text("The desktop and browser logins stay on the server when you leave this screen.").font(.caption).foregroundStyle(.secondary)
+      Text("The desktop and browser logins stay on the server when you leave this screen.").font(.caption).foregroundStyle(Palette.secondaryText)
     }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
   }
   @ViewBuilder private var links: some View {
     if let url = try? store.api?.url("/?computer=1") {
-      Link(destination: url) { Label("Open in Safari", systemImage: "safari") }.accessibilityIdentifier("computerSafari")
+      Link(destination: url) { Label("Open in Safari", systemImage: "safari").frame(minHeight: 44).contentShape(Rectangle()) }.accessibilityIdentifier("computerSafari")
     }
-    Button { terminalShown = true } label: { Label("Terminal", systemImage: "terminal") }.accessibilityIdentifier("computerTerminal")
+    Button { terminalShown = true } label: { Label("Terminal", systemImage: "terminal").frame(minHeight: 44).contentShape(Rectangle()) }.accessibilityIdentifier("computerTerminal")
       .accessibilityHint("Opens the system terminal on the server")
   }
   /// The desktop's status every few seconds while this screen is open, as the web panel polls.
@@ -721,12 +723,12 @@ struct ComputerHandoffView: View {
       Text("\(name) needs you on the computer").font(.subheadline.bold())
       ForEach([("Why", handoff.reason), ("What to do", handoff.whatToDo)], id: \.0) { label, value in
         VStack(alignment: .leading, spacing: 2) {
-          Text(label).font(.caption).foregroundStyle(.secondary)
+          Text(label).font(.caption).foregroundStyle(Palette.secondaryText)
           Text(value).font(.subheadline).textSelection(.enabled)
         }.accessibilityElement(children: .combine)
       }
       Text("In \(name)'s words. \(name) pauses its computer actions while you have control.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       if let state { Text(state).font(.footnote).accessibilityIdentifier("handoff.state") }
       HStack {
         // Someone else's control is only ever taken from inside the computer screen.
@@ -741,7 +743,7 @@ struct ComputerHandoffView: View {
         }
       }
       Text("Or send a message instead. That cancels this request so \(name) can read it.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       if let error { Text(error).font(.footnote).foregroundStyle(Palette.attention).accessibilityIdentifier("handoff.error") }
     }.task { while !Task.isCancelled { await store.refreshComputer(); try? await Task.sleep(for: .seconds(4)) } }
       .accessibilityElement(children: .contain).accessibilityIdentifier("handoff")
@@ -824,10 +826,10 @@ struct ComputerHelpSheet: View {
               Label {
                 VStack(alignment: .leading, spacing: 4) {
                   Text(item.title)
-                  Text(item.detail).font(.subheadline).foregroundStyle(.secondary)
+                  Text(item.detail).font(.subheadline).foregroundStyle(Palette.secondaryText)
                 }
               } icon: {
-                Image(systemName: item.symbol).foregroundStyle(.secondary)
+                Image(systemName: item.symbol).foregroundStyle(Palette.secondaryText)
               }.padding(.vertical, 4).accessibilityElement(children: .combine)
             }
           }

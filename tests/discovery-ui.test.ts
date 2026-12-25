@@ -773,7 +773,7 @@ it("explains deliberate pause and preserves unknown and partial usage in the com
       },
       {
         botId: "other",
-        sessions: 2,
+        sessions: 1,
         inputTokens: 100,
         outputTokens: 50,
         actualCost: 1.23,
@@ -795,6 +795,11 @@ it("explains deliberate pause and preserves unknown and partial usage in the com
   expect(rows[0].textContent).not.toContain("(partial)");
   expect(rows[1].textContent).toContain("$1.23 (partial)");
   expect(rows[1].textContent).toContain("Unknown");
+  const cards = [...container.querySelectorAll(".usage-stack article")].map(
+    (card) => card.textContent,
+  );
+  expect(cards[0]).toContain("4 sessions ·");
+  expect(cards[1]).toContain("1 session ·");
 });
 
 it("asks an administrator to confirm before resuming a script routine, then resumes it", async () => {

@@ -86,7 +86,7 @@ struct QuickSwitcher: View {
         List {
           Section {
             HStack(spacing: 4) {
-              TextField("Go to an assistant, group chat or view", text: $query).focused($focused).submitLabel(.go)
+              HintField("Go to an assistant, group chat or view", text: $query).focused($focused).submitLabel(.go)
                 .autocorrectionDisabled().textInputAutocapitalization(.never)
                 .onSubmit { if let active { choose(active.target) } }
                 .onKeyPress(.downArrow) { move(entries, by: 1, proxy); return .handled }
@@ -94,7 +94,7 @@ struct QuickSwitcher: View {
                 .accessibilityIdentifier("quickSwitcherField")
               if !query.isEmpty {
                 Button { query = ""; focused = true } label: {
-                  Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                  Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.secondaryText)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.borderless).accessibilityLabel("Clear").accessibilityIdentifier("quickSwitcherClear")
               }
@@ -109,7 +109,7 @@ struct QuickSwitcher: View {
                 .accessibilityIdentifier(identifier(entry.target))
                 .id(entry.target)
             }
-            if entries.isEmpty { Text("Nothing matches \u{201C}\(query)\u{201D}.").foregroundStyle(.secondary) }
+            if entries.isEmpty { Text("Nothing matches \u{201C}\(query)\u{201D}.").foregroundStyle(Palette.secondaryText) }
           } footer: { Text("Up and Down choose a result. Return opens it.") }
         }.householdListBackground().navigationTitle("Go to").navigationBarTitleDisplayMode(.inline)
           .scrollDismissesKeyboard(.interactively)
@@ -134,7 +134,7 @@ struct QuickSwitcher: View {
         Image(systemName: entry.symbol).foregroundStyle(Palette.accent).frame(width: 32)
       }
       Text(entry.title).foregroundStyle(.primary).frame(maxWidth: .infinity, alignment: .leading)
-      if active { Image(systemName: "return").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true) }
+      if active { Image(systemName: "return").font(.caption).foregroundStyle(Palette.secondaryText).accessibilityHidden(true) }
     }.frame(minHeight: 44).contentShape(Rectangle())
   }
   private func identifier(_ target: QuickSwitchTarget) -> String {

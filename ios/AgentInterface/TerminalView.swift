@@ -313,7 +313,7 @@ struct TerminalView: View {
     VStack(spacing: 10) {
       if let symbol { Image(systemName: symbol).font(.title).foregroundStyle(Palette.muted) } else { ProgressView() }
       Text(title).font(.headline)
-      Text(detail).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+      Text(detail).font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
     }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityElement(children: .combine)
   }
   private var confirm: some View {
@@ -321,7 +321,7 @@ struct TerminalView: View {
       Image(systemName: "person.badge.shield.checkmark").font(.largeTitle).foregroundStyle(Palette.accent)
       Text("Confirm it's you").font(.title3.bold())
       Text("The terminal is a real shell on the server. Sign in again to open it. This lasts 2 hours.")
-        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        .font(.subheadline).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
       if let error { Text(error).font(.footnote).foregroundStyle(Palette.attention).multilineTextAlignment(.center).accessibilityIdentifier("terminalNotice") }
       Button(confirming ? "Confirming…" : "Confirm with Google") { Task { await confirmIdentity() } }
         // The app server, not the assistant runtime: the terminal is how an administrator repairs a runtime that is down.
@@ -337,14 +337,14 @@ struct TerminalView: View {
             Circle().fill(phase == .connected ? Palette.accent : Palette.muted).frame(width: 8, height: 8).accessibilityHidden(true)
             Text(headline).font(.subheadline.weight(.semibold))
           }
-          if !target.isEmpty { Text(target).font(.caption).foregroundStyle(.secondary) }
+          if !target.isEmpty { Text(target).font(.caption).foregroundStyle(Palette.secondaryText) }
         }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine).accessibilityIdentifier("terminalStatus")
         Button(ending ? "Ending…" : "End shell") { endAsked = true }
           .buttonStyle(.bordered).disabled(ending || sessionId == nil || phase == .ended)
           .accessibilityIdentifier("terminalEnd")
       }.padding(12)
       if let message = error { notice(message) } else if let info {
-        Text(info).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        Text(info).font(.footnote).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 12).padding(.bottom, 8).accessibilityIdentifier("terminalInfo")
       }
       screen.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -360,7 +360,7 @@ struct TerminalView: View {
         Spacer(minLength: 0)
       }.padding(.horizontal, 8).padding(.top, 4)
       Text("Closing this screen keeps your shell running. Tap ctrl, then c, to stop a command.")
-        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+        .font(.caption).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading).padding(12)
     }
   }
   /// Signed in to the app server, whether or not the assistant runtime is connected.
@@ -368,10 +368,10 @@ struct TerminalView: View {
   private func offer(_ command: String) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(command).font(.system(.footnote, design: .monospaced)).textSelection(.enabled).accessibilityIdentifier("terminalOffer")
-      Text("Check the terminal is at a prompt first. Pasting doesn't run it; you press Return.").font(.caption).foregroundStyle(.secondary)
+      Text("Check the terminal is at a prompt first. Pasting doesn't run it; you press Return.").font(.caption).foregroundStyle(Palette.secondaryText)
       HStack {
         Spacer()
-        Button("Dismiss") { offered = nil }.accessibilityIdentifier("terminalOfferDismiss")
+        Button(touch: "Dismiss") { offered = nil }.accessibilityIdentifier("terminalOfferDismiss")
         Button("Paste at prompt") { Task { await pasteOffered(command) } }.buttonStyle(.accentProminent)
           .disabled(phase != .connected).accessibilityIdentifier("terminalOfferPaste")
       }.frame(minHeight: 44)
@@ -404,10 +404,10 @@ struct TerminalView: View {
           Image(systemName: "terminal").font(.title).foregroundStyle(Palette.muted)
           Text(phaseLabel).font(.headline)
           if case .failed(let reason) = phase {
-            Text(reason).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(reason).font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
             Button("Reconnect") { Task { await attach(fresh: true) } }.buttonStyle(.bordered).accessibilityIdentifier("terminalReconnect")
           } else if phase == .ended {
-            Text("Starting a terminal opens a new shell.").font(.footnote).foregroundStyle(.secondary)
+            Text("Starting a terminal opens a new shell.").font(.footnote).foregroundStyle(Palette.secondaryText)
             Button("Start terminal") { Task { await attach(fresh: true) } }.buttonStyle(.bordered).accessibilityIdentifier("terminalStart")
           } else { ProgressView() }
         }.padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)).padding()

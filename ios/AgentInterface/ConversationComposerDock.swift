@@ -82,6 +82,8 @@ struct LiveActivityRow: View {
     HStack(alignment: recovering ? .top : .center, spacing: 12) {
       AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: store.activity == .blocked ? .idle : store.activity, size: 52, name: bot.name, botId: bot.id,
         prop: store.activity != .disconnected ? AvatarProp.from(toolCalls: store.conversation?.toolCalls) : nil)
+        // The status beside it says the same in words, and names states the drawing does not.
+        .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         if recovering {
           Text(store.activity == .failed ? "\(bot.name) couldn't finish." : "\(bot.name)'s task was interrupted.")
@@ -207,7 +209,7 @@ struct LiveWork: Equatable {
   var reasoning: String?
   @MainActor init(groups: [CoordinationGroup], reasoning: [String], toolCalls: [ToolCall]?) {
     let calls = groups.flatMap(\.messages).compactMap(\.toolCall) + (toolCalls ?? [])
-    receipt = calls.last { $0.status == "running" }.map { "\(ActionReceiptView(call: $0).label) · \($0.name)" }
+    receipt = calls.last { $0.status == "running" }.map { "\(ActionReceiptView(call: $0).label) · \(WorkTape.toolTitle($0.name))" }
     self.reasoning = reasoning.last.flatMap { part in
       part.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
     }

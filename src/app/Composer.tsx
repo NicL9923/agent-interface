@@ -60,6 +60,9 @@ import {
   WAITING_WITH_DRAFT,
 } from "./use-conversation";
 
+const REVIEWED = "I've reviewed the task's last actions.";
+const NOT_SENT_REVIEW = `Not sent. Check "${REVIEWED}" above, then send.`;
+
 /**
  * Stops the open assistant's current response. The composer's Stop button and Cmd+. share it. Each names the run the
  * person was shown, so the server stops that run and refuses when it is no longer the one running.
@@ -595,7 +598,7 @@ export const Composer = memo(function Composer({
             checked={reviewed}
             onChange={(event) => setReviewed(event.target.checked)}
           />{" "}
-          I've reviewed the task's last actions.
+          {REVIEWED}
         </label>
       ),
     });
@@ -732,7 +735,9 @@ export const Composer = memo(function Composer({
       return;
     }
     const draft = readDraft();
-    if (draft.text.trim() || draft.attachments.length) refusedForConnection();
+    if (!draft.text.trim() && !draft.attachments.length) return;
+    if (state === "interrupted" && !reviewed) setStatus(NOT_SENT_REVIEW);
+    else refusedForConnection();
   };
   const sendDisabled = !canSendState || textTooLong || !!facts.conflict || !hasContent;
   // What the message box asks of the footer. Stable, so typing never renders the footer through them.
@@ -764,7 +769,7 @@ export const Composer = memo(function Composer({
     }
   });
   return (
-    <footer className="composer-area" ref={footer}>
+    <footer className="composer-area" ref={footer} data-focus-next="#message">
       {drop.over &&
         drop.panel &&
         createPortal(
@@ -964,8 +969,10 @@ export const Composer = memo(function Composer({
               />
             </button>
           )}
+          {/* Keyed apart, or a focused Send becomes Stop and a second Enter ends the reply. */}
           {stopOnly ? (
             <button
+              key="stop"
               type="button"
               className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
               aria-label="Stop response"
@@ -982,6 +989,8 @@ export const Composer = memo(function Composer({
             </button>
           ) : (
             <button
+              key="send"
+              data-focus-next="#message"
               className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
               aria-label={
                 queueOnlyActive ? "Queue message" : active ? "Send guidance" : "Send message"

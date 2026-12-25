@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, write } from "../src/client-api";
-import { adoptAccount, settleAccount } from "../src/app/account-epoch";
+import { accountEpoch, adoptAccount, settleAccount } from "../src/app/account-epoch";
 import { useSession } from "../src/app/use-session";
 import { defaultPreferences, type Bootstrap } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
@@ -194,6 +194,84 @@ describe("useSession change-triggered refreshes", () => {
     expect(reads).toBe(3);
     await advance(1);
     expect(reads).toBe(4);
+  });
+
+  const expired = () =>
+    new Response(JSON.stringify({ error: "Sign in required", code: "session_expired" }), {
+      status: 401,
+    });
+  it.each([
+    [
+      "another request is refused",
+      async () => {
+        const { api: realApi } =
+          await vi.importActual<typeof import("../src/client-api")>("../src/client-api");
+        await expect(realApi("/bots/a/draft")).rejects.toThrow(/sign/i);
+      },
+    ],
+    [
+      "the household stream is turned away",
+      async () => FakeEventSource.streams.values().next().value!.fail(),
+    ],
+  ])("asks for a sign-in at once when %s", async (_when, end) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => expired()),
+    );
+    let signedIn = true;
+    vi.mocked(api).mockImplementation(async <T>() => {
+      if (signedIn) return bootstrapWith(["a"]) as T;
+      throw new ApiError("Sign in required", 401, "session_expired");
+    });
+    await mountRoot().render(createElement(Harness));
+    await advance(0);
+    expect(session.auth).toBe(false);
+
+    // The account ending is what makes the app start again at the sign-in screen.
+    const before = accountEpoch.current;
+    signedIn = false;
+    await act(end);
+    await advance(0);
+    expect(accountEpoch.current).toBe(before + 1);
+  });
+
+  it("asks again when a bootstrap let in before the sign-in ended answers after it", async () => {
+    const early = deferred<Bootstrap>();
+    let reads = 0;
+    vi.mocked(api).mockImplementation(async <T>() => {
+      reads++;
+      if (reads === 1) return bootstrapWith(["a"]) as T;
+      if (reads === 2) return (await early.promise) as T;
+      throw new ApiError("Sign in required", 401, "session_expired");
+    });
+    await mountRoot().render(createElement(Harness));
+    await advance(0);
+    const before = accountEpoch.current;
+    await act(async () => {
+      void session.refresh();
+      FakeEventSource.streams.values().next().value!.fail();
+    });
+    await act(async () => early.resolve(bootstrapWith(["a"])));
+    await advance(0);
+    expect(accountEpoch.current).toBe(before + 1);
+  });
+
+  it("keeps the app open when one refused request turns out to be signed in", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => expired()),
+    );
+    const { api: realApi } =
+      await vi.importActual<typeof import("../src/client-api")>("../src/client-api");
+    vi.mocked(api).mockImplementation(async <T>() => bootstrapWith(["a"]) as T);
+    await mountRoot().render(createElement(Harness));
+    await advance(0);
+    await act(async () => {
+      await realApi("/bots/a/draft").catch(() => {});
+    });
+    await advance(0);
+    expect(session.auth).toBe(false);
+    expect(session.boot?.bots).toHaveLength(1);
   });
 
   it("drops a pending follow-up on 401 refusal, account epoch change, and unmount", async () => {

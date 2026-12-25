@@ -3,6 +3,7 @@ import type { Avatar as AvatarConfig } from "../shared/types";
 import { useEffect, useInsertionEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon.js";
 import type { VoiceState } from "../shared/voice.js";
+import { takesLostFocus } from "../app/keep-focus";
 import { createDictation, useDictationSession, useVoiceSlot, type Dictation } from "./dictation";
 
 export interface VoiceControlsProps {
@@ -97,9 +98,10 @@ export function VoiceControls({
       <div className="voice-actions flex flex-nowrap items-center gap-1 [&_button]:flex [&_button]:min-h-[44px] [&_button]:min-w-[44px] [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5 [&_button]:border-0 [&_button]:p-2 [&_button]:text-xs [&_button]:text-muted-text [&_button:hover:enabled]:text-ink [&_.tool-label]:hidden">
         {state === "recording" ? (
           <button
+            key="stop"
             type="button"
+            ref={takesLostFocus}
             className="voice-recording !text-danger"
-            aria-label={`Stop recording, ${elapsed} seconds`}
             onClick={stopRecording}
           >
             <span className="sr-only">Stop recording · </span>
@@ -108,6 +110,7 @@ export function VoiceControls({
           </button>
         ) : (
           <button
+            key="record"
             type="button"
             aria-label="Record voice"
             disabled={disabled || connectionLost || busy || !!recording || !!elsewhere}
