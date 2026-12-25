@@ -193,7 +193,7 @@ struct NewReminderForm: View {
     NavigationStack {
       Form {
         if let error = model.error { ErrorBanner(message: error) }
-        TextField("Remind about", text: $text, axis: .vertical).lineLimit(1...6)
+        TextField(hint: "Remind about", text: $text, axis: .vertical).lineLimit(1...6)
           .accessibilityIdentifier("reminderText")
         DatePicker("Date and time", selection: $date, in: Date()..., displayedComponents: [.date, .hourAndMinute])
           .accessibilityIdentifier("reminderDate")

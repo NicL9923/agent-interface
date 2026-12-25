@@ -253,9 +253,9 @@ struct RoutineEditor: View {
       Form {
         if let error { Section { ErrorBanner(message: error, dismiss: { self.error = nil }) } }
         Section {
-          TextField("Name", text: $routine.name)
+          TextField(hint: "Name", text: $routine.name)
             .onChange(of: routine.name) { _, v in if !Utf16Limit.fits(v, RoutineLimits.name) { routine.name = Utf16Limit.clip(v, to: RoutineLimits.name) } }
-          TextField("Instructions", text: $routine.prompt, axis: .vertical).lineLimit(4...12)
+          TextField(hint: "Instructions", text: $routine.prompt, axis: .vertical).lineLimit(4...12)
         } header: { Text("Routine") } footer: {
           if let limit = SettingsLimits.message("Instructions are", count: routine.prompt.utf16.count, limit: RoutineLimits.prompt) {
             Text(limit).foregroundStyle(!Utf16Limit.fits(routine.prompt, RoutineLimits.prompt) ? Palette.danger : Palette.muted)
@@ -374,7 +374,7 @@ struct RoutineEditor: View {
       ForEach(RoutineSchedule.Frequency.allCases, id: \.self) { Text($0.rawValue).tag($0) }
     }
     if schedule.frequency == .custom {
-      TextField("Cron, interval (every 30m), or ISO time", text: $routine.schedule)
+      TextField(hint: "Cron, interval (every 30m), or ISO time", text: $routine.schedule)
         .textInputAutocapitalization(.never).autocorrectionDisabled()
         .onChange(of: routine.schedule) { _, v in if !Utf16Limit.fits(v, RoutineLimits.schedule) { routine.schedule = Utf16Limit.clip(v, to: RoutineLimits.schedule) } }
     } else if schedule.frequency == .weekly || schedule.frequency == .daily || schedule.frequency == .weekdays {
@@ -387,7 +387,7 @@ struct RoutineEditor: View {
         .environment(\.timeZone, .gmt)
       Text(routine.scheduleLabel).font(.headline)
     }
-    TextField("Timezone (optional), e.g. America/Chicago", text: Binding(
+    TextField(hint: "Timezone (optional), e.g. America/Chicago", text: Binding(
       get: { routine.timezone ?? "" },
       set: {
         let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -502,7 +502,7 @@ private struct RoutineAdvancedFields: View {
       Toggle("Run the script without a model", isOn: Binding(
         get: { routine.noAgent == true }, set: { routine.noAgent = $0 }))
         .accessibilityIdentifier("routine.runScriptWithoutModel")
-      TextField("Profile script, e.g. reports/morning.py", text: Binding(
+      TextField(hint: "Profile script, e.g. reports/morning.py", text: Binding(
         get: { routine.script ?? "" }, set: { let v = Utf16Limit.clip($0, to: RoutineLimits.script); routine.script = v.isEmpty ? nil : v }))
         .textInputAutocapitalization(.never).autocorrectionDisabled()
       Text("Use an existing file in this assistant's scripts directory. With a model, its output becomes context. This option skips the model for script execution. Delivery to WildBots Bot Chat starts a separate model turn. Shell commands are not supported. Only a household administrator can save or turn on a routine with a script.")

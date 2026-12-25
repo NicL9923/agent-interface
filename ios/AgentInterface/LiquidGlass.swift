@@ -69,6 +69,21 @@ extension Button where Label == ModifiedContent<Text, DangerInk> {
   }
 }
 
+/// Fields whose hint reads at 4.5:1. The system draws an empty field's title at about 2:1, and it is often the only label.
+extension TextField where Label == Text {
+  init(hint: String, text: Binding<String>) {
+    self.init(hint, text: text, prompt: Text(hint).foregroundStyle(Palette.muted))
+  }
+  init(hint: String, text: Binding<String>, axis: Axis) {
+    self.init(hint, text: text, prompt: Text(hint).foregroundStyle(Palette.muted), axis: axis)
+  }
+}
+extension SecureField where Label == Text {
+  init(hint: String, text: Binding<String>) {
+    self.init(hint, text: text, prompt: Text(hint).foregroundStyle(Palette.muted))
+  }
+}
+
 /// Touch-down feedback for tappable rows and tiles: a quick dim and a slight press-in that eases back out on release.
 /// Reduce Motion keeps the dim and drops the scale and its animation.
 struct TactilePressButtonStyle: ButtonStyle {

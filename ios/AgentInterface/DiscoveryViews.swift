@@ -205,7 +205,7 @@ struct DiscoveryView: View {
         Section {
           let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 4))
           layout {
-            TextField("Answers, files, or a topic",text:Binding(get:{ query },set:{ query=Self.clip($0) })).submitLabel(.search).onSubmit { Task { await search() } }.accessibilityLabel("Search conversations").focused($searchFocused)
+            TextField(hint: "Answers, files, or a topic",text:Binding(get:{ query },set:{ query=Self.clip($0) })).submitLabel(.search).onSubmit { Task { await search() } }.accessibilityLabel("Search conversations").focused($searchFocused)
             if searching { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
             if !query.isEmpty {
               Button { query = ""; searchFocused = true } label: {

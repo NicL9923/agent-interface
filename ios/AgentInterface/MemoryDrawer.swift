@@ -97,7 +97,7 @@ struct MemoryDrawer: View {
             }.font(.footnote).foregroundStyle(Palette.muted)
           }
           if let value, !filter.isEmpty || value.documents.contains(where: { !$0.entries.isEmpty }) {
-            TextField("Filter memories", text: $filter).autocorrectionDisabled().accessibilityIdentifier("memoryFilter")
+            TextField(hint: "Filter memories", text: $filter).autocorrectionDisabled().accessibilityIdentifier("memoryFilter")
             if !filter.isEmpty { Button("Clear filter") { filter = "" } }
             let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
             if !query.isEmpty && !value.documents.contains(where: { doc in
@@ -203,7 +203,7 @@ struct MemoryDrawer: View {
               .accessibilityLabel("\(target == "user" ? "Profile fact" : "Assistant note") \(index + 1)")
               .accessibilityValue(item.text)
           } else {
-            TextField("Enter a fact to remember", text: text(document, item.id), axis: .vertical)
+            TextField(hint: "Enter a fact to remember", text: text(document, item.id), axis: .vertical)
               .lineLimit(3...8).disabled(busy || reloadAfterDismiss || pendingForget != nil || !store.connected)
               .focused($focusedEntry, equals: item.id)
               .accessibilityLabel("\(target == "user" ? "Profile fact" : "Assistant note") \(index + 1)")

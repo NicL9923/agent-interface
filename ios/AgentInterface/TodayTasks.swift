@@ -241,7 +241,7 @@ struct TaskEditor: View {
             if let bot = store.bootstrap?.bots.first(where: { $0.id == form.task?.botId }) {
               Text("Reply to \(bot.name) · \(BotProfileView.audience(bot))").font(.footnote)
             }
-            TextField("Feedback", text: $notes, axis: .vertical).lineLimit(3...10)
+            TextField(hint: "Feedback", text: $notes, axis: .vertical).lineLimit(3...10)
               .accessibilityIdentifier("taskFeedback")
           }
         } else {
@@ -251,8 +251,8 @@ struct TaskEditor: View {
             }
           }
           Section {
-            TextField("Task title", text: $title).accessibilityIdentifier("taskTitle")
-            TextField("Notes (optional)", text: $notes, axis: .vertical).lineLimit(2...10)
+            TextField(hint: "Task title", text: $title).accessibilityIdentifier("taskTitle")
+            TextField(hint: "Notes (optional)", text: $notes, axis: .vertical).lineLimit(2...10)
             if form.task != nil {
               Text("Edits update the task only. Send new instructions in chat.").font(.footnote).foregroundStyle(Palette.secondaryText)
             } else if let bot = assigned {

@@ -69,7 +69,7 @@ extension ConversationView {
 
   private func findControls(position: Int?, count: Int, current: FindHits?) -> some View {
     HStack {
-      TextField("Find in chat", text: $findQuery).textFieldStyle(.roundedBorder).submitLabel(.search)
+      TextField(hint: "Find in chat", text: $findQuery).textFieldStyle(.roundedBorder).submitLabel(.search)
         .onSubmit { find(1) }
         .accessibilityIdentifier("findConversation").focused($findFocused)
       Text(FindMatches.status(position: position, count: count)).font(.caption).monospacedDigit()

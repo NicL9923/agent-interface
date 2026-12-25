@@ -478,7 +478,7 @@ struct ConnectionView: View {
   }
   private var connectForm: some View {
     VStack(spacing: 14) {
-      TextField("App server address", text: Bindable(store).host, prompt: Text("assistants.example.com"))
+      TextField("App server address", text: Bindable(store).host, prompt: Text("assistants.example.com").foregroundStyle(Palette.muted))
         .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
         .submitLabel(.go).focused($addressFocused).onSubmit(connect)
         .padding(.horizontal, 16).frame(minHeight: 52)

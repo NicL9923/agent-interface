@@ -68,7 +68,7 @@ private struct NewSectionAlert: ViewModifier {
   @State private var nameError: String?
   func body(content: Content) -> some View {
     content.alert("New section", isPresented: Binding(get: { bot != nil }, set: { if !$0 { bot = nil } })) {
-      TextField("Section name", text: $name).accessibilityIdentifier("newSectionName")
+      TextField(hint: "Section name", text: $name).accessibilityIdentifier("newSectionName")
       Button("Cancel", role: .cancel) { name = "" }
       Button("Add") {
         let candidate = name

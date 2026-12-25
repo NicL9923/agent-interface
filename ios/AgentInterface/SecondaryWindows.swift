@@ -717,7 +717,7 @@ struct SecondaryConversationWindow: View {
 
   private func composer(bot: Bot) -> some View {
     HStack(alignment: .bottom, spacing: 8) {
-      TextField("Message \(bot.name)…", text: $model.draft, axis: .vertical)
+      TextField(hint: "Message \(bot.name)…", text: $model.draft, axis: .vertical)
         .lineLimit(1...4)
         .padding(.horizontal, 12).padding(.vertical, 10)
         .disabled(model.sending || model.pending != nil)

@@ -477,16 +477,16 @@ private struct AddVaultLoginView: View {
     NavigationStack {
       Form {
         Section {
-          TextField("Login name", text: $label).accessibilityIdentifier("vault.loginLabel")
-          TextField("https://site.example", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.loginOrigin")
+          TextField(hint: "Login name", text: $label).accessibilityIdentifier("vault.loginLabel")
+          TextField(hint: "https://site.example", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.loginOrigin")
           if !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !VaultSafety.validOrigin(origin) {
             Text(VaultSafety.invalidOriginMessage).font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("vault.originError")
           }
           Text("Use the exact website, such as https://example.com, without a page path. WildBots checks the website before filling credentials.").font(.caption).foregroundStyle(Palette.secondaryText)
           Picker("Identifier type", selection: $identifierType) { Text("Email").tag("email"); Text("Username").tag("username"); Text("Phone").tag("phone") }
-          TextField("Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.loginIdentifier")
-          SecureField("Password", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.loginPassword")
-          SecureField("Authenticator secret (optional)", text: $otpSecret).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.loginOtpSecret")
+          TextField(hint: "Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.loginIdentifier")
+          SecureField(hint: "Password", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.loginPassword")
+          SecureField(hint: "Authenticator secret (optional)", text: $otpSecret).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.loginOtpSecret")
           Picker("Scope", selection: $scope) {
             Text("This assistant only").tag("bot")
             if isPersonal { Text("My personal assistants").tag("owner") }
@@ -571,15 +571,15 @@ private struct EditVaultLoginView: View {
     NavigationStack {
       Form {
         Section {
-          TextField("Login name", text: $label)
-          TextField("https://site.example", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+          TextField(hint: "Login name", text: $label)
+          TextField(hint: "https://site.example", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
           if !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !VaultSafety.validOrigin(origin) {
             Text(VaultSafety.invalidOriginMessage).font(.caption).foregroundStyle(Palette.danger)
           }
           Picker("Identifier type", selection: $identifierType) { Text("Email").tag("email"); Text("Username").tag("username"); Text("Phone").tag("phone") }
-          TextField("Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled()
-          SecureField("New password (leave blank to keep)", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
-          SecureField("New authenticator secret (optional)", text: $otpSecret).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().disabled(clearOtp)
+          TextField(hint: "Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled()
+          SecureField(hint: "New password (leave blank to keep)", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
+          SecureField(hint: "New authenticator secret (optional)", text: $otpSecret).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().disabled(clearOtp)
           if login.hasOtp {
             Toggle("Remove saved authenticator secret", isOn: $clearOtp)
               .onChange(of: clearOtp) { _, on in if on { otpSecret = "" } }
@@ -648,11 +648,11 @@ private struct AddVaultSecretView: View {
     NavigationStack {
       Form {
         Section {
-          TextField("Secret name (e.g. API_TOKEN)", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.secretName")
+          TextField(hint: "Secret name (e.g. API_TOKEN)", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.secretName")
           if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !VaultSafety.validSecretName(name) {
             Text(VaultSafety.invalidSecretNameMessage).font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("vault.secretNameError")
           }
-          SecureField("Secret value", text: $value).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.secretValue")
+          SecureField(hint: "Secret value", text: $value).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.secretValue")
           Picker("Scope", selection: $scope) {
             Text("This assistant only").tag("bot")
             if isPersonal { Text("My personal assistants").tag("owner") }
@@ -780,14 +780,14 @@ struct SecureAttentionView: View {
             Text("Save login for \(secure.site ?? "this site")").font(.subheadline.bold())
             Text(secure.origin ?? "").font(.footnote).textSelection(.enabled)
           }
-          TextField("Username or email", text: input.sendingIdentifier.map { .constant($0) } ?? $input.identifier).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("secure.identifier").disabled(input.busy || input.blocked)
+          TextField(hint: "Username or email", text: input.sendingIdentifier.map { .constant($0) } ?? $input.identifier).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("secure.identifier").disabled(input.busy || input.blocked)
         } else if secure.method == "vault.code" {
           VerificationCodeDetails(request: secure)
         } else if secure.method == "secret" {
           Text(secure.envVar ?? "").font(.subheadline.bold())
           Text(secure.prompt ?? "").font(.footnote)
         }
-        SecureField(input.sendingIdentifier != nil && !input.sendingCancel ? "••••••••••" : fieldLabel(secure), text: $input.value).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("secure.value").disabled(input.busy || input.blocked)
+        SecureField(hint: input.sendingIdentifier != nil && !input.sendingCancel ? "••••••••••" : fieldLabel(secure), text: $input.value).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("secure.value").disabled(input.busy || input.blocked)
         Text("Sent directly to WildBots, outside chat and the model's context. Login identifiers remain visible metadata.").font(.caption).foregroundStyle(Palette.secondaryText)
         if let accepted = input.accepted {
           Label(accepted, systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.accent).accessibilityIdentifier("secure.accepted")

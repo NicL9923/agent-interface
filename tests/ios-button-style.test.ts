@@ -40,4 +40,22 @@ describe("iOS text contrast guard", () => {
       );
     expect(violations).toEqual([]);
   });
+
+  it("gives every text field a readable hint, not the system's faint placeholder", () => {
+    const violations = readdirSync(iosDir)
+      .filter((name) => name.endsWith(".swift"))
+      .sort()
+      .flatMap((name) => {
+        const source = readFileSync(join(iosDir, name), "utf8");
+        return [...source.matchAll(/\b(?:TextField|SecureField)\((?!hint:)/g)].flatMap((match) =>
+          // The app's own prompts carry their color, on this line or the next.
+          /prompt: Text\(.*\.foreground(?:Style|Color)\(Palette\./.test(
+            source.slice(match.index).split("\n", 2).join("\n"),
+          )
+            ? []
+            : [`ios/AgentInterface/${name}:${source.slice(0, match.index).split("\n").length}`],
+        );
+      });
+    expect(violations).toEqual([]);
+  });
 });

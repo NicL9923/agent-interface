@@ -115,11 +115,11 @@ struct GroupSettingsView: View {
     Form {
       if let error { Section { ErrorBanner(message: error, dismiss: { self.error = nil }) } }
       Section {
-        TextField("What this group is for", text: Binding(get: { purpose }, set: { purpose = GroupLimits.clip($0, to: GroupActivity.purposeLimit) }), axis: .vertical)
+        TextField(hint: "What this group is for", text: Binding(get: { purpose }, set: { purpose = GroupLimits.clip($0, to: GroupActivity.purposeLimit) }), axis: .vertical)
           .lineLimit(1...4).accessibilityLabel("Purpose").accessibilityIdentifier("groupPurpose")
       } header: { Text("Purpose") } footer: { Text("Every assistant in \(displayName) reads these settings from the next message on.") }
       Section {
-        TextField("Facts every assistant should keep in mind", text: $notes, axis: .vertical)
+        TextField(hint: "Facts every assistant should keep in mind", text: $notes, axis: .vertical)
           .lineLimit(4...12).accessibilityLabel("Shared notes").accessibilityIdentifier("groupNotes")
       } header: { Text("Shared notes") } footer: {
         if over > 0 { Text("These notes are too long. Remove about \(over.formatted()) characters.").foregroundStyle(Palette.danger) }
@@ -133,7 +133,7 @@ struct GroupSettingsView: View {
         }.accessibilityIdentifier("groupLead")
       } footer: { Text("A lead picks who answers a message that names no one. Messages with an @mention always reach the assistants named.") }
       Section {
-        TextField("Group name", text: Binding(get: { roomName }, set: { roomName = GroupLimits.clip($0, to: GroupLimits.name) }))
+        TextField(hint: "Group name", text: Binding(get: { roomName }, set: { roomName = GroupLimits.clip($0, to: GroupLimits.name) }))
           .accessibilityLabel("Group name").accessibilityIdentifier("groupName")
       } header: { Text("Group name") } footer: {
         if trimmedName.isEmpty { Text("Enter a group name.").foregroundStyle(Palette.danger) }

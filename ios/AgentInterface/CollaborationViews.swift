@@ -269,7 +269,7 @@ struct GroupCreateView: View {
       if let error { ErrorBanner(message: error) }
       if let pending { Text("\(pending.name) · \(pending.botIds.count) assistants. The saved request will be checked with the server.") }
       else {
-        TextField("Group name", text: Binding(get: { name }, set: { name = GroupLimits.clip($0, to: GroupLimits.name) }))
+        TextField(hint: "Group name", text: Binding(get: { name }, set: { name = GroupLimits.clip($0, to: GroupLimits.name) }))
         if botIds.count >= 2 && OnDeviceIntelligence.isAvailable {
           Button {
             suggestName()
@@ -1381,7 +1381,7 @@ private struct GroupComposerView: View {
           .transition(MentionSuggestions.transition(reduceMotion: reduceMotion))
         }
         HStack(alignment: .bottom, spacing: 4) {
-          TextField("Message the group", text: Binding(get: { draft.text }, set: { draft.edit(GroupLimits.clip($0, to: GroupLimits.message)) }), axis: .vertical)
+          TextField(hint: "Message the group", text: Binding(get: { draft.text }, set: { draft.edit(GroupLimits.clip($0, to: GroupLimits.message)) }), axis: .vertical)
             .lineLimit(1...6)
             .padding(.horizontal, 12).padding(.vertical, 11)
             .accessibilityLabel("Message the group").focused(focused).accessibilityIdentifier("groupComposer")
@@ -1436,7 +1436,7 @@ private struct GroupFindBar: View {
   var body: some View {
     HStack(spacing: 0) {
       Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).padding(.leading, 14).accessibilityHidden(true)
-      TextField("Find in group", text: $text)
+      TextField(hint: "Find in group", text: $text)
         .textFieldStyle(.plain)
         .submitLabel(.search)
         // Return scans at once when typing hasn't paused yet; after that it steps to the next older match.

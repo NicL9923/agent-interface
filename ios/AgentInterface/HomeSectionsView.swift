@@ -144,7 +144,7 @@ struct HomeSectionView: View {
     Form {
       if let section {
         Section("Name") {
-          TextField("Section name", text: $name)
+          TextField(hint: "Section name", text: $name)
             .onChange(of: name) { _, value in
               switch preferences.checkSectionName(value, exceptId: sectionId) {
               case .invalid(let reason):
