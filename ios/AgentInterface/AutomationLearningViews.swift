@@ -40,6 +40,7 @@ struct LearningView: View {
       }
     }.householdListBackground().accessibilityIdentifier("automation.learning")
       .task { control.appear(); await control.refresh(store) }
+      .readsAgainOnReconnect(after: control.value == nil ? control.error : nil) { await control.refresh(store) }
       .onDisappear { control.disappear() }
       .sheet(item: $reviewing) { proposal in
         LearningProposalReview(control: control, proposal: proposal)
@@ -191,6 +192,7 @@ struct TodayLearningReview: View {
   var body: some View {
     LearningProposalReview(control: control, proposal: item.revision, botName: item.botName, onSaved: onSaved)
       .task { control.appear(); await control.refresh(store) }
+      .readsAgainOnReconnect(after: control.value == nil ? control.error : nil) { await control.refresh(store) }
       .onDisappear { control.disappear() }
   }
 }

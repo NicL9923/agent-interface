@@ -70,7 +70,12 @@ struct RoutineResultsView: View {
       // The output read starts with the opened result and does not wait for the list.
       .task(id: "\(store.scope ?? ""):\(botId):\(routineId):\(revision)") { await load() }
       .task(id: "\(store.scope ?? ""):\(selected):\(revision)") { await loadOutput() }
-      .readsAgainOnReconnect(error != nil && (rows.isEmpty || output == nil)) { await load(); if output == nil { await loadOutput() } }
+      .readsAgainOnReconnect(after: error) {
+        let opened = selected
+        if rows.isEmpty { await load() }
+        // A list that opens its first result reads that result by itself.
+        if output == nil && selected == opened { await loadOutput() }
+      }
   }
   private func saveOutput() async {
     let pointer = SavedPointer(botId: botId, kind: "routine", routineId: routineId, resultId: selected, title: Utf16Limit.clip(rows.first { $0.id == selected }?.title ?? "Routine output", to: 120))
@@ -270,7 +275,7 @@ struct GroupCreateView: View {
       if let error { ErrorBanner(message: error) }
       if let pending { Text("\(pending.name) · \(pending.botIds.count) assistants. The saved request will be checked with the server.") }
       else {
-        TextField(hint: "Group name", text: Binding(get: { name }, set: { name = GroupLimits.clip($0, to: GroupLimits.name) }))
+        HintField("Group name", text: Binding(get: { name }, set: { name = GroupLimits.clip($0, to: GroupLimits.name) }))
         if botIds.count >= 2 && OnDeviceIntelligence.isAvailable {
           Button {
             suggestName()
@@ -687,7 +692,7 @@ struct GroupConversationView: View {
           Section {
             if session.isMissing { Text("That group chat is no longer available to you.").font(.footnote) }
             else if let error = session.error { ErrorBanner(message: error) }
-            if (session.state == nil || !shown) && session.error == nil && !session.isMissing { ProgressView("Opening group…") }
+            if (session.state == nil || !shown) && session.error == nil && !session.isMissing && !store.sessionExpired { ProgressView("Opening group…") }
           }
         }
         if shown {
@@ -1388,7 +1393,7 @@ private struct GroupComposerView: View {
           .transition(MentionSuggestions.transition(reduceMotion: reduceMotion))
         }
         HStack(alignment: .bottom, spacing: 4) {
-          TextField(hint: "Message the group", text: Binding(get: { draft.text }, set: { draft.edit(GroupLimits.clip($0, to: GroupLimits.message)) }), axis: .vertical)
+          HintField("Message the group", text: Binding(get: { draft.text }, set: { draft.edit(GroupLimits.clip($0, to: GroupLimits.message)) }), axis: .vertical)
             .lineLimit(1...6)
             .padding(.horizontal, 12).padding(.vertical, 11)
             .accessibilityLabel("Message the group").focused(focused).accessibilityIdentifier("groupComposer")
@@ -1443,7 +1448,7 @@ private struct GroupFindBar: View {
   var body: some View {
     HStack(spacing: 0) {
       Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).padding(.leading, 14).accessibilityHidden(true)
-      TextField(hint: "Find in group", text: $text)
+      HintField("Find in group", text: $text)
         .textFieldStyle(.plain)
         .submitLabel(.search)
         // Return scans at once when typing hasn't paused yet; after that it steps to the next older match.

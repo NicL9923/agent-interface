@@ -109,17 +109,46 @@ struct ActivePoll: ViewModifier {
 }
 /// A failed read says the app will reconnect, so the screen that shows it reads again when it has.
 private struct ReconnectRead: ViewModifier {
-  var failed: Bool
+  var error: String?
   var read: () async -> Void
   @Environment(AppStore.self) private var store
+  @State private var repeats = 0
+  @State private var check: Task<Void, Never>?
+  private var unreached: Bool { APIError.saysUnreachable(error) }
   func body(content: Content) -> some View {
-    content.onChange(of: store.householdReachable) { _, reachable in if reachable && failed { Task { await read() } } }
+    content
+      .onChange(of: store.householdReachable) { _, reachable in
+        guard reachable, unreached else { return }
+        check?.cancel()
+        readAgain()
+      }
+      .onChange(of: unreached) { schedule() }
+      .onChange(of: repeats) { schedule() }
+      .onAppear { schedule() }
+      .onDisappear { check?.cancel() }
+  }
+  private func schedule() {
+    check?.cancel()
+    check = unreached ? Task { await lookAgain() } : nil
+  }
+  /// The store learns of a loss on its next poll, and a short one can be over by then. If it still counts the
+  /// household as reachable, it is asked: the read runs again now, or once the loss it finds ends.
+  private func lookAgain() async {
+    do { try await Task.sleep(for: ReadRetry.delay(after: repeats + 1)) } catch { return }
+    guard store.householdReachable else { return }
+    await store.refreshBootstrap()
+    guard !Task.isCancelled, store.householdReachable else { return }
+    readAgain()
+  }
+  /// On its own, since the read clears the error and that cancels the check.
+  private func readAgain() {
+    Task { await read(); repeats += 1 }
   }
 }
 extension View {
-  /// Reads again when the household is reachable, if `failed` says this screen's last read was not answered.
-  func readsAgainOnReconnect(_ failed: Bool, _ read: @escaping () async -> Void) -> some View {
-    modifier(ReconnectRead(failed: failed, read: read))
+  /// Reads again once the app answers, if `error`, the one this screen shows, says it did not.
+  func readsAgainOnReconnect(after error: String?, _ read: @escaping () async -> Void) -> some View {
+    modifier(ReconnectRead(error: error, read: read))
   }
   func pollWhileActive(id: String, every interval: Duration, _ action: @escaping () async -> Void) -> some View {
     modifier(ActivePoll(id: id, interval: interval, action: action))
@@ -166,7 +195,7 @@ struct TodayView: View {
           }
         }.listRowBackground(Color.clear)
       }
-      if value == nil && error == nil {
+      if value == nil && error == nil && !store.sessionExpired {
         Section { TodayLoadingPlaceholder() }.listRowBackground(Color.clear)
       }
       if let value, let agenda {
@@ -325,7 +354,7 @@ struct TodayView: View {
     .onAppear { Task { await load() } }
     .onChange(of: store.scope) { _, _ in taskForm = nil; reviewing = nil; openPages = 0; value = nil; applied = nil; checkedAt = nil; Task { await load() } }
     .pollWhileActive(id: store.scope ?? "", every: .seconds(30)) { await load() }
-    .readsAgainOnReconnect(value == nil && error != nil) { await load() }
+    .readsAgainOnReconnect(after: error) { await load() }
   }
   private func refreshTasks() async {
     applied = nil

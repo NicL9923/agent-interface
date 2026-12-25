@@ -123,7 +123,7 @@ struct OutputsView: View {
       if !filter.botId.isEmpty && !ids.contains(filter.botId) { filter.botId = "" }
     }
     .refreshable { await load() }
-    .readsAgainOnReconnect(error != nil) { await load() }
+    .readsAgainOnReconnect(after: error) { await load() }
     .task(id: filter.path) {
       // A return from the source conversation retains the filters, expansion and scroll position.
       guard loadedPath != filter.path || error != nil else { return }

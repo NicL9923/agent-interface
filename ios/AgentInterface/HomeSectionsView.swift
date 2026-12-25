@@ -94,7 +94,7 @@ struct HomeSectionRows: View {
   private var addRow: some View {
     HStack(spacing: 10) {
       Image(systemName: "plus.circle.fill").foregroundStyle(Palette.accent).accessibilityHidden(true)
-      TextField("New section name", text: $newName, prompt: Text("New section").foregroundStyle(Palette.accent))
+      HintField("New section name", hint: "New section", text: $newName, hintColor: Palette.accent)
         .submitLabel(.done).onSubmit(add).onChange(of: newName) { _, _ in addError = nil }.accessibilityIdentifier("newSectionName")
       if !trimmed.isEmpty {
         Button("Add", action: add).buttonStyle(.accentProminent).controlSize(.small).tint(Palette.accent)
@@ -144,7 +144,7 @@ struct HomeSectionView: View {
     Form {
       if let section {
         Section("Name") {
-          TextField(hint: "Section name", text: $name)
+          HintField("Section name", text: $name)
             .onChange(of: name) { _, value in
               switch preferences.checkSectionName(value, exceptId: sectionId) {
               case .invalid(let reason):

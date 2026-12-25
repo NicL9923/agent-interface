@@ -264,12 +264,14 @@ export function DiscoveryPanel({
         "GET /automations",
         days === 30 ? undefined : { query: { days } },
       );
-      if (current()) setOverview({ ...result, days: result.days ?? days });
+      if (!current()) return;
+      lostTab.current = false;
+      setOverview({ ...result, days: result.days ?? days });
     },
   );
   const loadTab = useStableCallback(() => {
-    lostTab.current = false;
     const work = async ({ current }: ActionContext) => {
+      lostTab.current = false;
       if (tab === "saved") {
         setSavedLoaded(false);
         const items = await request("GET /saved");

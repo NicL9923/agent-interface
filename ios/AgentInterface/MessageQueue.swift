@@ -490,7 +490,7 @@ struct MessageQueuePanel: View {
     let hasAttachments = !(item.attachments?.isEmpty ?? true)
     let unchanged = currentDraft == item.text || (currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAttachments)
     return VStack(alignment: .trailing, spacing: 6) {
-      TextField(hint: "Queued message", text: draftBinding, axis: .vertical).lineLimit(1...6).focused($editorFocused)
+      HintField("Queued message", text: draftBinding, axis: .vertical).lineLimit(1...6).focused($editorFocused)
         .textFieldStyle(.roundedBorder).accessibilityIdentifier("queue.editor")
       HStack(spacing: 12) {
         Button("Keep original") { editing = nil }.disabled(control.busy)

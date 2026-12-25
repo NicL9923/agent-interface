@@ -82,18 +82,27 @@ extension Button where Label == TouchLabel {
   }
 }
 
-/// Fields whose hint reads at 4.5:1. The system draws an empty field's title at about 2:1, and it is often the only label.
-extension TextField where Label == Text {
-  init(hint: String, text: Binding<String>) {
-    self.init(hint, text: text, prompt: Text(hint).foregroundStyle(Palette.muted))
+/// A text field with a name and a hint that reads at 4.5:1. The system draws an empty field's title at about 2:1 and
+/// drops it once the field holds text, so VoiceOver would then read the text without saying what it is for.
+/// The hint is the name unless one is given. An `accessibilityLabel` set on the field replaces the name.
+struct HintField: View {
+  private let name: String
+  private let prompt: Text
+  @Binding private var text: String
+  private let axis: Axis
+  private let isSecure: Bool
+  init(_ name: String, hint: String? = nil, text: Binding<String>, axis: Axis = .horizontal, hintColor: Color = Palette.muted) {
+    self.name = name; prompt = Text(hint ?? name).foregroundStyle(hintColor)
+    _text = text; self.axis = axis; isSecure = false
   }
-  init(hint: String, text: Binding<String>, axis: Axis) {
-    self.init(hint, text: text, prompt: Text(hint).foregroundStyle(Palette.muted), axis: axis)
+  init(secure name: String, hint: String? = nil, text: Binding<String>) {
+    self.name = name; prompt = Text(hint ?? name).foregroundStyle(Palette.muted)
+    _text = text; axis = .horizontal; isSecure = true
   }
-}
-extension SecureField where Label == Text {
-  init(hint: String, text: Binding<String>) {
-    self.init(hint, text: text, prompt: Text(hint).foregroundStyle(Palette.muted))
+  var body: some View {
+    if isSecure { SecureField(name, text: $text, prompt: prompt).accessibilityLabel(name) }
+    else if axis == .vertical { TextField(name, text: $text, prompt: prompt, axis: .vertical).accessibilityLabel(name) }
+    else { TextField(name, text: $text, prompt: prompt).accessibilityLabel(name) }
   }
 }
 

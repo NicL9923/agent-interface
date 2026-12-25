@@ -610,9 +610,10 @@ struct TranscriptDisclosureStyle: DisclosureGroupStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.disclosureIdentifier) private var identifier
     @Environment(\.disclosureNested) private var nested
-    /// How far a row takes a tap past its place in the text: to 44 points where it has the room. Open or nested
-    /// rows sit 8 points from the next one, so they share that gap and never cover each other.
-    private var reach: CGFloat { nested || configuration.isExpanded ? 4 : 9 }
+    /// How far a row's 44 points reach past its place in the text. Open and nested rows sit 8 points from the
+    /// next one, so each takes half that gap and they never cover each other.
+    private var reachUp: CGFloat { nested ? 4 : 9 }
+    private var reachDown: CGFloat { nested || configuration.isExpanded ? 4 : 9 }
     var body: some View {
       VStack(alignment: .leading, spacing: 8) {
         Button {
@@ -622,9 +623,9 @@ struct TranscriptDisclosureStyle: DisclosureGroupStyle {
             Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Palette.secondaryText)
               .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0)).accessibilityHidden(true)
             configuration.label.frame(maxWidth: .infinity, alignment: .leading)
-          }.padding(.vertical, 4 + reach).contentShape(Rectangle())
+          }.padding(.vertical, 13).contentShape(Rectangle())
         }.buttonStyle(.plain)
-          .padding(.vertical, -reach)
+          .padding(.top, -reachUp).padding(.bottom, -reachDown)
           .accessibilityIdentifier(identifier ?? "")
           .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
           .accessibilityHint(configuration.isExpanded ? "Hides the details" : "Shows the details")

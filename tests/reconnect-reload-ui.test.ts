@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { api, clearResponseCache } from "../src/client-api";
+import { settleAccount } from "../src/app/account-epoch";
+import { api, clearResponseCache, onAppBack } from "../src/client-api";
 import { DiscoveryPanel } from "../src/components/DiscoveryPanel";
 import { OutputsPanel } from "../src/components/OutputsPanel";
 import type { Bootstrap } from "../src/shared/types";
@@ -25,7 +26,7 @@ const answers: Record<string, unknown> = {
     unavailableBots: [],
   },
 };
-let network: "up" | "down" | "proxy only";
+let network: "up" | "down" | "proxy only" | "signed out";
 let reads: string[];
 beforeEach(() => {
   vi.useFakeTimers();
@@ -39,6 +40,11 @@ beforeEach(() => {
       reads.push(path);
       if (network === "down") throw new TypeError("Failed to fetch");
       if (network === "proxy only") return new Response("", { status: 502 });
+      if (network === "signed out")
+        return Response.json(
+          { error: "Your sign-in ended.", code: "session_expired" },
+          { status: 401 },
+        );
       if (!(path in answers))
         return Response.json({ error: `No answer for ${path}` }, { status: 404 });
       return Response.json(answers[path]);
@@ -119,4 +125,29 @@ it("does not repeat a read the app itself refused", async () => {
   await expect(api("/bootstrap")).rejects.toThrow(lost);
   await comeBack();
   expect(reads).not.toContain("/api/deliverables");
+});
+
+it("waits for a sign-in before it repeats a read, since an ended one is refused too", async () => {
+  await mount(createElement(OutputsPanel, { bootstrap, onOpenMessage: () => {} }));
+  expect(text()).toContain(lost);
+  network = "signed out";
+  reads = [];
+  await act(async () => {
+    await expect(api("/bootstrap")).rejects.toThrow("Your sign-in ended.");
+  });
+  await advance(0);
+  expect(reads).toEqual(["/api/bootstrap"]);
+  await comeBack();
+  expect(reads).toContain("/api/deliverables");
+});
+
+it("does not carry one account's lost connection over to the next", async () => {
+  const back = vi.fn();
+  const stop = onAppBack(back);
+  await expect(api("/bootstrap")).rejects.toThrow(lost);
+  settleAccount({ user: "someone-else" });
+  network = "up";
+  await api("/bootstrap");
+  expect(back).not.toHaveBeenCalled();
+  stop();
 });

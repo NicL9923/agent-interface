@@ -82,7 +82,7 @@ struct ModelCatalogSections: View {
     Section {
       HStack {
         Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).accessibilityHidden(true)
-        TextField("Search models", text: $search, prompt: Text("Search models").foregroundColor(Palette.muted)).autocorrectionDisabled()
+        HintField("Search models", text: $search).autocorrectionDisabled()
           .textInputAutocapitalization(.never).accessibilityIdentifier("modelSearch")
         if !search.isEmpty {
           Button { search = "" } label: {

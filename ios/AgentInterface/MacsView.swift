@@ -90,7 +90,9 @@ struct MacDevice: Codable, Equatable, Identifiable {
 @MainActor @Observable final class MacSettingsState {
   var list: MacDeviceList?
   var checked: Date?
-  var failed = false
+  /// Why the last read failed.
+  var failure: String?
+  var failed: Bool { failure != nil }
   var refreshing = false
 
   func load(_ store: AppStore) async {
@@ -103,11 +105,11 @@ struct MacDevice: Codable, Equatable, Identifiable {
       guard !Task.isCancelled, api === store.api, scope == store.scope else { return }
       list = response.available ? response : nil
       checked = Date()
-      failed = false
+      failure = nil
     } catch {
       guard !Task.isCancelled, api === store.api, scope == store.scope else { return }
-      if (error as? APIError)?.status == 404 { list = nil; failed = false }
-      else { failed = true }
+      if (error as? APIError)?.status == 404 { list = nil; failure = nil }
+      else { failure = error.localizedDescription }
     }
   }
 }
@@ -170,6 +172,7 @@ struct MacsView: View {
     }
     .disabled(busy || state.refreshing || store.sessionExpired)
     .refreshable { await reload() }
+    .readsAgainOnReconnect(after: state.failure) { await reload() }
     .confirmationDialog(
       "Revoke \(revoking?.name ?? "this Mac")?", isPresented: Binding(get: { revoking != nil }, set: { if !$0 { revoking = nil } }),
       titleVisibility: .visible, presenting: revoking

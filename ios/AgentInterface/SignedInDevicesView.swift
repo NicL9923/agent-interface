@@ -45,7 +45,9 @@ struct SignedInDevicesView: View {
   @Environment(AppStore.self) private var store
   @State private var devices: [SignedInDevice]?
   @State private var owner: String?
-  @State private var failed = false
+  /// Why the last read failed.
+  @State private var failure: String?
+  private var failed: Bool { failure != nil }
   @State private var busy = false
   @State private var target: Target?
   @State private var error: String?
@@ -85,7 +87,7 @@ struct SignedInDevicesView: View {
     .disabled(busy || store.sessionExpired)
     .task(id: store.scope) { await load() }
     .refreshable { await load() }
-    .readsAgainOnReconnect(failed) { await load() }
+    .readsAgainOnReconnect(after: failure) { await load() }
     .confirmationDialog(
       title, isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
       titleVisibility: .visible, presenting: target
@@ -141,10 +143,10 @@ struct SignedInDevicesView: View {
     do {
       let response = try await SignedInDevices.load(api)
       guard !Task.isCancelled, api === store.api, scope == store.scope else { return }
-      devices = response.sessions; owner = scope; failed = false
+      devices = response.sessions; owner = scope; failure = nil
     } catch {
       guard !Task.isCancelled, api === store.api, scope == store.scope else { return }
-      failed = true
+      failure = error.localizedDescription
     }
   }
 

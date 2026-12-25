@@ -252,9 +252,9 @@ struct GoogleSetupView: View {
             Text("Current client ID: \(current). Saving a different one disconnects everyone.")
               .font(.footnote).textSelection(.enabled)
           }
-          TextField(hint: "Client ID", text: $clientId).textInputAutocapitalization(.never).autocorrectionDisabled()
+          HintField("Client ID", text: $clientId).textInputAutocapitalization(.never).autocorrectionDisabled()
             .accessibilityIdentifier("google.clientId")
-          SecureField(hint: "Client secret", text: $clientSecret).accessibilityIdentifier("google.clientSecret")
+          HintField(secure: "Client secret", text: $clientSecret).accessibilityIdentifier("google.clientSecret")
           if let error = model.error { Text(error).foregroundStyle(Palette.danger) }
           Button("Save Google setup") { save() }
             .disabled(model.busy || clientId.trimmingCharacters(in: .whitespaces).isEmpty || clientSecret.isEmpty)

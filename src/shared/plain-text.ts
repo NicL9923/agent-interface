@@ -620,7 +620,10 @@ function cardWords(snippet: string): string {
   // One key is JSON only cut out right after another value. Alone, it may be a sentence that quotes one.
   if (
     keys.length < 2 &&
-    !(snippet.startsWith("…") && /(?:["\d}\]]|true|false|null)\s*,\s*[{[]*\s*$/.test(opening))
+    !(
+      snippet.startsWith("…") &&
+      /(?:(?:["\d}\]]|true|false|null)\s*,|^…\s*[,{[])\s*[{[]*\s*$/.test(opening)
+    )
   )
     return snippet;
   const words = [...snippet.matchAll(CARD_WORDS)].map((match) => match[1]!.trim()).filter(Boolean);
@@ -628,8 +631,10 @@ function cardWords(snippet: string): string {
   if (!words.length && !(cut && keys.every((key) => CARD_SHAPE.test(key[1]!)))) return snippet;
   const before = opening
     .replace(/(?:```\s*agent-ui\s*)?[\s{[]*$/, "")
-    // Cut between two values, only their punctuation is left.
-    .replace(/^…(?:true|false|null)?[\s}\],{[]*$/, "");
+    // Cut inside a key, the rest of it and any value that is not words.
+    .replace(/^…[a-zA-Z]*"\s*:\s*(?:"|(?:true|false|null|[\d.]+)?[\s}\],{[]*$)/, "…")
+    // Cut between two values, only their punctuation is left, or the end of a number.
+    .replace(/^…(?:true|false|null|[\d.]+(?=\s*[}\],]))?[\s}\],{[]*$/, "");
   // Ending in a quote and a comma, it is the tail of a value, and one without a word is a cut time or number.
   const value = /^(.*)"[\s}\],{[]*$/s.exec(before);
   const lead = value ? (/\p{L}{2}/u.test(value[1]!) ? value[1]! : "") : before;

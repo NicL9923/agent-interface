@@ -96,7 +96,7 @@ struct ActionConfirmationCardView: View {
       } else {
         let label = "Note to \(confirmation.botName ?? "assistant") (optional)"
         Text(label).font(.subheadline).accessibilityHidden(true)
-        TextField(hint: "Add a note", text: $note)
+        HintField("Add a note", text: $note)
           .accessibilityLabel(label)
           .textFieldStyle(.roundedBorder)
           .focused($editingNote)

@@ -535,7 +535,7 @@ struct EmailDraftCardView: View {
           labeledEditor("Subject", placeholder: "No subject", text: Binding(get: { subjectText }, set: { editedSubject = $0; copied = false }))
           VStack(alignment: .leading, spacing: 4) {
             Text("Body").font(.caption).foregroundStyle(Palette.muted)
-            TextField(hint: "Body", text: Binding(get: { bodyText }, set: { editedBody = $0; copied = false }), axis: .vertical)
+            HintField("Body", text: Binding(get: { bodyText }, set: { editedBody = $0; copied = false }), axis: .vertical)
               .lineLimit(5...12).textFieldStyle(.roundedBorder).accessibilityIdentifier("emailEditBody.\(card.id)")
           }
         }
@@ -571,7 +571,7 @@ struct EmailDraftCardView: View {
   private func labeledEditor(_ label: String, placeholder: String, text: Binding<String>) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       Text(label).font(.caption).foregroundStyle(Palette.muted)
-      TextField(label, text: text, prompt: Text(placeholder).foregroundStyle(Palette.muted)).textFieldStyle(.roundedBorder)
+      HintField(label, hint: placeholder, text: text).textFieldStyle(.roundedBorder)
         .textInputAutocapitalization(label == "Subject" ? .sentences : .never)
         .autocorrectionDisabled(label != "Subject")
     }
@@ -859,8 +859,8 @@ struct FormReplyCardView: View {
       let binding = Binding(get: { answers[field.id]?.text ?? "" }, set: { set(field, .text(Utf16Limit.clip($0, to: ReplyCardLimits.formAnswer))) })
       Group {
         // The field's name labels the control; the placeholder is only its prompt.
-        if field.kind == "textarea" { TextField(Self.spoken(field), text: binding, prompt: Text(field.placeholder ?? "").foregroundStyle(Palette.muted), axis: .vertical).lineLimit(3...8) }
-        else { TextField(Self.spoken(field), text: binding, prompt: Text(field.placeholder ?? "").foregroundStyle(Palette.muted)).keyboardType(field.kind == "number" ? .decimalPad : .default) }
+        if field.kind == "textarea" { HintField(Self.spoken(field), hint: field.placeholder ?? "", text: binding, axis: .vertical).lineLimit(3...8) }
+        else { HintField(Self.spoken(field), hint: field.placeholder ?? "", text: binding).keyboardType(field.kind == "number" ? .decimalPad : .default) }
       }.textFieldStyle(.roundedBorder).focused($focused, equals: field.id).accessibilityHint(hint(field))
     }
   }

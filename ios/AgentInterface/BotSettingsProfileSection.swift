@@ -68,7 +68,7 @@ extension BotSettingsView {
   /// Split out so the type checker stays fast on slower CI machines.
   var nameSection: some View {
     Section {
-      TextField("Name", text: $form.name, prompt: Text("Name").foregroundColor(Palette.muted))
+      HintField("Name", text: $form.name)
         .focused($nameFocused)
         .task(id: focusNameRequest) {
           guard focusNameRequest > 0 else { return }
@@ -84,8 +84,7 @@ extension BotSettingsView {
   /// Creation asks what the assistant is for in those words; its settings call it the description.
   var purposeSection: some View {
     Section {
-      TextField("What is it for?", text: $form.description,
-        prompt: Text("Like planning easy dinners and keeping the shopping list").foregroundColor(Palette.muted), axis: .vertical)
+      HintField("What is it for?", hint: "Like planning easy dinners and keeping the shopping list", text: $form.description, axis: .vertical)
         .lineLimit(2...4).accessibilityIdentifier("assistantPurpose")
         .onChange(of: form.description) { _, value in
           if !Utf16Limit.fits(value, SettingsLimits.description) { form.description = Utf16Limit.clip(value, to: SettingsLimits.description) }
@@ -113,7 +112,7 @@ extension BotSettingsView {
 
   var descriptionSection: some View {
     Section {
-      TextField("Description", text: $form.description, prompt: Text("Description").foregroundColor(Palette.muted), axis: .vertical).lineLimit(1...4)
+      HintField("Description", text: $form.description, axis: .vertical).lineLimit(1...4)
         .onChange(of: form.description) { _, value in
           if !Utf16Limit.fits(value, SettingsLimits.description) { form.description = Utf16Limit.clip(value, to: SettingsLimits.description) }
         }

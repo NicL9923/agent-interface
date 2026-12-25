@@ -86,7 +86,7 @@ struct QuickSwitcher: View {
         List {
           Section {
             HStack(spacing: 4) {
-              TextField(hint: "Go to an assistant, group chat or view", text: $query).focused($focused).submitLabel(.go)
+              HintField("Go to an assistant, group chat or view", text: $query).focused($focused).submitLabel(.go)
                 .autocorrectionDisabled().textInputAutocapitalization(.never)
                 .onSubmit { if let active { choose(active.target) } }
                 .onKeyPress(.downArrow) { move(entries, by: 1, proxy); return .handled }

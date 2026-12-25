@@ -350,6 +350,7 @@ struct IntegrationsView: View {
         google.report = { store.report($0) }
         await loadGoogle()
       }
+      .readsAgainOnReconnect(after: google.error) { await loadGoogle() }
       .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refreshFlow(); await refresh(); await loadGoogle() } } }
       .sheet(item: $browser, onDismiss: { Task { await refreshFlow(); await refresh() } }) { IntegrationSafariView(url: $0.url).ignoresSafeArea() }
       .sheet(item: $editing, onDismiss: { if let url = safeURL(flow?.url), flow?.status == "pending" { browser = IntegrationBrowser(url: url) } }) { connection in
@@ -370,8 +371,8 @@ struct IntegrationsView: View {
                     ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
                   }
                 }
-                else if field.kind == "secret" { SecureField(hint: field.label, text: fieldBinding(field.key)) }
-                else { TextField(hint: field.label, text: fieldBinding(field.key)).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(field.kind == "url" ? .URL : .default) }
+                else if field.kind == "secret" { HintField(secure: field.label, text: fieldBinding(field.key)) }
+                else { HintField(field.label, text: fieldBinding(field.key)).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(field.kind == "url" ? .URL : .default) }
               }
             } footer: { Text("Credentials stay encrypted in WildBots. Secret fields are cleared after saving.") }
             if let error = model.actionError { Text(error).foregroundStyle(Palette.danger) }
@@ -534,7 +535,7 @@ struct IntegrationsView: View {
       if value.status == "pending" {
         if let url = safeURL(value.url) { Button("Open sign-in") { browser = IntegrationBrowser(url: url) } }
         if value.callbackInput == true {
-          TextField(hint: "Returned browser address", text: $callback).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+          HintField("Returned browser address", text: $callback).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
           Button("Finish connection") { Task { await finishFlow(cancel: false) } }.disabled(model.busy || callback.isEmpty)
         }
         Button(danger: "Cancel sign-in") { Task { await finishFlow(cancel: true) } }.disabled(model.busy)
@@ -544,9 +545,9 @@ struct IntegrationsView: View {
   private var customForm: some View {
     NavigationStack {
       Form {
-        TextField(hint: "Connection name", text: $mcpName).textInputAutocapitalization(.never).autocorrectionDisabled()
+        HintField("Connection name", text: $mcpName).textInputAutocapitalization(.never).autocorrectionDisabled()
         Text("Use letters, numbers, underscores, or hyphens, up to 80 characters.").font(.caption).foregroundStyle(Palette.secondaryText)
-        TextField(hint: "https://server-address", text: $mcpURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+        HintField("https://server-address", text: $mcpURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
         if !mcpURL.isEmpty && !IntegrationInput.validServerURL(mcpURL) {
           Text("Enter the full server address, starting with https://.").font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("mcpURLError")
         }
@@ -558,16 +559,16 @@ struct IntegrationsView: View {
           if allowOwnerScope { Text("My personal assistants").tag("owner") }
           if catalog?.allowsHousehold == true { Text("Household (all assistants)").tag("household") }
         }
-        if mcpAuth == "bearer" { SecureField(hint: "Access token", text: $mcpToken) }
+        if mcpAuth == "bearer" { HintField(secure: "Access token", text: $mcpToken) }
         if mcpAuth == "oauth" {
-          TextField(hint: "OAuth scopes (optional)", text: $mcpOAuthScopes)
+          HintField("OAuth scopes (optional)", text: $mcpOAuthScopes)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
         }
         if mcpAuth == "oauth" && catalog?.allowsHousehold == true {
           Section {
-            TextField(hint: "Client ID", text: $mcpClientId).textInputAutocapitalization(.never).autocorrectionDisabled()
+            HintField("Client ID", text: $mcpClientId).textInputAutocapitalization(.never).autocorrectionDisabled()
               .accessibilityIdentifier("mcpClientId")
-            SecureField(hint: "Client secret", text: $mcpClientSecret).accessibilityIdentifier("mcpClientSecret")
+            HintField(secure: "Client secret", text: $mcpClientSecret).accessibilityIdentifier("mcpClientSecret")
           } header: {
             Text("Client created in advance (optional)")
           } footer: {

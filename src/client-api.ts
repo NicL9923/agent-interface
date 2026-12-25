@@ -50,9 +50,12 @@ export function clearResponseCache() {
   cachedChars = 0;
   generation++;
 }
+/** The last request got no answer from the app. */
+let unreachable = false;
 // Nothing read or signed for one account answers for the next.
 onAccountEnd(() => {
   csrf = "";
+  unreachable = false;
   clearResponseCache();
 });
 /** Routes that carry no account, which a tab may read while it waits for another tab's sign-in. */
@@ -73,12 +76,14 @@ export async function api<T>(path: string, init: ApiInit = {}, retried = false):
   const mark = accountFree.has(path) ? null : accountMark();
   try {
     const value = await send<T>(path, init, retried);
-    reached(true);
     if (mark !== null && !accountStill(mark)) throw new AccountChanged();
+    reached(true);
     return value;
   } catch (error) {
-    if (error instanceof ApiError) reached(!connectionLost(error));
     if (mark !== null && !accountStill(mark)) throw new AccountChanged();
+    if (connectionLost(error)) reached(false);
+    // Reads repeated for an ended sign-in would only be refused too.
+    else if (error instanceof ApiError && error.status !== 401) reached(true);
     if (!retried) tellSessionLost(path, error);
     throw error;
   }
@@ -118,7 +123,6 @@ export function connectionLost(cause: unknown) {
   if (cause.code) return cause.code === "CONNECTION_UNAVAILABLE";
   return [502, 503, 504].includes(cause.status) && !cause.data?.error && !cause.data?.detail;
 }
-let unreachable = false;
 const appBack = new Set<() => void>();
 /** Hears the app answer again after a request could not reach it, so a screen can repeat a read that failed. */
 export function onAppBack(listener: () => void) {

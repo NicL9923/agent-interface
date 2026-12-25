@@ -81,7 +81,7 @@ struct ProviderAccountsView: View {
     }
     .task(id: store.scope) { await load() }
     .refreshable { await load(refresh: true) }
-    .readsAgainOnReconnect(overview == nil && error != nil) { await load() }
+    .readsAgainOnReconnect(after: error) { await load() }
     .sheet(item: $connectTarget) { target in
       ProviderConnectSheet(harness: target.harness, existingAccount: target.existingAccount) {
         connectTarget = nil
@@ -94,7 +94,7 @@ struct ProviderAccountsView: View {
       get: { renamingAccount != nil },
       set: { if !$0 { renamingAccount = nil; renamedLabel = "" } }
     )) {
-      TextField(hint: "Account label", text: $renamedLabel)
+      HintField("Account label", text: $renamedLabel)
       Button("Save name") {
         if let account = renamingAccount { Task { await renameAccount(account) } }
       }
@@ -106,7 +106,7 @@ struct ProviderAccountsView: View {
       get: { rotatingAccount != nil },
       set: { if !$0 { rotatingAccount = nil; rotatedKey = "" } }
     )) {
-      SecureField(hint: "New API key", text: $rotatedKey)
+      HintField(secure: "New API key", text: $rotatedKey)
       Button("Save key") {
         if let account = rotatingAccount { Task { await rotateKey(account) } }
       }
@@ -484,7 +484,7 @@ struct ProviderConnectSheet: View {
               Button("Open sign-in page") { openURL(url) }
             }
             if flow.kind == "paste_code" && flow.status == "pending" {
-              TextField(hint: "Code from the sign-in page", text: $code)
+              HintField("Code from the sign-in page", text: $code)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .disabled(sentFlowId == flow.flowId)
                 .accessibilityIdentifier("providerSignInCode")
@@ -557,11 +557,11 @@ struct ProviderConnectSheet: View {
     }
     if choice != nil {
       Section {
-        TextField(hint: "Optional label", text: $label)
+        HintField("Optional label", text: $label)
         if source == "stored_key" {
-          SecureField(hint: harness == "claude-code" ? "Anthropic API key" : harness == "codex" ? "OpenAI API key" : "\(Harness.label(harness)) API key", text: $apiKey)
+          HintField(secure: harness == "claude-code" ? "Anthropic API key" : harness == "codex" ? "OpenAI API key" : "\(Harness.label(harness)) API key", text: $apiKey)
         } else if source == "host_env" {
-          TextField(hint: method.defaultEnvVar ?? "API_KEY", text: $envVar)
+          HintField("Environment variable", hint: method.defaultEnvVar ?? "API_KEY", text: $envVar)
             .textInputAutocapitalization(.characters).autocorrectionDisabled()
         }
         if source != "cli_login" && overview?.canManageHousehold == true {

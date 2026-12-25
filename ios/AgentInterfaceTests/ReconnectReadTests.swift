@@ -18,19 +18,16 @@ import os
     for screen in screens {
       let down = OSAllocatedUnfairLock(initialState: true)
       let host = HoldingHost(answer: { _, _ in
-        down.withLock { $0 } ? .init(status: 503, body: #"{"error":"The app is restarting."}"#) : .init(status: 200, body: "{}")
+        down.withLock { $0 } ? .init(status: 502, body: "") : .init(status: 200, body: "{}")
       })
       let store = try store(host)
       var said: [String] = []
       store.announce = { said.append($0) }
       store.deviceOffline = true
-      let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-      let window = UIWindow(windowScene: scene)
-      window.rootViewController = UIHostingController(rootView: NavigationStack { screen.view }.appStore(store))
-      window.isHidden = false
+      let window = try show(screen.view, store)
       defer { window.isHidden = true }
       func reads() -> Int { host.requests.filter { $0.url?.path == screen.path }.count }
-      try await until { said.contains("The app is restarting.") }
+      try await until { said.contains("Request failed (502).") }
       let failed = reads()
       XCTAssertGreaterThan(failed, 0, screen.name)
 
@@ -41,13 +38,55 @@ import os
     }
   }
 
+  /// A drop shorter than the poll that watches the connection never marks the household as out of reach.
+  func testAScreenReadsAgainAfterALossTheStoreNeverSaw() async throws {
+    let failures = OSAllocatedUnfairLock(initialState: 1)
+    let host = HoldingHost(answer: { request, _ in
+      switch request.url?.path {
+      case "/api/bootstrap": return .init(body: minimalBootstrapJSON())
+      case "/api/deliverables":
+        let failing = failures.withLock { left in defer { left = max(0, left - 1) }; return left > 0 }
+        return failing ? .init(status: 502, body: "") : .init(body: #"{"items":[]}"#)
+      default: return .init()
+      }
+    })
+    let store = try store(host)
+    let window = try show(OutputsView(), store)
+    defer { window.isHidden = true }
+    let again = try await eventually { host.requests.filter { $0.url?.path == "/api/deliverables" }.count > 1 }
+    XCTAssertTrue(again, "Outputs stays on an error that promised to reconnect")
+    XCTAssertTrue(store.householdReachable)
+  }
+
+  func testAReadTheAppRefusedIsNotRepeated() async throws {
+    let host = HoldingHost(answer: { _, _ in .init(status: 503, body: #"{"error":"Outputs are being moved."}"#) })
+    let store = try store(host)
+    var said: [String] = []
+    store.announce = { said.append($0) }
+    let window = try show(OutputsView(), store)
+    defer { window.isHidden = true }
+    try await until { said.contains("Outputs are being moved.") }
+    store.deviceOffline = true
+    // Absence check: each change of the connection reaches the view before the next.
+    try await Task.sleep(for: .milliseconds(300))
+    store.deviceOffline = false
+    // Absence check: a repeat would follow the reconnect at once, or the first retry's one second.
+    try await Task.sleep(for: .milliseconds(1500))
+    XCTAssertEqual(host.requests.filter { $0.url?.path == "/api/deliverables" }.count, 1)
+  }
+
+  private func show(_ view: some View, _ store: AppStore) throws -> UIWindow {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = UIHostingController(rootView: NavigationStack { view }.appStore(store))
+    window.isHidden = false
+    return window
+  }
+
   func testAScreenThatLoadedIsLeftAloneWhenTheHouseholdIsBack() async throws {
     let host = HoldingHost(answer: { _, _ in .init(status: 200, body: #"{"items":[]}"#) })
     let store = try store(host)
-    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-    let window = UIWindow(windowScene: scene)
-    window.rootViewController = UIHostingController(rootView: NavigationStack { OutputsView() }.appStore(store))
-    window.isHidden = false
+    let window = try show(OutputsView(), store)
     defer { window.isHidden = true }
     func reads() -> Int { host.requests.filter { $0.url?.path == "/api/deliverables" }.count }
     try await until { reads() == 1 }

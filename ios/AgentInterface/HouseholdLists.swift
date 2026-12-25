@@ -258,7 +258,7 @@ struct HouseholdListsView: View {
     .navigationTitle("Lists").navigationBarTitleDisplayMode(.inline)
     .safeAreaInset(edge: .bottom) { undoBar }
     .alert("New list", isPresented: $naming) {
-      TextField(hint: "Name", text: $name)
+      HintField("Name", text: $name)
       Button("Cancel", role: .cancel) {}
       Button("Create") { let wanted = Utf16Limit.clip(name, to: ListRules.nameMax); Task { await model.create(store, wanted) } }
     }
@@ -272,7 +272,7 @@ struct HouseholdListsView: View {
     let checked = list.items.filter { $0.checked != nil }.sorted { ($0.checked?.at ?? "") > ($1.checked?.at ?? "") }
     Section {
       HStack {
-        TextField(hint: "Add an item", text: $text).focused($typing).submitLabel(.done).onSubmit { add() }
+        HintField("Add an item", text: $text).focused($typing).submitLabel(.done).onSubmit { add() }
           .frame(minHeight: 44).accessibilityIdentifier("newListItem")
         Button(touch: "Add") { add() }.buttonStyle(.borderless)
           .disabled(model.adding || trimmed.isEmpty || trimmed.utf16.count > ListRules.textMax)

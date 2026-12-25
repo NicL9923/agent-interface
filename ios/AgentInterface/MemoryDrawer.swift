@@ -91,13 +91,13 @@ struct MemoryDrawer: View {
           Text("Review and correct the facts saved for this assistant.").font(.subheadline).foregroundStyle(Palette.muted)
           if let value {
             VStack(alignment: .leading, spacing: 6) {
-              Text("Assistant: \(store.assistantName(value.profile))").font(.subheadline.weight(.semibold))
+              Text("Assistant: \(store.assistantName(botId))").font(.subheadline.weight(.semibold))
               Text("Changes apply at the next safe turn boundary. Chat history stays unchanged.")
               Text("Anyone with access to this assistant can reach its memory.")
             }.font(.footnote).foregroundStyle(Palette.muted)
           }
           if let value, !filter.isEmpty || value.documents.contains(where: { !$0.entries.isEmpty }) {
-            TextField(hint: "Filter memories", text: $filter).autocorrectionDisabled().accessibilityIdentifier("memoryFilter")
+            HintField("Filter memories", text: $filter).autocorrectionDisabled().accessibilityIdentifier("memoryFilter")
             if !filter.isEmpty { Button("Clear filter") { filter = "" } }
             let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
             if !query.isEmpty && !value.documents.contains(where: { doc in
@@ -126,7 +126,7 @@ struct MemoryDrawer: View {
         } }
       }.accessibilityIdentifier("memoryForm").householdListBackground()
         .task(id: "\(store.scope ?? ""):\(botId)") { value = nil; drafts = [:]; filter = ""; await load() }
-        .readsAgainOnReconnect(value == nil && error != nil) { await load() }
+        .readsAgainOnReconnect(after: value == nil ? error : nil) { await load() }
         .onChange(of: changed, initial: true) { _, dirty in onDirtyChange(dirty) }
         .onAppear { onDirtyChange(changed) }
         .onChange(of: savingTarget != nil || pendingForget != nil, initial: true) { _, saving in onSavingChange(saving) }
@@ -204,7 +204,7 @@ struct MemoryDrawer: View {
               .accessibilityLabel("\(target == "user" ? "Profile fact" : "Assistant note") \(index + 1)")
               .accessibilityValue(item.text)
           } else {
-            TextField(hint: "Enter a fact to remember", text: text(document, item.id), axis: .vertical)
+            HintField("Enter a fact to remember", text: text(document, item.id), axis: .vertical)
               .lineLimit(3...8).disabled(busy || reloadAfterDismiss || pendingForget != nil || !store.connected)
               .focused($focusedEntry, equals: item.id)
               .accessibilityLabel("\(target == "user" ? "Profile fact" : "Assistant note") \(index + 1)")

@@ -341,7 +341,7 @@ struct RootView: View {
   @ViewBuilder private func screen(_ route: HomeRoute) -> some View {
     switch route {
     case .today: today
-    case .outputs: OutputsView().id(store.publishableScope)
+    case .outputs: OutputsView().id(store.scope)
     case .lists: HouseholdListsView().id(store.scope)
     case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id) }
     case .search: DiscoveryView(session: discovery).id(ObjectIdentifier(discovery))
@@ -487,13 +487,13 @@ struct ConnectionView: View {
   }
   private var connectForm: some View {
     VStack(spacing: 14) {
-      TextField("App server address", text: Bindable(store).host, prompt: Text("assistants.example.com").foregroundStyle(Palette.muted))
+      HintField("App server address", hint: "assistants.example.com", text: Bindable(store).host)
         .textContentType(.URL).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
         .submitLabel(.go).focused($addressFocused).onSubmit(connect)
         .padding(.horizontal, 16).frame(minHeight: 52)
         .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(addressFocused ? Palette.accent : Palette.line, lineWidth: 1))
-        .accessibilityLabel("App server address").accessibilityIdentifier("serverAddress")
+        .accessibilityIdentifier("serverAddress")
       primaryButton(store.loading ? "Checking server…" : "Continue", busy: store.loading, action: connect)
         .disabled(store.loading || hostEmpty).accessibilityIdentifier("connectServer")
     }
