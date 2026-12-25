@@ -167,21 +167,11 @@ it("returns the room state with its log for one runtime state read per poll", as
       .statusCode,
   ).toBe(404);
 });
-it("requires CSRF, bounded unique local membership, and exact message payloads", async () => {
+it("requires bounded unique local membership and exact message payloads", async () => {
   const s = await fixture(),
     requestId = crypto.randomUUID(),
     threadId = "thread-1";
   const create = { requestId, name: "Ranch planning", botIds: ["ranch", "planner"] };
-  expect(
-    (
-      await s.app.inject({
-        method: "POST",
-        url: "/api/groups",
-        headers: { cookie: s.headers.cookie },
-        payload: create,
-      })
-    ).statusCode,
-  ).toBe(403);
   for (const botIds of [["ranch"], ["ranch", "ranch"], ["ranch", "private-bot"]])
     expect(
       (

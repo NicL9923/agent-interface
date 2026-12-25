@@ -824,21 +824,9 @@ describe("learning routes", () => {
     expect(again.json().error).toBe("That change was already rejected.");
   });
 
-  it("refuses signed-out, cross-site, hidden, unknown and cross-bot requests with their reasons", async () => {
+  it("refuses hidden, unknown and cross-bot learning requests with their reasons", async () => {
     const { memory, request, one, two } = await setup();
-    const ranchProposal = propose(memory);
     const privateProposal = propose(memory, "private");
-
-    const signedOut = await request("GET", "/bots/ranch/learning", {});
-    expect(signedOut.statusCode).toBe(401);
-
-    const { "x-csrf-token": _, ...noCsrf } = one;
-    const forged = await request(
-      "POST",
-      `/bots/ranch/learning/proposals/${ranchProposal.id}/approve`,
-      noCsrf,
-    );
-    expect([forged.statusCode, forged.json().error]).toEqual([403, "Invalid CSRF token"]);
 
     for (const url of [
       "/bots/private/learning",

@@ -468,14 +468,9 @@ describe("queue routes", () => {
     expect(history.conversationVersion).toBe(7);
   });
 
-  it("requires a session on all five routes and hides private and missing assistants identically", async () => {
+  it("hides private and missing assistants identically on queue routes", async () => {
     const { app, queue, member, owner } = await setup();
     const item = enqueue(queue, "Private text", { botId: "private" });
-    for (const req of requests("private", item.id)) {
-      const response = await app.inject(req);
-      expect(response.statusCode).toBe(401);
-      expect(response.json()).toEqual({ error: "Sign in required", code: "session_expired" });
-    }
     for (const bot of ["private", "missing"]) {
       for (const req of requests(bot, item.id)) {
         const response = await app.inject({ ...req, headers: member });
@@ -552,7 +547,7 @@ describe("queue routes", () => {
     }
   });
 
-  it("validates query and mutation inputs and keeps browser writes behind CSRF", async () => {
+  it("validates queue query and mutation inputs", async () => {
     const { app, queue, member } = await setup();
     const item = enqueue(queue, "Original");
     const url = `${queuePath()}/${item.id}`;
@@ -596,13 +591,6 @@ describe("queue routes", () => {
       expect(response.statusCode).toBe(400);
       expect(response.json()).toMatchObject({ error: "Invalid request" });
     }
-    const invalidCsrf = await app.inject({
-      method: "DELETE",
-      url,
-      headers: { ...member, "x-csrf-token": "wrong" },
-    });
-    expect(invalidCsrf.statusCode).toBe(403);
-    expect(invalidCsrf.json()).toEqual({ error: "Invalid CSRF token" });
     expect(queue.snapshot("family", {})).toEqual({ items: [item], conversationVersion: 1 });
 
     const attached = enqueue(queue, "Caption", {

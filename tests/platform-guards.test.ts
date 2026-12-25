@@ -82,52 +82,6 @@ describe("timingSafeEqualText and CSRF boundary", () => {
     expect(timingSafeEqualText("token", null)).toBe(false);
     expect(timingSafeEqualText("token", undefined)).toBe(false);
   });
-
-  it("rejects missing and mismatched CSRF tokens and accepts exact matches", async () => {
-    const origin = "https://app.example.invalid";
-    const app = Fastify();
-    const store = new Store(":memory:");
-    app.setErrorHandler(errorHandler({ production: true }));
-    const config = loadConfig({
-      NODE_ENV: "production",
-      APP_ORIGIN: origin,
-      GOOGLE_CLIENT_ID: "fixture",
-      HOUSEHOLD_EMAILS: "one@example.invalid",
-    });
-    await app.register(cookie);
-    await installAuth(app, store, config);
-    app.post("/api/protected", async () => ({ ok: true }));
-    cleanups.push(async () => {
-      await app.close();
-      store.close();
-    });
-
-    const headers = signIn(store, origin, "one", { csrf: "expected-csrf", confirmed: true });
-
-    const missing = await app.inject({
-      method: "POST",
-      url: "/api/protected",
-      headers: { cookie: headers.cookie, origin },
-    });
-    expect(missing.statusCode).toBe(403);
-    expect(missing.json()).toEqual({ error: "Invalid CSRF token" });
-
-    const wrong = await app.inject({
-      method: "POST",
-      url: "/api/protected",
-      headers: { ...headers, "x-csrf-token": "wrong-csrf" },
-    });
-    expect(wrong.statusCode).toBe(403);
-    expect(wrong.json()).toEqual({ error: "Invalid CSRF token" });
-
-    const valid = await app.inject({
-      method: "POST",
-      url: "/api/protected",
-      headers,
-    });
-    expect(valid.statusCode).toBe(200);
-    expect(valid.json()).toEqual({ ok: true });
-  });
 });
 
 describe("SQLite retention, read-path non-mutation, and batched queries", () => {

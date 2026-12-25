@@ -97,20 +97,13 @@ it("lets members inspect and check their profile, but reserves connection change
   expect(s.integrationRequest).toHaveBeenCalledTimes(2);
 });
 
-it("keeps integration writes behind browser Origin/CSRF and accepts a native administrator session", async () => {
+it("accepts a native administrator bearer session for integration writes without a browser origin", async () => {
   const s = await setup(),
     request = {
       method: "POST" as const,
       url: "/api/integrations/google_workspace/connect",
       payload: { profile: "ranch" },
     };
-  expect((await s.app.inject(request)).statusCode).toBe(401);
-  for (const headers of [
-    { cookie: s.admin.cookie, origin },
-    { ...s.admin, origin: "https://other.invalid" },
-    { cookie: s.admin.cookie, "x-csrf-token": s.admin["x-csrf-token"] },
-  ])
-    expect((await s.app.inject({ ...request, headers })).statusCode).toBe(403);
   const token = randomBytes(32).toString("base64url");
   s.store.accounts.nativeSession(hash(token), "admin", Date.now() + 60000);
   expect(

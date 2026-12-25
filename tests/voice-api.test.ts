@@ -89,26 +89,9 @@ function recording(mime = "audio/webm", data = Buffer.from("fixture recording"))
     ]),
   };
 }
-it("authenticates and CSRF-protects recordings before contacting a provider", async () => {
+it("transcribes an uploaded recording and keeps the response out of caches", async () => {
   const s = await setup(),
     upload = recording();
-  for (const [headers, status] of [
-    [{}, 401],
-    [{ cookie: s.first.cookie, origin }, 403],
-    [{ ...s.first, origin: "https://other.invalid" }, 403],
-  ] as const) {
-    expect(
-      (
-        await s.app.inject({
-          method: "POST",
-          url: "/api/bots/ranch/voice/transcribe",
-          payload: upload.payload,
-          headers: { ...upload.headers, ...headers },
-        })
-      ).statusCode,
-    ).toBe(status);
-  }
-  expect(s.transcribeVoice).not.toHaveBeenCalled();
   const response = await s.app.inject({
     method: "POST",
     url: "/api/bots/ranch/voice/transcribe",

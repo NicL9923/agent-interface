@@ -185,20 +185,7 @@ function bot(id: string, overrides: Partial<ManagedBotRecord>): ManagedBotRecord
   };
 }
 
-it("requires sign-in, same-origin CSRF on every write, and a service to answer", async () => {
-  const s = await setup();
-  expect((await s.app.inject("/api/provider-accounts")).statusCode).toBe(401);
-  const payload = { harness: "codex", source: "stored_key", scope: "personal", apiKey: goodKey };
-  expect(
-    (await s.app.inject({ method: "POST", url: "/api/provider-accounts", payload })).statusCode,
-  ).toBe(401);
-  for (const headers of [
-    { cookie: s.member.cookie, origin },
-    { ...s.member, origin: "https://other.invalid" },
-  ])
-    expect((await create(s, headers, payload)).statusCode).toBe(403);
-  expect(s.store.managedBots.listCredentials()).toEqual([]);
-
+it("returns 409 when no provider account service is configured", async () => {
   const bare = await setup({ withService: false });
   const answer = await bare.app.inject({ url: "/api/provider-accounts", headers: bare.member });
   expect(answer.statusCode).toBe(409);

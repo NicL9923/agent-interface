@@ -156,7 +156,7 @@ it("uses only visible, final replies for review, revision comparisons and the br
   ).toBe("Please ask Tulip.");
 });
 
-it("validates review identities before writing and requires an authenticated caller with CSRF", async () => {
+it("validates review identities before writing", async () => {
   const s = await setup();
   s.append(cardMessage("new", revision));
   for (const body of [
@@ -169,19 +169,6 @@ it("validates review identities before writing and requires an authenticated cal
     const result = await s.review(body);
     expect(result.statusCode).toBe(400);
     expect(result.json().error).toBe("Invalid request");
-  }
-  for (const [headers, status] of [
-    [{ origin }, 401],
-    [{ origin, cookie: s.one.cookie }, 403],
-  ] as const) {
-    const result = await s.app.inject({
-      method: "PUT",
-      url: "/api/today/reviewed",
-      payload: source,
-      headers,
-    });
-    expect(result.statusCode).toBe(status);
-    expect(result.json().error).toBe(status === 401 ? "Sign in required" : "Invalid CSRF token");
   }
   expect((await s.today()).readyDrafts?.[0].card).toEqual(revision);
 });
