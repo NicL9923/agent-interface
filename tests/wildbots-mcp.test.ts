@@ -102,10 +102,17 @@ function register(bot: typeof personal, configuration: Partial<ManagedBotRecord>
   });
 }
 
+function useFileStore() {
+  store.close();
+  store = new Store(join(directory, "app.sqlite"));
+  secrets = new SecretRepository(store);
+  for (const bot of [personal, shared, other]) register(bot);
+}
+
 beforeEach(async () => {
   vi.stubEnv("WILDBOTS_VAULT_KEY", undefined);
   directory = await mkdtemp(join(tmpdir(), "wildbots-mcp-"));
-  store = new Store(join(directory, "app.sqlite"));
+  store = new Store(":memory:");
   secrets = new SecretRepository(store);
   for (const bot of [personal, shared, other]) register(bot);
 });
@@ -514,6 +521,7 @@ describe("WildBots mini-vault", () => {
   });
 
   it("never keeps rolled-back literals and picks up commits from another store", () => {
+    useFileStore();
     const peer = new Store(join(directory, "app.sqlite"));
     try {
       const stream = secrets.streamRedactor(personal.botId);
@@ -536,6 +544,7 @@ describe("WildBots mini-vault", () => {
   });
 
   it("stores AES-GCM ciphertext with a persistent local key and authenticates scope, name, and data", async () => {
+    useFileStore();
     const value = "synthetic.*credential";
     const scope = botScope(personal.botId);
     const first = secrets.setSecret(scope, "key", value, "alice");
