@@ -147,6 +147,34 @@ export async function installDiscoveryRoutes(
     })();
     // Routine documents, including script previews, come from a separate scoped reader.
     const routineHits = (async (): Promise<SearchHit[][]> => {
+      const needle = q.toLowerCase();
+      if (runtime.searchRoutineRuns) {
+        try {
+          const runs = await runtime.searchRoutineRuns([...names.keys()], q);
+          return [
+            runs
+              .filter(
+                (run) =>
+                  names.has(run.botId) &&
+                  `${run.routineName} ${run.title} ${run.preview || ""}`
+                    .toLowerCase()
+                    .includes(needle),
+              )
+              .map((run) => ({
+                botId: run.botId,
+                botName: names.get(run.botId)!,
+                sessionId: `routine:${run.routineId}:${run.id}`,
+                title: run.title,
+                snippet: run.preview || run.routineName,
+                routineId: run.routineId,
+                resultId: run.id,
+                updatedAt: run.finishedAt ?? run.startedAt,
+              })),
+          ];
+        } catch {
+          // Retry per routine so one unavailable assistant cannot hide the rest.
+        }
+      }
       const readResults = runtime.routineResults?.bind(runtime);
       if (!readResults) {
         routinesUnavailable = true;
@@ -159,7 +187,6 @@ export async function installDiscoveryRoutes(
         routinesUnavailable = true;
         return [];
       }
-      const needle = q.toLowerCase();
 
       return mapLimit(routines, 4, async (routine) => {
         try {

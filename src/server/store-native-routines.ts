@@ -69,6 +69,16 @@ export type NativeRoutineRunSummary = Omit<NativeRoutineRun, "outputText"> & {
   outputHead: string | null;
 };
 
+export interface NativeRoutineRunHead {
+  id: string;
+  routineId: string;
+  botId: string;
+  routineName: string;
+  startedAt: number;
+  finishedAt: number | null;
+  outputHead: string | null;
+}
+
 type RoutineDefaults =
   | "id"
   | "timezone"
@@ -154,6 +164,7 @@ type RunRow = Omit<NativeRoutineRun, "delivered"> & { delivered: number };
 type RunSummaryRow = Omit<NativeRoutineRunSummary, "delivered"> & { delivered: number };
 
 const LIST_OUTPUT_HEAD_CHARS = 4096;
+const SEARCH_OUTPUT_HEAD_CHARS = 600;
 const routineColumns = `id,bot_id AS botId,name,kind,schedule_expr AS scheduleExpr,timezone,
   prompt,script_command AS scriptCommand,model_override AS modelOverride,enabled,try_once AS tryOnce,
   missed_policy AS missedPolicy,quiet_hours_json AS quietHours,deliver_to_group_id AS deliverToGroupId,
@@ -900,6 +911,59 @@ export class NativeRoutineRepository {
         ? statement.all(routineId, routineId, limit, routineId, routine.botId)
         : statement.all(routineId, sinceMs, routineId, sinceMs, limit, routineId, routine.botId);
     return (rows as RunSummaryRow[]).map(readRunSummary);
+  }
+
+  /**
+   * Reads the newest `limitPerRoutine` runs (plus saved runs) across every routine belonging to
+   * `botIds` in one query, with truncated output heads for search preview matching.
+   */
+  listRunHeads(
+    botIds: readonly string[],
+    query?: string,
+    limitPerRoutine = 100,
+  ): NativeRoutineRunHead[] {
+    if (!botIds.length) return [];
+    // Narrow inside SQLite only with an ASCII non-whitespace token (excluding `i`/`k` edge cases
+    // where non-ASCII characters fold to ASCII in JS). Non-ASCII queries match in JS so Unicode
+    // case folding stays exact.
+    const asciiToken = query
+      ?.toLowerCase()
+      .split(/\s+/)
+      .filter((part) => part.length > 0 && /^[\x21-\x7e]+$/.test(part) && !/[ik]/.test(part))
+      .sort((a, b) => b.length - a.length)[0];
+    const headExpr = `substr(ltrim(coalesce(r.output_text, ''), char(9, 10, 13, 32)), 1, ${SEARCH_OUTPUT_HEAD_CHARS})`;
+    const filter = asciiToken
+      ? `AND (instr(lower(ranked.routineName), ?) > 0 OR instr(lower(${headExpr}), ?) > 0)`
+      : "";
+    const statement = this.db.prepare(`
+      WITH ranked AS (
+        SELECT r.rowid AS rid, r.id, r.routine_id AS routineId, rt.bot_id AS botId, rt.name AS routineName,
+          r.started_at AS startedAt, r.finished_at AS finishedAt,
+          row_number() OVER (PARTITION BY r.routine_id ORDER BY r.started_at DESC, r.rowid DESC) AS rn
+        FROM native_routines rt
+        JOIN native_routine_runs r ON r.routine_id = rt.id
+        WHERE rt.bot_id IN (SELECT value FROM json_each(?))
+      )
+      SELECT ranked.id, ranked.routineId, ranked.botId, ranked.routineName, ranked.startedAt, ranked.finishedAt,
+        CASE WHEN r.output_text IS NULL THEN NULL ELSE ${headExpr} END AS outputHead
+      FROM ranked
+      JOIN native_routine_runs r ON r.rowid = ranked.rid
+      WHERE (
+        ranked.rn <= ?
+        OR (ranked.botId, ranked.routineId, ranked.id) IN (
+          SELECT json_extract(value, '$.botId'),
+                 json_extract(value, '$.routineId'),
+                 json_extract(value, '$.resultId')
+          FROM saved_items
+          WHERE json_valid(value) AND json_extract(value, '$.kind') = 'routine'
+        )
+      )
+      ${filter}
+    `);
+    const botsJson = JSON.stringify(botIds);
+    return (asciiToken
+      ? statement.all(botsJson, limitPerRoutine, asciiToken, asciiToken)
+      : statement.all(botsJson, limitPerRoutine)) as unknown as NativeRoutineRunHead[];
   }
 
   forgetBot(botId: string): void {

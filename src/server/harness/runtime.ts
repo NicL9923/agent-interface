@@ -697,6 +697,18 @@ export function createHarnessRuntime({
       if (bots.length !== scope.size) throw missingBot();
       return searchNativeTranscripts(store, bots, query, before, readable);
     },
+    async searchRoutineRuns(botIds, query) {
+      assertOpen();
+      const scope = new Set(botIds);
+      const bots = store.managedBots
+        .listRosterBots()
+        .filter((bot) => scope.has(bot.id) && availableBot(bot));
+      if (bots.length !== scope.size) throw missingBot();
+      return nativeRoutines.searchRoutineRuns(
+        bots.map((bot) => bot.id),
+        query,
+      );
+    },
     requestSecret,
     requestLogin,
     requestCode,
