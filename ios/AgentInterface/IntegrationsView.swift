@@ -259,15 +259,18 @@ struct IntegrationFocus {
   }
 
   /// Runs a user-triggered mutation and records failures on `actionError` so polls do not clear them.
+  /// It takes over from a running load, whose late answer is dropped, but never from another action.
   @discardableResult
   func performAction<Value>(
     api: APIClient,
     currentClient: (() -> Bool)? = nil,
     _ work: () async throws -> Value
   ) async -> Value? {
-    guard !busy else { return nil }
+    guard !busy || loading else { return nil }
     let currentProfile = profile
     let token = UUID()
+    loadToken = UUID()
+    loading = false
     actionToken = token
     busy = true
     actionError = nil
@@ -306,6 +309,8 @@ struct IntegrationsView: View {
   @State private var fields: [String: String] = [:]
   @State private var flow: IntegrationFlow?
   @State private var browser: IntegrationBrowser?
+  /// The sign-in window is open.
+  @State private var signingIn = false
   @State private var callback = ""
   @State private var disconnecting: IntegrationConnection?
   @State private var showDisconnect = false
@@ -544,7 +549,7 @@ struct IntegrationsView: View {
           .accessibilityIdentifier("integration.copyCode")
       }
       if value.status == "pending" {
-        if safeURL(value.url) != nil { Button("Open sign-in") { openSignIn() }.disabled(model.busy) }
+        if safeURL(value.url) != nil { Button("Open sign-in") { openSignIn() }.disabled(model.busy || signingIn) }
         if value.callbackInput == true {
           TextField("Returned browser address", text: $callback).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
           Button("Finish connection") { Task { await finishFlow(cancel: false) } }.disabled(model.busy || callback.isEmpty)
@@ -631,13 +636,16 @@ struct IntegrationsView: View {
   /// Opens the pending sign-in's page. A tool server's answer comes back to this window and finishes
   /// here; any other page only shows its steps, and the poll picks up the result.
   private func openSignIn() {
-    guard let value = flow, value.status == "pending", let url = safeURL(value.url) else { return }
+    guard !signingIn, let api = store.api, let value = flow, value.status == "pending", let url = safeURL(value.url) else { return }
     guard value.callbackInput == true else { browser = IntegrationBrowser(url: url); return }
     let currentProfile = profile
+    signingIn = true
     Task {
+      defer { signingIn = false }
       do {
         let answer = try await store.browserReturn(from: url)
-        guard IntegrationReturn.isAnswer(answer), flow?.flowId == value.flowId, profile == currentProfile else { return }
+        guard store.api === api, flow?.flowId == value.flowId, profile == currentProfile else { return }
+        guard IntegrationReturn.isAnswer(answer) else { await refreshFlow(); return }
         callback = answer.absoluteString
         await finishFlow(cancel: false)
       } catch {
@@ -654,16 +662,18 @@ struct IntegrationsView: View {
     let currentProfile = profile
     do {
       let value: IntegrationFlow = try await api.get("/integrations/flows/\(APIClient.component(id))?profile=\(APIClient.component(currentProfile))")
-      guard flow?.flowId == id, profile == currentProfile, store.api === api else { return }
+      // The sign-in may have finished here while this read was on its way.
+      guard flow?.flowId == id, flow?.status == "pending", profile == currentProfile, store.api === api else { return }
       flow = value
       if value.succeeded { focus?.approved(value.connectionId) }
       if value.status != "pending" { UserDefaults.standard.removeObject(forKey: flowKey); browser = nil; await refresh() }
     } catch {
+      guard flow?.flowId == id, flow?.status == "pending" else { return }
       model.recordFlowError(error, profile: currentProfile, currentClient: { store.api === api })
     }
   }
   private func finishFlow(cancel: Bool) async {
-    guard let api = store.api, let id = flow?.flowId, !model.busy else { return }
+    guard let api = store.api, let id = flow?.flowId else { return }
     let currentProfile = profile
     let submittedCallback = callback
     let value: IntegrationFlow? = await model.performAction(api: api, currentClient: { store.api === api }) {
@@ -674,10 +684,13 @@ struct IntegrationsView: View {
       }
       return try await api.write("/integrations/flows/\(APIClient.component(id))/callback", ["profile": currentProfile, "callbackUrl": submittedCallback])
     }
-    guard let value, flow?.flowId == id else { return }
-    flow = value; callback = ""
-    if value.succeeded { focus?.approved(value.connectionId) }
-    if value.status != "pending" { UserDefaults.standard.removeObject(forKey: flowKey); browser = nil }
+    if let value, flow?.flowId == id, profile == currentProfile {
+      flow = value; callback = ""
+      if value.succeeded { focus?.approved(value.connectionId) }
+      if value.status != "pending" { UserDefaults.standard.removeObject(forKey: flowKey); browser = nil }
+    }
+    // Also when it failed: this took over from any load that was running.
+    await refresh()
   }
   private func addCustom() async {
     guard let api = store.api, !model.busy else { return }
