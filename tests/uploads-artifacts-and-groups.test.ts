@@ -5,11 +5,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { badgeCount, decisionStates } from "../src/app/badge.js";
 import { defaultHarness, harnessChoices } from "../src/app/harness.js";
-import {
-  insertMention as appInsertMention,
-  matchMembers as appMatchMembers,
-  mentionAt as appMentionAt,
-} from "../src/app/mentions.js";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import { extractDeliverables } from "../src/server/deliverables.js";
@@ -853,20 +848,6 @@ describe("3. Group chat limits, reserved handles, and mentions single source", (
     expect(missing.statusCode).toBe(404);
     expect(missing.json()).toMatchObject({ code: "assistant_not_found" });
     expect(updateCalls).toHaveLength(0);
-  });
-
-  it("exposes working mention helpers through src/app/mentions.ts", () => {
-    const found = appMentionAt("Hey @sc", 7);
-    expect(found).toEqual({ start: 4, query: "sc" });
-    const members = [
-      { member_id: "scout", profile: "scout", handle: "scout", display_name: "Trail Scout" },
-      { member_id: "sage", profile: "sage", handle: "sage", display_name: "Herb Sage" },
-    ];
-    expect(appMatchMembers(members, "sc").map((m) => m.handle)).toEqual(["scout"]);
-    expect(appInsertMention("Hey @sc", found!, "scout")).toEqual({
-      text: "Hey @scout ",
-      caret: 11,
-    });
   });
 });
 

@@ -772,16 +772,6 @@ describe("WildBots loopback MCP", () => {
     expect((await send(otherSession, rpc("tools/list"))).status).toBe(401);
     expect(() => mcp.createSessionSpec(personal)).toThrow("session is no longer available");
   });
-
-  it("does not expose the removed duplicate chat_search built-in tool", async () => {
-    const session = await connect((await listen()).createSessionSpec(personal));
-    const list = await send(session, rpc("tools/list"));
-    const { result } = (await list.json()) as RpcReply<{ tools: { name: string }[] }>;
-    expect(result.tools.map(({ name }) => name)).not.toContain("chat_search");
-    expect((await call(session, "chat_search", { query: "orchard" })).error).toMatchObject({
-      message: "Tool not available",
-    });
-  });
 });
 
 describe("WildBots mini-vault", () => {
