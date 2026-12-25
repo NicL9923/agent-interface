@@ -305,6 +305,7 @@ describe("widget refresh pushes", () => {
       );
       await live.tick();
       expect(localStore.devices.liveActivities("sandbox", now)).toHaveLength(0);
+      expect(localStore.devices.liveActivityDevices().size).toBe(0);
     } finally {
       localStore.close();
       rmSync(dir, { recursive: true, force: true });

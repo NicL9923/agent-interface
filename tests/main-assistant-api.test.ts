@@ -570,16 +570,14 @@ describe("main assistant API", () => {
         })
       ).statusCode,
     ).toBe(400);
-    expect(
-      (
-        await created.app.inject({
-          method: "POST",
-          url: "/api/channels",
-          headers: mom,
-          payload: { topic: "c".repeat(CHANNEL_TOPIC_MAX + 1) },
-        })
-      ).statusCode,
-    ).toBe(400);
+    const tooLong = await created.app.inject({
+      method: "POST",
+      url: "/api/channels",
+      headers: mom,
+      payload: { topic: "c".repeat(CHANNEL_TOPIC_MAX + 1) },
+    });
+    expect(tooLong.statusCode).toBe(400);
+    expect(tooLong.json().error).toBe("Invalid request");
     expect(
       (
         await created.app.inject({
