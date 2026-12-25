@@ -44,7 +44,7 @@ enum SolidBubble {
   /// land a hair short, the lightness steps down until it does.
   static func fill(_ color: String) -> String? {
     if let cached = fillCacheLock.withLock({ fillCache[color] }) { return cached }
-    guard let (r, g, b) = AvatarMotion.rgb(color) else { return nil }
+    guard let (r, g, b) = ColorMath.parseHex(color, requireHash: false) else { return nil }
     let lab = OKLab.from(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
     let chroma = (lab.a * lab.a + lab.b * lab.b).squareRoot()
     let hue = atan2(lab.b, lab.a)
@@ -65,54 +65,8 @@ enum SolidBubble {
   }
   /// WCAG contrast of white text on `color`.
   static func contrastWithWhite(_ color: String) -> Double {
-    guard let luminance = AvatarMotion.luminance(color) else { return 1 }
-    return 1.05 / (luminance + 0.05)
-  }
-}
-
-/// Björn Ottosson's OKLab, over sRGB.
-enum OKLab {
-  struct Value { var l: Double; var a: Double; var b: Double }
-  private static func linear(_ c: Double) -> Double { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
-  private static func encoded(_ c: Double) -> Double { c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1 / 2.4) - 0.055 }
-  static func from(red: Double, green: Double, blue: Double) -> Value {
-    let r = linear(red), g = linear(green), b = linear(blue)
-    let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-    let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-    let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
-    return Value(
-      l: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-      a: 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-      b: 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
-  }
-  /// Linear sRGB channels, which fall outside 0...1 for a color sRGB cannot show.
-  static func linearRGB(lightness: Double, a: Double, b: Double) -> (Double, Double, Double) {
-    let l = pow(lightness + 0.3963377774 * a + 0.2158037573 * b, 3)
-    let m = pow(lightness - 0.1055613458 * a - 0.0638541728 * b, 3)
-    let s = pow(lightness - 0.0894841775 * a - 1.2914855480 * b, 3)
-    return (
-      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s)
-  }
-  static func inGamut(lightness: Double, a: Double, b: Double) -> Bool {
-    let (r, g, bl) = linearRGB(lightness: lightness, a: a, b: b)
-    return [r, g, bl].allSatisfy { $0 >= -1e-6 && $0 <= 1 + 1e-6 }
-  }
-  /// The most chroma, at most `chroma`, that sRGB shows at this lightness and hue.
-  static func largestChromaInGamut(lightness: Double, hue: Double, upTo chroma: Double) -> Double {
-    if inGamut(lightness: lightness, a: chroma * cos(hue), b: chroma * sin(hue)) { return chroma }
-    var low = 0.0, high = chroma
-    for _ in 0..<40 {
-      let middle = (low + high) / 2
-      if inGamut(lightness: lightness, a: middle * cos(hue), b: middle * sin(hue)) { low = middle } else { high = middle }
-    }
-    return low
-  }
-  static func rgb(lightness: Double, a: Double, b: Double) -> (Int, Int, Int) {
-    let (r, g, bl) = linearRGB(lightness: lightness, a: a, b: b)
-    func byte(_ c: Double) -> Int { Int((encoded(min(max(c, 0), 1)) * 255).rounded()) }
-    return (byte(r), byte(g), byte(bl))
+    guard let luminance = ColorMath.relativeLuminance(color, requireHash: false) else { return 1 }
+    return ColorMath.contrast(1, luminance)
   }
 }
 

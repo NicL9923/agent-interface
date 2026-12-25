@@ -184,7 +184,10 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual(extras.recommended, 0)
       XCTAssertEqual($0.messages.filter { $0.steered == true }.map(\.id), ["message-steer"])
       XCTAssertEqual($0.toolCalls?.map(\.id), ["call-search", "call-calendar"])
-      XCTAssertEqual($0.activityMessages.compactMap(\.toolCall).map(\.id), ["call-search", "call-search", "call-calendar"])
+      XCTAssertEqual(
+        $0.presentationTurns.flatMap(\.activityGroups).flatMap(\.messages).compactMap(\.toolCall).map(\.id),
+        ["call-search", "call-search", "call-calendar", "call-search"]
+      )
       XCTAssertEqual($0.toolCalls?.last?.error, "Calendar access expired.")
       XCTAssertEqual($0.draft?.text, "Add basil"); XCTAssertEqual($0.readPosition?.scrollTop, 240.5)
       // A progress line is the assistant talking before it works, and never its reply.

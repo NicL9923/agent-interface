@@ -2,15 +2,25 @@ import XCTest
 @testable import AgentInterface
 
 @MainActor final class HomeParityTests: XCTestCase {
-  private func hit(_ session: String, _ title: String) throws -> SearchHit {
-    let json = #"{"botId":"ranch","botName":"Ranch","sessionId":"\#(session)","title":"\#(title)","snippet":""}"#
+  private func hit(_ session: String, _ title: String, botId: String = "ranch") throws -> SearchHit {
+    let json = #"{"botId":"\#(botId)","botName":"Ranch","sessionId":"\#(session)","title":"\#(title)","snippet":""}"#
     return try JSONDecoder().decode(SearchHit.self, from: Data(json.utf8))
   }
   func testSavedConversationKeepsTheSearchHitTitle() throws {
-    let hits = [try hit("a", "Dinner plan"), try hit("b", String(repeating: "x", count: 200))]
-    XCTAssertEqual(DiscoveryView.conversationTitle(hits, "a"), "Dinner plan")
-    XCTAssertEqual(DiscoveryView.conversationTitle(hits, "b").count, 120)
-    XCTAssertEqual(DiscoveryView.conversationTitle(hits, "missing"), "Saved conversation")
+    let hits = [
+      try hit("a", "Other assistant dinner", botId: "other"),
+      try hit("a", "Dinner plan", botId: "ranch"),
+      try hit("b", String(repeating: "x", count: 200)),
+      try hit("other-only", "Wrong assistant", botId: "other"),
+    ]
+    let saved = [
+      SavedItem(id: "s1", botId: "ranch", kind: "session", sessionId: "saved-only", title: "Saved title", createdAt: "2026-10-01T00:00:00Z"),
+    ]
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "a"), "Dinner plan")
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "b").count, 120)
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "other-only"), "Saved conversation")
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "saved-only"), "Saved title")
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "missing"), "Saved conversation")
   }
   func testRoutineResultLabelsPreserveUnfamiliarStatuses() {
     XCTAssertEqual(DiscoveryView.routineResultLabel("delivery_failed"), "Delivery failed")
@@ -35,11 +45,12 @@ import XCTest
     let firstNative = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"sage","botName":"Sage","sessionId":"sage","title":"First","snippet":"s1","messageId":"m-1"}"#.utf8))
     let secondNative = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"sage","botName":"Sage","sessionId":"sage","title":"Second","snippet":"s2","messageId":"m-2"}"#.utf8))
     let hits = [uniqueHistory, firstNative, secondNative]
+    let duplicateSessions = DiscoveryView.duplicateSessionIds(in: hits)
     // Unique session preserves legacy "nativeSearchResult-\(sessionId)" for existing UI tests.
-    XCTAssertEqual(DiscoveryView.resultAccessibilityIdentifier(for: uniqueHistory, in: hits), "nativeSearchResult-history-1")
+    XCTAssertEqual(DiscoveryView.resultAccessibilityIdentifier(for: uniqueHistory, duplicateSessions: duplicateSessions), "nativeSearchResult-history-1")
     // Multiple hits in the same native bot session get distinct identifiers.
-    let id1 = DiscoveryView.resultAccessibilityIdentifier(for: firstNative, in: hits)
-    let id2 = DiscoveryView.resultAccessibilityIdentifier(for: secondNative, in: hits)
+    let id1 = DiscoveryView.resultAccessibilityIdentifier(for: firstNative, duplicateSessions: duplicateSessions)
+    let id2 = DiscoveryView.resultAccessibilityIdentifier(for: secondNative, duplicateSessions: duplicateSessions)
     XCTAssertNotEqual(id1, id2)
     XCTAssertTrue(id1.hasPrefix("nativeSearchResult-"))
     XCTAssertTrue(id2.hasPrefix("nativeSearchResult-"))

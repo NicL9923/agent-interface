@@ -58,7 +58,7 @@ import XCTest
     let server = FakeServer { _ in .init(body: self.wholeBody) }
     let store = store(server)
     defer { FakeExchange.remove(host: server.origin.host!) }
-    for row in [Message.liveRowPrefix + "call-1", Message.activityRowPrefix + "call-1"] {
+    for row in [Message.liveRowPrefix + "call-1"] {
       let opened = try await store.openToolCall(preview, messageId: row)?.get()
       XCTAssertNil(opened?.compacted)
       XCTAssertEqual(store.shownToolCall(preview, messageId: row), preview)

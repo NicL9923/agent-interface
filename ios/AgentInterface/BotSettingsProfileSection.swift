@@ -1095,7 +1095,7 @@ private struct AvatarStage: View {
           .font(.title3.weight(.semibold)).lineLimit(1).foregroundStyle(caption.isEmpty ? Palette.muted : Color.primary)
           .accessibilityHidden(true)
       }
-      ChipFlow(spacing: 6) {
+      WrapLayout(spacing: 6, lineSpacing: 6, alignment: .center) {
         ForEach(states, id: \.self) { option in
           let selected = option == state
           Button { state = option } label: {
@@ -1114,7 +1114,7 @@ private struct AvatarStage: View {
       if showProp {
         VStack(spacing: 6) {
           Text("Tool prop").font(.caption).foregroundStyle(Palette.muted)
-          ChipFlow(spacing: 6) {
+          WrapLayout(spacing: 6, lineSpacing: 6, alignment: .center) {
             ForEach(avatarPropOptions) { option in
               let selected = option.prop == prop
               Button { prop = option.prop } label: {
@@ -1183,54 +1183,5 @@ private struct AvatarTiles<Value: OpenVocabulary>: View {
           .accessibilityIdentifier("avatarTile.\(group).\(value.rawValue)")
       }
     }.padding(.vertical, 4)
-  }
-}
-
-/// Wraps chips onto centered rows.
-private struct ChipFlow: Layout {
-  var spacing: CGFloat
-  private func rows(_ width: CGFloat, _ subviews: Subviews) -> [[(Int, CGSize)]] {
-    var rows: [[(Int, CGSize)]] = [[]]
-    var x: CGFloat = 0
-    for (index, view) in subviews.enumerated() {
-      let size = view.sizeThatFits(.unspecified)
-      if x > 0 && x + size.width > width {
-        rows.append([])
-        x = 0
-      }
-      rows[rows.count - 1].append((index, size))
-      x += size.width + spacing
-    }
-    return rows
-  }
-  // Small typed steps keep older Swift type checkers within their time limit.
-  private func width(of row: [(Int, CGSize)]) -> CGFloat {
-    let content: CGFloat = row.map(\.1.width).reduce(0, +)
-    return content + spacing * CGFloat(max(row.count - 1, 0))
-  }
-  private func height(of row: [(Int, CGSize)]) -> CGFloat {
-    row.map(\.1.height).max() ?? 0
-  }
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let rows = rows(proposal.width ?? .infinity, subviews)
-    let content: CGFloat = rows.map(height(of:)).reduce(0, +)
-    let height = content + spacing * CGFloat(max(rows.count - 1, 0))
-    let widest: CGFloat = rows.map(width(of:)).max() ?? 0
-    return CGSize(width: proposal.width ?? widest, height: height)
-  }
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    var y = bounds.minY
-    for row in rows(bounds.width, subviews) {
-      let rowWidth = width(of: row)
-      let rowHeight = height(of: row)
-      var x = bounds.midX - rowWidth / 2
-      for (index, size) in row {
-        subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-        x += size.width + spacing
-      }
-      y += rowHeight + spacing
-    }
   }
 }

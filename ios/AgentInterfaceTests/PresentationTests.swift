@@ -122,9 +122,10 @@ final class PresentationTests: XCTestCase {
       {"botId":"bot","messages":[{"id":"assistant","role":"assistant","text":"","toolCall":{"id":"call-one","name":"read_file","arguments":"{\\"path\\":\\"note.txt\\"}","status":"completed","result":"Saved note"}}],"activity":{"state":"working"},"approvals":[],"files":[],"toolCalls":[{"id":"call-one","name":"read_file","status":"running"},{"id":"call-two","name":"web_search","status":"running"}]}
       """
     let conversation = try JSONDecoder().decode(Conversation.self, from: Data(json.utf8))
-    XCTAssertEqual(conversation.activityMessages.compactMap { $0.toolCall?.id }, ["call-one", "call-two"])
-    XCTAssertEqual(conversation.activityMessages.first?.toolCall?.result, "Saved note")
-    XCTAssertEqual(conversation.activityMessages.first?.toolCall?.arguments, "{\"path\":\"note.txt\"}")
+    let activityMessages = conversation.presentationTurns.flatMap(\.activityGroups).flatMap(\.messages)
+    XCTAssertEqual(activityMessages.compactMap { $0.toolCall?.id }, ["call-one", "call-two"])
+    XCTAssertEqual(activityMessages.first?.toolCall?.result, "Saved note")
+    XCTAssertEqual(activityMessages.first?.toolCall?.arguments, "{\"path\":\"note.txt\"}")
     XCTAssertTrue(conversation.visibleMessages.isEmpty)
     var mixed = conversation
     mixed.messages[0].text = "Here is the answer."
@@ -196,14 +197,14 @@ final class PresentationTests: XCTestCase {
     let handoff = Message(id: "out", role: "tool", text: "Delivered", toolCall: ToolCall(id: "call", name: "message_agent", status: "completed"))
     let conversation = Conversation(botId: "ranch", messages: [incoming, handoff], activity: Activity(state: .idle), files: [])
     XCTAssertTrue(conversation.visibleMessages.isEmpty)
-    XCTAssertEqual(conversation.activityMessages.map(\.id), ["in", "out"])
+    XCTAssertEqual(conversation.presentationTurns.flatMap(\.activityGroups).flatMap(\.messages).map(\.id), ["in", "out"])
     XCTAssertEqual(incoming.activityGroup, "Bot messages")
   }
   func testScheduledAnswersAndUnknownMessagesRemainVisible() throws {
     let json = #"{"botId":"kimberly","messages":[{"id":"cron","role":"user","text":"Native scheduled input","origin":{"kind":"scheduled","visibility":"activity","title":"Bunny care"}},{"id":"answer","role":"assistant","text":"Hay and water.","origin":{"kind":"scheduled","visibility":"conversation"}},{"id":"desktop","role":"user","text":"Desktop question"},{"id":"diagnostic","role":"assistant","text":"Internal failure","origin":{"kind":"diagnostic","visibility":"activity"}}],"activity":{"state":"idle"},"approvals":[],"files":[]}"#
     let conversation = try JSONDecoder().decode(Conversation.self, from: Data(json.utf8))
     XCTAssertEqual(conversation.visibleMessages.map(\.id), ["answer", "desktop"])
-    XCTAssertEqual(conversation.activityMessages.map(\.id), ["cron", "diagnostic"])
+    XCTAssertEqual(conversation.presentationTurns.flatMap(\.activityGroups).flatMap(\.messages).map(\.id), ["cron", "diagnostic"])
     var human = conversation.messages[0]
     human.sender = Sender(id: "one", name: "Nicolas")
     XCTAssertTrue(human.isConversationVisible)
@@ -216,7 +217,7 @@ final class PresentationTests: XCTestCase {
     let answer = Message(id: "answer", role: "assistant", text: "All stocked")
     let conversation = Conversation(botId: "ranch", messages: [prompt, receipt, event, answer], activity: Activity(state: .idle), files: [])
     XCTAssertEqual(conversation.presentationTurns.map(\.id), ["human", "subagent"])
-    XCTAssertEqual(conversation.presentationTurns[1].coordinationGroups.map(\.id), ["Subagents"])
+    XCTAssertEqual(conversation.presentationTurns[1].intermediateGroups.map(\.id), ["Subagents"])
     XCTAssertEqual(conversation.visibleMessages.map(\.id), ["human", "answer"])
   }
 }

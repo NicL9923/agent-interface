@@ -2,7 +2,7 @@ import type { ActivityState, AvatarVibe } from "../shared/types";
 import { contrastRatio, relativeLuminance, vibeConfig } from "./avatar-style";
 
 // Pure motion model for the avatar rig. Rendering lives in Avatar.tsx; the native
-// client mirrors these numbers in AvatarView.swift. Time is seconds since the
+// client mirrors these numbers in AvatarMotion.swift. Time is seconds since the
 // avatar entered its current state. On web, avatars run continuous loops (plus
 // tap-to-boop) without named gestures; the named gesture model stays here because
 // tests/avatar-motion-parity.test.ts generates the iOS AvatarMotionParityTests

@@ -794,7 +794,7 @@ struct SecureAttentionView: View {
         } else if let message = input.message { Text(message).font(.footnote).accessibilityIdentifier("secure.status") }
         if input.blocked { if input.accepted == nil { Button("Refresh request") { Task { await store.refreshConversation() } }.disabled(input.busy) } }
         else {
-          HStack {
+          WrapLayout(spacing: 8, lineSpacing: 8) {
             Button { submit(cancel: false) } label: {
               if input.sendingIdentifier != nil && !input.sendingCancel { HStack(spacing: 6) { ProgressView(); Text("Sending securely…") } } else { Text("Send securely") }
             }.buttonStyle(.accentProminent).disabled(input.busy || input.value.isEmpty || (secure.method == "vault.save_login" && input.identifier.isEmpty))
