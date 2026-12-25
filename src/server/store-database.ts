@@ -1,7 +1,11 @@
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { fileNames, transcriptSearchSchema } from "./transcript-search.js";
+import {
+  dropLegacyTranscriptFtsIfReady,
+  fileNames,
+  transcriptSearchSchema,
+} from "./transcript-search.js";
 
 // Each entry upgrades the database by one PRAGMA user_version. Keep them additive so the
 // previous release still runs if a deploy rolls back without restoring the database:
@@ -634,32 +638,6 @@ const additions = `
   -- The last good provider usage read for each account, so Usage answers at once after a restart.
   CREATE TABLE IF NOT EXISTS account_usage_snapshots(key TEXT PRIMARY KEY,value TEXT NOT NULL,settled_at INTEGER NOT NULL);
 `;
-// FTS reads its content directly from the source table, including during rebuilds.
-// Maintain only the names with triggers so rollback writes keep the same index.
-const transcriptSearch = `
-  CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5(
-    text, reasoning, tool_name, file_names, content='transcript_messages', content_rowid='row_id'
-  );
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_insert AFTER INSERT ON transcript_messages BEGIN
-    UPDATE transcript_messages SET file_names=${fileNames("new.files_json")}
-      WHERE row_id=new.row_id AND (new.files_json IS NOT NULL OR file_names IS NOT NULL);
-    INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
-    SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
-  END;
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_delete AFTER DELETE ON transcript_messages BEGIN
-    INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
-    VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
-  END;
-  CREATE TRIGGER IF NOT EXISTS transcript_fts_update AFTER UPDATE ON transcript_messages
-  WHEN old.row_id IS NOT new.row_id OR old.text IS NOT new.text OR old.reasoning IS NOT new.reasoning OR old.tool_name IS NOT new.tool_name OR old.files_json IS NOT new.files_json BEGIN
-    INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
-    VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
-    UPDATE transcript_messages SET file_names=${fileNames("new.files_json")}
-      WHERE row_id=new.row_id AND (new.files_json IS NOT NULL OR file_names IS NOT NULL);
-    INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
-    SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
-  END;
-`;
 
 export const schemaVersion = migrations.length;
 export function savedItemPointerKey(pointer: {
@@ -816,26 +794,18 @@ export class StoreDatabase {
     );
     migrate(this.db);
     this.db.exec(additions);
-    // Replace only the derived index, once. An older server's IF NOT EXISTS
-    // statements leave the new index and its maintenance triggers intact.
-    if (
-      !this.db
-        .prepare("SELECT 1 FROM pragma_table_info('transcript_fts') WHERE name='file_names'")
-        .get()
-    ) {
-      this.transaction(() => {
-        addColumn(this.db, "transcript_messages", "file_names", "TEXT");
-        this.db.exec(`DROP TRIGGER IF EXISTS transcript_fts_insert;
-          DROP TRIGGER IF EXISTS transcript_fts_update;
-          DROP TRIGGER IF EXISTS transcript_fts_delete;
-          DROP TABLE IF EXISTS transcript_fts;
-          UPDATE transcript_messages SET file_names=${fileNames("files_json")} WHERE files_json IS NOT NULL;
-          ${transcriptSearch}
-          INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');`);
-      });
-    }
+    this.transaction(() => {
+      if (addColumn(this.db, "transcript_messages", "file_names", "TEXT")) {
+        this.db.exec(
+          `UPDATE transcript_messages SET file_names=${fileNames("files_json")} WHERE files_json IS NOT NULL`,
+        );
+      }
+    });
     migrateUsageDetail(this.db);
-    this.transaction(() => this.db.exec(transcriptSearchSchema));
+    this.transaction(() => {
+      this.db.exec(transcriptSearchSchema);
+      dropLegacyTranscriptFtsIfReady(this);
+    });
     migrateTrackedTasks(this.db);
     migrateRoutineReceipts(this.db);
     this.transaction(() => migrateRoutineAllowance(this.db));

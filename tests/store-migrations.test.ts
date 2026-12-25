@@ -391,16 +391,6 @@ describe("rollback to the previous release", () => {
         expect(added.sql).toContain("INSERT INTO today_pending");
         continue;
       }
-      if (added.type === "trigger" && /^transcript_fts_(insert|update|delete)$/.test(added.name)) {
-        expect(added.tableName).toBe("transcript_messages");
-        continue;
-      }
-      if (added.type === "table" && added.name === "transcript_fts") {
-        expect(added.sql).toMatch(/^CREATE VIRTUAL TABLE transcript_fts USING fts5\(/);
-        continue;
-      }
-      // The ranked search index sits beside the old one, which the previous release keeps using.
-      // Its triggers run under that release's writes too, which the positional writes above cover.
       if (
         added.type === "trigger" &&
         /^transcript_search_(insert|update|delete)$/.test(added.name)

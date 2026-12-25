@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type { SearchCursor } from "../shared/discovery.js";
 import type { Message } from "../shared/types.js";
 import { safeError, type Log } from "./logging.js";
@@ -33,9 +34,8 @@ const columns = "rowid,bot_id,text,reasoning,tool_name,file_names";
 const covered = (row: string) => `${row}.row_id >= (SELECT low FROM transcript_search_state)`;
 
 /**
- * A second index, with word stems, beside `transcript_fts`, which the previous release still
- * searches and maintains. Its triggers live in the database, so that release keeps this one
- * current too. Rows from `low` up are indexed; the server fills the rest in the background.
+ * Stemmed full-text index for saved transcripts. Its triggers live in the database so a rolled-back
+ * release keeps it current too. Rows from `low` up are indexed; older rows fill in the background.
  */
 export const transcriptSearchSchema = `
   CREATE TABLE IF NOT EXISTS transcript_search_state(id INTEGER PRIMARY KEY CHECK(id=1), low INTEGER NOT NULL);
@@ -64,6 +64,20 @@ export const transcriptSearchSchema = `
 
 const lowest = (database: StoreDatabase) =>
   (database.db.prepare("SELECT low FROM transcript_search_state").get() as { low: number }).low;
+
+/** Drops the retired unstemmed index and its triggers once the stemmed index covers all rows. */
+export function dropLegacyTranscriptFts(db: DatabaseSync) {
+  db.exec(`
+    DROP TRIGGER IF EXISTS transcript_fts_insert;
+    DROP TRIGGER IF EXISTS transcript_fts_update;
+    DROP TRIGGER IF EXISTS transcript_fts_delete;
+    DROP TABLE IF EXISTS transcript_fts;
+  `);
+}
+
+export function dropLegacyTranscriptFtsIfReady(database: StoreDatabase) {
+  if (lowest(database) <= 0) dropLegacyTranscriptFts(database.db);
+}
 
 /** Fills the stemmed index for rows that predate it, newest first, a small batch at a time. */
 export class TranscriptSearchBackfill {
@@ -113,6 +127,7 @@ export class TranscriptSearchBackfill {
          SELECT ${indexed("m")} FROM transcript_messages m WHERE m.row_id>=? AND m.row_id<?`,
       ).run(from, low);
       db.prepare("UPDATE transcript_search_state SET low=?").run(from);
+      if (from <= 0) dropLegacyTranscriptFts(db);
     });
   }
 }

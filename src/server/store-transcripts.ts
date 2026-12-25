@@ -80,6 +80,18 @@ export function toolCallFromRow(json: string, text: string): ToolCall {
   return resultInText ? { ...call, result: text } : call;
 }
 
+/** Space-separated visible attachment names, stored in `file_names` so FTS5 snippets read them. */
+function fileNamesText(files: readonly FileRef[] | undefined): string | null {
+  if (!files?.length) return null;
+  const names = files
+    .filter(
+      (file): file is FileRef =>
+        Boolean(file) && typeof file === "object" && typeof file.name === "string",
+    )
+    .map((file) => file.name);
+  return names.length ? names.join(" ") : null;
+}
+
 function messageFromRow(row: MessageRow, owner: string | undefined): TranscriptMessage {
   return {
     id: row.message_id,
@@ -654,20 +666,20 @@ export class TranscriptRepository {
     const row = this.db
       .prepare(
         `INSERT INTO transcript_messages(
-          bot_id,seq,message_id,run_id,role,text,reasoning,tool_name,tool_call_json,files_json,
+          bot_id,seq,message_id,run_id,role,text,reasoning,tool_name,tool_call_json,files_json,file_names,
           sender_id,sender_name,origin_json,steered,interim,created_at,updated_at,source_runtime,source_row_id
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(bot_id,message_id) DO UPDATE SET
           run_id=excluded.run_id, role=excluded.role, text=excluded.text,
           reasoning=excluded.reasoning, tool_name=excluded.tool_name, tool_call_json=excluded.tool_call_json,
-          files_json=excluded.files_json, sender_id=excluded.sender_id, sender_name=excluded.sender_name,
-          origin_json=excluded.origin_json, steered=excluded.steered, interim=excluded.interim,
-          created_at=excluded.created_at, updated_at=excluded.updated_at,
+          files_json=excluded.files_json, file_names=excluded.file_names, sender_id=excluded.sender_id,
+          sender_name=excluded.sender_name, origin_json=excluded.origin_json, steered=excluded.steered,
+          interim=excluded.interim, created_at=excluded.created_at, updated_at=excluded.updated_at,
           source_runtime=excluded.source_runtime, source_row_id=excluded.source_row_id
-        WHERE (run_id,role,text,reasoning,tool_name,tool_call_json,files_json,sender_id,sender_name,
+        WHERE (run_id,role,text,reasoning,tool_name,tool_call_json,files_json,file_names,sender_id,sender_name,
           origin_json,steered,interim,created_at,source_runtime,source_row_id)
         IS NOT (excluded.run_id,excluded.role,excluded.text,excluded.reasoning,excluded.tool_name,
-          excluded.tool_call_json,excluded.files_json,excluded.sender_id,excluded.sender_name,
+          excluded.tool_call_json,excluded.files_json,excluded.file_names,excluded.sender_id,excluded.sender_name,
           excluded.origin_json,excluded.steered,excluded.interim,excluded.created_at,
           excluded.source_runtime,excluded.source_row_id)
         RETURNING seq`,
@@ -683,6 +695,7 @@ export class TranscriptRepository {
         message.toolName ?? null,
         toolCallColumn(message),
         JSON.stringify(message.files) ?? null,
+        fileNamesText(message.files),
         message.sender?.id ?? null,
         message.sender?.name ?? null,
         JSON.stringify(message.origin) ?? null,

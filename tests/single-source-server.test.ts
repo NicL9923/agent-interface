@@ -71,9 +71,7 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       store.db
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
         .all() as { name: string }[]
-    )
-      .map((row) => row.name)
-      .filter((name) => !name.startsWith("transcript_fts"));
+    ).map((row) => row.name);
 
     const botIdTables = tables
       .filter((name) => {
@@ -264,9 +262,7 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       store.db
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
         .all() as { name: string }[]
-    )
-      .map((row) => row.name)
-      .filter((name) => !name.startsWith("transcript_fts"));
+    ).map((row) => row.name);
     const fileArrayColumns: string[] = [];
     for (const name of tables) {
       const cols = store.db.prepare(`PRAGMA table_info(${name})`).all() as { name: string }[];
