@@ -4,10 +4,7 @@ WildBots runs as one Bun server on a Linux host behind Caddy at
 `https://agentui.wildflowersranch.com`. The server owns assistants, transcripts, memory,
 routines, group rooms, and the SQLite database through its native harness runtime.
 
-- DNS: Cloudflare, with a direct A record to the host.
-- HTTPS: Caddy reverse proxy to the app on loopback.
-- Sign-in: Google Identity Services checked against `HOUSEHOLD_EMAILS`. Production configuration
-  refuses local development identities.
+DNS is Cloudflare with a direct A record. Caddy terminates HTTPS and proxies to the app on loopback.
 
 ## Installation layout
 
@@ -55,7 +52,7 @@ cd "$APP_BASE/current" &&
 ## Deploying
 
 ```sh
-pnpm exec tsx scripts/deploy.ts --host HOST --ref COMMIT
+pnpm run deploy --host HOST --ref COMMIT
 ```
 
 Deploys need a passing `Required checks` run, or `--allow-unchecked`. `--dry-run` prints the
@@ -107,7 +104,7 @@ service check:
 ```ini
 [Service]
 WorkingDirectory=APP_BASE/shared/computer/workspace
-ExecStartPre=/bin/sh APP_BASE/current/scripts/bun-launch.sh check
+ExecStartPre=/bin/sh APP_BASE/current/scripts/bun-launch.sh check-terminal
 ExecStart=/bin/sh APP_BASE/current/scripts/bun-launch.sh terminal --serve --socket APP_BASE/shared/computer/terminal/tmux.sock --cwd APP_BASE/shared/computer/workspace
 ```
 
@@ -140,9 +137,8 @@ with failure if cleanup hangs.
 ## Live Talk and voice
 
 Live Talk calls OpenAI Realtime (`OPENAI_API_KEY`) or xAI Grok Voice (`XAI_API_KEY`) directly from
-the server; voice transcription and spoken replies use `OPENAI_API_KEY`. Without a live-voice key,
-capabilities report `Configure OPENAI_API_KEY or XAI_API_KEY for live voice.` (and direct OpenAI
-voice endpoints report `Configure OPENAI_API_KEY to enable Live Talk and voice.`). The server
+the server; voice transcription and spoken replies use `OPENAI_API_KEY`. Without a key the app
+names the missing variable. The server
 mints a short-lived realtime client secret, and the browser sends its WebRTC offer to
 `https://api.openai.com` or opens a WebSocket to `wss://api.x.ai` (both allowed in `connect-src`
 CSP; Caddy needs no change). A rejected key returns 502 naming the variable without logging or
@@ -269,15 +265,12 @@ a page that exploits the browser then acts as the service account.
 
 Add the app's HTTPS origin to the Google web client's authorized JavaScript origins. Because the
 app uses the Google Identity Services callback, no Google redirect URI is needed. The server
-verifies Google ID tokens against `GOOGLE_CLIENT_ID` and enforces `HOUSEHOLD_EMAILS`; production
-configuration refuses local development identities.
+verifies ID tokens against `GOOGLE_CLIENT_ID` and checks a verified email against `HOUSEHOLD_EMAILS` on
+every request. Production refuses to start without HTTPS, Google sign-in and that list, and refuses
+local development identities. A public listener or origin counts as production even with
+`NODE_ENV=development`.
 [Connect Google](Integrations.md#google-calendar-and-gmail) uses a separate client, entered in the
 app.
-
-## Application backups
-
-[Backups](Backups.md) covers the daily, weekly and pre-deploy database sets, the encrypted
-off-host copy, the restore drill, the timers and the outage alerts that run outside the app.
 
 ## Logs and health
 
@@ -327,7 +320,7 @@ Warning-only checks (never fail readiness):
   unset).
 - `offhostBackup`: the last off-host copy is >36 h old, absent, or left out files (`unconfigured`
   unless `OFFHOST_BACKUP_DESTINATION` is set).
-- `disk`: <5 GB free on the `APP_DATABASE` filesystem.
+- `disk`: <5 GiB free on the `APP_DATABASE` filesystem.
 - `terminal`: `COMPUTER_TERMINAL_ENABLED=true` and the terminal supervisor tmux socket is
   unreachable (`unconfigured` when disabled).
 - `browserSandbox`: the shared browser cannot start [sandboxed](#browser-sandbox) (`fail`), or the
@@ -463,8 +456,9 @@ modes. Accounts, their homes and the copied workspaces stay, and a later `apply`
 Files made while isolation was on are in `workspaces/<assistant>/owner-<account>/`; copy the ones
 to keep into `server/` beside it with `cp -a -u`.
 
-## Native distribution
+## Push notifications
 
-iOS clients connect to the same HTTPS origin. Apple signing, APNs credentials, and physical
-device notification setup are separate from web hosting; the server reports push availability so
-the app can explain missing setup.
+Web Push needs the three `VAPID_*` settings together. Create the keys once with
+`pnpm exec web-push generate-vapid-keys`; changing them ends every browser subscription.
+`VAPID_SUBJECT` is a `mailto:` or HTTPS address. APNs settings are in
+[Device activity](native-api.md#device-activity).

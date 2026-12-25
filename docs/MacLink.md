@@ -91,12 +91,9 @@ Limits worth knowing:
 
 - Assistants run in the server's native harness runtime, under one Unix account unless
   separate accounts are on (see [Hosting](Hosting.md#separate-assistant-accounts)).
-  Assistants' `mac_*` tool calls go in-process through `MacBroker` over each session's localhost
-  `wildbots` MCP server, taking their assistant identity from the MCP session rather than from tool
-  arguments. The Mac still only serves your personal assistants' grants,
+  The Mac still only serves your personal assistants' grants,
   and its activity log and unattended notifications show every action, but the assistant
-  name is not proof of which agent asked on a shared OS account. See [Shared computer](SharedComputer.md) for the
-  same boundary.
+  name is not proof of which agent asked on a shared OS account.
 - Anything an assistant can read it can send elsewhere, through its own replies or
   the network. Grant narrow folders.
 - A command can leave behind a script, Git hook or build step in your folder that
@@ -112,9 +109,6 @@ The app server needs one dedicated link key. It grants only Mac actions.
 2. Add `MAC_LINK_KEY=<key>` to the app's private environment (`shared/app.env`).
 3. Restart the service. Without the key the server reports Mac links as unavailable and
    the `mac_*` tools do not appear.
-
-The assistants' `mac_*` tools call the in-process `MacBroker` directly through each session's
-localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`) and do not use the key.
 
 ## Protocol, version 1
 
@@ -220,8 +214,8 @@ Mac refuses argument names an action does not take, and a result too large for a
 
 ### In-process broker and server error codes
 
-The localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`) binds each session's
-`botId` and calls `MacBroker` (`src/server/mac-link.ts`) in process. No HTTP endpoint is exposed.
+The localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`) takes each
+assistant's identity from its MCP session, never from tool arguments, and calls `MacBroker` (`src/server/mac-link.ts`) in process. No HTTP endpoint is exposed.
 
 Server error codes returned by `MacBroker`: `link_unavailable`, `assistant_not_personal`,
 `no_mac`, `choose_mac` (with `macs`), `mac_offline` (with `lastSeenAt`), `not_allowed`,

@@ -16,16 +16,24 @@ revoke an account-wide grant at the vendor.
 
 ## Available connections
 
-| Connection                   | Setup and use                                                                                                                                                                                                  |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Provider & search API keys   | Per-assistant encrypted API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `GITHUB_TOKEN`) injected into the assistant's harness sessions.                |
-| Custom HTTP MCP              | Add an HTTPS MCP server with `none`, encrypted `bearer`, or `oauth` authentication. WildBots attaches enabled servers to the assistant's harness sessions. Local command installation is not exposed.          |
-| GitHub                       | Use the official remote MCP server with a repository-scoped personal access token (`https://api.githubcopilot.com/mcp/`).                                                                                      |
-| Supabase                     | Connect the official remote MCP service (`https://mcp.supabase.com/mcp`). Prefer a selected project and read-only access for monitoring.                                                                       |
-| Cloudflare                   | Connect an official remote MCP service (`https://observability.mcp.cloudflare.com/mcp` or `https://mcp.cloudflare.com/mcp`).                                                                                   |
-| Home Assistant               | Connect the home's configured HTTPS `/api/mcp` endpoint using a long-lived access token.                                                                                                                       |
-| T3 Code                      | Add T3 Code's `/mcp` endpoint as a Custom MCP server. T3 Code asks its owner to approve the client with read-only access or a runtime-mode ceiling. See [T3 Code](#t3-code).                                   |
-| Apple Calendar and Reminders | In iOS, grant device permission, select calendars or reminder lists and a date range, preview the selection, then add it to a bot's draft. Send the draft to share it. Refresh explicitly to share newer data. |
+- **Provider and search API keys:** per-assistant encrypted keys, injected into its harness sessions:
+  `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` and
+  `GITHUB_TOKEN`.
+- **Custom HTTP MCP:** an HTTPS server with `none`, encrypted `bearer` or `oauth` authentication. Local
+  command installation is not exposed.
+- **GitHub:** `https://api.githubcopilot.com/mcp/` with a repository-scoped personal access token.
+  Append `readonly` to limit the tools. [Documentation](https://github.com/github/github-mcp-server).
+- **Supabase:** `https://mcp.supabase.com/mcp`. Prefer one selected project and read-only access; its
+  query parameters set both. [Documentation](https://supabase.com/docs/guides/ai-tools/mcp).
+- **Cloudflare:** `https://observability.mcp.cloudflare.com/mcp` for observability or
+  `https://mcp.cloudflare.com/mcp` for the broader API.
+  [Server list](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/).
+- **Home Assistant:** turn on its MCP Server integration and use
+  `https://YOUR_HOME_ASSISTANT/api/mcp` with a long-lived access token.
+  [Setup](https://www.home-assistant.io/integrations/mcp_server/).
+- **T3 Code:** its `/mcp` endpoint, as a custom server. See [T3 Code](#t3-code).
+- **Apple Calendar and Reminders:** snapshots from the iPhone. See
+  [below](#apple-calendar-and-reminders).
 
 ## Google Calendar and Gmail
 
@@ -61,27 +69,13 @@ Google's documentation:
 
 ## Apple Calendar and Reminders
 
-Apple access is labeled **On this iPhone**. A selected snapshot is an ordinary
-attachment in the assistant's conversation once sent. The server cannot continue
+Apple access is labeled **On this iPhone**. Grant device permission, choose calendars or reminder
+lists and a date range, preview, then add the snapshot to a draft. Once sent it is an ordinary
+attachment; send a new one to share newer data. The server cannot continue
 reading the phone when the app is closed. Denying or revoking device permission
 does not delete snapshots already sent.
 
 ## Remote MCP presets
-
-Official remote MCP endpoints:
-
-- GitHub: `https://api.githubcopilot.com/mcp/`. Append `readonly` to limit exposed
-  tools. A scoped personal access token works without a host OAuth application.
-  [Official GitHub MCP documentation](https://github.com/github/github-mcp-server).
-- Supabase: `https://mcp.supabase.com/mcp`. Its documented query parameters allow
-  project scoping, read-only mode and selected feature groups.
-  [Official Supabase configuration](https://supabase.com/docs/guides/ai-tools/mcp).
-- Cloudflare: `https://observability.mcp.cloudflare.com/mcp` for observability,
-  or `https://mcp.cloudflare.com/mcp` for the broader API.
-  [Official Cloudflare server list](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/).
-- Home Assistant: enable its MCP Server integration and use
-  `https://YOUR_HOME_ASSISTANT/api/mcp` with a long-lived access token.
-  [Official Home Assistant setup](https://www.home-assistant.io/integrations/mcp_server/).
 
 Do not put tokens in URLs.
 

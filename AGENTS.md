@@ -4,9 +4,8 @@
   [docs/Dependencies.md](docs/Dependencies.md); validation commands live in [README.md](README.md).
 - Production runs as a Bun server bundle (`pnpm run build:server:bun`) on the exact `.bun-version`
   pin checked by CI, deploy, and `scripts/bun-service-check.mjs`.
-- `pnpm run typecheck` and `pnpm run build` run pinned Oxc `tsrs --noEmit`. Keep `typescript`
-  installed for rollback and keep all optional `tsrs` macOS arm64 and Linux x64/arm64 GNU/musl
-  packages in `pnpm-lock.yaml` (macOS-only lockfile regeneration must not drop Linux binaries).
+- Regenerating `pnpm-lock.yaml` on macOS must not drop the Linux `tsrs` binaries, and `typescript`
+  stays installed for rollback (`tests/repo-pins.test.ts`).
 
 # Web and iOS parity
 

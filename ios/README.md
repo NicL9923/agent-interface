@@ -48,13 +48,11 @@ iOS-specific behavior:
   Lock Screen and Control Center controls. Attachments support photos, camera, files, paste/drop
   (other photo types are sent as JPEG, or PNG when transparent, up to 4096 px and without
   location), Quick Look previews, and **Scan Document** (`VNDocumentCameraViewController`) for bounded PDFs.
-  Advanced presentation adds model search, favorites, reasoning/speed controls, and confirmation
-  for warned models.
+  Advanced adds model search, favorites, reasoning and speed, and asks before using a warned model.
 - **Computer & System terminal (`Settings > Computer`):** Renders `/native/computer` and
   `/native/terminal` in nonpersistent web views driven by the app's own keyboard (no autocorrect
   or smart quotes; Control, Escape, Tab, arrows, bracketed paste, clipboard menu, trackpad mode,
-  and zoom/recenter). Terminal access follows the 2-hour confirmation rule
-  (`/api/auth/native/confirm`; see [docs/SharedComputer.md](../docs/SharedComputer.md)). UI test
+  and zoom/recenter). UI test
   fixtures: `AGENT_INTERFACE_UI_TERMINAL=1` (plus `AGENT_INTERFACE_UI_TERMINAL_CONFIRMED=1`).
 - **Haptics:** Single thump on accepted send, soft success on finished reply in open chat, error on
   refusal/failure. A send returning `turn: "none"` keeps the draft, plays no haptic, and shows why;
@@ -89,10 +87,9 @@ iOS-specific behavior:
   title suggestions, and Share snippet summaries; opt-in `AlarmKit` escalation on iOS 26+.
 - **Live streaming & offline cache:** Follows `?inflight=3` turn/delta streams and household
   `roster`/`groups` streams with ETag 304 caching and fallback polling (see
-  [docs/native-api.md](../docs/native-api.md)). Offline cache stores up to 5 chats (100 visible
-  messages each, 2 MB total, 7 days max) in protected, backup-excluded files bound to server and
-  session, excluding secure prompts, tool output, reasoning, streaming text, and credentials;
-  sending stays disabled until revalidated, and sign-out/visibility loss clears cached copies.
+  [docs/native-api.md](../docs/native-api.md)). The offline cache keeps up to 5 chats (100 visible messages each, 2 MB total, 7 days) in
+  protected files left out of backups and bound to server and session. It never holds secure prompts, tool output, reasoning, streaming text or credentials.
+  Sending stays disabled until revalidated, and sign-out/visibility loss clears cached copies.
 
 ## Build and test
 
@@ -106,7 +103,7 @@ bash .agents/tools/validate-ios.sh SIMULATOR_UUID test \
 ```
 
 - Focused runs (`-only-testing:...`) run serially on one simulator; full-suite runs require
-  `test --allow-full-suite` (defaults to 4 parallel clones, overridable via
+  `test --allow-full-suite` (2 parallel clones on a Mac with 24 GiB or less, else 4; override with
   `IOS_FULL_SUITE_WORKERS` or `-parallel-testing-enabled NO`).
 - Set `IOS_VALIDATION_FRESH=1` to bypass receipt reuse; pass `-collect-test-diagnostics on-failure`
   to enable `simctl diagnose`.
