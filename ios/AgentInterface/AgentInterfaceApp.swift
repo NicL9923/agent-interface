@@ -63,6 +63,8 @@ import UserNotifications
           store.deviceNotifications = DeviceNotificationState()
           store.listenRequest = nil
           DeviceActivity.shared.accountChanged()
+          let signedIn = new == nil ? nil : store.bootstrap?.user.id
+          Task { await NotificationController.shared.removeDelivered(exceptFor: signedIn, leaving: old != nil) }
           Task {
             if old != nil { await LiveActivityController.shared.endAll() }
             if new != nil {
