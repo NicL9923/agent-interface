@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import XCTest
 @testable import AgentInterface
 
@@ -120,6 +121,30 @@ import XCTest
       return try XCTUnwrap(rendered.attribute(.font, at: 0, effectiveRange: nil) as? UIFont).pointSize
     }
     XCTAssertGreaterThan(try bodySize(.accessibility3), try bodySize(.large) * 1.5)
+  }
+
+  @MainActor func testSelectableTextCoordinatorRebuildsOnlyWhenMessageOrSizeChanges() {
+    let coordinator = SelectableTextView.Coordinator()
+    let view = UITextView()
+    var builds = 0
+    coordinator.build = { message, size in
+      builds += 1
+      return SelectableText(size: size).attributed(message)
+    }
+    let first = Message(id: "reply", role: "assistant", text: "First reply")
+    let second = Message(id: "reply", role: "assistant", text: "Updated reply")
+
+    coordinator.update(view, message: first, typeSize: .large)
+    coordinator.update(view, message: first, typeSize: .large)
+    XCTAssertEqual(builds, 1, "Repeated updates with the same message and size skip rebuilding")
+    XCTAssertEqual(view.attributedText.string, "First reply")
+
+    coordinator.update(view, message: first, typeSize: .accessibility2)
+    XCTAssertEqual(builds, 2, "A Dynamic Type change rebuilds the attributed string")
+
+    coordinator.update(view, message: second, typeSize: .accessibility2)
+    XCTAssertEqual(builds, 3, "A message change rebuilds the attributed string")
+    XCTAssertEqual(view.attributedText.string, "Updated reply")
   }
 
   func testSelectTextShowsEveryWordACardShows() throws {
