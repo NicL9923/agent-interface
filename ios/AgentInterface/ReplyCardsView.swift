@@ -341,6 +341,9 @@ struct ReplyContentView: View {
   /// Set for an assistant answer in the bubbles style: whether this message ends the reply, so its
   /// last bubble carries the tail. Nil renders the reply flat, as the classic style does.
   var bubbles: Bool? = nil
+  /// Identifies the assistant when rendered outside the main window's `selectedBotId`, such as in
+  /// a secondary iPad conversation window, so card state saves against the right assistant.
+  var outputSource: OutputSource? = nil
   var body: some View {
     if message.isReply {
       let streaming = message.id.hasSuffix("-inflight")
@@ -355,8 +358,8 @@ struct ReplyContentView: View {
         ForEach(parts) { part in
           if let markdown = part.markdown { MarkdownView(text: markdown, streaming: streaming) }
           if let pending = part.pending { PendingCardPlaceholderView(kind: pending) }
-          if let inline = part.inline { InlineUiView(document: inline) }
-          if let cards = part.cards { ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: message.id) } }
+          if let inline = part.inline { InlineUiView(document: inline, outputSource: outputSource) }
+          if let cards = part.cards { ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: message.id, source: outputSource) } }
         }
       }
     } else if !message.text.isEmpty {
@@ -452,7 +455,12 @@ struct InteractiveReplyCard: View {
       } else if card.type == "email" {
         EmailDraftCardView(card: card, revision: revisions[DraftDiff.key(messageId, card.id)], outputSource: source)
       } else if card.type == "form" {
-        FormReplyCardView(card: card, messageId: messageId)
+        if source != nil {
+          Text("Open this chat in the main window to answer")
+            .font(.footnote).foregroundStyle(.secondary)
+        } else {
+          FormReplyCardView(card: card, messageId: messageId)
+        }
       } else {
         ForEach(card.items ?? []) { item in
           if card.type == "checklist" {
@@ -490,7 +498,7 @@ struct InteractiveReplyCard: View {
       }
     }.padding(14).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
       .sensoryFeedback(.selection, trigger: checks)
-      .task(id: "\(store?.scope ?? ""):\(messageId):\(card.id)") { await load() }
+      .task(id: "\(store?.scope ?? ""):\(source?.botId ?? store?.selectedBotId ?? ""):\(messageId):\(card.id)") { await load() }
       .sheet(isPresented: $eventOpen) { CalendarProposalEditor(card: card) }
   }
   private func itineraryItem(_ item: ReplyCardItem) -> some View {
@@ -518,7 +526,14 @@ struct InteractiveReplyCard: View {
       }
     }
   }
-  private var path: String { "/bots/\(APIClient.component(source?.botId ?? store?.selectedBotId ?? ""))/messages/\(APIClient.component(messageId))/cards/\(APIClient.component(card.id))/state" }
+  nonisolated static func statePath(
+    source: OutputSource?, selectedBotId: String?, messageId: String, cardId: String
+  ) -> String {
+    "/bots/\(APIClient.component(source?.botId ?? selectedBotId ?? ""))/messages/\(APIClient.component(messageId))/cards/\(APIClient.component(cardId))/state"
+  }
+  private var path: String {
+    Self.statePath(source: source, selectedBotId: store?.selectedBotId, messageId: messageId, cardId: card.id)
+  }
   private func load() async {
     // Only checklists and itineraries save per-person state on the server.
     guard card.type == "checklist" || card.type == "itinerary", let store, store.api != nil else { return }

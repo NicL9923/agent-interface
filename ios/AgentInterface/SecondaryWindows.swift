@@ -622,6 +622,7 @@ struct SecondaryConversationWindow: View {
       .frame(maxWidth: 752).frame(maxWidth: .infinity)
     }
     .environment(\.openManagedFile, fileOpenRelay.open)
+    .environment(\.transcriptConnected, model.connected)
     .onChange(of: model.conversation?.messages.last?.id) { _, _ in
       proxy.scrollTo("secondary-end", anchor: .bottom)
     }
@@ -653,7 +654,8 @@ struct SecondaryConversationWindow: View {
   private func messageRow(_ message: Message) -> some View {
     VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
       if message.isReply {
-        MarkdownView(text: message.text)
+        let source = OutputSource(scope: store.publishableScope ?? "", botId: botId)
+        ReplyContentView(message: message, outputSource: source)
           .padding(12)
           .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
           .draggable(message.text)
