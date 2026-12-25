@@ -272,4 +272,39 @@ final class AttachmentStagingTests: XCTestCase {
     let remainingAfterError = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
     XCTAssertEqual(remainingAfterError.map(\.lastPathComponent), ["report.txt"], "Temporary multipart file must be removed on failure")
   }
+
+}
+
+/// Files staged for a chat or a session that is gone by the time they are ready.
+@MainActor final class AttachmentFinishTests: NativeContractTestCase {
+  func testAttachmentFinishDiscardsStagedFilesWhenChatOrSessionChanged() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("staged-guard-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("pic.jpg")
+    try Data([0xFF, 0xD8, 0xFF]).write(to: file)
+    let staging = AttachmentUploads.Staging(
+      staged: [AttachmentUploads.Staged(url: file, name: "pic.jpg", mime: "image/jpeg", size: 3)],
+      problems: [],
+      accepted: 1
+    )
+    value.sessionExpired = true
+    await value.uploads.finish(staging, botId: "bot", problems: [], generation: value.generation)
+    XCTAssertTrue(value.uploads.items.isEmpty, "Expired session must reject staged uploads")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "Rejected staged folder must be cleaned up")
+
+    let folder2 = FileManager.default.temporaryDirectory.appendingPathComponent("staged-bot-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder2, withIntermediateDirectories: true)
+    let file2 = folder2.appendingPathComponent("pic2.jpg")
+    try Data([0xFF, 0xD8, 0xFF]).write(to: file2)
+    let staging2 = AttachmentUploads.Staging(
+      staged: [AttachmentUploads.Staged(url: file2, name: "pic2.jpg", mime: "image/jpeg", size: 3)],
+      problems: [],
+      accepted: 1
+    )
+    value.sessionExpired = false
+    await value.uploads.finish(staging2, botId: "other-bot", problems: [], generation: value.generation)
+    XCTAssertTrue(value.uploads.items.isEmpty, "Switched chat must reject staged uploads for the prior bot")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder2.path))
+  }
 }

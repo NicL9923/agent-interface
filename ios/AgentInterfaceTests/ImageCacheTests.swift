@@ -1,10 +1,9 @@
-import SwiftUI
 import UIKit
 import XCTest
 @testable import AgentInterface
 
-/// Image decode sizes and the disk cache, home's swipe action and undo toast, and the avatar's emphasis marks.
-@MainActor final class VisualAndMediaPolishTests: XCTestCase {
+/// Picture decode sizes and the disk cache of authenticated images.
+@MainActor final class ImageCacheTests: XCTestCase {
   private func png(width: Int, height: Int) -> Data {
     let format = UIGraphicsImageRendererFormat()
     format.scale = 1
@@ -14,11 +13,13 @@ import XCTest
       context.fill(CGRect(x: 0, y: 0, width: width, height: height))
     }
   }
+
   private func temporaryDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("image-cache-\(UUID().uuidString)", isDirectory: true)
     addTeardownBlock { try? FileManager.default.removeItem(at: url) }
     return url
   }
+
   private func pixels(_ image: UIImage?) throws -> (width: Int, height: Int) {
     let cgImage = try XCTUnwrap(image?.cgImage)
     return (cgImage.width, cgImage.height)
@@ -72,6 +73,17 @@ import XCTest
     XCTAssertEqual(fetches, 2)
   }
 
+  func testDraftAttachmentChipDecodesAtThumbnailSize() {
+    let file = FileRef(id: "photo-1", name: "barn.jpg", mime: "image/jpeg", size: 420_000)
+    let image = DraftAttachmentChip.thumbnailImage(for: file)
+    XCTAssertEqual(image.maxPixelSize, AuthenticatedImage.pixelSize(forPoints: 40))
+    XCTAssertLessThan(image.maxPixelSize, AuthenticatedImage.maxPixelSize)
+    let key = AuthenticatedImage.cacheKey(image.path, scope: "acct", maxPixelSize: image.maxPixelSize)
+    XCTAssertEqual(key, "acct:/api/files/photo-1@120")
+  }
+
+  // MARK: Disk cache
+
   /// A clear advances the disk cache's generation, so an in-flight decode started before sign-out cannot write back.
   func testDiskCacheRejectsStaleWriteAfterClear() throws {
     let cache = ImageDiskCache(directory: try temporaryDirectory())
@@ -84,8 +96,6 @@ import XCTest
     cache.store(image, for: "fresh-key", expectedGeneration: cache.currentGeneration)
     XCTAssertNotNil(cache.image(for: "fresh-key"))
   }
-
-  // MARK: Disk cache
 
   func testTheDiskCacheReturnsAPictureItStored() throws {
     let cache = ImageDiskCache(directory: try temporaryDirectory())
@@ -129,92 +139,5 @@ import XCTest
     ImageDiskCache(directory: directory, byteLimit: size * 2).trim(now: start.addingTimeInterval(10))
     let left = ["a", "b", "c"].filter { FileManager.default.fileExists(atPath: unbounded.url(for: $0).path) }
     XCTAssertEqual(left, ["b", "c"], "The least recently used picture goes first")
-  }
-
-  // MARK: Swipe action
-
-  /// The commit point is a finger distance, the same at every text size.
-  func testTheSwipeThresholdIsAFixedDistance() {
-    XCTAssertEqual(SwipeAction.threshold, 96)
-    XCTAssertEqual(SwipeAction.offset(forTravel: 50), -50)
-    XCTAssertEqual(SwipeAction.offset(forTravel: 96), -96)
-    XCTAssertEqual(SwipeAction.offset(forTravel: 196), -121, "Past the threshold the row moves a quarter as far")
-    XCTAssertEqual(SwipeAction.offset(forTravel: -40), 0, "A drag back to the right never pushes the row right")
-  }
-
-  func testOnlyMostlyLeftwardDragsTrackAndCommit() {
-    XCTAssertTrue(SwipeAction.shouldTrack(CGSize(width: -40, height: 10)))
-    XCTAssertFalse(SwipeAction.shouldTrack(CGSize(width: -40, height: 50)), "Mostly vertical is a scroll")
-    XCTAssertFalse(SwipeAction.shouldTrack(CGSize(width: 40, height: 0)), "Rightward is not this action")
-    XCTAssertTrue(SwipeAction.commits(CGSize(width: -100, height: 4), axis: .horizontal, enabled: true))
-    XCTAssertTrue(SwipeAction.commits(CGSize(width: -100, height: 140), axis: .horizontal, enabled: true),
-      "An armed horizontal swipe that drifted down still commits on lift")
-    XCTAssertFalse(SwipeAction.commits(CGSize(width: -110, height: 4), axis: .vertical, enabled: true),
-      "A vertical scroll that drifted left never commits")
-    XCTAssertFalse(SwipeAction.commits(CGSize(width: -110, height: 4), axis: nil, enabled: true),
-      "An unlocked drag never commits")
-    XCTAssertFalse(SwipeAction.commits(CGSize(width: -90, height: 4), axis: .horizontal, enabled: true), "Short of the threshold")
-    XCTAssertFalse(SwipeAction.commits(CGSize(width: -100, height: 4), axis: .horizontal, enabled: false))
-  }
-
-  /// A drag keeps the axis its first movement chose, so a scroll that drifts sideways never pulls the row, and a swipe
-  /// that drifts down keeps following the finger.
-  func testADragKeepsTheAxisItStartedOn() {
-    var scroll = SwipeAction.next(CGSize(width: -10, height: 40), enabled: true, from: .init())
-    XCTAssertEqual(scroll.axis, .vertical)
-    scroll = SwipeAction.next(CGSize(width: -120, height: 40), enabled: true, from: scroll)
-    XCTAssertEqual(scroll.offset, 0, "A scroll stays a scroll")
-
-    var swipe = SwipeAction.next(CGSize(width: -30, height: 5), enabled: true, from: .init())
-    XCTAssertEqual(swipe.axis, .horizontal)
-    XCTAssertEqual(swipe.offset, -30)
-    swipe = SwipeAction.next(CGSize(width: -60, height: 70), enabled: true, from: swipe)
-    XCTAssertEqual(swipe.offset, -60, "A swipe keeps following the finger")
-
-    XCTAssertEqual(SwipeAction.next(CGSize(width: -60, height: 0), enabled: false, from: .init()).offset, 0)
-  }
-
-  // MARK: Undo toast
-
-  func testTheUndoToastStaysLongerForVoiceOver() {
-    XCTAssertEqual(UndoToast.duration(voiceOver: false), .seconds(5))
-    XCTAssertEqual(UndoToast.duration(voiceOver: true), .seconds(10))
-    let toast = UndoToast(message: "Pinned Ranch", change: .pin(botId: "b", pinned: true))
-    XCTAssertEqual(toast.announcement(voiceOver: true), "Pinned Ranch. Undo is available for 10 seconds.")
-    XCTAssertEqual(toast.announcement, "Pinned Ranch. Undo is available for 5 seconds.")
-  }
-
-  func testTheUndoToastSwipesAwayDownOrToEitherSide() {
-    XCTAssertTrue(UndoToastView.dismisses(CGSize(width: 0, height: 50)))
-    XCTAssertTrue(UndoToastView.dismisses(CGSize(width: -100, height: 0)))
-    XCTAssertTrue(UndoToastView.dismisses(CGSize(width: 100, height: 0)))
-    XCTAssertFalse(UndoToastView.dismisses(CGSize(width: 30, height: 20)), "A small nudge leaves it")
-    XCTAssertFalse(UndoToastView.dismisses(CGSize(width: 0, height: -80)), "Up is toward the content, not away")
-  }
-
-  // MARK: Avatar emphasis marks
-
-  /// The marks drawn each frame are the same strokes as the web's path text, built without formatting or parsing it.
-  func testTickPathsDrawTheSameStrokesAsTheirPathText() {
-    for (level, side, top) in [(0.4, 1.0, 10.0), (1.0, -1.0, 2.0), (0.75, 1.0, 22.5)] {
-      let segments = AvatarMotion.tickSegments(level: level, side: side, top: top)
-      let text = AvatarMotion.tickMarks(level: level, side: side, top: top)
-      XCTAssertEqual(segments.count, 3)
-      XCTAssertEqual(text.count, segments.count)
-      for (string, (start, end)) in zip(text, segments) {
-        let numbers = string.split(whereSeparator: { "ML ".contains($0) }).compactMap { Double($0) }
-        XCTAssertEqual(numbers.count, 4, string)
-        for (parsed, exact) in zip(numbers, [start.x, start.y, end.x, end.y]) {
-          XCTAssertEqual(parsed, Double(exact), accuracy: 0.005, string)
-        }
-      }
-      let drawn = AvatarMotion.tickPath(level: level, side: side, top: top).boundingRect
-      let parsed = SVGPath.parse(text.joined(separator: " ")).boundingRect
-      for (a, b) in [(drawn.minX, parsed.minX), (drawn.minY, parsed.minY), (drawn.maxX, parsed.maxX), (drawn.maxY, parsed.maxY)] {
-        XCTAssertEqual(a, b, accuracy: 0.01, "level \(level) side \(side) top \(top)")
-      }
-    }
-    XCTAssertTrue(AvatarMotion.tickPath(level: 0.01, side: 1, top: 10).isEmpty, "No marks at rest")
-    XCTAssertTrue(AvatarMotion.tickMarks(level: 0.01, side: 1, top: 10).isEmpty)
   }
 }

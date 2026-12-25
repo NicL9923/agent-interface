@@ -214,4 +214,23 @@ final class OwnSendsTests: XCTestCase {
     XCTAssertTrue(bot(shared: true, ownerId: "one").othersCanWrite)
     XCTAssertTrue(bot(shared: false, ownerId: nil).othersCanWrite, "Visible to the household, so anyone may write")
   }
+
+  // MARK: Send anchor
+
+  func testTheSendAnchorFollowsTheReceiptNotAnotherMembersNewerMessage() {
+    let mine = Message(id: "canonical", role: "user", text: "Check the gate", sender: Sender(id: "me", name: "Me"))
+    let theirs = Message(id: "theirs", role: "user", text: "Feed the hens", sender: Sender(id: "kim", name: "Kim"))
+    XCTAssertEqual(SendAnchor.resolve([mine, Message(id: "req", role: "user", text: "Check the gate")], requestId: "req", messageId: nil,
+      text: "Check the gate", senderId: "me"), "req", "The echo first")
+    XCTAssertEqual(SendAnchor.resolve([mine, theirs], requestId: "req", messageId: "canonical", text: "Check the gate", senderId: "me"),
+      "canonical", "Then the copy the receipt names")
+    XCTAssertNil(SendAnchor.resolve([theirs], requestId: "req", messageId: "canonical", text: "Check the gate", senderId: "me"),
+      "A named copy not loaded yet is waited for")
+    XCTAssertEqual(SendAnchor.resolve([mine, theirs], requestId: "req", messageId: nil, text: "Check the gate", senderId: "me"), "canonical",
+      "Without a receipt, this person's message with the sent words, never another member's newer one")
+    XCTAssertNil(SendAnchor.resolve([theirs], requestId: "req", messageId: nil, text: "Check the gate", senderId: "me"))
+    let scheduled = Message(id: "cron", role: "user", text: "Check the gate", origin: MessageOrigin(kind: "scheduled", visibility: "conversation"))
+    XCTAssertNil(SendAnchor.resolve([scheduled], requestId: "req", messageId: nil, text: "Check the gate", senderId: "me"),
+      "A scheduled prompt with the same words is not the person's message")
+  }
 }

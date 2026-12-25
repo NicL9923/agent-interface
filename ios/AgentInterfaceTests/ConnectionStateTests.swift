@@ -1,3 +1,5 @@
+import UIKit
+import SwiftUI
 import XCTest
 @testable import AgentInterface
 
@@ -569,6 +571,21 @@ final class ConnectionCopyTests: XCTestCase {
     // Words typed after the send are a draft again.
     value.sendingRequests["ranch"] = nil
     XCTAssertTrue(value.hasDraft)
+  }
+
+  func testAnErrorBannerOutsideAChatIsSaidOncePerMessage() async throws {
+    let store = AppStore()
+    var said: [String] = []
+    store.announce = { said.append($0) }
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let host = UIHostingController(rootView: ErrorBanner(message: "Couldn’t save the task.").appStore(store))
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true }
+    try await until { said == ["Couldn’t save the task."] }
+    host.rootView = ErrorBanner(message: "The task changed.").appStore(store)
+    try await until { said == ["Couldn’t save the task.", "The task changed."] }
   }
 }
 

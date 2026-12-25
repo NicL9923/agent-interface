@@ -488,7 +488,7 @@ enum SettingsDetailMerge {
 
 extension BotInput {
   /// `loaded`, with every field that differs between `self` and `base` taken from `self`.
-  /// `SecondarySurfacesUXTests` counts BotInput's fields, so a new one cannot be left out here.
+  /// `AssistantSettingsMergeTests` counts BotInput's fields, so a new one cannot be left out here.
   func rebased(from base: BotInput, onto loaded: BotInput) -> BotInput {
     var result = loaded
     if confirmModel != base.confirmModel { result.confirmModel = confirmModel }

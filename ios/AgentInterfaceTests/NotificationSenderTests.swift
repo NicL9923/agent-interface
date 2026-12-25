@@ -1,16 +1,16 @@
 import UserNotifications
-import os
 import XCTest
-
+import os
 @testable import AgentInterface
 
-/// Notification sender pictures, the Talk to assistant control's links and on-device transcription.
-@MainActor final class NativeFeatureTests: XCTestCase {
+/// The assistant's picture and name on its notifications.
+@MainActor final class NotificationSenderTests: XCTestCase {
   private func temporaryDirectory() -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-features-\(UUID().uuidString)", isDirectory: true)
     addTeardownBlock { try? FileManager.default.removeItem(at: url) }
     return url
   }
+
   private func bot(_ id: String, _ avatar: AvatarConfig?) -> Bot {
     Bot(id: id, name: id.capitalized, model: "m", shared: true, avatar: avatar, activity: .idle)
   }
@@ -125,71 +125,5 @@ import XCTest
     }
     XCTAssertTrue(unchanged)
     XCTAssertEqual(forgotten.withLock { $0 }, [account])
-  }
-
-  func testTalkLinksCarryListenIntoTheChatPath() throws {
-    XCTAssertEqual(DeepLink.relativePath(for: DeepLink.bot("kitchen", listen: true)), "/?bot=kitchen&listen=1")
-    XCTAssertEqual(DeepLink.relativePath(for: URL(string: "agentinterface://open?bot=kitchen&listen=yes")!), "/?bot=kitchen")
-    XCTAssertNil(DeepLink.relativePath(for: URL(string: "agentinterface://open?listen=1")!))
-    let origin = URL(string: "https://app.example.test")!
-    XCTAssertEqual(NotificationController.botId(from: "/?bot=kitchen&listen=1", origin: origin), "kitchen")
-    XCTAssertTrue(ListenRequest(botId: "kitchen", scope: "one", at: Date()).fresh())
-    XCTAssertFalse(ListenRequest(botId: "kitchen", scope: "one", at: Date().addingTimeInterval(-ListenRequest.patience)).fresh())
-  }
-
-  func testControlLinkWaitsForTheAppOnceWhenRunOutsideIt() async throws {
-    let location = temporaryDirectory().appendingPathComponent("pending-link.json")
-    let previous = IntentLinks.handler
-    defer { IntentLinks.handler = previous }
-    IntentLinks.handler = nil
-    let link = DeepLink.bot("kitchen", listen: true)
-    let asked = Date()
-    await IntentLinks.open(link, store: location)
-    let pending = try XCTUnwrap(IntentLinks.takePending(from: location))
-    XCTAssertEqual(pending.url, link)
-    XCTAssertEqual(pending.at.timeIntervalSince(asked), 0, accuracy: 1, "The hand-off keeps when the control was used")
-    XCTAssertNil(IntentLinks.takePending(from: location), "A waiting link opens once")
-    await IntentLinks.open(link, store: location)
-    XCTAssertNil(IntentLinks.takePending(from: location, now: Date().addingTimeInterval(IntentLinks.patience)), "A stale link is dropped")
-
-    var opened: [URL] = []
-    IntentLinks.handler = { opened.append($0) }
-    await IntentLinks.open(link, store: location)
-    XCTAssertEqual(opened, [link])
-    XCTAssertNil(IntentLinks.takePending(from: location), "In the app the link opens at once instead of waiting")
-  }
-
-  func testAPushedActivityEndsBesideTheAppsOwnOrForAnotherAccount() {
-    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: [(id: "local", scope: "one")]))
-    XCTAssertFalse(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: []), "The first activity is kept")
-    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: "two", among: []), "A start that arrived after sign-out goes")
-    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: nil, among: []),
-      "Nobody signed in here, as after an offline sign-out")
-    XCTAssertFalse(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: [(id: "old", scope: "two")]),
-      "Another account's leftover is ended by the foreground check, not by keeping this one out")
-  }
-
-  func testOnDeviceTranscriptionComesFirstAndTheServerCoversWhatItCannot() async throws {
-    let server = FakeServer { _ in .init(body: #"{"text":"Check the pasture gate","provider":"fixture"}"#) }
-    let voice = VoiceController()
-    voice.api = server.api(token: "fixture-token")
-    voice.botId = "ranch"
-    var transcripts: [String] = []
-    voice.onTranscript = { transcripts.append($0) }
-
-    voice.localTranscriber = LocalTranscriber { _ in "Open the north gate" }
-    voice.transcribe(Data([1, 2, 3]))
-    try await until { voice.state == .idle && !transcripts.isEmpty }
-    XCTAssertEqual(transcripts, ["Open the north gate"])
-    XCTAssertNil(server.lastRequest, "On-device speech never uploads the recording")
-
-    for local in [LocalTranscriber { _ in nil }, LocalTranscriber { _ in "" }] {
-      transcripts = []
-      voice.localTranscriber = local
-      voice.transcribe(Data([1, 2, 3]))
-      try await until { voice.state == .idle && !transcripts.isEmpty }
-      XCTAssertEqual(transcripts, ["Check the pasture gate"])
-    }
-    XCTAssertEqual(server.lastRequest?.url?.path, "/api/bots/ranch/voice/transcribe")
   }
 }

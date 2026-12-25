@@ -812,4 +812,46 @@ import XCTest
     XCTAssertFalse(value.addDraftText("Blocked while sending"))
     XCTAssertFalse(value.draft.text.contains("Blocked while sending"))
   }
+
+  // MARK: The message Retry and recall take
+
+  func testRetryAndRecallTakeAMessageWhoseOriginIsExplicitlyHuman() throws {
+    let human = MessageOrigin(kind: "human", visibility: "conversation")
+    let older = Message(id: "older", role: "user", text: "Older prompt")
+    let explicit = Message(id: "explicit", role: "user", text: "Is the gate closed?", origin: human)
+    func conversation(_ messages: [Message]) -> Conversation {
+      Conversation(botId: "bot", messages: messages, activity: Activity(state: .failed), files: [])
+    }
+    XCTAssertTrue(explicit.isHumanMessage)
+    // A turn that failed after only saying what it would do has no reply, so it can still retry.
+    let note = Message(id: "note", role: "assistant", text: "I'll check the gate first.", interim: true)
+    XCTAssertEqual(RetryTurn.target(conversation([explicit, note]))?.id, "explicit")
+    XCTAssertNil(RetryTurn.target(conversation([explicit, Message(id: "reply", role: "assistant", text: "The gate service is down.")])))
+    XCTAssertEqual(RetryTurn.target(conversation([explicit]))?.id, "explicit", "The only prompt is explicitly human")
+    XCTAssertEqual(RetryTurn.target(conversation([older, explicit]))?.id, "explicit", "Never the older prompt before it")
+    let activity = Message(id: "a", role: "user", text: "Subagent done", origin: MessageOrigin(kind: "human", visibility: "activity"))
+    XCTAssertFalse(activity.isHumanMessage, "Activity never counts")
+    XCTAssertEqual(RetryTurn.target(conversation([explicit, activity]))?.id, "explicit")
+    XCTAssertNil(RetryTurn.target(conversation([explicit, Message(id: "live-inflight", role: "user", text: "Live")])),
+      "An unsaved live row is never retried, nor does an older message stand in for it")
+    let scheduled = Message(id: "s", role: "user", text: "Report", origin: MessageOrigin(kind: "scheduled", visibility: "conversation"))
+    XCTAssertFalse(scheduled.isHumanMessage)
+    XCTAssertEqual(PromptRecall.ownMessages([older, explicit, scheduled], userId: "me", othersCanWrite: false, ownRows: []), ["Is the gate closed?", "Older prompt"],
+      "Recall uses the same rule")
+  }
+
+  // MARK: Question answers
+
+  func testWritingYourOwnAnswerTicksLikeAChoice() {
+    let one = Question(id: "plan", prompt: "Plan", options: ["First", "Second"])
+    let several = Question(id: "extras", prompt: "Extras", options: ["Hay", "Feed"], multiple: true)
+    var answers = QuestionAnswers()
+    answers.writeOwn(one)
+    XCTAssertEqual(answers.choices, 1, "Write my own answer plays the selection haptic")
+    answers.writeOwn(several)
+    answers.writeOwn(several)
+    XCTAssertEqual(answers.choices, 3, "Turning it on and off among several ticks each time")
+    _ = answers.choose(0, in: one)
+    XCTAssertEqual(answers.choices, 4)
+  }
 }

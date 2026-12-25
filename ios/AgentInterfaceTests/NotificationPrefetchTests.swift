@@ -510,6 +510,7 @@ import XCTest
     XCTAssertEqual(AppStore.userId(inScope: scope), "member-42")
     XCTAssertNil(AppStore.userId(inScope: "not-valid-base64!!!"))
   }
+
 }
 
 /// Minimal `FakeHost` that returns custom HTTP headers (such as `ETag`) and records the last request.
@@ -531,5 +532,38 @@ private final class HeaderHost: FakeHost, @unchecked Sendable {
   func receive(_ exchange: FakeExchange) {
     lock.withLock { recorded = exchange.request }
     exchange.respond(status: status, data: body, headers: headers)
+  }
+}
+
+/// A staged prefetch read before the roster names its assistant.
+@MainActor final class StagedPrefetchTests: NativeContractTestCase {
+  func testStagedPrefetchSkippedOffMainIsDecodedOnceBotJoinsRoster() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    server.addFamilyBot()
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("prefetch-skip-\(UUID().uuidString)", isDirectory: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    value.prefetchRoot = root
+    let account = NotificationActions.accountMarker(try XCTUnwrap(value.bootstrap?.user.id))
+    let expected = Conversation(
+      botId: "family",
+      messages: [Message(id: "pf-1", role: "assistant", text: "Freshly prefetched.")],
+      activity: Activity(state: .idle),
+      files: []
+    )
+    let payload = try JSONEncoder().encode(expected)
+    XCTAssertTrue(NotificationPrefetchStore.save(
+      PrefetchedConversation(botId: "family", account: account, fetchedAt: Date(), etag: nil, payload: payload),
+      root: root
+    ))
+    // Background read started before bootstrap learned about "family", so it returned `.skipped`.
+    let staged = AppStore.readStagedConversations(
+      account: account, root: root, only: nil, knownBots: ["bot"], capturedAt: [:])
+    XCTAssertEqual(staged.count, 1)
+    if case .skipped = staged[0].state {} else { XCTFail("Expected .skipped for unknown bot") }
+    // Bootstrap then learns about "family" before absorbStaged runs on the main actor.
+    await value.refreshBootstrap()
+    XCTAssertNotNil(value.knownBot("family"))
+    XCTAssertTrue(value.absorbStaged(staged, account: account, root: root))
+    XCTAssertEqual(value.conversationCache["family"]?.messages.last?.text, "Freshly prefetched.")
   }
 }

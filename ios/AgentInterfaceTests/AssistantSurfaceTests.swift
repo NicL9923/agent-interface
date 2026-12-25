@@ -371,4 +371,52 @@ import XCTest
     XCTAssertFalse(SwipeAction.shouldTrack(CGSize(width: -10, height: 40)), "Scrolling wins")
     XCTAssertFalse(SwipeAction.shouldTrack(CGSize(width: 60, height: 0)), "Rightward drags belong to navigation")
   }
+
+  // MARK: Talk links
+
+  private func temporaryDirectory() -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-features-\(UUID().uuidString)", isDirectory: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+    return url
+  }
+
+  func testTalkLinksCarryListenIntoTheChatPath() throws {
+    XCTAssertEqual(DeepLink.relativePath(for: DeepLink.bot("kitchen", listen: true)), "/?bot=kitchen&listen=1")
+    XCTAssertEqual(DeepLink.relativePath(for: URL(string: "agentinterface://open?bot=kitchen&listen=yes")!), "/?bot=kitchen")
+    XCTAssertNil(DeepLink.relativePath(for: URL(string: "agentinterface://open?listen=1")!))
+    let origin = URL(string: "https://app.example.test")!
+    XCTAssertEqual(NotificationController.botId(from: "/?bot=kitchen&listen=1", origin: origin), "kitchen")
+    XCTAssertTrue(ListenRequest(botId: "kitchen", scope: "one", at: Date()).fresh())
+    XCTAssertFalse(ListenRequest(botId: "kitchen", scope: "one", at: Date().addingTimeInterval(-ListenRequest.patience)).fresh())
+  }
+
+  func testControlLinkWaitsForTheAppOnceWhenRunOutsideIt() async throws {
+    let location = temporaryDirectory().appendingPathComponent("pending-link.json")
+    let previous = IntentLinks.handler
+    defer { IntentLinks.handler = previous }
+    IntentLinks.handler = nil
+    let link = DeepLink.bot("kitchen", listen: true)
+    let asked = Date()
+    await IntentLinks.open(link, store: location)
+    let pending = try XCTUnwrap(IntentLinks.takePending(from: location))
+    XCTAssertEqual(pending.url, link)
+    XCTAssertEqual(pending.at.timeIntervalSince(asked), 0, accuracy: 1, "The hand-off keeps when the control was used")
+    XCTAssertNil(IntentLinks.takePending(from: location), "A waiting link opens once")
+    await IntentLinks.open(link, store: location)
+    XCTAssertNil(IntentLinks.takePending(from: location, now: Date().addingTimeInterval(IntentLinks.patience)), "A stale link is dropped")
+
+    var opened: [URL] = []
+    IntentLinks.handler = { opened.append($0) }
+    await IntentLinks.open(link, store: location)
+    XCTAssertEqual(opened, [link])
+    XCTAssertNil(IntentLinks.takePending(from: location), "In the app the link opens at once instead of waiting")
+  }
+
+  // MARK: Stop's tap
+
+  func testStoppingAResponseHasItsOwnTap() {
+    XCTAssertEqual(Haptic.stopped.feedback, .impact(flexibility: .rigid, intensity: 0.7))
+    XCTAssertNotEqual(Haptic.stopped.feedback, Haptic.sent.feedback)
+    XCTAssertNotEqual(Haptic.stopped.feedback, Haptic.failed.feedback)
+  }
 }

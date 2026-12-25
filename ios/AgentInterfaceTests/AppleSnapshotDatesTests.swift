@@ -149,4 +149,49 @@ final class AppleSnapshotDatesTests: XCTestCase {
     XCTAssertEqual(fallBack.end.timeIntervalSince(fallBack.start), 25 * 3600, "The fixture must cross the fall-back transition")
     XCTAssertEqual(AppleSnapshotDates.eventLine(fallBack, zone: chicago, locale: locale), "All day · Nov 1, 2026", "A 25-hour all-day event still occupies one day")
   }
+
+  // MARK: Formatters are reused
+
+  func testSnapshotLinesFormatPerLocaleAndZoneWithFormattersBuiltOnce() throws {
+    let formatters = AppleSnapshotDates.formatters
+    formatters.clear()
+    let chicago = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+    let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+    let us = Locale(identifier: "en_US"), german = Locale(identifier: "de_DE")
+    // 03:30 UTC is the previous evening in Chicago and midday in Tokyo.
+    let instant = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-03-10T03:30:00Z"))
+    func fresh(_ zone: TimeZone, _ locale: Locale, _ time: DateFormatter.Style) -> String {
+      let formatter = DateFormatter()
+      formatter.locale = locale; formatter.timeZone = zone; formatter.dateStyle = .medium; formatter.timeStyle = time
+      return formatter.string(from: instant)
+    }
+    XCTAssertEqual(AppleSnapshotDates.dayLine(instant, zone: chicago, locale: us), fresh(chicago, us, .none))
+    XCTAssertEqual(AppleSnapshotDates.dayLine(instant, zone: tokyo, locale: us), fresh(tokyo, us, .none))
+    XCTAssertNotEqual(AppleSnapshotDates.dayLine(instant, zone: chicago, locale: us), AppleSnapshotDates.dayLine(instant, zone: tokyo, locale: us))
+    XCTAssertEqual(AppleSnapshotDates.instantLine(instant, zone: chicago, locale: german), fresh(chicago, german, .short))
+    XCTAssertNotEqual(AppleSnapshotDates.instantLine(instant, zone: chicago, locale: german), AppleSnapshotDates.instantLine(instant, zone: chicago, locale: us))
+    let built = formatters.count
+    XCTAssertEqual(built, 4)
+    for offset in 1...20 {
+      _ = AppleSnapshotDates.dayLine(instant.addingTimeInterval(Double(offset) * 86_400), zone: chicago, locale: us)
+      _ = AppleSnapshotDates.reminderLine(AppleSnapshotReminder(list: "Ranch", title: "Feed", due: instant), zone: chicago, locale: german)
+    }
+    XCTAssertEqual(formatters.count, built, "Each row reuses its formatter")
+    // Intervals, timed and all-day, as a freshly built interval formatter writes them.
+    let event = AppleSnapshotEvent(calendar: "Home", title: "Rodeo", start: instant, end: instant.addingTimeInterval(5400), allDay: false)
+    let interval = DateIntervalFormatter()
+    interval.locale = german; interval.timeZone = tokyo; interval.dateStyle = .medium; interval.timeStyle = .short
+    XCTAssertEqual(AppleSnapshotDates.eventLine(event, zone: tokyo, locale: german), interval.string(from: event.start, to: event.end))
+    var clock = Calendar(identifier: .gregorian); clock.timeZone = tokyo
+    let day = clock.startOfDay(for: instant)
+    let weekend = AppleSnapshotEvent(calendar: "Home", title: "Fair", start: day, end: day.addingTimeInterval(3 * 86_400), allDay: true)
+    interval.timeStyle = .none
+    XCTAssertEqual(AppleSnapshotDates.eventLine(weekend, zone: tokyo, locale: german),
+      "All day · " + interval.string(from: day, to: day.addingTimeInterval(2 * 86_400)))
+    let single = AppleSnapshotEvent(calendar: "Home", title: "Fair", start: day, end: day.addingTimeInterval(86_400), allDay: true)
+    XCTAssertEqual(AppleSnapshotDates.eventLine(single, zone: tokyo, locale: german), "All day · " + AppleSnapshotDates.dayLine(day, zone: tokyo, locale: german))
+    // A changed region or 12/24-hour setting starts over.
+    NotificationCenter.default.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+    XCTAssertEqual(formatters.count, 0)
+  }
 }

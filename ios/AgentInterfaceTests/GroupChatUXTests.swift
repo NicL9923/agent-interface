@@ -3,7 +3,7 @@ import XCTest
 
 /// Group chat rules behind the room's feel: thread counts read once per update, the members the server reports,
 /// the optimistic send, opening a long room at its latest messages, following the end, and the paused draft save.
-@MainActor final class GroupChatUXTests: XCTestCase {
+@MainActor final class GroupChatUXTests: RosterTestCase {
   private let room = GroupRoom(room_id: "room-1", name: "Supper", members: [
     GroupMember(member_id: "ranch", profile: "ranch", handle: "ranch", display_name: "Ranch hand"),
   ])
@@ -228,5 +228,54 @@ import XCTest
     paused.edit("")
     paused.flush()
     XCTAssertNil(defaults.object(forKey: "room-b:draft"), "An emptied box leaves no saved draft")
+  }
+
+  // MARK: Mentions, senders and notices
+
+  func testAMentionIsTheAtWordEndingTheDraft() {
+    XCTAssertEqual(GroupMentions.query(in: "@"), "")
+    XCTAssertEqual(GroupMentions.query(in: "Ask @kit"), "kit")
+    XCTAssertNil(GroupMentions.query(in: "Ask @kitchen about it"), "The mention was finished")
+    XCTAssertNil(GroupMentions.query(in: "mail me@example"), "An address is not a mention")
+    XCTAssertNil(GroupMentions.query(in: "No mention"))
+  }
+
+  func testSuggestionsMatchHandlesFirstThenNames() {
+    XCTAssertEqual(GroupMentions.suggestions(for: "", members: members).map(\.handle), ["ranch", "kitchen", "planner"])
+    XCTAssertEqual(GroupMentions.suggestions(for: "K", members: members).map(\.handle), ["kitchen"])
+    XCTAssertEqual(GroupMentions.suggestions(for: "meal", members: members).map(\.handle), ["planner"], "Display names match by word")
+    XCTAssertEqual(GroupMentions.suggestions(for: "companion", members: members).map(\.handle), ["kitchen"])
+    XCTAssertEqual(GroupMentions.suggestions(for: "ranch", members: members).map(\.handle), ["ranch"], "Exact handle match stays in suggestions, matching the web")
+  }
+
+  func testChoosingASuggestionCompletesTheMention() {
+    XCTAssertEqual(GroupMentions.insert(members[1], into: "Ask @kit"), "Ask @kitchen ")
+    XCTAssertEqual(GroupMentions.insert(members[1], into: "@"), "@kitchen ")
+    XCTAssertEqual(GroupMentions.insert(members[0], into: "Hello"), "Hello @ranch ")
+    XCTAssertEqual(GroupMentions.insert(members[0], into: ""), "@ranch ")
+  }
+
+  func testHumanMessagesNameTheirSenderAndOlderServersStillDecode() throws {
+    func event(_ sender: String) throws -> GroupEvent {
+      let json = #"{"event_id":"e","seq":1,"kind":"message.user","created_at":1,"payload":{"text":"hi"}\#(sender)}"#
+      return try JSONDecoder().decode(GroupEvent.self, from: Data(json.utf8))
+    }
+    XCTAssertEqual(GroupConversationView.memberName(try event(#","sender":{"id":"u","name":"Kim"}"#)), "Kim")
+    XCTAssertEqual(GroupConversationView.memberName(try event("")), "Household member")
+    XCTAssertNil(try event(#","sender":"Kim""#).sender, "A sender of another shape is left out, not fatal")
+    XCTAssertEqual(GroupConversationView.memberName(try event(#","sender":{"id":"u","name":" "}"#)), "Household member")
+  }
+
+  func testAnyNoticeForThisRoomLoadsIncludingAStatusOnlyChange() {
+    let notice = GroupNotice.parse(event: "group", data: #"{"roomId":"r1","latestSeq":7}"#)
+    XCTAssertEqual(notice, GroupNotice(roomId: "r1", latestSeq: 7))
+    XCTAssertTrue(GroupNotice.news(notice, room: "r1"))
+    // The server also announces driver status changes, such as a decision becoming pending, at the
+    // latest sequence already loaded, or 0 in a room with no events yet.
+    XCTAssertTrue(GroupNotice.news(GroupNotice(roomId: "r1", latestSeq: 0), room: "r1"), "A status-only change")
+    XCTAssertFalse(GroupNotice.news(notice, room: "r2"), "Another room")
+    XCTAssertFalse(GroupNotice.news(GroupNotice(roomId: "r1", latestSeq: -1), room: "r1"), "Not a valid notice")
+    XCTAssertNil(GroupNotice.parse(event: "", data: "roster"), "Roster notices share the stream")
+    XCTAssertNil(GroupNotice.parse(event: "group", data: "{bad"))
   }
 }

@@ -369,4 +369,44 @@ import XCTest
     XCTAssertEqual(host4.posts, 1)
     XCTAssertEqual(host4.gets, 0)
   }
+
+  // MARK: Widget refresh and the IDs its buttons act on
+
+  func testWidgetSnapshotDecodesWithAndWithoutApprovalAndRunIdsAndRefreshIntentCallsHandler() async throws {
+    let legacyJSON = #"{"scope":"a","generatedAt":0,"assistants":[{"id":"k","name":"Kitchen","activity":"waiting","pinned":true}]}"#
+    let legacy = try JSONDecoder().decode(WidgetSnapshot.self, from: Data(legacyJSON.utf8))
+    XCTAssertNil(legacy.assistants[0].approvalId)
+    XCTAssertNil(legacy.assistants[0].runId)
+
+    let withIds = WidgetSnapshot(scope: "a", generatedAt: Date(), assistants: [
+      .init(id: "k", name: "Kitchen", activity: "waiting", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: true, approvalId: "ap-9", runId: "run-7"),
+    ])
+    let roundTrip = try JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(withIds))
+    XCTAssertEqual(roundTrip.assistants[0].approvalId, "ap-9")
+    XCTAssertEqual(roundTrip.assistants[0].runId, "run-7")
+
+    let previous = ActivityActions.refreshHandler
+    defer { ActivityActions.refreshHandler = previous }
+    var refreshed = false
+    ActivityActions.refreshHandler = { refreshed = true }
+    _ = try await RefreshWidgetsIntent().perform()
+    XCTAssertTrue(refreshed)
+  }
+
+  // MARK: Siri's status answer
+
+  func testSiriSaysWhoNeedsYouThenWhoIsWorkingAndHowOldItIs() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func assistant(_ name: String, _ activity: String) -> WidgetSnapshot.Assistant {
+      .init(id: name, name: name, activity: activity, lastMessage: nil, lastMessageAt: nil, color: nil, pinned: false)
+    }
+    let busy = WidgetSnapshot(scope: "a", generatedAt: now, assistants: [
+      assistant("Garden", "working"), assistant("Kitchen", "waiting"), assistant("Pantry", "blocked"), assistant("Shop", "thinking"), assistant("Barn", "idle"),
+    ])
+    XCTAssertEqual(busy.spokenSummary(at: now),
+      "Kitchen needs your approval. Pantry needs your input. Garden and Shop are working.")
+    let quiet = WidgetSnapshot(scope: "a", generatedAt: now, assistants: [assistant("Barn", "idle")])
+    XCTAssertEqual(quiet.spokenSummary(at: now), "All caught up. Nobody needs you and nothing is running.")
+    XCTAssertTrue(quiet.spokenSummary(at: now.addingTimeInterval(45 * 60)).hasPrefix("WildBots last checked"))
+  }
 }

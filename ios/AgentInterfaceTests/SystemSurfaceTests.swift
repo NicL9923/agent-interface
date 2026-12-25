@@ -508,4 +508,14 @@ import XCTest
       XCTAssertFalse(purpose?.isEmpty ?? true, key)
     }
   }
+
+  func testAPushedActivityEndsBesideTheAppsOwnOrForAnotherAccount() {
+    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: [(id: "local", scope: "one")]))
+    XCTAssertFalse(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: []), "The first activity is kept")
+    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: "two", among: []), "A start that arrived after sign-out goes")
+    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: nil, among: []),
+      "Nobody signed in here, as after an offline sign-out")
+    XCTAssertFalse(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: [(id: "old", scope: "two")]),
+      "Another account's leftover is ended by the foreground check, not by keeping this one out")
+  }
 }
