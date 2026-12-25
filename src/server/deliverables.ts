@@ -126,22 +126,23 @@ export function installDeliverableRoutes(
     if (query.botId && !selected.length)
       throw httpError(404, notFound.error, { code: notFound.code });
     const redact = await redactAgents(store, roster, userId);
-    const perBot = await Promise.all(
-      selected.map(async (bot) => {
-        let messages: Message[] = store.transcripts.listPage(bot.id, { limit: 120 }).messages;
-        if (!messages.length) {
-          try {
-            const conv = await runtime.conversation(bot.id, { window: { turns: 40 } });
-            messages = [...(conv.window?.context ?? []), ...conv.messages];
-          } catch {
-            messages = [];
-          }
-        }
-        return extractDeliverables(bot.id, bot.name, messages.map(redact.message));
-      }),
-    );
-    const all: DeliverableItem[] = perBot.flat();
     const needle = query.q?.trim().toLowerCase() ?? "";
+    const limit = query.limit ?? 80;
+    const byBot = store.transcripts.listDeliverableMessages(
+      selected.map((bot) => bot.id),
+      {
+        kind: query.kind ?? "all",
+        // Keep a 2x cushion for assistant rows holding only form cards or nested fences; lift
+        // the cap while filtering by text so older matches are still found.
+        limit: needle ? undefined : Math.max(limit * 2, 160),
+      },
+    );
+    const all: DeliverableItem[] = selected.flatMap((bot) => {
+      const messages = byBot.get(bot.id);
+      return messages?.length
+        ? extractDeliverables(bot.id, bot.name, messages.map(redact.message))
+        : [];
+    });
     const timeOf = (value: string | null | undefined) => {
       const parsed = value ? Date.parse(value) : NaN;
       return Number.isFinite(parsed) ? parsed : 0;
@@ -157,7 +158,7 @@ export function installDeliverableRoutes(
         );
       })
       .sort((a, b) => timeOf(b.createdAt) - timeOf(a.createdAt))
-      .slice(0, query.limit ?? 80);
+      .slice(0, limit);
     return { items: filtered };
   });
 }

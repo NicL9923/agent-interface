@@ -477,6 +477,114 @@ export class TranscriptRepository {
     return this.messages(botId, rows).filter((message) => Boolean(message.files?.length));
   }
 
+  /**
+   * Reads the messages across `botIds` that can produce deliverables (files, interactive views,
+   * or reply cards), grouped per assistant in ascending `seq` order. File provenance reads every
+   * file-bearing row via `transcript_files` so an old user upload echoed later by a tool stays
+   * excluded; views and cards are read newest first via `transcript_assistant_updated`.
+   */
+  listDeliverableMessages(
+    botIds: readonly string[],
+    options: { kind?: "all" | "view" | "card" | "file"; limit?: number } = {},
+  ): Map<string, TranscriptMessage[]> {
+    const byBot = new Map<string, Map<number, MessageRow>>();
+    if (!botIds.length) return new Map();
+    const botsJson = JSON.stringify(botIds);
+    const kind = options.kind ?? "all";
+    const addRow = (row: MessageRow & { bot_id: string }) => {
+      let map = byBot.get(row.bot_id);
+      if (!map) byBot.set(row.bot_id, (map = new Map()));
+      map.set(row.seq, row);
+    };
+
+    if (kind === "all" || kind === "file") {
+      const fileRows = this.db
+        .prepare(
+          `SELECT * FROM transcript_messages
+           WHERE bot_id IN (SELECT value FROM json_each(?)) AND files_json IS NOT NULL
+           ORDER BY bot_id, seq`,
+        )
+        .all(botsJson) as (MessageRow & { bot_id: string })[];
+      const toolRunIds = new Set<string>();
+      for (const row of fileRows) {
+        addRow(row);
+        if (row.role === "tool" && row.run_id) toolRunIds.add(row.run_id);
+      }
+      if (toolRunIds.size) {
+        const replyRows = this.db
+          .prepare(
+            `SELECT * FROM transcript_messages
+             WHERE bot_id IN (SELECT value FROM json_each(?))
+               AND run_id IN (SELECT value FROM json_each(?))
+               AND role='assistant' AND interim IS NOT 1`,
+          )
+          .all(botsJson, JSON.stringify([...toolRunIds])) as (MessageRow & { bot_id: string })[];
+        for (const row of replyRows) addRow(row);
+      }
+    }
+
+    if (kind === "all" || kind === "view" || kind === "card") {
+      const fenceCondition =
+        kind === "view"
+          ? "instr(m.text, 'wildbots-html') > 0"
+          : kind === "card"
+            ? "instr(m.text, 'agent-ui') > 0"
+            : "(instr(m.text, 'wildbots-html') > 0 OR instr(m.text, 'agent-ui') > 0)";
+      const matchExpr =
+        kind === "view"
+          ? 'text : "wildbots html"'
+          : kind === "card"
+            ? 'text : "agent ui"'
+            : 'text : ("wildbots html" OR "agent ui")';
+      const limitClause = options.limit !== undefined ? "LIMIT ?" : "";
+      const stemmedReady =
+        (
+          this.db.prepare("SELECT low FROM transcript_search_state").get() as {
+            low: number;
+          }
+        ).low <= 0;
+      const blockRows = stemmedReady
+        ? (() => {
+            const stmt = this.db.prepare(
+              `SELECT m.* FROM transcript_search f
+               CROSS JOIN transcript_messages m ON m.row_id = f.rowid
+               WHERE transcript_search MATCH ?
+                 AND m.bot_id IN (SELECT value FROM json_each(?))
+                 AND m.role='assistant' AND m.interim IS NOT 1
+                 AND ${fenceCondition}
+               ORDER BY m.updated_at DESC, m.seq DESC
+               ${limitClause}`,
+            );
+            return (
+              options.limit !== undefined
+                ? stmt.all(matchExpr, botsJson, options.limit)
+                : stmt.all(matchExpr, botsJson)
+            ) as (MessageRow & { bot_id: string })[];
+          })()
+        : (() => {
+            const stmt = this.db.prepare(
+              `SELECT m.* FROM transcript_messages m
+               WHERE m.bot_id IN (SELECT value FROM json_each(?))
+                 AND m.role='assistant' AND m.interim IS NOT 1
+                 AND ${fenceCondition}
+               ORDER BY m.updated_at DESC, m.seq DESC
+               ${limitClause}`,
+            );
+            return (
+              options.limit !== undefined ? stmt.all(botsJson, options.limit) : stmt.all(botsJson)
+            ) as (MessageRow & { bot_id: string })[];
+          })();
+      for (const row of blockRows) addRow(row);
+    }
+
+    const result = new Map<string, TranscriptMessage[]>();
+    for (const [botId, rows] of byBot) {
+      const sorted = [...rows.values()].sort((a, b) => a.seq - b.seq);
+      result.set(botId, this.messages(botId, sorted));
+    }
+    return result;
+  }
+
   /** Rises whenever what `listFilesBeforeSeq` reads for `botId` may have changed. */
   filesRevision(botId: string): number {
     const row = this.db
