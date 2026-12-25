@@ -241,6 +241,20 @@ import XCTest
     store.suspend()
   }
 
+  func testLinksFromOutsideOpenTheChatWithoutTheMicrophone() async throws {
+    let store = try askStore()
+    let controller = NotificationController()
+    controller.store = store
+    await controller.openFromOutside(DeepLink.bot("kitchen", listen: true))
+    XCTAssertEqual(store.selectedBotId, "kitchen", "The chat still opens")
+    XCTAssertNil(store.listenRequest)
+    let server = try XCTUnwrap(store.api?.baseURL)
+    await controller.openWebLink(try XCTUnwrap(URL(string: "/?bot=kitchen&listen=1", relativeTo: server)?.absoluteURL))
+    XCTAssertEqual(store.selectedBotId, "kitchen")
+    XCTAssertNil(store.listenRequest)
+    store.suspend()
+  }
+
   func testTalkLinkNeverRecordsForAnAccountThatSignedInWhileTheChatOpened() async throws {
     let server = FakeServer { _ in .init(body: "{}") }
     let store = AppStore()
@@ -368,9 +382,11 @@ import XCTest
     return url
   }
 
-  func testTalkLinksCarryListenIntoTheChatPath() throws {
-    XCTAssertEqual(DeepLink.relativePath(for: DeepLink.bot("kitchen", listen: true)), "/?bot=kitchen&listen=1")
-    XCTAssertEqual(DeepLink.relativePath(for: URL(string: "agentinterface://open?bot=kitchen&listen=yes")!), "/?bot=kitchen")
+  func testOnlyLinksMadeInTheAppCarryListenIntoTheChatPath() throws {
+    let talk = DeepLink.bot("kitchen", listen: true)
+    XCTAssertEqual(DeepLink.relativePath(for: talk, allowListen: true), "/?bot=kitchen&listen=1")
+    XCTAssertEqual(DeepLink.relativePath(for: talk), "/?bot=kitchen", "The microphone stays off unless the caller vouches for the link")
+    XCTAssertEqual(DeepLink.relativePath(for: URL(string: "agentinterface://open?bot=kitchen&listen=yes")!, allowListen: true), "/?bot=kitchen")
     XCTAssertNil(DeepLink.relativePath(for: URL(string: "agentinterface://open?listen=1")!))
     let origin = URL(string: "https://app.example.test")!
     XCTAssertEqual(NotificationController.botId(from: "/?bot=kitchen&listen=1", origin: origin), "kitchen")

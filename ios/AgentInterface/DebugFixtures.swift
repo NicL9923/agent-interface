@@ -60,6 +60,12 @@
       try data.write(to: url, options: .atomic)
       return url
     }
+    /// UI tests cannot press a Control Center control, so this stands in for Talk to assistant.
+    static var talkControl: String? {
+      let environment = ProcessInfo.processInfo.environment
+      guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1" else { return nil }
+      return environment["AGENT_INTERFACE_UI_TALK_CONTROL"]
+    }
     static var captureSurvival: String? {
       let environment = ProcessInfo.processInfo.environment
       guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1" else { return nil }

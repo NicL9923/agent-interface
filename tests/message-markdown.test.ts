@@ -76,6 +76,8 @@ describe("assistant Markdown", () => {
     await render("```wildbots-html extra\n" + payload + "\n```", true);
     expect(container.querySelector("iframe")).toBeNull();
     await render(fence, true);
+    expect(container.querySelector("iframe")).toBeNull();
+    await act(async () => container.querySelector("button")!.click());
     const frame = container.querySelector("iframe")!;
     expect(frame.getAttribute("title")).toBe("Supply planner");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");

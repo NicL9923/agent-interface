@@ -116,6 +116,10 @@ function InlineUiFrame({
 export function InlineUi({ document }: { document: InlineDocument }) {
   const tools = useContext(TranscriptTools);
   const dialogTitleId = useId();
+  const view = useRef<HTMLDivElement>(null);
+  // The code a person chose to run. Another document in the same place waits for its own tap.
+  const [started, setStarted] = useState<string | null>(null);
+  const running = started === document.html;
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [generation, setGeneration] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -133,41 +137,63 @@ export function InlineUi({ document }: { document: InlineDocument }) {
       setCopiedSource("failed");
     }
   };
+  const run = () => {
+    // The button goes away, so keyboard and screen reader focus moves to what replaces it.
+    view.current?.focus();
+    setStarted(document.html);
+  };
   return (
     <div className="inline-ui my-4 min-w-0">
-      {state === "loading" && (
-        <p className="muted" role="status">
-          Loading interactive view…
-        </p>
-      )}
-      {state === "failed" && (
-        <p role="status">This view couldn't load. You can retry or inspect its source.</p>
-      )}
-      <InlineUiFrame
-        document={document}
-        generation={generation}
-        onStateChange={setState}
-        onDraft={handleDraft}
-      />
+      <div ref={view} tabIndex={-1} role="group" aria-label={document.title}>
+        {running ? (
+          <>
+            {state === "loading" && (
+              <p className="muted" role="status">
+                Loading interactive view…
+              </p>
+            )}
+            {state === "failed" && (
+              <p role="status">This view couldn't load. You can retry or inspect its source.</p>
+            )}
+            <InlineUiFrame
+              document={document}
+              generation={generation}
+              onStateChange={setState}
+              onDraft={handleDraft}
+            />
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-line bg-raised p-3.5">
+            <p className="m-0 min-w-0 flex-1 basis-48 text-sm">
+              This interactive view runs code from the reply, which can reach the internet.
+            </p>
+            <Button className="primary shrink-0 coarse:min-h-[44px]" onClick={run}>
+              Run view
+            </Button>
+          </div>
+        )}
+      </div>
       <div className="inline-ui-controls mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-text">
         <span>{document.title} · Generated view</span>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className="shrink-0 coarse:min-h-[44px]"
-            onClick={() => setGeneration((value) => value + 1)}
-          >
-            {state === "failed" ? "Retry view" : "Reset view"}
-          </button>
-          <button
-            type="button"
-            className="inline-flex shrink-0 items-center gap-1 coarse:min-h-[44px]"
-            onClick={() => setExpanded(true)}
-            aria-label={`Expand ${document.title}`}
-          >
-            <Icon name="expand" size={14} /> Expand
-          </button>
-        </div>
+        {running && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="shrink-0 coarse:min-h-[44px]"
+              onClick={() => setGeneration((value) => value + 1)}
+            >
+              {state === "failed" ? "Retry view" : "Reset view"}
+            </button>
+            <button
+              type="button"
+              className="inline-flex shrink-0 items-center gap-1 coarse:min-h-[44px]"
+              onClick={() => setExpanded(true)}
+              aria-label={`Expand ${document.title}`}
+            >
+              <Icon name="expand" size={14} /> Expand
+            </button>
+          </div>
+        )}
       </div>
       <details className="mt-2 text-xs text-muted-text">
         <summary>View source</summary>
@@ -193,7 +219,7 @@ export function InlineUi({ document }: { document: InlineDocument }) {
           {document.html}
         </pre>
       </details>
-      {expanded && (
+      {running && expanded && (
         <Dialog
           open={expanded}
           className="inline-ui-dialog m-auto flex h-[min(88dvh,920px)] w-[min(1120px,calc(100vw-32px))] flex-col overflow-hidden rounded-[22px] border border-line bg-surface p-0 text-ink backdrop:bg-[#101a1480] backdrop:backdrop-blur-[3px]"

@@ -425,6 +425,8 @@ describe("InlineUi expand, copy source, and wildbots-draft bridge", () => {
     await click("Copy source", mount.container);
     expect(writeText).toHaveBeenCalledWith("<div>Calc</div>");
 
+    await click("Run view", mount.container);
+
     // Expand opens modal dialog with sandboxed iframe
     const expandButton = mount.container.querySelector<HTMLButtonElement>(
       'button[aria-label="Expand Budget calculator"]',

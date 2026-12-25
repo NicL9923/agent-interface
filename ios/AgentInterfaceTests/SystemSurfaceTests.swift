@@ -457,7 +457,7 @@ import XCTest
       (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.group("room-1"))), .group("room-1")),
       ("/?view=group&room=family", .group("family")),
       (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.bot("a b&c"))), .chat(botId: "a b&c", routineId: nil, listen: false)),
-      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.bot("kitchen", listen: true))), .chat(botId: "kitchen", routineId: nil, listen: true)),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.bot("kitchen", listen: true), allowListen: true)), .chat(botId: "kitchen", routineId: nil, listen: true)),
       (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.routine(botId: "kitchen", routineId: "morning"))), .chat(botId: "kitchen", routineId: "morning", listen: false)),
       // Rejected forms: wrong origin, protocol-relative, non-root path, unknown view, empty IDs.
       ("https://other.example.test/?view=today", nil),
