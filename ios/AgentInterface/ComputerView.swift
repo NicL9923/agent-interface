@@ -616,6 +616,12 @@ struct DesktopWebView: UIViewRepresentable {
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      loaded = false
+      loading = false
+      applied = nil
+      parent.event(.disconnected(nil))
+    }
     private func failed(_ error: Error) {
       loading = false
       parent.event(.failed(error.localizedDescription))

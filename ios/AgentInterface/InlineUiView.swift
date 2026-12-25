@@ -142,7 +142,7 @@ struct InlineUiView: View {
   }
 }
 
-private struct InlineWebView: UIViewRepresentable {
+struct InlineWebView: UIViewRepresentable {
   var document: InlineDocument
   var dark: Bool
   @Binding var failed: Bool
@@ -202,6 +202,7 @@ private struct InlineWebView: UIViewRepresentable {
   final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     var parent: InlineWebView
     var dark: Bool
+    var terminatedWithoutLoad = false
     init(_ parent: InlineWebView) { self.parent = parent; dark = parent.dark }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
       guard message.frameInfo.isMainFrame else { return }
@@ -218,7 +219,17 @@ private struct InlineWebView: UIViewRepresentable {
       let url = action.request.url?.absoluteString ?? ""
       decisionHandler(action.navigationType == .other && ["about:blank", "about:srcdoc"].contains(url) ? .allow : .cancel)
     }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      terminatedWithoutLoad = false
+    }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { parent.failed = true }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { parent.failed = true }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      if terminatedWithoutLoad {
+        parent.failed = true
+      } else {
+        terminatedWithoutLoad = true
+        webView.loadHTMLString(parent.page, baseURL: nil)
+      }
+    }
   }
 }
