@@ -13,7 +13,7 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chown, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chown, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -21,9 +21,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { ModelInfo, ModelProvider, ReasoningLevel } from "../../shared/types.js";
 import {
   checkVendorKey,
-  imageMimeTypeFromBytes,
-  normalizeModelImageMime,
-  type HarnessAttachment,
+  readModelImage,
   type HarnessAccountContext,
   type HarnessAuthContext,
   type HarnessAuthStatus,
@@ -1536,9 +1534,12 @@ async function userContent(input: HarnessTurnInput): Promise<Record<string, unkn
   const content: Record<string, unknown>[] = [];
   const references: string[] = [];
   for (const attachment of input.attachments ?? []) {
-    const imageMime = normalizeModelImageMime(attachment.mime);
-    if (imageMime) {
-      content.push(await imageBlock(attachment, imageMime));
+    const image = await readModelImage(attachment);
+    if (image) {
+      content.push({
+        type: "image",
+        source: { type: "base64", media_type: image.mimeType, data: image.data },
+      });
     } else {
       references.push(`- ${attachment.name} (${attachment.mime}): ${attachment.path}`);
     }
@@ -1549,23 +1550,6 @@ async function userContent(input: HarnessTurnInput): Promise<Record<string, unkn
       : text;
   content.push({ type: "text", text: body });
   return content;
-}
-
-async function imageBlock(
-  attachment: HarnessAttachment,
-  mediaType: string,
-): Promise<Record<string, unknown>> {
-  const data = await readFile(attachment.path);
-  const sniffed = imageMimeTypeFromBytes(data);
-  const resolvedMediaType = sniffed && normalizeModelImageMime(sniffed) ? sniffed : mediaType;
-  return {
-    type: "image",
-    source: {
-      type: "base64",
-      media_type: resolvedMediaType,
-      data: data.toString("base64"),
-    },
-  };
 }
 
 function toolResultText(content: unknown): string {

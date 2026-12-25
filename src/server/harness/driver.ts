@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import {
   NATIVE_HARNESS_KINDS,
@@ -232,6 +233,21 @@ export function imageMimeTypeFromBytes(bytes: Uint8Array): string | undefined {
   if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8))
     return "image/webp";
   return undefined;
+}
+
+/**
+ * Reads an attachment as base64 when its declared MIME is a supported model image, replacing the
+ * declared type with the magic-byte type when those bytes identify another supported model image.
+ */
+export async function readModelImage(
+  attachment: HarnessAttachment,
+): Promise<{ data: string; mimeType: string } | undefined> {
+  const declared = normalizeModelImageMime(attachment.mime);
+  if (!declared) return undefined;
+  const bytes = await readFile(attachment.path);
+  const sniffed = imageMimeTypeFromBytes(bytes);
+  const mimeType = (sniffed ? normalizeModelImageMime(sniffed) : undefined) ?? declared;
+  return { data: bytes.toString("base64"), mimeType };
 }
 
 const LINUX_CA_BUNDLE_CANDIDATES = [

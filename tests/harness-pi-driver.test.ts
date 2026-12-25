@@ -325,6 +325,23 @@ describe("turns", () => {
     );
   });
 
+  it("sniffs image magic bytes so JPEG data in a .png attachment uses image/jpeg", async () => {
+    const imagePath = path.join(dir, "photo.png");
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    await writeFile(imagePath, jpegBytes);
+    const { session, waitFor } = await openRecorded(driver());
+    await session.startTurn({
+      turnId: "t1",
+      text: "look",
+      attachments: [{ id: "a1", name: "photo.png", mime: "image/png", path: imagePath }],
+    });
+    await waitFor("turn.completed");
+    const [prompt] = await commands("prompt");
+    expect(prompt!["images"]).toEqual([
+      { type: "image", data: jpegBytes.toString("base64"), mimeType: "image/jpeg" },
+    ]);
+  });
+
   it("maps tool execution start and end, including failed tools", async () => {
     const { session, events, waitFor } = await openRecorded(driver());
     await session.startTurn({ turnId: "t1", text: "use a tool" });

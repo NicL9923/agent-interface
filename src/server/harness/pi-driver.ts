@@ -10,7 +10,7 @@
  * `id`, events never do; extension dialogs block until an `extension_ui_response`).
  */
 import type { ChildProcess } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -18,7 +18,7 @@ import { StringDecoder } from "node:string_decoder";
 import type { ModelProvider, ReasoningLevel } from "../../shared/types.js";
 import { childEnv, type ChildEnv, INHERITED_ENVIRONMENT } from "../child-env.js";
 import { spawn } from "../child-process.js";
-import { checkVendorKey, deliverHarnessEvent, normalizeModelImageMime } from "./driver.js";
+import { checkVendorKey, deliverHarnessEvent, readModelImage } from "./driver.js";
 import type {
   HarnessAuthContext,
   HarnessDriver,
@@ -1210,11 +1210,8 @@ async function buildPromptPayload(input: HarnessTurnInput): Promise<{
   const files: string[] = [];
   for (const attachment of input.attachments ?? []) {
     files.push(`- ${attachment.name} (${attachment.mime}): ${attachment.path}`);
-    const imageMime = normalizeModelImageMime(attachment.mime);
-    if (imageMime) {
-      const bytes = await readFile(attachment.path);
-      images.push({ type: "image", data: bytes.toString("base64"), mimeType: imageMime });
-    }
+    const image = await readModelImage(attachment);
+    if (image) images.push({ type: "image", ...image });
   }
   const message =
     files.length === 0 ? input.text : `${input.text}\n\nAttached files:\n${files.join("\n")}`;
