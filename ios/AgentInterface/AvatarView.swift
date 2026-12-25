@@ -1140,10 +1140,9 @@ enum AvatarGeometry {
     return sum
   }
   /// The same samples, clockwise, starting at the top: the sample nearest the vertical through the
-  /// middle of the shape, among those above the middle. Like `alignSamples` in
-  /// src/components/avatar-outline.ts. Sample `i` of one shape moves to sample `i` of the next, so
-  /// two outlines that start on different sides or run opposite ways would cross over each other
-  /// mid-morph and the body would collapse to a sliver.
+  /// middle of the shape, among those above the middle. Sample `i` of one shape moves to sample `i`
+  /// of the next, so two outlines that start on different sides or run opposite ways would cross
+  /// over each other mid-morph and the body would collapse to a sliver.
   static func aligned(_ points: [CGPoint]) -> [CGPoint] {
     let ordered = signedArea(points) < 0 ? Array(points.reversed()) : points
     guard !ordered.isEmpty else { return ordered }

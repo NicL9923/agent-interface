@@ -83,5 +83,4 @@ color, eyes, accessory, and eye tuning without a data migration. A mascot become
 storage on its next write.
 
 `PUT /bots/:id/avatar` accepts only those 18 legacy families when the rest of the payload is
-valid and rejects unknown families; readers fall back to `blob`. Only the six shapes in the
-Seasonal group trigger seasonal chrome outside calendar windows.
+valid and rejects unknown families; readers fall back to `blob`.

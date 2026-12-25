@@ -80,8 +80,7 @@ beforeEach(() => {
   resetStrictClientApi({ api, write, uploadFile });
   FakeEventSource.reset();
   vi.stubGlobal("EventSource", FakeEventSource);
-  // Reduced motion shows a live reply as it arrives, not paced over the next 300 ms, and holds the avatars still; streaming-reveal.test.ts
-  // covers the pacing.
+  // Reduced motion shows a live reply as it arrives, not paced over the next 300 ms, and holds the avatars still.
   stubMatchMedia(reducedMotionOnly);
   // The window counts as attended, which chat presence needs before it reports a chat as read.
   vi.spyOn(document, "hasFocus").mockReturnValue(true);

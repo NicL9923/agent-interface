@@ -5,8 +5,8 @@ browser. Every assistant uses this computer while keeping its own profile,
 model, memory, and tool settings. Tabs and website sign-ins survive app reconnects.
 Browser work uses one control lock across chats, scheduled work, and subagents.
 
-Choose **Take over** before clicking or typing on the desktop. Assistants pause
-their computer actions while a person controls it. Choose **Hand back** when done.
+Choose **Take over** before clicking or typing on the desktop. This stops an assistant's
+action part way and pauses the rest while a person controls it. Choose **Hand back** when done.
 A second household member can watch; their input does nothing. Taking control
 from them asks for **Take over anyway** first, and tells them.
 After a lost connection, the desktop reconnects in watch mode; take over explicitly
@@ -26,9 +26,7 @@ On a phone or tablet, in the web app and the iOS app, touch works like this:
   from** this device puts the device's clipboard on the desktop's clipboard and
   types it into the selected field, up to 8192 characters.
 
-The **?** button explains these. On the web, the touch buttons sit below the
-desktop; in the iOS app, the bottom bar holds the keyboard and clipboard, and its
-**⋯** menu holds trackpad mode and zoom. Mouse and keyboard input are unchanged.
+The **?** button explains these.
 
 An assistant can ask for a person from the conversation with its
 `computer_request_handoff` tool, for a CAPTCHA, a sign-in that needs a phone, a
@@ -42,8 +40,6 @@ request nobody takes over closes after 10 minutes. Each result tells the
 assistant what happened; after a hand back it is told to look at the screen again
 before acting, because the person may have changed it. Any takeover answers every
 open handoff, since each asked a person to use the same computer.
-
-Taking control stops the assistant's action part way.
 
 While an assistant's running tool uses the browser or desktop, its live row in
 the conversation offers **Watch**, which opens the computer without taking control.
@@ -77,8 +73,8 @@ The iOS app's **Settings > Computer** shows the desktop through `/native/compute
 and types with the system keyboard while the person has control. The page's
 `desktopInput` sends nothing unless that viewer is connected with control. The
 terminal opens in the app too, through `/native/terminal`, for terminal
-administrators. The app first asks you to confirm it's you with Google in its own
-sign-in sheet, which follows the same 2 hour rule. The page never shows the web
+administrators. The same 2 hour rule applies, with
+Google in the app's own sign-in sheet. The page never shows the web
 keyboard; the app's keyboard types, with Escape, Tab, Control, the arrows and Paste
 above it. See [the native API](native-api.md#system-terminal).
 
@@ -102,9 +98,7 @@ loopback, link-local, multicast, cloud metadata addresses, and assistant navigat
 redirected there from public pages stay blocked. If the display's socket is in use,
 stop the other process first. The server leaves that process alone.
 
-Control and attachment requests require household authentication, and terminal
-attachments (`/api/computer/terminal/ws`) additionally require a terminal
-administrator's confirmed sign-in within the last 2 hours. Keep the host's
+Keep the host's
 [metadata egress floor](Hosting.md#metadata-egress-floor) active so browser and
 terminal processes running under the service account cannot reach cloud metadata
 endpoints.

@@ -34,7 +34,7 @@ export type ErrorCode =
   | "group_sharing_required"
   | "routine_rooms"
   | "routine_rooms_unknown"
-  // Only a household administrator may save or turn on a routine that runs a script on the server.
+  // Only a terminal administrator who confirmed recently may save or turn on a routine that runs a script on the server.
   | "script_admin_required"
   | "session_expired"
   | "sharing_changed"

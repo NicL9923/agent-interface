@@ -33,6 +33,20 @@ export interface EnvVarReference {
   name: string;
 }
 
+export interface CommentPathReference {
+  line: number;
+  path: string;
+  anchor: string | null;
+}
+
+export interface CommentPathAllowlistEntry {
+  file: string;
+  path: string;
+  reason: string;
+}
+
+export declare const COMMENT_PATH_ALLOWLIST: readonly CommentPathAllowlistEntry[];
+
 export declare function countWords(markdown: string): number;
 
 export declare function slugifyHeading(rawHeading: string): string;
@@ -71,7 +85,20 @@ export declare function discoverMarkdownFiles(
   coveredRoots?: Set<string>,
 ): { files: string[]; symlinks: string[] };
 
+export declare function extractCommentRepoPaths(
+  source: string,
+  file: string,
+): CommentPathReference[];
+
+export declare function validateCommentPaths(options: {
+  rootDir: string;
+  files: string[];
+  headingsOf: (relPath: string) => Set<string>;
+  allowlist?: readonly CommentPathAllowlistEntry[];
+}): string[];
+
 export declare function checkDocBudget(options: {
   rootDir: string;
   config: DocBudgetConfig;
+  commentPathAllowlist?: readonly CommentPathAllowlistEntry[];
 }): DocBudgetMeasurement[];

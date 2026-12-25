@@ -1,14 +1,11 @@
 # Dependencies and local runtime
 
-Direct dependencies use exact versions in [package.json](../package.json) and transitive packages
-are locked in `pnpm-lock.yaml`. Node and Bun pins live in [`.node-version`](../.node-version) and
+Direct dependencies are exact in [package.json](../package.json). Node and Bun pins live in [`.node-version`](../.node-version) and
 [`.bun-version`](../.bun-version).
 
 ## Runtime and stack choices
 
-- **Node and Bun:** `.node-version` pins the tested Node 26 LTS release; `package.json` requires
-  Node 26.15.1+ (`^26.15.1`). Production runs as a bundled Bun server
-  (`pnpm run build:server:bun`) on the exact Bun version in `.bun-version`.
+- **Node and Bun:** Node runs tooling and tests. Production is a bundled Bun server.
 - **Database:** SQLite runs through Node's and Bun's built-in SQLite bindings, with no
   third-party native SQLite driver.
 - **Server and concurrency:** Fastify serves the API and static client. Effect is confined to
@@ -37,9 +34,8 @@ comparison and rollback via `pnpm exec tsc --noEmit`. The repository uses the co
 not a compiler API. See the
 [tsrs compatibility record](https://github.com/oxc-project/tsrs/blob/main/docs/COMPATIBILITY.md).
 
-`pnpm-lock.yaml` must keep every optional `tsrs` native binary package (macOS arm64 and Linux
-x64/arm64 GNU and musl). Do not omit optional dependencies when installing or updating the
-lockfile.
+`tests/repo-pins.test.ts` fails if the lockfile loses an optional `tsrs` binary. Never omit optional
+dependencies when updating it.
 
 ## Type-aware linting and formatting
 
@@ -52,31 +48,15 @@ rules through the `tsrs-lint` binary installed by `tsrs` in `node_modules/.bin`.
 `oxfmt` formats TypeScript, JavaScript, CSS, JSON, Markdown, and YAML files
 (`pnpm run format` / `pnpm run format:check`).
 
-## App state and authentication
+## App state
 
-The app SQLite database is the canonical store for WildBots: identities, browser and native
-sessions, assistants and harness configs, transcripts, message queues, memory, skills, routines,
-group rooms, encrypted logins (`bot_secrets`), preferences, drafts, read positions, submission
-intents, actor attribution, task participants, routine recipients, notification subscriptions,
-discovery records, delivery attempts, and the discovery cursor. Uncertain submissions stay
-durable and reconcile before any manual retry; the app never resends them automatically.
+The app's SQLite database is the canonical store. Uncertain submissions stay durable and are
+reconciled before any manual retry; the app never resends them automatically.
 
-Notification discoveries stay available for 30 days so events arriving before an admission
-receipt still match recipients. Outbox uniqueness prevents duplicate enqueueing per event and
-person, and each device tracks its own delivery success. Push is at-least-once; notification tags
-let the service worker replace duplicate alerts.
+Notification discoveries stay for 30 days, so events that arrive before an admission receipt still
+match recipients. The outbox queues each event once per person, and each device tracks its own
+delivery. Push is at-least-once; notification tags let the service worker replace duplicate alerts.
 
-Google ID tokens require a verified email in `HOUSEHOLD_EMAILS`, and every session request
-rechecks the current allowlist. Session cookies are HttpOnly, `SameSite=Strict`, and `Secure` on
-HTTPS origins. Browser API writes require the configured `Origin` and the session CSRF token.
-Production startup fails without HTTPS, Google sign-in configuration, and an explicit allowlist.
-A public listener or public origin enforces production rules even if `NODE_ENV=development`.
-
-The native iOS client uses the same allowlist via a PKCE-bound browser handoff. Opaque bearer
-sessions are hashed in SQLite and expire after seven days; bearer requests omit cookies and
-`Origin` (any bearer request with `Origin` is rejected), and session revocation removes its APNs
-device registrations. See [native-api.md](native-api.md).
-
-`LOCAL_DEV_AUTH=true` enables two local identities only in development when both the listener and
-`APP_ORIGIN` are loopback and the client's direct IP is loopback. See [README.md](../README.md)
-for local dev and validation commands.
+Sign-in rules are in [native-api.md](native-api.md#sign-in-contract-version-1) and
+[Hosting](Hosting.md#google-setup). `LOCAL_DEV_AUTH=true` enables two local identities only in
+development, when the listener, `APP_ORIGIN` and the client's direct IP are all loopback.

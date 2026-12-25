@@ -272,7 +272,7 @@ test.describe("solid bubble fill", () => {
           link: bytes(getComputedStyle(link).borderTopColor),
         };
       });
-      // tests/solid-bubble.test.ts and the iOS test hold #1084FE to this fill.
+      // The iOS test also holds #1084FE to this fill.
       expect(read.fill).toBe("#0066CA");
       expect(read.opaque).toBe(true);
       expect(read.contrast).toBeGreaterThanOrEqual(4.5);

@@ -198,6 +198,11 @@ describe("host-local connection setup", () => {
       ...new Set([...envExample.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1])),
     ].sort();
     expect(exampleKeys.filter((key) => !canonicalSet.has(key))).toEqual([]);
+    // The server only redacts these two from its logs, so an install has no reason to set them.
+    const undocumented = new Set(["ANTHROPIC_API_KEY", "GEMINI_API_KEY"]);
+    expect(
+      CONFIG_ENV_KEYS.filter((key) => !undocumented.has(key) && !exampleKeys.includes(key)),
+    ).toEqual([]);
 
     // effectiveEnv uses canonical config keys rather than only the legacy 11 keys.
     const shadowed = effectiveEnv(

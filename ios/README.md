@@ -48,13 +48,11 @@ iOS-specific behavior:
   Lock Screen and Control Center controls. Attachments support photos, camera, files, paste/drop
   (other photo types are sent as JPEG, or PNG when transparent, up to 4096 px and without
   location), Quick Look previews, and **Scan Document** (`VNDocumentCameraViewController`) for bounded PDFs.
-  Advanced presentation adds model search, favorites, reasoning/speed controls, and confirmation
-  for warned models.
+  Advanced adds model search, favorites, reasoning and speed, and asks before using a warned model.
 - **Computer & System terminal (`Settings > Computer`):** Renders `/native/computer` and
   `/native/terminal` in nonpersistent web views driven by the app's own keyboard (no autocorrect
   or smart quotes; Control, Escape, Tab, arrows, bracketed paste, clipboard menu, trackpad mode,
-  and zoom/recenter). Terminal access follows the 2-hour confirmation rule
-  (`/api/auth/native/confirm`; see [docs/SharedComputer.md](../docs/SharedComputer.md)). UI test
+  and zoom/recenter). UI test
   fixtures: `AGENT_INTERFACE_UI_TERMINAL=1` (plus `AGENT_INTERFACE_UI_TERMINAL_CONFIRMED=1`).
 - **Haptics:** Single thump on accepted send, soft success on finished reply in open chat, error on
   refusal/failure. A send returning `turn: "none"` keeps the draft, plays no haptic, and shows why;
@@ -89,10 +87,9 @@ iOS-specific behavior:
   title suggestions, and Share snippet summaries; opt-in `AlarmKit` escalation on iOS 26+.
 - **Live streaming & offline cache:** Follows `?inflight=3` turn/delta streams and household
   `roster`/`groups` streams with ETag 304 caching and fallback polling (see
-  [docs/native-api.md](../docs/native-api.md)). Offline cache stores up to 5 chats (100 visible
-  messages each, 2 MB total, 7 days max) in protected, backup-excluded files bound to server and
-  session, excluding secure prompts, tool output, reasoning, streaming text, and credentials;
-  sending stays disabled until revalidated, and sign-out/visibility loss clears cached copies.
+  [docs/native-api.md](../docs/native-api.md)). The offline cache keeps up to 5 chats (100 visible messages each, 2 MB total, 7 days) in
+  protected files left out of backups and bound to server and session. It never holds secure prompts, tool output, reasoning, streaming text or credentials.
+  Sending stays disabled until revalidated, and sign-out/visibility loss clears cached copies.
 
 ## Build and test
 
@@ -106,7 +103,7 @@ bash .agents/tools/validate-ios.sh SIMULATOR_UUID test \
 ```
 
 - Focused runs (`-only-testing:...`) run serially on one simulator; full-suite runs require
-  `test --allow-full-suite` (defaults to 4 parallel clones, overridable via
+  `test --allow-full-suite` (2 parallel clones on a Mac with 24 GiB or less, else 4; override with
   `IOS_FULL_SUITE_WORKERS` or `-parallel-testing-enabled NO`).
 - Set `IOS_VALIDATION_FRESH=1` to bypass receipt reuse; pass `-collect-test-diagnostics on-failure`
   to enable `simctl diagnose`.
@@ -165,6 +162,41 @@ signing uses the `sandbox` APNs entitlement; Release uses `production` (must mat
 `APNS_ENVIRONMENT` and `APNS_TOPIC`). After sign-in, the app asks once in-app before requesting
 iOS notification permission, reconciles registration on foreground, and supports **Reply**
 (draft-only) on finished replies. No signing credentials or provisioning profiles are checked in.
+
+## Physical-device release checklist
+
+Simulator fixtures, server transport tests, and physical-device checks prove different things; none
+substitutes for the others. Verify these on signed hardware against a real server when touching
+their areas:
+
+- **Sign-in & integrations:** Complete Google household sign-in on the production origin and
+  integration OAuth or device-code sign-in and cancellation, returning to the same account view.
+- **APNs:** Register a token, close the app, receive completion and approval pushes and confirm each
+  opens the right chat; deny permission in iOS Settings and confirm the registration clears on
+  return; re-enable and confirm re-registration.
+- **Voice, Live Talk & camera:** Grant and deny mic access, transcribe with the real provider, edit
+  and send, and verify **Listen to reply** and **Stop**. Start **Talk** from composer and **Talk to
+  assistant**, interrupt mid-sentence without headphones, mute/unmute, lock the screen while
+  talking, and confirm a phone call ends Talk cleanly. Grant and deny camera access for **Take
+  Photo** and multi-page **Scan Document** PDFs, and verify Return sends on a hardware keyboard.
+- **Calendar, EventKit & Share:** Review a calendar proposal in Apple's event editor (Cancel saves
+  nothing; Save writes to the chosen calendar). Grant and deny EventKit access, preview and send a
+  manually refreshed snapshot attachment, and verify real share-sheet capture into the App Group
+  queue.
+- **Biometrics & provider images:** On Face ID / Touch ID hardware, confirm biometric gating prompts
+  for Vault, inline `vault.unlock_prompt`, sensitive approvals, and turning the toggle off, and
+  relocks Vault on backgrounding. Verify provider-generated images against a real image provider.
+- **iOS 26/27, iPad & Accessibility:** Check VoiceOver, large Dynamic Type, Liquid Glass chrome,
+  and zoom transitions in light and dark mode; on iPad Stage Manager, open a second chat
+  (`Cmd+Shift+N`) and Computer (`Cmd+Shift+D`) side by side and drag replies, code, or files out.
+- **Apple Watch:** On a paired Watch, verify live `WatchConnectivity` snapshots, Review/Decline/Stop
+  (Decline confirms and hides when untitled), wrist dictation drafts, 30-minute staleness banner,
+  immediate clear on iPhone sign-out, and closed-app complication updates (with the Watch app
+  closed, make an assistant wait and see the complication change).
+- **System surfaces:** Exercise interactive Stop/Decline/Refresh widget buttons, Control Center
+  controls, **Run routine once** and opt-in **Send message to assistant** Shortcuts, Spotlight
+  clearing on sign-out, Quick Actions, on-device `FoundationModels` helpers on Apple Intelligence
+  hardware, and opt-in `AlarmKit` escalation.
 
 ## Publish to household TestFlight
 

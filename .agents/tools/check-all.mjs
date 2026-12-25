@@ -2,7 +2,7 @@
 /**
  * Run this repository's full check battery the same way in every worktree.
  *
- * The command is `.agents/tools/check-all`. It runs typecheck, lint, format, docs, test, build and e2e in that order,
+ * The command is `.agents/tools/check-all`. It runs typecheck, lint, format, docs, build, bun, test and e2e in that order,
  * stops at the first failure unless told to keep going, and prints one summary table.
  *
  * Around the checks it handles:

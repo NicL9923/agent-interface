@@ -1168,7 +1168,7 @@ const fullWidthBlock = (block: Block) =>
  * A piece is prose, and reads in a bubble, when it is a paragraph, list, quote or heading. A paragraph of
  * images alone is media, and a list or quote that holds code, a table, media or a rule anywhere inside is
  * one full-width block, as Classic shows it, so code is never squeezed into a bubble.
- * docs/native-api.md#chat-style states the rule for the app.
+ * docs/native-api.md#preferences-chat-style-and-main-assistant states the rule for the app.
  */
 function pieceKind(block: Block, tag: string): PieceKind {
   if (!proseTags.has(tag)) return "block";
