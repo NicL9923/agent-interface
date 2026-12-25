@@ -1086,7 +1086,7 @@ struct GroupConversationView: View {
           Text(author(event)).font(.subheadline.bold())
           if let routine = GroupActivity.scheduledPost(event) { routineTag(routine.failed) }
         }
-        Text(When.format(Date(timeIntervalSince1970: event.created_at))).font(.caption).foregroundStyle(Palette.muted)
+        WhenText(date: Date(timeIntervalSince1970: event.created_at)).font(.caption).foregroundStyle(Palette.muted)
       }
       // One stop for VoiceOver, so the speaker is read right before what they said.
       .accessibilityElement(children: .combine).accessibilityIdentifier("groupSpeaker-\(event.id)")
@@ -1163,7 +1163,7 @@ struct GroupConversationView: View {
         Text(author(event)).font(.subheadline.bold())
         if let routine = GroupActivity.scheduledPost(event) { routineTag(routine.failed) }
         Spacer()
-        Text(When.format(Date(timeIntervalSince1970: event.created_at))).font(.caption).foregroundStyle(Palette.muted)
+        WhenText(date: Date(timeIntervalSince1970: event.created_at)).font(.caption).foregroundStyle(Palette.muted)
       }
       if let root, root.id != event.id { threadContext(root, thread: event.payload.thread_id, proxy: proxy) }
       ForEach(parts) { part in
@@ -1496,15 +1496,15 @@ enum GroupRows {
   /// never jump while a reply arrives, so rooms do the same inside their run: a room with no message
   /// yet keeps the catalog's order after those that have one.
   static func ordered(_ rooms: [GroupRoom]) -> [GroupRoom] {
-    rooms.enumerated().sorted { a, b in
-      let left = a.element.latest.flatMap { ServerDate.parse($0.at) }, right = b.element.latest.flatMap { ServerDate.parse($0.at) }
-      switch (left, right) {
-      case let (l?, r?): return l != r ? l > r : a.offset < b.offset
-      case (_?, nil): return true
-      case (nil, _?): return false
-      case (nil, nil): return a.offset < b.offset
-      }
-    }.map(\.element)
+    rooms.enumerated().map { (offset: $0.offset, room: $0.element, date: $0.element.latest.flatMap { ServerDate.parse($0.at) }) }
+      .sorted { a, b in
+        switch (a.date, b.date) {
+        case let (l?, r?): return l != r ? l > r : a.offset < b.offset
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return a.offset < b.offset
+        }
+      }.map(\.room)
   }
   /// The row's second line: who spoke last and what they said, or a plain note.
   static func preview(_ room: GroupRoom) -> String {

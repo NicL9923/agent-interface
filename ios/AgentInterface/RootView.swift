@@ -27,6 +27,15 @@ extension ButtonStyle where Self == TactilePressButtonStyle {
   static var homeRow: TactilePressButtonStyle { TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.65) }
 }
 
+/// Observes `store.chatCovers` alone so opening a sheet pauses hidden main-window animations
+/// without invalidating `RootView.body`.
+private struct MotionPauseObserver: ViewModifier {
+  @Environment(AppStore.self) private var store
+  func body(content: Content) -> some View {
+    content.environment(\.motionPaused, store.chatCovers > 0)
+  }
+}
+
 struct RootView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
@@ -68,6 +77,7 @@ struct RootView: View {
         household
       }
     }
+    .modifier(MotionPauseObserver())
     .background(Palette.surface(scheme))
     .background { AppBadgeSync() }
     .background {
@@ -1038,11 +1048,12 @@ private struct SyncSpinner: View {
   var spinning: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.motionPaused) private var motionPaused
   @State private var turn = false
   var body: some View {
     Circle().trim(from: 0, to: 0.75).stroke(Palette.muted, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
       .frame(width: 16, height: 16).rotationEffect(.degrees(turn ? 360 : 0))
-      .repeatingMotion(spinning && !reduceMotion && scenePhase == .active, value: $turn,
+      .repeatingMotion(spinning && !reduceMotion && scenePhase == .active && !motionPaused, value: $turn,
         animation: .linear(duration: 0.9).repeatForever(autoreverses: false))
       .accessibilityHidden(true)
   }
@@ -1189,6 +1200,7 @@ struct ActivityLabel: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.motionPaused) private var motionPaused
   @State private var dim = false
   private var color: Color {
     switch shown {
@@ -1199,7 +1211,7 @@ struct ActivityLabel: View {
     }
   }
   var body: some View {
-    let breathes = !reduceMotion && scenePhase == .active && (state == .thinking || state == .working)
+    let breathes = !reduceMotion && scenePhase == .active && !motionPaused && (state == .thinking || state == .working)
     HStack(spacing: 6) {
       // One repeating animation that Core Animation drives, not a timeline redrawn 20 times a second.
       Circle().fill(color).frame(width: 6, height: 6).opacity(dim ? 0.35 : 1)

@@ -107,11 +107,13 @@ import XCTest
   /// Main badge, read in both appearances. White, which they once used, falls to 1.76:1 on the dark accent.
   func testOnAccentReadsOnEveryAccentFill() {
     let accent = Fill.palette("the accent", Palette.accent)
+    let danger = Fill.palette("danger", Palette.danger)
     let resting = [Self.surface, Self.rail, Self.raised].map { under in
       Fill.mix("a swipe action's fill before it arms, over \(under.name)", Palette.accent, SwipeAction.restingOpacity, over: under)
     }
     check(Palette.onAccent, [
       ("a swipe action's label once armed, a prominent button's title and the Main badge", [accent], 4.5),
+      ("the End talk button's label on danger", [danger], 4.5),
       ("a swipe action's label before it arms", resting, 4.5),
       ("the sign-in button's spinner", [accent], 3),
     ])

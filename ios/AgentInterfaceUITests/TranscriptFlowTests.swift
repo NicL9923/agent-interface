@@ -239,6 +239,17 @@ import XCTest
     choose(app.buttons["Copy as CSV"])
   }
 
+  func testCodeAndFigureHeaderButtonsMeetMinimumTouchTarget() {
+    let app = launch(["AGENT_INTERFACE_UI_CODE_FIGURES": "1"])
+    let copyButton = app.buttons["codeCopyButton"]
+    XCTAssertTrue(copyButton.waitForExistence(timeout: 15), app.debugDescription)
+    for id in ["codeCopyButton", "codeWrapToggle", "codeCollapseToggle", "figureSourceToggle"] {
+      let button = app.buttons[id]
+      XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(id)")
+      XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
+    }
+  }
+
   func testProgressLinesStayAboveTheFoldedWorkAndTheAnswer() throws {
     let app = launch(["AGENT_INTERFACE_UI_PROGRESS": "1"])
     let work = app.buttons["turnWork"]

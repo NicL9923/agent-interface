@@ -68,7 +68,6 @@ struct StatusDock: View {
   var botId: String
   @Binding var discardConfirm: Bool
   @Environment(AppStore.self) private var store
-  @Environment(\.colorScheme) private var scheme
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var checkingConnection = false
 
@@ -105,6 +104,7 @@ struct StatusDock: View {
         .modifier(DockCard(opaqueFill: true))
     case .notAdmitted(let message):
       Text(message).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(DockCard())
         .accessibilityIdentifier("sendNotAdmitted")
     case .interruptedSubmission:
       Text("This submission was interrupted. Review its last actions before trying again.")
@@ -113,6 +113,7 @@ struct StatusDock: View {
     case .interruptionReview:
       Toggle("I've reviewed the task's last actions.", isOn: Bindable(store).interruptionReviewed)
         .toggleStyle(CheckboxStyle()).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+        .modifier(DockCard())
         .accessibilityIdentifier("interruptionReview")
     case .decisions(let count):
       let layout = typeSize.isAccessibilitySize
@@ -130,6 +131,7 @@ struct StatusDock: View {
     case .heldText:
       Text("Text from a notification, Siri or the Share sheet joins this draft once your last message settles.")
         .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(DockCard())
     }
   }
   /// The connection notice above the composer, as the web's compact `ConnectionPanel`. While the loss

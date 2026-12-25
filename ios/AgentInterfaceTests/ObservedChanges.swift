@@ -34,7 +34,11 @@ extension AppStore {
       "accountUsage": \.accountUsage,
       // Narrow reads of the open conversation, so a streamed reply re-renders only the transcript.
       "waitingPlaceholder": \.waitingPlaceholder, "pendingDecisionCount": \.pendingDecisionCount,
-      "lastVisibleMessageId": \.lastVisibleMessageId,
+      "lastVisibleMessageId": \.lastVisibleMessageId, "hasConversation": \.hasConversation,
+      "conversationBotId": \.conversationBotId, "earlierCount": \.earlierCount,
+      "conversationSessionId": \.conversationSessionId, "lastMessageId": \.lastMessageId,
+      "transcriptIsEmpty": \.transcriptIsEmpty, "transcriptMessageCount": \.transcriptMessageCount,
+      "attention": \.attention, "confirmations": \.confirmations,
       // The queue panel reads again when this rises.
       "queueNotices": \.queueNotices,
       // The launch screen waits on this until the device is first unlocked.

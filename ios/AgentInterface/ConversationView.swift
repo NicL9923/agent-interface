@@ -366,7 +366,10 @@ private struct ReadingChat: ViewModifier {
 private struct CoveringChat: ViewModifier {
   let store: AppStore
   func body(content: Content) -> some View {
-    content.onAppear { store.cover(true) }.onDisappear { store.cover(false) }
+    content
+      .environment(\.motionPaused, false)
+      .onAppear { store.cover(true) }
+      .onDisappear { store.cover(false) }
   }
 }
 
@@ -463,19 +466,9 @@ struct ConversationView: View {
   /// Counts taps on the run toast's Undo, for its haptic.
   @State var undoTaps = 0
 
-  var routineRunsRequest: RoutineRunsRequest? {
-    guard store.supports(.routines) else { return nil }
-    return RoutineRunsRequest(scope: store.scope, botId: bot.id, conversation: store.conversation)
-  }
-  var runSlots: [[RoutineRun]] {
-    guard !routineRuns.runs.isEmpty, let request = routineRunsRequest, request.window == routineRuns.window,
-      let conversation = store.conversation else { return [] }
-    let hidden = Set((store.currentPreferences?.hiddenRoutineRuns ?? []).filter { $0.botId == bot.id }.map(\.routineId))
-    return runPlacement.slots(runs: routineRuns.runs, conversation: conversation, hidden: hidden, turnTimes: store.turns.map(\.startedAt))
-  }
   var matches: [FindMatches.Match] {
     FindMatches.merge(loaded: store.transcript?.messages ?? [], query: findQuery,
-      hits: findHits?.query == findQuery ? findHits?.hits ?? [] : [], botId: bot.id, sessionId: store.conversation?.sessionId)
+      hits: findHits?.query == findQuery ? findHits?.hits ?? [] : [], botId: bot.id, sessionId: store.conversationSessionId)
   }
   /// The sent message the transcript holds near the top, followed by identity as the web does.
   var anchoredMessage: String? {
@@ -486,13 +479,17 @@ struct ConversationView: View {
   /// Room below the sent message so it can sit at the top before its reply fills the screen. Once
   /// what follows it has filled the screen, it gets none again: a request card or tool rows that
   /// fold or leave must not turn into a blank screen below the finished reply, as on the web.
-  var anchorRoom: CGFloat {
-    guard let message = anchoredMessage, anchorFilled != message else { return 0 }
-    return openAnchorRoom
-  }
-  var openAnchorRoom: CGFloat {
-    guard anchoredMessage != nil, let anchorTop else { return 0 }
+  func openAnchorRoom(for anchored: String?) -> CGFloat {
+    guard anchored != nil, let anchorTop else { return 0 }
     return SendAnchor.room(viewport: max(0, viewportHeight - composerHeight), contentEnd: contentEnd, anchorTop: anchorTop)
+  }
+  func anchorRoom(for anchored: String?, openRoom: CGFloat) -> CGFloat {
+    guard let message = anchored, anchorFilled != message else { return 0 }
+    return openRoom
+  }
+  var anchorRoom: CGFloat {
+    let anchored = anchoredMessage
+    return anchorRoom(for: anchored, openRoom: openAnchorRoom(for: anchored))
   }
   var advanced: Bool { store.bootstrap?.preferences.presentation == "advanced" }
   var chatPreferences: Preferences { store.bootstrap?.preferences ?? Preferences() }
@@ -553,8 +550,8 @@ struct ConversationView: View {
     }
     // Each sign-in has its own client; the one this chat was given ends with the last sign-in.
     .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureSpeech(); configureTranscriptControllers() }
-    .onChange(of: store.conversation?.sessionId) { _, _ in configureTranscriptControllers() }
-    .onChange(of: store.conversation?.messages.last?.id) { _, _ in updateRegenerate() }
+    .onChange(of: store.conversationSessionId) { _, _ in configureTranscriptControllers() }
+    .onChange(of: store.lastMessageId) { _, _ in updateRegenerate() }
     .onChange(of: store.activity) { _, _ in updateRegenerate() }
     .onChange(of: store.outgoing) { _, _ in updateRegenerate() }
     // Audio belongs to a reachable chat on screen, so it stops when the connection drops or the chat closes.
@@ -562,7 +559,7 @@ struct ConversationView: View {
       if !connected { speech.cancel() }
       configureTranscriptControllers()
     }
-    .sheet(isPresented: $modelOpen) { ChatModelSheet(botId: bot.id).appStore(store) }
+    .sheet(isPresented: $modelOpen) { ChatModelSheet(botId: bot.id).appStore(store).coveringChat(store) }
     .sheet(item: $artifactSheet) { presentation in
       ConversationFilesView(focus: presentation.focus, onJumpToMessage: { messageId in
         artifactSheet = nil
@@ -580,7 +577,7 @@ struct ConversationView: View {
       }.appStore(store).coveringChat(store)
     }
     .sheet(isPresented: $profileOpen, onDismiss: profileClosed) { profileSheet }
-    .sheet(item: $selectingTextMessage) { SelectTextSheet(message: $0) }
+    .sheet(item: $selectingTextMessage) { SelectTextSheet(message: $0).coveringChat(store) }
     // On screen, even under a sheet, the conversation is polled and streamed; elsewhere it is not.
     .onAppear {
       if !visible { store.conversationShown(bot.id, true) }

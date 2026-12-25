@@ -76,6 +76,15 @@ enum AvatarProp: String, CaseIterable, Equatable {
   }
 }
 
+private struct MotionPausedKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+  /// True on the main window while a sheet covers the chat underneath, pausing hidden animations.
+  var motionPaused: Bool {
+    get { self[MotionPausedKey.self] }
+    set { self[MotionPausedKey.self] = newValue }
+  }
+}
+
 /// Pure motion model for the avatar rig. It mirrors src/components/avatar-motion.ts number
 /// for number. Time is seconds since the avatar entered its current state. Which named gestures
 /// play, and when, arrives as a `Plan` from `AvatarConductor`, which keeps any two bots from
@@ -215,9 +224,10 @@ enum AvatarMotion {
   /// Whether the drawing timeline can stop. Frozen states never tick; a failure
   /// ticks only while its entry shake and expression settle.
   static func timelinePaused(
-    _ state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool, settling: Bool
+    _ state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool, settling: Bool,
+    motionPaused: Bool = false
   ) -> Bool {
-    if reduceMotion || !visible || !active || frozenStates.contains(state) { return true }
+    if reduceMotion || !visible || !active || motionPaused || frozenStates.contains(state) { return true }
     return state == .failed && !settling
   }
 
@@ -1202,6 +1212,32 @@ private enum AvatarArt {
   static let trailOrbits: [(Double, Double, Double)] = [
     (58, 13, -0.24), (56, 16, 0.16), (60, 11, 0.38), (54, 18, -0.48),
   ]
+  static let blush = Color(hex: "#FF7A9E").opacity(0.4)
+  static let shadesFill = Color(hex: "#1F2329")
+  static let shadesStroke = Color(hex: "#14171C")
+  static let monocleGlass = Color(hex: "#FFF8DC").opacity(0.18)
+  static let monocleGold = Color(hex: "#E0A82E")
+  static let starGlassesFill = Color(hex: "#FFE45E").opacity(0.22)
+  static let starGlassesStroke = Color(hex: "#F5B82E")
+  static let hatCrownColor = Color(hex: "#3a2f28")
+  static let hatBandColor = Color(hex: "#b48156")
+  static let hatBrimColor = Color(hex: "#302925")
+  static let crownFill = Color(hex: "#F4B942")
+  static let crownStroke = Color(hex: "#C58B1B")
+  static let crownBandFill = Color(hex: "#E09F24")
+  static let crownJewel = Color(hex: "#FFF4C8")
+  static let headphonesBand = Color(hex: "#34383F")
+  static let headphonesCup = Color(hex: "#2A2D33")
+  static let sproutStemColor = Color(hex: "#3B8C52")
+  static let sproutLeafLeftColor = Color(hex: "#52B76A")
+  static let sproutLeafRightColor = Color(hex: "#6BCB77")
+  static let haloOuter = Color(hex: "#F7C948")
+  static let haloInner = Color(hex: "#FFF4C2").opacity(0.85)
+  static let antennaMetal = Color(hex: "#4A5260")
+  static let antennaBulb = Color(hex: "#FFCE45")
+  static let antennaGlint = Color(hex: "#FFFDF5")
+  static let bowRibbon = Color(hex: "#FF5D8F")
+  static let bowKnot = Color(hex: "#E03E72")
   static func circle(_ x: Double, _ y: Double, _ r: Double) -> Path {
     Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
   }
@@ -1239,13 +1275,26 @@ private enum AvatarPropArt {
   static let eraser = AvatarPathData.eraser.path
   static let tip = AvatarPathData.tip.path
   static let ink = Color(hex: "#2b201b")
+  static let handleWood = Color(hex: "#b07a4a")
+  static let lensGlass = Color(hex: "#d9f2ff").opacity(0.55)
+  static let screenFill = Color(hex: "#cfd5dc")
+  static let screenDot = Color(hex: "#9aa4ae")
+  static let keyboardFill = Color(hex: "#aab3bc")
+  static let ledGreen = Color(hex: "#7bd88f")
+  static let pageFill = Color(hex: "#fff8ec")
+  static let pageLines = Color(hex: "#b9ab96")
+  static let spineRed = Color(hex: "#c0503a")
+  static let noteLines = Color(hex: "#9db7d6")
+  static let pencilBody = Color(hex: "#ffc94a")
+  static let eraserPink = Color(hex: "#f28fa0")
+  static let tipWood = Color(hex: "#f2d1a8")
 
   static func style(_ width: Double) -> StrokeStyle {
     StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
   }
   /// Fills a shape and traces it with the web's dark outline.
-  static func outlined(_ context: GraphicsContext, _ path: Path, _ fill: String) {
-    context.fill(path, with: .color(Color(hex: fill)))
+  static func outlined(_ context: GraphicsContext, _ path: Path, _ fill: Color) {
+    context.fill(path, with: .color(fill))
     context.stroke(path, with: .color(ink), style: style(2.2))
   }
 
@@ -1261,40 +1310,81 @@ private enum AvatarPropArt {
     switch prop {
     case .search:
       context.stroke(handle, with: .color(ink), style: style(6.5))
-      context.stroke(handle, with: .color(Color(hex: "#b07a4a")), style: style(3.6))
+      context.stroke(handle, with: .color(handleWood), style: style(3.6))
       let lens = AvatarArt.circle(0, 0, 11)
-      context.fill(lens, with: .color(Color(hex: "#d9f2ff").opacity(0.55)))
+      context.fill(lens, with: .color(lensGlass))
       context.stroke(lens, with: .color(ink), style: style(3.4))
       context.stroke(lensGlint, with: .color(.white.opacity(0.9)), style: style(2))
     case .computer:
-      outlined(context, screen, "#cfd5dc")
-      context.fill(AvatarArt.circle(0, -10, 3), with: .color(Color(hex: "#9aa4ae")))
-      outlined(context, keyboard, "#aab3bc")
+      outlined(context, screen, screenFill)
+      context.fill(AvatarArt.circle(0, -10, 3), with: .color(screenDot))
+      outlined(context, keyboard, keyboardFill)
       context.fill(
-        AvatarArt.circle(16, 7, 1.1), with: .color(Color(hex: "#7bd88f").opacity(0.5 + 0.5 * sin(t * 5))))
+        AvatarArt.circle(16, 7, 1.1), with: .color(ledGreen.opacity(0.5 + 0.5 * sin(t * 5))))
     case .read:
-      outlined(context, pageLeft, "#fff8ec")
-      outlined(context, pageRight, "#fff8ec")
-      context.stroke(textLines, with: .color(Color(hex: "#b9ab96")), style: style(1.4))
-      context.stroke(spine, with: .color(Color(hex: "#c0503a")), style: style(3))
+      outlined(context, pageLeft, pageFill)
+      outlined(context, pageRight, pageFill)
+      context.stroke(textLines, with: .color(pageLines), style: style(1.4))
+      context.stroke(spine, with: .color(spineRed), style: style(3))
     case .write:
       var note = context
       note.translateBy(x: 0, y: 12)
       note.rotate(by: .degrees(-8))
       note.translateBy(x: 0, y: -12)
-      outlined(note, paper, "#fff8ec")
+      outlined(note, paper, pageFill)
       // The first line writes itself out, then starts over.
       var lines = Path()
       lines.move(to: CGPoint(x: -10, y: 9))
       lines.addLine(to: CGPoint(x: -10 + 16 * (t * 0.5).truncatingRemainder(dividingBy: 1), y: 9))
       lines.move(to: CGPoint(x: -10, y: 15))
       lines.addLine(to: CGPoint(x: 2, y: 15))
-      note.stroke(lines, with: .color(Color(hex: "#9db7d6")), style: style(1.6))
+      note.stroke(lines, with: .color(noteLines), style: style(1.6))
       var pen = context
       pen.rotate(by: .degrees(38))
-      outlined(pen, pencil, "#ffc94a")
-      outlined(pen, eraser, "#f28fa0")
-      outlined(pen, tip, "#f2d1a8")
+      outlined(pen, pencil, pencilBody)
+      outlined(pen, eraser, eraserPink)
+      outlined(pen, tip, tipWood)
+    }
+  }
+}
+
+/// Resolved avatar palette derived once outside the animation timeline rather than per frame.
+struct AvatarPaint {
+  var body: Color
+  var accent: Color
+  var highlight: Color
+  var shadow: Color
+  var edge: Color?
+  var ink: Color
+  var eyeInk: Color
+  var wispInk: Color
+
+  init(avatar: AvatarConfig, darkSurface: Bool) {
+    let isWisp = avatar.mode == .wisp
+    let colorHex = avatar.color ?? (isWisp ? "#D97757" : "#1084FE")
+    body = Color(hex: colorHex)
+    let faceInk = Color(hex: AvatarMotion.faceInk(colorHex))
+    ink = faceInk
+    eyeInk = avatar.eyeColor.map { Color(hex: $0) } ?? faceInk
+    edge = AvatarMotion.bodyEdge(colorHex).map { Color(hex: $0) }
+    if isWisp {
+      wispInk = Color(hex: avatar.inkColor ?? AvatarStyle.defaultWispInk(colorHex, darkSurface: darkSurface))
+      highlight = (avatar.coreStyle ?? .solid) == .soft ? Color(hex: AvatarStyle.deriveHighlightColor(colorHex)) : body
+      accent = body
+      shadow = body
+    } else {
+      let finish = avatar.finish ?? .flat
+      let pattern = avatar.pattern ?? .plain
+      let headwear = avatar.effectiveHeadwear
+      let flair = avatar.flair ?? .plain
+      let needsAccent = finish == .duotone || pattern == .belly || pattern == .stripes || pattern == .spots
+        || pattern == .split || headwear == .beanie || headwear == .crown || headwear == .headphones || flair != .plain
+      let needsHighlight = finish == .soft3D || finish == .grain || headwear == .beanie
+      let needsShadow = finish == .soft3D || finish == .grain || headwear == .beanie
+      accent = needsAccent ? Color(hex: avatar.accentColor ?? AvatarStyle.deriveAccentColor(colorHex)) : body
+      highlight = needsHighlight ? Color(hex: AvatarStyle.deriveHighlightColor(colorHex)) : body
+      shadow = needsShadow ? Color(hex: AvatarStyle.deriveShadowColor(colorHex)) : body
+      wispInk = finish == .ink ? Color(hex: AvatarStyle.defaultWispInk(colorHex)) : faceInk
     }
   }
 }
@@ -1310,6 +1400,21 @@ struct AvatarArtwork {
   var size: Double = 48
   /// Whether the avatar sits on a dark UI surface (used to pick high-contrast auto wisp ink).
   var darkSurface: Bool = false
+  var paint: AvatarPaint
+
+  init(
+    avatar: AvatarConfig, state: ActivityState, frame: AvatarMotion.Frame, body: Path,
+    bodyColor: Color, size: Double = 48, darkSurface: Bool = false, paint: AvatarPaint? = nil
+  ) {
+    self.avatar = avatar
+    self.state = state
+    self.frame = frame
+    self.body = body
+    self.bodyColor = bodyColor
+    self.size = size
+    self.darkSurface = darkSurface
+    self.paint = paint ?? AvatarPaint(avatar: avatar, darkSurface: darkSurface)
+  }
 
   func draw(_ root: GraphicsContext) {
     if avatar.mode == .wisp {
@@ -1412,15 +1517,13 @@ struct AvatarArtwork {
   }
 
   private func drawWisp(_ root: GraphicsContext) {
-    let colorHex = avatar.color ?? "#D97757"
     let variant = avatar.variant ?? .loop
     let strokeStyle = avatar.strokeStyle ?? .smooth
     let coreStyle = avatar.coreStyle ?? .solid
     let wispEyeStyle = avatar.effectiveWispEyes
     let hasEyes = wispEyeStyle != .plain
-    let wispInkHex = avatar.inkColor ?? AvatarStyle.defaultWispInk(colorHex, darkSurface: darkSurface)
-    let wispInk = Color(hex: wispInkHex)
-    let wispEdge = AvatarMotion.bodyEdge(colorHex)
+    let wispInk = paint.wispInk
+    let wispEdge = paint.edge
     let opticalScale = wispOpticalScale(size)
     let isStill = frame.still || AvatarStyle.vibeConfig(avatar.vibe).still
     let wisp = AvatarWisp.wispFrame(
@@ -1442,7 +1545,7 @@ struct AvatarArtwork {
           layer.fill(pebble, with: .color(bodyColor))
           if let wispEdge {
             layer.stroke(
-              pebble, with: .color(Color(hex: wispEdge)), style: StrokeStyle(lineWidth: 2.2))
+              pebble, with: .color(wispEdge), style: StrokeStyle(lineWidth: 2.2))
           }
         case .soft:
           var soft = layer
@@ -1451,7 +1554,7 @@ struct AvatarArtwork {
           soft.translateBy(x: -wisp.core.cx, y: -wisp.core.cy)
           let gradient = Gradient(stops: [
             .init(
-              color: Color(hex: AvatarStyle.deriveHighlightColor(colorHex)).opacity(0.98),
+              color: paint.highlight.opacity(0.98),
               location: 0),
             .init(color: bodyColor.opacity(0.88), location: 0.58),
             .init(color: bodyColor.opacity(0), location: 1),
@@ -1472,9 +1575,7 @@ struct AvatarArtwork {
     }
 
     if hasEyes {
-      let wispEyeInk =
-        (coreStyle == .solid || coreStyle == .soft)
-        ? Color(hex: AvatarMotion.faceInk(colorHex)) : wispInk
+      let wispEyeInk = (coreStyle == .solid || coreStyle == .soft) ? paint.ink : wispInk
       let eyeSpacing = 7.5 * (wisp.core.rx / 33.5)
       let wispEyeScale = (wisp.core.rx / 33.5) * 0.88 * wisp.eyeOffset.scale
       let eyeBlink = max(wisp.eyeOffset.blink, 0.08)
@@ -1520,8 +1621,7 @@ struct AvatarArtwork {
     let face = frame.expression
     let bang = frame.morph.bang
     let symbolic = bang
-    let colorHex = avatar.color ?? "#1084FE"
-    let color = Color(hex: colorHex)
+    let color = paint.body
     let rawEyes = avatar.eyes ?? .oval
     let style: AvatarEyes = AvatarEyes.all.contains(rawEyes) ? rawEyes : .oval
     let finish = avatar.finish ?? .flat
@@ -1530,16 +1630,13 @@ struct AvatarArtwork {
     let headwear = avatar.effectiveHeadwear
     let eyewear = avatar.effectiveEyewear
     let flair = avatar.flair ?? .plain
-    let accentHex = avatar.accentColor ?? AvatarStyle.deriveAccentColor(colorHex)
-    let highlightHex = AvatarStyle.deriveHighlightColor(colorHex)
-    let shadowHex = AvatarStyle.deriveShadowColor(colorHex)
-    let accentColor = Color(hex: accentHex)
-    let highlightColor = Color(hex: highlightHex)
-    let shadowColor = Color(hex: shadowHex)
+    let accentColor = paint.accent
+    let highlightColor = paint.highlight
+    let shadowColor = paint.shadow
     let anchor = AvatarGeometry.face(for: avatar)
-    let edge = AvatarMotion.bodyEdge(colorHex)
-    let ink = Color(hex: AvatarMotion.faceInk(colorHex))
-    let eyeInk = Color(hex: avatar.eyeColor ?? AvatarMotion.faceInk(colorHex))
+    let edge = paint.edge
+    let ink = paint.ink
+    let eyeInk = paint.eyeInk
     let eyeScale = anchor.scale
     let eyeWidth = avatar.eyeWidth ?? 1
     let eyeHeight = avatar.eyeHeight ?? 1
@@ -1629,7 +1726,6 @@ struct AvatarArtwork {
           if pattern == .blush {
             let cheekSpread = (anchor.spacing / 2) * eyeSpacing * fit + 7 * eyeScale * fit
             let reach = anchor.radius / AvatarMotion.faceRadius
-            let blushColor = Color(hex: "#FF7A9E").opacity(0.4)
             for direction in [-1.0, 1.0] {
               let p = AvatarMotion.project(
                 direction * cheekSpread + pose.gazeX * 3.5 * reach, yaw: pose.yaw,
@@ -1639,7 +1735,7 @@ struct AvatarArtwork {
                 AvatarArt.ellipse(
                   anchor.cx + p.x, eyeY + 11 * eyeScale * fit,
                   7.5 * eyeScale * p.scale * fit, 4.6 * eyeScale * fit),
-                with: .color(blushColor))
+                with: .color(AvatarArt.blush))
             }
           }
 
@@ -1684,10 +1780,10 @@ struct AvatarArtwork {
 
         if finish == .ink {
           layer.stroke(
-            body, with: .color(Color(hex: AvatarStyle.defaultWispInk(colorHex))),
+            body, with: .color(paint.wispInk),
             style: StrokeStyle(lineWidth: 3.2, lineJoin: .round))
         } else if let edge {
-          layer.stroke(body, with: .color(Color(hex: edge)), style: StrokeStyle(lineWidth: 2.2))
+          layer.stroke(body, with: .color(edge), style: StrokeStyle(lineWidth: 2.2))
         }
 
         if headwear != .plain {
@@ -1727,7 +1823,7 @@ struct AvatarArtwork {
         for mark in [AvatarArt.bang, AvatarArt.circle(50, 79, 7.5)] {
           context.fill(mark, with: .color(color))
           if let edge {
-            context.stroke(mark, with: .color(Color(hex: edge)), style: StrokeStyle(lineWidth: 2.2))
+            context.stroke(mark, with: .color(edge), style: StrokeStyle(lineWidth: 2.2))
           }
         }
       }
@@ -1886,26 +1982,26 @@ struct AvatarArtwork {
           with: .color(ink), lineWidth: 2.5)
       case .shades:
         lensCtx.scaleBy(x: p.scale * lensScale, y: lensScale)
-        lensCtx.fill(AvatarArt.shadesLens, with: .color(Color(hex: "#1F2329")))
+        lensCtx.fill(AvatarArt.shadesLens, with: .color(AvatarArt.shadesFill))
         lensCtx.stroke(
-          AvatarArt.shadesLens, with: .color(Color(hex: "#14171C")),
+          AvatarArt.shadesLens, with: .color(AvatarArt.shadesStroke),
           style: StrokeStyle(lineWidth: 2))
         lensCtx.stroke(
           AvatarArt.shadesGlint, with: .color(.white.opacity(0.38)), style: roundStroke(1.6))
       case .monocle:
         let ring = AvatarArt.ellipse(0, 0, 13 * lensScale * p.scale, 13 * lensScale)
-        lensCtx.fill(ring, with: .color(Color(hex: "#FFF8DC").opacity(0.18)))
+        lensCtx.fill(ring, with: .color(AvatarArt.monocleGlass))
         lensCtx.stroke(
-          ring, with: .color(Color(hex: "#E0A82E")), style: StrokeStyle(lineWidth: 2.6))
+          ring, with: .color(AvatarArt.monocleGold), style: StrokeStyle(lineWidth: 2.6))
         var chainCtx = lensCtx
         chainCtx.scaleBy(x: p.scale * lensScale, y: lensScale)
         chainCtx.stroke(
-          AvatarArt.monocleChain, with: .color(Color(hex: "#E0A82E")), style: roundStroke(1.8))
+          AvatarArt.monocleChain, with: .color(AvatarArt.monocleGold), style: roundStroke(1.8))
       case .starGlasses:
         lensCtx.scaleBy(x: p.scale * lensScale, y: lensScale)
-        lensCtx.fill(AvatarArt.starLens, with: .color(Color(hex: "#FFE45E").opacity(0.22)))
+        lensCtx.fill(AvatarArt.starLens, with: .color(AvatarArt.starGlassesFill))
         lensCtx.stroke(
-          AvatarArt.starLens, with: .color(Color(hex: "#F5B82E")),
+          AvatarArt.starLens, with: .color(AvatarArt.starGlassesStroke),
           style: StrokeStyle(lineWidth: 2.2, lineJoin: .round))
       default:
         break
@@ -1926,13 +2022,13 @@ struct AvatarArtwork {
       var bridge = Path()
       bridge.move(to: CGPoint(x: cx - 6 * cs, y: eyeY - 5 * lensScale))
       bridge.addLine(to: CGPoint(x: cx + 6 * cs, y: eyeY - 5 * lensScale))
-      faceLayer.stroke(bridge, with: .color(Color(hex: "#14171C")), style: roundStroke(3.2))
+      faceLayer.stroke(bridge, with: .color(AvatarArt.shadesStroke), style: roundStroke(3.2))
     case .starGlasses:
       var bridge = Path()
       bridge.move(to: CGPoint(x: cx - 5 * cs, y: eyeY - 2))
       bridge.addQuadCurve(
         to: CGPoint(x: cx + 5 * cs, y: eyeY - 2), control: CGPoint(x: cx, y: eyeY - 5))
-      faceLayer.stroke(bridge, with: .color(Color(hex: "#F5B82E")), style: roundStroke(2.4))
+      faceLayer.stroke(bridge, with: .color(AvatarArt.starGlassesStroke), style: roundStroke(2.4))
     default:
       break
     }
@@ -1947,9 +2043,9 @@ struct AvatarArtwork {
     hat.scaleBy(x: rig.hatScale, y: rig.hatScale)
     switch headwear {
     case .hat:
-      hat.fill(AvatarArt.hatCrown, with: .color(Color(hex: "#3a2f28")))
-      hat.fill(AvatarArt.hatBand, with: .color(Color(hex: "#b48156")))
-      hat.fill(AvatarArt.hatBrim, with: .color(Color(hex: "#302925")))
+      hat.fill(AvatarArt.hatCrown, with: .color(AvatarArt.hatCrownColor))
+      hat.fill(AvatarArt.hatBand, with: .color(AvatarArt.hatBandColor))
+      hat.fill(AvatarArt.hatBrim, with: .color(AvatarArt.hatBrimColor))
     case .beanie:
       hat.fill(AvatarArt.circle(0, -25, 5.5), with: .color(accentColor))
       hat.fill(AvatarArt.beanieDome, with: .color(accentColor))
@@ -1957,23 +2053,23 @@ struct AvatarArtwork {
       hat.stroke(
         AvatarArt.beanieRibs, with: .color(highlightColor.opacity(0.6)), style: roundStroke(1.6))
     case .crown:
-      hat.fill(AvatarArt.crownBody, with: .color(Color(hex: "#F4B942")))
+      hat.fill(AvatarArt.crownBody, with: .color(AvatarArt.crownFill))
       hat.stroke(
-        AvatarArt.crownBody, with: .color(Color(hex: "#C58B1B")),
+        AvatarArt.crownBody, with: .color(AvatarArt.crownStroke),
         style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
-      hat.fill(AvatarArt.crownBand, with: .color(Color(hex: "#E09F24")))
+      hat.fill(AvatarArt.crownBand, with: .color(AvatarArt.crownBandFill))
       hat.fill(AvatarArt.circle(0, -10, 2.6), with: .color(accentColor))
-      hat.fill(AvatarArt.circle(-11, -6, 1.8), with: .color(Color(hex: "#FFF4C8")))
-      hat.fill(AvatarArt.circle(11, -6, 1.8), with: .color(Color(hex: "#FFF4C8")))
+      hat.fill(AvatarArt.circle(-11, -6, 1.8), with: .color(AvatarArt.crownJewel))
+      hat.fill(AvatarArt.circle(11, -6, 1.8), with: .color(AvatarArt.crownJewel))
     case .headphones:
       hat.stroke(
-        AvatarArt.headphonesOuterBand, with: .color(Color(hex: "#34383F")),
+        AvatarArt.headphonesOuterBand, with: .color(AvatarArt.headphonesBand),
         style: roundStroke(5.5))
       hat.stroke(AvatarArt.headphonesInnerBand, with: .color(accentColor), style: roundStroke(2.2))
       hat.fill(
         Path(
           roundedRect: CGRect(x: -41, y: 18, width: 11, height: 22), cornerRadius: 5.5,
-          style: .circular), with: .color(Color(hex: "#2A2D33")))
+          style: .circular), with: .color(AvatarArt.headphonesCup))
       hat.fill(
         Path(
           roundedRect: CGRect(x: -39, y: 21, width: 4, height: 16), cornerRadius: 2,
@@ -1981,34 +2077,34 @@ struct AvatarArtwork {
       hat.fill(
         Path(
           roundedRect: CGRect(x: 30, y: 18, width: 11, height: 22), cornerRadius: 5.5,
-          style: .circular), with: .color(Color(hex: "#2A2D33")))
+          style: .circular), with: .color(AvatarArt.headphonesCup))
       hat.fill(
         Path(
           roundedRect: CGRect(x: 35, y: 21, width: 4, height: 16), cornerRadius: 2,
           style: .circular), with: .color(accentColor))
     case .sprout:
       hat.stroke(
-        AvatarArt.sproutStem, with: .color(Color(hex: "#3B8C52")), style: roundStroke(3.2))
-      hat.fill(AvatarArt.sproutLeafLeft, with: .color(Color(hex: "#52B76A")))
-      hat.fill(AvatarArt.sproutLeafRight, with: .color(Color(hex: "#6BCB77")))
+        AvatarArt.sproutStem, with: .color(AvatarArt.sproutStemColor), style: roundStroke(3.2))
+      hat.fill(AvatarArt.sproutLeafLeft, with: .color(AvatarArt.sproutLeafLeftColor))
+      hat.fill(AvatarArt.sproutLeafRight, with: .color(AvatarArt.sproutLeafRightColor))
     case .halo:
       let halo = AvatarArt.ellipse(0, -19, 22, 6.2)
-      hat.stroke(halo, with: .color(Color(hex: "#F7C948")), style: StrokeStyle(lineWidth: 4))
+      hat.stroke(halo, with: .color(AvatarArt.haloOuter), style: StrokeStyle(lineWidth: 4))
       hat.stroke(
-        halo, with: .color(Color(hex: "#FFF4C2").opacity(0.85)),
+        halo, with: .color(AvatarArt.haloInner),
         style: StrokeStyle(lineWidth: 1.4))
     case .antenna:
-      hat.fill(AvatarArt.antennaBase, with: .color(Color(hex: "#4A5260")))
+      hat.fill(AvatarArt.antennaBase, with: .color(AvatarArt.antennaMetal))
       hat.stroke(
-        AvatarArt.antennaStem, with: .color(Color(hex: "#4A5260")), style: roundStroke(3))
+        AvatarArt.antennaStem, with: .color(AvatarArt.antennaMetal), style: roundStroke(3))
       let bulb = AvatarArt.circle(0, -22, 5)
-      hat.fill(bulb, with: .color(Color(hex: "#FFCE45")))
-      hat.stroke(bulb, with: .color(Color(hex: "#4A5260")), style: StrokeStyle(lineWidth: 1.6))
-      hat.fill(AvatarArt.circle(-1.5, -23.5, 1.4), with: .color(Color(hex: "#FFFDF5")))
+      hat.fill(bulb, with: .color(AvatarArt.antennaBulb))
+      hat.stroke(bulb, with: .color(AvatarArt.antennaMetal), style: StrokeStyle(lineWidth: 1.6))
+      hat.fill(AvatarArt.circle(-1.5, -23.5, 1.4), with: .color(AvatarArt.antennaGlint))
     case .bow:
-      hat.fill(AvatarArt.bowLeft, with: .color(Color(hex: "#FF5D8F")))
-      hat.fill(AvatarArt.bowRight, with: .color(Color(hex: "#FF5D8F")))
-      hat.fill(AvatarArt.circle(0, -5, 4.5), with: .color(Color(hex: "#E03E72")))
+      hat.fill(AvatarArt.bowLeft, with: .color(AvatarArt.bowRibbon))
+      hat.fill(AvatarArt.bowRight, with: .color(AvatarArt.bowRibbon))
+      hat.fill(AvatarArt.circle(0, -5, 4.5), with: .color(AvatarArt.bowKnot))
     default:
       break
     }
@@ -2057,6 +2153,7 @@ struct AvatarView: View {
   var interactive: Bool
   @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.motionPaused) private var motionPaused
   @Environment(\.colorScheme) private var scheme
   @State private var snapshot: AvatarMotion.Snapshot
   @State private var morphFrom: PointVector?
@@ -2226,10 +2323,12 @@ struct AvatarView: View {
   private var drawing: some View {
     let paused = AvatarMotion.timelinePaused(
       state, reduceMotion: reduceMotion || vibeStill, visible: visible,
-      active: scenePhase == .active, settling: settling)
+      active: scenePhase == .active, settling: settling, motionPaused: motionPaused)
     let interval = AvatarMotion.frameInterval(
       size: Double(size), lowPower: power.enabled,
       quiet: idleQuiet && state == .idle && !settling)
+    let darkSurface = scheme == .dark
+    let paint = AvatarPaint(avatar: avatar, darkSurface: darkSurface)
     return TimelineView(.animation(minimumInterval: interval, paused: paused)) { timeline in
       let date = paused ? Date() : timeline.date
       let isStill = still(state)
@@ -2248,8 +2347,8 @@ struct AvatarView: View {
       }()
       let artwork = AvatarArtwork(
         avatar: avatar, state: state, frame: frame,
-        body: bodyPath(at: date), bodyColor: bodyColor(at: date),
-        size: Double(size), darkSurface: scheme == .dark)
+        body: bodyPath(at: date), bodyColor: bodyColor(at: date, fallback: paint.body),
+        size: Double(size), darkSurface: darkSurface, paint: paint)
       // Motion can reach past the box (trails, hops), as the web SVG overflows.
       let pad = size * 0.2
       Canvas { context, _ in
@@ -2282,22 +2381,27 @@ struct AvatarView: View {
   private var changeAnimates: Bool {
     Self.animatesChange(
       state: state, reduceMotion: reduceMotion || vibeStill, visible: visible,
-      active: scenePhase == .active)
+      active: scenePhase == .active, motionPaused: motionPaused)
   }
   /// Whether a new shape or color moves into place: only while frames will come to carry it. A
   /// frozen, hidden or reduced-motion avatar draws only when something changes, so a morph it began
   /// would hold its first frame, the old shape's samples and the old color, for the second a change
   /// keeps settling.
-  static func animatesChange(state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool) -> Bool {
+  nonisolated static func animatesChange(
+    state: ActivityState, reduceMotion: Bool, visible: Bool, active: Bool,
+    motionPaused: Bool = false
+  ) -> Bool {
     // A change starts the settling window, so a failed avatar animates it too.
-    !AvatarMotion.timelinePaused(state, reduceMotion: reduceMotion, visible: visible, active: active, settling: true)
+    !AvatarMotion.timelinePaused(
+      state, reduceMotion: reduceMotion, visible: visible, active: active, settling: true,
+      motionPaused: motionPaused)
   }
-  private func bodyColor(at date: Date) -> Color {
+  private func bodyColor(at date: Date, fallback: Color) -> Color {
     let progress = AvatarMotion.smoothstep(
       date.timeIntervalSince(colorAt) / AvatarMotion.shapeDuration)
     guard let colorFrom, progress < 1, let a = AvatarMotion.rgb(colorFrom),
       let b = AvatarMotion.rgb(colorHex)
-    else { return Color(hex: colorHex) }
+    else { return fallback }
     func mix(_ x: Int, _ y: Int) -> Double { (Double(x) + Double(y - x) * progress) / 255 }
     return Color(red: mix(a.0, b.0), green: mix(a.1, b.1), blue: mix(a.2, b.2))
   }
@@ -2325,7 +2429,7 @@ struct AvatarView: View {
       // Animation runs, not a timeline redrawn 30 times a second. A new state starts a new ring at its own pace.
       PortraitRing(
         working: state == .working, offset: AvatarMotion.ringOffset(owner), width: width,
-        spinning: !reduceMotion && visible && scenePhase == .active
+        spinning: !reduceMotion && visible && scenePhase == .active && !motionPaused
       ).id(state)
     case .waiting: Circle().strokeBorder(Palette.line, lineWidth: width)
     case .blocked: Circle().strokeBorder(Palette.attention, lineWidth: width)

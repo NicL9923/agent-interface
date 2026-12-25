@@ -201,6 +201,12 @@ struct TerminalWebView: UIViewRepresentable {
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      loaded = false
+      loading = false
+      applied = nil
+      parent.event(.disconnected(nil))
+    }
     private func failed(_ error: Error) {
       loading = false
       parent.event(.failed(error.localizedDescription))
@@ -366,7 +372,7 @@ struct TerminalView: View {
       HStack {
         Spacer()
         Button("Dismiss") { offered = nil }.accessibilityIdentifier("terminalOfferDismiss")
-        Button("Paste at prompt") { Task { await pasteOffered(command) } }.buttonStyle(.borderedProminent)
+        Button("Paste at prompt") { Task { await pasteOffered(command) } }.buttonStyle(.accentProminent)
           .disabled(phase != .connected).accessibilityIdentifier("terminalOfferPaste")
       }.frame(minHeight: 44)
     }.padding(10).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))

@@ -119,11 +119,21 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   }
   /// Set just before assigning `conversation` by a caller that has already checked the value differs.
   @ObservationIgnored var conversationChangeChecked = false
-  /// What the composer, the status dock and the badge read of the open conversation, so a streamed
-  /// reply growing word by word renders none of them. Each changes only when its value does.
+  /// What the composer, the status dock, the conversation shell and the badge read of the open
+  /// conversation, so a streamed reply growing word by word renders none of them. Each changes only
+  /// when its value does.
   private(set) var waitingPlaceholder: String? = nil
   private(set) var pendingDecisionCount: Int = 0
   private(set) var lastVisibleMessageId: String? = nil
+  private(set) var hasConversation: Bool = false
+  private(set) var conversationBotId: String? = nil
+  private(set) var earlierCount: Int = 0
+  private(set) var conversationSessionId: String? = nil
+  private(set) var lastMessageId: String? = nil
+  private(set) var transcriptIsEmpty: Bool = true
+  private(set) var transcriptMessageCount: Int = 0
+  private(set) var attention: [Attention] = []
+  private(set) var confirmations: [ActionConfirmation] = []
   func updateConversationSummary() {
     let placeholder = WaitingInput.placeholder(conversation, userId: bootstrap?.user.id)
     if placeholder != waitingPlaceholder { waitingPlaceholder = placeholder }
@@ -132,6 +142,20 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     // From the end, so a long transcript is not filtered whole for its last row.
     let last = conversation?.messages.last(where: { $0.isConversationVisible && !$0.isProgressLine })?.id
     if last != lastVisibleMessageId { lastVisibleMessageId = last }
+    let has = conversation != nil
+    if has != hasConversation { hasConversation = has }
+    let botId = conversation?.botId
+    if botId != conversationBotId { conversationBotId = botId }
+    let earlier = conversation?.earlier ?? 0
+    if earlier != earlierCount { earlierCount = earlier }
+    let sessionId = conversation?.sessionId
+    if sessionId != conversationSessionId { conversationSessionId = sessionId }
+    let lastId = conversation?.messages.last?.id
+    if lastId != lastMessageId { lastMessageId = lastId }
+    let nextAttention = conversation?.attention ?? []
+    if nextAttention != attention { attention = nextAttention }
+    let nextConfirmations = conversation?.confirmations ?? []
+    if nextConfirmations != confirmations { confirmations = nextConfirmations }
   }
   /// Whether `next` differs from `previous` only by the streamed reply growing: the same saved
   /// messages, files, tools, activity, requests and draft, and the same assistant `-inflight` row,
@@ -863,6 +887,10 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     if changed { echoes = next }
     if changed || conversationChanged {
       transcript = SentEcho.transcript(conversation, echoes)
+      let isEmpty = transcript?.messages.isEmpty ?? true
+      if isEmpty != transcriptIsEmpty { transcriptIsEmpty = isEmpty }
+      let count = transcript?.messages.count ?? 0
+      if count != transcriptMessageCount { transcriptMessageCount = count }
       if changed || !liveReplyOnly || !updateLiveReply() {
         turns = transcript?.presentationTurns ?? []
         refreshReplyFiles()

@@ -416,6 +416,7 @@ struct ReplyContentView: View {
 /// completion cannot erase a new account's draft or end a newer save.
 struct ReplyCardEdits {
   enum Status { case loading, ready, saving, failed }
+  enum Reload: Equatable { case none, quiet, full }
   var saved = ReplyCardState()
   var draft = ReplyCardState()
   var pendingSave: ReplyCardState?
@@ -424,6 +425,22 @@ struct ReplyCardEdits {
   var editing: String?
   private var writer: UUID?
   private var inFlight: ReplyCardState?
+
+  /// Decides whether re-entering a lazy transcript stack should skip loading, refresh quietly, or reload in full.
+  mutating func reappeared() -> Reload {
+    if status == .loading { return .full }
+    if status == .ready && pendingSave == nil && editing == nil && draft == saved {
+      return .quiet
+    }
+    return .none
+  }
+
+  /// Applies a quiet refresh only when the card stayed untouched while the fetch ran.
+  mutating func applyQuietLoad(_ value: ReplyCardState) {
+    guard status == .ready, pendingSave == nil, editing == nil, draft == saved else { return }
+    saved = value
+    draft = value
+  }
 
   mutating func enqueue(_ value: ReplyCardState) -> UUID? {
     guard status != .loading else { return nil }
@@ -482,9 +499,11 @@ struct InteractiveReplyCard: View {
   @Environment(\.draftRevisions) private var revisions
   @Environment(\.colorScheme) private var scheme
   @State private var edits = ReplyCardEdits()
+  @State private var loadedKey: String?
   @State private var eventOpen = false
   /// Counts checklist taps, so each plays one selection tick.
   @State private var checks = 0
+  private var cardKey: String { "\(store?.scope ?? ""):\(messageId):\(card.id)" }
   private var busy: Bool { edits.status == .loading || edits.status == .saving || !connected }
   private var typeLabel: String {
     switch card.type { case "event": "Calendar proposal"; case "itinerary": "Itinerary"; case "email": "Email draft"; case "form": "Questions"; default: "Checklist" }
@@ -542,11 +561,11 @@ struct InteractiveReplyCard: View {
       if let error = edits.error {
         ErrorBanner(message: error)
         if edits.pendingSave != nil { Button("Retry saving") { save(edits.draft) }.buttonStyle(.bordered).disabled(!connected) }
-        else { Button("Reload saved state") { Task { await load() } }.buttonStyle(.bordered).disabled(!connected) }
+        else { Button("Reload saved state") { Task { await load(key: cardKey, force: true) } }.buttonStyle(.bordered).disabled(!connected) }
       }
     }.padding(14).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
       .sensoryFeedback(.selection, trigger: checks)
-      .task(id: "\(store?.scope ?? ""):\(messageId):\(card.id)") { await load() }
+      .task(id: cardKey) { await load(key: cardKey, force: false) }
       .sheet(isPresented: $eventOpen) { CalendarProposalEditor(card: card) }
   }
   private func itineraryItem(_ item: ReplyCardItem) -> some View {
@@ -575,14 +594,35 @@ struct InteractiveReplyCard: View {
     }
   }
   private var path: String { "/bots/\(APIClient.component(source?.botId ?? store?.selectedBotId ?? ""))/messages/\(APIClient.component(messageId))/cards/\(APIClient.component(card.id))/state" }
-  private func load() async {
+  private func load(key: String, force: Bool) async {
     // Only checklists and itineraries save per-person state on the server.
     guard card.type == "checklist" || card.type == "itinerary", let store, store.api != nil else { return }
-    edits = ReplyCardEdits()
-    switch await store.attempt(current: { source?.isCurrent(store) ?? true }, { (context) -> ReplyCardState in try await context.api.get(path) }) {
-    case .success(let value)?: edits.saved = value; edits.draft = value; edits.status = .ready
-    case .failure(let failure)?: edits.error = failure.localizedDescription; edits.status = .failed
-    case nil: break
+    let mode: ReplyCardEdits.Reload
+    if force || loadedKey != key {
+      loadedKey = key
+      edits = ReplyCardEdits()
+      mode = .full
+    } else {
+      mode = edits.reappeared()
+    }
+    switch mode {
+    case .none:
+      return
+    case .full:
+      switch await store.attempt(current: { (source?.isCurrent(store) ?? true) && loadedKey == key }, { (context) -> ReplyCardState in try await context.api.get(path) }) {
+      case .success(let value)?:
+        guard loadedKey == key else { return }
+        edits.saved = value; edits.draft = value; edits.status = .ready; edits.error = nil
+      case .failure(let failure)?:
+        guard loadedKey == key else { return }
+        edits.error = failure.localizedDescription; edits.status = .failed
+      case nil: break
+      }
+    case .quiet:
+      if case .success(let value)? = await store.attempt(current: { (source?.isCurrent(store) ?? true) && loadedKey == key }, { (context) -> ReplyCardState in try await context.api.get(path) }) {
+        guard loadedKey == key else { return }
+        edits.applyQuietLoad(value)
+      }
     }
   }
   private func save(_ value: ReplyCardState) {

@@ -277,6 +277,13 @@
           FixtureProtocol.preferences["presentation"] = environment["AGENT_INTERFACE_UI_WORK_PRESENTATION"] ?? "simple"
           FixtureProtocol.messages = TranscriptFixtures.work
         }
+        if environment["AGENT_INTERFACE_UI_CODE_FIGURES"] == "1" {
+          let code = (1...25).map { "let step\($0) = checkGate(\($0))" }.joined(separator: "\n")
+          FixtureProtocol.messages = [
+            ["id": "cf-ask", "role": "user", "text": "Show the gate check script and diagram."],
+            ["id": "cf-reply", "role": "assistant", "text": "```swift\n\(code)\n```\n\n```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```"],
+          ]
+        }
         // A finished turn with progress lines before and between its tool work, then a Markdown answer.
         if environment["AGENT_INTERFACE_UI_PROGRESS"] == "1" {
           FixtureProtocol.preferences["presentation"] = environment["AGENT_INTERFACE_UI_WORK_PRESENTATION"] ?? "simple"

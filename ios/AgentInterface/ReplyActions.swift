@@ -317,7 +317,7 @@ struct SelectTextSheet: View {
                   .font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
                 Spacer()
                 Button("Quote selection", systemImage: "text.quote") { if let passage { quote(passage) } }
-                  .labelStyle(.titleAndIcon).buttonStyle(.borderedProminent)
+                  .labelStyle(.titleAndIcon).buttonStyle(.accentProminent)
                   .disabled(passage == nil)
                   .accessibilityIdentifier("quoteSelection")
               }

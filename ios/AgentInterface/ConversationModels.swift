@@ -101,6 +101,9 @@ struct Message: Codable, Identifiable, Equatable {
   var presentationOrigin: MessageOrigin? {
     if role == "user", sender != nil { return nil }
     if let origin { return origin }
+    if role == "assistant", toolCall == nil, toolName == nil, let first = text.first, !first.isWhitespace, !first.isNewline {
+      return nil
+    }
     if let envelope = agentEnvelope { return MessageOrigin(kind: "agent", visibility: "activity", name: envelope.name, handle: envelope.handle) }
     if role == "user" {
       if let kind = Self.originPatterns.first(where: { Self.matches($0.pattern, text) }) {
@@ -114,9 +117,10 @@ struct Message: Codable, Identifiable, Equatable {
     }
     return nil
   }
-  var isInternalActivity: Bool { presentationOrigin?.visibility == "activity" }
-  var activityGroup: String {
-    switch presentationOrigin?.kind {
+  func isInternalActivity(origin: MessageOrigin?) -> Bool { origin?.visibility == "activity" }
+  var isInternalActivity: Bool { isInternalActivity(origin: presentationOrigin) }
+  func activityGroup(origin: MessageOrigin?) -> String {
+    switch origin?.kind {
     case "agent": return "Bot messages"
     case "scheduled": return "Scheduled jobs"
     case "subagent": return "Subagents"
@@ -125,9 +129,14 @@ struct Message: Codable, Identifiable, Equatable {
     default: return "Tool calls"
     }
   }
-  var isConversationVisible: Bool {
-    !isInternalActivity && role != "tool" && (role != "assistant" || isAgentExchange || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(files?.isEmpty ?? true))
+  var activityGroup: String { activityGroup(origin: presentationOrigin) }
+  func isConversationVisible(origin: MessageOrigin?) -> Bool {
+    !isInternalActivity(origin: origin) && role != "tool"
+      && (role != "assistant" || isAgentExchange(origin: origin)
+        || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        || !(files?.isEmpty ?? true))
   }
+  var isConversationVisible: Bool { isConversationVisible(origin: presentationOrigin) }
   var agentEnvelope: (name: String, body: String, handle: String?)? {
     guard role == "user", sender == nil else { return nil }
     guard text.hasPrefix("Message from ") || text.hasPrefix("[Message from agent "),
@@ -141,7 +150,8 @@ struct Message: Codable, Identifiable, Equatable {
   }
   /// As the web's `isAgentExchange`: any message whose origin is another assistant, including an
   /// incoming "Message from" envelope and an outgoing `message_bot` / `message_agent` call.
-  var isAgentExchange: Bool { presentationOrigin?.kind == "agent" }
+  func isAgentExchange(origin: MessageOrigin?) -> Bool { origin?.kind == "agent" }
+  var isAgentExchange: Bool { isAgentExchange(origin: presentationOrigin) }
   /// A reply renders as Markdown: the assistant's, and a scheduled delivery.
   var isReply: Bool { role == "assistant" || presentationOrigin?.kind == "scheduled" }
   var isToolActivity: Bool { role == "tool" || (toolCall != nil && text.isEmpty) }

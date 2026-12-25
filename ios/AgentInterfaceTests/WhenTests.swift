@@ -46,4 +46,28 @@ final class WhenTests: XCTestCase {
     XCTAssertEqual(list(at(2, 9)), "Oct 2")
     XCTAssertEqual(list(at(2, 9, year: 2025)), "Oct 2, 2025")
   }
+
+  func testServerDateParseCachesSuccessesAndResetsPastCapacity() throws {
+    ServerDate.clearCache()
+    defer { ServerDate.clearCache() }
+
+    let fractional = try XCTUnwrap(ServerDate.parse("2026-10-16T21:00:00.250Z"))
+    let whole = try XCTUnwrap(ServerDate.parse("2026-10-16T21:00:00Z"))
+    XCTAssertEqual(fractional.timeIntervalSince(whole), 0.25, accuracy: 0.0001)
+    XCTAssertEqual(ServerDate.cacheCount, 2)
+
+    XCTAssertNil(ServerDate.parse("not-a-timestamp"))
+    XCTAssertEqual(ServerDate.cacheCount, 2, "Invalid timestamps are never cached")
+
+    XCTAssertEqual(ServerDate.parse("2026-10-16T21:00:00.250Z"), fractional)
+    XCTAssertEqual(ServerDate.parse("2026-10-16T21:00:00Z"), whole)
+    XCTAssertEqual(ServerDate.cacheCount, 2)
+
+    let origin = Date(timeIntervalSince1970: 1_700_000_000)
+    for step in 0..<(ServerDate.cacheCapacity + 5) {
+      XCTAssertNotNil(ServerDate.parse(ServerDate.string(origin.addingTimeInterval(Double(step)))))
+    }
+    XCTAssertLessThanOrEqual(ServerDate.cacheCount, ServerDate.cacheCapacity)
+    XCTAssertLessThan(ServerDate.cacheCount, 20, "Cache clears when passing capacity instead of growing unbounded")
+  }
 }

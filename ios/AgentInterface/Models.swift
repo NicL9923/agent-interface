@@ -590,7 +590,22 @@ enum ServerDate {
     return formatter
   }()
   nonisolated(unsafe) private static let whole = ISO8601DateFormatter()
-  static func parse(_ value: String) -> Date? { fractional.date(from: value) ?? whole.date(from: value) }
+  static let cacheCapacity = 4_000
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var cache: [String: Date] = [:]
+
+  static var cacheCount: Int { lock.withLock { cache.count } }
+  static func clearCache() { lock.withLock { cache.removeAll() } }
+
+  static func parse(_ value: String) -> Date? {
+    if let cached = lock.withLock({ cache[value] }) { return cached }
+    guard let parsed = fractional.date(from: value) ?? whole.date(from: value) else { return nil }
+    lock.withLock {
+      if cache.count >= cacheCapacity { cache.removeAll(keepingCapacity: true) }
+      cache[value] = parsed
+    }
+    return parsed
+  }
   static func string(_ date: Date) -> String { fractional.string(from: date) }
 }
 

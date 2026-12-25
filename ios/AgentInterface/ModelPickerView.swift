@@ -57,6 +57,8 @@ struct ModelCatalogSections: View {
   @State private var expanded: Set<String> = []
   /// Providers whose older models "Show more" revealed, until the catalog opens again.
   @State private var olderExpanded: Set<String> = []
+  /// Precomputed older model IDs per provider section, updated once when the catalog applies.
+  @State private var olderByProvider: [String: Set<String>] = [:]
   @State private var activeProvider = "all"
   @State private var search = ""
   @State private var catalogLoad = CatalogLoadTracker()
@@ -76,7 +78,7 @@ struct ModelCatalogSections: View {
   var body: some View {
     // Filtered once per render: each provider's matches, the visible sections and the favorites.
     let shown = ModelCatalogFilter(providers: providers, query: query, filter: effectiveFilter, favorites: favorites,
-      currentHarness: currentHarness, selection: selection)
+      currentHarness: currentHarness, selection: selection, olderByProvider: olderByProvider)
     Section {
       HStack {
         Image(systemName: "magnifyingglass").foregroundStyle(Palette.muted).accessibilityHidden(true)
@@ -141,7 +143,7 @@ struct ModelCatalogSections: View {
               Text(provider.connection?.reason ?? provider.warning ?? "Connect \(Harness.label(harness)) to use these models.")
                 .font(.footnote).foregroundStyle(Palette.muted)
               Button("Connect \(Harness.label(harness))") { onConnect?(harness) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.accentProminent)
             }.padding(.vertical, 4)
           } else if let warning = provider.warning {
             Text(warning).font(.footnote).foregroundStyle(Palette.muted)
@@ -183,7 +185,7 @@ struct ModelCatalogSections: View {
           Button("Retry loading models") { Task { await load(refresh: true) } }
           if let onConnect {
             Button("Connect Codex or Claude") { onConnect("codex") }
-              .buttonStyle(.borderedProminent)
+              .buttonStyle(.accentProminent)
           }
         }
       }
@@ -231,7 +233,7 @@ struct ModelCatalogSections: View {
         Text(title).font(.footnote.weight(selected ? .semibold : .regular))
       }
       .padding(.horizontal, 12).padding(.vertical, 6)
-      .foregroundStyle(selected ? .white : .primary)
+      .foregroundStyle(selected ? Palette.onAccent : .primary)
       .background(Capsule().fill(selected ? Palette.accent : Color.clear))
       .overlay(Capsule().stroke(selected ? Palette.accent : Palette.line, lineWidth: 1))
       // The pill stays compact; the touch target around it is the full 44 points.
@@ -303,10 +305,12 @@ struct ModelCatalogSections: View {
   }
   private func applyCatalog(_ catalog: ModelCatalog) {
     providers = catalog.providers
+    let older = Dictionary(catalog.providers.map { ($0.sectionKey, ModelLineage.older(in: $0.models)) }, uniquingKeysWith: { _, latest in latest })
+    olderByProvider = older
     if let selected = providers.first(where: { $0.matches(selection, fallbackHarness: currentHarness) }) {
       expanded.insert(selected.sectionKey)
       // A saved model that is itself older opens its provider's older models, so it is seen among its family.
-      if ModelPickerRules.olderStartsExpanded(models: selected.models, selectedModel: selection.model) {
+      if ModelPickerRules.olderStartsExpanded(older: older[selected.sectionKey] ?? [], selectedModel: selection.model) {
         olderExpanded.insert(selected.sectionKey)
       }
     }
@@ -834,7 +838,7 @@ struct ProviderAccountsView: View {
         Button(ProviderUpdateRules.updateButtonLabel(for: method, updating: updating)) {
           Task { await updateProviderCli(method) }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.accentProminent)
         .font(.footnote)
         .disabled(updating || busyId != nil)
         .accessibilityIdentifier("updateProviderCli.\(method.harness)")
@@ -872,7 +876,7 @@ struct ProviderAccountsView: View {
           {
             Button("Sign in") {
               connectTarget = ProviderConnectTarget(harness: harness, existingAccount: account)
-            }.buttonStyle(.borderedProminent).disabled(anyBusy)
+            }.buttonStyle(.accentProminent).disabled(anyBusy)
           }
           if account.source == "cli_login" && account.useHostHome != true && account.state == "connected" {
             Button(busy ? "Signing out…" : "Sign out") { Task { await signOut(account) } }
@@ -1424,11 +1428,14 @@ struct ModelCatalogFilter {
   private var matches: [String: [ModelInfo]] = [:]
   /// Each provider's models that never fold: its favorites and the selected model.
   private var pinned: [String: Set<String>] = [:]
+  /// Precomputed older model IDs per provider section, when supplied by the catalog owner.
+  private var olderByProvider: [String: Set<String>]?
   /// Whether a search is narrowing the catalog, which lists every match flat, with nothing folded.
   private(set) var searching = false
 
   init(providers: [ModelProviderInfo], query: String, filter: String, favorites: [ModelChoice], currentHarness: String?,
-    selection: ModelChoice? = nil) {
+    selection: ModelChoice? = nil, olderByProvider: [String: Set<String>]? = nil) {
+    self.olderByProvider = olderByProvider
     let terms = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     searching = !terms.isEmpty
     for provider in providers {
@@ -1453,8 +1460,13 @@ struct ModelCatalogFilter {
   func models(_ provider: ModelProviderInfo) -> [ModelInfo] { matches[provider.sectionKey] ?? provider.models }
   /// The provider's rows with its older models folded behind "Show more", as the web picker lists them.
   func fold(_ provider: ModelProviderInfo, expanded: Bool) -> ModelFold {
-    ModelFold(models: models(provider), older: ModelLineage.older(in: provider.models), pinned: pinned[provider.sectionKey] ?? [],
-      searching: searching, expanded: expanded)
+    if searching {
+      return ModelFold(models: models(provider), older: [], pinned: pinned[provider.sectionKey] ?? [],
+        searching: true, expanded: expanded)
+    }
+    let older = olderByProvider?[provider.sectionKey] ?? ModelLineage.older(in: provider.models)
+    return ModelFold(models: models(provider), older: older, pinned: pinned[provider.sectionKey] ?? [],
+      searching: false, expanded: expanded)
   }
 
   static func filtered(_ provider: ModelProviderInfo, terms: [String]) -> [ModelInfo] {
@@ -1555,8 +1567,11 @@ private extension Character {
 enum ModelPickerRules {
   static let favoriteLimit = 100
   /// A saved model that is older opens its provider's older models when the catalog loads.
+  static func olderStartsExpanded(older: Set<String>, selectedModel: String) -> Bool {
+    !selectedModel.isEmpty && older.contains(selectedModel)
+  }
   static func olderStartsExpanded(models: [ModelInfo], selectedModel: String) -> Bool {
-    !selectedModel.isEmpty && ModelLineage.older(in: models).contains(selectedModel)
+    olderStartsExpanded(older: ModelLineage.older(in: models), selectedModel: selectedModel)
   }
   static let noModelsForProvider = "No models reported. Check this provider's connection."
   static let noModelsReported = "No connected models were reported. Connect Codex, Claude, or another provider, then retry."

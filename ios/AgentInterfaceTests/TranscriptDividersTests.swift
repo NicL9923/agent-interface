@@ -102,4 +102,24 @@ final class TranscriptDividersTests: XCTestCase {
     clock.tick()
     XCTAssertEqual(clock.dayKey, "2026-11-11")
   }
+
+  func testPlanThreeHundredTurnsPerformance() {
+    let base = Date(timeIntervalSince1970: 1_781_510_400)
+    let turns = (0..<300).map { i -> ConversationTurn in
+      let ts = ServerDate.string(base.addingTimeInterval(Double(i * 3600)))
+      return turn("u-\(i)", at: ts, extraIds: ["a-\(i)"])
+    }
+    let anchor = TranscriptUnreadAnchor(readAt: ServerDate.string(base.addingTimeInterval(150 * 3600)))
+    let now = base.addingTimeInterval(305 * 3600)
+    let iterations = 50
+    let t0 = CFAbsoluteTimeGetCurrent()
+    var count = 0
+    for _ in 0..<iterations {
+      let plan = TranscriptDividers.plan(turns: turns, unreadAnchor: anchor, now: now, calendar: utcCalendar, locale: Locale(identifier: "en_US"))
+      count += plan.days.compactMap { $0 }.count + (plan.unreadIndex ?? 0)
+    }
+    let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+    print(String(format: "PERF_TRANSCRIPT_DIVIDERS_300 total_ms=%.3f per_iter_ms=%.4f checksum=%d", elapsedMs, elapsedMs / Double(iterations), count))
+    XCTAssertGreaterThan(count, 0)
+  }
 }

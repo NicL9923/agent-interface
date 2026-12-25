@@ -241,12 +241,21 @@ import XCTest
     }
     XCTAssertEqual(value.conversation?.messages.last?.text, "Howdy there, partner")
     XCTAssertEqual(words["conversation"], 3)
-    for narrow in ["waitingPlaceholder", "pendingDecisionCount", "lastVisibleMessageId", "replyFiles", "draftRevisions"] {
+    for narrow in [
+      "waitingPlaceholder", "pendingDecisionCount", "lastVisibleMessageId", "replyFiles", "draftRevisions",
+      "hasConversation", "conversationBotId", "earlierCount", "conversationSessionId", "lastMessageId",
+      "transcriptIsEmpty", "transcriptMessageCount", "attention", "confirmations",
+    ] {
       XCTAssertNil(words[narrow], "\(narrow) changed for words alone")
     }
     XCTAssertEqual(value.waitingPlaceholder, placeholder)
     XCTAssertEqual(value.pendingDecisionCount, decisions)
     XCTAssertEqual(value.lastVisibleMessageId, last)
+    XCTAssertTrue(value.hasConversation)
+    XCTAssertEqual(value.conversationBotId, "bot")
+    XCTAssertEqual(value.lastMessageId, "run-one-inflight")
+    XCTAssertFalse(value.transcriptIsEmpty)
+    XCTAssertEqual(value.transcriptMessageCount, value.transcript?.messages.count)
   }
 
   func testStreamedWordsGatherIntoOneRenderAndAnythingElseShowsThemAtOnce() async throws {

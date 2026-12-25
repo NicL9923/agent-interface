@@ -28,15 +28,58 @@ extension ConversationView {
     readSaveTask = store.markReadSoon(place)
   }
 
-  /// The tool the working avatar can hold, as the web picks it: the latest running call while connected.
-  /// Beside it, the running turn's tool-step tape, the current tool's receipt and, in Advanced
-  /// presentation, the latest line of reasoning. A failed turn offers Retry here.
-  func liveActivity(_ proxy: ScrollViewProxy) -> some View {
+  /// Expands the latest turn's work disclosure (and matching tool call if present) and scrolls it into view.
+  func inspectToolCall(_ callId: String, proxy: ScrollViewProxy) {
+    var target: (turn: ConversationTurn, groups: [CoordinationGroup])?
+    for turn in store.turns.reversed() {
+      let presentation = TurnPresentation(turn: turn, advanced: advanced)
+      if !presentation.groups.isEmpty || (advanced && !presentation.reasoning.isEmpty) {
+        target = (turn, presentation.groups)
+        break
+      }
+    }
+    guard let turn = target?.turn ?? store.turns.last else { return }
+    let groups = target?.groups ?? []
+    let hasCallInTurn = groups.contains { group in
+      group.messages.contains { $0.toolCall?.id == callId }
+    }
+    inspectedToolCall = InspectedToolCall(turnId: turn.id, callId: callId)
+    let targetId = hasCallInTurn ? "tool-call-\(callId)" : "turn-work-\(turn.id)"
+    jumpToLatestTask?.cancel(); jumpToLatestTask = nil
+    scroll.startReading()
+    Task { @MainActor in
+      proxy.scrollTo(turn.id, anchor: .center)
+      await Task.yield()
+      if reduceMotion {
+        proxy.scrollTo(targetId, anchor: .center)
+      } else {
+        withAnimation(.easeOut(duration: 0.3)) {
+          proxy.scrollTo(targetId, anchor: .center)
+        }
+      }
+    }
+  }
+
+  var composer: some View {
+    ComposerView(bot: bot, focused: $composerFocused) { latestTrigger += 1 }
+  }
+}
+
+/// The running turn's live activity row. Reads `store.turns` and `store.conversation` inside its
+/// own view so streamed patches do not re-evaluate `ConversationView.body`.
+struct LiveActivityRow: View {
+  var bot: Bot
+  var advanced: Bool
+  var inspect: (String) -> Void
+  var focusComposer: () -> Void
+  @Environment(AppStore.self) private var store
+
+  var body: some View {
     let live = LiveWork(turn: store.turns.last, toolCalls: store.conversation?.toolCalls)
     let working = [.thinking, .working].contains(store.activity)
     let recovering = store.activity == .failed || store.activity == .interrupted
     let turnCalls = working && store.activity != .disconnected ? (store.conversation?.toolCalls ?? []) : []
-    return HStack(alignment: recovering ? .top : .center, spacing: 12) {
+    HStack(alignment: recovering ? .top : .center, spacing: 12) {
       AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: store.activity == .blocked ? .idle : store.activity, size: 52, name: bot.name, botId: bot.id,
         prop: store.activity != .disconnected ? AvatarProp.from(toolCalls: store.conversation?.toolCalls) : nil)
       VStack(alignment: .leading, spacing: 4) {
@@ -60,7 +103,7 @@ extension ConversationView {
         }
         if working && !turnCalls.isEmpty {
           WorkTapeView(calls: turnCalls) { callId in
-            inspectToolCall(callId, proxy: proxy)
+            inspect(callId)
           }
         }
         if working, let receipt = live.receipt {
@@ -85,39 +128,15 @@ extension ConversationView {
     }.padding(.vertical, 8).accessibilityElement(children: .contain).accessibilityIdentifier("liveActivity")
   }
 
-  /// Expands the latest turn's work disclosure (and matching tool call if present) and scrolls it into view.
-  func inspectToolCall(_ callId: String, proxy: ScrollViewProxy) {
-    let targetTurn = store.turns.last(where: { !$0.intermediateGroups.isEmpty || (advanced && !$0.reasoning.isEmpty) }) ?? store.turns.last
-    guard let turn = targetTurn else { return }
-    let hasCallInTurn = turn.intermediateGroups.contains { group in
-      group.messages.contains { $0.toolCall?.id == callId }
-    }
-    inspectedToolCall = InspectedToolCall(turnId: turn.id, callId: callId)
-    let targetId = hasCallInTurn ? "tool-call-\(callId)" : "turn-work-\(turn.id)"
-    jumpToLatestTask?.cancel(); jumpToLatestTask = nil
-    scroll.startReading()
-    Task { @MainActor in
-      proxy.scrollTo(turn.id, anchor: .center)
-      await Task.yield()
-      if reduceMotion {
-        proxy.scrollTo(targetId, anchor: .center)
-      } else {
-        withAnimation(.easeOut(duration: 0.3)) {
-          proxy.scrollTo(targetId, anchor: .center)
-        }
-      }
-    }
-  }
-
   /// A retry the runtime refused, which stays refused: the reason, and the message back in the composer.
-  @ViewBuilder func refusedRetry(_ refusal: AppStore.RetryRefusal) -> some View {
+  @ViewBuilder private func refusedRetry(_ refusal: AppStore.RetryRefusal) -> some View {
     Text(refusal.text).font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4).accessibilityIdentifier("retryRefused")
     Button("Put my message in the message box") {
       guard let left = store.putRetriedMessageInDraft(refusal.message) else {
         AccessibilityNotification.Announcement("Your message is still sending. Try again once it has gone.").post()
         return
       }
-      composerFocused = true
+      focusComposer()
       AccessibilityNotification.Announcement(left > 0
         ? "Your message is in the message box, without \(left) of its files: a message can carry only \(UploadRules.maxAttachments)."
         : "Your message is in the message box.").post()
@@ -127,7 +146,7 @@ extension ConversationView {
   }
 
   /// Retry for a failed turn, and while its outcome is unknown, what is being done about it.
-  @ViewBuilder func retryControls(_ offer: AppStore.RetryOffer) -> some View {
+  @ViewBuilder private func retryControls(_ offer: AppStore.RetryOffer) -> some View {
     if offer.checking {
       Text(offer.resendable ? "Checking whether the retry arrived… Retry sends the same request again, so it can't run twice." : RetryTurn.unconfirmedNotice)
         .font(.subheadline).foregroundStyle(Palette.muted).padding(.top, 4).accessibilityIdentifier("retryChecking")
@@ -146,32 +165,38 @@ extension ConversationView {
         : "Sends your last message again. Your draft stays as it is.")
       .accessibilityIdentifier("retryTurn")
   }
+}
 
-  /// The watch-only desktop view docked above the composer while the turn's tools use the computer.
-  /// Dismissing collapses it to a compact restore pill for the remainder of the turn.
-  @ViewBuilder var computerPeek: some View {
-    switch computerPeekPresence {
-    case .peek:
-      let turn = store.turns.last?.id
-      ComputerPeekView(name: bot.name, open: { store.openComputer = ComputerOpening(take: false) }, dismiss: { peekDismissedTurn = turn })
-        .transition(reduceMotion ? .identity : .opacity)
-    case .restore:
-      ComputerPeekRestorePill(label: "Show live desktop", systemImage: "desktopcomputer", identifier: "computerPeekRestore") {
-        peekDismissedTurn = nil
-      }.transition(reduceMotion ? .identity : .opacity)
-    case .hidden:
-      EmptyView()
-    }
-  }
+/// The watch-only desktop view docked above the composer while the turn's tools use the computer.
+/// Reads `store.conversation?.toolCalls` and `store.turns.last` here rather than in `ConversationView`.
+struct ComputerPeekOverlay: View {
+  var botName: String
+  @Binding var dismissedTurn: String?
+  @Environment(AppStore.self) private var store
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  /// Which of the peek or its restore pill shows, the value their appearance animates on.
-  var computerPeekPresence: ComputerPeekRules.Presence {
+  private var presence: ComputerPeekRules.Presence {
     ComputerPeekRules.presence(selected: true, computerOpen: store.openComputer != nil, active: store.activity.active,
-      toolNames: store.conversation?.toolCalls?.map(\.name) ?? [], turn: store.turns.last?.id, dismissedTurn: peekDismissedTurn)
+      toolNames: store.conversation?.toolCalls?.map(\.name) ?? [], turn: store.turns.last?.id, dismissedTurn: dismissedTurn)
   }
 
-  var composer: some View {
-    ComposerView(bot: bot, focused: $composerFocused) { latestTrigger += 1 }
+  var body: some View {
+    let current = presence
+    Group {
+      switch current {
+      case .peek:
+        let turn = store.turns.last?.id
+        ComputerPeekView(name: botName, open: { store.openComputer = ComputerOpening(take: false) }, dismiss: { dismissedTurn = turn })
+          .transition(reduceMotion ? .identity : .opacity)
+      case .restore:
+        ComputerPeekRestorePill(label: "Show live desktop", systemImage: "desktopcomputer", identifier: "computerPeekRestore") {
+          dismissedTurn = nil
+        }.transition(reduceMotion ? .identity : .opacity)
+      case .hidden:
+        EmptyView()
+      }
+    }
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: current)
   }
 }
 
@@ -180,11 +205,17 @@ extension ConversationView {
 struct LiveWork: Equatable {
   var receipt: String?
   var reasoning: String?
-  @MainActor init(turn: ConversationTurn?, toolCalls: [ToolCall]?) {
-    let calls = (turn?.activityGroups.flatMap(\.messages).compactMap(\.toolCall) ?? []) + (toolCalls ?? [])
+  @MainActor init(groups: [CoordinationGroup], reasoning: [String], toolCalls: [ToolCall]?) {
+    let calls = groups.flatMap(\.messages).compactMap(\.toolCall) + (toolCalls ?? [])
     receipt = calls.last { $0.status == "running" }.map { "\(ActionReceiptView(call: $0).label) · \($0.name)" }
-    reasoning = turn?.reasoning.last.flatMap { part in
+    self.reasoning = reasoning.last.flatMap { part in
       part.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
     }
+  }
+  @MainActor init(presentation: TurnPresentation?, toolCalls: [ToolCall]?) {
+    self.init(groups: presentation?.activityGroups ?? [], reasoning: presentation?.reasoning ?? [], toolCalls: toolCalls)
+  }
+  @MainActor init(turn: ConversationTurn?, toolCalls: [ToolCall]?) {
+    self.init(presentation: turn.map { TurnPresentation(turn: $0, advanced: false) }, toolCalls: toolCalls)
   }
 }

@@ -174,6 +174,13 @@ import XCTest
     XCTAssertTrue(WhenText.ticks(now.addingTimeInterval(2 * 86_400), now: now), "A future time counts down too")
     XCTAssertFalse(WhenText.ticks(now.addingTimeInterval(-WhenText.tickingWindow - 60), now: now))
     XCTAssertFalse(WhenText.ticks(now.addingTimeInterval(WhenText.tickingWindow + 60), now: now))
+    let fromDate = WhenText(date: now)
+    XCTAssertEqual(fromDate.date, now)
+    XCTAssertTrue(WhenText.ticks(fromDate.date!, now: now))
+    let fromString = WhenText(value: ServerDate.string(now))
+    XCTAssertNotNil(fromString.date)
+    XCTAssertEqual(fromString.date!.timeIntervalSince1970, now.timeIntervalSince1970, accuracy: 0.001)
+    XCTAssertNil(WhenText(value: "not-a-date").date)
   }
 
   func testATimeBeyondTheWindowKeepsItsWordsAsDaysPass() {
@@ -215,6 +222,99 @@ import XCTest
     XCTAssertEqual(Haptic.stopped.feedback, .impact(flexibility: .rigid, intensity: 0.7))
     XCTAssertNotEqual(Haptic.stopped.feedback, Haptic.sent.feedback)
     XCTAssertNotEqual(Haptic.stopped.feedback, Haptic.failed.feedback)
+  }
+
+  func testMotionPausedStopsAvatarTimelineAndMorphsUnderSheets() {
+    XCTAssertFalse(AvatarMotion.timelinePaused(.working, reduceMotion: false, visible: true, active: true, settling: false, motionPaused: false))
+    XCTAssertTrue(AvatarMotion.timelinePaused(.working, reduceMotion: false, visible: true, active: true, settling: false, motionPaused: true))
+    XCTAssertTrue(AvatarMotion.timelinePaused(.idle, reduceMotion: false, visible: true, active: true, settling: true, motionPaused: true))
+    XCTAssertTrue(AvatarView.animatesChange(state: .idle, reduceMotion: false, visible: true, active: true, motionPaused: false))
+    XCTAssertFalse(AvatarView.animatesChange(state: .idle, reduceMotion: false, visible: true, active: true, motionPaused: true))
+  }
+
+  func testDraftAttachmentChipDecodesAtThumbnailSize() {
+    let file = FileRef(id: "photo-1", name: "barn.jpg", mime: "image/jpeg", size: 420_000)
+    let image = DraftAttachmentChip.thumbnailImage(for: file)
+    XCTAssertEqual(image.maxPixelSize, AuthenticatedImage.pixelSize(forPoints: 40))
+    XCTAssertLessThan(image.maxPixelSize, AuthenticatedImage.maxPixelSize)
+    let key = AuthenticatedImage.cacheKey(image.path, scope: "acct", maxPixelSize: image.maxPixelSize)
+    XCTAssertEqual(key, "acct:/api/files/photo-1@120")
+  }
+
+  func testTurnPresentationMatchesTurnDerivationsAndHandlesDuplicateMessageIds() {
+    let incoming = Message(id: "in", role: "user", text: "Message from Planner: Check the gate")
+    let reply = Message(id: "reply", role: "assistant", text: "The gate is shut",
+      toolCall: ToolCall(id: "read-1", name: "read_file", status: "completed"),
+      origin: MessageOrigin(kind: "agent", visibility: "activity", name: "Planner"))
+    let narration = Message(id: "narr", role: "assistant", text: "Passing that along.",
+      toolCall: ToolCall(id: "handoff-1", name: "message_agent", arguments: #"{"target":"Planner","message":"Done"}"#, status: "completed"))
+    let subagent = Message(id: "sub", role: "tool", text: "", toolName: "delegate_task",
+      toolCall: ToolCall(id: "sub-1", name: "delegate_task", status: "completed"))
+    let reasoningOnly = ConversationTurn(id: "p", messages: [
+      Message(id: "p", role: "user", text: "Think"),
+      Message(id: "r", role: "assistant", text: "Answer", reasoning: "Step by step"),
+    ])
+    let mixed = Conversation(botId: "b", messages: [incoming, reply, narration, subagent], activity: Activity(state: .idle), files: []).presentationTurns[0]
+    let mixedSimple = TurnPresentation(turn: mixed, advanced: false)
+    XCTAssertEqual(mixedSimple.visible.map(\.id), ["in", "reply", "narr", "agent-call:narr"])
+    XCTAssertEqual(mixedSimple.rows.map(\.id), ["exchange-in", "message-narr", "exchange-agent-call:narr", "work"])
+    XCTAssertEqual(mixedSimple.groups.map(\.id), ["Tool calls", "Subagents"])
+    XCTAssertEqual(mixedSimple.summary.detail, "1 tool call, 1 subagent")
+
+    let reasoningSimple = TurnPresentation(turn: reasoningOnly, advanced: false)
+    XCTAssertEqual(reasoningSimple.rows.map(\.id), ["message-p", "message-r"])
+    XCTAssertEqual(reasoningSimple.reasoning, ["Step by step"])
+    XCTAssertEqual(reasoningSimple.summary.label(live: false), "Reasoning")
+    let reasoningAdv = TurnPresentation(turn: reasoningOnly, advanced: true)
+    XCTAssertEqual(reasoningAdv.rows.map(\.id), ["message-p", "work", "message-r"])
+
+    for turn in [mixed, reasoningOnly] {
+      for advanced in [false, true] {
+        let p = TurnPresentation(turn: turn, advanced: advanced)
+        XCTAssertEqual(p.visible, turn.displayMessages.filter { $0.isConversationVisible || $0.isAgentExchange })
+        XCTAssertEqual(p.rows, turn.transcriptRows(advanced: advanced))
+        XCTAssertEqual(p.groups, turn.intermediateGroups)
+        XCTAssertEqual(p.reasoning, turn.reasoning)
+        XCTAssertEqual(p.summary, WorkSummary(turn))
+        XCTAssertEqual(p.threads, turn.t3Threads)
+      }
+    }
+    // Duplicate message IDs from the server must not trap when building transcript rows.
+    let duplicate = ConversationTurn(id: "dup", messages: [
+      Message(id: "same", role: "user", text: "First"),
+      Message(id: "same", role: "assistant", text: "Second"),
+    ])
+    let dupPresentation = TurnPresentation(turn: duplicate, advanced: false)
+    XCTAssertEqual(dupPresentation.rows.count, 2)
+  }
+
+  func testTurnPresentationFortyToolTurnPerformance() {
+    let base = Date(timeIntervalSince1970: 1_781_510_400)
+    var messages: [Message] = [
+      Message(id: "u-0", role: "user", text: "Check every sensor on the ranch", createdAt: ServerDate.string(base)),
+    ]
+    for i in 0..<40 {
+      let start = ServerDate.string(base.addingTimeInterval(Double(i * 2 + 1)))
+      let end = ServerDate.string(base.addingTimeInterval(Double(i * 2 + 2)))
+      let call = ToolCall(id: "call-\(i)", name: "sensor_read_\(i)", arguments: "{\"id\":\(i)}", status: "completed",
+        result: "ok", startedAt: start, completedAt: end)
+      messages.append(Message(id: "tool-\(i)", role: "tool", text: "Sensor \(i) ok", createdAt: end, toolName: call.name, toolCall: call))
+    }
+    messages.append(Message(id: "reply-inflight", role: "assistant", text: "All 40 sensors report nominal readings.",
+      createdAt: ServerDate.string(base.addingTimeInterval(90)), reasoning: "Checked all sensors in order."))
+    let turn = ConversationTurn(id: "u-0", messages: messages, replyStart: "reply-inflight")
+
+    let iterations = 200
+    let t0 = CFAbsoluteTimeGetCurrent()
+    var count = 0
+    for _ in 0..<iterations {
+      let p = TurnPresentation(turn: turn, advanced: false)
+      let live = LiveWork(presentation: p, toolCalls: nil)
+      count += p.visible.count + p.rows.count + p.groups.count + p.threads.count + p.summary.counts.count + (live.receipt == nil ? 0 : 1)
+    }
+    let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+    print(String(format: "PERF_TURN_PRESENTATION_40 total_ms=%.3f per_iter_ms=%.4f checksum=%d", elapsedMs, elapsedMs / Double(iterations), count))
+    XCTAssertGreaterThan(count, 0)
   }
 }
 
