@@ -98,28 +98,31 @@ function LearningProposalCard({
   onOpenMemory?: () => void;
   onError: (message: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const review = useAction();
+  const busy = review.busy;
   const [expanded, setExpanded] = useState(false);
   const fullText = item.revision.next.text;
   const previousText = item.revision.previous?.text ?? "";
   const needsExpand = fullText.length > 260 || Boolean(previousText);
-  async function decide(action: "approve" | "reject") {
-    if (busy) return;
-    setBusy(true);
-    onError("");
-    try {
-      await request(
-        action === "approve"
-          ? "POST /bots/:id/learning/proposals/:revisionId/approve"
-          : "POST /bots/:id/learning/proposals/:revisionId/reject",
-        { params: { id: item.botId, revisionId: item.revision.id } },
-      );
-      onDone();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Could not review proposal.");
-    } finally {
-      setBusy(false);
-    }
+  function decide(action: "approve" | "reject") {
+    void review.run(
+      async () => {
+        onError("");
+        await request(
+          action === "approve"
+            ? "POST /bots/:id/learning/proposals/:revisionId/approve"
+            : "POST /bots/:id/learning/proposals/:revisionId/reject",
+          { params: { id: item.botId, revisionId: item.revision.id } },
+        );
+      },
+      {
+        onSuccess: onDone,
+        onError: (err) => {
+          onError(err instanceof Error ? err.message : "Could not review proposal.");
+          return null;
+        },
+      },
+    );
   }
   return (
     <article className={TODAY_TRIAGE_CARD_CLASS}>
@@ -145,10 +148,10 @@ function LearningProposalCard({
         {!expanded && fullText.length > 260 ? "…" : ""}
       </p>
       <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-        <Button className="primary" disabled={busy} onClick={() => void decide("approve")}>
+        <Button className="primary" disabled={busy} onClick={() => decide("approve")}>
           Approve
         </Button>
-        <Button disabled={busy} onClick={() => void decide("reject")}>
+        <Button disabled={busy} onClick={() => decide("reject")}>
           Reject
         </Button>
         {needsExpand && (
@@ -825,7 +828,8 @@ export function TodayPanel({
   const [taskBotId, setTaskBotId] = useState(
     () => bootstrap.preferences.mainBotId || bootstrap.bots[0]?.id || "",
   );
-  const [creatingTask, setCreatingTask] = useState(false);
+  const createTask = useAction();
+  const creatingTask = createTask.busy;
   const [waiting, setWaiting] = useState(false);
   const openAt = (botId: string, messageId?: string) => {
     if (messageId && onOpenMessage) onOpenMessage(botId, messageId);
@@ -1013,7 +1017,7 @@ export function TodayPanel({
 
   const pendingTaskRequest = useRef<{ key: string; requestId: string } | null>(null);
 
-  async function submitNewTask(event: React.FormEvent) {
+  function submitNewTask(event: React.FormEvent) {
     event.preventDefault();
     const target = assigned?.id;
     const title = taskTitle.trim();
@@ -1024,28 +1028,32 @@ export function TodayPanel({
       pendingTaskRequest.current = { key, requestId: crypto.randomUUID() };
     }
     const { requestId } = pendingTaskRequest.current;
-    setCreatingTask(true);
-    setTriageError("");
-    try {
-      await request("POST /tasks", {
-        body: {
-          requestId,
-          botId: target,
-          title,
-          ...(notes ? { notes } : {}),
-          notify: true,
+    void createTask.run(
+      async ({ current }) => {
+        setTriageError("");
+        await request("POST /tasks", {
+          body: {
+            requestId,
+            botId: target,
+            title,
+            ...(notes ? { notes } : {}),
+            notify: true,
+          },
+        });
+        if (!current()) return;
+        pendingTaskRequest.current = null;
+        setTaskTitle("");
+        setTaskNotes("");
+        setAddingTask(false);
+        await today.reload();
+      },
+      {
+        onError: (err) => {
+          setTriageError(err instanceof Error ? err.message : "Could not create task.");
+          return null;
         },
-      });
-      pendingTaskRequest.current = null;
-      setTaskTitle("");
-      setTaskNotes("");
-      setAddingTask(false);
-      await today.reload();
-    } catch (err) {
-      setTriageError(err instanceof Error ? err.message : "Could not create task.");
-    } finally {
-      setCreatingTask(false);
-    }
+      },
+    );
   }
 
   const attentionRow = (item: TodayItem) => {
@@ -1304,7 +1312,7 @@ export function TodayPanel({
                   {addingTask && (
                     <form
                       className="today-task-form mb-3 grid gap-2 rounded-[14px] border border-line bg-raised px-3.5 py-3"
-                      onSubmit={(event) => void submitNewTask(event)}
+                      onSubmit={submitNewTask}
                     >
                       <Input
                         aria-label="Task title"
