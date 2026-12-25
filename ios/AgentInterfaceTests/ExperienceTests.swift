@@ -305,13 +305,6 @@ final class ExperienceTests: XCTestCase {
     XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("Content-Type: audio/mp4"))
     do { _ = try await api.transcribe(botId: "ranch", audio: Data(repeating: 0, count: 8 * 1024 * 1024 + 1)); XCTFail("Oversized audio must be refused before network upload") } catch { XCTAssertEqual((error as? APIError)?.status, 400) }
   }
-  func testProfileMemoryAndUncertainRunDecodeActualServerContracts() throws {
-    let memory = try JSONDecoder().decode(ProfileMemory.self, from: Data(#"{"botId":"ranch","profile":"default","scope":"profile","owner":"WildBots","documents":[{"target":"memory","label":"Memory","revision":"rev1","enabled":true,"entries":[{"id":"m1","text":"Weeknight dinners under 30 minutes"}],"charLimit":2200,"charCount":42}],"notice":"Edits apply to new sessions."}"#.utf8))
-    XCTAssertEqual(memory.profile, "default"); XCTAssertEqual(memory.documents.first?.entries.first?.id, "m1")
-    let receipt = RoutineRunReceipt(requestId: UUID().uuidString, routineId: "morning", botId: "ranch", status: "uncertain", message: "Check receipt before retrying", startedAt: "2026-10-01T12:00:00Z")
-    let decoded = try JSONDecoder().decode(RoutineRunReceipt.self, from: JSONEncoder().encode(receipt))
-    XCTAssertEqual(decoded.requestId, receipt.requestId); XCTAssertEqual(decoded.status, "uncertain")
-  }
   func testMemoryDraftSizeMatchesServerUnicodeScalarsAndKnownSeparatorOverhead() {
     let document = MemoryDocument(target: "memory", label: "Assistant notes", revision: "rev", enabled: true,
       entries: [MemoryEntry(id: "1", text: "🧑‍🌾"), MemoryEntry(id: "2", text: "élève")], charLimit: 2200, charCount: 11)

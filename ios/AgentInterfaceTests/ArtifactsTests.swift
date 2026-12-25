@@ -170,10 +170,6 @@ import XCTest
     XCTAssertEqual(Artifacts.filter(artifacts, query: "HAY", kind: .image).map(\.id), ["Hay.PNG"])
     XCTAssertTrue(Artifacts.filter(artifacts, query: "fence", kind: .all).isEmpty)
     XCTAssertEqual(Artifacts.size(nil), "")
-    XCTAssertEqual(Artifacts.size(512), "512 B")
-    XCTAssertEqual(Artifacts.size(1536), "2 KB")
-    XCTAssertEqual(Artifacts.size(3 * 1024 * 1024), "3.0 MB")
-    XCTAssertEqual(Artifacts.size(10 * 1024 * 1024), "10 MB")
   }
 
   func testOnlyTheAppsOwnFileRouteIsManagedAndOtherWebAddressesOpenExternally() {

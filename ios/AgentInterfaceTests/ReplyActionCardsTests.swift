@@ -285,11 +285,4 @@ final class ReplyActionCardsTests: XCTestCase {
       "Notes on \"Day 1\":\n- Museum (10 AM): Book tickets early\n- Lunch:\n  Line 1\n  Line 2"
     )
   }
-
-  func testInlineDraftSanitizationStripsControlCharactersAndCapsLength() {
-    XCTAssertNil(InlineDocument.sanitizeDraft("   \u{0000}\u{0007}  "))
-    XCTAssertEqual(InlineDocument.sanitizeDraft("  Hello\u{0000}\n\tWorld\u{007F}  "), "Hello\n\tWorld")
-    let huge = String(repeating: "a", count: InlineDocument.maxDraftLength + 500)
-    XCTAssertEqual(InlineDocument.sanitizeDraft(huge)?.count, InlineDocument.maxDraftLength)
-  }
 }

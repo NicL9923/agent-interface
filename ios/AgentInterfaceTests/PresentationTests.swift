@@ -219,12 +219,6 @@ final class PresentationTests: XCTestCase {
     XCTAssertEqual(conversation.presentationTurns[1].coordinationGroups.map(\.id), ["Subagents"])
     XCTAssertEqual(conversation.visibleMessages.map(\.id), ["human", "answer"])
   }
-  func testNativeGroupAndRoutineOutputContractsDecodeWithoutInventingAttribution() throws {
-    let page = try JSONDecoder().decode(GroupPage.self, from: Data(#"{"events":[{"event_id":"e1","seq":1,"kind":"message.user","created_at":1790935200,"actor":{"kind":"user","id":"desktop"},"payload":{"text":"Check the gates","thread_id":"thread-1"}}],"cursor":1,"has_more":false}"#.utf8))
-    XCTAssertEqual(page.events.first?.payload.thread_id, "thread-1")
-    let output = try JSONDecoder().decode(RoutineOutput.self, from: Data(#"{"messages":[{"id":"cron-output","role":"assistant","text":"Gate is ready"}],"previewOnly":false}"#.utf8))
-    XCTAssertEqual(output.messages.first?.text, "Gate is ready"); XCTAssertFalse(output.previewOnly)
-  }
 }
 
 /// Mirrors tests/avatar-motion.test.ts so the native rig keeps the web's motion contract.

@@ -229,19 +229,6 @@ import XCTest
     XCTAssertLessThanOrEqual(cache.count, ScheduleFormatterCache.capacity, "The cache never grows past its cap")
   }
 
-  func testCachedScheduleLabelsMatchAFreshFormatterRowAfterRow() {
-    let en = Locale(identifier: "en_US")
-    let preview = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "America/Chicago",
-      nextRuns: ["2027-01-04T13:00:00Z", "2027-01-05T13:00:00Z", "2027-07-05T12:00:00Z"], kind: "cron")
-    let labels = preview.nextRuns.map { preview.label($0, locale: en) }
-    XCTAssertEqual(labels, ["1/4/2027, 7:00:00\u{202F}AM", "1/5/2027, 7:00:00\u{202F}AM", "7/5/2027, 7:00:00\u{202F}AM"],
-      "Daylight saving is the zone's, row after row from one formatter")
-    XCTAssertEqual(preview.nextRuns.map { preview.label($0, locale: en) }, labels, "A redraw reads the same")
-    let unknown = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "Not/AZone", nextRuns: [], kind: "cron")
-    XCTAssertEqual(unknown.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 1:00:00\u{202F}PM UTC")
-    XCTAssertEqual(preview.label("not a date", locale: en), "not a date")
-  }
-
   // MARK: Quick switcher keyboard highlight
 
   func testArrowKeysMoveTheHighlightAndReturnOpensIt() {

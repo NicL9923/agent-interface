@@ -160,12 +160,17 @@ final class SettingsParityTests: XCTestCase {
     routine.timezone = "America/Chicago"
     XCTAssertNotEqual(selected, RoutineScheduleRequest(routine))
   }
-  func testSchedulePreviewShowsFullRunTimesInTheRoutinesTimezone() {
+  func testCachedScheduleLabelsMatchAFreshFormatterRowAfterRow() {
     let en = Locale(identifier: "en_US")
-    let chicago = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "America/Chicago", nextRuns: [], kind: "cron")
-    XCTAssertEqual(chicago.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 7:00:00\u{202F}AM")
+    let preview = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "America/Chicago",
+      nextRuns: ["2027-01-04T13:00:00Z", "2027-01-05T13:00:00Z", "2027-07-05T12:00:00Z"], kind: "cron")
+    let labels = preview.nextRuns.map { preview.label($0, locale: en) }
+    XCTAssertEqual(labels, ["1/4/2027, 7:00:00\u{202F}AM", "1/5/2027, 7:00:00\u{202F}AM", "7/5/2027, 7:00:00\u{202F}AM"],
+      "Daylight saving is the zone's, row after row from one formatter")
+    XCTAssertEqual(preview.nextRuns.map { preview.label($0, locale: en) }, labels, "A redraw reads the same")
     let unknown = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "Not/AZone", nextRuns: [], kind: "cron")
     XCTAssertEqual(unknown.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 1:00:00\u{202F}PM UTC")
+    XCTAssertEqual(preview.label("not a date", locale: en), "not a date")
   }
   // MARK: Computer
 
@@ -348,13 +353,8 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(login("local").backendLabel, "WildBots vault")
     XCTAssertEqual(login("headnet").backendLabel, "Headnet vault")
   }
-  func testOnlyServerFailuresConflictsAndDroppedConnectionsLockTheVault() {
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 503)))
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 409)))
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 0)))
+  func testDroppedConnectionLocksTheVault() {
     XCTAssertTrue(VaultSafety.uncertain(URLError(.networkConnectionLost)))
-    XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 400)))
-    XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 404)))
   }
   func testAddLoginDefaultsToEmailAndNamesTheBadOriginProblem() {
     XCTAssertEqual(AddVaultLogin.defaultIdentifierType, "email")

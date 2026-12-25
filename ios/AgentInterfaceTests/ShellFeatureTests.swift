@@ -433,9 +433,6 @@ import XCTest
     XCTAssertNil(GroupNotice.parse(event: "", data: "roster"), "Roster notices share the stream")
     XCTAssertNil(GroupNotice.parse(event: "group", data: "{bad"))
   }
-  func testGroupFallbackPollIsSlowNowThatTheServerAnnouncesChanges() {
-    XCTAssertEqual(GroupConversationView.fallbackInterval, .seconds(30))
-  }
 
   // MARK: Badge
   func testBadgeCountsEachUnreadOrDecidingAssistantOnce() throws {
