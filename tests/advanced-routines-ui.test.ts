@@ -8,8 +8,11 @@ import { api } from "../src/client-api";
 import { limitMessage, ROUTINE_LIMITS } from "../src/shared/limits";
 import type { Bootstrap, Routine } from "../src/shared/types";
 import { typeInto } from "./ui-harness";
-vi.mock("../src/client-api", async () =>
-  (await import("./helpers/request-mock")).withRequest({ api: vi.fn() }),
+vi.mock("../src/client-api", async (original) =>
+  (await import("./helpers/request-mock")).withRequest({
+    ...(await original<typeof import("../src/client-api")>()),
+    api: vi.fn(),
+  }),
 );
 let container: HTMLDivElement;
 let root: Root;

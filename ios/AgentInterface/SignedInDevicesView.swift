@@ -85,6 +85,7 @@ struct SignedInDevicesView: View {
     .disabled(busy || store.sessionExpired)
     .task(id: store.scope) { await load() }
     .refreshable { await load() }
+    .readsAgainOnReconnect(failed) { await load() }
     .confirmationDialog(
       title, isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
       titleVisibility: .visible, presenting: target

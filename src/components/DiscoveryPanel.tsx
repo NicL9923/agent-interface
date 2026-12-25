@@ -1,6 +1,6 @@
 import type { SaveItem } from "../shared/api";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, request } from "../client-api";
+import { ApiError, connectionLost, onAppBack, request } from "../client-api";
 import { useAction, type ActionContext } from "../app/use-action";
 import { useStableCallback } from "../app/use-stable-callback";
 import { FormMessage } from "./ui/form-message";
@@ -143,6 +143,9 @@ export function DiscoveryPanel({
   const [searchedKey, setSearchedKey] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
+  // The reads that could not reach the app, repeated once it answers.
+  const lostSearch = useRef<[text: string, filterBot: string, cursor?: string] | null>(null);
+  const lostTab = useRef(false);
   const find = useStableCallback(
     async (text: string, filterBot: string = botFilter, cursor?: string) => {
       if (!text.trim()) return;
@@ -159,6 +162,7 @@ export function DiscoveryPanel({
         setSearchNotice("");
       }
       searched.current = key;
+      lostSearch.current = null;
       if (!cursor) setNextCursor(undefined);
       setSearchedKey(key);
       setSearching(true);
@@ -189,7 +193,9 @@ export function DiscoveryPanel({
           warnings.join(" ") || (cursor || result.hits.length ? "" : "No matching conversations."),
         );
       } catch (cause) {
-        if (!controller.signal.aborted) setSearchError((cause as Error).message);
+        if (controller.signal.aborted) return;
+        if (connectionLost(cause)) lostSearch.current = [text, filterBot, cursor];
+        setSearchError((cause as Error).message);
       } finally {
         if (!controller.signal.aborted) {
           pendingSearch.current = null;
@@ -216,6 +222,7 @@ export function DiscoveryPanel({
         openingHistory.current = false;
       }
       searched.current = "";
+      lostSearch.current = null;
       setSearching(false);
       setSearchError("");
       setSearchedKey("");
@@ -260,8 +267,9 @@ export function DiscoveryPanel({
       if (current()) setOverview({ ...result, days: result.days ?? days });
     },
   );
-  useEffect(() => {
-    void run(async ({ current }) => {
+  const loadTab = useStableCallback(() => {
+    lostTab.current = false;
+    const work = async ({ current }: ActionContext) => {
       if (tab === "saved") {
         setSavedLoaded(false);
         const items = await request("GET /saved");
@@ -278,8 +286,24 @@ export function DiscoveryPanel({
         }
       }
       if (tab === "automations") await loadOverview({ current });
+    };
+    void run(work, {
+      onError: (cause) => {
+        lostTab.current = connectionLost(cause);
+      },
     });
-  }, [tab, bootstrap.user.id, run, loadOverview]);
+  });
+  useEffect(() => {
+    loadTab();
+  }, [tab, bootstrap.user.id, loadTab]);
+  useEffect(
+    () =>
+      onAppBack(() => {
+        if (lostTab.current) loadTab();
+        if (lostSearch.current && tab === "search") void find(...lostSearch.current);
+      }),
+    [tab, loadTab, find],
+  );
   async function history(
     botId: string,
     sessionId: string,

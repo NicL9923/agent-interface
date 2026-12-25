@@ -339,6 +339,7 @@ struct DiscoveryView: View {
         if !searching && text != searchedQuery { await search() }
       }
       .refreshable { await load() }
+      .readsAgainOnReconnect(error != nil && !historyShown) { if tab == "search" { await search() } else { await load() } }
       .undoToast($undo, undo: restore)
   }
   /// The read-only history pushed from a search hit or saved item.

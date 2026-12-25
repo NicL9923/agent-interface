@@ -70,6 +70,7 @@ struct RoutineResultsView: View {
       // The output read starts with the opened result and does not wait for the list.
       .task(id: "\(store.scope ?? ""):\(botId):\(routineId):\(revision)") { await load() }
       .task(id: "\(store.scope ?? ""):\(selected):\(revision)") { await loadOutput() }
+      .readsAgainOnReconnect(error != nil && (rows.isEmpty || output == nil)) { await load(); if output == nil { await loadOutput() } }
   }
   private func saveOutput() async {
     let pointer = SavedPointer(botId: botId, kind: "routine", routineId: routineId, resultId: selected, title: Utf16Limit.clip(rows.first { $0.id == selected }?.title ?? "Routine output", to: 120))

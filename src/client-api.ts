@@ -73,9 +73,11 @@ export async function api<T>(path: string, init: ApiInit = {}, retried = false):
   const mark = accountFree.has(path) ? null : accountMark();
   try {
     const value = await send<T>(path, init, retried);
+    reached(true);
     if (mark !== null && !accountStill(mark)) throw new AccountChanged();
     return value;
   } catch (error) {
+    if (error instanceof ApiError) reached(!connectionLost(error));
     if (mark !== null && !accountStill(mark)) throw new AccountChanged();
     if (!retried) tellSessionLost(path, error);
     throw error;
@@ -109,6 +111,26 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+}
+/** The request got no answer from the app: nothing answered in time, or only a proxy in front of it did. */
+export function connectionLost(cause: unknown) {
+  if (!(cause instanceof ApiError)) return false;
+  if (cause.code) return cause.code === "CONNECTION_UNAVAILABLE";
+  return [502, 503, 504].includes(cause.status) && !cause.data?.error && !cause.data?.detail;
+}
+let unreachable = false;
+const appBack = new Set<() => void>();
+/** Hears the app answer again after a request could not reach it, so a screen can repeat a read that failed. */
+export function onAppBack(listener: () => void) {
+  appBack.add(listener);
+  return () => {
+    appBack.delete(listener);
+  };
+}
+function reached(answered: boolean) {
+  const back = unreachable && answered;
+  unreachable = !answered;
+  if (back) for (const listener of appBack) listener();
 }
 const sessionLost = new Set<() => void>();
 /** Hears each request the server refused because its sign-in ended, whichever part of the page sent it. */

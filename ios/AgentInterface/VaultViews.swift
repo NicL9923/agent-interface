@@ -352,6 +352,7 @@ struct VaultView: View {
       .accessibilityIdentifier("vaultForm")
       .disabled(busy || store.sessionExpired || !store.connected)
       .refreshable { await refresh() }
+      .readsAgainOnReconnect(catalog == nil && error != nil) { await refresh() }
       .task(id: "\(identity)|\(unlocked)") {
         guard unlocked else { return }
         clear(); catalog = nil; error = nil; notice = nil; uncertain = false

@@ -107,7 +107,20 @@ struct ActivePoll: ViewModifier {
       .onChange(of: scenePhase) { old, new in if new == .active && old != .active { Task { await action() } } }
   }
 }
+/// A failed read says the app will reconnect, so the screen that shows it reads again when it has.
+private struct ReconnectRead: ViewModifier {
+  var failed: Bool
+  var read: () async -> Void
+  @Environment(AppStore.self) private var store
+  func body(content: Content) -> some View {
+    content.onChange(of: store.householdReachable) { _, reachable in if reachable && failed { Task { await read() } } }
+  }
+}
 extension View {
+  /// Reads again when the household is reachable, if `failed` says this screen's last read was not answered.
+  func readsAgainOnReconnect(_ failed: Bool, _ read: @escaping () async -> Void) -> some View {
+    modifier(ReconnectRead(failed: failed, read: read))
+  }
   func pollWhileActive(id: String, every interval: Duration, _ action: @escaping () async -> Void) -> some View {
     modifier(ActivePoll(id: id, interval: interval, action: action))
   }
@@ -312,6 +325,7 @@ struct TodayView: View {
     .onAppear { Task { await load() } }
     .onChange(of: store.scope) { _, _ in taskForm = nil; reviewing = nil; openPages = 0; value = nil; applied = nil; checkedAt = nil; Task { await load() } }
     .pollWhileActive(id: store.scope ?? "", every: .seconds(30)) { await load() }
+    .readsAgainOnReconnect(value == nil && error != nil) { await load() }
   }
   private func refreshTasks() async {
     applied = nil

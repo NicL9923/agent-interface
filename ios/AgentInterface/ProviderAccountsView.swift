@@ -81,6 +81,7 @@ struct ProviderAccountsView: View {
     }
     .task(id: store.scope) { await load() }
     .refreshable { await load(refresh: true) }
+    .readsAgainOnReconnect(overview == nil && error != nil) { await load() }
     .sheet(item: $connectTarget) { target in
       ProviderConnectSheet(harness: target.harness, existingAccount: target.existingAccount) {
         connectTarget = nil

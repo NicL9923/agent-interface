@@ -126,6 +126,7 @@ struct MemoryDrawer: View {
         } }
       }.accessibilityIdentifier("memoryForm").householdListBackground()
         .task(id: "\(store.scope ?? ""):\(botId)") { value = nil; drafts = [:]; filter = ""; await load() }
+        .readsAgainOnReconnect(value == nil && error != nil) { await load() }
         .onChange(of: changed, initial: true) { _, dirty in onDirtyChange(dirty) }
         .onAppear { onDirtyChange(changed) }
         .onChange(of: savingTarget != nil || pendingForget != nil, initial: true) { _, saving in onSavingChange(saving) }

@@ -31,6 +31,7 @@ struct UsageView: View {
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { close?() ?? dismiss() }.accessibilityIdentifier("usage.close") } }
         // Numbers already read show at once and are read again quietly once a minute old; only a first read shows a spinner.
         .task { if overview == nil { await load(refresh: false) } else { await store.refreshAccountUsageIfStale() } }
+        .readsAgainOnReconnect(overview == nil && error != nil) { await load(refresh: false) }
         // The server may answer from its kept read while it asks the providers; the new numbers replace it when they arrive.
         .task(id: overview?.refreshing == true) { await store.followAccountUsage() }
         .onChange(of: store.scope) { _, _ in dismiss() }
