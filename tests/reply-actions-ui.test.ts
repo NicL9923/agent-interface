@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
-import { api, uploadFile, write } from "../src/client-api";
+import { api, ApiError, uploadFile, write } from "../src/client-api";
 import { resetStrictClientApi, unconfiguredClientApi } from "./helpers/request-mock";
 import { defaultPreferences } from "../src/shared/types";
 import type { Bootstrap, Conversation } from "../src/shared/types";
@@ -248,7 +248,8 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
         attempt++;
         if (attempt === 1) throw new Error("Connection dropped");
         if (attempt === 2) return { requestId, status: "uncertain" } as never;
-        if (attempt === 3) return { requestId, status: "rejected", message: "Refused" } as never;
+        if (attempt === 3) throw new ApiError("Review the interruption first", 409);
+        if (attempt === 4) return { requestId, status: "rejected", message: "Refused" } as never;
         return { requestId, status: "accepted" } as never;
       }
       return {} as never;
@@ -273,16 +274,19 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
     await waitForUi(() => expect(sentIds).toHaveLength(2));
     expect(sentIds[1]).toBe(sentIds[0]);
 
-    // 3. Third tap still reuses the same requestId, receives rejected -> clears requestId.
-    await act(async () => tryAgain().click());
-    await waitForUi(() => expect(sentIds).toHaveLength(3));
-    expect(sentIds[2]).toBe(sentIds[0]);
+    // 3. The third is refused, which settles nothing about the first request. The fourth still
+    // reuses it and learns it was rejected -> clears requestId.
+    for (const count of [3, 4]) {
+      await act(async () => tryAgain().click());
+      await waitForUi(() => expect(sentIds).toHaveLength(count));
+      expect(sentIds[count - 1]).toBe(sentIds[0]);
+    }
 
-    // 4. Fourth tap after refusal generates a new requestId.
+    // 4. The next tap generates a new requestId.
     await act(async () => tryAgain().click());
-    await waitForUi(() => expect(sentIds).toHaveLength(4));
-    expect(sentIds[3]).not.toBe(sentIds[0]);
-    // Only the tap after the uncertain receipt asks the server to look again.
-    expect(reviewed).toEqual([undefined, undefined, true, undefined]);
+    await waitForUi(() => expect(sentIds).toHaveLength(5));
+    expect(sentIds[4]).not.toBe(sentIds[0]);
+    // Only the taps after the uncertain receipt ask the server to look again.
+    expect(reviewed).toEqual([undefined, undefined, true, true, undefined]);
   });
 });

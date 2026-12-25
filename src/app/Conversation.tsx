@@ -479,7 +479,14 @@ export const Conversation = memo(function Conversation({
           history.refresh();
         }
       } catch (cause) {
-        if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) clearRequest();
+        // A refusal of a second look says nothing about the first request, so its ID is kept.
+        if (
+          !sent.uncertain &&
+          cause instanceof ApiError &&
+          cause.status >= 400 &&
+          cause.status < 500
+        )
+          clearRequest();
         if (botRef.current === forBot) {
           setError(
             cause instanceof Error ? cause.message : "Couldn't try again. Try again in a moment.",

@@ -201,7 +201,8 @@ import SwiftUI
           await store.refreshConversation()
         }
       } catch {
-        if let apiError = error as? APIError, (400..<500).contains(apiError.status) { clearPending() }
+        // A refusal of a second look says nothing about the first request, so its ID is kept.
+        if !reviewed, let apiError = error as? APIError, (400..<500).contains(apiError.status) { clearPending() }
         if generation == run, store.scope == scope {
           store.buzz(.failed)
           store.report(error)

@@ -759,23 +759,31 @@ import XCTest
     controller.run(replyId: "a1", store: value, connected: true)
     try await until { !controller.busy }
 
-    // 3. Third tap gets a refusal (400) -> clears requestId.
-    box.lock.withLock { box.sendStatus = 400 }
+    // 3. The third tap is refused, which settles nothing about the first request -> still reuses it.
+    box.lock.withLock { box.sendStatus = 409 }
     controller.run(replyId: "a1", store: value, connected: true)
     try await until { !controller.busy }
 
-    // 4. Fourth tap after refusal generates a new requestId.
+    // 4. The fourth learns that request was rejected -> clears requestId.
+    box.lock.withLock { box.sendStatus = 200; box.receipt = "rejected" }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    // 5. A fifth starts over, and a plain refusal of a new request clears that one too.
+    box.lock.withLock { box.sendStatus = 400 }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
     box.lock.withLock { box.sendStatus = 200; box.receipt = "accepted" }
     controller.run(replyId: "a1", store: value, connected: true)
     try await until { !controller.busy }
 
     let postedIds = try sends(server).compactMap { $0["requestId"] as? String }
-    XCTAssertEqual(postedIds.count, 4)
-    XCTAssertEqual(postedIds[1], postedIds[0])
-    XCTAssertEqual(postedIds[2], postedIds[0])
-    XCTAssertNotEqual(postedIds[3], postedIds[0])
+    XCTAssertEqual(postedIds.count, 6)
+    XCTAssertEqual(Set(postedIds.prefix(4)).count, 1)
+    XCTAssertEqual(Set(postedIds).count, 3)
+    XCTAssertNotEqual(postedIds[5], postedIds[4])
     // Only a tap after an uncertain receipt asks the server to look again. Without that it repeats the receipt.
-    XCTAssertEqual(try sends(server).map { $0["reviewedUncertain"] as? Bool }, [nil, nil, true, nil])
+    XCTAssertEqual(try sends(server).map { $0["reviewedUncertain"] as? Bool }, [nil, nil, true, true, nil, nil])
   }
 
   func testConversationContextSummaryCountsVisibleMessagesAndEarlierHistory() {
