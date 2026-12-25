@@ -17,6 +17,7 @@ import type { QueueListResponse } from "../src/shared/queue.js";
 import type { Bot, Runtime } from "../src/shared/types.js";
 import { capabilitiesFixture } from "./helpers/runtime-fixtures.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
+import { explainPrepared, growingTableScans } from "./helpers/query-plan.js";
 
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
@@ -273,21 +274,19 @@ describe("durable queue", () => {
     );
     expect(enqueue(queue, "New conversation", { expectedVersion: 2 }).conversationVersion).toBe(3);
   });
-  it("serves latest-settlement lookups from bot_queue_settled without a temp sort", () => {
+  it("serves latest-settlement lookups from an index without a temp sort", () => {
     const store = open();
     const first = enqueue(store.queue, "First");
     store.queue.claimNext("family", "run-1");
     store.queue.complete("family", first.id);
-    const plan = store.db
-      .prepare(
-        `EXPLAIN QUERY PLAN SELECT run_id AS runId, status, settled_at AS at FROM bot_queue
-         WHERE bot_id=? AND status IN ('completed','interrupted')
-         ORDER BY settled_at DESC, rowid DESC LIMIT 1`,
-      )
-      .all("family")
-      .map((row) => (row as { detail: string }).detail)
-      .join("\n");
-    expect(plan).toContain("bot_queue_settled");
+    const plans = explainPrepared(store, () => {
+      store.queue.latestSettlement("family");
+    });
+    expect(plans.length).toBeGreaterThan(0);
+    expect(growingTableScans(plans)).toEqual([]);
+    const detail = plans.map((entry) => entry.detail).join("\n");
+    expect(detail).toContain("bot_queue_settled_order");
+    expect(detail).not.toContain("USE TEMP B-TREE");
   });
 
   it("notifies watchQueue listeners only on actual bot_queue mutations and not on bumpVersion or no-ops", () => {
