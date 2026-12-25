@@ -6,16 +6,14 @@ import { useResource } from "../app/use-resource";
 import {
   isUncertainVaultStatus,
   secretKey,
-  validOrigin,
   validSecretName,
   VAULT_LIMITS,
-  type AddVaultLogin,
   type ProfileVault,
-  type UpdateVaultLogin,
-  type VaultLogin,
   type VaultItemScope,
+  type VaultLogin,
 } from "../shared/vault";
 import { FormMessage } from "./ui/form-message";
+import { VaultLoginForm } from "./VaultLoginForm";
 
 export { secretKey } from "../shared/vault";
 
@@ -27,42 +25,37 @@ function scopeTag(scope?: VaultItemScope): string | null {
 
 const AUTO_LOCK_MS = VAULT_LIMITS.autoLockMs;
 
+type VaultMode =
+  | { kind: "idle" }
+  | { kind: "addLogin" }
+  | { kind: "addSecret" }
+  | { kind: "editLogin"; login: VaultLogin }
+  | { kind: "removeLogin"; id: string }
+  | { kind: "removeSecret"; key: string };
+
+type ReturnFocus = () => HTMLButtonElement | null;
+
 export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPersonal?: boolean }) {
   const addButton = useRef<HTMLButtonElement>(null);
   const addSecretButton = useRef<HTMLButtonElement>(null);
   const reloadButton = useRef<HTMLButtonElement>(null);
   const removeButtons = useRef(new Map<string, HTMLButtonElement>());
-  const keepButton = useRef<HTMLButtonElement>(null);
-  const returnToRemove = useRef<string | null>(null);
-  const returnToAdd = useRef(false);
-  const returnToAddSecret = useRef(false);
-  const returnToReload = useRef(false);
   const editButtons = useRef(new Map<string, HTMLButtonElement>());
-  const returnToEdit = useRef<string | null>(null);
+  const keepButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<ReturnFocus | null>(null);
+  const shouldReturnFocus = useRef(false);
+  const returnToReload = useRef(false);
   const removePromptId = useId();
   const removeSecretPromptId = useId();
+  const secretNameErrorId = useId();
   const errorId = useId();
   const errorMessage = useRef<HTMLParagraphElement>(null);
   const [uncertain, setUncertain] = useState(false);
   const [hiddenView, setHiddenView] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [editingLogin, setEditingLogin] = useState<VaultLogin | null>(null);
-  const [clearOtp, setClearOtp] = useState(false);
-  const [addingSecret, setAddingSecret] = useState(false);
-  const [remove, setRemove] = useState<string | null>(null);
-  const [removeSecret, setRemoveSecret] = useState<string | null>(null);
-  const [password, setPassword] = useState("");
-  const [otpSecret, setOtpSecret] = useState("");
+  const [mode, setMode] = useState<VaultMode>({ kind: "idle" });
   const [secretName, setSecretName] = useState("");
   const [secretValue, setSecretValue] = useState("");
-  const [loginScope, setLoginScope] = useState<VaultItemScope>("bot");
   const [secretScope, setSecretScope] = useState<VaultItemScope>("bot");
-  const [form, setForm] = useState<Omit<AddVaultLogin, "password" | "otpSecret">>({
-    label: "",
-    origin: "",
-    identifier: "",
-    identifierType: "email",
-  });
   const path = routeUrl("GET /bots/:id/vault", { id: botId });
   const vaultResource = useResource<ProfileVault>(path, {
     errorMessage: () =>
@@ -73,11 +66,11 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
   const action = useAction();
   const { busy } = action;
   const error = action.error || vaultResource.error;
+
   const clearSecretFields = () => {
-    setPassword("");
-    setOtpSecret("");
     setSecretValue("");
   };
+
   useEffect(() => {
     const hidden = () => {
       if (document.visibilityState === "hidden") clearSecretFields();
@@ -89,18 +82,33 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
       window.removeEventListener("pagehide", clearSecretFields);
     };
   }, []);
+
+  const openMode = (next: VaultMode, trigger: ReturnFocus) => {
+    clearSecretFields();
+    if (next.kind === "addSecret") {
+      setSecretName("");
+      setSecretScope("bot");
+    }
+    returnFocus.current = trigger;
+    shouldReturnFocus.current = false;
+    setMode(next);
+  };
+
+  const closeToIdle = (restoreFocus = true) => {
+    clearSecretFields();
+    setSecretName("");
+    setSecretScope("bot");
+    shouldReturnFocus.current = restoreFocus;
+    if (!restoreFocus) returnFocus.current = null;
+    setMode({ kind: "idle" });
+  };
+
   /** Hides the entries and drops everything half done in them, secrets included. */
   function lock() {
-    clearSecretFields();
-    setAdding(false);
-    setEditingLogin(null);
-    setClearOtp(false);
-    setAddingSecret(false);
-    setRemove(null);
-    setRemoveSecret(null);
-    returnToEdit.current = null;
+    closeToIdle(false);
     setHiddenView(true);
   }
+
   // The view locks after 5 minutes without the person touching it. Typing, clicking or tabbing inside the
   // panel starts the 5 minutes over, so an edit in progress is not wiped under their hands.
   const autoLock = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -116,7 +124,8 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
     if (hiddenView) return;
     armAutoLock();
     return () => clearTimeout(autoLock.current);
-  }, [hiddenView, adding, editingLogin, addingSecret, remove, removeSecret, armAutoLock]);
+  }, [hiddenView, mode, armAutoLock]);
+
   // Reloading is how a person reviews an uncertain change, so it retires that warning.
   function reload() {
     returnToReload.current = true;
@@ -124,22 +133,14 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
     action.setError("");
     void vaultResource.reload();
   }
+
   async function mutate(work: () => Promise<unknown>, success: string) {
     if (loading || uncertain) return;
     clearSecretFields();
     await action.run(work, {
       success,
       onSuccess: () => {
-        if (editingLogin) returnToEdit.current = editingLogin.id;
-        setRemove(null);
-        setRemoveSecret(null);
-        setAdding(false);
-        setEditingLogin(null);
-        setClearOtp(false);
-        setAddingSecret(false);
-        setSecretName("");
-        setLoginScope("bot");
-        setSecretScope("bot");
+        closeToIdle(true);
         void vaultResource.reload();
       },
       onError: (cause) => {
@@ -157,13 +158,13 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
       },
     });
   }
+
   const disabled = busy || loading || uncertain;
   // A locked view shows no forms, so the buttons that would open them do nothing until it is shown again.
   const lockedOut = disabled || hiddenView;
-  const trimmedOrigin = form.origin.trim();
-  const originInvalid = trimmedOrigin.length > 0 && !validOrigin(trimmedOrigin);
   const trimmedSecretName = secretName.trim();
   const secretNameInvalid = trimmedSecretName.length > 0 && !validSecretName(trimmedSecretName);
+
   useEffect(() => {
     if (busy || loading) return;
     if (uncertain) {
@@ -176,50 +177,27 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
       returnToReload.current = false;
       return;
     }
-    if (remove || removeSecret) {
+    if (mode.kind === "removeLogin" || mode.kind === "removeSecret") {
       keepButton.current?.focus();
       return;
     }
-    if (returnToRemove.current) {
-      const trigger = removeButtons.current.get(returnToRemove.current);
-      (trigger && !trigger.disabled
+    if (mode.kind === "idle" && shouldReturnFocus.current) {
+      const trigger = returnFocus.current?.();
+      (trigger && trigger.isConnected && !trigger.disabled
         ? trigger
         : !disabled
           ? addButton.current
           : reloadButton.current
       )?.focus();
-      returnToRemove.current = null;
+      shouldReturnFocus.current = false;
+      returnFocus.current = null;
     }
-    if (!editingLogin && returnToEdit.current) {
-      const trigger = editButtons.current.get(returnToEdit.current);
-      (trigger && !trigger.disabled
-        ? trigger
-        : !disabled
-          ? addButton.current
-          : reloadButton.current
-      )?.focus();
-      returnToEdit.current = null;
-    }
-    if (!adding && returnToAdd.current) {
-      (!disabled ? addButton.current : reloadButton.current)?.focus();
-      returnToAdd.current = false;
-    }
-    if (!addingSecret && returnToAddSecret.current) {
-      (!disabled ? addSecretButton.current : reloadButton.current)?.focus();
-      returnToAddSecret.current = false;
-    }
-  }, [
-    remove,
-    removeSecret,
-    adding,
-    addingSecret,
-    editingLogin,
-    busy,
-    loading,
-    disabled,
-    uncertain,
-  ]);
+  }, [mode, busy, loading, disabled, uncertain]);
+
   const secrets = vault?.secrets ?? [];
+  const adding = mode.kind === "addLogin";
+  const addingSecret = mode.kind === "addSecret";
+
   return (
     <section
       className="vault-panel grid gap-4 [&_button]:min-h-[44px] [&_input]:min-w-0 [&_select]:min-w-0 [&_.actions]:flex-wrap [&_.actions]:gap-2.5"
@@ -236,17 +214,8 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             aria-expanded={adding}
             disabled={lockedOut}
             onClick={() => {
-              returnToAdd.current = true;
-              returnToAddSecret.current = false;
-              returnToRemove.current = null;
-              setRemove(null);
-              setRemoveSecret(null);
-              setEditingLogin(null);
-              setAddingSecret(false);
-              if (!adding)
-                setForm({ label: "", origin: "", identifier: "", identifierType: "email" });
-              setAdding(!adding);
-              clearSecretFields();
+              if (adding) closeToIdle(true);
+              else openMode({ kind: "addLogin" }, () => addButton.current);
             }}
           >
             Add login
@@ -257,16 +226,8 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             aria-expanded={addingSecret}
             disabled={lockedOut}
             onClick={() => {
-              returnToAddSecret.current = true;
-              returnToAdd.current = false;
-              returnToRemove.current = null;
-              setRemove(null);
-              setRemoveSecret(null);
-              setEditingLogin(null);
-              setAdding(false);
-              if (!addingSecret) setSecretName("");
-              setAddingSecret(!addingSecret);
-              clearSecretFields();
+              if (addingSecret) closeToIdle(true);
+              else openMode({ kind: "addSecret" }, () => addSecretButton.current);
             }}
           >
             Add secret
@@ -316,178 +277,34 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
             </FormMessage>
           )}
           {action.notice && <FormMessage tone="notice">{action.notice}</FormMessage>}
-          {adding && (
-            <form
-              className="vault-form grid gap-4 border-t border-line pt-4 [&_label]:m-0 [&_label]:text-sm [&>p.muted]:m-0 [&>p.muted]:text-sm [&>p.muted]:leading-[1.6]"
-              autoComplete="off"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const normalizedOrigin = form.origin.trim();
-                if (!validOrigin(normalizedOrigin)) {
-                  action.setError(
-                    "Enter the website address through the hostname, such as https://example.com.",
-                  );
-                  return;
-                }
-                const trimmedOtp = otpSecret.trim();
-                const input: AddVaultLogin = {
-                  label: form.label.trim(),
-                  origin: normalizedOrigin,
-                  identifierType: form.identifierType,
-                  identifier: form.identifier.trim(),
-                  password,
-                  ...(trimmedOtp ? { otpSecret: trimmedOtp } : {}),
-                  ...(loginScope !== "bot" ? { scope: loginScope } : {}),
-                };
+          {(mode.kind === "addLogin" || mode.kind === "editLogin") && (
+            <VaultLoginForm
+              key={mode.kind === "editLogin" ? mode.login.id : "add"}
+              editing={mode.kind === "editLogin" ? mode.login : undefined}
+              disabled={disabled}
+              busy={busy}
+              isPersonal={isPersonal}
+              canManageHousehold={vault?.canManageHousehold !== false}
+              onError={action.setError}
+              onSubmitAdd={(input) =>
                 void mutate(
                   () =>
                     request("POST /bots/:id/vault/logins", { params: { id: botId }, body: input }),
                   "Login saved in WildBots.",
-                );
-              }}
-            >
-              <label>
-                Label
-                <input
-                  autoFocus
-                  required
-                  maxLength={VAULT_LIMITS.label}
-                  value={form.label}
-                  disabled={disabled}
-                  onChange={(event) => setForm({ ...form, label: event.target.value })}
-                  placeholder="Ranch supply account"
-                />
-              </label>
-              <label>
-                Website address
-                <input
-                  required
-                  type="url"
-                  maxLength={VAULT_LIMITS.origin}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  aria-invalid={originInvalid || undefined}
-                  value={form.origin}
-                  disabled={disabled}
-                  onChange={(event) => setForm({ ...form, origin: event.target.value })}
-                  placeholder="https://example.com"
-                />
-              </label>
-              {originInvalid && (
-                <FormMessage tone="error">
-                  Enter the website address through the hostname, such as https://example.com.
-                </FormMessage>
-              )}
-              <p className="muted">
-                Use the exact website, such as https://example.com, without a page path. WildBots
-                checks the website before filling credentials.
-              </p>
-              <label>
-                Identifier type
-                <select
-                  value={form.identifierType}
-                  disabled={disabled}
-                  onChange={(event) =>
-                    setForm({
-                      ...form,
-                      identifierType: event.target.value as AddVaultLogin["identifierType"],
-                    })
-                  }
-                >
-                  <option value="email">Email</option>
-                  <option value="username">Username</option>
-                  <option value="phone">Phone</option>
-                </select>
-              </label>
-              <label>
-                {form.identifierType === "email"
-                  ? "Email"
-                  : form.identifierType === "phone"
-                    ? "Phone"
-                    : "Username"}
-                <input
-                  required
-                  maxLength={VAULT_LIMITS.identifier}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  value={form.identifier}
-                  disabled={disabled}
-                  onChange={(event) => setForm({ ...form, identifier: event.target.value })}
-                />
-              </label>
-              <label>
-                Password
-                <input
-                  required
-                  type="password"
-                  maxLength={VAULT_LIMITS.password}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  value={password}
-                  disabled={disabled}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              </label>
-              <label>
-                Authenticator secret (optional)
-                <input
-                  type="password"
-                  maxLength={VAULT_LIMITS.otpSecret}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  value={otpSecret}
-                  disabled={disabled}
-                  onChange={(event) => setOtpSecret(event.target.value)}
-                  placeholder="Base32 TOTP setup key"
-                />
-              </label>
-              <label>
-                Scope
-                <select
-                  value={loginScope}
-                  disabled={disabled}
-                  onChange={(event) => setLoginScope(event.target.value as VaultItemScope)}
-                >
-                  <option value="bot">This assistant only</option>
-                  {isPersonal && <option value="owner">My personal assistants</option>}
-                  {vault?.canManageHousehold !== false && (
-                    <option value="household">Household (all assistants)</option>
-                  )}
-                </select>
-              </label>
-              <div className="actions">
-                <button
-                  className="primary"
-                  disabled={
-                    disabled ||
-                    !form.label.trim() ||
-                    !form.identifier.trim() ||
-                    !password ||
-                    !validOrigin(form.origin)
-                  }
-                >
-                  {busy ? "Saving..." : "Save login"}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setAdding(false);
-                    clearSecretFields();
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
+                )
+              }
+              onSubmitEdit={(itemId, body) =>
+                void mutate(
+                  () =>
+                    request("PATCH /bots/:id/vault/logins/:itemId", {
+                      params: { id: botId, itemId },
+                      body,
+                    }),
+                  "Login updated in WildBots.",
+                )
+              }
+              onCancel={() => closeToIdle(true)}
+            />
           )}
           {addingSecret && (
             <form
@@ -528,6 +345,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                   autoCapitalize="off"
                   spellCheck={false}
                   aria-invalid={secretNameInvalid || undefined}
+                  aria-describedby={secretNameInvalid ? secretNameErrorId : undefined}
                   value={secretName}
                   disabled={disabled}
                   onChange={(event) => setSecretName(event.target.value)}
@@ -535,7 +353,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 />
               </label>
               {secretNameInvalid && (
-                <FormMessage tone="error">
+                <FormMessage id={secretNameErrorId} tone="error">
                   Secret names use letters, numbers, dots, dashes, and underscores, up to 128
                   characters.
                 </FormMessage>
@@ -580,189 +398,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 >
                   {busy ? "Saving..." : "Save secret"}
                 </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setAddingSecret(false);
-                    setSecretName("");
-                    clearSecretFields();
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
-          {editingLogin && (
-            <form
-              className="vault-form grid gap-4 border-t border-line pt-4 [&_label]:m-0 [&_label]:text-sm [&>p.muted]:m-0 [&>p.muted]:text-sm [&>p.muted]:leading-[1.6]"
-              autoComplete="off"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const normalizedOrigin = form.origin.trim();
-                if (!validOrigin(normalizedOrigin)) {
-                  action.setError(
-                    "Enter the website address through the hostname, such as https://example.com.",
-                  );
-                  return;
-                }
-                const trimmedOtp = otpSecret.trim();
-                const body: UpdateVaultLogin = {
-                  label: form.label.trim(),
-                  origin: normalizedOrigin,
-                  identifierType: form.identifierType,
-                  identifier: form.identifier.trim(),
-                  ...(password ? { password } : {}),
-                  ...(clearOtp ? { otpSecret: "" } : trimmedOtp ? { otpSecret: trimmedOtp } : {}),
-                  ...(editingLogin.scope && editingLogin.scope !== "bot"
-                    ? { scope: editingLogin.scope }
-                    : {}),
-                };
-                void mutate(
-                  () =>
-                    request("PATCH /bots/:id/vault/logins/:itemId", {
-                      params: { id: botId, itemId: editingLogin.id },
-                      body,
-                    }),
-                  "Login updated in WildBots.",
-                );
-              }}
-            >
-              <h3>Edit {editingLogin.label}</h3>
-              <label>
-                Label
-                <input
-                  autoFocus
-                  required
-                  maxLength={VAULT_LIMITS.label}
-                  value={form.label}
-                  disabled={disabled}
-                  onChange={(event) => setForm({ ...form, label: event.target.value })}
-                />
-              </label>
-              <label>
-                Website address
-                <input
-                  required
-                  type="url"
-                  maxLength={VAULT_LIMITS.origin}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  aria-invalid={originInvalid || undefined}
-                  value={form.origin}
-                  disabled={disabled}
-                  onChange={(event) => setForm({ ...form, origin: event.target.value })}
-                />
-              </label>
-              {originInvalid && (
-                <FormMessage tone="error">
-                  Enter the website address through the hostname, such as https://example.com.
-                </FormMessage>
-              )}
-              <label>
-                Identifier type
-                <select
-                  value={form.identifierType}
-                  disabled={disabled}
-                  onChange={(event) =>
-                    setForm({
-                      ...form,
-                      identifierType: event.target.value as AddVaultLogin["identifierType"],
-                    })
-                  }
-                >
-                  <option value="email">Email</option>
-                  <option value="username">Username</option>
-                  <option value="phone">Phone</option>
-                </select>
-              </label>
-              <label>
-                {form.identifierType === "email"
-                  ? "Email"
-                  : form.identifierType === "phone"
-                    ? "Phone"
-                    : "Username"}
-                <input
-                  required
-                  maxLength={VAULT_LIMITS.identifier}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  value={form.identifier}
-                  disabled={disabled}
-                  onChange={(event) => setForm({ ...form, identifier: event.target.value })}
-                />
-              </label>
-              <label>
-                New password (leave blank to keep current)
-                <input
-                  type="password"
-                  maxLength={VAULT_LIMITS.password}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  value={password}
-                  disabled={disabled}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              </label>
-              <label>
-                New authenticator secret (optional)
-                <input
-                  type="password"
-                  maxLength={VAULT_LIMITS.otpSecret}
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  value={otpSecret}
-                  disabled={disabled || clearOtp}
-                  onChange={(event) => setOtpSecret(event.target.value)}
-                  placeholder="Leave blank to keep current"
-                />
-              </label>
-              {editingLogin.hasOtp && (
-                <label className="checkbox-label">
-                  <input
-                    type="checkbox"
-                    checked={clearOtp}
-                    disabled={disabled}
-                    onChange={(event) => {
-                      setClearOtp(event.target.checked);
-                      if (event.target.checked) setOtpSecret("");
-                    }}
-                  />{" "}
-                  Remove saved authenticator secret
-                </label>
-              )}
-              <div className="actions">
-                <button
-                  className="primary"
-                  disabled={
-                    disabled ||
-                    !form.label.trim() ||
-                    !form.identifier.trim() ||
-                    !validOrigin(form.origin)
-                  }
-                >
-                  {busy ? "Saving..." : "Update login"}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    // Focus goes back to the Edit button that opened the form.
-                    returnToEdit.current = editingLogin?.id ?? null;
-                    setEditingLogin(null);
-                    setClearOtp(false);
-                    clearSecretFields();
-                  }}
-                >
+                <button type="button" disabled={busy} onClick={() => closeToIdle(true)}>
                   Cancel
                 </button>
               </div>
@@ -795,7 +431,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                     </p>
                     {item.hasOtp && <small>Includes a saved authenticator secret.</small>}
                     {item.canRemove &&
-                      (remove === item.id ? (
+                      (mode.kind === "removeLogin" && mode.id === item.id ? (
                         <div className="vault-remove-confirmation my-3 rounded-[10px] bg-rail p-3 [&_.actions]:mt-3 [&_.actions]:mb-0 [&>p]:m-0 [&>p]:text-sm">
                           <p id={removePromptId}>Remove {item.label} from WildBots?</p>
                           <div className="actions">
@@ -824,7 +460,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                               type="button"
                               aria-describedby={removePromptId}
                               disabled={busy}
-                              onClick={() => setRemove(null)}
+                              onClick={() => closeToIdle(true)}
                             >
                               Keep login
                             </button>
@@ -840,21 +476,12 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                               }}
                               type="button"
                               disabled={disabled}
-                              onClick={() => {
-                                setAdding(false);
-                                setAddingSecret(false);
-                                setRemove(null);
-                                setRemoveSecret(null);
-                                clearSecretFields();
-                                setClearOtp(false);
-                                setEditingLogin(item);
-                                setForm({
-                                  label: item.label,
-                                  origin: item.origin,
-                                  identifier: item.identifier,
-                                  identifierType: item.identifierType,
-                                });
-                              }}
+                              onClick={() =>
+                                openMode(
+                                  { kind: "editLogin", login: item },
+                                  () => editButtons.current.get(item.id) ?? null,
+                                )
+                              }
                             >
                               Edit
                             </button>
@@ -866,12 +493,12 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                             }}
                             type="button"
                             disabled={disabled}
-                            onClick={() => {
-                              returnToRemove.current = item.id;
-                              setRemoveSecret(null);
-                              setEditingLogin(null);
-                              setRemove(item.id);
-                            }}
+                            onClick={() =>
+                              openMode(
+                                { kind: "removeLogin", id: item.id },
+                                () => removeButtons.current.get(item.id) ?? null,
+                              )
+                            }
                           >
                             Remove...
                           </button>
@@ -885,80 +512,84 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
                 {!secrets.length && (
                   <p className="muted">No saved API keys or custom secrets for this assistant.</p>
                 )}
-                {secrets.map((secret) => (
-                  <article
-                    className="vault-entry border-b border-line py-4 [&_h3]:m-0 [&_p]:my-[0.4rem] [&_p]:[overflow-wrap:anywhere]"
-                    key={secretKey(secret)}
-                  >
-                    <div className="vault-entry-heading flex flex-wrap items-center justify-between gap-4">
-                      <h4 className="m-0 min-w-0 text-[0.9375rem] leading-normal [overflow-wrap:anywhere]">
-                        <code>{secret.name}</code>
-                      </h4>
-                      <small className="vault-source-tag rounded-md bg-rail px-[7px] py-[3px] text-[0.8125rem] text-message-meta">
-                        {secret.backend === "headnet" ? "Headnet vault" : "WildBots vault"}
-                        {scopeTag(secret.scope) ? ` · ${scopeTag(secret.scope)}` : ""}
-                      </small>
-                    </div>
-                    {secret.canRemove &&
-                      (removeSecret === secretKey(secret) ? (
-                        <div className="vault-remove-confirmation my-3 rounded-[10px] bg-rail p-3 [&_.actions]:mt-3 [&_.actions]:mb-0 [&>p]:m-0 [&>p]:text-sm">
-                          <p id={removeSecretPromptId}>
-                            Remove secret {secret.name} from WildBots?
-                          </p>
-                          <div className="actions">
-                            <button
-                              aria-describedby={removeSecretPromptId}
-                              type="button"
-                              className="danger"
-                              disabled={disabled}
-                              onClick={() => {
-                                const query: { scope: VaultItemScope; id?: string } = {
-                                  scope: secret.scope ?? "bot",
-                                  ...(secret.id ? { id: secret.id } : {}),
-                                };
-                                void mutate(
-                                  () =>
-                                    request("DELETE /bots/:id/vault/secrets/:name", {
-                                      params: { id: botId, name: secret.name },
-                                      query,
-                                    }),
-                                  "Secret removed from WildBots.",
-                                );
-                              }}
-                            >
-                              Remove secret
-                            </button>
-                            <button
-                              ref={keepButton}
-                              type="button"
-                              aria-describedby={removeSecretPromptId}
-                              disabled={busy}
-                              onClick={() => setRemoveSecret(null)}
-                            >
-                              Keep secret
-                            </button>
+                {secrets.map((secret) => {
+                  const key = secretKey(secret);
+                  return (
+                    <article
+                      className="vault-entry border-b border-line py-4 [&_h3]:m-0 [&_p]:my-[0.4rem] [&_p]:[overflow-wrap:anywhere]"
+                      key={key}
+                    >
+                      <div className="vault-entry-heading flex flex-wrap items-center justify-between gap-4">
+                        <h4 className="m-0 min-w-0 text-[0.9375rem] leading-normal [overflow-wrap:anywhere]">
+                          <code>{secret.name}</code>
+                        </h4>
+                        <small className="vault-source-tag rounded-md bg-rail px-[7px] py-[3px] text-[0.8125rem] text-message-meta">
+                          {secret.backend === "headnet" ? "Headnet vault" : "WildBots vault"}
+                          {scopeTag(secret.scope) ? ` · ${scopeTag(secret.scope)}` : ""}
+                        </small>
+                      </div>
+                      {secret.canRemove &&
+                        (mode.kind === "removeSecret" && mode.key === key ? (
+                          <div className="vault-remove-confirmation my-3 rounded-[10px] bg-rail p-3 [&_.actions]:mt-3 [&_.actions]:mb-0 [&>p]:m-0 [&>p]:text-sm">
+                            <p id={removeSecretPromptId}>
+                              Remove secret {secret.name} from WildBots?
+                            </p>
+                            <div className="actions">
+                              <button
+                                aria-describedby={removeSecretPromptId}
+                                type="button"
+                                className="danger"
+                                disabled={disabled}
+                                onClick={() => {
+                                  const query: { scope: VaultItemScope; id?: string } = {
+                                    scope: secret.scope ?? "bot",
+                                    ...(secret.id ? { id: secret.id } : {}),
+                                  };
+                                  void mutate(
+                                    () =>
+                                      request("DELETE /bots/:id/vault/secrets/:name", {
+                                        params: { id: botId, name: secret.name },
+                                        query,
+                                      }),
+                                    "Secret removed from WildBots.",
+                                  );
+                                }}
+                              >
+                                Remove secret
+                              </button>
+                              <button
+                                ref={keepButton}
+                                type="button"
+                                aria-describedby={removeSecretPromptId}
+                                disabled={busy}
+                                onClick={() => closeToIdle(true)}
+                              >
+                                Keep secret
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        <button
-                          ref={(node) => {
-                            const key = `secret:${secretKey(secret)}`;
-                            if (node) removeButtons.current.set(key, node);
-                            else removeButtons.current.delete(key);
-                          }}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => {
-                            returnToRemove.current = `secret:${secretKey(secret)}`;
-                            setRemove(null);
-                            setRemoveSecret(secretKey(secret));
-                          }}
-                        >
-                          Remove...
-                        </button>
-                      ))}
-                  </article>
-                ))}
+                        ) : (
+                          <button
+                            ref={(node) => {
+                              const buttonKey = `secret:${key}`;
+                              if (node) removeButtons.current.set(buttonKey, node);
+                              else removeButtons.current.delete(buttonKey);
+                            }}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() =>
+                              openMode(
+                                { kind: "removeSecret", key },
+                                () => removeButtons.current.get(`secret:${key}`) ?? null,
+                              )
+                            }
+                          >
+                            Remove...
+                          </button>
+                        ))}
+                    </article>
+                  );
+                })}
               </div>
               <div>
                 <h3>Vault sources</h3>
