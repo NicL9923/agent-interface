@@ -1439,40 +1439,42 @@ describe("conversation state", () => {
       };
     };
 
-    it("keeps an accepted form answer as the viewer's steer", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "trip",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text", required: true }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form", role: "assistant", text: form });
+    const tripForm = (id: string, required = false) =>
+      "```agent-ui\n" +
+      JSON.stringify({
+        version: 1,
+        cards: [
+          {
+            id,
+            type: "form",
+            title: "Trip",
+            fields: [
+              { id: "city", label: "City", kind: "text", ...(required ? { required } : {}) },
+            ],
+          },
+        ],
+      }) +
+      "\n```";
+    const openForm = async (
+      id: string,
+      submission: () => unknown = () => ({ status: "uncertain" }),
+      required = false,
+    ) => {
+      const form = tripForm(id, required);
+      working({ id: `form-${id}`, role: "assistant", text: form });
       const serve = vi.mocked(api).getMockImplementation()!;
       vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve({ status: "uncertain" }) as never;
+        if (path.startsWith("/submissions/")) return Promise.resolve(submission()) as never;
         return serve(path, init);
       });
-      let finish!: (answer: unknown) => void;
-      onPostMessage(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      );
       await render();
       await act(async () => {
         await vi.dynamicImportSettled();
       });
-      await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
+      return form;
+    };
+    const answerForm = async (city = "Marfa") => {
+      await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, city);
       await act(async () =>
         container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
       );
@@ -1481,148 +1483,16 @@ describe("conversation state", () => {
           true,
         ),
       );
-      const body = vi
-        .mocked(write)
-        .mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
+      return vi.mocked(write).mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
         requestId: string;
         text: string;
       };
-      await act(async () =>
-        finish({ requestId: body.requestId, status: "accepted", steered: true }),
-      );
-      working(
-        { id: "form", role: "assistant", text: form },
-        { id: "steer-row", role: "user", text: body.text, steered: true },
-        { id: "other-row", role: "user", text: body.text, sender: { id: "two", name: "Two" } },
-      );
-      await changed();
-      expect(labels()).toEqual(["steer-row:", "other-row:Two"]);
-    });
-
-    it.each(["rejected", "uncertain"])(
-      "does not claim a form answer with a %s receipt",
-      async (status) => {
-        const form =
-          "```agent-ui\n" +
-          JSON.stringify({
-            version: 1,
-            cards: [
-              {
-                id: "no-claim",
-                type: "form",
-                title: "Trip",
-                fields: [{ id: "city", label: "City", kind: "text" }],
-              },
-            ],
-          }) +
-          "\n```";
-        working({ id: "form-no-claim", role: "assistant", text: form });
-        const serve = vi.mocked(api).getMockImplementation()!;
-        vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-          if (path.startsWith("/submissions/"))
-            return Promise.resolve({ status: "uncertain" }) as never;
-          return serve(path, init);
-        });
-        onPostMessage((body) => ({
-          requestId: (body as { requestId: string }).requestId,
-          status,
-        }));
-        await render();
-        await act(async () => {
-          await vi.dynamicImportSettled();
-        });
-        await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-        await act(async () =>
-          container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
-        );
-        await waitForUi(() =>
-          expect(
-            vi.mocked(write).mock.calls.some(([path]) => path === "/bots/shared/messages"),
-          ).toBe(true),
-        );
-        const body = vi
-          .mocked(write)
-          .mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as { text: string };
-        working(
-          { id: "form-no-claim", role: "assistant", text: form },
-          { id: "other-row", role: "user", text: body.text },
-        );
-        await changed();
-        expect(labels()).toEqual(["other-row:Household member"]);
-      },
-    );
-
-    it("does not claim a different answer accepted under the same form request", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "other-answer",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-other-answer", role: "assistant", text: form });
-      const serve = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve({ status: "uncertain" }) as never;
-        return serve(path, init);
-      });
-      onPostMessage((body) => ({
-        requestId: (body as { requestId: string }).requestId,
-        status: "accepted",
-        text: "Different answers",
-      }));
-      await render();
-      await act(async () => {
-        await vi.dynamicImportSettled();
-      });
-      await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-      await act(async () =>
-        container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
-      );
-      await waitForUi(() =>
-        expect(vi.mocked(write).mock.calls.some(([path]) => path === "/bots/shared/messages")).toBe(
-          true,
-        ),
-      );
-      const body = vi
-        .mocked(write)
-        .mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as { text: string };
-      working(
-        { id: "form-other-answer", role: "assistant", text: form },
-        { id: "other-row", role: "user", text: body.text },
-      );
-      await changed();
-      expect(labels()).toEqual(["other-row:Household member"]);
-    });
-
-    it("keeps a form answer's ownership when its uncertain receipt settles after reopening the chat", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "reopen",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-reopen", role: "assistant", text: form });
+    };
+    const withOtherAssistant = async (
+      run: (openBot: (name: string) => Promise<void>) => Promise<void>,
+    ) => {
       bootstrap.bots.push({ ...bootstrap.bots[0], id: "other", name: "Other" });
       const serve = vi.mocked(api).getMockImplementation()!;
-      let body: { requestId: string; text: string } | undefined;
-      let accepted = false;
       vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
         if (path.startsWith("/bots/other/conversation?"))
           return Promise.resolve({
@@ -1633,79 +1503,100 @@ describe("conversation state", () => {
         if (path === "/bots/other/draft") return Promise.resolve(null) as never;
         if (path.startsWith("/bots/other/routine-runs"))
           return Promise.resolve({ runs: [], unavailable: [] }) as never;
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve(
-            body
-              ? {
-                  requestId: body.requestId,
-                  status: accepted ? "accepted" : "uncertain",
-                  text: body.text,
-                  steered: true,
-                }
-              : null,
-          ) as never;
         return serve(path, init);
       });
+      const openBot = (name: string) =>
+        act(async () =>
+          [...container.querySelectorAll<HTMLButtonElement>(".bot-item")]
+            .find((button) => button.textContent?.includes(name))!
+            .click(),
+        );
+      try {
+        await run(openBot);
+      } finally {
+        bootstrap.bots.pop();
+      }
+    };
+
+    it("keeps an accepted form answer as the viewer's steer", async () => {
+      let finish!: (answer: unknown) => void;
+      onPostMessage(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const form = await openForm("trip", undefined, true);
+      const body = await answerForm();
+      await act(async () =>
+        finish({ requestId: body.requestId, status: "accepted", steered: true }),
+      );
+      working(
+        { id: "form-trip", role: "assistant", text: form },
+        { id: "steer-row", role: "user", text: body.text, steered: true },
+        { id: "other-row", role: "user", text: body.text, sender: { id: "two", name: "Two" } },
+      );
+      await changed();
+      expect(labels()).toEqual(["steer-row:", "other-row:Two"]);
+    });
+
+    it.each([
+      ["a rejected receipt", "no-claim", { status: "rejected" }],
+      ["an uncertain receipt", "no-claim", { status: "uncertain" }],
+      [
+        "a different answer accepted under the same form request",
+        "other-answer",
+        { status: "accepted", text: "Different answers" },
+      ],
+    ])("does not claim a form answer with %s", async (_case, id, receipt) => {
+      onPostMessage((body) => ({
+        requestId: (body as { requestId: string }).requestId,
+        ...receipt,
+      }));
+      const form = await openForm(id);
+      const body = await answerForm();
+      working(
+        { id: `form-${id}`, role: "assistant", text: form },
+        { id: "other-row", role: "user", text: body.text },
+      );
+      await changed();
+      expect(labels()).toEqual(["other-row:Household member"]);
+    });
+
+    it("keeps a form answer's ownership when its uncertain receipt settles after reopening the chat", async () => {
+      let body: { requestId: string; text: string } | undefined;
+      let accepted = false;
       onPostMessage((value) => {
         body = value as typeof body;
         return { requestId: body!.requestId, status: "uncertain" };
       });
-      try {
-        await render();
-        await act(async () => {
-          await vi.dynamicImportSettled();
-        });
-        await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-        await act(async () =>
-          container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
+      await withOtherAssistant(async (openBot) => {
+        const form = await openForm("reopen", () =>
+          body
+            ? {
+                requestId: body.requestId,
+                status: accepted ? "accepted" : "uncertain",
+                text: body.text,
+                steered: true,
+              }
+            : null,
         );
-        await waitForUi(() => expect(body?.text).toContain("Marfa"));
-        const open = (name: string) =>
-          act(async () =>
-            [...container.querySelectorAll<HTMLButtonElement>(".bot-item")]
-              .find((button) => button.textContent?.includes(name))!
-              .click(),
-          );
-        await open("Other");
+        await answerForm();
+        expect(body?.text).toContain("Marfa");
+        await openBot("Other");
         accepted = true;
         working(
           { id: "form-reopen", role: "assistant", text: form },
           { id: "steer-row", role: "user", text: body!.text, steered: true },
         );
-        await open("Shared");
+        await openBot("Shared");
         await advance(0);
         expect(labels()).toEqual(["steer-row:"]);
-      } finally {
-        bootstrap.bots.pop();
-      }
+      });
     });
 
     it("does not send form answers after the account changes while their request ID is being derived", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "account-switch",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-account", role: "assistant", text: form });
-      const serve = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve({ status: "uncertain" }) as never;
-        return serve(path, init);
-      });
-      await render();
-      await act(async () => {
-        await vi.dynamicImportSettled();
-      });
+      await openForm("account-switch");
       await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
       const digest = crypto.subtle.digest.bind(crypto.subtle);
       let release!: () => void,
@@ -1743,41 +1634,16 @@ describe("conversation state", () => {
     });
 
     it("does not claim answers accepted elsewhere when a conflicting form receipt omits text", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "conflict",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-conflict", role: "assistant", text: form });
-      const serve = vi.mocked(api).getMockImplementation()!;
       let body: { requestId: string; text: string } | undefined;
-      vi.mocked(api).mockImplementation(async <T>(path: string, ...rest: unknown[]) =>
-        path.startsWith("/submissions/")
-          ? ((body ? { requestId: body.requestId, status: "accepted", steered: true } : null) as T)
-          : (serve as (path: string, ...rest: unknown[]) => Promise<T>)(path, ...rest),
-      );
       onPostMessage((value) => {
         body = value as typeof body;
         throw new ApiError("Another copy sent different answers", 409, "submission_conflict");
       });
-      await render();
-      await act(async () => {
-        await vi.dynamicImportSettled();
-      });
-      await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-      await act(async () =>
-        container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
+      const form = await openForm("conflict", () =>
+        body ? { requestId: body.requestId, status: "accepted", steered: true } : null,
       );
-      await waitForUi(() => expect(body?.text).toContain("Marfa"));
+      await answerForm();
+      expect(body?.text).toContain("Marfa");
       working(
         { id: "form-conflict", role: "assistant", text: form },
         { id: "other-row", role: "user", text: body!.text },
@@ -1787,37 +1653,6 @@ describe("conversation state", () => {
     });
 
     it("records the original chat's form answer when acceptance arrives after switching chats", async () => {
-      const form =
-        "```agent-ui\n" +
-        JSON.stringify({
-          version: 1,
-          cards: [
-            {
-              id: "switch",
-              type: "form",
-              title: "Trip",
-              fields: [{ id: "city", label: "City", kind: "text" }],
-            },
-          ],
-        }) +
-        "\n```";
-      working({ id: "form-switch", role: "assistant", text: form });
-      bootstrap.bots.push({ ...bootstrap.bots[0], id: "other", name: "Other" });
-      const serve = vi.mocked(api).getMockImplementation()!;
-      vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {
-        if (path.startsWith("/bots/other/conversation?"))
-          return Promise.resolve({
-            ...conversation,
-            botId: "other",
-            messages: [{ id: "other-anchor", role: "assistant", text: "Other chat" }],
-          }) as never;
-        if (path === "/bots/other/draft") return Promise.resolve(null) as never;
-        if (path.startsWith("/bots/other/routine-runs"))
-          return Promise.resolve({ runs: [], unavailable: [] }) as never;
-        if (path.startsWith("/submissions/"))
-          return Promise.resolve({ status: "uncertain" }) as never;
-        return serve(path, init);
-      });
       let finish!: (answer: unknown) => void;
       onPostMessage(
         () =>
@@ -1825,33 +1660,10 @@ describe("conversation state", () => {
             finish = resolve;
           }),
       );
-      try {
-        await render();
-        await act(async () => {
-          await vi.dynamicImportSettled();
-        });
-        await typeInto(container.querySelector<HTMLInputElement>(".form-reply input")!, "Marfa");
-        await act(async () =>
-          container.querySelector<HTMLFormElement>(".form-reply")!.requestSubmit(),
-        );
-        await waitForUi(() =>
-          expect(
-            vi.mocked(write).mock.calls.some(([path]) => path === "/bots/shared/messages"),
-          ).toBe(true),
-        );
-        const body = vi
-          .mocked(write)
-          .mock.calls.find(([path]) => path === "/bots/shared/messages")![1] as {
-          requestId: string;
-          text: string;
-        };
-        const open = (name: string) =>
-          act(async () =>
-            [...container.querySelectorAll<HTMLButtonElement>(".bot-item")]
-              .find((button) => button.textContent?.includes(name))!
-              .click(),
-          );
-        await open("Other");
+      await withOtherAssistant(async (openBot) => {
+        const form = await openForm("switch");
+        const body = await answerForm();
+        await openBot("Other");
         await act(async () =>
           finish({ requestId: body.requestId, status: "accepted", steered: true }),
         );
@@ -1859,12 +1671,10 @@ describe("conversation state", () => {
           { id: "form-switch", role: "assistant", text: form },
           { id: "steer-row", role: "user", text: body.text },
         );
-        await open("Shared");
+        await openBot("Shared");
         await advance(0);
         expect(labels()).toEqual(["steer-row:"]);
-      } finally {
-        bootstrap.bots.pop();
-      }
+      });
     });
 
     it("keeps a steer unlabeled when the server's copy replaces its echo, and labels another member's same words", async () => {
