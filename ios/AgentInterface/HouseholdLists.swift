@@ -58,7 +58,14 @@ enum ListRules {
     var message: String
   }
   private(set) var lists: [HouseholdList]?
-  var selected: String?
+  var selected: String? {
+    didSet {
+      guard let scope else { return }
+      let key = Self.selectionKey(for: scope)
+      if let selected, !selected.isEmpty { defaults.set(selected, forKey: key) }
+      else { defaults.removeObject(forKey: key) }
+    }
+  }
   var error: String?
   /// The last refresh failed, so what is shown may be behind.
   private(set) var stale = false
@@ -66,16 +73,34 @@ enum ListRules {
   private(set) var saving: [String: Bool] = [:]
   private(set) var adding = false
   private(set) var undo: Undo?
+  @ObservationIgnored private let defaults: UserDefaults
   private var scope: String?
   private var reads = 0
   /// Kept while the same words are retried on the same list, so a lost response cannot add them twice.
   private var draft: (list: String, item: NewListItem)?
 
+  init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+  }
+
+  static func selectionKey(for scope: String) -> String { "native.\(scope).selectedList" }
+
+  static func clearSelection(for scope: String?, defaults: UserDefaults = .standard) {
+    guard let scope else { return }
+    defaults.removeObject(forKey: selectionKey(for: scope))
+  }
+
   var list: HouseholdList? { lists?.first { $0.id == selected } ?? lists?.first }
 
   func load(_ store: AppStore) async {
     guard let current = store.scope else { return }
-    if scope != current { scope = current; lists = nil; error = nil; undo = nil; selected = nil }
+    if scope != current {
+      scope = current
+      lists = nil
+      error = nil
+      undo = nil
+      selected = defaults.string(forKey: Self.selectionKey(for: current))
+    }
     reads += 1
     let read = reads
     let result = await store.attempt(current: { store.scope == current }) { context -> HouseholdListsResponse in
@@ -84,7 +109,10 @@ enum ListRules {
     // A slower read that started earlier never replaces a newer one.
     guard read == reads else { return }
     switch result {
-    case .success(let value)?: lists = value.lists; stale = false
+    case .success(let value)?:
+      if lists == nil { error = nil }
+      lists = value.lists
+      stale = false
     case .failure(let failure)?:
       if lists == nil { error = failure.localizedDescription } else { stale = true }
     case nil: break

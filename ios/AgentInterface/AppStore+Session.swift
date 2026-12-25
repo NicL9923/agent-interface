@@ -455,6 +455,7 @@ extension AppStore {
       clearOfflineLibrary()
       clearNotificationPrefetch()
       try? SecureToken.save(nil, host: api.baseURL.absoluteString)
+      HouseholdListsModel.clearSelection(for: scope)
       UserDefaults.standard.removeObject(forKey: DeviceDefaults.signedInScope)
       replaceClient(token: nil)
       replaced = true
