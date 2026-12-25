@@ -71,7 +71,7 @@ extension AppStore {
     for chat in snapshot.conversations.values { prewarmConversation(chat) }
     conversationCapturedAt = snapshot.capturedAt
     cachedChats = Set(snapshot.conversations.keys)
-    recentChats = Array(snapshot.conversations.keys.sorted())
+    recentChats = snapshot.orderedRecentKeys
     restoredRosterAt = snapshot.savedAt
     offlineSavedAt = snapshot.selected.flatMap { snapshot.capturedAt[$0] } ?? snapshot.savedAt
     appUnavailable = true
@@ -90,13 +90,15 @@ extension AppStore {
   /// from `BootSnapshot`, never clobbering any conversation that live refresh or prefetch updated.
   private func mergeOfflineLibraryBackfill(_ snapshot: OfflineLibrary, api expectedAPI: APIClient, generation expectedGeneration: UUID) {
     guard self.api === expectedAPI, generation == expectedGeneration, !sessionExpired else { return }
-    for (botId, cachedChat) in snapshot.conversations where knownBot(botId) != nil {
+    var added: [String] = []
+    for botId in snapshot.orderedRecentKeys where knownBot(botId) != nil {
+      guard let cachedChat = snapshot.conversations[botId] else { continue }
       let cachedAt = snapshot.capturedAt[botId] ?? snapshot.savedAt
       if conversationCache[botId] == nil {
         conversationCache[botId] = cachedChat
         conversationCapturedAt[botId] = cachedAt
         cachedChats.insert(botId)
-        if !recentChats.contains(botId) { recentChats.insert(botId, at: 0) }
+        if !recentChats.contains(botId) { added.append(botId) }
         prewarmConversation(cachedChat)
       } else if botId == selectedBotId,
         cachedChats.contains(botId),
@@ -112,9 +114,10 @@ extension AppStore {
         prewarmConversation(cachedChat)
       }
     }
+    if !added.isEmpty { recentChats.insert(contentsOf: added, at: 0) }
     while recentChats.count > OfflineLibrary.maximumChats {
       let discardIndex = recentChats.firstIndex { $0 != selectedBotId } ?? 0
-      recentChats.remove(at: discardIndex)
+      forgetEvictedChat(recentChats.remove(at: discardIndex))
     }
   }
 

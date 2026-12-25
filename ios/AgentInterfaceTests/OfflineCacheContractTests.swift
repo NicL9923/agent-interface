@@ -1,3 +1,4 @@
+import os
 import XCTest
 import Foundation
 @testable import AgentInterface
@@ -236,5 +237,122 @@ import Foundation
         await value.deliverAdditions()
         XCTAssertEqual(value.draft.text, "Send this")
         later.suspend()
+    }
+
+    func testOfflineRelaunchPreservesRecentChatOrderWhenEvicting() async throws {
+        let botIds = ["alpha", "victor", "whiskey", "xray", "yankee", "zulu"]
+        let offline = OSAllocatedUnfairLock(initialState: false)
+        let server = FakeServer { request in
+            if offline.withLock({ $0 }) { return .init(status: 503, body: #"{"error":"offline"}"#) }
+            let path = request.url?.path ?? ""
+            if path == "/api/bootstrap" {
+                let bots = botIds.map {
+                    #"{"id":"\#($0)","name":"\#($0.capitalized)","model":"test","shared":true,"activity":"idle"}"#
+                }.joined(separator: ",")
+                return .init(body: #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[\#(bots)],"capabilities":{"chat":{"supported":true}},"connection":{"connected":true}}"#)
+            }
+            if path.hasPrefix("/api/bots/"), path.hasSuffix("/conversation") {
+                let botId = path.split(separator: "/")[2]
+                return .init(body: #"{"botId":"\#(botId)","messages":[{"id":"m-\#(botId)","role":"assistant","text":"Hello from \#(botId)"}],"activity":{"state":"idle"},"approvals":[],"files":[],"draft":{"text":"","attachments":[]}}"#)
+            }
+            if path.hasPrefix("/api/bots/"), path.hasSuffix("/draft") {
+                return .init(body: #"{"text":"","attachments":[]}"#)
+            }
+            return .init(body: "{}")
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("recent-order-\(UUID().uuidString)", isDirectory: true)
+        let suite = "recent-order-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let expiryKey = DeviceDefaults.expiry(server.origin)
+        UserDefaults.standard.set(ISO8601DateFormatter().string(from: Date(timeIntervalSinceNow: 3600)), forKey: expiryKey)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: suite)
+            UserDefaults.standard.removeObject(forKey: expiryKey)
+            FakeExchange.remove(host: server.origin.host!)
+        }
+
+        let firstAPI = server.api(token: "tok-recent")
+        let first = AppStore(host: server.origin.absoluteString, offlineLibraryRoot: root, widgetSnapshotURL: nil,
+            makeClient: { _ in firstAPI }, hydrateBootSnapshot: false)
+        first.serverAddress = ServerAddressStore(defaults: defaults, copy: nil)
+        first.offlineWriteDelay = .milliseconds(50)
+        await first.restore()
+        // Open 5 chats in reverse alphabetical order: "zulu" is oldest used, "victor" is most recent.
+        for id in ["zulu", "yankee", "xray", "whiskey", "victor"] {
+            await first.select(id)
+        }
+        first.suspend()
+        let url = OfflineLibrary.url(origin: server.origin.absoluteString, token: "tok-recent", root: root)
+        try await until { FileManager.default.fileExists(atPath: url.path) }
+
+        // Relaunch offline so OfflineLibrary restores recentChats, then go online and open a 6th chat.
+        offline.withLock { $0 = true }
+        let relaunchedAPI = server.api(token: "tok-recent")
+        let relaunched = AppStore(host: server.origin.absoluteString, offlineLibraryRoot: root, widgetSnapshotURL: nil,
+            makeClient: { _ in relaunchedAPI }, hydrateBootSnapshot: false)
+        relaunched.serverAddress = ServerAddressStore(defaults: defaults, copy: nil)
+        defer { relaunched.suspend() }
+        await relaunched.restore()
+        offline.withLock { $0 = false }
+        await relaunched.select("alpha")
+
+        XCTAssertNil(relaunched.conversationCache["zulu"], "Oldest used chat must be evicted first")
+        XCTAssertNotNil(relaunched.conversationCache["victor"], "Most recently used chat must stay cached")
+        XCTAssertNotNil(relaunched.conversationCache["alpha"])
+    }
+
+    func testAbsorbingPrefetchedConversationReusesETagUnlessInflightWasMerged() async throws {
+        let etag = "W/\"prefetch-etag-1\""
+        let payload = Data(#"{"botId":"family","messages":[{"id":"pref-1","role":"assistant","text":"Prefetched reply"}],"activity":{"state":"idle"},"approvals":[],"files":[],"draft":{"text":"","attachments":[]}}"#.utf8)
+        let seenIfNoneMatch = OSAllocatedUnfairLock(initialState: [String?]())
+        let server = FakeServer { request in
+            let path = request.url?.path ?? ""
+            if path == "/api/bots/family/conversation" {
+                let header = request.value(forHTTPHeaderField: "If-None-Match")
+                seenIfNoneMatch.withLock { $0.append(header) }
+                if header == etag {
+                    return .init(status: 304, body: "", headers: ["ETag": etag])
+                }
+                return .init(status: 200, body: String(decoding: payload, as: UTF8.self), headers: ["ETag": etag])
+            }
+            if path == "/api/bots/family/draft" {
+                return .init(body: #"{"text":"","attachments":[]}"#)
+            }
+            return .init(body: "{}")
+        }
+        let prefetchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("prefetch-etag-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: prefetchRoot)
+            FakeExchange.remove(host: server.origin.host!)
+        }
+
+        let value = AppStore(host: server.origin.absoluteString, widgetSnapshotURL: nil, hydrateBootSnapshot: false)
+        value.api = server.api(token: "tok-etag")
+        value.prefetchRoot = prefetchRoot
+        let bootJSON = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"bot","name":"Bot","model":"test","shared":true,"activity":"idle"},{"id":"family","name":"Family","model":"test","shared":true,"activity":"idle"}],"capabilities":{"chat":{"supported":true}},"connection":{"connected":true}}"#
+        value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(bootJSON.utf8))
+        value.selectedBotId = "bot"
+        defer { value.suspend() }
+
+        let account = NotificationActions.accountMarker("one")
+        let entry = PrefetchedConversation(botId: "family", account: account, fetchedAt: Date(), etag: etag, payload: payload)
+        XCTAssertTrue(NotificationPrefetchStore.save(entry, root: prefetchRoot))
+
+        // Absorb staged copy and open the chat: request carries If-None-Match and 304 leaves messages in place.
+        XCTAssertTrue(value.absorbPrefetchedConversations(only: "family"))
+        await value.select("family")
+        XCTAssertEqual(seenIfNoneMatch.withLock { $0 }.last ?? nil, etag)
+        XCTAssertEqual(value.conversation?.messages.map(\.text), ["Prefetched reply"])
+
+        // When an in-flight turn is merged into the absorbed copy, no tag is recorded or sent.
+        let newerEntry = PrefetchedConversation(botId: "family", account: account, fetchedAt: Date().addingTimeInterval(5), etag: etag, payload: payload)
+        XCTAssertTrue(NotificationPrefetchStore.save(newerEntry, root: prefetchRoot))
+        value.latestInflight = Inflight(botId: "family", message: Message(id: "live-inflight", role: "assistant", text: "Streaming..."), activity: Activity(state: .thinking, runId: "r1"), toolCalls: [])
+        XCTAssertTrue(value.absorbPrefetchedConversations(only: "family"))
+        XCTAssertNil(value.appliedConversationTags["family"])
+        value.latestInflight = nil
+        await value.refreshConversation()
+        XCTAssertNil(seenIfNoneMatch.withLock { $0 }.last ?? nil)
     }
 }

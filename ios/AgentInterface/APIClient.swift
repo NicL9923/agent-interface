@@ -345,6 +345,15 @@ struct RequestLimits: Sendable {
     validatedOrder.removeAll()
     validatedBytes = 0
   }
+  /// Seeds the conditional cache with a validated body obtained outside this client (such as a
+  /// notification-extension prefetch) so the next GET carries `If-None-Match`.
+  func seedValidated(path: String, etag: String, data: Data) {
+    remember(path, etag: etag, data: data, started: nextReadSequence())
+  }
+  func clearValidated(path: String) {
+    validatedOrder.removeAll { $0 == path }
+    if let old = validated.removeValue(forKey: path) { validatedBytes -= old.data.count }
+  }
   private func remember(_ path: String, etag: String?, data: Data, started: UInt64) {
     if let current = validated[path], current.started > started { return }
     validatedOrder.removeAll { $0 == path }

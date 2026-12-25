@@ -6,7 +6,7 @@ import UIKit
 
 /// A bounded read-only copy for this installation and this exact sign-in session.
 /// Secure prompts, tool output, draft/admission state, and credentials never enter it.
-struct OfflineLibrary: Codable {
+struct OfflineLibrary: Codable, Equatable {
   var savedAt: Date
   var bootstrap: Bootstrap
   var conversations: [String: Conversation]
@@ -15,11 +15,43 @@ struct OfflineLibrary: Codable {
   /// Assistants an unconfirmed roster left out, on their last rows (`AppStore.unconfirmedDepartures`), so a
   /// launch keeps their chats until a connected roster says they left. A library from before omits it.
   var departed: [String: Bot]?
+  /// Cached chat IDs ordered from oldest to most recently used (`AppStore.recentChats`).
+  /// Libraries saved by older builds omit it and fall back to `capturedAt` order.
+  var recent: [String]?
   init(savedAt: Date, bootstrap: Bootstrap, conversations: [String: Conversation], selected: String? = nil,
-       capturedAt: [String: Date]? = nil, departed: [String: Bot]? = nil) {
+       capturedAt: [String: Date]? = nil, departed: [String: Bot]? = nil, recent: [String]? = nil) {
     self.savedAt = savedAt; self.bootstrap = bootstrap; self.conversations = conversations; self.selected = selected
     self.capturedAt = capturedAt ?? conversations.mapValues { _ in savedAt }
     self.departed = departed
+    self.recent = recent
+  }
+  /// Compares every stored field except the capture timestamps (`savedAt`, `capturedAt`), so an
+  /// unchanged snapshot skips JSON encoding and disk writes altogether.
+  func hasSameContent(as other: OfflineLibrary) -> Bool {
+    bootstrap == other.bootstrap
+      && conversations == other.conversations
+      && selected == other.selected
+      && departed == other.departed
+      && recent == other.recent
+  }
+  /// Cached chat IDs ordered oldest-to-newest: saved `recent` order when present, falling back to
+  /// `capturedAt` order for files from older builds.
+  var orderedRecentKeys: [String] {
+    let available = Set(conversations.keys)
+    var ordered: [String] = []
+    var seen: Set<String> = []
+    if let recent {
+      for id in recent where available.contains(id) && seen.insert(id).inserted {
+        ordered.append(id)
+      }
+    }
+    let remaining = available.subtracting(seen).sorted { lhs, rhs in
+      let leftDate = capturedAt[lhs] ?? .distantPast
+      let rightDate = capturedAt[rhs] ?? .distantPast
+      return leftDate != rightDate ? leftDate < rightDate : lhs < rhs
+    }
+    ordered.append(contentsOf: remaining)
+    return ordered
   }
   static let maximumBytes = 2 * 1024 * 1024
   static let maximumChats = 5
@@ -82,11 +114,14 @@ struct OfflineLibrary: Codable {
       copy.capturedAt[id].map { Date().timeIntervalSince($0) < 7 * 24 * 3600 } ?? false
     }
     copy.capturedAt = copy.capturedAt.filter { copy.conversations[$0.key] != nil }
+    copy.recent = copy.recent?.filter { copy.conversations[$0] != nil }
     var data = try? JSONEncoder().encode(copy)
     while (data?.count ?? 0) > Self.maximumBytes, !copy.conversations.isEmpty {
-      let discard = copy.conversations.keys.sorted().first { $0 != copy.selected } ?? copy.conversations.keys.sorted().first!
+      let keys = copy.orderedRecentKeys
+      let discard = keys.first { $0 != copy.selected } ?? keys.first!
       copy.conversations[discard] = nil
       copy.capturedAt[discard] = nil
+      copy.recent?.removeAll { $0 == discard }
       data = try? JSONEncoder().encode(copy)
     }
     guard let data, data.count <= Self.maximumBytes else { return nil }
@@ -233,6 +268,8 @@ struct BootSnapshot: Codable {
   /// settle. Its ticket still fences it: a newer snapshot or a removal meanwhile wins.
   private var deferred: (snapshot: OfflineLibrary, url: URL, ticket: Int)?
   var scrolling: Bool { scrolls > 0 }
+  /// Number of times this writer actually encoded a snapshot for disk (exposed for tests).
+  var encodeCount: Int { disk.encodeCount }
   /// A scroll began or settled. The last one settling writes what waited for it.
   func scrollChanged(_ active: Bool) {
     scrolls = max(0, scrolls + (active ? 1 : -1))
@@ -241,7 +278,7 @@ struct BootSnapshot: Codable {
     let disk = disk
     pending = Task {
       await Task.detached(priority: .utility) {
-        disk.write(deferred.snapshot, at: deferred.url, ticket: deferred.ticket, force: false)
+        disk.write(deferred.snapshot, at: deferred.url, ticket: deferred.ticket)
       }.value
     }
   }
@@ -280,7 +317,7 @@ struct BootSnapshot: Codable {
         self.deferred = (snapshot, url, ticket)
         return
       }
-      await Task.detached(priority: .utility) { disk.write(snapshot, at: url, ticket: ticket, force: immediately) }.value
+      await Task.detached(priority: .utility) { disk.write(snapshot, at: url, ticket: ticket) }.value
     }
   }
   func remove(at url: URL, includingVoice: Bool = true) {
@@ -291,13 +328,18 @@ struct BootSnapshot: Codable {
   private final class Disk: @unchecked Sendable {
     private let lock = NSLock()
     private var ticket = 0
-    private var fingerprint: Data?
+    private var lastSnapshot: OfflineLibrary?
     private var lastWrite = Date.distantPast
     private var lastURL: URL?
+    private var encodes = 0
+    var encodeCount: Int { lock.withLock { encodes } }
     func advance() -> Int { lock.withLock { ticket += 1; return ticket } }
     func remove(_ url: URL, includingVoice: Bool) {
       lock.withLock {
-        ticket += 1; fingerprint = nil
+        ticket += 1
+        lastSnapshot = nil
+        lastURL = nil
+        lastWrite = Date.distantPast
         if includingVoice {
           try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
         } else {
@@ -306,21 +348,37 @@ struct BootSnapshot: Codable {
         }
       }
     }
-    func write(_ snapshot: OfflineLibrary, at url: URL, ticket expected: Int, force: Bool) {
+    func write(_ snapshot: OfflineLibrary, at url: URL, ticket expected: Int) {
+      let shouldWrite = lock.withLock { () -> Bool in
+        guard ticket == expected else { return false }
+        if lastURL == url, let previous = lastSnapshot,
+          snapshot.hasSameContent(as: previous),
+          Date().timeIntervalSince(lastWrite) < 3600
+        {
+          return false
+        }
+        return true
+      }
+      guard shouldWrite else { return }
       // Encoding and size reduction run outside the main actor and the filesystem fence.
       guard let data = snapshot.encoded() else { return }
       let bootData = BootSnapshot(from: snapshot).encoded()
-      var content = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-      content["savedAt"] = nil; content["capturedAt"] = nil
-      let hash = (try? JSONSerialization.data(withJSONObject: content, options: [.sortedKeys])).map { Data(SHA256.hash(data: $0)) }
       lock.withLock {
+        encodes += 1
         guard ticket == expected else { return }
-        guard force || lastURL != url || fingerprint != hash || Date().timeIntervalSince(lastWrite) >= 3600 else { return }
+        if lastURL == url, let previous = lastSnapshot,
+          snapshot.hasSameContent(as: previous),
+          Date().timeIntervalSince(lastWrite) < 3600
+        {
+          return
+        }
         OfflineLibrary.install(data, at: url)
         if let bootData {
           OfflineLibrary.install(bootData, at: BootSnapshot.url(fromOfflineURL: url))
         }
-        fingerprint = hash; lastWrite = Date(); lastURL = url
+        lastSnapshot = snapshot
+        lastWrite = Date()
+        lastURL = url
       }
     }
   }
