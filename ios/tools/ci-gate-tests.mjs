@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * The iOS test classes that must pass on every pull request: the server contract and web parity
- * classes, found by name so a new one joins without editing CI.
+ * Checks the iOS unit test results of a pull request. Any failed test fails the check. The server
+ * contract and web parity classes, found by name so a new one joins without editing CI, must also
+ * have run.
  *
  *   node ios/tools/ci-gate-tests.mjs check build/unit.xcresult
  *
  * Reads the xcresult bundle via xcresulttool and fails closed when the bundle is missing or
- * unreadable, any gate class is missing or has no passing tests, or any gate test fails.
+ * unreadable, any required class is missing or has no passing tests, or any test fails.
  */
 
 import { execFileSync } from "node:child_process";
@@ -80,7 +81,7 @@ function collectSuites(nodes, suites, looseFailures) {
   }
 }
 
-export function evaluateGateResults(payload, requiredClasses, { testExitFailed = false } = {}) {
+export function evaluateGateResults(payload, requiredClasses) {
   const required = [...requiredClasses];
   if (
     !payload ||
@@ -95,7 +96,6 @@ export function evaluateGateResults(payload, requiredClasses, { testExitFailed =
       gateFailures: [],
       missingGateClasses: required,
       otherFailures: [],
-      warning: false,
     };
   }
 
@@ -147,21 +147,25 @@ export function evaluateGateResults(payload, requiredClasses, { testExitFailed =
     }
   }
 
-  const ok = missingGateClasses.length === 0 && gateFailures.length === 0;
+  const failures = [...gateFailures, ...otherFailures];
+  const ok = missingGateClasses.length === 0 && failures.length === 0;
   return {
     ok,
     reason: ok
       ? ""
       : [
           missingGateClasses.length ? `Missing gate classes: ${missingGateClasses.join(", ")}` : "",
-          gateFailures.length ? `Failed gate tests: ${gateFailures.join(", ")}` : "",
+          failures.length
+            ? `Failed tests: ${failures.slice(0, 20).join(", ")}${
+                failures.length > 20 ? ` (+${failures.length - 20} more)` : ""
+              }`
+            : "",
         ]
           .filter(Boolean)
           .join("; "),
     gateFailures,
     missingGateClasses,
     otherFailures,
-    warning: ok && (otherFailures.length > 0 || testExitFailed),
   };
 }
 
@@ -181,7 +185,6 @@ export function runGateCheck(
   bundlePath,
   {
     directory = TEST_DIRECTORY,
-    testExitFailed = false,
     execFileSyncImpl = execFileSync,
     writeStdout = (text) => process.stdout.write(text),
     writeStderr = (text) => process.stderr.write(text),
@@ -197,23 +200,15 @@ export function runGateCheck(
     return 1;
   }
 
-  const outcome = evaluateGateResults(payload, required, { testExitFailed });
+  const outcome = evaluateGateResults(payload, required);
   if (!outcome.ok) {
     writeStderr(`iOS gate check failed: ${outcome.reason}\n`);
     return 1;
   }
 
-  writeStdout(`All ${required.length} required iOS contract and parity test classes passed.\n`);
-  if (outcome.warning) {
-    const detail = outcome.otherFailures.length
-      ? `Failed outside the gate: ${outcome.otherFailures.slice(0, 10).join(", ")}${
-          outcome.otherFailures.length > 10 ? ` (+${outcome.otherFailures.length - 10} more)` : ""
-        }.`
-      : "xcodebuild exited non-zero after the gate classes passed.";
-    writeStdout(
-      `::warning title=iOS unit tests::${detail} This does not block yet; see the result bundle.\n`,
-    );
-  }
+  writeStdout(
+    `No iOS unit test failed, and all ${required.length} contract and parity classes ran.\n`,
+  );
   return 0;
 }
 
@@ -223,7 +218,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error("Usage: ci-gate-tests.mjs check <result-bundle.xcresult>");
     process.exit(2);
   }
-  process.exitCode = runGateCheck(bundlePath, {
-    testExitFailed: process.env.TEST_OUTCOME === "failure",
-  });
+  process.exitCode = runGateCheck(bundlePath);
 }

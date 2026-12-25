@@ -540,7 +540,7 @@ describe("the iOS classes that block a pull request", () => {
     };
   }
 
-  it("evaluates xcresult payloads fail-closed for gate classes and warns only on non-gate failures", () => {
+  it("evaluates xcresult payloads fail-closed for required classes and any other failed test", () => {
     const required = ["ContractFixtureTests", "HomeParityTests"];
 
     const allPass = evaluateGateResults(
@@ -565,7 +565,6 @@ describe("the iOS classes that block a pull request", () => {
     );
     expect(allPass).toMatchObject({
       ok: true,
-      warning: false,
       gateFailures: [],
       otherFailures: [],
     });
@@ -607,10 +606,8 @@ describe("the iOS classes that block a pull request", () => {
         },
       ]),
       required,
-      { testExitFailed: true },
     );
-    expect(otherFailure.ok).toBe(true);
-    expect(otherFailure.warning).toBe(true);
+    expect(otherFailure.ok).toBe(false);
     expect(otherFailure.otherFailures).toEqual(["OtherTests/testFlaky() (Failed)"]);
 
     const missingGate = evaluateGateResults(
@@ -689,7 +686,7 @@ describe("the iOS classes that block a pull request", () => {
     }
   });
 
-  it("runs the CLI gate check fail-closed on missing bundles, unreadable output, and non-gate warnings", () => {
+  it("runs the CLI gate check fail-closed on missing bundles, unreadable output, and any failed test", () => {
     const tmp = mkdtempSync(join(tmpdir(), "wildbots-gate-cli-"));
     try {
       const swiftDir = join(tmp, "tests");
@@ -711,10 +708,8 @@ describe("the iOS classes that block a pull request", () => {
       expect(missingCode).toBe(1);
       expect(stderr.join("")).toContain("Result bundle not found");
 
-      const stdout: string[] = [];
-      const warnCode = runGateCheck(bundle, {
+      const otherCode = runGateCheck(bundle, {
         directory: swiftDir,
-        testExitFailed: true,
         execFileSyncImpl: () =>
           JSON.stringify(
             xcresultPayload([
@@ -730,12 +725,10 @@ describe("the iOS classes that block a pull request", () => {
               },
             ]),
           ),
-        writeStdout: (line) => stdout.push(line),
         writeStderr: (line) => stderr.push(line),
       });
-      expect(warnCode).toBe(0);
-      expect(stdout.join("")).toContain("::warning title=iOS unit tests::");
-      expect(stdout.join("")).toContain("OtherTests/testBoom()");
+      expect(otherCode).toBe(1);
+      expect(stderr.join("")).toContain("OtherTests/testBoom()");
 
       const xcrunPath = join(binDir, "xcrun");
       writeFileSync(xcrunPath, `#!/usr/bin/env bash\necho '{"testNodes":[]}'\n`, "utf8");
@@ -755,13 +748,14 @@ describe("the iOS classes that block a pull request", () => {
     }
   });
 
-  it("runs ios.yml unit tests once with timeouts, arm64-only build, and a fail-closed gate check", () => {
+  it("runs ios.yml unit tests once with timeouts, arm64-only build, and no way for a failed test to pass", () => {
     const ios = workflow("ios.yml");
     expect([...ios.matchAll(/xcodebuild test-without-building/g)]).toHaveLength(1);
     expect(ios).toContain("ARCHS=arm64");
     expect(ios).toContain("-default-test-execution-time-allowance 60");
     expect(ios).toContain("-maximum-test-execution-time-allowance 60");
     expect(ios).toContain("node ios/tools/ci-gate-tests.mjs check build/unit.xcresult");
+    expect(ios).not.toContain("continue-on-error");
   });
 
   it("aligns ui-tests.yml with ios.yml Xcode and simulator settings and drops stale skips", () => {

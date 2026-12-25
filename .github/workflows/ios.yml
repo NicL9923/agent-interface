@@ -2,9 +2,9 @@ name: iOS
 
 # Builds the app and its tests and runs the unit tests once. `Checks` calls this when a change
 # touches `ios/**` or another input of the Swift tests (scripts/ci-changes.mjs). After the run,
-# `ios/tools/ci-gate-tests.mjs` reads the xcresult bundle and fails the job if any contract or
-# parity class failed or is missing. Other unit tests warn without blocking until their flake rate
-# here is known. UI tests and release validation stay on the Mac mini.
+# `ios/tools/ci-gate-tests.mjs` reads the xcresult bundle, names the tests that failed, and fails
+# the job if a contract or parity class is missing. Any failed unit test blocks. UI tests and
+# release validation stay on the Mac mini.
 #
 # `xcode-27` is a standard runner (arm64, 3 cores, 7 GB), free and unlimited for public
 # repositories. Never change it to a larger (`-large`, `-xlarge`) label: those are billed.
@@ -49,12 +49,10 @@ jobs:
             -destination "$DESTINATION" -derivedDataPath build/ios \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
       - name: Run unit tests
-        id: test
-        continue-on-error: true
         timeout-minutes: 30
         shell: bash
         run: |
-          # Two non-gate tests are skipped on hosted runners and still run in the full Mac mini suite:
+          # Two tests are skipped on hosted runners and still run in the full Mac mini suite:
           # - NotificationActionTests/testLaunchRegistersTheCategories: the runner's notification service does not answer in time.
           # - LaunchResumePerformanceTests/testConversationViewFrameZeroLayoutWithTwentyRichMarkdownTurns: the 3-core runner misses the 200 ms warm layout budget.
           xcodebuild test-without-building -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
@@ -65,13 +63,11 @@ jobs:
             -only-testing:AgentInterfaceTests \
             -skip-testing:AgentInterfaceTests/NotificationActionTests/testLaunchRegistersTheCategories \
             -skip-testing:AgentInterfaceTests/LaunchResumePerformanceTests/testConversationViewFrameZeroLayoutWithTwentyRichMarkdownTurns
-      - name: Check required contract and parity tests
+      - name: Name failed tests and check that contract and parity tests ran
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          TEST_OUTCOME: ${{ steps.test.outcome }}
         run: node ios/tools/ci-gate-tests.mjs check build/unit.xcresult
       - name: Keep the result bundle
-        if: ${{ failure() || steps.test.outcome == 'failure' }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-unit-xcresult
