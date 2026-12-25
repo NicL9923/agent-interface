@@ -290,7 +290,7 @@ enum AvatarStyle {
   private static let visibleFlairs: [AvatarFlair] = AvatarFlair.all.filter { $0 != .plain }
 
   private static func pick<T>(_ items: [T], using rand: () -> Double) -> T {
-    let index = min(items.count - 1, Int(floor(clamp01(rand()) * Double(items.count))))
+    let index = min(items.count - 1, Int(floor(ColorMath.clamp01(rand()) * Double(items.count))))
     return items[index]
   }
 
@@ -300,7 +300,7 @@ enum AvatarStyle {
     using rand: () -> Double = { Double.random(in: 0..<1) }
   ) -> AvatarConfig {
     if mode == .wisp {
-      let seed = min(999, Int(floor(clamp01(rand()) * 1000)))
+      let seed = min(999, Int(floor(ColorMath.clamp01(rand()) * 1000)))
       return AvatarConfig.wisp(
         variant: pick(WispVariant.all, using: rand),
         color: pick(randomPalette, using: rand),
