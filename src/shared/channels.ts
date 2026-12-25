@@ -11,6 +11,7 @@ export interface TopicChannel {
 }
 
 export interface CreateChannelInput {
+  requestId?: string;
   topic: string;
   description?: string;
   instructions?: string;

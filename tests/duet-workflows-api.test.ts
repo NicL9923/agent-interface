@@ -144,7 +144,7 @@ async function setupApp(submit?: Runtime["submit"]) {
     ownerId: "local-two",
   });
 
-  return { ...created, one, two, bots, routines };
+  return { ...created, runtime, one, two, bots, routines };
 }
 
 async function mcpInit(spec: { url?: string; headers?: Record<string, string> }) {
@@ -1248,5 +1248,62 @@ describe("Shared personal memory, Topic Channels & Brain Dump", () => {
     expect(prompt).toContain("[Brain dump triage]");
     expect(prompt).toContain("task_create");
     expect(prompt).toContain("Pay water bill and email Sarah");
+  });
+
+  it("creates one topic channel when POST /channels repeats a requestId and resumes partial setup", async () => {
+    const { app, store, runtime, one } = await setupApp();
+    await app.inject({
+      method: "PUT",
+      url: "/api/preferences/main",
+      headers: one,
+      payload: { botId: "sage" },
+    });
+
+    let saves = 0;
+    const realSaveBot = runtime.saveBot;
+    runtime.saveBot = async (input, id) => {
+      saves++;
+      return realSaveBot(input, id);
+    };
+
+    const requestId = "00000000-0000-4000-8000-000000000202";
+    const post = (payload: Record<string, unknown>) =>
+      app.inject({ method: "POST", url: "/api/channels", headers: one, payload });
+
+    const first = await post({ topic: "Trips", description: "Family travel", requestId });
+    expect(first.statusCode).toBe(200);
+    const second = await post({ topic: "Trips", description: "Family travel", requestId });
+    expect(second.statusCode).toBe(200);
+    expect(second.json().channel.botId).toBe(first.json().channel.botId);
+    expect(saves).toBe(1);
+    expect(store.channels.listForOwner("local-one", "sage")).toHaveLength(1);
+
+    // Without requestId, a duplicate topic name still conflicts.
+    const noId = await post({ topic: "Trips" });
+    expect(noId.statusCode).toBe(409);
+
+    // If the bot was saved on the runtime before channel registration ran, retrying with the same
+    // requestId finishes registration instead of creating a second assistant.
+    const resumeId = "00000000-0000-4000-8000-000000000203";
+    const partialBot = await realSaveBot({
+      name: "#Garden",
+      description: "Garden notes",
+      instructions: "Help with gardening",
+      model: "claude-4-sonnet",
+      provider: "anthropic",
+      shared: false,
+      ownerId: "local-one",
+    } as Parameters<typeof realSaveBot>[0]);
+    store.presentations.savePresentation(partialBot.id, { shared: false, ownerId: "local-one" });
+    store.db
+      .prepare(
+        "INSERT INTO bot_channel_requests(user_id,request_id,bot_id,parent_bot_id,topic,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .run("local-one", resumeId, partialBot.id, "sage", "Garden", Date.now());
+    const resumed = await post({ topic: "Garden", requestId: resumeId });
+    expect(resumed.statusCode).toBe(200);
+    expect(resumed.json().channel.botId).toBe(partialBot.id);
+    expect(saves).toBe(1);
+    expect(store.channels.getByBotId(partialBot.id)?.topic).toBe("Garden");
   });
 });

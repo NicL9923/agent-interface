@@ -45,6 +45,55 @@ import XCTest
     XCTAssertNil(ChannelInput(topic: "  ###  ", focus: "Goals"))
   }
 
+  func testPendingRequestIdReusesOnRetryAndRotatesOnEditOrReset() {
+    var pending = PendingRequestId<String>()
+    var seq = 0
+    let make = { () -> String in seq += 1; return "id-\(seq)" }
+    XCTAssertEqual(pending.id(for: "same", make: make), "id-1")
+    XCTAssertEqual(pending.id(for: "same", make: make), "id-1")
+    XCTAssertEqual(pending.id(for: "edited", make: make), "id-2")
+    pending.reset()
+    XCTAssertEqual(pending.id(for: "edited", make: make), "id-3")
+  }
+
+  func testTaskAndChannelCreatesFallBackWhenOlderServerRejectsRequestId() async throws {
+    let taskJSON = """
+      {"task":{"id":"t1","botId":"sage","title":"Fix fence","status":"working","revision":1}}
+      """
+    let taskServer = FakeServer { request in
+      let body = (FakeExchange.body(request).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+      if body["requestId"] != nil { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
+      return .init(status: 200, body: taskJSON)
+    }
+    let createdTask = try await NewTaskRequest.create(
+      NewTaskRequest(requestId: "00000000-0000-4000-8000-000000000001", botId: "sage", title: "Fix fence", notes: ""),
+      api: taskServer.api()
+    )
+    XCTAssertEqual(createdTask.task.id, "t1")
+    XCTAssertEqual(taskServer.bodies.count, 2)
+    let firstTaskBody = try XCTUnwrap(JSONSerialization.jsonObject(with: taskServer.bodies[0]) as? [String: Any])
+    let retryTaskBody = try XCTUnwrap(JSONSerialization.jsonObject(with: taskServer.bodies[1]) as? [String: Any])
+    XCTAssertEqual(firstTaskBody["requestId"] as? String, "00000000-0000-4000-8000-000000000001")
+    XCTAssertNil(retryTaskBody["requestId"])
+
+    let channelJSON = """
+      {"channel":{"botId":"trips","parentBotId":"sage","ownerId":"me","topic":"Trips","name":"#Trips","description":"","createdAt":"2026-12-01T12:00:00Z"},"bot":{"id":"trips","name":"#Trips","model":"m","shared":false,"ownerId":"me","activity":"idle"}}
+      """
+    let channelServer = FakeServer { request in
+      let body = (FakeExchange.body(request).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+      if body["requestId"] != nil { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
+      return .init(status: 200, body: channelJSON)
+    }
+    let channelInput = try XCTUnwrap(ChannelInput(topic: "Trips", focus: "", requestId: "00000000-0000-4000-8000-000000000002"))
+    let createdChannel = try await ChannelInput.create(channelInput, api: channelServer.api())
+    XCTAssertEqual(createdChannel.channel.botId, "trips")
+    XCTAssertEqual(channelServer.bodies.count, 2)
+    let firstChannelBody = try XCTUnwrap(JSONSerialization.jsonObject(with: channelServer.bodies[0]) as? [String: Any])
+    let retryChannelBody = try XCTUnwrap(JSONSerialization.jsonObject(with: channelServer.bodies[1]) as? [String: Any])
+    XCTAssertEqual(firstChannelBody["requestId"] as? String, "00000000-0000-4000-8000-000000000002")
+    XCTAssertNil(retryChannelBody["requestId"])
+  }
+
   func testBrainDumpRetriesKeepTheirIdentityAndDoNotClearChatDrafts() throws {
     var draft = BrainDumpDraft()
     XCTAssertNil(draft.request)

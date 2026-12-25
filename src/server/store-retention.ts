@@ -74,6 +74,11 @@ export class RetentionRepository {
       // holding the same ID until it is moved over, so only this assistant's own lists go.
       this.db.prepare("DELETE FROM routine_profile_recipients WHERE bot_id=?").run(botId);
       this.db.prepare("DELETE FROM routine_recipient_sets WHERE bot_id=?").run(botId);
+      this.db
+        .prepare(
+          "DELETE FROM native_task_requests WHERE task_id IN (SELECT id FROM native_tasks WHERE bot_id=?)",
+        )
+        .run(botId);
       for (const table of [
         "bot_presentation",
         "bot_voices",
@@ -112,6 +117,9 @@ export class RetentionRepository {
         .run(botId);
       this.db
         .prepare("DELETE FROM bot_channels WHERE bot_id=? OR parent_bot_id=?")
+        .run(botId, botId);
+      this.db
+        .prepare("DELETE FROM bot_channel_requests WHERE bot_id=? OR parent_bot_id=?")
         .run(botId, botId);
       this.db
         .prepare("UPDATE morning_brief_jobs SET removed_at=? WHERE bot_id=? AND removed_at IS NULL")

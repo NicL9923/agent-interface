@@ -86,6 +86,7 @@ export function installTaskRoutes(
     {
       body: z
         .object({
+          requestId: z.string().uuid().optional(),
           botId: id,
           title: z.string().trim().min(1).max(TASK_LIMITS.titleMax),
           notes: z.string().trim().max(TASK_LIMITS.notesMax).optional(),
@@ -100,7 +101,18 @@ export function installTaskRoutes(
       const bots = await visibleBots(runtime, store, userId);
       const bot = bots.find((item) => item.id === body.botId);
       if (!bot) throw assistantNotFoundError();
-      const created = store.transaction(() => {
+      const { task: created, createdNow } = store.transaction(() => {
+        if (body.requestId) {
+          const existingId = store.tasks.findRequestTaskId(userId, body.requestId);
+          if (existingId) {
+            const existing = store.tasks.get(existingId);
+            if (!existing)
+              throw httpError(409, "That task was already created and removed.", {
+                code: "task_conflict",
+              });
+            return { task: existing, createdNow: false };
+          }
+        }
         const task = store.tasks.create({
           botId: bot.id,
           title: body.title,
@@ -109,6 +121,7 @@ export function installTaskRoutes(
           followUpAt: body.followUpAt,
           createdBy: `user:${userId}`,
         });
+        if (body.requestId) store.tasks.recordRequest(userId, body.requestId, task.id);
         if (body.notify) {
           const lines = [
             `[Tracked task created: ${task.title} (id: ${task.id})]`,
@@ -118,8 +131,13 @@ export function installTaskRoutes(
           ];
           store.tasks.queueDelivery(task, userId, lines.join("\n"));
         }
-        return task;
+        return { task, createdNow: true };
       });
+      if (!createdNow) {
+        if (!visibleTo(store, created.botId, userId)) throw assistantNotFoundError();
+        const botName = bots.find((item) => item.id === created.botId)?.name ?? created.botId;
+        return { task: { ...created, botName } };
+      }
       const task = body.notify ? await deliver(created.id, created.revision, userId) : created;
       return { task: { ...task, botName: bot.name } };
     },

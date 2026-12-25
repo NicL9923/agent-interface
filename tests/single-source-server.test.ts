@@ -86,6 +86,7 @@ describe("Task 1: retention and file-key rotation single-source invariants", () 
       "action_confirmations",
       "approval_attribution",
       "approval_resolutions",
+      "bot_channel_requests",
       "bot_channels",
       "bot_harness_sessions",
       "bot_learning_settings",

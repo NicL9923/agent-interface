@@ -83,6 +83,21 @@ export class TaskRepository {
     return row ? toTask(row) : undefined;
   }
 
+  findRequestTaskId(userId: string, requestId: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT task_id FROM native_task_requests WHERE user_id=? AND request_id=?")
+      .get(userId, requestId) as { task_id: string } | undefined;
+    return row?.task_id;
+  }
+
+  recordRequest(userId: string, requestId: string, taskId: string, now = Date.now()) {
+    this.db
+      .prepare(
+        "INSERT INTO native_task_requests(user_id,request_id,task_id,created_at) VALUES(?,?,?,?)",
+      )
+      .run(userId, requestId, taskId, now);
+  }
+
   countsForBots(botIds: readonly string[], now: number): TaskCounts {
     if (!botIds.length) return { open: 0, completed: 0, due: 0, decisions: 0 };
     return this.db

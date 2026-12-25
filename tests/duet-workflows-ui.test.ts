@@ -291,7 +291,12 @@ it("names the assignment audience and keeps edits local to the task", async () =
   );
   vi.mocked(api).mockResolvedValue({ ...today, tasks: [task] });
   await click("Assign to Sage");
-  expect(write).toHaveBeenCalledWith("/tasks", { botId: "sage", title: task.title, notify: true });
+  expect(write).toHaveBeenCalledWith("/tasks", {
+    requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    botId: "sage",
+    title: task.title,
+    notify: true,
+  });
   expect(container.textContent).toContain("No new recap results");
   await click("More");
   await click("Edit task");
@@ -319,7 +324,36 @@ it("assigns a new task to a remaining assistant when the chosen one is removed",
     task.title,
   );
   await click("Assign to Barn");
-  expect(write).toHaveBeenCalledWith("/tasks", { botId: "barn", title: task.title, notify: true });
+  expect(write).toHaveBeenCalledWith("/tasks", {
+    requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    botId: "barn",
+    title: task.title,
+    notify: true,
+  });
+});
+
+it("reuses the same requestId when retrying a failed task submit and replaces it when the text changes", async () => {
+  vi.mocked(api).mockResolvedValue(today);
+  vi.mocked(write)
+    .mockRejectedValueOnce(new Error("Connection dropped"))
+    .mockRejectedValueOnce(new Error("Still dropped"))
+    .mockResolvedValueOnce({ task });
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  await click("+ New task");
+  const titleInput = container.querySelector<HTMLInputElement>('[aria-label="Task title"]')!;
+  await typeInto(titleInput, "Check gate");
+  await click("Assign to Sage");
+  await click("Assign to Sage");
+  const firstId = (vi.mocked(write).mock.calls[0]?.[1] as { requestId?: string })?.requestId;
+  const retryId = (vi.mocked(write).mock.calls[1]?.[1] as { requestId?: string })?.requestId;
+  expect(firstId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(retryId).toBe(firstId);
+
+  await typeInto(titleInput, "Check back gate");
+  await click("Assign to Sage");
+  const editedId = (vi.mocked(write).mock.calls[2]?.[1] as { requestId?: string })?.requestId;
+  expect(editedId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(editedId).not.toBe(firstId);
 });
 
 it.each([
@@ -742,7 +776,10 @@ it("creates a topic channel from ChannelCreateDialog and toggles Morning Brief i
   const input = container.querySelector("input")!;
   await typeInto(input, "Finances");
   await click("Create channel");
-  expect(write).toHaveBeenCalledWith("/channels", { topic: "Finances" });
+  expect(write).toHaveBeenCalledWith("/channels", {
+    requestId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    topic: "Finances",
+  });
   expect(onCreated).toHaveBeenCalledWith("finances");
 
   const onMorningBrief = vi.fn().mockResolvedValue(bootstrap.preferences);
@@ -763,4 +800,31 @@ it("creates a topic channel from ChannelCreateDialog and toggles Morning Brief i
     }),
   );
   expect(container.textContent).toContain("Morning brief");
+});
+
+it("reuses the same requestId when retrying a failed channel create and replaces it on edit", async () => {
+  vi.mocked(write)
+    .mockRejectedValueOnce(new Error("Lost connection"))
+    .mockRejectedValueOnce(new Error("Still offline"))
+    .mockResolvedValueOnce({
+      channel: { botId: "budget", name: "#Budget" },
+      bot: { id: "budget", name: "#Budget" },
+    });
+  const onCreated = vi.fn();
+  await render(createElement(ChannelCreateDialog, { main: mainBot, onClose: vi.fn(), onCreated }));
+  const input = container.querySelector("input")!;
+  await typeInto(input, "Finances");
+  await click("Create channel");
+  await click("Create channel");
+  const firstId = (vi.mocked(write).mock.calls[0]?.[1] as { requestId?: string })?.requestId;
+  const retryId = (vi.mocked(write).mock.calls[1]?.[1] as { requestId?: string })?.requestId;
+  expect(firstId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(retryId).toBe(firstId);
+
+  await typeInto(input, "Budget");
+  await click("Create channel");
+  const editedId = (vi.mocked(write).mock.calls[2]?.[1] as { requestId?: string })?.requestId;
+  expect(editedId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(editedId).not.toBe(firstId);
+  expect(onCreated).toHaveBeenCalledWith("budget");
 });
