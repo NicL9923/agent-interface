@@ -56,14 +56,28 @@ type MacStore = Pick<Store, "presentations"> & {
   macs: Pick<Store["macs"], "linked">;
   managedBots?: { getManagedBot(id: string): { name?: string } | undefined };
 };
-const MAX_WRITE_BYTES = 1_048_576;
+export const ACTION_LIMITS = {
+  maxCommandLength: 16_384,
+  minTimeoutSeconds: 1,
+  maxTimeoutSeconds: 600,
+  defaultTimeoutSeconds: 120,
+  minReadLength: 1,
+  maxReadLength: 1_048_576,
+  defaultReadLength: 262_144,
+  maxWriteBytes: 1_048_576,
+  minListLimit: 1,
+  maxListLimit: 500,
+  defaultListLimit: 200,
+  maxPathLength: 4096,
+} as const;
+const MAX_WRITE_BYTES = ACTION_LIMITS.maxWriteBytes;
 const MAX_BASE64_INPUT_CHARS = 8 * 1024 * 1024;
 
 const device = z.string().min(1).max(200).describe("A Mac's name from mac_list, or its ID.");
 const path = z
   .string()
   .min(1)
-  .max(4096)
+  .max(ACTION_LIMITS.maxPathLength)
   .describe("Absolute, ~/..., or relative to the first granted folder.");
 const macTools = new Map<
   string,
@@ -83,11 +97,15 @@ macTool(
   "run",
   "Run a zsh command confined to the Mac's granted folders and a private temporary folder.",
   {
-    command: z.string().min(1).max(16_384).describe("The zsh command, at most 16384 characters."),
+    command: z
+      .string()
+      .min(1)
+      .max(ACTION_LIMITS.maxCommandLength)
+      .describe("The zsh command, at most 16384 characters."),
     cwd: z
       .string()
       .min(1)
-      .max(4096)
+      .max(ACTION_LIMITS.maxPathLength)
       .optional()
       .describe(
         "Absolute, ~/..., or relative to the first granted folder. Defaults to that folder.",
@@ -95,8 +113,8 @@ macTool(
     timeoutSeconds: z
       .number()
       .int()
-      .min(1)
-      .max(600)
+      .min(ACTION_LIMITS.minTimeoutSeconds)
+      .max(ACTION_LIMITS.maxTimeoutSeconds)
       .optional()
       .describe("Defaults to 120 seconds."),
   },
@@ -107,7 +125,13 @@ macTool(
   {
     path,
     offset: z.number().int().min(0).optional().describe("Byte to start at. Defaults to 0."),
-    length: z.number().int().min(1).max(1_048_576).optional().describe("Defaults to 262144 bytes."),
+    length: z
+      .number()
+      .int()
+      .min(ACTION_LIMITS.minReadLength)
+      .max(ACTION_LIMITS.maxReadLength)
+      .optional()
+      .describe("Defaults to 262144 bytes."),
   },
 );
 macTool("write_file", "Create or atomically replace a file in a granted folder. Up to 1 MiB.", {
@@ -123,7 +147,13 @@ macTool("write_file", "Create or atomically replace a file in a granted folder. 
 macTool("list_dir", "List a directory in a granted folder.", {
   path: path.optional().describe("Defaults to the first granted folder."),
   offset: z.number().int().min(0).optional().describe("Entries to skip. Defaults to 0."),
-  limit: z.number().int().min(1).max(500).optional().describe("Defaults to 200 entries."),
+  limit: z
+    .number()
+    .int()
+    .min(ACTION_LIMITS.minListLimit)
+    .max(ACTION_LIMITS.maxListLimit)
+    .optional()
+    .describe("Defaults to 200 entries."),
 });
 macTool(
   "screenshot",

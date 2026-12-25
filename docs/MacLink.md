@@ -65,11 +65,14 @@ Settings.
   file with more than one hard link is refused, because another name for it may
   live outside your folders. Protected paths are refused even inside a granted
   folder: `.ssh`, `.gnupg`, `.aws`, `.gcloud`, `.azure`, `.kube`, `.docker`, `.netrc`,
-  `.git-credentials`, `.config/gh`, Keychains, `~/Library/LaunchAgents`, browser
-  profiles, Mail, Messages and this app's own settings.
+  `.git-credentials`, `.config/gh`, `.config/op`, `.config/rclone`, `.config/sops`,
+  `.config/containers/auth.json`, `.codex/auth.json`, `.claude/.credentials.json`,
+  `.pgpass`, `.my.cnf`, `.pypirc`, `.vault-token`, `.terraform.d/credentials.tfrc.json`,
+  Keychains, `~/Library/LaunchAgents`, browser profiles, Mail, Messages and this app's own settings.
 - **Commands** run with `sandbox-exec` under a closed-by-default policy adapted from
   [Codex's macOS sandbox](https://github.com/openai/codex/tree/main/codex-rs/sandboxing/src)
-  (Apache-2.0). They can read the system and developer tool folders (see the
+  (Apache-2.0). They can read the system and developer tool folders (excluding Homebrew `var`
+  service data except `var/homebrew/linked`, while keeping `etc` for tool configs; see the
   [sandbox notes](../mac/Sandbox/README.md)), read and write your granted folders and
   a private temporary folder, which `TMPDIR` names, and open network connections.
   HTTPS tools check certificates against a copy of Apple's system roots, so
@@ -212,7 +215,7 @@ Paths are absolute or start with `~/`; relative paths resolve against the first
 folder. A file over 1 GiB is `too_large`, because its whole content is hashed. The
 Mac refuses argument names an action does not take, and a result too large for an
 8 MiB frame is `too_large`. Error codes from the Mac: `not_allowed`, `unattended_not_allowed`,
-`paused`, `outside_folders`, `protected_path`, `not_found`, `not_a_file`,
+`paused`, `cancelled`, `outside_folders`, `protected_path`, `not_found`, `not_a_file`,
 `not_a_directory`, `too_large`, `conflict`, `exists`, `hard_link`, `busy`,
 `in_progress`, `uncertain`, `permission_needed`, `screen_locked`,
 `invalid_arguments`, `sandbox_unavailable`, `failed`.

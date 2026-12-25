@@ -115,12 +115,18 @@ final class CommandEnvironmentTests: XCTestCase {
     XCTAssertFalse(CertificateBundle.isBundle(certificate + "-----BEGIN CERTIFICATE-----\nAA"))
   }
 
-  /// A stale or partial bundle is never left for commands to trust.
-  func testABundleThatCannotBeExportedLeavesNoFile() {
+  /// A failed export keeps an earlier valid bundle, removes an invalid one, and leaves nothing when none existed.
+  func testAFailedExportKeepsValidBundleAndRemovesInvalidBundle() {
+    let validText = "-----BEGIN CERTIFICATE-----\nold\n-----END CERTIFICATE-----\n"
     let path = box.home + "/Library/Caches/app/ca-roots.pem"
-    box.write(path, "-----BEGIN CERTIFICATE-----\nold\n-----END CERTIFICATE-----\n")
+    box.write(path, validText)
     var bundle = CertificateBundle(path: path)
     bundle.exporter = ["/nonexistent/security"]
+    XCTAssertFalse(bundle.export())
+    XCTAssertEqual(box.read(path), validText)
+    XCTAssertEqual(bundle.available(), path)
+
+    box.write(path, "corrupt-not-a-bundle")
     XCTAssertFalse(bundle.export())
     XCTAssertNil(box.read(path))
     XCTAssertNil(bundle.available())

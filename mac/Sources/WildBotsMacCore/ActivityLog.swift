@@ -18,10 +18,12 @@ public struct ActivityEntry: Codable, Equatable, Sendable, Identifiable {
   public var durationMs: Int?
   /// Set for an assistant the server refused before anything reached this Mac.
   public var requestedAbility: Ability?
+  /// True when the action passed admission and began executing on the Mac.
+  public var started: Bool?
 
   public init(
     id: String, at: Date, assistantId: String, assistantName: String?, scheduled: Bool, action: String, detail: String,
-    outcome: String, note: String? = nil, durationMs: Int? = nil, requestedAbility: Ability? = nil
+    outcome: String, note: String? = nil, durationMs: Int? = nil, requestedAbility: Ability? = nil, started: Bool? = nil
   ) {
     self.id = id
     self.at = at
@@ -34,6 +36,7 @@ public struct ActivityEntry: Codable, Equatable, Sendable, Identifiable {
     self.note = note
     self.durationMs = durationMs
     self.requestedAbility = requestedAbility
+    self.started = started
   }
 }
 
@@ -114,12 +117,15 @@ public final class ActivityLog: @unchecked Sendable {
 
 extension ActivityEntry {
   static let refusals: Set<String> = [
-    ErrorCode.notAllowed, .unattendedNotAllowed, .paused, .invalidArguments, .busy, .outsideFolders, .protectedPath,
-    .screenLocked, .permissionNeeded, .sandboxUnavailable, .inProgress,
+    ErrorCode.notAllowed, .unattendedNotAllowed, .paused, .cancelled, .invalidArguments, .busy, .outsideFolders,
+    .protectedPath, .screenLocked, .permissionNeeded, .sandboxUnavailable, .inProgress,
   ].reduce(into: []) { $0.insert($1.rawValue) }
 
   /// Refused before anything happened on the Mac, so there is nothing to tell the person about.
-  public var wasRefused: Bool { Self.refusals.contains(outcome) }
+  public var wasRefused: Bool {
+    if started == true { return false }
+    return Self.refusals.contains(outcome)
+  }
 
   /// An assistant the person has not allowed asked for something: the Activity list offers to allow it.
   public var allowSuggestion: Ability? {

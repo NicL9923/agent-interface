@@ -34,16 +34,6 @@ public enum ActionRequest: Equatable, Sendable {
     }
   }
 
-  public var ability: Ability {
-    switch self {
-    case .run: return .run
-    case .readFile, .listDir: return .filesRead
-    case .writeFile: return .filesWrite
-    case .screenshot: return .screenshot
-    }
-  }
-
-  /// What the activity log shows: the command or the path, never file contents.
   /// Reads and screenshots only gather; their result can be withheld without hiding a change.
   public var revealsOnly: Bool {
     switch self {
@@ -52,6 +42,7 @@ public enum ActionRequest: Equatable, Sendable {
     }
   }
 
+  /// What the activity log shows: the command or the path, never file contents.
   public var summary: String {
     switch self {
     case .run(let command, let cwd, _): return cwd.map { "\(command)  (in \($0))" } ?? command

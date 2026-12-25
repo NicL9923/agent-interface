@@ -11,6 +11,7 @@ public enum ErrorCode: String, Sendable, CaseIterable, Codable {
   case notAllowed = "not_allowed"
   case unattendedNotAllowed = "unattended_not_allowed"
   case paused
+  case cancelled
   case outsideFolders = "outside_folders"
   case protectedPath = "protected_path"
   case notFound = "not_found"
@@ -116,6 +117,7 @@ public struct Invocation: Equatable, Sendable {
   public var scheduled: Bool
   public var action: String
   public var args: [String: JSONValue]
+  /// Validated as part of the wire frame, though the Mac takes command timeouts from `args.timeoutSeconds`.
   public var timeoutMs: Int?
   /// Identifies what was asked, so a reused ID with different arguments is caught. It covers the
   /// assistant, the scheduled flag, the action and its arguments, not display names or deadlines.

@@ -28,17 +28,23 @@ public struct CommandOutput: Equatable, Sendable {
   public var durationMs: Int
 }
 
-/// Stops a running command from another task, for Pause and Unlink.
+/// Stops a running command from another task, for Pause, Unlink, or single-action cancel.
 public final class CancellationFlag: @unchecked Sendable {
+  public enum Reason: Equatable, Sendable {
+    case paused
+    case cancelled
+  }
+
   private let lock = NSLock()
-  private var cancelled = false
+  private var _reason: Reason?
   private var handlers: [() -> Void] = []
   public init() {}
-  public var isCancelled: Bool { lock.withLock { cancelled } }
-  public func cancel() {
+  public var isCancelled: Bool { lock.withLock { _reason != nil } }
+  public var reason: Reason? { lock.withLock { _reason } }
+  public func cancel(reason: Reason = .paused) {
     let run: [() -> Void] = lock.withLock {
-      guard !cancelled else { return [] }
-      cancelled = true
+      guard _reason == nil else { return [] }
+      _reason = reason
       defer { handlers = [] }
       return handlers
     }
@@ -47,7 +53,7 @@ public final class CancellationFlag: @unchecked Sendable {
   /// Runs `handler` on cancel, or at once when already cancelled.
   func onCancel(_ handler: @escaping () -> Void) {
     let now: Bool = lock.withLock {
-      if cancelled { return true }
+      if _reason != nil { return true }
       handlers.append(handler)
       return false
     }
@@ -75,7 +81,13 @@ public struct CommandRunner: Sendable {
   /// How long a process group gets after SIGTERM before SIGKILL.
   public var killGrace: TimeInterval = 2
   private let validated = ValidatedPolicies()
+  private let liveGroups = LiveProcessGroups()
   public init(sandboxExec: String = "/usr/bin/sandbox-exec") { self.sandboxExec = sandboxExec }
+
+  /// Immediately sends SIGKILL to every live command process group that has not yet been reaped.
+  public func killAllLive() {
+    liveGroups.killAll()
+  }
 
   /// Confirms `sandbox-exec` exists and compiles `policy` by running `/usr/bin/true` under it.
   /// A policy that passed once is not probed again. `template` names the policy's shape when only a
@@ -204,6 +216,7 @@ public struct CommandRunner: Sendable {
     let state = KillState()
     let grace = killGrace
     let child = pid
+    liveGroups.register(pgid: child, state: state)
     let signalGroup: @Sendable (Int32) -> Void = { signal in
       state.withLockIfNotReaped { kill(-child, signal) }
     }
@@ -243,6 +256,7 @@ public struct CommandRunner: Sendable {
     timer.cancel()
     let (graceWork, timedOut, wasCancelled) = state.finish {
       if waited { kill(-child, SIGKILL) }
+      liveGroups.unregister(pgid: child)
     }
     graceWork?.cancel()
     var status: Int32 = 0
@@ -282,6 +296,28 @@ private final class StreamCapture: @unchecked Sendable {
     }
   }
   func snapshot() -> (TailBuffer, TailBuffer) { lock.withLock { (stdout, stderr) } }
+}
+
+private final class LiveProcessGroups: @unchecked Sendable {
+  private let lock = NSLock()
+  private var groups: [pid_t: KillState] = [:]
+
+  func register(pgid: pid_t, state: KillState) {
+    lock.withLock { groups[pgid] = state }
+  }
+
+  func unregister(pgid: pid_t) {
+    lock.withLock { groups[pgid] = nil }
+  }
+
+  func killAll() {
+    let entries = lock.withLock { Array(groups) }
+    for (pgid, state) in entries {
+      state.withLockIfNotReaped {
+        kill(-pgid, SIGKILL)
+      }
+    }
+  }
 }
 
 private final class KillState: @unchecked Sendable {

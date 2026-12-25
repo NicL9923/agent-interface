@@ -24,11 +24,17 @@ public struct HostEnvironment: Sendable, Equatable {
     self.certificates = certificates
   }
 
-  /// The real locations for the signed-in user. Creates the app's folders with owner-only access.
-  public static func current() throws -> HostEnvironment {
+  public static func defaultAppDataDir() throws -> String {
     let home = canonical(NSHomeDirectory())
     let support = home + "/Library/Application Support/" + ProtectedPaths.appSupportName
     try FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    return canonical(support)
+  }
+
+  /// The real locations for the signed-in user. Creates the app's folders with owner-only access.
+  public static func current() throws -> HostEnvironment {
+    let home = canonical(NSHomeDirectory())
+    let support = try defaultAppDataDir()
     let temp = canonical(NSTemporaryDirectory()) + "/" + ProtectedPaths.appSupportName + ".commands"
     try FileManager.default.createDirectory(atPath: temp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     chmod(temp, 0o700)
@@ -38,9 +44,9 @@ public struct HostEnvironment: Sendable, Equatable {
     let caches = home + "/Library/Caches/" + ProtectedPaths.appSupportName
     try FileManager.default.createDirectory(atPath: caches, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     let certificates = CertificateBundle(path: canonical(caches) + "/ca-roots.pem")
-    certificates.export()
+    certificates.exportInBackground()
     return HostEnvironment(
-      home: home, appDataDir: canonical(support), tempRoot: canonicalTemp, developerDir: detectDeveloperDir(),
+      home: home, appDataDir: support, tempRoot: canonicalTemp, developerDir: detectDeveloperDir(),
       certificates: certificates)
   }
 
@@ -185,6 +191,7 @@ public final class Dispatcher: @unchecked Sendable {
   private let environment: HostEnvironment
   private let runner: CommandRunner
   private let screenshots: ScreenshotProvider?
+  private let refreshScreenPermission: (@Sendable () -> ScreenPermission)?
   private let snapshot: @Sendable () -> LiveSnapshot
   private let onEvent: @Sendable (DispatchEvent) -> Void
   private let maxConcurrent: Int
@@ -198,7 +205,7 @@ public final class Dispatcher: @unchecked Sendable {
     }
   }
 
-  private let lock = NSLock()
+  private let lock = NSCondition()
   private var running: [String: CancellationFlag] = [:]
   private var pending: [String: PendingCancellation] = [:]
   /// Bumped by every `cancelAll`. An invocation admitted under a different value than it read
@@ -209,6 +216,7 @@ public final class Dispatcher: @unchecked Sendable {
   public init(
     journal: InvocationJournal, activity: ActivityLog, environment: HostEnvironment, runner: CommandRunner = CommandRunner(),
     screenshots: ScreenshotProvider?, maxConcurrent: Int = Dispatcher.maxConcurrent,
+    refreshScreenPermission: (@Sendable () -> ScreenPermission)? = nil,
     snapshot: @escaping @Sendable () -> LiveSnapshot, onEvent: @escaping @Sendable (DispatchEvent) -> Void = { _ in }
   ) {
     self.journal = journal
@@ -217,6 +225,7 @@ public final class Dispatcher: @unchecked Sendable {
     self.runner = runner
     self.screenshots = screenshots
     self.maxConcurrent = maxConcurrent
+    self.refreshScreenPermission = refreshScreenPermission
     self.snapshot = snapshot
     self.onEvent = onEvent
   }
@@ -278,7 +287,7 @@ public final class Dispatcher: @unchecked Sendable {
   /// Stops every running or queued action, for Pause and when the link is revoked.
   public func cancelAll() {
     let flags = lock.withLock { collectAndCancelFlagsLocked(clearPending: false) }
-    flags.forEach { $0.cancel() }
+    flags.forEach { $0.cancel(reason: .paused) }
   }
 
   /// Stops one running or queued action by ID without pausing the Mac or affecting other concurrent actions.
@@ -294,7 +303,7 @@ public final class Dispatcher: @unchecked Sendable {
       }
       return matched
     }
-    flags.forEach { $0.cancel() }
+    flags.forEach { $0.cancel(reason: .cancelled) }
   }
 
   /// Unlinking or revocation: stops everything and admits nothing until `openAdmission()`. An invocation
@@ -304,11 +313,33 @@ public final class Dispatcher: @unchecked Sendable {
       admitting = false
       return collectAndCancelFlagsLocked(clearPending: true)
     }
-    flags.forEach { $0.cancel() }
+    flags.forEach { $0.cancel(reason: .paused) }
   }
 
   /// Linked again: actions may start.
   public func openAdmission() { lock.withLock { admitting = true } }
+
+  /// Quitting: closes admission, waits up to `grace` for running actions to finish, then forces
+  /// any remaining command process groups to exit with SIGKILL.
+  public func stopAndWait(grace: TimeInterval = 0.5) {
+    closeAdmission()
+    let deadline = Date().addingTimeInterval(max(0, grace))
+    lock.lock()
+    while !running.isEmpty && Date() < deadline {
+      lock.wait(until: deadline)
+    }
+    let stillRunning = !running.isEmpty
+    lock.unlock()
+    if stillRunning {
+      runner.killAllLive()
+      let killDeadline = Date().addingTimeInterval(0.5)
+      lock.lock()
+      while !running.isEmpty && Date() < killDeadline {
+        lock.wait(until: killDeadline)
+      }
+      lock.unlock()
+    }
+  }
 
   static let stoppedBeforeStart = ActionError(
     .paused, "The action did not start because assistants were paused or this Mac was unlinked.")
@@ -373,7 +404,10 @@ public final class Dispatcher: @unchecked Sendable {
     let started = Date()
     // Read before the snapshot: a Pause that lands after this changes it, whatever the snapshot says.
     let epoch = lock.withLock { cancelEpoch }
-    let current = snapshot()
+    var current = snapshot()
+    if invocation.action == "screenshot", let refresh = refreshScreenPermission {
+      current.screenPermission = refresh()
+    }
     let request: ActionRequest
     switch Authorizer.evaluate(invocation, snapshot: current) {
     case .failure(let error):
@@ -384,8 +418,11 @@ public final class Dispatcher: @unchecked Sendable {
 
     let refusal: ActionError? = lock.withLock {
       let pendingCancelled = pending[invocation.id].map { $0.flag === flag && $0.cancelled } ?? false
-      guard admitting, cancelEpoch == epoch, !pendingCancelled, !flag.isCancelled else {
+      guard admitting, cancelEpoch == epoch else {
         return Self.stoppedBeforeStart
+      }
+      if pendingCancelled || flag.isCancelled {
+        return flag.reason == .cancelled ? SafeFiles.cancelled : Self.stoppedBeforeStart
       }
       guard running.count < maxConcurrent else {
         return ActionError(.busy, "This Mac is already running \(maxConcurrent) actions. Try again shortly.")
@@ -394,26 +431,33 @@ public final class Dispatcher: @unchecked Sendable {
       return nil
     }
     if let refusal {
-      return finish(invocation, request: request, outcome: .failure(refusal), started: started)
+      return finish(invocation, request: request, outcome: .failure(refusal), started: started, admitted: false)
     }
     onEvent(.activeCount(activeCount))
     var outcome = await perform(request, snapshot: current, cancel: flag)
     lock.withLock {
       if running[invocation.id] === flag { running[invocation.id] = nil }
+      if running.isEmpty { lock.broadcast() }
     }
     // What a read gathered never leaves after Pause or Unlink. A write or command that already
     // finished reports what it did, because it did it.
     if case .success = outcome, flag.isCancelled, request.revealsOnly {
-      outcome = .failure(SafeFiles.stopped)
+      outcome = .failure(SafeFiles.stoppedError(for: flag))
     }
     onEvent(.activeCount(activeCount))
     if case .success = outcome, LinkCodec.result(id: invocation.id, outcome: outcome).utf8.count > maxFrameBytes - 4096 {
       outcome = .failure(ActionError(.tooLarge, "The result is larger than the link can carry."))
     }
-    return finish(invocation, request: request, outcome: outcome, started: started)
+    return finish(invocation, request: request, outcome: outcome, started: started, admitted: true)
   }
 
-  private func finish(_ invocation: Invocation, request: ActionRequest?, outcome: ActionOutcome, started: Date) -> ActionOutcome {
+  private static let preExecutionRefusals: Set<ErrorCode> = [
+    .outsideFolders, .protectedPath, .sandboxUnavailable, .screenLocked, .permissionNeeded,
+  ]
+
+  private func finish(
+    _ invocation: Invocation, request: ActionRequest?, outcome: ActionOutcome, started: Date, admitted: Bool = false
+  ) -> ActionOutcome {
     var note: String?
     switch outcome {
     case .failure(let error): note = error.message
@@ -422,10 +466,12 @@ public final class Dispatcher: @unchecked Sendable {
         note = value["timedOut"]?.boolValue == true ? "timed out" : "exit code \(code)"
       }
     }
+    let executed = admitted && !(outcome.errorCode.map(Self.preExecutionRefusals.contains) ?? false)
     let entry = ActivityEntry(
       id: invocation.id, at: started, assistantId: invocation.assistantId, assistantName: invocation.assistantName,
       scheduled: invocation.scheduled, action: invocation.action, detail: request?.summary ?? "",
-      outcome: outcome.errorCode?.rawValue ?? "ok", note: note, durationMs: Int(Date().timeIntervalSince(started) * 1000))
+      outcome: outcome.errorCode?.rawValue ?? "ok", note: note, durationMs: Int(Date().timeIntervalSince(started) * 1000),
+      started: executed)
     return record(id: invocation.id, outcome: outcome, entry: entry)
   }
 
@@ -519,6 +565,9 @@ public final class Dispatcher: @unchecked Sendable {
       timeout: TimeInterval(timeout), cancel: cancel, cwdDescriptor: cwdFd,
       policyTemplate: policy.replacingOccurrences(of: tempDir, with: "<command-temp>"))
     if output.cancelled {
+      if cancel.reason == .cancelled {
+        return .failure(SafeFiles.cancelled)
+      }
       return .failure(ActionError(.paused, "The command was stopped because assistants were paused or this Mac was unlinked."))
     }
     return .success([

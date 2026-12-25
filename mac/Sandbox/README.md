@@ -27,26 +27,27 @@ applies the last matching rule, so the denies at the end win.
   socket for DNS. Codex's full-network mode allows all `network-outbound`, which includes Unix
   domain sockets; WildBots does not, so a command cannot reach ssh-agent, Docker or other local
   daemons.
-- **Developer tools, read and execute only:** `/opt/homebrew`, `/usr/local`, `/Library/Developer`,
+- **Developer tools (read/execute only):** `/opt/homebrew`, `/usr/local` (excluding `var` except
+  `var/homebrew/linked`; `etc` stays readable for tool configs), `/Library/Developer`,
   `/Library/Frameworks`, `/System/Library`, `/System/Cryptexes`, `/Applications/Xcode*.app`, the
-  active developer directory, and in the home folder the Git settings and tool folders listed in
-  `ToolFolders.readable`. Never add a folder that can hold credentials.
-- **Certificates:** read only, one file: the PEM export of Apple's system roots, named by
-  `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and similar variables. The TrustEvaluationAgent lookup stays
-  denied, so tools cannot use the Mac's trust service. Apple's built-in `python3` ignores those variables unless a script names the file.
+  active developer directory, and `ToolFolders.readable` in home. Never add credential folders.
+- **Certificates:** read-only PEM export of Apple's system roots via `CURL_CA_BUNDLE`,
+  `SSL_CERT_FILE` and similar variables. TrustEvaluationAgent stays denied. Apple's built-in
+  `python3` ignores those variables unless named.
 - **Ancestors:** metadata only (stat, never list) for the folders above each granted folder, tool
   folder, the temporary folder, the certificate file and the home folder.
 - **Granted folders:** read, write and map executables.
-- **Private temporary folder:** read and write, one per command, created `0700` under the app's
-  temporary root and deleted afterwards. `TMPDIR` points to it. Tools that ignore `TMPDIR` and ask
-  macOS for the per-user temporary folder (for example `mktemp` with no template, and the `xcrun`
-  shims) are denied, which is why the developer directory's `usr/bin` comes first on `PATH`.
+- **Private temporary folder:** read/write, one per command, `0700`, deleted afterwards (`TMPDIR`).
+  Per-user macOS temp (used by bare `mktemp` and `xcrun` shims) stays denied, so the developer
+  directory's `usr/bin` comes first on `PATH`.
 - **Denies:** `appleevent-send`; the app's own Application Support folder and preferences file,
   `~/Library/Keychains`, `~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`
   and `/Library/Keychains`; and, inside every granted folder and the temporary folder, the
   protected paths in `ProtectedPaths.patterns` (`.ssh`, `.gnupg`, `.aws`, `.netrc`, `.config/gh`,
-  Keychains, browser profiles, Mail, Messages, this app's settings and others), matched
-  case-insensitively because APFS usually is.
+  `.config/op`, `.config/rclone`, `.config/sops`, `.config/containers/auth.json`,
+  `.codex/auth.json`, `.claude/.credentials.json`, `.pgpass`, `.my.cnf`, `.pypirc`, `.vault-token`,
+  `.terraform.d/credentials.tfrc.json`, Keychains, browser profiles, Mail, Messages, this app's
+  settings and others), matched case-insensitively because APFS usually is.
 
 `SandboxProbeTests` runs the real `sandbox-exec` with the generated policy and is the merge gate
 for any change here.
