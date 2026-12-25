@@ -225,6 +225,15 @@ import XCTest
     XCTAssertFalse(AvatarView.animatesChange(state: .idle, reduceMotion: false, visible: true, active: true, motionPaused: true))
   }
 
+  func testDraftAttachmentChipDecodesAtThumbnailSize() {
+    let file = FileRef(id: "photo-1", name: "barn.jpg", mime: "image/jpeg", size: 420_000)
+    let image = DraftAttachmentChip.thumbnailImage(for: file)
+    XCTAssertEqual(image.maxPixelSize, AuthenticatedImage.pixelSize(forPoints: 40))
+    XCTAssertLessThan(image.maxPixelSize, AuthenticatedImage.maxPixelSize)
+    let key = AuthenticatedImage.cacheKey(image.path, scope: "acct", maxPixelSize: image.maxPixelSize)
+    XCTAssertEqual(key, "acct:/api/files/photo-1@120")
+  }
+
   func testTurnPresentationMatchesTurnDerivationsAndHandlesDuplicateMessageIds() {
     let incoming = Message(id: "in", role: "user", text: "Message from Planner: Check the gate")
     let reply = Message(id: "reply", role: "assistant", text: "The gate is shut",

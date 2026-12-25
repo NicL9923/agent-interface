@@ -283,7 +283,13 @@ private func attachmentMeta(name: String, mime: String, size: Int?) -> String {
   [UploadRules.kindLabel(name: name, mime: mime), size.map(UploadRules.formatBytes)].compactMap { $0 }.joined(separator: " · ")
 }
 
-private struct DraftAttachmentChip: View {
+struct DraftAttachmentChip: View {
+  static let thumbnailPoints: CGFloat = 40
+  static let thumbnailPixelSize = AuthenticatedImage.pixelSize(forPoints: thumbnailPoints)
+  static func thumbnailImage(for file: FileRef) -> AuthenticatedImage {
+    AuthenticatedImage(path: "/api/files/\(APIClient.component(file.id))", maxPixelSize: thumbnailPixelSize)
+  }
+
   var file: FileRef
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
@@ -291,8 +297,8 @@ private struct DraftAttachmentChip: View {
     HStack(spacing: 8) {
       Button { store.open(file) } label: {
         if file.mime.hasPrefix("image/") {
-          AuthenticatedImage(path: "/api/files/\(APIClient.component(file.id))").scaledToFill()
-            .frame(width: 40, height: 40).clipped().clipShape(RoundedRectangle(cornerRadius: 6))
+          Self.thumbnailImage(for: file).scaledToFill()
+            .frame(width: Self.thumbnailPoints, height: Self.thumbnailPoints).clipped().clipShape(RoundedRectangle(cornerRadius: 6))
         } else {
           AttachmentBadge(name: file.name, mime: file.mime)
         }
