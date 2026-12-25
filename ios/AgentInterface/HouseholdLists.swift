@@ -274,7 +274,7 @@ struct HouseholdListsView: View {
       HStack {
         TextField(hint: "Add an item", text: $text).focused($typing).submitLabel(.done).onSubmit { add() }
           .frame(minHeight: 44).accessibilityIdentifier("newListItem")
-        Button("Add") { add() }.buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
+        Button(touch: "Add") { add() }.buttonStyle(.borderless)
           .disabled(model.adding || trimmed.isEmpty || trimmed.utf16.count > ListRules.textMax)
           .accessibilityIdentifier("addListItem")
       }
@@ -333,7 +333,7 @@ struct HouseholdListsView: View {
     }
   }
   private var undoButton: some View {
-    Button("Undo") { Task { await model.restore(store) } }.frame(minHeight: 44).accessibilityIdentifier("listUndo")
+    Button(touch: "Undo") { Task { await model.restore(store) } }.accessibilityIdentifier("listUndo")
   }
 
   private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -459,7 +459,7 @@ struct IntegrationsView: View {
       HStack {
         Text(catalog?.connectedSummary ?? "Checking connections…").foregroundStyle(Palette.secondaryText)
         Spacer()
-        Button(model.loading ? "Refreshing…" : "Refresh status") { Task { await refresh(force: true) } }
+        Button(touch: model.loading ? "Refreshing…" : "Refresh status") { Task { await refresh(force: true) } }
           .disabled(model.loading || model.busy).accessibilityIdentifier("refreshIntegrations")
       }
     }

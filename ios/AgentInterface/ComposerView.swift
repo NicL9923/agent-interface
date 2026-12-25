@@ -414,8 +414,8 @@ private struct DraftChoice: View {
     HStack {
       Text("Draft changed on another device. Sync paused.").font(.footnote)
       Spacer()
-      Button("Compare drafts") { reviewing = true }
-        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+      Button(touch: "Compare drafts") { reviewing = true }
+        .font(.subheadline.weight(.semibold))
         .accessibilityIdentifier("compareDrafts")
     }
     .padding(.horizontal, 8)

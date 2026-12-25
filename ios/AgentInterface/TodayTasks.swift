@@ -424,7 +424,7 @@ struct TodayTasks: View {
       }
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 16) { actions(task) }
-        VStack(alignment: .leading, spacing: 8) { actions(task) }
+        VStack(alignment: .leading, spacing: 0) { actions(task) }
       }.buttonStyle(.borderless).disabled(busy.contains(task.id))
     }.padding(.vertical, 4)
     .alert("Delete \"\(deleting?.title ?? task.title)\"?",
@@ -452,21 +452,23 @@ struct TodayTasks: View {
           Button("Retry delivery") { mutate(task, .retry) }.buttonStyle(.accentProminent)
         }
       } else if task.status == "done" {
-        Button("Reopen") { mutate(task, .reopen) }
-        Button("Ask to resume") { mutate(task, .resume) }
+        Button(touch: "Reopen") { mutate(task, .reopen) }
+        Button(touch: "Ask to resume") { mutate(task, .resume) }
       } else {
         if task.status == "needs_input" {
           Button("Reply") { form = TaskForm(task: task, mode: .reply) }.buttonStyle(.accentProminent)
         } else if task.status == "ready_for_review" {
           complete(task).buttonStyle(.accentProminent)
-        } else { complete(task) }
-        Button(task.replyLabel != nil ? "Later" : task.followUp == nil ? "Set follow-up" : "Reschedule") {
+        } else {
+          Button(touch: "Mark done") { mutate(task, .complete) }.accessibilityIdentifier("completeTask." + task.id)
+        }
+        Button(touch: task.replyLabel != nil ? "Later" : task.followUp == nil ? "Set follow-up" : "Reschedule") {
           form = TaskForm(task: task, mode: .followUp)
         }.accessibilityIdentifier("followUp." + task.id)
       }
     }
     if busy.contains(task.id) { ProgressView().controlSize(.small) }
-    Menu("More") {
+    Menu {
       if task.replyLabel != nil && task.status == "ready_for_review" {
         Button("Request changes") { form = TaskForm(task: task, mode: .reply) }
       }
@@ -478,7 +480,7 @@ struct TodayTasks: View {
         if task.status == "needs_input" || task.awaitingDelivery { complete(task) }
         Button(role: .destructive) { deleting = task } label: { Label("Delete task", systemImage: "trash") }
       }
-    }.accessibilityIdentifier("taskMore." + task.id)
+    } label: { TouchLabel("More") }.accessibilityIdentifier("taskMore." + task.id)
   }
 
   private enum Action { case delete, reopen, resume, retry, complete }

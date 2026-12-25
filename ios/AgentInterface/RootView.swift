@@ -644,7 +644,7 @@ struct BotListView: View {
         if store.sessionExpired {
           VStack(alignment: .leading, spacing: 8) {
             Text("Sign in again to continue").font(.footnote).foregroundStyle(Palette.secondaryText)
-            Button("Sign in again") { Task { await store.signIn() } }
+            Button(touch: "Sign in again") { Task { await store.signIn() } }
           }
         }
         if let bootstrap = store.bootstrap {

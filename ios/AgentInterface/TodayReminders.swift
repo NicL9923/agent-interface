@@ -142,8 +142,8 @@ struct TodayRemindersSection: View {
   }
 
   private var undoButton: some View {
-    Button("Undo") { Task { await model.restore(store) } }
-      .buttonStyle(.borderless).frame(minHeight: 44).disabled(model.busy).accessibilityIdentifier("reminderUndo")
+    Button(touch: "Undo") { Task { await model.restore(store) } }
+      .buttonStyle(.borderless).disabled(model.busy).accessibilityIdentifier("reminderUndo")
   }
 
   private func row(_ reminder: Reminder, you: String) -> some View {

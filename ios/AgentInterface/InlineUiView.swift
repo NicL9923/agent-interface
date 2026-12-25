@@ -85,7 +85,7 @@ struct InlineUiView: View {
           Text("Reset view").frame(minHeight: 44).contentShape(Rectangle())
         }.font(.caption)
       }
-      DisclosureGroup("View source", isExpanded: $source) {
+      DisclosureGroup(isExpanded: $source) {
         VStack(alignment: .leading, spacing: 8) {
           HStack {
             Spacer()
@@ -99,7 +99,7 @@ struct InlineUiView: View {
           }
           ScrollView { Text(document.html).font(.system(.caption, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 300)
         }
-      }.font(.caption)
+      } label: { TouchLabel("View source") }.font(.caption)
     }
     .sensoryFeedback(.selection, trigger: copiedSource) { _, now in now }
     .task(id: copiedSource) {

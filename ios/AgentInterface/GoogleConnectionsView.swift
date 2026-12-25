@@ -195,7 +195,7 @@ struct GoogleConnectionSection: View {
       if item.status != "not_connected" {
         Button(danger: "Disconnect") {
           Task { if let api = store.api { await model.disconnect(item.service, api: api) } }
-        }.buttonStyle(.borderless).frame(minHeight: 44).disabled(model.busy)
+        }.buttonStyle(.borderless).disabled(model.busy)
           .accessibilityLabel("Disconnect \(item.name)")
           .accessibilityIdentifier("google.disconnect.\(item.service)")
       }

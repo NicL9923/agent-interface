@@ -128,7 +128,7 @@ struct SignedInDevicesView: View {
   @ViewBuilder private func signOutButton(_ device: SignedInDevice) -> some View {
     if !device.current {
       Button(danger: "Sign out") { target = .one(device) }
-        .buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
+        .buttonStyle(.borderless)
         .accessibilityLabel("Sign out \(device.name), \(device.lastUsed())")
         .accessibilityIdentifier("signOutDevice-\(device.id)")
     }

@@ -371,7 +371,7 @@ struct TerminalView: View {
       Text("Check the terminal is at a prompt first. Pasting doesn't run it; you press Return.").font(.caption).foregroundStyle(Palette.secondaryText)
       HStack {
         Spacer()
-        Button("Dismiss") { offered = nil }.accessibilityIdentifier("terminalOfferDismiss")
+        Button(touch: "Dismiss") { offered = nil }.accessibilityIdentifier("terminalOfferDismiss")
         Button("Paste at prompt") { Task { await pasteOffered(command) } }.buttonStyle(.accentProminent)
           .disabled(phase != .connected).accessibilityIdentifier("terminalOfferPaste")
       }.frame(minHeight: 44)

@@ -63,9 +63,22 @@ struct DangerInk: ViewModifier {
   @Environment(\.isEnabled) private var enabled
   func body(content: Content) -> some View { content.foregroundStyle(Palette.danger.opacity(enabled ? 1 : 0.45)) }
 }
-extension Button where Label == ModifiedContent<Text, DangerInk> {
+extension Button where Label == ModifiedContent<TouchLabel, DangerInk> {
   init(danger title: String, action: @escaping @MainActor () -> Void) {
-    self.init(role: .destructive, action: action) { Text(title).modifier(DangerInk()) }
+    self.init(role: .destructive, action: action) { TouchLabel(title).modifier(DangerInk()) }
+  }
+}
+
+/// A text button's label with a full touch target. A frame outside a borderless button adds space, not reach: only the
+/// label takes the tap.
+struct TouchLabel: View {
+  let title: String
+  init(_ title: String) { self.title = title }
+  var body: some View { Text(title).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+}
+extension Button where Label == TouchLabel {
+  init(touch title: String, action: @escaping @MainActor () -> Void) {
+    self.init(action: action) { TouchLabel(title) }
   }
 }
 

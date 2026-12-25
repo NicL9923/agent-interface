@@ -59,3 +59,21 @@ describe("iOS text contrast guard", () => {
     expect(violations).toEqual([]);
   });
 });
+
+describe("iOS touch target guard", () => {
+  it("puts a borderless button's 44-point frame in its label, where it takes the tap", () => {
+    const violations = readdirSync(iosDir)
+      .filter((name) => name.endsWith(".swift"))
+      .sort()
+      .flatMap((name) => {
+        const source = readFileSync(join(iosDir, name), "utf8");
+        return [
+          ...source.matchAll(/\.buttonStyle\(\.borderless\)\s*\.frame\([^)]*minHeight: 44/g),
+        ].map(
+          (match) =>
+            `ios/AgentInterface/${name}:${source.slice(0, match.index).split("\n").length}: use Button(touch:)`,
+        );
+      });
+    expect(violations).toEqual([]);
+  });
+});

@@ -312,7 +312,7 @@ struct VaultView: View {
               if login.canRemove {
                 HStack(spacing: 16) {
                   if login.backend == "local" {
-                    Button("Edit") { editingLogin = login }
+                    Button(touch: "Edit") { editingLogin = login }
                       .accessibilityIdentifier("vault.edit.\(login.id)")
                   }
                   Button(danger: "Remove login") { removing = login; showRemove = true }

@@ -889,9 +889,8 @@ struct GroupConversationView: View {
           Text(context(root)).font(.caption).foregroundStyle(Palette.muted).lineLimit(1)
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
-      Button("Show all") { session.filterThreadId = nil }
+      Button(touch: "Show all") { session.filterThreadId = nil }
         .font(.footnote.weight(.semibold))
-        .frame(minHeight: 44).contentShape(Rectangle())
         .accessibilityIdentifier("groupShowAllMessages")
     }
     .padding(.horizontal, 14).padding(.vertical, 4)
@@ -1132,8 +1131,8 @@ struct GroupConversationView: View {
     .buttonStyle(.borderless)
   }
   private func replyInThread(_ event: GroupEvent, thread: String) -> some View {
-    Button("Reply in thread") { session.threadId = thread; session.replyToId = event.id; focusComposer() }
-      .font(.subheadline).buttonStyle(.borderless).frame(minHeight: 44).disabled(session.isBusy || session.pending != nil || !canSend)
+    Button(touch: "Reply in thread") { session.threadId = thread; session.replyToId = event.id; focusComposer() }
+      .font(.subheadline).buttonStyle(.borderless).disabled(session.isBusy || session.pending != nil || !canSend)
       .accessibilityLabel("Reply in thread to \(context(event))")
   }
   private var selectionBar: some View { Rectangle().fill(Palette.accent).frame(width: 3).padding(.vertical, 6).offset(x: -8) }
@@ -1360,7 +1359,7 @@ private struct GroupComposerView: View {
             Text("Replying in thread").font(.subheadline.bold())
             Text(replyContext).font(.footnote).foregroundStyle(Palette.muted).lineLimit(2)
           }.frame(maxWidth: .infinity, alignment: .leading)
-          Button("New topic", action: newTopic).font(.subheadline).frame(minHeight: 44)
+          Button(touch: "New topic", action: newTopic).font(.subheadline)
         }
       }
       if let retry {
