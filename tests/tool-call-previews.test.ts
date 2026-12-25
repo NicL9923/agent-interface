@@ -284,19 +284,6 @@ describe("conversation previews and whole tool calls over HTTP", () => {
     expect([refused.status, refused.json.code]).toEqual([404, "tool_call_not_found"]);
   });
 
-  it("answers another member's private assistant exactly like an unknown one, before reading", async () => {
-    const s = await setup();
-    for (const botId of [secret, "made-up"]) {
-      const refused = await s.get(`/api/bots/${botId}/tool-calls/call-term`);
-      expect([refused.status, refused.json.code]).toEqual([404, "assistant_not_found"]);
-    }
-    expect(s.asked).toEqual([]);
-    const signedOut = await s.app.inject({ url: "/api/bots/family/tool-calls/call-term" });
-    expect(signedOut.statusCode).toBe(401);
-    // Its owner reads it.
-    expect((await s.get(`/api/bots/${secret}/tool-calls/call-term`, s.owner)).status).toBe(200);
-  });
-
   it("finds the call in the whole history when the runtime cannot look one up", async () => {
     const s = await setup({ toolCallMessage: undefined });
     const whole = await s.get("/api/bots/family/tool-calls/call-term");

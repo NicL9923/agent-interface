@@ -16,7 +16,8 @@ import {
 import type { EchoState, OwnSend, SentEcho } from "../src/app/sent-echo";
 import type { Pending, SavedConversation } from "../src/app/storage";
 import type { SubmissionMap } from "../src/app/use-submission";
-import type { Message, SubmissionReceipt } from "../src/shared/types";
+import { withTurn } from "../src/shared/inflight";
+import type { Message, SubmissionReceipt, TurnEvent } from "../src/shared/types";
 
 type SingleSubmissionInput = {
   pending?: Pending | null;
@@ -916,5 +917,73 @@ describe("the person's own sends, kept after their echo leaves", () => {
         nextSends(sends, [echo], [], { receipts: [], sender, conversation: conversation() }),
       ).toEqual([]);
     });
+  });
+
+  it("replaces the echo with the server's copy, once, even before the send's receipt", () => {
+    const pending: Pending = {
+      requestId: "req-3",
+      botId: "bot",
+      text: "And the gate?",
+      attachments: [],
+      reviewedInterruption: false,
+    };
+    const before: SavedConversation = {
+      botId: "bot",
+      messages: [
+        { id: "u2", role: "user", text: "u2" },
+        { id: "a2", role: "assistant", text: "a2" },
+      ],
+      files: [],
+      activity: { state: "done", runId: "run" },
+      version: "b:1:5",
+      draft: null,
+      readPosition: null,
+    };
+    const echoes = nextEchoes([], {
+      submissions: { bot: { kind: "sending", pending } },
+      conversation: before,
+      sender,
+      now: 1000,
+    });
+    expect(withEchoes(before, echoes)!.messages.map((item) => item.id)).toEqual([
+      "u2",
+      "a2",
+      "req-3",
+    ]);
+    const turn: TurnEvent = {
+      botId: "bot",
+      version: "b:1:6",
+      after: "a2",
+      messages: [{ id: "req-3", role: "user", text: "And the gate?", sender }],
+      message: { id: "sid-inflight", role: "assistant", text: "Live" },
+      activity: { state: "thinking", runId: "run-3" },
+      toolCalls: [],
+    };
+    const after = withTurn(before, turn)!;
+    const next = nextEchoes(echoes, {
+      submissions: { bot: { kind: "sending", pending } },
+      conversation: after,
+      sender,
+      now: 1100,
+    });
+    expect(next).toEqual([]);
+    expect(
+      withEchoes(after, next)!
+        .messages.filter((item) => item.text === "And the gate?")
+        .map((item) => item.id),
+    ).toEqual(["req-3"]);
+    expect(
+      nextEchoes(next, {
+        submissions: {
+          bot: {
+            kind: "settled",
+            receipt: { requestId: "req-3", status: "accepted", runId: "run-3" },
+          },
+        },
+        conversation: after,
+        sender,
+        now: 1200,
+      }),
+    ).toEqual([]);
   });
 });

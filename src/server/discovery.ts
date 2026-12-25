@@ -11,7 +11,6 @@ import {
   type UsageSummary,
 } from "../shared/discovery.js";
 import type { Store } from "./store.js";
-import type { Config } from "./config.js";
 import { assistantNotFoundError, redactAgents, Roster, visibleBots } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { snippetPlain } from "../shared/plain-text.js";
@@ -65,7 +64,6 @@ function compare(a: Position, b: Position) {
 
 export async function installDiscoveryRoutes(
   app: FastifyInstance,
-  _config: Config,
   runtime: Runtime,
   store: Store,
   roster = new Roster(runtime),

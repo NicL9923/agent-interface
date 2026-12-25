@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { Store } from "../src/server/store.js";
+import { defaultPreferences } from "../src/shared/types.js";
 
 const day = 86_400_000;
 const stores: Store[] = [];
@@ -418,5 +420,369 @@ describe("retention pruning and bounded routine runs", () => {
     store.forgetBot("gone");
     expect(marker("gone")).toBeUndefined();
     expect(marker("kept")).toBeDefined();
+  });
+
+  it("prunes 90-day settled history while keeping recent rows, uncertain submissions, and live participants", () => {
+    const store = createStore();
+    store.accounts.user({ id: "one", name: "One", email: "one@example.invalid" });
+    const now = Date.UTC(2026, 10, 19);
+    const oldTs = now - 95 * day;
+    const recentTs = now - 10 * day;
+
+    store.db
+      .prepare(
+        "INSERT INTO submissions(request_id,bot_id,sender_id,payload,receipt,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .run(
+        "old-settled",
+        "ranch",
+        "one",
+        "{}",
+        JSON.stringify({ requestId: "old-settled", status: "accepted", runId: "run-old" }),
+        oldTs,
+      );
+    store.db
+      .prepare(
+        "INSERT INTO submissions(request_id,bot_id,sender_id,payload,receipt,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .run(
+        "old-uncertain",
+        "ranch",
+        "one",
+        "{}",
+        JSON.stringify({ requestId: "old-uncertain", status: "uncertain", runId: "run-uncertain" }),
+        oldTs,
+      );
+    store.db
+      .prepare(
+        "INSERT INTO submissions(request_id,bot_id,sender_id,payload,receipt,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .run(
+        "recent-settled",
+        "ranch",
+        "one",
+        "{}",
+        JSON.stringify({ requestId: "recent-settled", status: "accepted", runId: "run-recent" }),
+        recentTs,
+      );
+    store.db
+      .prepare(
+        "INSERT INTO approval_attribution(approval_id,bot_id,user_id,decision,created_at) VALUES(?,?,?,?,?)",
+      )
+      .run("a-old", "ranch", "one", "approve", oldTs);
+    store.db
+      .prepare(
+        "INSERT INTO approval_attribution(approval_id,bot_id,user_id,decision,created_at) VALUES(?,?,?,?,?)",
+      )
+      .run("a-new", "ranch", "one", "approve", recentTs);
+    store.db
+      .prepare(
+        "INSERT INTO retry_claims(bot_id,retry_of,run_id,request_id,created_at) VALUES(?,?,?,?,?)",
+      )
+      .run("ranch", "m-old", "run-old", "old-settled", oldTs);
+    store.db
+      .prepare(
+        "INSERT INTO retry_claims(bot_id,retry_of,run_id,request_id,created_at) VALUES(?,?,?,?,?)",
+      )
+      .run("ranch", "m-new", "run-recent", "recent-settled", recentTs);
+    store.db
+      .prepare("INSERT INTO group_senders(room_id,event_id,user_id,created_at) VALUES(?,?,?,?)")
+      .run("g1", "gm-old", "one", oldTs);
+    store.db
+      .prepare("INSERT INTO group_senders(room_id,event_id,user_id,created_at) VALUES(?,?,?,?)")
+      .run("g1", "gm-new", "one", recentTs);
+    store.db.prepare("INSERT INTO participants(run_id,user_id) VALUES(?,?)").run("run-old", "one");
+    store.db
+      .prepare("INSERT INTO participants(run_id,user_id) VALUES(?,?)")
+      .run("run-uncertain", "one");
+    store.db
+      .prepare("INSERT INTO participants(run_id,user_id) VALUES(?,?)")
+      .run("run-event", "one");
+    store.db
+      .prepare("INSERT INTO notification_events(id,value,created_at) VALUES(?,?,?)")
+      .run("ev-1", JSON.stringify({ id: "ev-1", runId: "run-event", botId: "ranch" }), recentTs);
+
+    store.retention.pruneRetention(now);
+
+    expect(store.submissions.submission("old-settled")).toBeUndefined();
+    expect(store.submissions.submission("old-uncertain")?.receipt.status).toBe("uncertain");
+    expect(store.submissions.submission("recent-settled")?.receipt.status).toBe("accepted");
+    expect(store.submissions.groupSenders("g1", ["gm-old", "gm-new"])).toEqual(
+      new Map([["gm-new", "one"]]),
+    );
+    expect(store.submissions.groupSenders("g1", [])).toEqual(new Map());
+    expect(store.submissions.participants("run-old")).toEqual([]);
+    expect(store.submissions.participants("run-uncertain")).toEqual(["one"]);
+    expect(store.submissions.participants("run-event")).toEqual(["one"]);
+    const remainingApprovals = store.db
+      .prepare("SELECT COUNT(*) AS n FROM approval_attribution")
+      .get() as { n: number };
+    const remainingRetries = store.db.prepare("SELECT COUNT(*) AS n FROM retry_claims").get() as {
+      n: number;
+    };
+    expect(remainingApprovals.n).toBe(1);
+    expect(remainingRetries.n).toBe(1);
+  });
+
+  it("prunes group send idempotency rows whose message aged out or is gone, and keeps recent ones", () => {
+    const store = createStore();
+    const now = Date.now();
+    store.db
+      .prepare(
+        "INSERT INTO native_group_rooms(id,name,lead_bot_id,member_bot_ids_json,created_by,created_at,updated_at) VALUES('g1','G','a','[]','one',?,?)",
+      )
+      .run(now, now);
+    const message = (id: string, createdAt: number) =>
+      store.db
+        .prepare(
+          "INSERT INTO native_group_messages(id,room_id,sender_kind,sender_id,sender_name,text,created_at) VALUES(?,'g1','human','one','One','hi',?)",
+        )
+        .run(id, createdAt);
+    message("m-old", now - 91 * day);
+    message("m-new", now - day);
+    const key = (name: string, value: string) =>
+      store.db.prepare("INSERT INTO metadata(key,value) VALUES(?,?)").run(name, value);
+    key("group_send:g1:req-old", "m-old");
+    key("group_send:g1:req-new", "m-new");
+    key("group_send:g1:req-gone", "m-missing");
+    // `_` is a LIKE wildcard; a key that only resembles the prefix must survive.
+    key("groupXsend:g1:req-other", "m-old");
+    key("settlement_backfill", "m-old");
+
+    store.retention.pruneRetention(now);
+
+    expect(
+      (
+        store.db
+          .prepare(
+            "SELECT key FROM metadata WHERE key LIKE 'group%' OR key='settlement_backfill' ORDER BY key",
+          )
+          .all() as { key: string }[]
+      ).map((row) => row.key),
+    ).toEqual(["groupXsend:g1:req-other", "group_send:g1:req-new", "settlement_backfill"]);
+  });
+
+  it("filters expired native sessions on read without mutating native_sessions until pruneRetention", () => {
+    const store = createStore();
+    store.accounts.user({ id: "one", name: "One", email: "one@example.invalid" });
+    const now = Date.now();
+    store.accounts.nativeSession("live-hash", "one", now + 60_000);
+    store.accounts.nativeSession("expired-hash", "one", now + 60_000);
+    store.devices.registerNativeDevice(
+      "one",
+      "live-hash",
+      "dev-live",
+      "a".repeat(64),
+      "production",
+    );
+    store.devices.registerNativeDevice(
+      "one",
+      "expired-hash",
+      "dev-old",
+      "b".repeat(64),
+      "production",
+    );
+
+    store.db
+      .prepare("UPDATE native_sessions SET expires=? WHERE hash=?")
+      .run(now - 1_000, "expired-hash");
+
+    // Read-path queries must exclude expired devices without deleting the session row.
+    expect(store.devices.nativeDevices("one", "production").map((d) => d.deviceId)).toEqual([
+      "dev-live",
+    ]);
+    expect(store.devices.allNativeDevices("production").map((d) => d.deviceId)).toEqual([
+      "dev-live",
+    ]);
+    const beforePrune = store.db
+      .prepare("SELECT COUNT(*) AS n FROM native_sessions WHERE hash=?")
+      .get("expired-hash") as { n: number };
+    expect(beforePrune.n).toBe(1);
+
+    // Retention sweep actually removes the expired native session and device.
+    store.retention.pruneRetention(now);
+    const afterPrune = store.db
+      .prepare("SELECT COUNT(*) AS n FROM native_sessions WHERE hash=?")
+      .get("expired-hash") as { n: number };
+    expect(afterPrune.n).toBe(0);
+  });
+
+  it("accounts for every SQLite table with a bot_id column during forgetBot", () => {
+    const store = createStore();
+    const tables = (
+      store.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .all() as { name: string }[]
+    ).map((row) => row.name);
+
+    const botIdTables = tables
+      .filter((name) => {
+        const cols = store.db.prepare(`PRAGMA table_info(${name})`).all() as { name: string }[];
+        return cols.some((col) => col.name === "bot_id");
+      })
+      .sort();
+
+    const hardDeleted = [
+      "action_confirmations",
+      "approval_attribution",
+      "approval_resolutions",
+      "bot_channel_requests",
+      "bot_channels",
+      "bot_harness_sessions",
+      "bot_learning_settings",
+      "bot_maintenance_cursors",
+      "bot_memory_entries",
+      "bot_memory_revisions",
+      "bot_names",
+      "bot_presentation",
+      "bot_queue",
+      "bot_session_summaries",
+      "bot_shared_memory_prefs",
+      "bot_skill_revisions",
+      "bot_skills",
+      "bot_visibility_periods",
+      "bot_voices",
+      "card_state",
+      "chat_presence",
+      "chat_reads",
+      "draft_revisions",
+      "drafts",
+      "native_routine_runs",
+      "native_routines",
+      "native_tasks",
+      "native_trial_receipts",
+      "push_action_tokens",
+      "read_positions",
+      "retry_claims",
+      "routine_profile_recipients",
+      "routine_recipient_sets",
+      "routine_trials",
+      "submissions",
+      "today_backfill",
+      "today_reviewed",
+      "transcript_messages",
+      "transcript_sync",
+      "turn_usage",
+      "usage_cost_sessions",
+    ];
+    const softDeleted = ["check_in_jobs", "morning_brief_jobs"];
+    const cascadeDeleted = [
+      "run_settlements",
+      "today_briefs",
+      "today_cards",
+      "today_pending",
+      "transcript_search",
+    ];
+    const versionRetained = ["bot_conversation_versions"];
+    const detached = ["reminders"];
+
+    expect(botIdTables).toEqual(
+      [...hardDeleted, ...softDeleted, ...cascadeDeleted, ...versionRetained, ...detached].sort(),
+    );
+
+    store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
+    store.memory.setSharedPersonalMemoryEnabled("doomed", false);
+    store.memory.setSharedPersonalMemoryEnabled("kept", false);
+    store.confirmations.createPending({
+      botId: "doomed",
+      kind: "send_email",
+      title: "Send draft",
+      summary: "Send email to Bob",
+    });
+    store.queue.enqueue({
+      botId: "doomed",
+      requestId: randomUUID(),
+      senderId: "ada",
+      senderName: "Ada",
+      text: "queued item",
+    });
+    store.db
+      .prepare("INSERT INTO morning_brief_jobs(bot_id,job_id,user_id,created_at) VALUES(?,?,?,?)")
+      .run("doomed", "job-mb", "ada", Date.now());
+    store.checkIns.track({ botId: "doomed", jobId: "job-ci", userId: "ada" });
+    store.db
+      .prepare("INSERT INTO today_backfill(bot_id,through_seq) VALUES(?,?)")
+      .run("doomed", 100);
+
+    store.transcripts.appendMessages(
+      "doomed",
+      [{ id: "m1", role: "user", text: "Fence posts" }],
+      "local",
+    );
+    const indexed = () =>
+      store.db
+        .prepare(
+          "SELECT count(*) AS c FROM transcript_search WHERE transcript_search MATCH 'fence'",
+        )
+        .get();
+    expect(indexed()).toEqual({ c: 1 });
+
+    const beforeVersion = store.queue.version("doomed");
+    store.forgetBot("doomed");
+    expect(indexed()).toEqual({ c: 0 });
+
+    for (const table of [
+      "action_confirmations",
+      "bot_shared_memory_prefs",
+      "bot_queue",
+      "today_backfill",
+    ] as const) {
+      const count = (
+        store.db.prepare(`SELECT count(*) AS c FROM ${table} WHERE bot_id=?`).get("doomed") as {
+          c: number;
+        }
+      ).c;
+      expect(count, table).toBe(0);
+    }
+    expect(store.memory.sharedPersonalMemoryEnabled("kept")).toBe(false);
+    expect(
+      (
+        store.db
+          .prepare("SELECT removed_at FROM morning_brief_jobs WHERE bot_id=?")
+          .get("doomed") as { removed_at: number | null }
+      ).removed_at,
+    ).not.toBeNull();
+    expect(store.checkIns.current().some((job) => job.botId === "doomed")).toBe(false);
+    expect(store.queue.version("doomed")).toBeGreaterThan(beforeVersion);
+  });
+
+  it("expires pending confirmation waiters/listeners and clears hiddenRoutineRuns on forgetBot", async () => {
+    const store = createStore();
+    store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
+
+    store.personalState.savePreferences("ada", {
+      ...defaultPreferences,
+      hiddenRoutineRuns: [
+        { botId: "doomed", routineId: "r-1" },
+        { botId: "other", routineId: "r-2" },
+      ],
+    });
+
+    const pending = store.confirmations.createPending({
+      botId: "doomed",
+      kind: "delete_data",
+      title: "Delete old notes",
+      summary: "Remove archive",
+    });
+    const events: string[] = [];
+    store.confirmations.onChange((item) => events.push(`${item.id}:${item.status}`));
+    const waiting = store.confirmations.waitForDecision(pending.id);
+
+    store.forgetBot("doomed");
+
+    const settled = await waiting;
+    expect(settled.id).toBe(pending.id);
+    expect(settled.status).toBe("expired");
+    expect(events).toContain(`${pending.id}:expired`);
+    expect(store.confirmations.get(pending.id)).toBeUndefined();
+
+    expect(store.personalState.preferences("ada").hiddenRoutineRuns).toEqual([
+      { botId: "other", routineId: "r-2" },
+    ]);
+
+    store.memory.setSharedPersonalMemoryEnabled("direct-bot", false);
+    expect(store.memory.sharedPersonalMemoryEnabled("direct-bot")).toBe(false);
+    store.memory.forgetBot("direct-bot");
+    expect(store.memory.sharedPersonalMemoryEnabled("direct-bot")).toBe(true);
   });
 });

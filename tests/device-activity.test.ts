@@ -708,3 +708,140 @@ it("drops a Safari subscription Apple calls a bad token, but keeps one after any
     store.close();
   }
 });
+
+it("normalizes uppercase UUID deviceIds across native push/Live Activity routes and store-devices", async () => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "device-uuid-norm-"));
+  const keyFile = join(dir, "apns.p8");
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    APP_DATABASE: ":memory:",
+    GOOGLE_CLIENT_ID: "fixture-client",
+    HOUSEHOLD_EMAILS: "ada@example.invalid",
+  });
+  config.apns = {
+    keyId: "KEY1234567",
+    teamId: "TEAM123456",
+    topic: "tech.wildflowers.wildbots",
+    privateKeyFile: keyFile,
+    environment: "sandbox",
+  };
+  const { app: server, store } = await createApp(
+    config,
+    fakeRuntime({
+      close: async () => {},
+      listBots: async () => [botFixture({ id: "ranch" })],
+    }),
+    { background: false },
+  );
+  apps.push(server);
+  try {
+    store.accounts.user({ id: "ada", name: "Ada", email: "ada@example.invalid" });
+    const nativeToken = "B".repeat(43);
+    const nativeHash = hash(nativeToken);
+    store.accounts.nativeSession(nativeHash, "ada", Date.now() + 600_000);
+    const headers = { authorization: `Bearer ${nativeToken}` };
+
+    const upperId = "550E8400-E29B-41D4-A716-446655440000";
+    const lowerId = upperId.toLowerCase();
+    const token = "AB".repeat(32);
+    const scope = Buffer.from(`${origin}|ada`).toString("base64url");
+
+    expect(
+      (
+        await server.inject({
+          method: "PUT",
+          url: "/api/native/push/device",
+          headers,
+          payload: { deviceId: upperId, token },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(store.devices.nativeDevices("ada", "sandbox")[0]?.deviceId).toBe(lowerId);
+
+    expect(
+      (
+        await server.inject({
+          method: "DELETE",
+          url: "/api/native/push/device",
+          headers,
+          payload: { deviceId: lowerId },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(store.devices.nativeDevices("ada", "sandbox")).toHaveLength(0);
+
+    expect(
+      (
+        await server.inject({
+          method: "PUT",
+          url: "/api/native/live-activity",
+          headers,
+          payload: { deviceId: upperId, token, botIds: ["ranch"], scope },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(store.devices.liveActivities("sandbox")[0]?.deviceId).toBe(lowerId);
+
+    expect(
+      (
+        await server.inject({
+          method: "PUT",
+          url: "/api/native/live-activity/start",
+          headers,
+          payload: { deviceId: upperId, token, scope },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(store.devices.liveActivityStart(upperId)?.deviceId).toBe(lowerId);
+
+    expect(
+      (
+        await server.inject({
+          method: "GET",
+          url: `/api/native/live-activity?deviceId=${upperId}&local=1`,
+          headers,
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(store.devices.liveActivityStart(lowerId)?.localAt).toBeGreaterThan(0);
+
+    expect(
+      (
+        await server.inject({
+          method: "DELETE",
+          url: "/api/native/live-activity",
+          headers,
+          payload: { deviceId: upperId, token },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(store.devices.liveActivities("sandbox")).toHaveLength(0);
+    expect(store.devices.liveActivityStart(lowerId)?.dismissed).toBe(true);
+
+    expect(
+      (
+        await server.inject({
+          method: "DELETE",
+          url: "/api/native/live-activity/start",
+          headers,
+          payload: { deviceId: upperId },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(store.devices.liveActivityStart(lowerId)).toBeUndefined();
+
+    store.devices.registerNativeDevice("ada", nativeHash, upperId, "cd".repeat(32), "sandbox");
+    expect(store.devices.nativeDevices("ada", "sandbox")[0]?.deviceId).toBe(lowerId);
+    store.devices.removeNativeDevice("ada", upperId);
+    expect(store.devices.nativeDevices("ada", "sandbox")).toHaveLength(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

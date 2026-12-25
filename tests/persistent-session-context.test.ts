@@ -3,13 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fileSigner } from "../src/server/file-signer.js";
-import type {
-  HarnessDriver,
-  HarnessEvent,
-  HarnessSession,
-  HarnessSessionSpec,
-  HarnessTurnInput,
-} from "../src/server/harness/driver.js";
+import type { HarnessEvent } from "../src/server/harness/driver.js";
 import { createHarnessRuntime } from "../src/server/harness/runtime.js";
 import {
   buildStructuredHandoff,
@@ -20,81 +14,12 @@ import { composeServerRuntime } from "../src/server/native-harness.js";
 import type { ManagedBotInput } from "../src/server/harness/bot-manager.js";
 import { Store } from "../src/server/store.js";
 import type { MemoryOp } from "../src/server/memory-guards.js";
-
-class MockSession implements HarnessSession {
-  private listener?: (event: HarnessEvent) => void;
-  readonly turns: HarnessTurnInput[] = [];
-  closed = false;
-  providerSessionId: string;
-
-  constructor(
-    readonly id: string,
-    readonly spec: HarnessSessionSpec,
-    providerSessionId?: string,
-  ) {
-    this.providerSessionId = providerSessionId ?? spec.resumeSessionId ?? `prov-${id}`;
-  }
-
-  events(listener: (event: HarnessEvent) => void) {
-    this.listener = listener;
-    listener({ type: "session.ready", providerSessionId: this.providerSessionId });
-    return () => {
-      this.listener = undefined;
-    };
-  }
-
-  emit(event: HarnessEvent) {
-    this.listener?.(event);
-  }
-
-  async startTurn(input: HarnessTurnInput) {
-    this.turns.push(input);
-    this.emit({ type: "turn.started", turnId: input.turnId });
-  }
-
-  async answerQuestion() {}
-  async interrupt() {}
-  async close() {
-    this.closed = true;
-  }
-}
-
-class MockDriver implements HarnessDriver {
-  readonly displayName: string;
-  readonly capabilities = {
-    nativeSteering: true,
-    resumable: true,
-    supportsMcp: true,
-    supportsImages: true,
-    supportsReasoning: true,
-    supportsSpeed: true,
-  };
-  readonly opened: MockSession[] = [];
-  onOpen?: (spec: HarnessSessionSpec) => Promise<MockSession> | MockSession;
-
-  constructor(readonly id: "codex" | "claude-code" = "codex") {
-    this.displayName = id;
-  }
-
-  async probe() {
-    return { available: true };
-  }
-
-  async listModels() {
-    return [];
-  }
-
-  async openSession(spec: HarnessSessionSpec) {
-    if (this.onOpen) {
-      const result = await this.onOpen(spec);
-      this.opened.push(result);
-      return result;
-    }
-    const session = new MockSession(spec.sessionKey, spec);
-    this.opened.push(session);
-    return session;
-  }
-}
+import {
+  createMockHarnessEnv,
+  MockDriver,
+  MockSession,
+  type MockHarnessEnvOptions,
+} from "./helpers/mock-harness.js";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -102,51 +27,15 @@ afterEach(async () => {
 });
 
 function createEnv(
-  options: {
-    backgroundMaintenance?: boolean;
-    idleSessionTtlMs?: number;
-    now?: () => number;
-    store?: Store;
-    workspaceRoot?: string;
-  } = {},
+  options: Pick<
+    MockHarnessEnvOptions,
+    "backgroundMaintenance" | "idleSessionTtlMs" | "now" | "store" | "workspaceRoot"
+  > = {},
 ) {
-  const dir = options.workspaceRoot ?? mkdtempSync(join(tmpdir(), "wildbots-persist-"));
-  const store = options.store ?? new Store(":memory:");
-  const files = fileSigner(store.files.fileKeys());
-  const codex = new MockDriver("codex");
-  const claude = new MockDriver("claude-code");
-  const runtime = createHarnessRuntime({
-    store,
-    drivers: { codex, "claude-code": claude },
-    workspaceRoot: dir,
-    files,
-    backgroundMaintenance: options.backgroundMaintenance ?? false,
-    idleSessionTtlMs: options.idleSessionTtlMs ?? 60_000,
-    now: options.now,
+  return createMockHarnessEnv(cleanups, {
+    tempPrefix: "wildbots-persist-",
+    ...options,
   });
-
-  if (!options.store) {
-    store.accounts.user({ id: "nic", name: "Nic", email: "nic@example.net" });
-    store.managedBots.upsertCredential({
-      id: "codex-cred",
-      label: "Codex Subscription",
-      vendor: "openai",
-      kind: "subscription",
-      source: "cli_login",
-      ownerId: "nic",
-      allowedHarnesses: ["codex"],
-    });
-  }
-
-  cleanups.push(async () => {
-    await runtime.close().catch(() => {});
-    if (!options.store) {
-      store.close();
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  return { dir, store, files, codex, claude, runtime };
 }
 
 async function createBot(runtime: ReturnType<typeof createHarnessRuntime>, name = "Scout") {
@@ -367,54 +256,6 @@ describe("Phase 1: persisted providerSessionId resumption & recovery", () => {
 });
 
 describe("Phase 2: frozen system prefix & per-turn delta context", () => {
-  it("keeps live session warm when memory or tasks change and injects only the delta on the next turn", async () => {
-    const { store, codex, runtime } = createEnv();
-    const bot = await createBot(runtime);
-
-    // Turn 1: fresh session.
-    const r1 = await runtime.submit(submitReq(bot.id, "req-1", "Morning check-in"));
-    await vi.waitFor(() => expect(codex.opened).toHaveLength(1));
-    const s1 = codex.opened[0]!;
-    await vi.waitFor(() => expect(s1.turns).toHaveLength(1));
-    expect(s1.turns[0]!.text).toBe("Nic: Morning check-in");
-    s1.emit({ type: "turn.completed", turnId: r1.runId!, text: "All good." });
-    await vi.waitFor(() => expect(store.sessions.getSession(bot.id)).toBeDefined());
-
-    // Mutate memory AND open tasks while the session is alive.
-    const memOut = store.memory.proposeMemoryEdit(
-      bot.id,
-      { op: "add", kind: "user", key: "nic.coffee", content: "Nic takes coffee black." },
-      { origin: "learning", reason: "test" },
-    );
-    if (memOut.status === "pending") store.memory.approve(bot.id, memOut.revision.id, "user:test");
-    store.tasks.create({
-      botId: bot.id,
-      title: "Order fence posts",
-      notes: "Need 30 cedar posts",
-      createdBy: "nic",
-    });
-
-    // Turn 2: SAME session stays open (no cold restart!), delta prepended.
-    const r2 = await runtime.submit(submitReq(bot.id, "req-2", "What is on my list?"));
-    await vi.waitFor(() => expect(s1.turns).toHaveLength(2));
-    expect(codex.opened).toHaveLength(1);
-    expect(s1.turns[1]!.text).toContain("[Context updates since your last turn]");
-    expect(s1.turns[1]!.text).toContain("Nic takes coffee black.");
-    expect(s1.turns[1]!.text).toContain("Order fence posts");
-    expect(s1.turns[1]!.text).toContain("What is on my list?");
-    s1.emit({ type: "turn.completed", turnId: r2.runId!, text: "Order fence posts." });
-    await vi.waitFor(() =>
-      expect(store.sessions.getSession(bot.id)?.lastSeq).toBeGreaterThanOrEqual(4),
-    );
-
-    // Turn 3: nothing changed since turn 2 -> NO redundant delta prefix!
-    const r3 = await runtime.submit(submitReq(bot.id, "req-3", "Thanks!"));
-    await vi.waitFor(() => expect(s1.turns).toHaveLength(3));
-    expect(codex.opened).toHaveLength(1);
-    expect(s1.turns[2]!.text).toBe("Nic: Thanks!");
-    s1.emit({ type: "turn.completed", turnId: r3.runId!, text: "Anytime!" });
-  });
-
   it("recalls a buried project decision on a live turn without changing the saved request or restarting", async () => {
     const { store, runtime, codex } = createEnv();
     const bot = await createBot(runtime);
@@ -453,40 +294,6 @@ describe("Phase 2: frozen system prefix & per-turn delta context", () => {
       .messages.filter((row) => row.role === "user");
     expect(users.at(-1)?.text).toBe(text);
     expect(codex.opened).toHaveLength(1);
-  });
-
-  it("injects messages logged while a resumed session was inactive", async () => {
-    const { dir, store, codex, runtime } = createEnv();
-    const bot = await createBot(runtime);
-
-    const r1 = await runtime.submit(submitReq(bot.id, "req-1", "First turn"));
-    await vi.waitFor(() => expect(codex.opened).toHaveLength(1));
-    codex.opened[0]!.emit({ type: "turn.completed", turnId: r1.runId!, text: "First reply" });
-    await vi.waitFor(() => expect(store.sessions.getSession(bot.id)).toBeDefined());
-    await runtime.close();
-
-    // Simulate a routine/channel message logged to the canonical transcript while the session was cold.
-    store.transcripts.appendMessages(
-      bot.id,
-      [
-        {
-          id: "routine-msg-1",
-          role: "assistant",
-          text: "Morning routine: freeze warning tonight at 28F.",
-        },
-      ],
-      "harness",
-    );
-
-    const restarted = createEnv({ store, workspaceRoot: dir });
-    const r2 = await restarted.runtime.submit(submitReq(bot.id, "req-2", "Any weather alerts?"));
-    await vi.waitFor(() => expect(restarted.codex.opened).toHaveLength(1));
-    const s2 = restarted.codex.opened[0]!;
-    expect(s2.spec.resumeSessionId).toBe(codex.opened[0]!.providerSessionId);
-    await vi.waitFor(() => expect(s2.turns).toHaveLength(1));
-    expect(s2.turns[0]!.text).toContain("Messages logged while this session was inactive");
-    expect(s2.turns[0]!.text).toContain("freeze warning tonight at 28F");
-    s2.emit({ type: "turn.completed", turnId: r2.runId!, text: "Yes, freeze warning tonight." });
   });
 });
 

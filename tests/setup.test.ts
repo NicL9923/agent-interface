@@ -5,8 +5,13 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
-import { CONFIG_ENV_KEYS, CONFIG_ENV_SPECS } from "../src/server/config.js";
-import { NATIVE_HARNESS_KINDS } from "../src/shared/harness.js";
+import { CONFIG_ENV_KEYS, CONFIG_ENV_SPECS, loadConfig } from "../src/server/config.js";
+import { Store } from "../src/server/store.js";
+import {
+  CREDENTIAL_HEALTH_STATES,
+  NATIVE_HARNESS_KINDS,
+  normalizeHarnessId,
+} from "../src/shared/harness.js";
 import {
   HARNESS_BINARIES,
   checkDatabasePath,
@@ -379,5 +384,66 @@ describe("host-local connection setup", () => {
       status: "warn",
       detail: expect.stringContaining("WILDBOTS_BUN"),
     });
+  });
+
+  it("normalizes harness aliases in shared/harness and shares CREDENTIAL_HEALTH_STATES", () => {
+    expect(normalizeHarnessId("claude")).toBe("claude-code");
+    expect(normalizeHarnessId("  CLAUDE-CODE ")).toBe("claude-code");
+    expect(normalizeHarnessId("agy")).toBe("antigravity");
+    expect(normalizeHarnessId("ANTIGRAVITY")).toBe("antigravity");
+    expect(normalizeHarnessId("codex")).toBe("codex");
+    expect(normalizeHarnessId("grok")).toBe("grok");
+    expect(normalizeHarnessId("pi")).toBe("pi");
+    expect(normalizeHarnessId("unknown")).toBeUndefined();
+    expect(normalizeHarnessId(undefined)).toBeUndefined();
+
+    const store = new Store(":memory:");
+    try {
+      for (const state of CREDENTIAL_HEALTH_STATES) {
+        const saved = store.managedBots.upsertCredential({
+          id: `cred-${state}`,
+          label: state,
+          vendor: "openai",
+          kind: "api_key",
+          allowedHarnesses: ["codex"],
+          envVar: "OPENAI_API_KEY",
+          lastState: state,
+        });
+        expect(saved.lastState).toBe(state);
+      }
+      store.db
+        .prepare("UPDATE bot_credentials SET last_state='future_state' WHERE id='cred-connected'")
+        .run();
+      expect(store.managedBots.getCredential("cred-connected")?.lastState).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("normalizes WILDBOTS_FALLBACK_HARNESS aliases in loadConfig", () => {
+    const claudeCfg = loadConfig({
+      APP_DATABASE: ":memory:",
+      WILDBOTS_WORKSPACE_ROOT: "/tmp/ws",
+      WILDBOTS_FALLBACK_MODEL: "claude-sonnet-5-5",
+      WILDBOTS_FALLBACK_HARNESS: " claude ",
+    });
+    expect(claudeCfg.nativeHarness?.fallback?.harness).toBe("claude-code");
+
+    const agyCfg = loadConfig({
+      APP_DATABASE: ":memory:",
+      WILDBOTS_WORKSPACE_ROOT: "/tmp/ws",
+      WILDBOTS_FALLBACK_MODEL: "gemini-4-neon",
+      WILDBOTS_FALLBACK_HARNESS: "AGY",
+    });
+    expect(agyCfg.nativeHarness?.fallback?.harness).toBe("antigravity");
+
+    expect(() =>
+      loadConfig({
+        APP_DATABASE: ":memory:",
+        WILDBOTS_WORKSPACE_ROOT: "/tmp/ws",
+        WILDBOTS_FALLBACK_MODEL: "some-model",
+        WILDBOTS_FALLBACK_HARNESS: "not-a-harness",
+      }),
+    ).toThrow(/WILDBOTS_FALLBACK_HARNESS/);
   });
 });

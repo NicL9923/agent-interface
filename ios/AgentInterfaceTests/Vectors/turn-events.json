@@ -447,6 +447,53 @@
         "toolCalls": []
       },
       "result": null
+    },
+    {
+      "name": "keeps the file list unchanged when a turn carries only known files",
+      "conversation": {
+        "botId": "bot",
+        "messages": [{ "id": "u2", "role": "user", "text": "u2" }],
+        "activity": { "state": "thinking", "runId": "run" },
+        "files": [{ "id": "old", "name": "old.png", "mime": "image/png" }],
+        "toolCalls": [],
+        "version": "b:1:5"
+      },
+      "turn": {
+        "botId": "bot",
+        "version": "b:1:6",
+        "messages": [
+          { "id": "u2", "role": "user", "text": "u2" },
+          {
+            "id": "a2",
+            "role": "assistant",
+            "text": "a2",
+            "files": [{ "id": "old", "name": "old.png", "mime": "image/png" }]
+          }
+        ],
+        "message": {
+          "id": "sid-inflight",
+          "role": "assistant",
+          "text": "Live"
+        },
+        "activity": { "state": "working", "runId": "run" },
+        "toolCalls": []
+      },
+      "result": {
+        "botId": "bot",
+        "messages": [
+          { "id": "u2", "role": "user", "text": "u2" },
+          {
+            "id": "a2",
+            "role": "assistant",
+            "text": "a2",
+            "files": [{ "id": "old", "name": "old.png", "mime": "image/png" }]
+          }
+        ],
+        "activity": { "state": "working", "runId": "run" },
+        "files": [{ "id": "old", "name": "old.png", "mime": "image/png" }],
+        "toolCalls": [],
+        "version": "b:1:6"
+      }
     }
   ]
 }

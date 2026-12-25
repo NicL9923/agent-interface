@@ -1121,11 +1121,15 @@ describe("conversation change stream", () => {
         largest = Math.max(largest, size);
         return write(...args);
       }) as typeof socket.write);
-      // Each tick grows the reply by half a megabyte, far more than loopback buffers hold over 40 ticks.
+      // Each tick grows the reply by half a megabyte until the loopback socket applies backpressure.
       const piece = "x".repeat(512 * 1024);
       let reply = "",
-        reads = 0;
+        reads = 0,
+        ticks = 0,
+        ticksWhileFull = 0;
       for (let tick = 0; tick < 40; tick++) {
+        ticks++;
+        const fullBefore = socket.writableNeedDrain;
         reply += piece;
         const value = live(reply);
         s.runtime.inflight = () => {
@@ -1137,10 +1141,15 @@ describe("conversation change stream", () => {
         // The socket never holds more than the one update it has not finished sending. That update is everything
         // the client missed, so it can be several ticks' growth when the kernel took the one before it.
         expect(socket.writableLength).toBeLessThanOrEqual(largest + socket.writableHighWaterMark);
+        if (fullBefore && socket.writableNeedDrain) {
+          ticksWhileFull++;
+          if (ticksWhileFull >= 3) break;
+        }
       }
       // No update was written on top of one the client had not taken, and the ticks in between read nothing.
       expect(writtenWhileFull).toEqual([]);
-      expect(reads).toBeLessThan(40);
+      expect(ticksWhileFull).toBeGreaterThanOrEqual(3);
+      expect(reads).toBeLessThan(ticks);
       response.resume();
       // Wait until the stream has delivered every byte of the reply, however it was split.
       const shown = () => {

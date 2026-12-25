@@ -9,6 +9,7 @@ import {
   withMessageOrigins,
 } from "../src/shared/message-origin";
 import { watchReplies } from "../src/app/reply-announcement";
+import { formatCronDeliveryPrefix } from "../src/shared/routine-runs";
 import type { Message } from "../src/shared/types";
 
 const cron =
@@ -175,5 +176,29 @@ describe("progress lines", () => {
     expect(watchReplies(heard.watch, conversation([question, line, answer]), false).reply?.id).toBe(
       "a",
     );
+  });
+
+  it("parses cron prefixes via shared routine-runs patterns", () => {
+    const cronPrompt: Message = {
+      id: "m1",
+      role: "user",
+      text: '[Cronjob "Morning check" output — scheduled job, not the user. Review it.]\nAll clear.',
+    };
+    expect(messageOrigin(cronPrompt)).toEqual({
+      kind: "scheduled",
+      visibility: "activity",
+      title: "Morning check",
+    });
+
+    const cronDelivery: Message = {
+      id: "m2",
+      role: "user",
+      text: `${formatCronDeliveryPrefix("Morning check")}\nRain tonight.`,
+    };
+    expect(messageOrigin(cronDelivery)).toEqual({
+      kind: "scheduled",
+      visibility: "conversation",
+      title: "Scheduled result",
+    });
   });
 });

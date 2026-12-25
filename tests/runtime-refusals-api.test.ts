@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import {
@@ -172,4 +172,68 @@ describe("refusals a person can act on", () => {
       });
     });
   }
+
+  it.each([
+    {
+      name: "chat",
+      path: "/api/bots/shared/messages",
+      payload: { text: "Check the barn" },
+      fast: false,
+      unsupported: { chat: { supported: false, reason: "Chat is unavailable." } },
+      reason: "Chat is unavailable.",
+    },
+    {
+      name: "steering on /steer",
+      path: "/api/bots/shared/steer",
+      payload: { text: "Check the barn" },
+      fast: false,
+      unsupported: { steering: { supported: false, reason: "Steering is unavailable." } },
+      reason: "Steering is unavailable.",
+    },
+    {
+      name: "steering on canonical fast submit",
+      path: "/api/bots/shared/messages",
+      payload: { text: "Check the barn" },
+      fast: true,
+      unsupported: { steering: { supported: false, reason: "Steering is unavailable." } },
+      reason: "Steering is unavailable.",
+    },
+    {
+      name: "idempotency on reviewed uncertain send",
+      path: "/api/bots/shared/messages",
+      payload: { text: "Check the barn", reviewedUncertain: true },
+      fast: false,
+      unsupported: { idempotency: { supported: false, reason: "Idempotency is unavailable." } },
+      reason: "Idempotency is unavailable.",
+    },
+  ])(
+    "refuses sends when $name is unsupported before submitting or steering",
+    async ({ path, payload, fast, unsupported, reason }) => {
+      const submit = vi.fn();
+      const steer = vi.fn();
+      const { app } = await installation({
+        capabilities: async () =>
+          capabilitiesFixture({
+            chat: { supported: true },
+            steering: { supported: true },
+            idempotency: { supported: true },
+            ...unsupported,
+          }),
+        conversation: async () => conversationFixture({ botId: "shared" }),
+        canonicalSubmit: async () => fast,
+        submit,
+        steer,
+      });
+      const response = await app.inject({
+        method: "POST",
+        url: path,
+        headers: await localLogin(app, origin),
+        payload: { requestId: randomUUID(), ...payload },
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toMatchObject({ error: reason });
+      expect(submit).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+    },
+  );
 });

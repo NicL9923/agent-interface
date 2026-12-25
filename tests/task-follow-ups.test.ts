@@ -10,9 +10,9 @@ import { createHarnessRuntime } from "../src/server/harness/runtime.js";
 import { checkInPrompt, morningBriefPrompt } from "../src/server/main-assistant.js";
 import { createTaskMcpTools } from "../src/server/mcp/task-tools.js";
 import { Store } from "../src/server/store.js";
-import type { NativeTask } from "../src/shared/tasks.js";
+import { TASK_LIMITS, type NativeTask } from "../src/shared/tasks.js";
 import { botFixture } from "./helpers/runtime-fixtures.js";
-import { fakeRuntime, localLogin } from "./helpers/server.js";
+import { fakeRuntime, localLogin, signIn } from "./helpers/server.js";
 
 const when = "2028-02-29T22:15:00-06:00";
 const utc = "2028-03-01T04:15:00.000Z";
@@ -411,4 +411,58 @@ it("links only the active chat and refreshes an existing managed routine at exec
   expect(turns[1].text).toContain("America/Chicago");
   expect(turns[1].text).toContain("[SILENT]");
   turns[1].finish();
+});
+
+it("trims task titles before enforcing TASK_LIMITS on POST /api/tasks", async () => {
+  const origin = "https://household.example.test";
+  const { app, store } = await createApp(
+    loadConfig({
+      NODE_ENV: "production",
+      APP_ORIGIN: origin,
+      APP_DATABASE: ":memory:",
+      GOOGLE_CLIENT_ID: "fixture-client",
+      HOUSEHOLD_EMAILS: "ada@example.invalid",
+    }),
+    fakeRuntime({
+      close: async () => {},
+      listBots: async () => [
+        botFixture({ id: "sage", name: "Sage", shared: false, ownerId: "ada" }),
+      ],
+    }),
+    { background: false },
+  );
+  cleanups.push(() => app.close());
+  const ada = signIn(store, origin, "ada");
+  store.presentations.savePresentation("sage", { shared: false, ownerId: "ada" });
+
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/tasks",
+        headers: ada,
+        payload: { botId: "sage", title: "   " },
+      })
+    ).statusCode,
+  ).toBe(400);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/tasks",
+        headers: ada,
+        payload: { botId: "sage", title: `  ${"t".repeat(TASK_LIMITS.titleMax)}  ` },
+      })
+    ).statusCode,
+  ).toBe(200);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/tasks",
+        headers: ada,
+        payload: { botId: "sage", title: "t".repeat(TASK_LIMITS.titleMax + 1) },
+      })
+    ).statusCode,
+  ).toBe(400);
 });

@@ -808,19 +808,17 @@ writeFileSync(${JSON.stringify(ranPath)}, "ran");
     writeFileSync(join(profileDir, "antigravity-acp", "antigravity-oauth-token"), "tok");
     const homes: string[] = [];
     for (const [name, body] of [
-      ["agy-fail", "process.exit(1);"],
-      ["agy-hang", "setTimeout(() => {}, 60_000);"],
+      ["agy-fail", "exit 1"],
+      ["agy-hang", "sleep 60"],
     ] as const) {
       const homePath = join(dir, `${name}-home`);
-      const fakeAgy = makeFakeNodeCli(
-        dir,
-        name,
-        `
-import { writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(homePath)}, process.env.HOME || "");
-${body}
-`,
+      const fakeAgy = join(dir, name);
+      writeFileSync(
+        fakeAgy,
+        `#!/bin/sh\nprintf '%s' "$HOME" > ${JSON.stringify(homePath)}\n${body}\n`,
+        { mode: 0o755 },
       );
+      chmodSync(fakeAgy, 0o755);
       const result = await probeNativeAccountUsage(
         {
           harness: "antigravity",
@@ -828,7 +826,7 @@ ${body}
           source: "cli_login",
           env: { GEMINI_HOME: profileDir },
         },
-        { agyCommand: fakeAgy, timeoutMs: 1_500, now: () => Date.parse("2026-12-11T00:00:00Z") },
+        { agyCommand: fakeAgy, timeoutMs: 100, now: () => Date.parse("2026-12-11T00:00:00Z") },
       );
       expect(result).toEqual({ windows: [], transient: true });
       homes.push(readFileSync(homePath, "utf8"));

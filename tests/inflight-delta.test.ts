@@ -72,4 +72,29 @@ describe("turn-events shared vectors", () => {
     if (result === null) return expect(applied).toBeUndefined();
     expect(applied).toEqual(result);
   });
+
+  it("keeps the same file list reference when no new files arrive and omits files when the conversation has none", () => {
+    const file = (id: string) => ({ id, name: `${id}.png`, mime: "image/png" });
+    const base = {
+      botId: "bot",
+      messages: [{ id: "u2", role: "user" as const, text: "u2" }],
+      activity: { state: "thinking" as const, runId: "run" },
+      toolCalls: [],
+      version: "b:1:5",
+    };
+    const turn = (files: ReturnType<typeof file>[]): TurnEvent => ({
+      botId: "bot",
+      version: "b:1:6",
+      messages: [
+        { id: "u2", role: "user", text: "u2" },
+        { id: "a2", role: "assistant", text: "a2", files },
+      ],
+      message: { id: "sid-inflight", role: "assistant", text: "Live" },
+      activity: { state: "thinking", runId: "run" },
+      toolCalls: [],
+    });
+    const held = { ...base, files: [file("old")] };
+    expect(withTurn(held, turn([file("old")]))!.files).toBe(held.files);
+    expect(withTurn(base, turn([file("new")]))).not.toHaveProperty("files");
+  });
 });

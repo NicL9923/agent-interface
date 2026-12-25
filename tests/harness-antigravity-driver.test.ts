@@ -1556,7 +1556,7 @@ process.stdin.on("end", () => {
       logFile,
       "I1127 23:05:42.162535 207 run.go:308] Run: attempt 2 failed (transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429)), retrying in 7.5s\\n",
     );
-  }, 350);
+  }, 175);
   setInterval(() => undefined, 1000);
 });
 let promptId = null;
@@ -1575,7 +1575,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       setTimeout(() => {
         send({ method: "session/update", params: { sessionId: "s-late-log", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fresh answer" } } } });
         send({ id, result: { stopReason: "end_turn" } });
-      }, 700);
+      }, 350);
     }
   } else if (method === "session/cancel") {
     if (promptId !== null) send({ id: promptId, result: { stopReason: "cancelled" } });
@@ -1728,6 +1728,95 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           stopReason: "end_turn",
         }),
       );
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("emits overwrite-mode ACP usage_update and final result.usage", async () => {
+    const dir = makeTempDir();
+    const mockScript = writeMockAcpScript(
+      dir,
+      "mock-acp-usage.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
+  } else if (msg.method === "authenticate") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-1" } });
+  } else if (msg.method === "session/set_model" || msg.method === "session/set_config_option") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "usage_update", inputTokens: 100, outputTokens: 20, used: 120, size: 500000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "usage_update", inputTokens: 150, outputTokens: 30, used: 270, size: 500000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { stopReason: "end_turn", usage: { inputTokens: 250, outputTokens: 50 } },
+    });
+  }
+});
+`,
+    );
+
+    const agy = createAntigravityDriver({
+      command: process.execPath,
+      args: [mockScript],
+      geminiDir: join(dir, "gemini"),
+      maxRateLimitRetries: 0,
+    });
+    const session = await agy.openSession({
+      botId: "b",
+      sessionKey: "s-agy",
+      cwd: dir,
+      model: "",
+      fullPermissions: true,
+    });
+    try {
+      const events: HarnessEvent[] = [];
+      session.events((e) => events.push(e));
+      await session.startTurn({ turnId: "t-agy", text: "go" });
+      await vi.waitFor(() => expect(events.some((e) => e.type === "turn.completed")).toBe(true));
+      expect(events.filter((e) => e.type === "usage.reported")).toEqual([
+        {
+          type: "usage.reported",
+          turnId: "t-agy",
+          inputTokens: 100,
+          outputTokens: 20,
+          contextTokens: 120,
+          contextWindow: 500_000,
+        },
+        {
+          type: "usage.reported",
+          turnId: "t-agy",
+          inputTokens: 150,
+          outputTokens: 30,
+          contextTokens: 270,
+          contextWindow: 500_000,
+        },
+        {
+          type: "usage.reported",
+          turnId: "t-agy",
+          inputTokens: 250,
+          outputTokens: 50,
+        },
+      ]);
     } finally {
       await session.close();
     }

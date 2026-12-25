@@ -209,7 +209,7 @@ export async function createApp(
   preCloseHandlers.push(() => macs.close());
   await installExperienceRoutes(app, runtime, store, roster);
   installTodayRoutes(app, runtime, store, roster);
-  await installDiscoveryRoutes(app, config, runtime, store, roster, {
+  await installDiscoveryRoutes(app, runtime, store, roster, {
     canManageHousehold: canManageIntegrations,
   });
   await installAccountUsageRoutes(app, runtime, store, {

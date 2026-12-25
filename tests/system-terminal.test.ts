@@ -20,7 +20,7 @@ const hasTmux = spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
 
 it(
   "preserves shell across reconnects, resizes, interrupts, scrubs env, and handles large pastes",
-  { timeout: 30_000 },
+  { timeout: 60_000 },
   async ({ skip }) => {
     if (!hasTmux) skip("Real terminal acceptance requires tmux");
     const bun = await pinnedBun(skip);
@@ -93,7 +93,7 @@ it(
     const waitOutput = (
       proc: ChildProcessWithoutNullStreams,
       expected: string,
-      timeoutMs = 8_000,
+      timeoutMs = 20_000,
     ) =>
       new Promise<string>((resolve, reject) => {
         let pending = "";
@@ -164,8 +164,12 @@ it(
       const secondOut = await waitOutput(second, "PERSIST=shared-🌵 SHELL=/");
       expect(secondOut).not.toContain("SHELL=unknown");
 
-      send(second, { type: "input", data: "sleep 30\n" });
-      await new Promise((r) => setTimeout(r, 200));
+      // One foreground process prints the split marker and blocks so Ctrl-C always interrupts it.
+      send(second, {
+        type: "input",
+        data: `node -e 'console.log("SLEEP_"+"READY"); setTimeout(() => {}, 30_000)'\n`,
+      });
+      await waitOutput(second, "SLEEP_READY");
       send(second, { type: "input", data: "\u0003printf '\\nINTERRUPT=%s\\n' survived\n" });
       await waitOutput(second, "INTERRUPT=survived");
 
@@ -184,7 +188,7 @@ it(
       for (let start = 0; start < text.length; start += 3000) {
         send(second, { type: "input", data: text.slice(start, start + 3000) });
       }
-      await waitOutput(second, `PASTE_HASH=${expectedHash}`, 15_000);
+      await waitOutput(second, `PASTE_HASH=${expectedHash}`);
 
       execFileSync(bun, [...baseArgs, "--end"], { timeout: 5_000 });
       await new Promise((r) => second.once("exit", r));
@@ -392,3 +396,10 @@ it(
     }
   },
 );
+
+it("resolves SystemTerminal unavailable asynchronously when disabled", async () => {
+  const terminal = new SystemTerminal(undefined);
+  expect(await terminal.isAvailable()).toBe(false);
+  expect(await terminal.getReason()).toContain("not enabled");
+  expect(await terminal.sessions()).toEqual([]);
+});

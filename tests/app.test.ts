@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/server/app.js";
-import { publicApiRoutes } from "../src/server/auth.js";
+import { publicApiRoutes, selfAuthenticatedRoutes } from "../src/server/auth.js";
 import { loadConfig } from "../src/server/config.js";
 import { Store } from "../src/server/store.js";
 import { assistantNotFoundMessage, NotFound } from "../src/shared/errors.js";
@@ -381,7 +381,7 @@ describe("authentication and household state", () => {
     expect(() => loadConfig({ NODE_ENV: "production" })).toThrow("Production requires");
     expect(() => loadConfig({ HOST: "0.0.0.0", LOCAL_DEV_AUTH: "true" })).toThrow("loopback");
   });
-  it("requires a session on every non-public API route, including percent-encoded paths", async () => {
+  it("requires a session, matching Origin, and CSRF token on every non-public API route, including percent-encoded paths", async () => {
     const { app, routes } = await createApp(config(), runtimeDouble().runtime, {
       background: false,
     });
@@ -414,9 +414,38 @@ describe("authentication and household state", () => {
       // The built client's static wildcard also matches unknown API paths.
       for (const path of ["/api/no-such-route", "/%61pi/no-such-route"])
         expect((await app.inject(path)).statusCode).toBe(401);
-      // A signed-in browser still needs its CSRF token and Origin on an encoded write.
+      // A signed-in browser needs its CSRF token and matching Origin on every write route.
       const { "x-csrf-token": csrf, ...cookieOnly } = await login(app);
       expect(csrf).toBeTruthy();
+      const writeRoutes = gated.filter(
+        ({ method, url }) =>
+          method !== "GET" && method !== "OPTIONS" && !selfAuthenticatedRoutes.includes(url),
+      );
+      expect(writeRoutes.length).toBeGreaterThan(50);
+      for (const { method, url } of writeRoutes) {
+        const concrete = url.replace(/:[^/]+/g, "x").replace("*", "x");
+        for (const [label, headers] of [
+          ["missing CSRF", cookieOnly],
+          ["wrong CSRF", { ...cookieOnly, "x-csrf-token": `${csrf}-wrong` }],
+          ["missing Origin", { cookie: cookieOnly.cookie, "x-csrf-token": csrf }],
+          [
+            "foreign Origin",
+            { ...cookieOnly, "x-csrf-token": csrf, origin: "https://attacker.invalid" },
+          ],
+        ] as const) {
+          const response = await app.inject({
+            method: method as "POST",
+            url: concrete,
+            headers,
+          });
+          expect({ method, concrete, label, status: response.statusCode }).toEqual({
+            method,
+            concrete,
+            label,
+            status: 403,
+          });
+        }
+      }
       for (const headers of [
         cookieOnly,
         { ...cookieOnly, "x-csrf-token": csrf, origin: "https://attacker.invalid" },
@@ -425,39 +454,17 @@ describe("authentication and household state", () => {
           (await app.inject({ method: "POST", url: "/%61pi/bots/shared/stop", headers }))
             .statusCode,
         ).toBe(403);
+      expect(
+        (
+          await app.inject({
+            url: "/api/bootstrap",
+            headers: { ...cookieOnly, "x-csrf-token": csrf },
+          })
+        ).headers["cache-control"],
+      ).toBe("no-store");
     } finally {
       await app.close();
     }
-  });
-  it("requires login and rejects foreign-origin or missing-CSRF writes", async () => {
-    const { app } = await createApp(config(), runtimeDouble().runtime, {
-      background: false,
-    });
-    expect((await app.inject("/api/bootstrap")).statusCode).toBe(401);
-    const headers = await login(app);
-    expect(
-      (
-        await app.inject({
-          method: "PATCH",
-          url: "/api/preferences",
-          headers: { cookie: headers.cookie, origin },
-          payload: {},
-        })
-      ).statusCode,
-    ).toBe(403);
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: "/api/bots/shared/stop",
-          headers: { ...headers, origin: "https://other.example" },
-        })
-      ).statusCode,
-    ).toBe(403);
-    expect((await app.inject({ url: "/api/bootstrap", headers })).headers["cache-control"]).toBe(
-      "no-store",
-    );
-    await app.close();
   });
   it("verifies exact allowed email and verified Google identity", async () => {
     let email = "family@example.test",

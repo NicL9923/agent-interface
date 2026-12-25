@@ -99,15 +99,15 @@ function scan() {
 }
 
 /** Every way the scan and the allowlist disagree, each as a line to act on. */
-function problems(found: Map<string, string[]>) {
+function problems(found: Map<string, string[]>, rules = allowed) {
   const out: string[] = [];
   for (const [path, lines] of found) {
-    const entry = allowed[path];
+    const entry = rules[path];
     if (!entry) out.push(...lines);
     else if (lines.length > entry.count)
       out.push(`${path}: ${lines.length} lines, allowed ${entry.count}:`, ...lines);
   }
-  for (const [path, { count }] of Object.entries(allowed)) {
+  for (const [path, { count }] of Object.entries(rules)) {
     const seen = found.get(path)?.length ?? 0;
     if (seen < count)
       out.push(
@@ -126,25 +126,23 @@ describe("retired runtime names", () => {
   });
 
   it("report a new line, a file over its count and a stale entry", () => {
+    const rules = {
+      "README.md": { count: 1, reason: "Fixture over-count entry." },
+      "src/server/store-database.ts": { count: 6, reason: "Fixture under-count entry." },
+      "scripts/deploy.ts": { count: 1, reason: "Fixture stale entry." },
+    };
     const found = new Map([
       ["src/app/new.ts", ["src/app/new.ts:3: // Hermes answers."]],
       ["README.md", ["README.md:84: hermes-prod", "README.md:90: Hermes again"]],
       ["src/server/store-database.ts", ["src/server/store-database.ts:661: 'hermes'"]],
     ]);
-    expect(problems(found)).toEqual([
+    expect(problems(found, rules)).toEqual([
       "src/app/new.ts:3: // Hermes answers.",
       "README.md: 2 lines, allowed 1:",
       "README.md:84: hermes-prod",
       "README.md:90: Hermes again",
-      "scripts/deploy.ts: no longer names it; remove the entry.",
-      "src/server/harness/process-spawn.ts: no longer names it; remove the entry.",
       "src/server/store-database.ts: allowed 6 but only 1 remain; lower the entry.",
-      "src/shared/memory.ts: no longer names it; remove the entry.",
-      "src/shared/event-copy.ts: no longer names it; remove the entry.",
-      "ios/AgentInterface/ExperienceViews.swift: no longer names it; remove the entry.",
-      "ios/AgentInterfaceTests/Vectors/event-copy.json: no longer names it; remove the entry.",
-      "tests/store-migrations.test.ts: no longer names it; remove the entry.",
-      "tests/system-terminal.test.ts: no longer names it; remove the entry.",
+      "scripts/deploy.ts: no longer names it; remove the entry.",
     ]);
   });
 

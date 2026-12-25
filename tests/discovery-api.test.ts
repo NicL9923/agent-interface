@@ -96,7 +96,7 @@ async function setup({ admin = false } = {}) {
     saveRoutine,
   });
   const experienceRequest = vi.spyOn(runtime, "experienceRequest");
-  await installDiscoveryRoutes(app, config, runtime, store, undefined, {
+  await installDiscoveryRoutes(app, runtime, store, undefined, {
     canManageHousehold: () => admin,
   });
   installRoutineRoutes(app, {

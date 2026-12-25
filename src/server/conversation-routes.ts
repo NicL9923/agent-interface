@@ -4,7 +4,6 @@ import { Readable } from "node:stream";
 import { z } from "zod";
 import { SAFE_INLINE_MIME_TYPES } from "../shared/artifacts.js";
 import {
-  assistantNotFoundMessage,
   interruptionPendingMessage,
   RuntimeRefusal,
   submissionConflictMessage,
@@ -44,7 +43,7 @@ import {
 import { accountMarker } from "./apns.js";
 import { apiRoute, type ApiRequest } from "./api-route.js";
 import { signedIn, stillSignedIn } from "./auth.js";
-import { redactAgents, visibleTo, type Roster } from "./bot-access.js";
+import { assistantNotFoundError, redactAgents, visibleTo, type Roster } from "./bot-access.js";
 import type { Config } from "./config.js";
 import { compareVersions } from "../shared/inflight.js";
 import { eventStreamConnection, type EventStream } from "./event-stream.js";
@@ -688,7 +687,7 @@ export function installConversationRoutes(
       allowed: () => stillSignedIn(store, config, req) && visibleTo(store, botId, req.user?.id),
       onDenied: () =>
         stillSignedIn(store, config, req)
-          ? httpError(404, assistantNotFoundMessage, { code: "assistant_not_found" })
+          ? assistantNotFoundError()
           : httpError(401, "Sign in required", { code: "session_expired" }),
       teardown,
     });

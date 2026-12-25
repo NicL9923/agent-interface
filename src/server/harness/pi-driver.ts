@@ -54,6 +54,8 @@ export interface PiDriverOptions {
   allowUserSwitch?: boolean;
   /** Time between SIGTERM and SIGKILL when closing a session. */
   terminationGraceMs?: number;
+  /** Delay after a run before probing older Pi builds for idle. Default 1,000 ms. */
+  settleProbeMs?: number;
   /** Directory for per-session temp files. Defaults to `os.tmpdir()`. */
   tempDir?: string;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
@@ -757,6 +759,7 @@ interface PiSessionInit {
   tempDir: string | undefined;
   requestTimeoutMs: number;
   terminationGraceMs: number;
+  settleProbeMs: number;
   onFinalized: (session: PiHarnessSession) => void;
 }
 
@@ -1059,7 +1062,7 @@ class PiHarnessSession implements HarnessSession {
           if (idle) this.finishTurn(turn);
           else this.scheduleSettleProbe(turn);
         });
-    }, SETTLE_PROBE_MS);
+    }, this.init.settleProbeMs);
     turn.settleTimer.unref();
   }
 
@@ -1233,6 +1236,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
   const probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const terminationGraceMs = options.terminationGraceMs ?? DEFAULT_TERMINATION_GRACE_MS;
+  const settleProbeMs = options.settleProbeMs ?? SETTLE_PROBE_MS;
   const baseEnv = () => childEnv({ driver: "pi", configured: options.env });
   const sessions = new Set<PiHarnessSession>();
   const modelCache = createModelCache<ModelProvider[]>({
@@ -1379,6 +1383,7 @@ export function createPiDriver(options: PiDriverOptions = {}): HarnessDriver {
       tempDir,
       requestTimeoutMs,
       terminationGraceMs,
+      settleProbeMs,
       onFinalized: (finished) => sessions.delete(finished),
     });
     try {

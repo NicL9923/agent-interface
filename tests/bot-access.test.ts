@@ -1,10 +1,11 @@
 import Fastify from "fastify";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
+import { hash } from "../src/server/auth.js";
 import {
   assistantRoutes,
   installBotAccess,
@@ -15,7 +16,8 @@ import { loadConfig } from "../src/server/config.js";
 import { Store } from "../src/server/store.js";
 import { defaultPreferences, type Runtime } from "../src/shared/types.js";
 import { IncompleteCreationError } from "../src/shared/errors.js";
-import { localLogin } from "./helpers/server.js";
+import { botFixture } from "./helpers/runtime-fixtures.js";
+import { fakeRuntime, localLogin, signIn } from "./helpers/server.js";
 const origin = "http://127.0.0.1:3000";
 const apps: { close(): unknown }[] = [],
   directories: string[] = [];
@@ -1514,5 +1516,69 @@ describe("private assistant redaction across tools, restarts and failed creation
         expect(redacted.result).toBeUndefined();
       }
     }
+  });
+
+  it("returns assistant_not_found 404 when a listed bot is missing from botDetail and on native push test for a missing bot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bot-access-apns-"));
+    directories.push(dir);
+    const keyFile = join(dir, "apns.p8");
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
+    const prodOrigin = "https://household.example.test";
+    const config = loadConfig({
+      NODE_ENV: "production",
+      APP_ORIGIN: prodOrigin,
+      APP_DATABASE: ":memory:",
+      GOOGLE_CLIENT_ID: "fixture-client",
+      HOUSEHOLD_EMAILS: "ada@example.invalid,sam@example.invalid",
+    });
+    config.apns = {
+      keyId: "KEY1234567",
+      teamId: "TEAM123456",
+      topic: "tech.wildflowers.wildbots",
+      privateKeyFile: keyFile,
+      environment: "sandbox",
+    };
+    const runtime = fakeRuntime({
+      close: async () => {},
+      listBots: async () => [
+        botFixture({ id: "shared", name: "Shared", shared: true }),
+        // Listed in roster (passing bot-access preHandler), but missing from botDetail so
+        // the GET /api/bots/:id handler itself answers with assistantNotFoundError().
+        botFixture({ id: "stale-ghost", name: "Stale Ghost", shared: true }),
+      ],
+      botDetail: async (id) =>
+        id === "shared"
+          ? botFixture({ id: "shared", name: "Shared", shared: true })
+          : (undefined as never),
+    });
+    const { app, store } = await createApp(config, runtime, { background: false });
+    apps.push(app);
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.invalid" });
+    const nativeToken = "A".repeat(43);
+    store.accounts.nativeSession(hash(nativeToken), "sam", Date.now() + 600_000);
+
+    const missingPush = await app.inject({
+      method: "POST",
+      url: "/api/native/push/test",
+      headers: { authorization: `Bearer ${nativeToken}` },
+      payload: { botId: "does-not-exist" },
+    });
+    expect(missingPush.statusCode).toBe(404);
+    expect(missingPush.json()).toEqual({
+      error: "Assistant not found",
+      code: "assistant_not_found",
+    });
+
+    const staleDetail = await app.inject({
+      method: "GET",
+      url: "/api/bots/stale-ghost",
+      headers: signIn(store, prodOrigin, "sam"),
+    });
+    expect(staleDetail.statusCode).toBe(404);
+    expect(staleDetail.json()).toEqual({
+      error: "Assistant not found",
+      code: "assistant_not_found",
+    });
   });
 });

@@ -13,6 +13,7 @@ import {
   watchAntigravityPromptOutcome,
 } from "../src/server/harness/antigravity-outcome.js";
 import { extractAntigravityInlineError } from "../src/server/harness/antigravity-driver.js";
+import { isQuotaOrRateLimitMessage } from "../src/server/harness/driver.js";
 
 function encodeVarint(value: number): Uint8Array {
   const out: number[] = [];
@@ -503,5 +504,56 @@ describe("antigravity turn outcome & quirks", () => {
     db.prepare("INSERT INTO steps VALUES (0, 17, ?)").run(Buffer.from("request failed"));
     db.close();
     expect(await check("end_turn")).toBeUndefined();
+  });
+
+  it("classifies quota and rate-limit messages consistently across driver, antigravity-driver, and antigravity-outcome", () => {
+    for (const sample of [
+      "RESOURCE_EXHAUSTED (code 429): quota exceeded",
+      "HTTP 429 Too Many Requests",
+      "RATE_LIMIT_EXCEEDED: slow down",
+      "You have reached your Antigravity quota for this period.",
+      "Usage limit reached",
+      "You exceeded your current quota, please check your plan and billing details.",
+      "429 status code (no body)",
+      "status: 429",
+      '{"code":429}',
+      "Your quota will reset after 2h.",
+    ]) {
+      expect(isQuotaOrRateLimitMessage(sample), sample).toBe(true);
+    }
+    expect(isQuotaOrRateLimitMessage("Syntax error in prompt")).toBe(false);
+    expect(isQuotaOrRateLimitMessage("You are close to your Drive storage quota.")).toBe(false);
+    expect(isQuotaOrRateLimitMessage("Error 429 items found")).toBe(false);
+    expect(isQuotaOrRateLimitMessage(undefined)).toBe(false);
+
+    expect(extractAntigravityInlineError("⚠️ Too many requests, try again shortly.")).toContain(
+      "Too many requests",
+    );
+    expect(
+      extractAntigravityInlineError("⚠️ You are close to your Drive storage quota."),
+    ).toBeUndefined();
+
+    const quotaProjectError = evaluateAntigravityTurnOutcome("end_turn", {
+      type: 17,
+      payload: Buffer.from(
+        "Error 403, Message: Caller requires a quota project, Status: PERMISSION_DENIED",
+      ),
+      reachedModel: false,
+    });
+    expect(quotaProjectError?.kind).toBe("provider_error");
+
+    const rateLimitOutcome = evaluateAntigravityTurnOutcome("end_turn", {
+      type: 17,
+      payload: Buffer.from("Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED"),
+      reachedModel: false,
+    });
+    expect(rateLimitOutcome?.kind).toBe("usage_limit");
+
+    const unstructuredQuotaOutcome = evaluateAntigravityTurnOutcome("end_turn", {
+      type: 17,
+      payload: Buffer.from("RATE_LIMIT_EXCEEDED while calling model"),
+      reachedModel: false,
+    });
+    expect(unstructuredQuotaOutcome?.kind).toBe("usage_limit");
   });
 });

@@ -90,6 +90,8 @@ export interface CodexDriverOptions {
   versionArgs?: readonly string[];
   env?: Record<string, string>;
   requestTimeoutMs?: number;
+  /** How long a turn may take to be confirmed. Defaults to `requestTimeoutMs`. */
+  turnStartTimeoutMs?: number;
   probeTimeoutMs?: number;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
   modelCacheTtlMs?: number;
@@ -374,6 +376,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       values: ctx?.env,
     });
   const requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
+  const turnStartTimeoutMs = options.turnStartTimeoutMs ?? requestTimeoutMs;
   const transportFor = (env: Record<string, string> | undefined) => ({
     command,
     args: withConfigArgs(args, [
@@ -383,6 +386,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       ...(usesApiKey(env) ? API_KEY_PROVIDER_ARGS : []),
     ]),
     requestTimeoutMs,
+    turnStartTimeoutMs,
   });
   const clock = options.now ?? Date.now;
   const modelCache = createModelCache<CodexModelProvider[]>({
@@ -616,7 +620,7 @@ class CodexSession implements HarnessSession {
   readonly id: string;
   #providerSessionId?: string;
   #rpc: Rpc;
-  #requestTimeoutMs: number;
+  #turnStartTimeoutMs: number;
   #turn?: ActiveTurn;
   #usageBaseline?: { inputTokens: number; cachedInputTokens: number; outputTokens: number };
   #starting = false;
@@ -630,14 +634,14 @@ class CodexSession implements HarnessSession {
       Parameters<typeof openJsonRpcStdio>[0],
       "command" | "args" | "env" | "osUser"
     > & {
-      requestTimeoutMs: number;
+      turnStartTimeoutMs: number;
     },
     private readonly launch: { apiKey: boolean; model?: CodexModel } = {
       apiKey: false,
     },
   ) {
     this.id = spec.sessionKey;
-    this.#requestTimeoutMs = transport.requestTimeoutMs;
+    this.#turnStartTimeoutMs = transport.turnStartTimeoutMs;
     this.#rpc = openJsonRpcStdio({
       ...transport,
       cwd: spec.cwd,
@@ -736,18 +740,22 @@ class CodexSession implements HarnessSession {
     this.#starting = true;
     let readyTimer: NodeJS.Timeout | undefined;
     try {
-      const response = await this.#rpc.request("turn/start", {
-        threadId: this.#providerSessionId,
-        clientUserMessageId: input.turnId,
-        input: turnInput(input),
-        effort: codexEffort(this.spec.reasoning, this.launch.model),
-        summary: "auto",
-      });
+      const response = await this.#rpc.request(
+        "turn/start",
+        {
+          threadId: this.#providerSessionId,
+          clientUserMessageId: input.turnId,
+          input: turnInput(input),
+          effort: codexEffort(this.spec.reasoning, this.launch.model),
+          summary: "auto",
+        },
+        { timeoutMs: this.#turnStartTimeoutMs },
+      );
       const providerId = string(object(object(response).turn).id);
       if (!providerId || !this.#bindTurn(turn, providerId))
         throw new Error("Codex did not return the active turn");
       // The reply can precede the moment a steer or interrupt can reach the turn.
-      readyTimer = setTimeout(() => turn.resolveReady(false), this.#requestTimeoutMs);
+      readyTimer = setTimeout(() => turn.resolveReady(false), this.#turnStartTimeoutMs);
       readyTimer.unref?.();
       if (!(await turn.ready)) throw new Error("Codex did not report that the turn started");
     } catch (error) {

@@ -400,7 +400,7 @@ describe("Codex app-server HarnessDriver", () => {
     const session = await open(
       createCodexDriver({
         ...launches,
-        requestTimeoutMs: 500,
+        turnStartTimeoutMs: 250,
         env: { CODEX_MOCK_SCENARIO: scenario },
       }),
     );
