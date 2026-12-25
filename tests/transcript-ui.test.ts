@@ -857,6 +857,19 @@ describe("reply actions", () => {
   it("offers Share only where the browser can share", async () => {
     await render();
     expect(container.querySelector('[aria-label="Share reply"]')).toBeNull();
+    const share = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    try {
+      await act(async () => root.unmount());
+      ({ container, root } = mountRoot());
+      await render();
+      await act(async () => labelled("Share reply").click());
+      expect(share).toHaveBeenCalledExactlyOnceWith({
+        text: "**Pot roast** tonight.\n\nCarrots too.",
+      });
+    } finally {
+      Reflect.deleteProperty(navigator, "share");
+    }
   });
 
   it("quotes the reply at the end of the draft and refuses while the draft is sending", async () => {
