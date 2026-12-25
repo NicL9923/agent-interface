@@ -732,6 +732,56 @@ it("persists a trial admission before dispatch and checks an uncertain run witho
   expect(write).toHaveBeenLastCalledWith("/routines/r1/run", { requestId });
 });
 
+it("keeps Check run status enabled and preserves errors while a background status poll is in flight", async () => {
+  vi.useFakeTimers();
+  try {
+    const routine = {
+      id: "r1",
+      botId: "ranch",
+      name: "Morning check",
+      schedule: "0 7 * * *",
+      prompt: "Check fences",
+      enabled: true,
+    };
+    localStorage.setItem("agent-interface:routine-trial:one:r1", "run-1");
+    const pollReply = deferredReply<unknown>();
+    vi.mocked(api)
+      .mockResolvedValueOnce({ requestId: "run-1", status: "accepted" })
+      .mockRejectedValueOnce(new Error("Temporary network hiccup"))
+      .mockReturnValueOnce(pollReply.promise as never);
+
+    await render(createElement(RoutineEnhancements, { routine, userId: "one" }));
+
+    // Trigger an error via manual check so we can verify the background poll leaves it until settled.
+    await click("Check run status");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Temporary network hiccup",
+    );
+
+    // Advance 5 seconds to start the background poll while holding its response open.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    const statusButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Check run status",
+    );
+    expect(statusButton).toBeDefined();
+    expect(statusButton!.disabled).toBe(false);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Temporary network hiccup",
+    );
+
+    // Once the quiet poll settles with a completed receipt, the error clears.
+    await act(async () => {
+      pollReply.resolve({ requestId: "run-1", status: "completed" });
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain("Run completed.");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function memoryForEditing(): ProfileMemory {
   return {
     botId: "ranch",
