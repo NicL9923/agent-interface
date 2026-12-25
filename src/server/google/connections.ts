@@ -434,6 +434,7 @@ export function createGoogleConnections(
       if (subject) await revoke(subject, refreshToken ?? body.access_token);
       throw new Conflict(refusal);
     }
+    const previous = readConnection(store, flow.userId, flow.service);
     save(flow.userId, flow.service, {
       clientId: client.clientId,
       subject,
@@ -446,6 +447,9 @@ export function createGoogleConnections(
         ? { refreshExpiresAt: nowMs() + body.refresh_token_expires_in * 1000 }
         : {}),
     });
+    if (previous && previous.subject !== subject) {
+      await revoke(previous.subject, previous.refreshToken ?? previous.accessToken);
+    }
     return email;
   }
 
