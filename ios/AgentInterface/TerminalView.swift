@@ -366,7 +366,7 @@ struct TerminalView: View {
       HStack {
         Spacer()
         Button("Dismiss") { offered = nil }.accessibilityIdentifier("terminalOfferDismiss")
-        Button("Paste at prompt") { Task { await pasteOffered(command) } }.buttonStyle(.borderedProminent)
+        Button("Paste at prompt") { Task { await pasteOffered(command) } }.buttonStyle(.accentProminent)
           .disabled(phase != .connected).accessibilityIdentifier("terminalOfferPaste")
       }.frame(minHeight: 44)
     }.padding(10).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))

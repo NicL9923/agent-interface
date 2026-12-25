@@ -212,7 +212,7 @@ struct MainSuggestionCard: View {
       .accessibilityElement(children: .contain).accessibilityIdentifier("mainSuggestion")
   }
   @ViewBuilder private var actions: some View {
-    Button("Choose", action: choose).buttonStyle(.borderedProminent).tint(Palette.accent).foregroundStyle(Palette.onAccent).accessibilityIdentifier("chooseMain")
+    Button("Choose", action: choose).buttonStyle(.accentProminent).accessibilityIdentifier("chooseMain")
     Button("Not now") { store.dismissMainSuggestion() }.buttonStyle(.bordered).accessibilityIdentifier("dismissMainSuggestion")
   }
 }
@@ -255,7 +255,7 @@ struct MainAssistantPicker: View {
                 Label("Current", systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.accent)
                   .frame(minHeight: 44).accessibilityIdentifier("currentMain.\(bot.id)")
               } else {
-                Button(busy == bot.id ? "Saving…" : "Make main") { choose(bot) }.buttonStyle(.borderedProminent).tint(Palette.accent).foregroundStyle(Palette.onAccent)
+                Button(busy == bot.id ? "Saving…" : "Make main") { choose(bot) }.buttonStyle(.accentProminent)
                   .accessibilityAddTraits(selectedID == bot.id ? .isSelected : [])
                   .accessibilityFocused($focusedID, equals: bot.id)
                   .disabled(busy != nil).accessibilityIdentifier("makeMain.\(bot.id)")

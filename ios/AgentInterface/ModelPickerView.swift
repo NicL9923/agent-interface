@@ -141,7 +141,7 @@ struct ModelCatalogSections: View {
               Text(provider.connection?.reason ?? provider.warning ?? "Connect \(Harness.label(harness)) to use these models.")
                 .font(.footnote).foregroundStyle(Palette.muted)
               Button("Connect \(Harness.label(harness))") { onConnect?(harness) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.accentProminent)
             }.padding(.vertical, 4)
           } else if let warning = provider.warning {
             Text(warning).font(.footnote).foregroundStyle(Palette.muted)
@@ -183,7 +183,7 @@ struct ModelCatalogSections: View {
           Button("Retry loading models") { Task { await load(refresh: true) } }
           if let onConnect {
             Button("Connect Codex or Claude") { onConnect("codex") }
-              .buttonStyle(.borderedProminent)
+              .buttonStyle(.accentProminent)
           }
         }
       }
@@ -231,7 +231,7 @@ struct ModelCatalogSections: View {
         Text(title).font(.footnote.weight(selected ? .semibold : .regular))
       }
       .padding(.horizontal, 12).padding(.vertical, 6)
-      .foregroundStyle(selected ? .white : .primary)
+      .foregroundStyle(selected ? Palette.onAccent : .primary)
       .background(Capsule().fill(selected ? Palette.accent : Color.clear))
       .overlay(Capsule().stroke(selected ? Palette.accent : Palette.line, lineWidth: 1))
       // The pill stays compact; the touch target around it is the full 44 points.
@@ -834,7 +834,7 @@ struct ProviderAccountsView: View {
         Button(ProviderUpdateRules.updateButtonLabel(for: method, updating: updating)) {
           Task { await updateProviderCli(method) }
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.accentProminent)
         .font(.footnote)
         .disabled(updating || busyId != nil)
         .accessibilityIdentifier("updateProviderCli.\(method.harness)")
@@ -872,7 +872,7 @@ struct ProviderAccountsView: View {
           {
             Button("Sign in") {
               connectTarget = ProviderConnectTarget(harness: harness, existingAccount: account)
-            }.buttonStyle(.borderedProminent).disabled(anyBusy)
+            }.buttonStyle(.accentProminent).disabled(anyBusy)
           }
           if account.source == "cli_login" && account.useHostHome != true && account.state == "connected" {
             Button(busy ? "Signing out…" : "Sign out") { Task { await signOut(account) } }
