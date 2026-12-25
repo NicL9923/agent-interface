@@ -16,6 +16,79 @@ enum WatchPayload {
     if let signedOut = raw[signedOutKey] as? Bool { clean[signedOutKey] = signedOut }
     return clean
   }
+
+  /// Decides whether an incoming application context replaces the Watch's current snapshot.
+  /// Sign-out always clears, another account scope always replaces, and a same-scope snapshot
+  /// older than the current one is ignored so a stale context never overwrites a newer refresh.
+  nonisolated static func resolveContext(
+    current: WidgetSnapshot?,
+    signedOut: Bool,
+    snapshotData: Data?
+  ) -> WatchContextDecision {
+    if signedOut { return .clear }
+    guard let snapshotData,
+      let decoded = try? JSONDecoder().decode(WidgetSnapshot.self, from: snapshotData)
+    else { return .ignore }
+    if let current, current.scope == decoded.scope, decoded.generatedAt < current.generatedAt {
+      return .ignore
+    }
+    return .replace(decoded)
+  }
+}
+
+enum WatchContextDecision: Equatable, Sendable {
+  case ignore
+  case clear
+  case replace(WidgetSnapshot)
+}
+
+/// Holds a WatchConnectivity background task open until the session has activated, any pending
+/// WatchConnectivity content has been delivered, and in-flight snapshot writes have finished.
+@MainActor final class WatchBackgroundDeliveryCoordinator {
+  private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+  private var activationFailed = false
+
+  func waitUntilSettled(
+    isSupported: Bool,
+    activate: () -> Void,
+    isReady: () -> Bool
+  ) async {
+    activate()
+    guard isSupported else { return }
+    if activationFailed || isReady() { return }
+    let id = UUID()
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        if Task.isCancelled || activationFailed || isReady() {
+          continuation.resume()
+        } else {
+          waiters[id] = continuation
+        }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.resumeWaiter(id: id)
+      }
+    }
+  }
+
+  func noteStateChanged(isReady: Bool, activationFailed: Bool = false) {
+    if isReady {
+      self.activationFailed = false
+    } else if activationFailed {
+      self.activationFailed = true
+    }
+    guard self.activationFailed || isReady else { return }
+    let pending = Array(waiters.values)
+    waiters.removeAll()
+    for continuation in pending {
+      continuation.resume()
+    }
+  }
+
+  private func resumeWaiter(id: UUID) {
+    waiters.removeValue(forKey: id)?.resume()
+  }
 }
 
 /// Command sent from Apple Watch to the paired iPhone. Always carries `scope` so the iPhone

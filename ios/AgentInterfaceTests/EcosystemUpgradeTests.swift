@@ -555,6 +555,60 @@ import os
     store.suspend()
   }
 
+  func testWatchContextFreshnessAndBackgroundDeliveryCoordination() async throws {
+    let t1 = Date(timeIntervalSince1970: 1_800_000_001)
+    let t2 = Date(timeIntervalSince1970: 1_800_000_002)
+    let newer = WidgetSnapshot(scope: "scope-a", generatedAt: t2, assistants: [
+      .init(id: "kitchen", name: "Kitchen", activity: "idle", lastMessage: "Done", lastMessageAt: t2, color: nil, pinned: true),
+    ])
+    let olderSameScope = WidgetSnapshot(scope: "scope-a", generatedAt: t1, assistants: [
+      .init(id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Old", lastMessageAt: t1, color: nil, pinned: true),
+    ])
+    let olderOtherScope = WidgetSnapshot(scope: "scope-b", generatedAt: t1, assistants: [
+      .init(id: "ranch", name: "Ranch", activity: "idle", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: false),
+    ])
+
+    // Empty context is ignored.
+    XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: false, snapshotData: nil), .ignore)
+    // Older snapshot for the same scope is ignored so a stale context never overwrites a newer refresh.
+    let olderSameData = try JSONEncoder().encode(olderSameScope)
+    XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: false, snapshotData: olderSameData), .ignore)
+    // Different scope always replaces even with an earlier timestamp.
+    let olderOtherData = try JSONEncoder().encode(olderOtherScope)
+    XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: false, snapshotData: olderOtherData), .replace(olderOtherScope))
+    // Sign-out always clears.
+    XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: true, snapshotData: olderSameData), .clear)
+
+    // Background delivery activates the session immediately and waits until activation + pending content settle.
+    let coordinator = WatchBackgroundDeliveryCoordinator()
+    var activations = 0
+    var activated = false
+    var hasContentPending = true
+    let deliveryTask = Task {
+      await coordinator.waitUntilSettled(
+        isSupported: true,
+        activate: { activations += 1 },
+        isReady: { activated && !hasContentPending }
+      )
+    }
+    try await until { activations == 1 }
+    var settled = false
+    let observeTask = Task {
+      await deliveryTask.value
+      settled = true
+    }
+    // Activation completes while content is still pending -> must stay open.
+    activated = true
+    coordinator.noteStateChanged(isReady: activated && !hasContentPending)
+    await Task.yield()
+    XCTAssertFalse(settled, "Background task must stay open while WatchConnectivity content is pending")
+    // Pending content finishes -> background task completes cleanly.
+    hasContentPending = false
+    coordinator.noteStateChanged(isReady: activated && !hasContentPending)
+    await observeTask.value
+    XCTAssertTrue(settled)
+  }
+
   func testCriticalAlarmsDedupOnApprovalIdForWaitingAssistants() async throws {
     let defaults = isolatedDefaults()
     let backend = FakeAlarmBackend()

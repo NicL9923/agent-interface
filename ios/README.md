@@ -166,6 +166,9 @@ signing uses the `sandbox` APNs entitlement; Release uses `production` (must mat
 iOS notification permission, reconciles registration on foreground, and supports **Reply**
 (draft-only) on finished replies. No signing credentials or provisioning profiles are checked in.
 
+On a paired physical Apple Watch, close the Watch app, put an assistant in a waiting state on
+iPhone, and verify that the Smart Stack complication updates without reopening the Watch app.
+
 ## Publish to household TestFlight
 
 Run `node .agents/tools/publish-ios.mjs` on the Mac mini using private credentials in
