@@ -45,7 +45,7 @@ import { AttentionList } from "./AttentionList";
 import { ActionConfirmationCard } from "../components/ActionConfirmationCard";
 import { botCapability } from "./harness";
 import { FindBar } from "./FindBar";
-import { request as apiRequest } from "../client-api";
+import { ApiError, request as apiRequest } from "../client-api";
 import { MessageMeta, QuoteSelection, TranscriptTools } from "./ReplyActions";
 import { useReplySpeech } from "./use-reply-speech";
 import { useSavedItems } from "./use-saved-items";
@@ -415,13 +415,15 @@ export const Conversation = memo(function Conversation({
   const [regeneratingBotId, setRegeneratingBotId] = useState<string | null>(null);
   const regenerating = regeneratingBotId === botId;
   const regenInFlight = useRef(false);
+  const regenRequest = useRef<{ botId: string; replyId: string; requestId: string } | null>(null);
   const botRef = useRef(botId);
   useInsertionEffect(() => {
     botRef.current = botId;
   });
   useEffect(() => {
     regenInFlight.current = false;
-  }, [botId]);
+    regenRequest.current = null;
+  }, [botId, regenTarget?.replyId]);
   const regenerate = useStableCallback((replyId: string) => {
     if (
       regenInFlight.current ||
@@ -433,6 +435,15 @@ export const Conversation = memo(function Conversation({
       return;
     const forBot = botId;
     const promptMessage = regenTarget.prompt;
+    const reused =
+      regenRequest.current?.botId === forBot && regenRequest.current.replyId === replyId
+        ? regenRequest.current.requestId
+        : undefined;
+    const requestId = reused ?? crypto.randomUUID();
+    regenRequest.current = { botId: forBot, replyId, requestId };
+    const clearRequest = () => {
+      if (regenRequest.current?.requestId === requestId) regenRequest.current = null;
+    };
     regenInFlight.current = true;
     setRegeneratingBotId(forBot);
     setError("");
@@ -441,20 +452,28 @@ export const Conversation = memo(function Conversation({
         const receiptResult = await apiRequest("POST /bots/:id/messages", {
           params: { id: forBot },
           body: {
-            requestId: crypto.randomUUID(),
+            requestId,
             text: promptMessage.text,
             attachments: promptMessage.files ?? [],
             ...(reviewed ? { reviewedInterruption: true } : {}),
           },
         });
         if (botRef.current !== forBot) return;
-        if (receiptResult.status === "rejected" || receiptResult.status === "interrupted") {
+        if (receiptResult.status === "uncertain") {
+          setError(
+            receiptResult.message ||
+              "Couldn't confirm whether WildBots started a new reply. Try again.",
+          );
+        } else if (receiptResult.status === "rejected" || receiptResult.status === "interrupted") {
+          clearRequest();
           setError(receiptResult.message || "WildBots didn't start a new reply.");
         } else {
+          clearRequest();
           announce("Asked for another reply.");
           history.refresh();
         }
       } catch (cause) {
+        if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500) clearRequest();
         if (botRef.current === forBot) {
           setError(
             cause instanceof Error ? cause.message : "Couldn't try again. Try again in a moment.",
