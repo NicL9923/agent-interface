@@ -12,6 +12,36 @@ import { httpError } from "./http-error.js";
 import type { BotChannelRecord } from "./store-channels.js";
 import type { Store } from "./store.js";
 
+export function topicChannel(
+  record: BotChannelRecord,
+  bot: Pick<Bot, "name" | "description">,
+  fallbackDescription = "",
+): TopicChannel {
+  return {
+    botId: record.botId,
+    parentBotId: record.parentBotId,
+    ownerId: record.ownerId,
+    topic: record.topic,
+    name: bot.name,
+    description: bot.description ?? fallbackDescription,
+    createdAt: new Date(record.createdAt).toISOString(),
+  };
+}
+
+export function channelsFor(
+  store: Store,
+  userId: string,
+  mainBotId: string | undefined,
+  bots: readonly Pick<Bot, "id" | "name" | "description">[],
+): TopicChannel[] {
+  if (!mainBotId) return [];
+  const byId = new Map(bots.map((bot) => [bot.id, bot]));
+  return store.channels.listForOwner(userId, mainBotId).flatMap((record) => {
+    const bot = byId.get(record.botId);
+    return bot ? [topicChannel(record, bot)] : [];
+  });
+}
+
 export function installChannelRoutes(
   app: FastifyInstance,
   {
@@ -33,15 +63,7 @@ export function installChannelRoutes(
   };
 
   const channelResult = (record: BotChannelRecord, bot: Bot, fallbackDescription = "") => ({
-    channel: {
-      botId: record.botId,
-      parentBotId: record.parentBotId,
-      ownerId: record.ownerId,
-      topic: record.topic,
-      name: bot.name,
-      description: bot.description ?? fallbackDescription,
-      createdAt: new Date(record.createdAt).toISOString(),
-    } satisfies TopicChannel,
+    channel: topicChannel(record, bot, fallbackDescription),
     bot: { ...bot, ...store.presentations.presentation(bot.id), topicChannel: true },
   });
 
@@ -50,25 +72,7 @@ export function installChannelRoutes(
     const mainBotId = store.personalState.preferences(userId).mainBotId;
     if (!mainBotId) return { channels: [] satisfies TopicChannel[] };
     const bots = await visibleBots(runtime, store, userId);
-    const byId = new Map(bots.map((bot) => [bot.id, bot]));
-    const channels: TopicChannel[] = store.channels
-      .listForOwner(userId, mainBotId)
-      .flatMap((record) => {
-        const bot = byId.get(record.botId);
-        if (!bot) return [];
-        return [
-          {
-            botId: record.botId,
-            parentBotId: record.parentBotId,
-            ownerId: record.ownerId,
-            topic: record.topic,
-            name: bot.name,
-            description: bot.description ?? "",
-            createdAt: new Date(record.createdAt).toISOString(),
-          },
-        ];
-      });
-    return { channels };
+    return { channels: channelsFor(store, userId, mainBotId, bots) };
   });
 
   apiRoute(
