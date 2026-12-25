@@ -106,6 +106,8 @@ type Session = {
 const path = "/mcp";
 const protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26"] as const;
 const maxRequestBytes = 64 * 1024;
+const SSE_UPGRADE_DELAY_MS = 10_000;
+const SSE_KEEPALIVE_INTERVAL_MS = 15_000;
 const tokenPattern = /^Bearer ([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{43})$/i;
 const missingDigest = Buffer.alloc(32);
 const digest = (secret: string) => createHash("sha256").update(secret).digest();
@@ -317,6 +319,10 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
 
 function send(res: ServerResponse, status: number, body?: unknown) {
   if (res.writableEnded || res.destroyed) return;
+  if (res.headersSent) {
+    res.end();
+    return;
+  }
   res.statusCode = status;
   res.setHeader("Cache-Control", "no-store");
   if (body === undefined) res.end();
@@ -482,12 +488,60 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
     const controller = new AbortController();
     session.calls.set(id, controller);
     const signal = AbortSignal.any([session.signal, controller.signal]);
+    const acceptsEventStream = (req.headers.accept ?? "")
+      .toLowerCase()
+      .includes("text/event-stream");
+    let streamed = false;
+    let sseStartTimer: NodeJS.Timeout | undefined;
+    let sseKeepAliveTimer: NodeJS.Timeout | undefined;
+    const clearSse = () => {
+      if (sseStartTimer) {
+        clearTimeout(sseStartTimer);
+        sseStartTimer = undefined;
+      }
+      if (sseKeepAliveTimer) {
+        clearInterval(sseKeepAliveTimer);
+        sseKeepAliveTimer = undefined;
+      }
+    };
+    const replyTool = (result: unknown) => {
+      clearSse();
+      if (res.writableEnded || res.destroyed) return;
+      if (streamed) {
+        res.end(`data: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`);
+      } else {
+        reply(result);
+      }
+    };
+    if (acceptsEventStream) {
+      sseStartTimer = setTimeout(() => {
+        sseStartTimer = undefined;
+        if (signal.aborted || res.destroyed || res.writableEnded || res.headersSent) return;
+        streamed = true;
+        res.writeHead(200, {
+          "Cache-Control": "no-store",
+          "Content-Type": "text/event-stream; charset=utf-8",
+        });
+        res.write(": keepalive\n\n");
+        sseKeepAliveTimer = setInterval(() => {
+          if (signal.aborted || res.destroyed || res.writableEnded) {
+            clearSse();
+            return;
+          }
+          res.write(": keepalive\n\n");
+        }, SSE_KEEPALIVE_INTERVAL_MS);
+        sseKeepAliveTimer.unref();
+      }, SSE_UPGRADE_DELAY_MS);
+      sseStartTimer.unref();
+    }
     // A client that disconnects mid-call abandons it, so the tool stops instead of finishing unseen.
     const onClose = () => controller.abort();
     res.once("close", onClose);
     const onCancel = addAbortListener(signal, () => {
+      clearSse();
       if (res.destroyed || res.writableEnded) return;
-      if (session.signal.aborted) unauthorized(res);
+      if (streamed || res.headersSent) res.end();
+      else if (session.signal.aborted) unauthorized(res);
       else send(res, 202);
     });
     const { context } = session;
@@ -506,10 +560,10 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
       signal.throwIfAborted();
       assertSession(context);
       session.touch();
-      reply(result);
+      replyTool(result);
     } catch (error) {
       if (!signal.aborted)
-        reply({
+        replyTool({
           ...textResult(
             error instanceof RuntimeRefusal
               ? secrets.redactForBot(context.botId, error.message)
@@ -518,6 +572,7 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
           isError: true,
         });
     } finally {
+      clearSse();
       res.off("close", onClose);
       onCancel[Symbol.dispose]();
       session.calls.delete(id);

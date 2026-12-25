@@ -125,6 +125,13 @@ export function materializeMcpServers(
 export const MCP_KEEPALIVE_INTERVAL_MS = 5 * 60_000;
 
 /**
+ * Tool-call timeout advertised to MCP clients so tools that wait on a person (confirmations,
+ * vault prompts, desktop handoffs) are bounded by the turn watchdog rather than the client's
+ * default tool timeout.
+ */
+export const MCP_TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
+
+/**
  * Runs an unref'd interval that calls `touch` every 5 minutes so an MCP bearer token stays valid
  * through long quiet turns. Returns an idempotent stop callback.
  */

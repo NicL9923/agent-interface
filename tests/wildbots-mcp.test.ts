@@ -380,6 +380,123 @@ describe("WildBots loopback MCP", () => {
     }
   });
 
+  it("switches slow tools/call responses to SSE keepalives after 10 seconds while fast calls stay JSON", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const slowStarted = deferred<void>();
+    const slowFinished = deferred<McpToolResult>();
+    const mcp = await listen({
+      extraToolProviders: [
+        {
+          listTools: () => [
+            { name: "fast_tool", description: "Fast", inputSchema: { type: "object" } },
+            { name: "slow_tool", description: "Slow", inputSchema: { type: "object" } },
+          ],
+          callTool(_ctx, name) {
+            if (name === "fast_tool") return { content: [{ type: "text", text: "quick" }] };
+            slowStarted.resolve();
+            return slowFinished.promise;
+          },
+        },
+      ],
+    });
+    const session = await connect(mcp.createSessionSpec(personal));
+
+    // Fast call stays plain JSON.
+    const fast = await send(session, rpc("tools/call", { name: "fast_tool", arguments: {} }, 10));
+    expect(fast.status).toBe(200);
+    expect(fast.headers.get("content-type")).toContain("application/json");
+    expect(await fast.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: 10,
+      result: { content: [{ type: "text", text: "quick" }] },
+    });
+
+    // Slow call over 10s switches to text/event-stream with keepalive comments, then returns result.
+    const slowPromise = send(session, rpc("tools/call", { name: "slow_tool", arguments: {} }, 11));
+    await slowStarted.promise;
+    vi.advanceTimersByTime(12_000);
+    const slowResponse = await slowPromise;
+    expect(slowResponse.status).toBe(200);
+    expect(slowResponse.headers.get("content-type")).toContain("text/event-stream");
+
+    vi.advanceTimersByTime(15_000);
+    slowFinished.resolve({ content: [{ type: "text", text: "done after wait" }] });
+    const body = await slowResponse.text();
+    expect(body).toContain(": keepalive");
+    const dataLine = body
+      .split("\n")
+      .map((line) => (line.startsWith("data:") ? line.slice(5).trim() : ""))
+      .find(Boolean);
+    expect(dataLine).toBeDefined();
+    expect(JSON.parse(dataLine!)).toMatchObject({
+      jsonrpc: "2.0",
+      id: 11,
+      result: { content: [{ type: "text", text: "done after wait" }] },
+    });
+  });
+
+  it("ends an SSE tool stream cleanly and aborts the tool on cancellation or session revocation", async () => {
+    vi.useFakeTimers({
+      toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const signals: AbortSignal[] = [];
+    let currentStarted = deferred<void>();
+    const mcp = await listen({
+      extraToolProviders: [
+        {
+          listTools: () => [
+            { name: "wait_human", description: "Wait", inputSchema: { type: "object" } },
+          ],
+          callTool(_ctx, _name, _args, signal) {
+            signals.push(signal);
+            currentStarted.resolve();
+            return new Promise<McpToolResult>(() => {});
+          },
+        },
+      ],
+    });
+
+    // 1. Mid-stream notifications/cancelled ends the stream, aborts the tool, and keeps the session valid.
+    const session = await connect(mcp.createSessionSpec(personal));
+    const cancelledCall = send(
+      session,
+      rpc("tools/call", { name: "wait_human", arguments: {} }, 20),
+    );
+    await currentStarted.promise;
+    vi.advanceTimersByTime(12_000);
+    const cancelledRes = await cancelledCall;
+    expect(cancelledRes.status).toBe(200);
+    expect(cancelledRes.headers.get("content-type")).toContain("text/event-stream");
+
+    const cancelNotice = await send(session, {
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: { requestId: 20 },
+    });
+    expect(cancelNotice.status).toBe(202);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(await cancelledRes.text()).toContain(": keepalive");
+    expect((await send(session, rpc("ping"), {}, session.spec.headers!.Authorization)).status).toBe(
+      200,
+    );
+
+    // 2. Mid-stream session revocation ends the stream and aborts the tool.
+    currentStarted = deferred<void>();
+    const revokedCall = send(session, rpc("tools/call", { name: "wait_human", arguments: {} }, 21));
+    await currentStarted.promise;
+    vi.advanceTimersByTime(12_000);
+    const revokedRes = await revokedCall;
+    expect(revokedRes.status).toBe(200);
+    expect(revokedRes.headers.get("content-type")).toContain("text/event-stream");
+
+    session.revoke();
+    expect(signals[1]!.aborted).toBe(true);
+    expect(await revokedRes.text()).toContain(": keepalive");
+    expect((await send(session, rpc("ping"))).status).toBe(401);
+  });
+
   it("validates the request envelope, origin, and protocol version on the loopback endpoint", async () => {
     const session = (await listen()).createSessionSpec(shared);
     expect((await send(session, rpc("ping"), { Origin: "https://untrusted.example" })).status).toBe(

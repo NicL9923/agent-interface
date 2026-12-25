@@ -37,6 +37,7 @@ import {
   type HarnessSessionSpec,
   type HarnessTurnInput,
   BACKGROUND_HOLD_MS,
+  MCP_TOOL_TIMEOUT_MS,
   deliverHarnessEvent,
   saysSignedOut,
 } from "./driver.js";
@@ -1513,6 +1514,7 @@ export function claudeMcpConfig(servers: readonly HarnessMcpServerSpec[]): {
         type: "http",
         url: server.url,
         ...(server.headers ? { headers: server.headers } : {}),
+        timeout: MCP_TOOL_TIMEOUT_MS,
       };
     } else {
       if (!server.command) throw new Error(`MCP server "${server.name}" needs a command.`);
@@ -1521,6 +1523,7 @@ export function claudeMcpConfig(servers: readonly HarnessMcpServerSpec[]): {
         command: server.command,
         args: server.args ?? [],
         ...(server.env ? { env: server.env } : {}),
+        timeout: MCP_TOOL_TIMEOUT_MS,
       };
     }
   }

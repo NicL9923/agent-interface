@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   type ClaudeDriverOptions,
+  claudeMcpConfig,
   createClaudeDriver,
   createClaudeJsonlFramer,
 } from "../src/server/harness/claude-driver.js";
@@ -761,11 +762,18 @@ describe("MCP config and shutdown", () => {
     expect(env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
     expect(mcpConfig).toEqual({
       mcpServers: {
-        wildbots: { type: "stdio", command: "node", args: ["mcp.js"], env: { A: "1" } },
+        wildbots: {
+          type: "stdio",
+          command: "node",
+          args: ["mcp.js"],
+          env: { A: "1" },
+          timeout: 86_400_000,
+        },
         remote: {
           type: "http",
           url: "https://mcp.example/x",
           headers: { Authorization: "Bearer t" },
+          timeout: 86_400_000,
         },
       },
     });
@@ -779,6 +787,20 @@ describe("MCP config and shutdown", () => {
     await expect(
       driver().openSession(spec({ mcpServers: [{ name: "broken", transport: "http" }] })),
     ).rejects.toThrow(/"broken" needs a url/);
+  });
+
+  it("sets a long tool timeout on both http and stdio MCP servers", () => {
+    expect(
+      claudeMcpConfig([
+        { name: "local", transport: "stdio", command: "node", args: ["a.js"] },
+        { name: "remote", transport: "http", url: "http://127.0.0.1:9/mcp" },
+      ]),
+    ).toEqual({
+      mcpServers: {
+        local: { type: "stdio", command: "node", args: ["a.js"], timeout: 86_400_000 },
+        remote: { type: "http", url: "http://127.0.0.1:9/mcp", timeout: 86_400_000 },
+      },
+    });
   });
 
   it("reports a non-zero exit mid-turn as an unexpected close and cleans up", async () => {

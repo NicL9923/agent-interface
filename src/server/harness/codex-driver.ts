@@ -26,6 +26,7 @@ import {
   type ServiceTier,
 } from "../../shared/types.js";
 import {
+  MCP_TOOL_TIMEOUT_MS,
   checkVendorKey,
   isModelImageMime,
   reasoningInfo,
@@ -149,7 +150,8 @@ function render(value: unknown): string | undefined {
   return value == null ? undefined : typeof value === "string" ? value : JSON.stringify(value);
 }
 
-function mcpConfig(servers: HarnessMcpServerSpec[]) {
+export function codexMcpConfig(servers: readonly HarnessMcpServerSpec[]) {
+  const toolTimeoutSec = MCP_TOOL_TIMEOUT_MS / 1000;
   return Object.fromEntries(
     servers.map((server) => {
       if (!server.name || !(server.transport === "stdio" ? server.command : server.url))
@@ -157,8 +159,17 @@ function mcpConfig(servers: HarnessMcpServerSpec[]) {
       return [
         server.name,
         server.transport === "stdio"
-          ? { command: server.command, args: server.args, env: server.env }
-          : { url: server.url, http_headers: server.headers },
+          ? {
+              command: server.command,
+              args: server.args,
+              env: server.env,
+              tool_timeout_sec: toolTimeoutSec,
+            }
+          : {
+              url: server.url,
+              http_headers: server.headers,
+              tool_timeout_sec: toolTimeoutSec,
+            },
       ];
     }),
   );
@@ -656,7 +667,7 @@ class CodexSession implements HarnessSession {
       const effort = codexEffort(spec.reasoning, this.launch.model);
       const config = {
         model_reasoning_effort: effort,
-        mcp_servers: spec.mcpServers && mcpConfig(spec.mcpServers),
+        mcp_servers: spec.mcpServers && codexMcpConfig(spec.mcpServers),
         ...(spec.noTools && NO_TOOLS_CONFIG),
       };
       await initialize(this.#rpc);
