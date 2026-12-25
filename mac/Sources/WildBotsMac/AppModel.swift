@@ -138,7 +138,8 @@ enum Defaults {
       Task { await self.link.wakeIfAsleep() }
     }
     watcher.onSleep = { [weak self] in self?.closeLinkBeforeSleep() }
-    watcher.onVolumesChanged = { [weak self] in self?.tick() }
+    watcher.onWillUnmount = { [weak self] path in self?.releaseVolume(path) }
+    watcher.onVolumesChanged = { [weak self] path in self?.volumeChanged(path) }
     watcher.onTick = { [weak self] in self?.tick() }
     watcher.start()
     if notifyUnattended { Notifier.requestPermission() }
@@ -393,6 +394,17 @@ enum Defaults {
     screenLocked = locked
     rebuildSnapshot()
     Task { await link.sendState() }
+  }
+
+  private func releaseVolume(_ volumePath: String) {
+    guard folderBook.release(under: volumePath) else { return }
+    rebuildSnapshot()
+    Task { await link.sendState() }
+  }
+
+  private func volumeChanged(_ volumePath: String?) {
+    folderBook.volumeDidChange(under: volumePath)
+    tick()
   }
 
   private func tick() {

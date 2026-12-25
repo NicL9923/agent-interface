@@ -1,6 +1,7 @@
 import AppKit
 import AuthenticationServices
 import CoreGraphics
+import DiskArbitration
 import Foundation
 import IOKit.ps
 import IOKit.pwr_mgt
@@ -74,6 +75,7 @@ enum ScreenAccess {
   private var observers: [NSObjectProtocol] = []
   private let monitor = NWPathMonitor()
   private var timer: Timer?
+  private var daSession: DASession?
   private var networkChanges = NetworkChangeDetector()
   private var networkDebounce: Task<Void, Never>?
   var onLockChange: (Bool) -> Void = { _ in }
@@ -81,7 +83,8 @@ enum ScreenAccess {
   var onSleep: () -> Void = {}
   var onWake: () -> Void = {}
   var onScreenWake: () -> Void = {}
-  var onVolumesChanged: () -> Void = {}
+  var onWillUnmount: (String) -> Void = { _ in }
+  var onVolumesChanged: (String?) -> Void = { _ in }
   var onTick: () -> Void = {}
 
   nonisolated static var screenIsLocked: Bool {
@@ -156,11 +159,36 @@ enum ScreenAccess {
       workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.onSleep() }
       })
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main) { [weak self] note in
+        let path = (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+        MainActor.assumeIsolated {
+          if let path { self?.onWillUnmount(path) }
+        }
+      })
     for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
       observers.append(
-        workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-          MainActor.assumeIsolated { self?.onVolumesChanged() }
+        workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+          let path = (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+          MainActor.assumeIsolated { self?.onVolumesChanged(path) }
         })
+    }
+    if let session = DASessionCreate(kCFAllocatorDefault) {
+      daSession = session
+      DARegisterDiskUnmountApprovalCallback(
+        session, nil,
+        { disk, context -> Unmanaged<DADissenter>? in
+          guard let context else { return nil }
+          let watcher = Unmanaged<SystemWatcher>.fromOpaque(context).takeUnretainedValue()
+          if let description = DADiskCopyDescription(disk) as? [String: Any],
+            let volumeURL = description[kDADiskDescriptionVolumePathKey as String] as? URL
+          {
+            MainActor.assumeIsolated { watcher.onWillUnmount(volumeURL.path) }
+          }
+          return nil
+        },
+        Unmanaged.passUnretained(self).toOpaque())
+      DASessionSetDispatchQueue(session, DispatchQueue.main)
     }
     monitor.pathUpdateHandler = { [weak self] path in
       let sig = Self.signature(from: path)
