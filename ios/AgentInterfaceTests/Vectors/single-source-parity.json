@@ -1,5 +1,5 @@
 {
-  "comment": "Shared single-source-of-truth parity vectors exercised by SingleSourceParityTests.swift (and available to Vitest) covering byte formatting, usage subtitles, vault conflict/key rules, group mentions, inline UI, reply cards, discovery helpers, home section names, and crash URL redaction.",
+  "comment": "Shared single-source-of-truth parity vectors exercised by SingleSourceParityTests.swift (and available to Vitest) covering byte formatting, usage subtitles, vault conflict/key rules, group mentions, inline UI, reply cards, discovery helpers, home section names, crash URL redaction, and talk voices.",
   "formatBytes": [
     { "name": "zero bytes", "bytes": 0, "expected": "0 B" },
     { "name": "sub-kilobyte", "bytes": 512, "expected": "512 B" },
@@ -466,5 +466,22 @@
       "stack": false,
       "expected": "?leading=1 stays"
     }
-  ]
+  ],
+  "talkVoices": {
+    "openai": [
+      "alloy",
+      "ash",
+      "ballad",
+      "coral",
+      "echo",
+      "sage",
+      "shimmer",
+      "verse",
+      "marin",
+      "cedar"
+    ],
+    "xai": ["eve", "ara", "rex", "sal", "leo"],
+    "defaultOpenai": "marin",
+    "defaultXai": "eve"
+  }
 }

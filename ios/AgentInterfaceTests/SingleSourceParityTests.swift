@@ -87,6 +87,12 @@ import XCTest
       var cases: [Case]
     }
     struct CrashRedactionCase: Decodable { var name: String; var input: String; var stack: Bool; var expected: String }
+    struct TalkVoicesGroup: Decodable {
+      var openai: [String]
+      var xai: [String]
+      var defaultOpenai: String
+      var defaultXai: String
+    }
 
     var formatBytes: [FormatBytesCase]
     var accountNames: [AccountNameCase]
@@ -98,6 +104,7 @@ import XCTest
     var discovery: DiscoveryGroup
     var sectionName: SectionNameGroup
     var crashRedaction: [CrashRedactionCase]
+    var talkVoices: TalkVoicesGroup
   }
 
   private func loadVectors() throws -> Vectors {
@@ -266,6 +273,14 @@ import XCTest
     for item in vectors.crashRedaction where !item.stack {
       XCTAssertEqual(CrashReport.clean(item.input, limit: CrashReport.maxMessage), item.expected, item.name)
     }
+  }
+
+  func testTalkVoicesMatchWeb() throws {
+    let vectors = try loadVectors()
+    XCTAssertEqual(TalkVoice.all, vectors.talkVoices.openai)
+    XCTAssertEqual(TalkVoice.grokAll, vectors.talkVoices.xai)
+    XCTAssertEqual(TalkVoice.default, vectors.talkVoices.defaultOpenai)
+    XCTAssertEqual(TalkVoice.grokDefault, vectors.talkVoices.defaultXai)
   }
 
   func testRoutineFieldsEncodeExplicitNullAndRoundTrip() throws {

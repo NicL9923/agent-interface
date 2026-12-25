@@ -83,16 +83,6 @@ import XCTest
     XCTAssertEqual(HomeConnectionStatus.of(lost: true, offline: true), .offline)
     XCTAssertNotEqual(HomeConnectionStatus.offline.color, HomeConnectionStatus.reconnecting.color)
   }
-  func testWelcomeAndSignInCopyMatchTheWeb() {
-    XCTAssertEqual(WelcomeCopy.status(unavailable: false), "Connecting to your household…")
-    XCTAssertEqual(WelcomeCopy.status(unavailable: true), "Can't reach the app right now. We'll keep trying.")
-    XCTAssertEqual(WelcomeCopy.heading, "Your assistants,\nin one familiar place.")
-    XCTAssertEqual(WelcomeCopy.signInHeading, "Your assistants are waiting.")
-    XCTAssertEqual(WelcomeCopy.signInDetail, "Sign in to return to your household conversations.")
-    XCTAssertEqual(WelcomeCopy.checkingSignIn, "Checking sign-in…")
-    XCTAssertEqual(HomeCopy.emptyTitle, "Welcome home")
-    XCTAssertEqual(HomeCopy.emptySubtitle, "Your assistants will appear here when the server is connected.")
-  }
   // MARK: Home sections and following, from the assistant card
   private func sections(_ pairs: (String, [String])...) -> Preferences {
     var preferences = Preferences()

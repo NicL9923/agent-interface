@@ -264,11 +264,7 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(try JSONDecoder().decode(Bot.self, from: Data((base + #","voice":"cedar"}"#).utf8)).voice, "cedar")
     XCTAssertNil(try JSONDecoder().decode(Bot.self, from: Data((base + "}").utf8)).voice)
   }
-  func testTalkVoicesMatchTheWebListWithMarinTheDefault() {
-    XCTAssertEqual(TalkVoice.all, ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"])
-    XCTAssertEqual(TalkVoice.grokAll, ["eve", "ara", "rex", "sal", "leo"])
-    XCTAssertEqual(TalkVoice.default, "marin")
-    XCTAssertEqual(TalkVoice.grokDefault, "eve")
+  func testTalkVoiceProviderAndTitleFormatting() {
     XCTAssertEqual(TalkVoice.provider(for: "eve"), .xai)
     XCTAssertEqual(TalkVoice.provider(for: "marin"), .openai)
     XCTAssertEqual(TalkVoice.title("shimmer"), "Shimmer")
