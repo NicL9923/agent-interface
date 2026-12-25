@@ -631,9 +631,7 @@ function GroupRoomViewInner({
       container = scroller.current;
     if (!finding || !registry || !container || !findNeedle) return;
     const ranges = (id: string) => {
-      const item = [...container.querySelectorAll<HTMLElement>("[data-event-id]")].find(
-        (element) => element.dataset.eventId === id,
-      );
+      const item = container.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(id)}"]`);
       return item ? matchRanges(item, findNeedle) : [];
     };
     registry.set("find-match", new Highlight(...findMatches.flatMap((m) => ranges(m.event_id))));

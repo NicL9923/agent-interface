@@ -1988,7 +1988,7 @@ describe("send anchor", () => {
     );
   };
   const top = (id: string) =>
-    container.querySelector(`[data-message-id="${id}"]`)!.getBoundingClientRect().top;
+    container.querySelector(`[data-message-id="${CSS.escape(id)}"]`)!.getBoundingClientRect().top;
   const other = (id: string) =>
     prompt(id, "Another member's guidance", { sender: { id: "two", name: "Two" } });
   const show = (messages: Message[]) =>
@@ -2167,6 +2167,17 @@ describe("send anchor", () => {
     hook.history.sentAs("request-1", "mine");
     await show([...interim, prompt("mine", "My new question")]);
     expect(top("mine")).toBe(24);
+  });
+
+  it("locates anchored messages whose IDs contain quotes and backslashes", async () => {
+    const specialId = 'msg-"quote\\slash"';
+    layout({ q: 400, a: 600, [specialId]: 1800 });
+    conversation = { ...conversation, messages: [prompt("q", "Question"), answer("a", "Reply")] };
+    await act(async () => root.render(createElement(Harness)));
+    await act(async () => hook.history.anchorSend("request-special"));
+    hook.history.sentAs("request-special", specialId);
+    await show([...conversation.messages, prompt(specialId, "Special ID question")]);
+    expect(top(specialId)).toBe(24);
   });
 });
 

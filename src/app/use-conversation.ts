@@ -89,9 +89,7 @@ export function firstMessageBelow(
   return items[low];
 }
 const messageElement = (container: HTMLElement, id: string) =>
-  [...container.querySelectorAll<HTMLElement>("[data-message-id]")].find(
-    (item) => item.dataset.messageId === id,
-  );
+  container.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`) ?? undefined;
 // Rows that hold the reader's place without being messages, such as routine run cards, so one
 // opened at the top of the view stays put. Read positions still name only messages.
 const placeRows = "[data-message-id], [data-place-id]";
@@ -681,10 +679,9 @@ export function useConversation(
   // later fold or leave must not turn into a blank screen below the finished reply. Only content
   // growing into the space fills it. A view that shrinks, as when a phone's keyboard opens, needs
   // less space for now, and gets it back when it grows again.
-  const reserveEnd = () => {
+  const reserveEnd = (sent: HTMLElement | undefined) => {
     const element = scroll.current,
       space = endSpace.current,
-      sent = sentMessage(),
       heldAnchor = sendAnchor.current;
     if (!element || !space) return;
     // What sits above the space is the content. The padding below it is not: on a phone it grows with the
@@ -766,10 +763,10 @@ export function useConversation(
   const place = () => {
     const element = scroll.current;
     if (!element) return;
-    reserveEnd();
+    const sent = sentMessage();
+    reserveEnd(sent);
     if (mode.current === "follow") element.scrollTop = element.scrollHeight;
     else if (mode.current === "anchored") {
-      const sent = sentMessage();
       if (sent)
         element.scrollTop +=
           sent.getBoundingClientRect().top - element.getBoundingClientRect().top - ANCHOR_GAP;
