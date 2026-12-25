@@ -856,7 +856,7 @@ struct FormReplyCardView: View {
           .accessibilityLabel("\(Self.spoken(field)): choose a date").accessibilityHint(hint(field))
       }
     default:
-      let binding = Binding(get: { answers[field.id]?.text ?? "" }, set: { set(field, .text(String($0.prefix(ReplyCardLimits.formAnswer)))) })
+      let binding = Binding(get: { answers[field.id]?.text ?? "" }, set: { set(field, .text(Utf16Limit.clip($0, to: ReplyCardLimits.formAnswer))) })
       Group {
         // The field's name labels the control; the placeholder is only its prompt.
         if field.kind == "textarea" { TextField(Self.spoken(field), text: binding, prompt: Text(field.placeholder ?? ""), axis: .vertical).lineLimit(3...8) }

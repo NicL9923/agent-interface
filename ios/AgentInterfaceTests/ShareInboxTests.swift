@@ -414,3 +414,33 @@ final class ShareInboxTests:XCTestCase {
     XCTAssertEqual(value.draft.text, "Half written")
   }
 }
+
+final class Utf16LimitTests: XCTestCase {
+  func testEmojiCountsUtf16UnitsAndClipNeverSplitsEmoji() {
+    XCTAssertTrue(Utf16Limit.fits(String(repeating: "🐴", count: 25_000), 50_000))
+    XCTAssertFalse(Utf16Limit.fits(String(repeating: "🐴", count: 25_001), 50_000))
+    let clipped = Utf16Limit.clip(String(repeating: "🐴", count: 9), to: 5)
+    XCTAssertEqual(clipped, "🐴🐴")
+    XCTAssertEqual(clipped.utf16.count, 4)
+  }
+
+  func testCrlfCountsTwoUtf16UnitsPerLineEndingAndShareInboxRefusesOverflow() {
+    // 9,000 lines of "abcd\r\n" is 45,000 Swift Characters, but 54,000 UTF-16 code units.
+    let crlfText = String(repeating: "abcd\r\n", count: 9_000)
+    XCTAssertEqual(crlfText.count, 45_000)
+    XCTAssertEqual(crlfText.utf16.count, 54_000)
+    XCTAssertFalse(Utf16Limit.fits(crlfText, 50_000))
+    let capture = SharedCapture(
+      id: UUID().uuidString,
+      scope: "test",
+      botId: nil,
+      text: crlfText,
+      files: [],
+      createdAt: Date()
+    )
+    XCTAssertFalse(ShareInbox.valid(capture))
+    // Clipping at an odd boundary before "\r\n" drops the whole CRLF grapheme instead of splitting it.
+    XCTAssertEqual(Utf16Limit.clip("a\r\nb", to: 2), "a")
+    XCTAssertEqual(Utf16Limit.clip("a\r\nb", to: 3), "a\r\n")
+  }
+}

@@ -273,7 +273,7 @@ struct RoutineEditor: View {
                 || !hasPayload
                 || routine.noAgent == true && (routine.script ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || routine.prompt.count > 50000 || !schedulePreviewValid)
+                || !Utf16Limit.fits(routine.prompt, RoutineLimits.prompt) || !schedulePreviewValid)
           }
         }
         .confirmationDialog(

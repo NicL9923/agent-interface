@@ -512,7 +512,7 @@ struct InteractiveReplyCard: View {
         }
       }
       if edits.editing == item.id {
-        TextField("Your itinerary note", text: Binding(get: { edits.draft.notes[item.id] ?? "" }, set: { edits.draft.notes[item.id] = String($0.prefix(ReplyCardLimits.note)) }), axis: .vertical)
+        TextField("Your itinerary note", text: Binding(get: { edits.draft.notes[item.id] ?? "" }, set: { edits.draft.notes[item.id] = Utf16Limit.clip($0, to: ReplyCardLimits.note) }), axis: .vertical)
           .lineLimit(3...8).textFieldStyle(.roundedBorder).disabled(busy)
         HStack {
           Button("Save note") { save(edits.draft) }.disabled(busy)

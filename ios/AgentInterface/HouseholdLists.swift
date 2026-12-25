@@ -232,7 +232,7 @@ struct HouseholdListsView: View {
     .alert("New list", isPresented: $naming) {
       TextField("Name", text: $name)
       Button("Cancel", role: .cancel) {}
-      Button("Create") { let wanted = String(name.prefix(ListRules.nameMax)); Task { await model.create(store, wanted) } }
+      Button("Create") { let wanted = Utf16Limit.clip(name, to: ListRules.nameMax); Task { await model.create(store, wanted) } }
     }
     .task(id: store.scope) { await model.load(store) }
     .refreshable { await model.load(store) }

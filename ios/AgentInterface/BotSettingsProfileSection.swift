@@ -76,7 +76,7 @@ extension BotSettingsView {
           focusNameRequest = 0
         }
         .onChange(of: form.name) { _, value in
-          if value.count > SettingsLimits.name { form.name = String(value.prefix(SettingsLimits.name)) }
+          if !Utf16Limit.fits(value, SettingsLimits.name) { form.name = Utf16Limit.clip(value, to: SettingsLimits.name) }
         }
     } header: { settingsHeader("Name") }
   }

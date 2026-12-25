@@ -385,7 +385,7 @@ struct RoutineRunCard: View, Equatable {
     if let value { output = value }
   }
   private func save() async {
-    let pointer = SavedPointer(botId: botId, kind: "routine", routineId: run.routineId, resultId: run.id, title: String(run.routineName.prefix(120)))
+    let pointer = SavedPointer(botId: botId, kind: "routine", routineId: run.routineId, resultId: run.id, title: Utf16Limit.clip(run.routineName, to: 120))
     let saved: SavedItem? = await store.run(error: $error) { try await $0.api.write("/saved", pointer) }
     if saved != nil { notice = "Saved to your saved items." }
   }
