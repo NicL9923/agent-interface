@@ -3,6 +3,7 @@ import { request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { isTimeInQuietHours } from "../shared/quiet-hours";
 import {
+  TASK_LIMITS,
   TASK_STATUS_LABELS,
   type NativeTask,
   type TaskListResponse,
@@ -191,14 +192,14 @@ export function TaskCard({
           <Input
             aria-label="Task title"
             value={editTitle}
-            maxLength={200}
+            maxLength={TASK_LIMITS.titleMax}
             disabled={busy}
             onChange={(event) => setEditTitle(event.target.value)}
           />
           <Input
             aria-label="Task notes"
             placeholder="Notes (optional)"
-            maxLength={10000}
+            maxLength={TASK_LIMITS.notesMax}
             value={editNotes}
             disabled={busy}
             onChange={(event) => setEditNotes(event.target.value)}
@@ -297,7 +298,7 @@ export function TaskCard({
                 placeholder={
                   task.status === "needs_input" ? "Reply to continue…" : "What needs changes?"
                 }
-                maxLength={4000}
+                maxLength={TASK_LIMITS.feedbackMax}
                 value={feedback}
                 disabled={busy}
                 onChange={(event) => setFeedback(event.target.value)}

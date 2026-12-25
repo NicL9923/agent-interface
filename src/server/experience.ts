@@ -4,6 +4,7 @@ import { z } from "zod";
 import { signedIn } from "./auth.js";
 import type { Runtime } from "../shared/types.js";
 import type { ExperienceRequest, ExperienceResult } from "../shared/experience.js";
+import { REPLY_CARD_LIMITS } from "../shared/limits.js";
 import {
   mergeReplyCardState,
   replyCardsFromText,
@@ -84,7 +85,10 @@ export async function installExperienceRoutes(
     },
   );
   const cardStateShape = z
-    .object({ checkedIds: z.array(id).max(60), notes: z.record(id, z.string().max(2000)) })
+    .object({
+      checkedIds: z.array(id).max(REPLY_CARD_LIMITS.items),
+      notes: z.record(id, z.string().max(REPLY_CARD_LIMITS.note)),
+    })
     .strict();
   const cardState = async (req: import("fastify").FastifyRequest, save?: ReplyCardStateSave) => {
     const params = z.object({ id, messageId: messageIdSchema, cardId: id }).parse(req.params);

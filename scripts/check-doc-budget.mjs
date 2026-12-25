@@ -265,11 +265,6 @@ export const COMMENT_PATH_ALLOWLIST = [
     path: "docs/rpc.md",
     reason: "Upstream Pi CLI protocol document outside this repository.",
   },
-  {
-    file: "ios/AgentInterface/ConversationModels.swift",
-    path: "src/shared/recommended.ts",
-    reason: "Shared recommended-option helper restored in another change.",
-  },
 ];
 
 function extractCommentSegments(source, ext) {

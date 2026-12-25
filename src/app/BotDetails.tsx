@@ -17,6 +17,7 @@ import {
   checkSectionName,
   moveBotToSection,
   newSectionId,
+  sectionNameLimit,
   sectionOf,
   setFollowing,
   setPinned,
@@ -516,7 +517,7 @@ export function BotDetails({
                   ref={nameField}
                   aria-label="New section name"
                   aria-invalid={!!nameError || undefined}
-                  maxLength={100}
+                  maxLength={sectionNameLimit}
                   value={name}
                   placeholder="Section name, like Kids"
                   onChange={(event) => {

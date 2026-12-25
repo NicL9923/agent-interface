@@ -2,6 +2,7 @@ import { useState } from "react";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useResource } from "../app/use-resource";
+import { ROUTINE_LIMITS } from "../shared/limits";
 import { formatModelSlugName } from "../shared/model-name";
 import type { ModelCatalog, Routine, Skill } from "../shared/types";
 import { Button } from "./ui/button";
@@ -96,6 +97,7 @@ export function AdvancedRoutineFields({
           <label>
             Profile script
             <Input
+              maxLength={ROUTINE_LIMITS.script}
               value={value.script ?? ""}
               onChange={(event) => set({ script: event.target.value || null })}
               placeholder="reports/morning.py"

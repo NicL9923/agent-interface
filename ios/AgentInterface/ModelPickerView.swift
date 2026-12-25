@@ -951,7 +951,7 @@ struct ProviderAccountsView: View {
   }
   private func renameAccount(_ account: ProviderAccount) async {
     guard busyId == nil else { return }
-    let nextLabel = String(renamedLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Harness.maxAccountLabel))
+    let nextLabel = Utf16Limit.clip(renamedLabel.trimmingCharacters(in: .whitespacesAndNewlines), to: Harness.maxAccountLabel)
     guard !nextLabel.isEmpty else { return }
     busyId = account.id; error = nil; notice = nil
     defer { renamedLabel = ""; renamingAccount = nil; busyId = nil }
@@ -1275,7 +1275,7 @@ struct ProviderConnectSheet: View {
       var harness: String; var source: String; var scope: String
       var label: String?; var apiKey: String?; var envVar: String?; var useHostHome: Bool?; var forShared: Bool?
     }
-    let trimmedLabel = String(label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Harness.maxAccountLabel))
+    let trimmedLabel = Utf16Limit.clip(label.trimmingCharacters(in: .whitespacesAndNewlines), to: Harness.maxAccountLabel)
     let resolvedEnv = envVar.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? method?.defaultEnvVar
       : envVar.trimmingCharacters(in: .whitespacesAndNewlines)

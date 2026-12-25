@@ -2,6 +2,7 @@ import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ActivityState, Bootstrap, Preferences } from "../shared/types";
 import type { GroupRoom } from "../shared/collaboration";
+import { SEARCH_QUERY_LIMIT } from "../shared/discovery";
 import { memberNames } from "./home-rooms";
 import { Avatar, stateLabels } from "../components/Avatar";
 import { Icon, type IconName } from "../components/Icon";
@@ -519,7 +520,7 @@ export function CommandPalette({
           aria-label="Search assistants and actions"
           placeholder="Search assistants and actions"
           value={query}
-          maxLength={200}
+          maxLength={SEARCH_QUERY_LIMIT}
           autoComplete="off"
           spellCheck={false}
           onChange={(event) => {

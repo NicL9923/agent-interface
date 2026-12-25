@@ -1,4 +1,5 @@
 import { routeUrl } from "../shared/api";
+import { REPLY_CARD_LIMITS } from "../shared/limits";
 import { SaveToList } from "./SaveToList";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
@@ -287,7 +288,7 @@ function SavedCard({
                   <label>
                     Your itinerary note
                     <Textarea
-                      maxLength={2000}
+                      maxLength={REPLY_CARD_LIMITS.note}
                       rows={3}
                       value={draft.notes[item.id] || ""}
                       onChange={(e) =>

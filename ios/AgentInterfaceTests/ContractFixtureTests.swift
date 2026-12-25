@@ -181,6 +181,7 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.attention?.first?.questions?.first?.options, ["Market", "Co-op"])
       let extras = try XCTUnwrap($0.attention?.first?.questions?.last)
       XCTAssertEqual(extras.multiple, true); XCTAssertEqual(extras.options?.first, "Basil (Recommended)")
+      XCTAssertEqual(extras.recommended, 0)
       XCTAssertEqual($0.messages.filter { $0.steered == true }.map(\.id), ["message-steer"])
       XCTAssertEqual($0.toolCalls?.map(\.id), ["call-search", "call-calendar"])
       XCTAssertEqual($0.activityMessages.compactMap(\.toolCall).map(\.id), ["call-search", "call-search", "call-calendar"])

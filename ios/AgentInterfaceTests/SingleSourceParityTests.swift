@@ -318,4 +318,53 @@ import XCTest
     XCTAssertTrue(Harness.supportsIsolatedCliLogin("claude-code"))
     XCTAssertTrue(Harness.supportsIsolatedCliLogin("grok"))
   }
+
+  func testSharedLimitsMatchVectors() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Vectors/limits.json")
+    let expected = try JSONDecoder().decode([String: Int].self, from: Data(contentsOf: url))
+    let actual: [String: Int] = [
+      "accountLabelMax": Harness.maxAccountLabel,
+      "botDescriptionMax": SettingsLimits.description,
+      "botInstructionsMax": SettingsLimits.instructions,
+      "botNameMax": SettingsLimits.name,
+      "clientErrorMessageMax": CrashReport.maxMessage,
+      "clientErrorReleaseMax": CrashReport.maxRelease,
+      "clientErrorStackMax": CrashReport.maxStack,
+      "diffCellLimit": DraftDiff.cellLimit,
+      "groupDefaultMaxRounds": GroupLimits.defaultMaxRounds,
+      "groupMaxRounds": GroupLimits.maxRounds,
+      "groupMessageMax": GroupLimits.message,
+      "groupNameMax": GroupLimits.name,
+      "groupNotesBytesMax": GroupActivity.notesByteLimit,
+      "groupPurposeMax": GroupActivity.purposeLimit,
+      "inlineUiDraftMax": InlineDocument.maxDraftLength,
+      "inlineUiMax": InlineDocument.maxBytes,
+      "listItemsPerAdd": ListRules.itemsPerAdd,
+      "listNameMax": ListRules.nameMax,
+      "listTextMax": ListRules.textMax,
+      "messageTextMax": AppStore.maxMessageLength,
+      "modelFavoriteMax": ModelPickerRules.favoriteLimit,
+      "reminderTextMax": ReminderRules.textMax,
+      "replyCardFormAnswerMax": ReplyCardLimits.formAnswer,
+      "replyCardNoteMax": ReplyCardLimits.note,
+      "replyChipLimit": Artifacts.replyChipLimit,
+      "routineNameMax": RoutineLimits.name,
+      "routinePromptMax": RoutineLimits.prompt,
+      "routineScheduleMax": RoutineLimits.schedule,
+      "routineScriptMax": RoutineLimits.script,
+      "searchQueryMax": DiscoveryView.queryLimit,
+      "sectionMax": Preferences.sectionLimit,
+      "sectionNameMax": Preferences.sectionNameLimit,
+      "spokenTextMax": SpeechController.maxSpokenText,
+      "talkHeardMax": TalkLoop.maxHeard,
+      "taskFeedbackMax": TaskLimits.feedbackMax,
+      "taskNotesMax": TaskLimits.notesMax,
+      "taskTitleMax": TaskLimits.titleMax,
+      "uploadAttachmentsMax": UploadRules.maxAttachments,
+      "uploadBytesMax": UploadRules.maxBytes,
+      "voiceBytesMax": SpeechController.maxVoiceBytes,
+      "voiceRecordingSecondsMax": VoiceController.maxRecordingSeconds,
+    ]
+    XCTAssertEqual(actual, expected)
+  }
 }

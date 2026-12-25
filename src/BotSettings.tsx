@@ -12,6 +12,7 @@ import { ProviderConnectDialog } from "./app/panels";
 import { asksForNativeHarness } from "./shared/harness";
 import { api, ApiError, request } from "./client-api";
 import { routeUrl, type ApiResponse } from "./shared/api";
+import { BOT_LIMITS } from "./shared/limits";
 import { useAction } from "./app/use-action";
 import { useMobile } from "./app/use-browser";
 import { useCatalogDraft } from "./app/use-catalog-draft";
@@ -855,6 +856,7 @@ function LoadedBotSettings({
                     !configDirty ||
                     portraitIncomplete ||
                     !form.model ||
+                    form.instructions.length > BOT_LIMITS.instructions ||
                     !bootstrap.capabilities.botConfiguration.supported
                   }
                   onClick={() => void saveChanges()}

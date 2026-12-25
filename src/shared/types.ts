@@ -19,7 +19,6 @@ import type {
   ComputerAttachment,
   ComputerHandoff,
   ComputerHandoffResult,
-  DisplayBridge,
 } from "./computer.js";
 import type { SecureRequest, VaultRequest, VaultResponse } from "./vault.js";
 import type { GroupRequest, GroupResponse, RoutineOutput, RoutineResult } from "./collaboration.js";
@@ -537,6 +536,8 @@ export interface AttentionRequest {
     prompt: string;
     options?: string[];
     multiple?: boolean;
+    /** Index of the one option marked "(Recommended)". Absent when none or several are marked. */
+    recommended?: number;
   }[];
   secure?: SecureRequest;
   computer?: ComputerHandoff;
@@ -814,7 +815,6 @@ export interface Runtime {
   computerRequest?: (
     input: ComputerRequest,
   ) => Promise<ComputerStatus | ComputerAttachment | ComputerHandoffResult>;
-  connectComputerDisplay?: (attachment: ComputerAttachment, actorId: string) => DisplayBridge;
   inferenceSettings?: (
     botId: string,
     update?: InferenceSettingsUpdate,

@@ -152,12 +152,12 @@ struct ShareCaptureView: View {
     capture.botId = botId.isEmpty ? nil : botId
     capture.addsToDraft = nil
     do { try persist(); dismiss() }
-    catch { self.error = capture.text.count > 50_000 ? "Shared text can contain up to 50,000 characters. Shorten it before saving." : "Could not save your edits. Keep this screen open and try Later again." }
+    catch { self.error = !Utf16Limit.fits(capture.text, AppStore.maxMessageLength) ? "Shared text can contain up to 50,000 characters. Shorten it before saving." : "Could not save your edits. Keep this screen open and try Later again." }
   }
   private func importDraft(onlyIntoEmptyDraft: Bool = false) async {
     let targetBotId = botId
     let expectedGeneration = store.generation
-    guard capture.text.count <= 50_000 else { error="Shared text can contain up to 50,000 characters. Shorten it before adding.";return }
+    guard Utf16Limit.fits(capture.text, AppStore.maxMessageLength) else { error="Shared text can contain up to 50,000 characters. Shorten it before adding.";return }
     guard let api=store.api,let expectedScope=store.scope,expectedScope==capture.scope,ShareInbox.valid(capture),store.bootstrap?.bots.contains(where:{$0.id==targetBotId})==true else { error="Sign in to the account that saved this draft.";return }
     busy=true;defer { busy=false }
     if needsCaptureSave {

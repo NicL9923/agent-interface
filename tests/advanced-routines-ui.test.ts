@@ -3,8 +3,11 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AdvancedRoutineFields } from "../src/components/AdvancedRoutineFields";
+import { RoutineManager } from "../src/app/bot-settings/RoutineManager";
 import { api } from "../src/client-api";
-import type { Routine } from "../src/shared/types";
+import { limitMessage, ROUTINE_LIMITS } from "../src/shared/limits";
+import type { Bootstrap, Routine } from "../src/shared/types";
+import { typeInto } from "./ui-harness";
 vi.mock("../src/client-api", async () =>
   (await import("./helpers/request-mock")).withRequest({ api: vi.fn() }),
 );
@@ -124,4 +127,102 @@ it("makes catalog failures retryable while preserving the draft", async () => {
   );
   expect(container.textContent).toContain("No skills reported");
   expect(draft).toEqual(initial);
+});
+
+it("enforces field limits on profile script, routine name, custom schedule, and routine prompt counter", async () => {
+  expect(limitMessage("Instructions are", 44_999, 50_000)).toBeNull();
+  expect(limitMessage("Instructions are", 45_000, 50_000)).toBe("45,000 of 50,000 characters");
+  expect(limitMessage("Instructions are", 50_001, 50_000)).toBe(
+    "Instructions are 1 character over the 50,000 limit. Shorten the text to save.",
+  );
+  expect(limitMessage("Instructions are", 50_002, 50_000)).toBe(
+    "Instructions are 2 characters over the 50,000 limit. Shorten the text to save.",
+  );
+
+  await open();
+  const scriptInput = container.querySelector<HTMLInputElement>(
+    'input[placeholder="reports/morning.py"]',
+  )!;
+  expect(scriptInput.maxLength).toBe(ROUTINE_LIMITS.script);
+
+  const bootstrap = {
+    user: { id: "u1", name: "Alex", email: "alex@example.test", role: "admin" },
+    household: [{ id: "u1", name: "Alex" }],
+    bots: [
+      {
+        id: "shared",
+        name: "Household",
+        model: "m",
+        shared: true,
+        activity: "idle",
+      },
+    ],
+    preferences: {
+      presentation: "advanced",
+      theme: "system",
+      favorites: [],
+      sections: [],
+      followBots: [],
+    },
+    capabilities: { routines: { supported: true } },
+    connection: { connected: true },
+    csrfToken: null,
+  } as unknown as Bootstrap;
+
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.includes("preview")) return { nextRuns: ["2026-10-02T08:00:00.000Z"] } as never;
+    if (path.includes("groups")) return { rooms: [], routineDelivery: false } as never;
+    return [] as never;
+  });
+
+  await act(async () =>
+    root.render(
+      createElement(RoutineManager, {
+        botId: "shared",
+        routines: [],
+        reload: async () => {},
+        bootstrap,
+        advanced: true,
+        actions: {
+          busy: false,
+          error: "",
+          notice: "",
+          setError: vi.fn(),
+          setNotice: vi.fn(),
+          run: vi.fn(),
+        } as never,
+      }),
+    ),
+  );
+
+  const labels = [...container.querySelectorAll("label")];
+  const nameInput = labels
+    .find((l) => l.textContent?.trim().startsWith("Name"))!
+    .querySelector("input")!;
+  expect(nameInput.maxLength).toBe(ROUTINE_LIMITS.name);
+
+  const scheduleSelect = labels
+    .find((l) => l.textContent?.trim().startsWith("Schedule"))!
+    .querySelector("select")!;
+  await act(async () => {
+    scheduleSelect.value = "Custom";
+    scheduleSelect.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const customScheduleInput = container.querySelector<HTMLInputElement>("input.routine-schedule")!;
+  expect(customScheduleInput.maxLength).toBe(ROUTINE_LIMITS.schedule);
+
+  const promptArea = labels
+    .find((l) => l.textContent?.trim().startsWith("Instructions"))!
+    .querySelector("textarea")!;
+  expect(promptArea.getAttribute("maxlength")).toBeNull();
+  await typeInto(promptArea, "p".repeat(45_000));
+  expect(container.textContent).toContain("45,000 of 50,000 characters");
+
+  await typeInto(promptArea, "p".repeat(ROUTINE_LIMITS.prompt + 2));
+  expect(promptArea.value.length).toBe(ROUTINE_LIMITS.prompt + 2);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "Instructions are 2 characters over the 50,000 limit. Shorten the text to save.",
+  );
+  const submitButton = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  expect(submitButton.disabled).toBe(true);
 });

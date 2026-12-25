@@ -2,6 +2,7 @@ import { useEffect, useId, useInsertionEffect, useMemo, useRef, useState } from 
 import { request } from "../client-api";
 import { getCachedModelCatalog, modelCatalogKey, setCachedModelCatalog } from "../app/model-cache";
 import type { NativeHarnessKind } from "../shared/harness";
+import { MODEL_FAVORITE_LIMIT } from "../shared/limits";
 import { formatModelSlugName } from "../shared/model-name";
 import type { ModelCatalog, ModelChoice, ModelProvider } from "../shared/types";
 import { harnessLabel } from "../app/harness";
@@ -415,7 +416,7 @@ export function ModelSelector({
           className="model-favorite grid min-h-[44px] w-[44px] shrink-0 place-items-center rounded-lg border-0 bg-transparent p-0 text-muted-text hover:enabled:bg-accent-soft data-[favorite='true']:text-brand"
           data-favorite={favorite || undefined}
           aria-label={`${favorite ? "Remove" : "Add"} ${model.name} ${favorite ? "from" : "to"} favorites`}
-          disabled={savingFavorite || (favorites.length >= 100 && !favorite)}
+          disabled={savingFavorite || (favorites.length >= MODEL_FAVORITE_LIMIT && !favorite)}
           onClick={() => void toggleFavorite(favoriteChoice)}
         >
           <Icon name="star" size={18} filled={favorite} />

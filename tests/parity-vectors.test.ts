@@ -3,21 +3,50 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { checkSectionName } from "../src/app/preferences-editing.js";
 import { accountName, windowSubtitle } from "../src/shared/account-usage.js";
-import { withoutUrlQueries } from "../src/shared/api.js";
-import { receipt } from "../src/shared/discovery.js";
+import { CLIENT_ERROR_LIMITS, MAX_MESSAGE_TEXT, withoutUrlQueries } from "../src/shared/api.js";
+import { REPLY_CHIP_LIMIT } from "../src/shared/artifacts.js";
+import { GROUP_LIMITS } from "../src/shared/collaboration.js";
+import { receipt, SEARCH_QUERY_LIMIT } from "../src/shared/discovery.js";
+import { DIFF_CELL_LIMIT } from "../src/shared/draft-diff.js";
 import { withoutBotTag } from "../src/shared/event-copy.js";
-import { parseInlineDocument, sanitizeInlineDraft } from "../src/shared/inline-ui.js";
+import { MAX_ACCOUNT_LABEL } from "../src/shared/harness.js";
+import {
+  MAX_INLINE_UI,
+  MAX_INLINE_UI_DRAFT,
+  parseInlineDocument,
+  sanitizeInlineDraft,
+} from "../src/shared/inline-ui.js";
+import {
+  BOT_LIMITS,
+  MODEL_FAVORITE_LIMIT,
+  REPLY_CARD_LIMITS,
+  ROUTINE_LIMITS,
+  SECTION_LIMITS,
+} from "../src/shared/limits.js";
+import { LIST_LIMITS } from "../src/shared/lists.js";
 import { matchMembers, mentionAt } from "../src/shared/mentions.js";
 import { replyTitle } from "../src/shared/plain-text.js";
+import { REMINDER_LIMITS } from "../src/shared/reminders.js";
 import { parseReplyDocument } from "../src/shared/reply-cards.js";
+import { TASK_LIMITS } from "../src/shared/tasks.js";
 import type { Preferences, ToolCall } from "../src/shared/types.js";
-import { formatBytes } from "../src/shared/uploads.js";
+import { formatBytes, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES } from "../src/shared/uploads.js";
 import { isUncertainVaultStatus, secretKey } from "../src/shared/vault.js";
+import {
+  MAX_HEARD_LINES,
+  MAX_RECORDING_SECONDS,
+  MAX_SPOKEN_TEXT,
+  MAX_VOICE_BYTES,
+} from "../src/shared/voice.js";
 
 const vectorsPath = fileURLToPath(
   new URL("../ios/AgentInterfaceTests/Vectors/single-source-parity.json", import.meta.url),
 );
 const vectors = JSON.parse(readFileSync(vectorsPath, "utf8"));
+const limitsPath = fileURLToPath(
+  new URL("../ios/AgentInterfaceTests/Vectors/limits.json", import.meta.url),
+);
+const limitsVectors = JSON.parse(readFileSync(limitsPath, "utf8")) as Record<string, number>;
 
 describe("single-source cross-platform parity vectors", () => {
   it("matches formatBytes", () => {
@@ -192,5 +221,52 @@ describe("single-source cross-platform parity vectors", () => {
     for (const item of vectors.crashRedaction) {
       expect(withoutUrlQueries(item.input, { stack: item.stack }), item.name).toBe(item.expected);
     }
+  });
+
+  it("matches shared limits vector", () => {
+    const sharedLimits: Record<string, number> = {
+      accountLabelMax: MAX_ACCOUNT_LABEL,
+      botDescriptionMax: BOT_LIMITS.description,
+      botInstructionsMax: BOT_LIMITS.instructions,
+      botNameMax: BOT_LIMITS.name,
+      clientErrorMessageMax: CLIENT_ERROR_LIMITS.message,
+      clientErrorReleaseMax: CLIENT_ERROR_LIMITS.release,
+      clientErrorStackMax: CLIENT_ERROR_LIMITS.stack,
+      diffCellLimit: DIFF_CELL_LIMIT,
+      groupDefaultMaxRounds: GROUP_LIMITS.defaultMaxRounds,
+      groupMaxRounds: GROUP_LIMITS.maxRounds,
+      groupMessageMax: GROUP_LIMITS.maxMessage,
+      groupNameMax: GROUP_LIMITS.maxName,
+      groupNotesBytesMax: GROUP_LIMITS.maxNotesBytes,
+      groupPurposeMax: GROUP_LIMITS.maxPurpose,
+      inlineUiDraftMax: MAX_INLINE_UI_DRAFT,
+      inlineUiMax: MAX_INLINE_UI,
+      listItemsPerAdd: LIST_LIMITS.itemsPerAdd,
+      listNameMax: LIST_LIMITS.nameMax,
+      listTextMax: LIST_LIMITS.textMax,
+      messageTextMax: MAX_MESSAGE_TEXT,
+      modelFavoriteMax: MODEL_FAVORITE_LIMIT,
+      reminderTextMax: REMINDER_LIMITS.textMax,
+      replyCardFormAnswerMax: REPLY_CARD_LIMITS.formAnswer,
+      replyCardNoteMax: REPLY_CARD_LIMITS.note,
+      replyChipLimit: REPLY_CHIP_LIMIT,
+      routineNameMax: ROUTINE_LIMITS.name,
+      routinePromptMax: ROUTINE_LIMITS.prompt,
+      routineScheduleMax: ROUTINE_LIMITS.schedule,
+      routineScriptMax: ROUTINE_LIMITS.script,
+      searchQueryMax: SEARCH_QUERY_LIMIT,
+      sectionMax: SECTION_LIMITS.max,
+      sectionNameMax: SECTION_LIMITS.name,
+      spokenTextMax: MAX_SPOKEN_TEXT,
+      talkHeardMax: MAX_HEARD_LINES,
+      taskFeedbackMax: TASK_LIMITS.feedbackMax,
+      taskNotesMax: TASK_LIMITS.notesMax,
+      taskTitleMax: TASK_LIMITS.titleMax,
+      uploadAttachmentsMax: MAX_ATTACHMENTS,
+      uploadBytesMax: MAX_UPLOAD_BYTES,
+      voiceBytesMax: MAX_VOICE_BYTES,
+      voiceRecordingSecondsMax: MAX_RECORDING_SECONDS,
+    };
+    expect(sharedLimits).toEqual(limitsVectors);
   });
 });

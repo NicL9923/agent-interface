@@ -3,7 +3,9 @@ import type { KeyboardEvent } from "react";
 import type { AttentionRequest } from "../shared/types";
 import { request as apiRequest } from "../client-api";
 import { Icon } from "../components/Icon";
+import { QUESTION_LIMITS } from "../shared/limits";
 import { questionDetail } from "../shared/questions";
+import { optionLabel } from "../shared/recommended";
 import {
   attentionAnchor,
   joinAnswer,
@@ -36,7 +38,19 @@ export function AttentionCard({
   onDone?: () => void;
   disconnected?: boolean;
 }) {
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  // A single-choice recommended option starts chosen so one tap or Enter sends it.
+  // Multi-select questions start empty so the person picks every item deliberately.
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() =>
+    Object.fromEntries(
+      (request.questions ?? []).flatMap((question) =>
+        !question.multiple &&
+        question.recommended !== undefined &&
+        question.options?.[question.recommended] !== undefined
+          ? [[question.id, { ...empty, selected: [question.options[question.recommended]] }]]
+          : [],
+      ),
+    ),
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [settledId, setSettledId] = useState<string | null>(null);
   const busy = busyId === request.id;
@@ -179,7 +193,7 @@ export function AttentionCard({
                     disabled={settled}
                     aria-label={question.prompt}
                     placeholder="Your answer"
-                    maxLength={10000}
+                    maxLength={QUESTION_LIMITS.answer}
                     value={draft.text}
                     onChange={(event) =>
                       update(question, (current) => ({ ...current, text: event.target.value }))
@@ -235,8 +249,17 @@ export function AttentionCard({
                           {checked && <Icon name="check" size={14} />}
                         </span>
                         <span className="option-label min-w-0 flex-1 leading-[1.4] [overflow-wrap:anywhere]">
-                          {option === null ? "Write my own answer" : option}
+                          {option === null
+                            ? "Write my own answer"
+                            : optionLabel(question, position)}
                         </span>
+                        {option !== null && position === question.recommended && (
+                          <span
+                            className={`option-tag flex-none rounded-full px-2 py-px text-xs font-semibold leading-[1.5] text-brand ${checked ? "bg-raised" : "bg-accent-soft"}`}
+                          >
+                            Recommended
+                          </span>
+                        )}
                         {position < 9 && (
                           <kbd
                             className="option-key hidden min-w-[22px] flex-none rounded-md border border-line px-1.5 py-px text-center font-mono text-[0.6875rem] leading-[1.6] text-message-meta fine:inline-block"
@@ -256,7 +279,7 @@ export function AttentionCard({
                     required
                     aria-label={`Your answer: ${question.prompt}`}
                     placeholder="Your answer"
-                    maxLength={10000}
+                    maxLength={QUESTION_LIMITS.answer}
                     value={draft.text}
                     onChange={(event) =>
                       update(question, (current) => ({ ...current, text: event.target.value }))

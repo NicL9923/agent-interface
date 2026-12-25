@@ -83,6 +83,59 @@
       }
     },
     {
+      "files": ["src/shared/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "ws",
+                "message": "Shared code runs in the browser and may not import server-only modules."
+              },
+              {
+                "name": "react",
+                "message": "Shared code stays framework-free and may not import React."
+              },
+              {
+                "name": "react-dom",
+                "message": "Shared code stays framework-free and may not import React."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "**/server/**",
+                  "**/app/**",
+                  "**/components/**",
+                  "node:*",
+                  "react/*",
+                  "react-dom/*"
+                ],
+                "message": "Shared code may not import server, browser UI, React, or Node built-in modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/app/**", "src/components/**", "src/lib/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/server/**", "node:*"],
+                "message": "Browser code may not import server or Node built-in modules."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/server/**"],
       "excludeFiles": ["src/server/child-process.ts", "src/server/terminal-host.ts"],
       "rules": {
@@ -100,6 +153,12 @@
                 "name": "child_process",
                 "allowTypeImports": true,
                 "message": "Start children with ./child-process.js. It requires an environment built by childEnv, so none inherits the server's keys."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["**/app/**", "**/components/**"],
+                "message": "Server code may not import browser UI code from src/app or src/components."
               }
             ]
           }

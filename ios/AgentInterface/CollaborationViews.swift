@@ -72,7 +72,7 @@ struct RoutineResultsView: View {
       .task(id: "\(store.scope ?? ""):\(selected):\(revision)") { await loadOutput() }
   }
   private func saveOutput() async {
-    let pointer = SavedPointer(botId: botId, kind: "routine", routineId: routineId, resultId: selected, title: String((rows.first { $0.id == selected }?.title ?? "Routine output").prefix(120)))
+    let pointer = SavedPointer(botId: botId, kind: "routine", routineId: routineId, resultId: selected, title: Utf16Limit.clip(rows.first { $0.id == selected }?.title ?? "Routine output", to: 120))
     notice = nil
     let saved: SavedItem? = await store.run(error: $error) { try await $0.api.write("/saved", pointer) }
     if saved != nil { error = nil; notice = "Saved to your saved items." }
@@ -194,20 +194,8 @@ enum GroupLimits {
   static let maxRounds = 12
   static let maxRoundChoices = [1, 2, 3, 4, 6, 8, 10, 12]
   /// Counted in UTF-16 units, as the browser's `maxLength` and the server's validation count.
-  static func clip(_ value: String, to limit: Int) -> String {
-    guard value.utf16.count > limit else { return value }
-    var used = 0
-    var end = value.startIndex
-    // Whole characters only, so an emoji is never split.
-    for index in value.indices {
-      let size = value[index].utf16.count
-      if used + size > limit { break }
-      used += size
-      end = value.index(after: index)
-    }
-    return String(value[..<end])
-  }
-  static func fits(_ value: String, _ limit: Int) -> Bool { value.utf16.count <= limit }
+  static func clip(_ value: String, to limit: Int) -> String { Utf16Limit.clip(value, to: limit) }
+  static func fits(_ value: String, _ limit: Int) -> Bool { Utf16Limit.fits(value, limit) }
 }
 /// A group creation that may have reached the server. Its request ID is kept until the server answers, so a retry cannot make a second room.
 enum GroupCreation {

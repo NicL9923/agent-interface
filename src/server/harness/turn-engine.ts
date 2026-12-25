@@ -3,6 +3,7 @@ import { excerpt, outcomeTitle } from "../../shared/event-copy.js";
 import type { UsageSource } from "../../shared/discovery.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { QueueItem } from "../../shared/queue.js";
+import { recommendedOption } from "../../shared/recommended.js";
 import type {
   Activity,
   AttentionRequest,
@@ -1018,12 +1019,17 @@ export function createTurnEngine({
             kind: "clarify",
             title: redactText(botId, event.title ?? "Question"),
             detail: redactText(botId, event.prompt),
-            questions: event.questions.map(({ id, question, options, multiple }) => ({
-              id,
-              prompt: redactText(botId, question),
-              options: options?.map((option) => redactText(botId, option)),
-              multiple,
-            })),
+            questions: event.questions.map(({ id, question, options, multiple }) => {
+              const redactedOptions = options?.map((option) => redactText(botId, option));
+              const recommended = recommendedOption(redactedOptions);
+              return {
+                id,
+                prompt: redactText(botId, question),
+                options: redactedOptions,
+                ...(recommended !== undefined ? { recommended } : {}),
+                multiple,
+              };
+            }),
           },
         });
         turn.activity.state = "waiting";

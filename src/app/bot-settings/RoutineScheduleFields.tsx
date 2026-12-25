@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Input } from "../../components/ui/input";
 import { NativeSelect } from "../../components/ui/native-select";
+import { ROUTINE_LIMITS } from "../../shared/limits";
 
 const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const intervals = { "every 1h": "Every hour", "every 6h": "Every 6 hours" };
@@ -83,6 +84,7 @@ export function RoutineScheduleFields({
           Custom schedule
           <Input
             required
+            maxLength={ROUTINE_LIMITS.schedule}
             value={schedule}
             onChange={(e) => onChange(e.target.value)}
             className="routine-schedule font-mono"

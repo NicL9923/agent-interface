@@ -47,6 +47,15 @@ private struct Refused: LocalizedError { var errorDescription: String? { "Talk i
     ["type": "response.function_call_arguments.done", "name": name, "call_id": id, "arguments": arguments]
   }
 
+  func testUnknownTalkStateDecodesAsWorkingAndNonFinal() throws {
+    let answer = try JSONDecoder().decode(TalkAnswer.self, from: Data(#"{"state":"future"}"#.utf8))
+    XCTAssertEqual(answer.state, .working)
+    XCTAssertFalse(answer.state.final)
+    let done = try JSONDecoder().decode(TalkAnswer.self, from: Data(#"{"state":"done","text":"Ready"}"#.utf8))
+    XCTAssertEqual(done.state, .done)
+    XCTAssertTrue(done.state.final)
+  }
+
   func testAResponseRequestedWhileOneIsActiveWaitsForItToEnd() {
     let host = LoopHost(), loop = loop(host)
     loop.respond()

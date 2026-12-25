@@ -32,7 +32,7 @@ extension BotSettingsView {
   var canSave: Bool {
     store.supports(.botConfiguration) && store.householdReachable && nameReady
       && !form.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && form.instructions.count <= SettingsLimits.instructions
+      && Utf16Limit.fits(form.instructions, SettingsLimits.instructions)
   }
 
   var portraitMissing: Bool { avatar.mode == .portrait && (avatar.src ?? "").isEmpty }

@@ -252,9 +252,15 @@ struct RoutineEditor: View {
     NavigationStack {
       Form {
         if let error { Section { ErrorBanner(message: error, dismiss: { self.error = nil }) } }
-        Section("Routine") {
+        Section {
           TextField("Name", text: $routine.name)
+            .onChange(of: routine.name) { _, v in if !Utf16Limit.fits(v, RoutineLimits.name) { routine.name = Utf16Limit.clip(v, to: RoutineLimits.name) } }
           TextField("Instructions", text: $routine.prompt, axis: .vertical).lineLimit(4...12)
+        } header: { Text("Routine") } footer: {
+          if let limit = SettingsLimits.message("Instructions are", count: routine.prompt.utf16.count, limit: RoutineLimits.prompt) {
+            Text(limit).foregroundStyle(!Utf16Limit.fits(routine.prompt, RoutineLimits.prompt) ? Palette.danger : Palette.muted)
+              .accessibilityIdentifier("routinePromptLimit")
+          }
         }
         Section("Schedule") {
           scheduleFields
@@ -337,7 +343,7 @@ struct RoutineEditor: View {
                 || !hasPayload
                 || routine.noAgent == true && (routine.script ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || routine.schedule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || routine.prompt.count > 50000 || !schedulePreviewValid)
+                || !Utf16Limit.fits(routine.prompt, RoutineLimits.prompt) || !schedulePreviewValid)
           }
         }
         .confirmationDialog(
@@ -370,6 +376,7 @@ struct RoutineEditor: View {
     if schedule.frequency == .custom {
       TextField("Cron, interval (every 30m), or ISO time", text: $routine.schedule)
         .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .onChange(of: routine.schedule) { _, v in if !Utf16Limit.fits(v, RoutineLimits.schedule) { routine.schedule = Utf16Limit.clip(v, to: RoutineLimits.schedule) } }
     } else if schedule.frequency == .weekly || schedule.frequency == .daily || schedule.frequency == .weekdays {
       if schedule.frequency == .weekly {
         Picker("Day", selection: $schedule.day) {
@@ -496,7 +503,7 @@ private struct RoutineAdvancedFields: View {
         get: { routine.noAgent == true }, set: { routine.noAgent = $0 }))
         .accessibilityIdentifier("routine.runScriptWithoutModel")
       TextField("Profile script, e.g. reports/morning.py", text: Binding(
-        get: { routine.script ?? "" }, set: { routine.script = $0.isEmpty ? nil : $0 }))
+        get: { routine.script ?? "" }, set: { let v = Utf16Limit.clip($0, to: RoutineLimits.script); routine.script = v.isEmpty ? nil : v }))
         .textInputAutocapitalization(.never).autocorrectionDisabled()
       Text("Use an existing file in this assistant's scripts directory. With a model, its output becomes context. This option skips the model for script execution. Delivery to WildBots Bot Chat starts a separate model turn. Shell commands are not supported. Only a household administrator can save or turn on a routine with a script.")
         .font(.caption).foregroundStyle(.secondary)

@@ -122,7 +122,7 @@ enum ShareInbox {
     return name
   }
   static func valid(_ value: SharedCapture) -> Bool {
-    UUID(uuidString: value.id) != nil && value.files.count <= 10 && value.text.count <= 50000 && value.files.allSatisfy { !$0.isEmpty && !$0.contains("/") && !$0.contains("\\") && $0 != "." && $0 != ".." }
+    UUID(uuidString: value.id) != nil && value.files.count <= 10 && Utf16Limit.fits(value.text, 50_000) && value.files.allSatisfy { !$0.isEmpty && !$0.contains("/") && !$0.contains("\\") && $0 != "." && $0 != ".." }
   }
   static func remove(_ value: SharedCapture) {
     guard valid(value), let root else { return }

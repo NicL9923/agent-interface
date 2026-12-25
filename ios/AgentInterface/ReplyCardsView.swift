@@ -2,6 +2,11 @@ import EventKit
 import EventKitUI
 import SwiftUI
 
+enum ReplyCardLimits {
+  static let note = 2_000
+  static let formAnswer = 4_000
+}
+
 struct ReplyCardItem: Decodable, Identifiable {
   var id: String
   var text: String?
@@ -582,7 +587,7 @@ struct InteractiveReplyCard: View {
         }
       }
       if edits.editing == item.id {
-        TextField("Your itinerary note", text: Binding(get: { edits.draft.notes[item.id] ?? "" }, set: { edits.draft.notes[item.id] = String($0.prefix(2000)) }), axis: .vertical)
+        TextField("Your itinerary note", text: Binding(get: { edits.draft.notes[item.id] ?? "" }, set: { edits.draft.notes[item.id] = Utf16Limit.clip($0, to: ReplyCardLimits.note) }), axis: .vertical)
           .lineLimit(3...8).textFieldStyle(.roundedBorder).disabled(busy)
         HStack {
           Button("Save note") { save(edits.draft) }.disabled(busy)

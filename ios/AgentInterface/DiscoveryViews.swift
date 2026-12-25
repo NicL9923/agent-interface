@@ -388,7 +388,7 @@ struct DiscoveryView: View {
   }
   /// The web's search box `maxLength`; the query sent is the trimmed text.
   static let queryLimit = 200
-  static func clip(_ value:String)->String { value.count > queryLimit ? String(value.prefix(queryLimit)) : value }
+  static func clip(_ value:String)->String { Utf16Limit.clip(value, to: queryLimit) }
   static func trimmed(_ value:String)->String { value.trimmingCharacters(in:.whitespacesAndNewlines) }
   private static let savedNotice = "Saved. Find it in Saved items."
   private func bookmark(_ page: HistoryPage, _ message: String? = nil) -> Bookmark {
@@ -437,7 +437,7 @@ struct DiscoveryView: View {
     }
   }
   private func knownConversationTitle(_ bot: String, _ session: String) -> String {
-    if let title = hits.first(where: { $0.botId == bot && $0.sessionId == session })?.title { return String(title.prefix(120)) }
+    if let title = hits.first(where: { $0.botId == bot && $0.sessionId == session })?.title { return Utf16Limit.clip(title, to: 120) }
     return saved.first { $0.botId == bot && $0.sessionId == session && $0.messageId == nil }?.title ?? "Saved conversation"
   }
   private func searchMeta(_ hit: SearchHit) -> String {
@@ -508,7 +508,7 @@ struct DiscoveryView: View {
   }
   /// A saved conversation keeps the title its search hit showed.
   static func conversationTitle(_ hits:[SearchHit],_ sessionId:String)->String {
-    let title = String((hits.first { $0.sessionId == sessionId }?.title ?? "").prefix(120))
+    let title = Utf16Limit.clip(hits.first { $0.sessionId == sessionId }?.title ?? "", to: 120)
     return title.isEmpty ? "Saved conversation" : title
   }
   nonisolated static func replyTitle(_ text: String) -> String {

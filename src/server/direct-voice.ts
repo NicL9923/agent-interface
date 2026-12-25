@@ -13,10 +13,10 @@ import {
   isOpenAiTalkVoice,
   type TalkSession,
   type TalkVoice,
-  type VoiceAudio,
   type VoiceTranscript,
 } from "../shared/voice.js";
 import { httpError } from "./http-error.js";
+import type { VoiceAudio } from "./voice.js";
 
 /**
  * Live Talk, transcription and spoken replies straight from OpenAI with the household's API key.

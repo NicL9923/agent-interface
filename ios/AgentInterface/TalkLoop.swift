@@ -3,6 +3,10 @@ import Foundation
 /// Live Talk's shared vocabulary, mirroring `src/shared/voice.ts`.
 enum TalkState: String, Decodable, Equatable {
   case done, working, needsApproval, needsAnswer, interrupted, refused
+  init(from decoder: Decoder) throws {
+    let raw = try decoder.singleValueContainer().decode(String.self)
+    self = TalkState(rawValue: raw) ?? .working
+  }
   /// `done`, `interrupted` and `refused` are final; the others mean ask again with the same request ID.
   var final: Bool { self == .done || self == .interrupted || self == .refused }
 }

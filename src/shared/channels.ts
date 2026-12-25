@@ -1,4 +1,5 @@
 export const CHANNEL_TOPIC_MAX = 60;
+export const CHANNEL_DESCRIPTION_MAX = 400;
 
 export interface TopicChannel {
   botId: string;

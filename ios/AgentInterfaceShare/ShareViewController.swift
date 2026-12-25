@@ -110,7 +110,7 @@ final class ShareViewController: UIViewController {
         )
         files.append(name)
       }
-      guard text.count <= 50000 else { throw CocoaError(.fileReadTooLarge) }
+      guard Utf16Limit.fits(text, 50_000) else { throw CocoaError(.fileReadTooLarge) }
       loading = false
       save.isEnabled = true
       summarize.isHidden = !(OnDeviceIntelligence.isAvailable && text.count >= 240)

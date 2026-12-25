@@ -20,6 +20,7 @@ import { AdvancedRoutineFields } from "../../components/AdvancedRoutineFields";
 import { SettingsConfirmation } from "../../components/SettingsConfirmation";
 import { useConfirmedAction } from "../../components/ConfirmIdentity";
 import { routinePresets } from "../../shared/routine-presets";
+import { limitMessage, ROUTINE_LIMITS } from "../../shared/limits";
 import { runsHidden, withRunsShown } from "../../shared/routine-runs";
 import {
   checkInFrequencyLabel,
@@ -506,6 +507,7 @@ export function RoutineManager({
           <Input
             ref={nameInput}
             required
+            maxLength={ROUTINE_LIMITS.name}
             value={form.name}
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
@@ -514,11 +516,30 @@ export function RoutineManager({
           Instructions
           <Textarea
             required={!form.noAgent && !form.script?.trim() && !form.skills?.length}
+            aria-invalid={form.prompt.length > ROUTINE_LIMITS.prompt || undefined}
+            aria-describedby={
+              limitMessage("Instructions are", form.prompt.length, ROUTINE_LIMITS.prompt)
+                ? `${editorId}-prompt-limit`
+                : undefined
+            }
             rows={4}
             value={form.prompt}
             onChange={(e) => setForm({ ...form, prompt: e.target.value })}
           />
         </label>
+        {(() => {
+          const note = limitMessage("Instructions are", form.prompt.length, ROUTINE_LIMITS.prompt);
+          const over = form.prompt.length > ROUTINE_LIMITS.prompt;
+          return note ? (
+            <p
+              id={`${editorId}-prompt-limit`}
+              className={over ? "form-error" : "muted"}
+              role={over ? "alert" : "status"}
+            >
+              {note}
+            </p>
+          ) : null;
+        })()}
         <RoutineScheduleFields
           key={editorSession.id}
           schedule={form.schedule}
@@ -627,7 +648,13 @@ export function RoutineManager({
           <Button
             type="submit"
             className="primary"
-            disabled={busy || !supported || !scheduleReady || !form.schedule.trim()}
+            disabled={
+              busy ||
+              !supported ||
+              !scheduleReady ||
+              !form.schedule.trim() ||
+              form.prompt.length > ROUTINE_LIMITS.prompt
+            }
           >
             {busy ? "Saving…" : saveLabel}
           </Button>

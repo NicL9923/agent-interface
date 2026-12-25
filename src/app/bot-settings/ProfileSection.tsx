@@ -1,4 +1,5 @@
 import type { FormEvent, ReactNode } from "react";
+import { BOT_LIMITS } from "../../shared/limits";
 import type { Avatar as AvatarConfig, Bootstrap, Bot } from "../../shared/types";
 import type { BotForm } from "../harness";
 import { AvatarEditor } from "../../components/AvatarEditor";
@@ -48,7 +49,7 @@ export function ProfileSection({
         <Input
           id="assistant-name"
           required
-          maxLength={100}
+          maxLength={BOT_LIMITS.name}
           value={form.name}
           onChange={(e) => setForm({ ...form, name: e.target.value })}
         />

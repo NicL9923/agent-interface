@@ -31,7 +31,7 @@ import { NativeSelect } from "./ui/native-select";
 import { eventHeadline } from "../shared/event-copy";
 import { mainBot } from "../shared/main-assistant";
 import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards";
-import type { NativeTask, UpdateTaskInput } from "../shared/tasks";
+import { TASK_LIMITS, type NativeTask, type UpdateTaskInput } from "../shared/tasks";
 import type { Bootstrap, Bot } from "../shared/types";
 import type { TodayItem, TodayLearningProposal, TodayReadyDraft } from "../shared/experience";
 
@@ -824,7 +824,7 @@ export function TodayPanel({
                         aria-label="Task title"
                         placeholder="Task title"
                         value={taskTitle}
-                        maxLength={200}
+                        maxLength={TASK_LIMITS.titleMax}
                         onChange={(event) => setTaskTitle(event.target.value)}
                       />
                       <div className="today-task-form-row grid items-center gap-2 [grid-template-columns:minmax(120px,180px)_1fr] max-[720px]:grid-cols-1">
@@ -842,7 +842,7 @@ export function TodayPanel({
                         <Input
                           aria-label="Task notes"
                           placeholder="Notes (optional)"
-                          maxLength={10000}
+                          maxLength={TASK_LIMITS.notesMax}
                           value={taskNotes}
                           onChange={(event) => setTaskNotes(event.target.value)}
                         />
