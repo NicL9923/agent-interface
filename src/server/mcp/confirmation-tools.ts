@@ -1,12 +1,9 @@
+import { z } from "zod";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
-import {
-  CONFIRMATION_KINDS,
-  CONFIRMATION_LIMITS,
-  type ConfirmationField,
-  type ConfirmationKind,
-} from "../../shared/confirmations.js";
+import { CONFIRMATION_KINDS, CONFIRMATION_LIMITS } from "../../shared/confirmations.js";
 import type { MessageOrigin } from "../../shared/types.js";
 import type { ConfirmationRepository } from "../store-confirmations.js";
+import { mcpInputSchema } from "./schema.js";
 import type {
   McpBotContext,
   McpToolDefinition,
@@ -73,64 +70,80 @@ export async function confirmSharedHandoff(
   };
 }
 
+const nonEmptyString = (max: number) =>
+  z
+    .string()
+    .min(1)
+    .max(max)
+    .refine((value) => value.trim().length > 0, "Must not be blank.");
+
+const actionConfirmSchema = z.strictObject({
+  kind: z.enum(CONFIRMATION_KINDS).describe("The sort of action to be approved."),
+  title: nonEmptyString(CONFIRMATION_LIMITS.titleMax).describe(
+    `The action in one line, at most ${CONFIRMATION_LIMITS.titleMax} characters.`,
+  ),
+  summary: nonEmptyString(CONFIRMATION_LIMITS.summaryMax).describe(
+    `What will happen if approved, at most ${CONFIRMATION_LIMITS.summaryMax} characters.`,
+  ),
+  target: z
+    .string()
+    .max(CONFIRMATION_LIMITS.targetMax)
+    .optional()
+    .describe(
+      `Who or what it acts on, such as a recipient. At most ${CONFIRMATION_LIMITS.targetMax} characters.`,
+    ),
+  fields: z
+    .array(
+      z.strictObject({
+        label: nonEmptyString(CONFIRMATION_LIMITS.fieldLabelMax).describe(
+          `The detail's name, at most ${CONFIRMATION_LIMITS.fieldLabelMax} characters.`,
+        ),
+        value: nonEmptyString(CONFIRMATION_LIMITS.fieldValueMax).describe(
+          `The exact value, at most ${CONFIRMATION_LIMITS.fieldValueMax} characters.`,
+        ),
+      }),
+    )
+    .max(CONFIRMATION_LIMITS.fieldsMax)
+    .optional()
+    .describe(
+      `The exact details to approve, such as subject or amount. At most ${CONFIRMATION_LIMITS.fieldsMax}.`,
+    ),
+});
+
+function confirmationInputError(error: z.ZodError): InvalidInput {
+  const issue = error.issues[0];
+  if (!issue) return new InvalidInput("Invalid action_confirm arguments.");
+  const first = issue.path[0];
+  if (first === "kind")
+    return new InvalidInput("Invalid kind: choose a supported external action kind.");
+  if (first === "title")
+    return new InvalidInput(
+      `Invalid confirmation title: provide text of 1 to ${CONFIRMATION_LIMITS.titleMax} characters.`,
+    );
+  if (first === "summary")
+    return new InvalidInput(
+      `Invalid confirmation summary: provide text of 1 to ${CONFIRMATION_LIMITS.summaryMax} characters.`,
+    );
+  const path = issue.path.length
+    ? issue.path
+        .map((segment, index) =>
+          typeof segment === "number"
+            ? `[${segment}]`
+            : index === 0
+              ? String(segment)
+              : `.${String(segment)}`,
+        )
+        .join("")
+    : "arguments";
+  return new InvalidInput(`Invalid ${path}: ${issue.message}`);
+}
+
 const definitions: readonly McpToolDefinition[] = [
   {
     name: "action_confirm",
     description:
       "Ask a household member to confirm an irreversible external action (sending email/messages, deleting external data, publishing, payments, or modifying external records) before executing it. Waits for their structured approval or decline.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        kind: {
-          type: "string",
-          enum: [...CONFIRMATION_KINDS],
-          description: "The sort of action to be approved.",
-        },
-        title: {
-          type: "string",
-          minLength: 1,
-          maxLength: 200,
-          description: "The action in one line, at most 200 characters.",
-        },
-        summary: {
-          type: "string",
-          minLength: 1,
-          maxLength: 4_000,
-          description: "What will happen if approved, at most 4000 characters.",
-        },
-        target: {
-          type: "string",
-          maxLength: 500,
-          description: "Who or what it acts on, such as a recipient. At most 500 characters.",
-        },
-        fields: {
-          type: "array",
-          maxItems: 20,
-          description: "The exact details to approve, such as subject or amount. At most 20.",
-          items: {
-            type: "object",
-            properties: {
-              label: {
-                type: "string",
-                minLength: 1,
-                maxLength: 120,
-                description: "The detail's name, at most 120 characters.",
-              },
-              value: {
-                type: "string",
-                minLength: 1,
-                maxLength: 4_000,
-                description: "The exact value, at most 4000 characters.",
-              },
-            },
-            required: ["label", "value"],
-            additionalProperties: false,
-          },
-        },
-      },
-      required: ["kind", "title", "summary"],
-      additionalProperties: false,
-    },
+    inputSchema: mcpInputSchema(actionConfirmSchema, "action_confirm"),
   },
 ];
 
@@ -157,34 +170,33 @@ export function createConfirmationMcpTools(
         throw new Conflict(
           "No person is present in this unattended run to confirm an external action.",
         );
-      const kind = args.kind as ConfirmationKind;
-      if (!CONFIRMATION_KINDS.includes(kind))
-        throw new InvalidInput("Choose a supported external action kind.");
-      if (typeof args.title !== "string" || !args.title.trim())
-        throw new InvalidInput("Provide a confirmation title of 1 to 200 characters.");
-      if (typeof args.summary !== "string" || !args.summary.trim())
-        throw new InvalidInput("Provide a confirmation summary of 1 to 4000 characters.");
+      const parsed = actionConfirmSchema.safeParse(args);
+      if (!parsed.success) throw confirmationInputError(parsed.error);
       const redact = (text: string) =>
         options.redactForBot ? options.redactForBot(ctx.botId, text) : text;
-      const target = typeof args.target === "string" ? redact(args.target) : undefined;
-      const fields: ConfirmationField[] = Array.isArray(args.fields)
-        ? args.fields
-            .filter(
-              (item): item is ConfirmationField =>
-                !!item &&
-                typeof item === "object" &&
-                typeof (item as ConfirmationField).label === "string" &&
-                typeof (item as ConfirmationField).value === "string",
-            )
-            .map((item) => ({ label: redact(item.label), value: redact(item.value) }))
-        : [];
+      const redactedInput = {
+        kind: parsed.data.kind,
+        title: redact(parsed.data.title),
+        summary: redact(parsed.data.summary),
+        ...(parsed.data.target !== undefined ? { target: redact(parsed.data.target) } : {}),
+        ...(parsed.data.fields !== undefined
+          ? {
+              fields: parsed.data.fields.map((item) => ({
+                label: redact(item.label),
+                value: redact(item.value),
+              })),
+            }
+          : {}),
+      };
+      const validated = actionConfirmSchema.safeParse(redactedInput);
+      if (!validated.success) throw confirmationInputError(validated.error);
       const created = confirmations.createPending({
         botId: ctx.botId,
-        kind,
-        title: redact(args.title),
-        summary: redact(args.summary),
-        target,
-        fields,
+        kind: validated.data.kind,
+        title: validated.data.title,
+        summary: validated.data.summary,
+        target: validated.data.target,
+        fields: validated.data.fields ?? [],
         origin: options.turnOrigin(ctx.botId, ctx.sessionKey),
       });
       const settled = await confirmations.waitForDecision(created.id, signal, options.timeoutMs);

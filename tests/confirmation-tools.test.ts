@@ -17,6 +17,49 @@ it.each([
   ],
   ["a blank title", "action_confirm", { ...request, title: " " }, "confirmation title"],
   ["a blank summary", "action_confirm", { ...request, summary: " " }, "confirmation summary"],
+  [
+    "a numeric field value",
+    "action_confirm",
+    {
+      ...request,
+      fields: [
+        { label: "To", value: "ACME" },
+        { label: "Amount", value: 4000 },
+      ],
+    },
+    "fields",
+  ],
+  [
+    "a 21st field",
+    "action_confirm",
+    {
+      ...request,
+      fields: Array.from({ length: 21 }, (_, i) => ({ label: `Detail ${i + 1}`, value: "ok" })),
+    },
+    "fields",
+  ],
+  [
+    "a 4,001-character field value",
+    "action_confirm",
+    {
+      ...request,
+      fields: [{ label: "Body", value: "x".repeat(4_001) }],
+    },
+    "fields",
+  ],
+  ["a 501-character target", "action_confirm", { ...request, target: "t".repeat(501) }, "target"],
+  [
+    "a 121-character field label",
+    "action_confirm",
+    { ...request, fields: [{ label: "l".repeat(121), value: "ok" }] },
+    "fields",
+  ],
+  [
+    "a blank field value",
+    "action_confirm",
+    { ...request, fields: [{ label: "Amount", value: "   " }] },
+    "fields",
+  ],
 ])("asks a person nothing for %s", async (_case, name, args, reason) => {
   const store = new Store(":memory:");
   stores.push(store);
@@ -36,5 +79,27 @@ it.each([
     (error: Error) => error.message,
   );
   expect(answer).toContain(reason);
+  expect(store.confirmations.listPendingForBots(["ranch"])).toEqual([]);
+});
+
+it("refuses a confirmation when redaction expands a field past its character limit", async () => {
+  const store = new Store(":memory:");
+  stores.push(store);
+  const tools = createConfirmationMcpTools(store.confirmations, {
+    turnOrigin: () => undefined,
+    timeoutMs: 1,
+    redactForBot: (_botId, text) => text.replace("SECRET", "[REDACTED]"),
+  });
+  await expect(
+    tools.callTool(
+      { botId: "ranch", ownerId: "alice", shared: false, scheduled: false },
+      "action_confirm",
+      {
+        ...request,
+        fields: [{ label: "Body", value: `${"a".repeat(3_994)}SECRET` }],
+      },
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/fields/);
   expect(store.confirmations.listPendingForBots(["ranch"])).toEqual([]);
 });
