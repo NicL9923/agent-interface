@@ -60,8 +60,6 @@ beforeEach(() => {
       ],
       connection: { connected: true, version: "0123456789abcdef0123456789abcdef01234567" },
     } as Bootstrap,
-    connectionLost: false,
-    offline: false,
     // Like the session: each edit runs on the preferences on screen and its result goes on screen at
     // once, while its save stays on its way, like a slow network.
     editPreferences: vi.fn((edit: (value: Preferences) => Preferences) => {

@@ -75,7 +75,6 @@ import {
   type UnreadAnchor,
 } from "./transcript-dates";
 import { useEarlierFiles } from "./use-earlier-files";
-// The panel loads when a file chip first opens it, as it does from the assistant's details.
 import { sameFiles, sameTurn } from "./conversation/turn-equality";
 import {
   ExchangeMessages,
@@ -167,8 +166,7 @@ export const Conversation = memo(function Conversation({
   reply: ReturnType<typeof useConversation>["reply"];
   onScroll: () => void;
   onCreate: () => void;
-  /** Adds text to the draft. False while the draft is on its way, when it must not change. */
-  /** Adds to the person's draft, never replacing it. False while a send is on its way; otherwise how many files didn't fit. */
+  /** Adds to the person's draft without replacing it. Returns false while a send is on its way; otherwise how many files did not fit. */
   onDraft: (text: string, files?: FileRef[]) => number | false;
   /** Opens a routine's full results at one run. */
   onRoutineResults: (routineId: string, resultId: string) => void;
@@ -927,7 +925,6 @@ export const Conversation = memo(function Conversation({
     </DraftRevisions.Provider>
   );
 });
-/** The last line of reasoning in the running turn, after the person's latest message. */
 type TurnProps = {
   block: Turn;
   advanced: boolean;

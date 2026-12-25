@@ -13,6 +13,7 @@ import { asksForNativeHarness } from "./shared/harness";
 import { api, ApiError, request } from "./client-api";
 import { routeUrl, type ApiResponse } from "./shared/api";
 import { useAction } from "./app/use-action";
+import { useMobile } from "./app/use-browser";
 import { useCatalogDraft } from "./app/use-catalog-draft";
 import { useResource } from "./app/use-resource";
 import { FormMessage } from "./components/ui/form-message";
@@ -65,22 +66,6 @@ function formFromBot(bot: Bot | null, boot: Bootstrap): BotForm {
   };
 }
 
-function useCompactSettings() {
-  const query = "(max-width: 620px)";
-  const [compact, setCompact] = useState(
-    () => typeof window.matchMedia === "function" && window.matchMedia(query).matches,
-  );
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia(query);
-    const changed = () => setCompact(media.matches);
-    changed();
-    media.addEventListener("change", changed);
-    return () => media.removeEventListener("change", changed);
-  }, []);
-  return compact;
-}
-
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
 function LoadedBotSettings({
@@ -124,7 +109,7 @@ function LoadedBotSettings({
   const existing = created ?? (bot === "new" ? null : bot);
   const [step, setStep] = useState<"look" | "role">("look");
   const [avatarFailure, setAvatarFailure] = useState("");
-  const compactSettings = useCompactSettings();
+  const compactSettings = useMobile();
   const validInitialTab = settingsSections.some((section) => section.id === initialTab)
     ? (initialTab as SettingsTab)
     : undefined;

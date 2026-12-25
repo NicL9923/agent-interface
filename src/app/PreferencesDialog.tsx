@@ -73,8 +73,6 @@ export function PreferencesDialog({
     | { kind: "following" }
     | { kind: "section"; id: string }
     | { kind: "signout" };
-  connectionLost?: boolean;
-  offline?: boolean;
   editPreferences: EditPreferences;
   /** Why the last preferences save was refused; its change has already left the screen. */
   saveRefusal?: Refusal | null;

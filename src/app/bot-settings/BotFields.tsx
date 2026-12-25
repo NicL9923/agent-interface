@@ -438,5 +438,3 @@ export function SaveProgress({ state, label }: { state?: "saving" | "saved"; lab
     <>{label}</>
   );
 }
-
-/** Lean roster rows cannot initialize a writable form. */

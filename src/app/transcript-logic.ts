@@ -198,10 +198,10 @@ export function toggleOption(options: string[], selected: string[], option: stri
     : [...selected, option];
   return options.filter((item) => next.includes(item));
 }
-/** The one answer a question sends: its choices, then the person's own words. */
 /**
- * A multi-select answer as the clarify tool reads one: a JSON array of the picks, with the
- * person's own words as one more item. Commas inside an option stay inside that option. Empty is "".
+ * The one answer a question sends: a JSON array of the picks followed by the person's own words,
+ * as the clarify tool reads a multi-select answer. Commas inside an option stay inside that option.
+ * Empty is "".
  */
 export function joinAnswer(selected: string[], own: string) {
   const picks = [...selected, own.trim()].filter(Boolean);

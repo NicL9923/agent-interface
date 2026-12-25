@@ -1421,8 +1421,6 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
           <PreferencesDialog
             destination={panel.destination}
             boot={boot}
-            connectionLost={appShown}
-            offline={offlineShown}
             editPreferences={editPreferences}
             saveRefusal={saveRefusal}
             notifications={notifications}

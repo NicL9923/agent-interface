@@ -88,10 +88,9 @@ describe("CSS keyframes", () => {
 
   it("gives no selector an animation from more than one rule under the same motion setting", () => {
     // A second rule silently loses to whichever loads later, and the built app's stylesheet order is not the source's:
-    // home.css and shell.css link after motion.css there, so their 140 to 220 ms ease-outs on `.bot-menu`,
-    // `.dock-item`, `.toast`, `.command-palette[open]` and `.settings-sheet[open]` beat the motion layer's springs,
-    // while the dev server ran the springs. `animation: none` under reduced motion removes an animation rather than
-    // giving one. Media, container and supports conditions other than the motion setting are part of the context: a
+    // component stylesheets such as avatar.css and message-markdown.css link after motion.css there, so a competing
+    // animation on the same selector would beat the motion layer's springs in the build while the dev server ran the
+    // springs. `animation: none` under reduced motion removes an animation rather than giving one. Media, container and supports conditions other than the motion setting are part of the context: a
     // rule with none meets every other, as the unconditional palette rule met the desktop spring, and two different
     // conditions meet too unless the helper lists them as complementary, as a desktop-only 1000px rule against the
     // motion layer's `(width > 620px)` one. A conditioned rule later in the same file as an unconditioned one is
@@ -214,8 +213,8 @@ describe("the cascade layer order", () => {
 describe("the motion layer's stylesheet order", () => {
   // src/motion.css overrides other stylesheets at equal specificity by loading after them, and that order holds only
   // for the sheets src/main.tsx imports before it in the same chunk. Against any other stylesheet the order is the
-  // bundler's: on the dev server App's imports run first, so home.css and shell.css come before motion.css, while the
-  // build splits them into files it links after it, where they win. So a property the motion layer sets on a selector
+  // bundler's: on the dev server component stylesheets such as avatar.css and message-markdown.css can run before
+  // motion.css, while the build links them after it, where they win. So a property the motion layer sets on a selector
   // must not be set on that selector by any other stylesheet, or dev and the built app show different things.
   const before = [
     ...readFileSync("src/main.tsx", "utf8")
@@ -235,8 +234,9 @@ describe("the motion layer's stylesheet order", () => {
   };
 
   /**
-   * The `background` shorthand sets every background longhand, but two longhands are independent: the rail's color in
-   * home.css and the grain image here do not meet. Any other family stays whole, which can only over-report.
+   * The `background` shorthand sets every background longhand, but two longhands are independent: a sheet's
+   * `background-color` and the grain `background-image` here do not meet. Any other family stays whole, which can only
+   * over-report.
    */
   const sameBackground = (first: string, second: string) =>
     family(first) !== "background" ||

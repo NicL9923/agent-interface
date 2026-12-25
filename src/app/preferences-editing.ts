@@ -93,10 +93,10 @@ export function checkSectionName(
   return taken ? { error: `You already have a section called ${trimmed}.` } : { name: trimmed };
 }
 
-/** Adds a section at the end. With a bot, that bot moves into it. */
 /**
- * Takes the new section's ID rather than making one: an edit can run twice, once on screen and
- * once in the save queue, and both runs must name the same section.
+ * Adds a section at the end. With a bot, that bot moves into it. Takes the new section's ID rather
+ * than making one: an edit can run twice, once on screen and once in the save queue, and both runs
+ * must name the same section.
  */
 export function addSection(
   preferences: Preferences,
