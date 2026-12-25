@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { request } from "../../client-api";
 import { routeUrl } from "../../shared/api";
 import { useAction } from "../../app/use-action";
@@ -293,24 +293,21 @@ export function SkillReader({
   botId: string;
   children: (extras: (item: { id: string }) => ReactNode, messages: ReactNode) => ReactNode;
 }) {
-  const [skills, setSkills] = useState<MemoryOverview["skills"]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    request("GET /bots/:id/learning", { params: { id: botId }, signal: controller.signal })
-      .then((result) => {
-        if (!controller.signal.aborted && result && Array.isArray(result.skills)) {
-          setSkills(result.skills);
-          setError("");
-        }
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) setError((cause as Error).message);
-      });
-    return () => controller.abort();
-  }, [botId]);
+  const learning = useResource<MemoryOverview["skills"]>(
+    routeUrl("GET /bots/:id/learning", { id: botId }),
+    {
+      load: async (_, signal) => {
+        const result = await request("GET /bots/:id/learning", {
+          params: { id: botId },
+          signal,
+        });
+        return result && Array.isArray(result.skills) ? result.skills : [];
+      },
+    },
+  );
+  const skills = learning.data ?? [];
+  const error = learning.error;
 
   const extras = (item: { id: string }) => {
     const skill = skills.find((entry) => entry.slug === item.id && entry.status === "active");
