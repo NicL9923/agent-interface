@@ -30,9 +30,20 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   }
   var bootstrap: Bootstrap? {
     didSet {
-      updateScope(); appliedBootstrapTag = nil; publishWidgetSnapshot(); updateEcho(); scheduleAdditions()
+      updateScope(); updateColorScheme(); appliedBootstrapTag = nil; publishWidgetSnapshot(); updateEcho(); scheduleAdditions()
       updateActivity(); updateConversationSummary(); noteRead([followedBotId])
     }
+  }
+  /// The theme mapped to `ColorScheme`, kept apart from `bootstrap` so the app's scenes re-evaluate
+  /// only when the theme changes rather than on every roster update.
+  private(set) var colorScheme: ColorScheme?
+  private func updateColorScheme() {
+    let next: ColorScheme? = switch bootstrap?.preferences.theme {
+    case "dark": .dark
+    case "light": .light
+    default: nil
+    }
+    if next != colorScheme { colorScheme = next }
   }
   /// The signed-in account on this server, kept apart from `bootstrap` so views keyed by the
   /// account, such as every image in the transcript, render again only when it changes.

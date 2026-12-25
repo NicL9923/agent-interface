@@ -434,6 +434,7 @@ struct RoutineRunsRequest: Equatable {
 @MainActor @Observable final class RoutineRunsFeed {
   private(set) var runs: [RoutineRun] = []
   private(set) var window: RoutineRunsRequest.Window?
+  @ObservationIgnored var sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
   func poll(_ store: AppStore, request: RoutineRunsRequest?) async {
     guard !Task.isCancelled else { return }
@@ -444,9 +445,9 @@ struct RoutineRunsRequest: Equatable {
       let page: RoutineRunPage? = try? await store.api?.get(request.window.path)
       guard !Task.isCancelled, window == request.window,
         request == RoutineRunsRequest(scope: store.scope, botId: request.window.botId, conversation: store.conversation) else { return }
-      if let page { runs = page.runs }
+      if let page, runs != page.runs { runs = page.runs }
       let running = runs.contains { $0.status == .running }
-      try? await Task.sleep(for: running ? RoutineRunRules.runningPoll : RoutineRunRules.poll)
+      try? await sleep(running ? RoutineRunRules.runningPoll : RoutineRunRules.poll)
     }
   }
 }

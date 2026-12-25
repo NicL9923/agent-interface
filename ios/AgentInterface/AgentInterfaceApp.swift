@@ -14,10 +14,7 @@ import UserNotifications
         .environment(\.zoomNamespace, zoomNamespace)
         .background(DeviceInputWatcher().allowsHitTesting(false))
         .fontDesign(.rounded).tint(Palette.accent)
-        .preferredColorScheme(
-          store.bootstrap?.preferences.theme == "dark"
-            ? .dark : store.bootstrap?.preferences.theme == "light" ? .light : nil
-        )
+        .preferredColorScheme(store.colorScheme)
         .task {
           // Whether a widget is placed decides if snapshot changes reload timelines; asked off the launch path.
           Task { await InstalledWidgets.refresh() }
@@ -97,10 +94,7 @@ import UserNotifications
       ComputerWindowView(request: request ?? ComputerWindowRequest())
         .appStore(store)
         .fontDesign(.rounded).tint(Palette.accent)
-        .preferredColorScheme(
-          store.bootstrap?.preferences.theme == "dark"
-            ? .dark : store.bootstrap?.preferences.theme == "light" ? .light : nil
-        )
+        .preferredColorScheme(store.colorScheme)
     }
 
     // iPadOS Multi-Window: independent second assistant conversation side-by-side.
@@ -110,10 +104,7 @@ import UserNotifications
           .appStore(store)
           .environment(\.zoomNamespace, zoomNamespace)
           .fontDesign(.rounded).tint(Palette.accent)
-          .preferredColorScheme(
-            store.bootstrap?.preferences.theme == "dark"
-              ? .dark : store.bootstrap?.preferences.theme == "light" ? .light : nil
-          )
+          .preferredColorScheme(store.colorScheme)
       }
     }
   }

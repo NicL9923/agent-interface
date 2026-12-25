@@ -1,3 +1,4 @@
+import Observation
 import os
 import XCTest
 @testable import AgentInterface
@@ -127,6 +128,27 @@ import XCTest
     XCTAssertNil(model.undo)
     XCTAssertEqual(server.requests.filter { $0.httpMethod != "GET" }.map { "\($0.httpMethod!) \($0.url!.path)" },
       ["DELETE /api/lists/g/items/milk", "POST /api/lists/g/items/restore"])
+  }
+
+  func testIdenticalListPollsDoNotTriggerObservationChanges() async throws {
+    let payload = OSAllocatedUnfairLock(initialState: #"{"lists":["# + list + "]}")
+    let server = FakeServer { _ in .init(body: payload.withLock { $0 }) }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    store.api = server.api()
+    store.bootstrap = try fixtureBootstrap()
+    let model = HouseholdListsModel()
+    await model.load(store)
+
+    let changed = OSAllocatedUnfairLock(initialState: 0)
+    withObservationTracking { _ = model.lists; _ = model.stale } onChange: { changed.withLock { $0 += 1 } }
+    await model.load(store)
+    XCTAssertEqual(changed.withLock { $0 }, 0, "Identical list poll must not publish")
+
+    payload.withLock { $0 = #"{"lists":[]}"# }
+    await model.load(store)
+    XCTAssertEqual(changed.withLock { $0 }, 1, "Different list poll must publish")
   }
 
   private func fixtureBootstrap() throws -> Bootstrap {

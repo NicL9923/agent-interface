@@ -74,7 +74,10 @@ enum ReminderRules {
     let value: ReminderList? = await store.run(error: report, current: { store.scope == current }) {
       try await $0.api.get("/reminders")
     }
-    if let value { list = value; error = nil }
+    if let value {
+      if list != value { list = value }
+      if error != nil { error = nil }
+    }
   }
 
   /// One change at a time, then the list as the server now has it.

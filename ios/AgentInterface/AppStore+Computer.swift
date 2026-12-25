@@ -16,7 +16,7 @@ extension AppStore {
     guard let value: ComputerStatus = try? await api.get("/computer"), currentGeneration == generation,
       writes == computerEpoch
     else { return }
-    computerStatus = value
+    if computerStatus != value { computerStatus = value }
   }
   /// Takes over or hands back the shared desktop for a viewer, through the client the screen opened
   /// it with. The raw outcome always comes back, even once the account changed, since cleanup needs

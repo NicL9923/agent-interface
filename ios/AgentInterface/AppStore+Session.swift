@@ -252,26 +252,34 @@ extension AppStore {
     guard !loading else { return }
     loading = true
     defer { loading = false }
+    var candidate: APIClient?
     do {
       let url = try ConnectionAddress.parse(host)
-      let candidate = APIClient(baseURL: url)
-      let config: AuthConfig = try await candidate.publicGet("/auth/config")
+      let client = makeClient(url)
+      candidate = client
+      let config: AuthConfig = try await client.publicGet("/auth/config")
       guard config.nativeAuthVersion == 1 else {
         throw APIError(
           message:
             "Update this app server to a version with native iOS sign-in support, then retry.",
           status: 409)
       }
-      api = candidate
+      let previous = api
+      api = client
+      candidate = nil
+      previous?.retire()
       authConfig = config
       host = url.absoluteString
       serverAddress.save(host)
       error = nil
-      if candidate.token != nil {
+      if client.token != nil {
         await refreshBootstrap()
         startPolling()
       }
-    } catch { report(error) }
+    } catch {
+      candidate?.retire()
+      report(error)
+    }
   }
   func signIn() async {
     guard let api, !signingIn else { return }
@@ -619,7 +627,9 @@ extension AppStore {
   /// then asks before repeating with `localOnly`, which still lets the person leave.
   @discardableResult func changeConnection(localOnly: Bool = false) async -> Bool {
     guard await signOut(localOnly: localOnly) else { return false }
+    let previous = api
     api = nil
+    previous?.retire()
     authConfig = nil
     return true
   }

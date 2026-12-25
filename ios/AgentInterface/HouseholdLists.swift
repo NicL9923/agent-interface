@@ -84,9 +84,11 @@ enum ListRules {
     // A slower read that started earlier never replaces a newer one.
     guard read == reads else { return }
     switch result {
-    case .success(let value)?: lists = value.lists; stale = false
+    case .success(let value)?:
+      if lists != value.lists { lists = value.lists }
+      if stale { stale = false }
     case .failure(let failure)?:
-      if lists == nil { error = failure.localizedDescription } else { stale = true }
+      if lists == nil { error = failure.localizedDescription } else if !stale { stale = true }
     case nil: break
     }
   }

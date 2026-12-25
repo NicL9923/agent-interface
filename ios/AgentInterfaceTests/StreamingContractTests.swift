@@ -1,3 +1,4 @@
+import os
 import XCTest
 import Foundation
 import SwiftUI
@@ -1186,6 +1187,47 @@ import UIKit
         XCTAssertEqual(AppStore.trackedPropertyNames(of: value), Set(AppStore.observedForTests.keys))
         let counted = await observedChanges(of: value) { value.notice = "Saved"; value.notice = "Saved again" }
         XCTAssertEqual(counted, ["notice": 2], "Each change counts, so a test expecting one can fail")
+    }
+
+    func testColorSchemeOnlyNotifiesWhenThemeChangesNotOnRosterActivity() async throws {
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        XCTAssertNil(value.colorScheme)
+        let activityChanges = await observedChanges(of: value) {
+            guard var next = value.bootstrap else { return }
+            next.bots[0].activity = .working
+            value.bootstrap = next
+        }
+        XCTAssertNil(activityChanges["colorScheme"], "Roster activity changes must not invalidate colorScheme readers")
+
+        let themeChanges = await observedChanges(of: value) {
+            guard var next = value.bootstrap else { return }
+            next.preferences.theme = "dark"
+            value.bootstrap = next
+        }
+        XCTAssertEqual(themeChanges["colorScheme"], 1)
+        XCTAssertEqual(value.colorScheme, .dark)
+    }
+
+    func testRefreshComputerSkipsObservationChangeOnIdenticalStatus() async throws {
+        let payload = OSAllocatedUnfairLock(initialState: #"{"available":true,"running":true,"control":{"kind":"free"}}"#)
+        let server = FakeServer { _ in .init(body: payload.withLock { $0 }) }
+        let value = AppStore(host: server.origin.absoluteString, widgetSnapshotURL: nil, hydrateBootSnapshot: false)
+        defer { value.suspend(); FakeExchange.remove(host: server.origin.host!) }
+        value.api = server.api(token: "tok-comp")
+        await value.refreshComputer()
+        XCTAssertEqual(value.computerStatus?.available, true)
+
+        let unchanged = await observedChanges(of: value) {
+            await value.refreshComputer()
+        }
+        XCTAssertNil(unchanged["computerStatus"], "Identical /computer poll must not publish")
+
+        payload.withLock { $0 = #"{"available":true,"running":false,"control":{"kind":"free"}}"# }
+        let changed = await observedChanges(of: value) {
+            await value.refreshComputer()
+        }
+        XCTAssertEqual(changed["computerStatus"], 1)
+        XCTAssertEqual(value.computerStatus?.running, false)
     }
 
     func testBackgroundPollsPauseWhileTheAppIsNotActiveAndRefreshOnceOnReturn() async throws {

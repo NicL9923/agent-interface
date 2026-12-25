@@ -34,6 +34,10 @@ extension TalkTransport {
     session = URLSession(configuration: configuration)
   }
 
+  deinit {
+    session.finishTasksAndInvalidate()
+  }
+
   static func request(secret: String, model: String, wsUrl: String? = nil, provider: String? = nil) -> URLRequest {
     let targetUrl: URL
     if let wsUrl, let explicit = URL(string: wsUrl) {
