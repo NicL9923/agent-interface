@@ -293,7 +293,7 @@ describe("UsageRepository", () => {
     });
   });
 
-  it("removes a bot's usage rows on deleteBot and store.forgetBot without affecting other bots", () => {
+  it("removes a bot's usage rows on store.forgetBot without affecting other bots", () => {
     const store = openStore();
 
     store.usage.recordTurnUsage({
@@ -305,26 +305,11 @@ describe("UsageRepository", () => {
     });
     store.usage.recordTurnUsage({
       source: "chat",
-      botId: "direct-delete",
-      inputTokens: 700,
-      outputTokens: 200,
-      recordedAt: FIXED_NOW,
-    });
-    store.usage.recordTurnUsage({
-      source: "chat",
       botId: "forget-me",
       inputTokens: 900,
       outputTokens: 300,
       recordedAt: FIXED_NOW,
     });
-
-    store.usage.deleteBot("direct-delete");
-    expect(store.usage.summarize("direct-delete", 0)).toEqual({
-      inputTokens: 0,
-      outputTokens: 0,
-      turns: 0,
-    });
-    expect(store.usage.summarize("keep-me", 0).turns).toBe(1);
 
     store.forgetBot("forget-me");
     expect(store.usage.summarize("forget-me", 0)).toEqual({

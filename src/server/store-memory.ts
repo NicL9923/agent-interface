@@ -682,14 +682,6 @@ export class MemorySkillsRepository {
     });
   }
 
-  /** Applies a pending memory proposal. Refused once its entry changed after it was proposed. */
-  approveProposal(botId: string, revisionId: string, actor: string): Revision {
-    return this.decide("memory", botId, revisionId, actor, "applied");
-  }
-  /** Applies a pending skill proposal. Refused once its skill changed after it was proposed. */
-  approveSkillProposal(botId: string, revisionId: string, actor: string): Revision {
-    return this.decide("skill", botId, revisionId, actor, "applied");
-  }
   /** Approves a memory or skill proposal, by its ID. */
   approve(botId: string, revisionId: string, actor: string): Revision {
     const target = targetOf(revisionId);

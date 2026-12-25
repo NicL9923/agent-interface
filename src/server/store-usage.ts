@@ -269,9 +269,4 @@ export class UsageRepository {
       return undefined;
     }
   }
-
-  deleteBot(botId: string): void {
-    forgetTurnUsage(this.db, botId);
-    this.db.prepare("DELETE FROM usage_cost_sessions WHERE bot_id=?").run(botId);
-  }
 }

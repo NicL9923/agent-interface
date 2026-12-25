@@ -823,7 +823,7 @@ describe("persistent session continuity", () => {
       { origin: "learning", reason: "test" },
     );
     if (proposed.status === "pending")
-      store.memory.approveProposal(bot.id, proposed.revision.id, "user:test");
+      store.memory.approve(bot.id, proposed.revision.id, "user:test");
     store.tasks.create({
       botId: bot.id,
       title: "Fix greenhouse latch",

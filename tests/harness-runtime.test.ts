@@ -881,7 +881,7 @@ describe("native harness runtime", () => {
         { origin: "learning", reason: "imported" },
       );
       if (proposal.status === "pending")
-        store.memory.approveSkillProposal(planner.id, proposal.revision.id, "user:test");
+        store.memory.approve(planner.id, proposal.revision.id, "user:test");
     }
     await runtime.setSkills(planner.id, ["zulu", "alpha"]);
     const prepare = vi.spyOn(store.db, "prepare");
@@ -1024,7 +1024,7 @@ describe("native harness runtime", () => {
       { origin: "learning", reason: "imported" },
     );
     if (memOut.status === "pending")
-      store.memory.approveProposal(planner.id, memOut.revision.id, "user:test");
+      store.memory.approve(planner.id, memOut.revision.id, "user:test");
     const skillOut = store.memory.proposeSkillEdit(
       planner.id,
       {
@@ -1037,7 +1037,7 @@ describe("native harness runtime", () => {
       { origin: "learning", reason: "imported" },
     );
     if (skillOut.status === "pending")
-      store.memory.approveSkillProposal(planner.id, skillOut.revision.id, "user:test");
+      store.memory.approve(planner.id, skillOut.revision.id, "user:test");
     const sent = await runtime.submit(submission(planner.id, "with-memory", "hi"));
     await nextSession(codex, sent.runId);
     expect(codex.opened.at(-1)?.spec.systemPrompt).toContain("Nicolas prefers concise updates.");

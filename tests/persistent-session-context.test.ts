@@ -387,8 +387,7 @@ describe("Phase 2: frozen system prefix & per-turn delta context", () => {
       { op: "add", kind: "user", key: "nic.coffee", content: "Nic takes coffee black." },
       { origin: "learning", reason: "test" },
     );
-    if (memOut.status === "pending")
-      store.memory.approveProposal(bot.id, memOut.revision.id, "user:test");
+    if (memOut.status === "pending") store.memory.approve(bot.id, memOut.revision.id, "user:test");
     store.tasks.create({
       botId: bot.id,
       title: "Order fence posts",
@@ -832,8 +831,7 @@ describe("Phase 4: recall memory MCP tools & automated memory consolidation", ()
         { op: "add", kind: "user", key, content },
         { origin: "learning", reason: "seed" },
       );
-      if (out.status === "pending")
-        store.memory.approveProposal(bot.id, out.revision.id, "user:test");
+      if (out.status === "pending") store.memory.approve(bot.id, out.revision.id, "user:test");
     }
 
     codex.onOpen = (spec) => {

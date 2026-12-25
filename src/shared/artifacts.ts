@@ -364,24 +364,6 @@ export function finishReplyArtifacts(state: ReplyArtifactsState): Map<string, Ar
   return new Map(state.result).set(state.reply, chips);
 }
 
-/**
- * The chips for a loaded window of a conversation, attributed exactly as the panel lists the same
- * files. A window that starts after the beginning needs the file-bearing messages before it
- * (`earlier`): until they are known it has no chips, since a file there may be the person's or an
- * earlier turn's.
- */
-export function windowReplyArtifacts(
-  window: { messages: Message[]; files: FileRef[]; earlier?: number; earlierFiles?: number },
-  earlier?: EarlierFiles["messages"],
-): Map<string, Artifact[]> {
-  if (unknownEarlierFiles(window, earlier)) return new Map();
-  const older = earlier ?? [];
-  return replyArtifacts(
-    window.messages,
-    conversationArtifacts(window.messages, older, window.files),
-    older,
-  );
-}
 /** The window starts after the beginning and the file-bearing messages before it are not known yet. */
 export const unknownEarlierFiles = (
   window: { earlier?: number; earlierFiles?: number },

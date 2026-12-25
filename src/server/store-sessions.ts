@@ -80,7 +80,7 @@ function parseRunIds(text: string | null | undefined): string[] {
   }
 }
 
-const summaryKey = (botId: string) => `summary-checked:${botId}`;
+export const summaryCheckedKey = (botId: string) => `summary-checked:${botId}`;
 const summaryHash = (markdown: string) => createHash("sha256").update(markdown).digest("hex");
 
 function toSummary(row: SummaryRow): SessionCheckpointSummary {
@@ -199,7 +199,7 @@ export class SessionStateRepository {
     const rows = this.db.prepare("SELECT * FROM bot_session_summaries").all() as SummaryRow[];
     const checked = this.db.prepare("SELECT value FROM metadata WHERE key=?");
     return rows.map(toSummary).flatMap(({ botId, summaryMarkdown }) => {
-      const row = checked.get(summaryKey(botId)) as { value: string } | undefined;
+      const row = checked.get(summaryCheckedKey(botId)) as { value: string } | undefined;
       return row?.value === summaryHash(summaryMarkdown) ? [] : [botId];
     });
   }
@@ -209,7 +209,7 @@ export class SessionStateRepository {
       .prepare(
         "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
       )
-      .run(summaryKey(botId), summaryHash(summaryMarkdown));
+      .run(summaryCheckedKey(botId), summaryHash(summaryMarkdown));
   }
 
   saveSummary(
@@ -247,7 +247,10 @@ export class SessionStateRepository {
   }
 
   clearSummary(botId: string): void {
-    this.db.prepare("DELETE FROM bot_session_summaries WHERE bot_id=?").run(botId);
+    this.database.transaction(() => {
+      this.db.prepare("DELETE FROM bot_session_summaries WHERE bot_id=?").run(botId);
+      this.db.prepare("DELETE FROM metadata WHERE key=?").run(summaryCheckedKey(botId));
+    });
   }
 
   maintenanceCursors(botId: string): MaintenanceCursors | undefined {
@@ -274,11 +277,5 @@ export class SessionStateRepository {
         cursors.learningFailures,
         cursors.checkpointFailures,
       );
-  }
-
-  forgetBot(botId: string): void {
-    this.db.prepare("DELETE FROM bot_maintenance_cursors WHERE bot_id=?").run(botId);
-    this.db.prepare("DELETE FROM bot_harness_sessions WHERE bot_id=?").run(botId);
-    this.db.prepare("DELETE FROM bot_session_summaries WHERE bot_id=?").run(botId);
   }
 }

@@ -331,8 +331,4 @@ export class TaskRepository {
     )
       throw staleTask();
   }
-
-  forgetBot(botId: string) {
-    this.db.prepare("DELETE FROM native_tasks WHERE bot_id=?").run(botId);
-  }
 }

@@ -80,8 +80,4 @@ export class ChannelRepository {
     ) as ChannelRow[];
     return rows.map(toChannel);
   }
-
-  forgetBot(botId: string) {
-    this.db.prepare("DELETE FROM bot_channels WHERE bot_id=? OR parent_bot_id=?").run(botId, botId);
-  }
 }

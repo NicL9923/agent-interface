@@ -397,4 +397,26 @@ describe("retention pruning and bounded routine runs", () => {
     );
     expect(store.nativeRoutines.getRun("b1", routine.id, "run-119")?.outputText).toBe(longOutput);
   });
+
+  it("clears the summary-checked metadata marker on clearSummary and store.forgetBot", () => {
+    const store = createStore();
+    store.sessions.saveSummary("cleared", 5, "Checkpoint A");
+    store.sessions.saveSummary("gone", 5, "Checkpoint B");
+    store.sessions.saveSummary("kept", 5, "Checkpoint C");
+
+    const marker = (botId: string) =>
+      store.db.prepare("SELECT value FROM metadata WHERE key=?").get(`summary-checked:${botId}`);
+
+    expect(marker("cleared")).toBeDefined();
+    expect(marker("gone")).toBeDefined();
+    expect(marker("kept")).toBeDefined();
+
+    store.sessions.clearSummary("cleared");
+    expect(marker("cleared")).toBeUndefined();
+    expect(marker("kept")).toBeDefined();
+
+    store.forgetBot("gone");
+    expect(marker("gone")).toBeUndefined();
+    expect(marker("kept")).toBeDefined();
+  });
 });
