@@ -31,24 +31,29 @@ describe("workflows", () => {
   describe("the required summary", () => {
     const checks = workflow("checks.yml");
     const run = checks.slice(checks.indexOf("        run: |\n", checks.indexOf("\n  required:\n")));
-    const passes = (changed: Record<string, string>, results: Record<string, string>) => {
-      const script = run
-        .replace("        run: |\n", "")
-        .replace(/^ {10}/gm, "")
-        .replace(
-          /\$\{\{ needs\.([\w-]+)\.result \}\}/g,
-          (_, job: string) => results[job] ?? "success",
-        );
-      expect(script).not.toContain("${{");
-      try {
-        execFileSync("bash", ["-c", script], {
-          env: { PATH: process.env.PATH, ...changed },
-          stdio: "pipe",
-        });
-        return true;
-      } catch {
-        return false;
-      }
+    const body = run.replace("        run: |\n", "").replace(/^ {10}/gm, "");
+    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    const passes = (cases: readonly [Record<string, string>, Record<string, string>][]) => {
+      const script = cases
+        .map(([changed, results]) => {
+          const rendered = body.replace(
+            /\$\{\{ needs\.([\w-]+)\.result \}\}/g,
+            (_, job: string) => results[job] ?? "success",
+          );
+          expect(rendered).not.toContain("${{");
+          const exports = Object.entries(changed)
+            .map(([key, value]) => `export ${key}=${quote(value)}`)
+            .join("; ");
+          return `( ${exports}\n${rendered}\n) >/dev/null 2>&1; echo $?`;
+        })
+        .join("\n");
+      return execFileSync("bash", ["-c", script], {
+        env: { PATH: process.env.PATH },
+        encoding: "utf8",
+      })
+        .trim()
+        .split("\n")
+        .map((code) => code === "0");
     };
     const all = { APP: "true", IOS: "true", MAC: "true" };
 
@@ -65,29 +70,39 @@ describe("workflows", () => {
     });
 
     it("passes when all pass, or when a job the change does not need is skipped", () => {
-      expect(passes(all, {})).toBe(true);
       expect(
-        passes({ APP: "true", IOS: "false", MAC: "false" }, { ios: "skipped", mac: "skipped" }),
-      ).toBe(true);
+        passes([
+          [all, {}],
+          [
+            { APP: "true", IOS: "false", MAC: "false" },
+            { ios: "skipped", mac: "skipped" },
+          ],
+        ]),
+      ).toEqual([true, true]);
     });
 
-    it.each(["failure", "cancelled", "skipped", ""])(
-      "fails when a needed job ends as %j",
-      (result) => {
-        for (const job of ["changes", "application", "bun", "browser", "ios", "mac"])
-          expect(passes(all, { [job]: result }), job).toBe(false);
-      },
-    );
+    it("fails when a needed job ends as failure, cancelled, skipped, or empty", () => {
+      const jobs = ["changes", "application", "bun", "browser", "ios", "mac"] as const;
+      const bad = ["failure", "cancelled", "skipped", ""] as const;
+      const rows = bad.flatMap((result) => jobs.map((job) => [job, result] as const));
+      const outcomes = passes(rows.map(([job, result]) => [all, { [job]: result }]));
+      expect(rows.map(([job, result], index) => [job, result, outcomes[index]])).toEqual(
+        rows.map(([job, result]) => [job, result, false]),
+      );
+    });
 
     it("fails when an unneeded job ran and failed, or the areas are unknown", () => {
-      expect(passes({ ...all, IOS: "false" }, { ios: "failure" })).toBe(false);
       const skipped = { bun: "skipped", browser: "skipped", ios: "skipped", mac: "skipped" };
-      expect(passes({ APP: "false", IOS: "false", MAC: "false" }, skipped)).toBe(true);
-      for (const area of ["APP", "IOS", "MAC"])
-        expect(
-          passes({ APP: "false", IOS: "false", MAC: "false", [area]: "" }, skipped),
-          area,
-        ).toBe(false);
+      const areas = ["APP", "IOS", "MAC"] as const;
+      const outcomes = passes([
+        [{ ...all, IOS: "false" }, { ios: "failure" }],
+        [{ APP: "false", IOS: "false", MAC: "false" }, skipped],
+        ...areas.map((area): [Record<string, string>, Record<string, string>] => [
+          { APP: "false", IOS: "false", MAC: "false", [area]: "" },
+          skipped,
+        ]),
+      ]);
+      expect(outcomes).toEqual([false, true, false, false, false]);
     });
   });
 
