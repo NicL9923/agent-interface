@@ -118,8 +118,11 @@ interface DeliveryTarget {
   /** The installation behind it, when its client named one. Only such targets can be in use. */
   deviceId?: string;
   deliver(): Promise<void>;
-  /** Whether the recipient still holds this endpoint. A browser's moves to another member who signs in there. */
-  held?(): boolean;
+  /**
+   * Whether the recipient still holds this endpoint, read again when its turn comes: a browser or
+   * phone moves to another member who signs in there, and one that signed out holds nothing.
+   */
+  held(): boolean;
   /** Whether the push service says this endpoint is gone for good. */
   dead(error: unknown): boolean;
   drop(): void;
@@ -520,6 +523,10 @@ export class BackgroundWorker {
         ...devices.map((device): DeliveryTarget => ({
           endpoint: `apns:${device.environment}:${device.token}`,
           deviceId: device.deviceId,
+          held: () =>
+            this.store.devices
+              .nativeDevices(item.user_id, device.environment)
+              .some((now) => now.deviceId === device.deviceId && now.token === device.token),
           deliver: async () => {
             await this.sendApns!(device, accountPayload);
           },
@@ -550,8 +557,8 @@ export class BackgroundWorker {
           revoked = true;
           return "revoked";
         }
-        // Another member took this browser's endpoint since the subscriptions were read: nothing of this one goes there.
-        if (target.held && !target.held()) {
+        // The recipient lost this endpoint since the targets were read: nothing of theirs goes there.
+        if (!target.held()) {
           for (const row of item.items)
             this.store.notifications.markDelivered(row.id, deadEndpoint(target.endpoint));
           return "dead";
@@ -587,7 +594,8 @@ export class BackgroundWorker {
         if (
           marked(target.endpoint) ||
           marked(skippedEndpoint(target.endpoint)) ||
-          marked(deadEndpoint(target.endpoint))
+          marked(deadEndpoint(target.endpoint)) ||
+          !target.held()
         )
           return;
         try {

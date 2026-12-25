@@ -256,6 +256,16 @@ export class DeviceRepository {
         }
       : undefined;
   }
+  /** Whether this registration still stands, read again just before an update is sent to it. */
+  holdsLiveActivity({
+    userId,
+    deviceId,
+    token,
+  }: Pick<LiveActivityRegistration, "userId" | "deviceId" | "token">) {
+    return !!this.db
+      .prepare("SELECT 1 FROM live_activities WHERE user_id=? AND device_id=? AND token=?")
+      .get(userId, deviceId, token);
+  }
   /** Returns whether that activity was still registered. */
   removeLiveActivity(userId: string, rawDeviceId: string, token: string) {
     const deviceId = normalizeDeviceId(rawDeviceId);
