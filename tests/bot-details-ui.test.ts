@@ -277,3 +277,48 @@ it("waits until blur or Enter to save Morning brief time, restores on Escape or 
   expect(onMorningBrief).toHaveBeenCalledTimes(1);
   expect(onMorningBrief).toHaveBeenCalledWith({ enabled: true, timeOfDay: "06:15" });
 });
+
+it("toggles Morning brief on and off", async () => {
+  const onMorningBrief = vi.fn(async () => props.boot.preferences);
+  const bot = { ...props.bot, shared: false, ownerId: "one" };
+  const withBrief = (enabled: boolean) => {
+    props = {
+      ...props,
+      bot,
+      boot: {
+        ...props.boot,
+        bots: [bot],
+        capabilities: { routines: { supported: true } } as Bootstrap["capabilities"],
+        preferences: {
+          ...props.boot.preferences,
+          mainBotId: "ranch",
+          morningBrief: {
+            enabled,
+            timeOfDay: "07:00",
+            timezone: "America/Chicago",
+            allowUnattendedActions: false,
+          },
+        },
+      },
+      applyPreferences: vi.fn(),
+      onCheckIns: vi.fn(),
+      onMorningBrief,
+    };
+  };
+  const briefSwitch = () =>
+    Array.from(container.querySelectorAll("label"))
+      .find((label) => label.textContent?.includes("Morning brief"))!
+      .querySelector<HTMLInputElement>('[role="switch"]')!;
+
+  withBrief(false);
+  await render();
+  expect(briefSwitch().checked).toBe(false);
+  await act(async () => briefSwitch().click());
+  expect(onMorningBrief).toHaveBeenLastCalledWith({ enabled: true });
+
+  withBrief(true);
+  await render();
+  expect(briefSwitch().checked).toBe(true);
+  await act(async () => briefSwitch().click());
+  expect(onMorningBrief).toHaveBeenLastCalledWith({ enabled: false });
+});

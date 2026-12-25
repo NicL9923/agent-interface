@@ -9,7 +9,6 @@ import { OutputsPanel } from "../src/components/OutputsPanel";
 import { BrainDumpDialog } from "../src/components/BrainDumpDialog";
 import { ChannelCreateDialog } from "../src/components/ChannelCreateDialog";
 import type { ReminderList } from "../src/shared/reminders";
-import { BotDetails } from "../src/app/BotDetails";
 import type { TodayOverview } from "../src/shared/experience";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
 import {
@@ -881,7 +880,7 @@ it("checks the same Brain dump receipt after reopening without asking twice", as
   expect(onSubmitted).toHaveBeenCalledWith("sage");
 });
 
-it("creates a topic channel from ChannelCreateDialog and toggles Morning Brief in BotDetails", async () => {
+it("creates a topic channel and opens it", async () => {
   vi.mocked(write).mockResolvedValue({
     channel: { botId: "finances", name: "#Finances" },
     bot: { id: "finances", name: "#Finances" },
@@ -902,25 +901,6 @@ it("creates a topic channel from ChannelCreateDialog and toggles Morning Brief i
     topic: "Finances",
   });
   expect(onCreated).toHaveBeenCalledWith("finances");
-
-  const onMorningBrief = vi.fn().mockResolvedValue(bootstrap.preferences);
-  await render(
-    createElement(BotDetails, {
-      boot: bootstrap,
-      bot: mainBot,
-      avatarState: "idle",
-      conversation: null,
-      connectionLost: false,
-      editPreferences: vi.fn(),
-      applyPreferences: vi.fn(),
-      onCheckIns: vi.fn(),
-      onMorningBrief,
-      onSettings: vi.fn(),
-      onFind: vi.fn(),
-      onClose: vi.fn(),
-    }),
-  );
-  expect(container.textContent).toContain("Morning brief");
 });
 
 it("reuses the same requestId when retrying a failed channel create and replaces it on edit", async () => {
