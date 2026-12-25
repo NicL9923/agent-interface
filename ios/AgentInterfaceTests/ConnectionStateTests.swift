@@ -461,6 +461,18 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertFalse(value.connectionShown); XCTAssertTrue(value.chatOutage.pending)
   }
 
+  /// Nothing reconnects without the person, so the sign-in prompt stands alone, and ending the notice is not good news.
+  func testAnExpiredSignInEndsTheReconnectingNoticeWithoutSayingItIsBack() async throws {
+    let value = try store()
+    value.readFailedFor = "ranch"
+    try await move(to: 3_000, value)
+    XCTAssertTrue(value.connectionCardShown)
+    value.sessionExpired = true
+    XCTAssertFalse(value.connectionCardShown, "Reconnecting would promise what only a sign-in can do")
+    XCTAssertEqual(said, ["Reconnecting…"])
+    XCTAssertEqual(value.assistantName("ranch"), value.bootstrap?.bots.first?.name)
+  }
+
   func testAChatThatComesBackSaysSoAndItsNoticeStaysOutItsSecond() async throws {
     let value = try store()
     value.readFailedFor = "ranch"

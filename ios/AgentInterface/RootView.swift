@@ -823,7 +823,7 @@ struct BotListView: View {
     } label: {
       AccountAvatar(member: store.bootstrap?.user, size: 40)
         .overlay(alignment: .bottomTrailing) {
-          Circle().fill(HomeConnectionStatus.of(lost: lost, offline: offlineShown).color)
+          Circle().fill(HomeConnectionStatus.of(lost: lost, offline: offlineShown, signedOut: store.sessionExpired).color)
             .frame(width: 10, height: 10).overlay(Circle().stroke(homeBackground, lineWidth: 2))
         }.contentShape(Circle())
     }.buttonStyle(.plain).accessibilityLabel("Account menu").accessibilityIdentifier("openSettings")
@@ -857,7 +857,7 @@ struct BotListView: View {
       HStack(spacing: 7) {
         SyncSpinner(spinning: !offlineShown)
         Text(offlineShown ? "Offline" : "Reconnecting").font(.subheadline).foregroundStyle(Palette.muted)
-      }.fixedSize()
+      }.fixedSize().frame(minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityIdentifier("homeSync")
       .accessibilityHint("Loaded conversations and drafts are kept. Tap to reconnect now.")
   }

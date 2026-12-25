@@ -104,6 +104,7 @@ import XCTest
     app.buttons["profileFind"].tap()
     let find = app.textFields["findConversation"]
     XCTAssertTrue(find.waitForExistence(timeout: 5)); find.typeWhenFocused("household assistant")
+    XCTAssertEqual(find.label, "Find in chat", "VoiceOver names the field once it holds text too")
     XCTAssertTrue(app.staticTexts["1 of 1"].waitForExistence(timeout: 5))
     try capture("daily-find", of: app)
     app.buttons["Close find"].tap()

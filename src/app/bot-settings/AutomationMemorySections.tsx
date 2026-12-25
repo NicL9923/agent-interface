@@ -66,6 +66,7 @@ export function MemoryLearningSection({
         <MemoryPanel
           key={existing.id}
           botId={existing.id}
+          name={existing.name}
           onDirtyChange={onDirtyChange}
           onSavingChange={onSavingChange}
         />

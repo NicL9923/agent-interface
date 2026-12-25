@@ -93,6 +93,7 @@ import XCTest
     XCTAssertEqual(HomeConnectionStatus.of(lost: true, offline: false), .reconnecting)
     XCTAssertEqual(HomeConnectionStatus.of(lost: true, offline: true), .offline)
     XCTAssertNotEqual(HomeConnectionStatus.offline.color, HomeConnectionStatus.reconnecting.color)
+    XCTAssertNotEqual(HomeConnectionStatus.of(lost: false, offline: false, signedOut: true).color, HomeConnectionStatus.connected.color)
   }
   // MARK: Home sections and following, from the assistant card
   private func sections(_ pairs: (String, [String])...) -> Preferences {

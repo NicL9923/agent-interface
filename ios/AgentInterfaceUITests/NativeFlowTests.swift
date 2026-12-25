@@ -231,15 +231,16 @@ import XCTest
     XCTAssertEqual(app.buttons["sendMessage"].label, "Stop response")
     // The live row beside the working avatar names the current tool and the latest reasoning line.
     XCTAssertTrue(app.staticTexts["liveReceipt"].waitForExistence(timeout: 5))
-    XCTAssertEqual(app.staticTexts["liveReceipt"].label, "Action in progress · web_search")
+    XCTAssertEqual(app.staticTexts["liveReceipt"].label, "Action in progress · Web search")
     XCTAssertTrue(app.staticTexts["liveReasoning"].exists)
     let work = app.buttons["turnWork"]
     XCTAssertTrue(work.waitForExistence(timeout: 5)); XCTAssertTrue(work.label.hasPrefix("Working"), work.label)
+    assertTouchHeight(work, "The folded work row")
     work.tapWhenReady()
     app.buttons["Reasoning"].tapWhenReady()
     XCTAssertTrue(app.staticTexts["Fixture exposed reasoning: current weather needs a fresh forecast."].waitForExistence(timeout: 5))
     app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Tool calls")).firstMatch.tapWhenReady()
-    app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "web_search")).firstMatch.tapWhenReady()
+    app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Web search")).firstMatch.tapWhenReady()
     XCTAssertTrue(app.staticTexts["{\"query\":\"Texas ranch weather forecast\"}"].waitForExistence(timeout: 5))
     attach("Fixture native live activity and exposed tool details", of: app)
   }

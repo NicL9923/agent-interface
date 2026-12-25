@@ -618,8 +618,10 @@ struct TranscriptDisclosureStyle: DisclosureGroupStyle {
             Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Palette.secondaryText)
               .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0)).accessibilityHidden(true)
             configuration.label.frame(maxWidth: .infinity, alignment: .leading)
-          }.padding(.vertical, 4).contentShape(Rectangle())
+          }.padding(.vertical, 13).contentShape(Rectangle())
         }.buttonStyle(.plain)
+          // The row takes a tap on 44 points and lies in the text as if it were 26.
+          .padding(.vertical, -9)
           .accessibilityIdentifier(identifier ?? "")
           .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
           .accessibilityHint(configuration.isExpanded ? "Hides the details" : "Shows the details")

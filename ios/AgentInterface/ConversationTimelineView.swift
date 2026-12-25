@@ -393,8 +393,9 @@ extension ConversationView {
     return Button { jumpToLatest(proxy) } label: {
       Label(label, systemImage: "arrow.down").font(.subheadline).padding(.horizontal, 16).padding(.vertical, 10)
         .glassSurface(Capsule(), interactive: true)
+        .padding(.vertical, 3).contentShape(Rectangle())
     }.accessibilityLabel(scroll.unseen == 0 ? label : label + ", jump to latest")
-      .accessibilityIdentifier("jumpToLatest").padding(12).transition(.opacity)
+      .accessibilityIdentifier("jumpToLatest").padding(.horizontal, 12).padding(.vertical, 9).transition(.opacity)
   }
 
   /// Content grew or the reader scrolled. Growth keeps a follower at the end; a scroll decides

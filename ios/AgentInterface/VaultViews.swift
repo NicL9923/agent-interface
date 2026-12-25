@@ -296,7 +296,7 @@ struct VaultView: View {
       if let notice { Section { Text(notice).foregroundStyle(Palette.accent) } }
       if let catalog {
         Section {
-          Text("Assistant: \(catalog.profile)").font(.subheadline.bold())
+          Text("Assistant: \(store.assistantName(catalog.profile))").font(.subheadline.bold())
           Text(catalog.notice).font(.footnote).foregroundStyle(Palette.secondaryText)
           Text("Usernames, site details, and secret names are visible metadata. Passwords and secret values are encrypted in WildBots outside chat.").font(.footnote).foregroundStyle(Palette.secondaryText)
         }

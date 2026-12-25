@@ -91,7 +91,7 @@ struct MemoryDrawer: View {
           Text("Review and correct the facts saved for this assistant.").font(.subheadline).foregroundStyle(Palette.muted)
           if let value {
             VStack(alignment: .leading, spacing: 6) {
-              Text("Assistant: \(value.profile)").font(.subheadline.weight(.semibold))
+              Text("Assistant: \(store.assistantName(value.profile))").font(.subheadline.weight(.semibold))
               Text("Changes apply at the next safe turn boundary. Chat history stays unchanged.")
               Text("Anyone with access to this assistant can reach its memory.")
             }.font(.footnote).foregroundStyle(Palette.muted)

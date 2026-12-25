@@ -550,6 +550,22 @@ import XCTest
     XCTAssertTrue(app.buttons["jumpToLatest"].exists, "The way back to the sent message stays offered")
   }
 
+  /// Someone who changes the text size after scrolling a chat still sees the chat, not an empty stretch below its
+  /// last message. The audit makes the text large and then normal again, as Control Center does.
+  func testAScrolledChatStaysOnScreenAsTheTextSizeChanges() throws {
+    let app = launch(["LONG_HISTORY": "1"])
+    let last = app.staticTexts["Fixture answer 60."]
+    XCTAssertTrue(last.waitForExistence(timeout: 15))
+    let transcript = app.scrollViews["conversationTranscript"]
+    transcript.swipeDown(velocity: .slow)
+    transcript.swipeUp()
+    try app.performAccessibilityAudit(for: .dynamicType) { _ in true }
+    let answers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Fixture answer'"))
+    XCTAssertTrue(waitFor { answers.allElementsBoundByIndex.contains { $0.hasFrame && transcript.frame.intersects($0.frame) } },
+      "The chat is blank: \(transcript.debugDescription)")
+    try capture("text-size-changed", of: app)
+  }
+
   /// A chat shorter than the screen that the reader pulled down follows a reply that grows past the
   /// screen, as the web does at the true end: the reply's last line shows above the message box, with
   /// no "new message" pill.

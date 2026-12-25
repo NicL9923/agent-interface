@@ -157,7 +157,7 @@ extension BotSettingsView {
         .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 10))
         .modifier(EnabledPrimaryMenuLabel())
     }.accessibilityIdentifier("avatarPreviewState")
-      .accessibilityLabel("Preview state").accessibilityValue(previewState.label)
+      .accessibilityLabel("Preview: \(previewState.label)")
       .disabled(portraitMissing)
       .accessibilityHint("Preview only. Real activity comes from the server.")
   }

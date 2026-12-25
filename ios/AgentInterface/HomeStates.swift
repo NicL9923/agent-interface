@@ -2,18 +2,23 @@ import SwiftUI
 
 /// What the home screen's account dot shows, like the web's `home-status-*` classes.
 enum HomeConnectionStatus: Equatable {
-  case connected, reconnecting, offline
-  static func of(lost: Bool, offline: Bool) -> HomeConnectionStatus { lost ? (offline ? .offline : .reconnecting) : .connected }
+  case connected, reconnecting, offline, signedOut
+  static func of(lost: Bool, offline: Bool, signedOut: Bool = false) -> HomeConnectionStatus {
+    if signedOut { return .signedOut }
+    return lost ? (offline ? .offline : .reconnecting) : .connected
+  }
   var color: Color {
     switch self {
     case .connected: Palette.accent
-    case .reconnecting: Palette.attention
+    case .reconnecting, .signedOut: Palette.attention
     case .offline: Palette.muted
     }
   }
 }
 
 extension AppStore {
+  /// The name people gave an assistant, from the id that memory and the vault know it by.
+  func assistantName(_ id: String) -> String { bootstrap?.bots.first { $0.id == id }?.name ?? id }
   /// A saved sign-in whose first household read has not finished: the web's "Connecting to your household" screen.
   var connectingToHousehold: Bool { api?.token != nil && bootstrap == nil && !sessionExpired }
   /// The web's `connectionLost`: the app cannot be reached, its runtime is not connected, or the device is offline.

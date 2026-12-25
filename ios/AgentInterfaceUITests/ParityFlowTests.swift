@@ -217,10 +217,10 @@ import UIKit
     XCTAssertEqual(app.staticTexts.matching(identifier: "Fixture single visible reply").count, 1)
     XCTAssertFalse(app.staticTexts["Fixture tool result"].exists)
     XCTAssertTrue(app.buttons["Fixture output.txt"].exists)
-    XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "fixture_file_tool")).firstMatch.exists)
+    XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Fixture file tool")).firstMatch.exists)
     app.buttons["turnWork"].tapWhenReady()
     app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Tool calls")).firstMatch.tapWhenReady()
-    app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "fixture_search")).firstMatch.tapWhenReady()
+    app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Fixture search")).firstMatch.tapWhenReady()
     XCTAssertTrue(app.staticTexts["Fixture tool result"].waitForExistence(timeout: 5))
     XCTAssertEqual(app.staticTexts.matching(identifier: "Fixture single visible reply").count, 1)
   }
@@ -231,10 +231,10 @@ import UIKit
       let tools = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Tool calls")).firstMatch
       XCTAssertTrue(tools.waitForExistence(timeout: 10)); tools.tap()
       XCTAssertLessThan(tools.frame.minY, app.staticTexts["Fixture final answer follows the tool results."].frame.minY)
-      app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "fixture_short")).firstMatch.tapWhenReady()
+      app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Fixture short")).firstMatch.tapWhenReady()
       let short = app.staticTexts["Short fixture tool result"]
       XCTAssertTrue(short.waitForExistence(timeout: 5))
-      let long = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "fixture_long")).firstMatch
+      let long = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Fixture long")).firstMatch
       XCTAssertLessThan(long.frame.minY - short.frame.maxY, 100, "Short output must not reserve a full-height empty box")
       long.tap()
       attach("Before scrolling \(presentation) tool output", of: app)

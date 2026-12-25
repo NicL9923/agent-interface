@@ -32,6 +32,8 @@ extension AppStore {
     let onScreen = followedBotId
     chat.update(down: onScreen != nil && readFailedFor == onScreen, scope: onScreen ?? "", at: now)
     chat.advance(to: now)
+    // Nothing reconnects until the person signs in again, and that prompt says so.
+    if sessionExpired { app.drop(); chat.drop() }
     if app != appOutage { appOutage = app }
     if chat != chatOutage { chatOutage = chat }
     scheduleOutageTimer()

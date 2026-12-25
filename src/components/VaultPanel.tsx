@@ -35,7 +35,15 @@ type VaultMode =
 
 type ReturnFocus = () => HTMLButtonElement | null;
 
-export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPersonal?: boolean }) {
+export function VaultPanel({
+  botId,
+  name,
+  isPersonal = false,
+}: {
+  botId: string;
+  name: string;
+  isPersonal?: boolean;
+}) {
   const addButton = useRef<HTMLButtonElement>(null);
   const addSecretButton = useRef<HTMLButtonElement>(null);
   const reloadButton = useRef<HTMLButtonElement>(null);
@@ -267,7 +275,7 @@ export function VaultPanel({ botId, isPersonal = false }: { botId: string; isPer
           </p>
           {vault && (
             <p className="capability-note">
-              <strong>Assistant: {vault.profile}.</strong> {vault.notice}
+              <strong>Assistant: {name}.</strong> {vault.notice}
             </p>
           )}
           {loading && <p role="status">Loading WildBots vault...</p>}
