@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { request } from "../client-api";
+import { CHANNEL_DESCRIPTION_MAX, CHANNEL_TOPIC_MAX } from "../shared/channels";
 import type { Bot } from "../shared/types";
 import { Icon } from "./Icon";
 import { Button } from "./ui/button";
@@ -70,7 +71,7 @@ export function ChannelCreateDialog({
           <span>Topic</span>
           <Input
             id={topicId}
-            maxLength={60}
+            maxLength={CHANNEL_TOPIC_MAX}
             placeholder="Finances, House Reno, Summer Trip…"
             value={topic}
             onChange={(event) => setTopic(event.target.value)}
@@ -80,7 +81,7 @@ export function ChannelCreateDialog({
           <span>Focus (optional)</span>
           <Textarea
             rows={3}
-            maxLength={400}
+            maxLength={CHANNEL_DESCRIPTION_MAX}
             placeholder="What should stay organized in this channel?"
             value={description}
             onChange={(event) => setDescription(event.target.value)}

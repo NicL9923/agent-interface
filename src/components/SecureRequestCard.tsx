@@ -1,7 +1,7 @@
 import { useEffect, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request as apiRequest } from "../client-api";
 import type { ExplicitLoginRequest, SecureRequest, SecureRequestAnswer } from "../shared/vault";
-import { secureRequester } from "../shared/vault";
+import { secureRequester, VAULT_LIMITS } from "../shared/vault";
 import { cn } from "../lib/utils";
 import { FormMessage } from "./ui/form-message";
 import { attentionAnchor } from "../app/transcript-logic";
@@ -284,7 +284,7 @@ function SecureRequestCardInner({
                   Username, email or phone
                   <input
                     required
-                    maxLength={1000}
+                    maxLength={VAULT_LIMITS.identifier}
                     autoComplete="off"
                     autoCorrect="off"
                     autoCapitalize="off"
@@ -305,7 +305,7 @@ function SecureRequestCardInner({
                   autoCorrect="off"
                   autoCapitalize="off"
                   spellCheck={false}
-                  maxLength={4096}
+                  maxLength={VAULT_LIMITS.password}
                   value={secret}
                   placeholder={sending && !sending.cancel ? MASK : undefined}
                   readOnly={!!sending}

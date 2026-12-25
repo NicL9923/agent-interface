@@ -1,4 +1,5 @@
 import type { FormEvent, ReactNode } from "react";
+import { BOT_LIMITS } from "../../shared/limits";
 import type { Avatar as AvatarConfig, Bootstrap } from "../../shared/types";
 import type { BotForm } from "../harness";
 import { Avatar } from "../../components/Avatar";
@@ -56,7 +57,7 @@ export function CreateBotLookStep({
         Name
         <Input
           id="create-name"
-          maxLength={100}
+          maxLength={BOT_LIMITS.name}
           autoComplete="off"
           placeholder="Like Ranch hand or Homework helper"
           value={form.name}

@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { MAX_MESSAGE_TEXT, type ApiBody } from "../shared/api.js";
+import type { ApiBody } from "../shared/api.js";
 import { routineRoomId } from "../shared/collaboration.js";
+import { ROUTINE_LIMITS } from "../shared/limits.js";
 import type { RequireCapability, Routine, Runtime } from "../shared/types.js";
 import { assertScriptRoutineAllowed } from "./admin-gate.js";
 import { apiRoute } from "./api-route.js";
@@ -66,18 +67,28 @@ export function installRoutineRoutes(
   });
   const routineSchema = z.object({
     botId: id,
-    name: z.string().min(1).max(100),
-    prompt: z.string().max(MAX_MESSAGE_TEXT),
-    schedule: z.string().min(1).max(500),
+    name: z.string().min(1).max(ROUTINE_LIMITS.name),
+    prompt: z.string().max(ROUTINE_LIMITS.prompt),
+    schedule: z.string().min(1).max(ROUTINE_LIMITS.schedule),
     enabled: z.boolean(),
-    recipientIds: z.array(id).max(20),
-    roomIds: z.array(z.string().max(200).regex(routineRoomId)).max(10).optional(),
-    skills: z.array(z.string().trim().min(1).max(500)).max(100).optional(),
-    model: z.string().trim().max(500).nullable().optional(),
-    provider: z.string().trim().max(200).nullable().optional(),
-    script: z.string().trim().max(2000).nullable().optional(),
+    recipientIds: z.array(id).max(ROUTINE_LIMITS.recipients),
+    roomIds: z
+      .array(z.string().max(ROUTINE_LIMITS.roomId).regex(routineRoomId))
+      .max(ROUTINE_LIMITS.rooms)
+      .optional(),
+    skills: z
+      .array(z.string().trim().min(1).max(ROUTINE_LIMITS.skill))
+      .max(ROUTINE_LIMITS.skills)
+      .optional(),
+    model: z.string().trim().max(ROUTINE_LIMITS.model).nullable().optional(),
+    provider: z.string().trim().max(ROUTINE_LIMITS.provider).nullable().optional(),
+    script: z.string().trim().max(ROUTINE_LIMITS.script).nullable().optional(),
     noAgent: z.boolean().optional(),
-    contextFrom: z.array(z.string().trim().min(1).max(200)).max(100).nullable().optional(),
+    contextFrom: z
+      .array(z.string().trim().min(1).max(ROUTINE_LIMITS.contextFromItem))
+      .max(ROUTINE_LIMITS.contextFrom)
+      .nullable()
+      .optional(),
     timezone: ianaTimezone.nullable().optional(),
     quietHours: quietHoursSchema.nullable().optional(),
     missedPolicy: z.enum(["skip", "run_once"]).nullable().optional(),

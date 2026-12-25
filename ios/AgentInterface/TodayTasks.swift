@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// The web's src/shared/tasks.ts field limits.
+enum TaskLimits {
+  static let titleMax = 200
+  static let notesMax = 10_000
+  static let feedbackMax = 4_000
+}
+
 struct TodayNativeTask: Decodable, Identifiable, Equatable {
   var id: String
   var botId: String
@@ -165,8 +172,8 @@ struct TaskEditor: View {
   private var valid: Bool {
     if stale { return false }
     if form.mode == .followUp { return form.task?.revision != nil }
-    if form.replying { return !trimmedNotes.isEmpty && trimmedNotes.utf16.count <= 4000 }
-    return !trimmedTitle.isEmpty && trimmedTitle.utf16.count <= 200 && trimmedNotes.utf16.count <= 10000
+    if form.replying { return !trimmedNotes.isEmpty && trimmedNotes.utf16.count <= TaskLimits.feedbackMax }
+    return !trimmedTitle.isEmpty && trimmedTitle.utf16.count <= TaskLimits.titleMax && trimmedNotes.utf16.count <= TaskLimits.notesMax
       && (form.task != nil || assigned != nil)
   }
   /// Who gets a new task: the choice while that assistant is still here, or else who a new form would name.
@@ -216,7 +223,7 @@ struct TaskEditor: View {
             }
           }
         }
-        if trimmedTitle.utf16.count > 200 || trimmedNotes.utf16.count > (form.replying ? 4000 : 10000) {
+        if trimmedTitle.utf16.count > TaskLimits.titleMax || trimmedNotes.utf16.count > (form.replying ? TaskLimits.feedbackMax : TaskLimits.notesMax) {
           Text("Use up to 200 characters for the title, 10,000 for notes and 4,000 for replies.").foregroundStyle(.secondary)
         }
       }

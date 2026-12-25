@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import { MAX_MESSAGE_TEXT } from "../shared/api";
+import { REPLY_CARD_LIMITS } from "../shared/limits";
 import { fieldEntry, formAnswerText, formProblems, formStart } from "../shared/reply-cards";
 import type { FormAnswers, FormCard, FormField, FormValue } from "../shared/reply-cards";
 import { formRequestId } from "../shared/retry-id";
@@ -765,7 +766,7 @@ function FieldInput({
         <Textarea
           {...shared}
           rows={3}
-          maxLength={4000}
+          maxLength={REPLY_CARD_LIMITS.formAnswer}
           placeholder={field.placeholder}
           value={text}
           onChange={(event) => onChange(event.target.value)}
@@ -784,7 +785,7 @@ function FieldInput({
           {...shared}
           type={field.kind === "number" ? "number" : field.kind === "date" ? "date" : "text"}
           inputMode={field.kind === "number" ? "decimal" : undefined}
-          maxLength={field.kind === "text" ? 4000 : undefined}
+          maxLength={field.kind === "text" ? REPLY_CARD_LIMITS.formAnswer : undefined}
           placeholder={field.placeholder}
           value={text}
           onChange={(event) => onChange(event.target.value)}

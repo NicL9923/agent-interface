@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MAX_MESSAGE_TEXT } from "../shared/api.js";
 import { legacyMascotFamilies, mascotShape } from "../shared/avatar-legacy.js";
+import { BOT_LIMITS, MODEL_FAVORITE_LIMIT, SECTION_LIMITS } from "../shared/limits.js";
 import { CLOCK_24H_REGEX, isValidIanaTimezone } from "../shared/main-assistant.js";
 import type { LearningSettingsUpdate } from "../shared/memory.js";
 import type { QueueEditRequest, QueueListRequest, QueueReorderRequest } from "../shared/queue.js";
@@ -94,9 +95,9 @@ export const avatar = z.discriminatedUnion("mode", [
 ]);
 export const botInput = z.object({
   confirmModel: z.boolean().optional(),
-  name: z.string().min(1).max(100),
-  description: z.string().max(1000).optional(),
-  instructions: z.string().max(MAX_MESSAGE_TEXT),
+  name: z.string().min(1).max(BOT_LIMITS.name),
+  description: z.string().max(BOT_LIMITS.description).optional(),
+  instructions: z.string().max(BOT_LIMITS.instructions),
   model: z.string().min(1).max(200),
   provider: z.string().min(1).max(200).optional(),
   harness: z.string().min(1).max(64).optional(),
@@ -143,7 +144,7 @@ export const notifications = z
   );
 export const modelFavoriteList = z
   .array(z.object({ provider: id, model: id, harness: z.string().min(1).max(64).optional() }))
-  .max(100);
+  .max(MODEL_FAVORITE_LIMIT);
 export const preferences = z.object({
   presentation: z.enum(["simple", "advanced"]),
   theme: z.enum(["system", "light", "dark"]),
@@ -151,8 +152,10 @@ export const preferences = z.object({
   modelFavorites: modelFavoriteList.optional(),
   defaultBotId: id.optional(),
   sections: z
-    .array(z.object({ id, name: z.string().max(100), botIds: z.array(id).max(100) }))
-    .max(30),
+    .array(
+      z.object({ id, name: z.string().max(SECTION_LIMITS.name), botIds: z.array(id).max(100) }),
+    )
+    .max(SECTION_LIMITS.max),
   followBots: z.array(id).max(100),
   startPage: z.enum(["today", "assistant"]).optional(),
   chatStyle: z.enum(["bubbles", "classic"]).optional(),

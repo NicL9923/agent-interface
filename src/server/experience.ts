@@ -19,6 +19,7 @@ import type {
   TodayMorningBrief,
   TodayOverview,
 } from "../shared/experience.js";
+import { REPLY_CARD_LIMITS } from "../shared/limits.js";
 import { replyCardsFromText, validReplyCardState } from "../shared/reply-cards.js";
 import { wireRevision } from "./memory-routes.js";
 import { routinePresets } from "../shared/routine-presets.js";
@@ -644,7 +645,10 @@ export async function installExperienceRoutes(
     "PUT /bots/:id/messages/:messageId/cards/:cardId/state",
     {
       body: z
-        .object({ checkedIds: z.array(id).max(60), notes: z.record(id, z.string().max(2000)) })
+        .object({
+          checkedIds: z.array(id).max(REPLY_CARD_LIMITS.items),
+          notes: z.record(id, z.string().max(REPLY_CARD_LIMITS.note)),
+        })
         .strict(),
     },
     async (req, state) => cardState(req, state),

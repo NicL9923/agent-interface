@@ -16,6 +16,7 @@ import {
   MAX_HISTORY_TURNS,
   windowFiles,
 } from "../shared/history.js";
+import { QUESTION_LIMITS } from "../shared/limits.js";
 import { messageOrigin } from "../shared/message-origin.js";
 import { isRetryRequestId, retryRequestId } from "../shared/retry-id.js";
 import {
@@ -944,7 +945,7 @@ export function installConversationRoutes(
     );
   });
   const answers = z.object({
-    answers: z.record(z.string().max(200), z.string().max(10000)),
+    answers: z.record(z.string().max(QUESTION_LIMITS.id), z.string().max(QUESTION_LIMITS.answer)),
     answerFormat: z.literal("json").optional(),
   });
   apiRoute(

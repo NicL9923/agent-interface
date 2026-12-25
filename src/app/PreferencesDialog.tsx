@@ -20,6 +20,7 @@ import {
   moveSection,
   newSectionId,
   sectionLimit,
+  sectionNameLimit,
   removeSection,
   renameSection,
   sectionOf,
@@ -799,7 +800,7 @@ function SectionList({
               aria-label="New section name"
               aria-invalid={!!error || undefined}
               aria-describedby={error ? "section-add-error" : undefined}
-              maxLength={100}
+              maxLength={sectionNameLimit}
               value={name}
               placeholder="New section, like Kids"
               onChange={(event) => {
@@ -889,7 +890,7 @@ function SectionPage({
           ref={field}
           aria-label="Section name"
           aria-invalid={!!error || undefined}
-          maxLength={100}
+          maxLength={sectionNameLimit}
           value={name}
           onChange={(event) => {
             setTyped(event.target.value);

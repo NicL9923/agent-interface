@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 import type { AttentionRequest } from "../shared/types";
 import { request as apiRequest } from "../client-api";
 import { Icon } from "../components/Icon";
+import { QUESTION_LIMITS } from "../shared/limits";
 import { questionDetail } from "../shared/questions";
 import { optionLabel } from "../shared/recommended";
 import {
@@ -192,7 +193,7 @@ export function AttentionCard({
                     disabled={settled}
                     aria-label={question.prompt}
                     placeholder="Your answer"
-                    maxLength={10000}
+                    maxLength={QUESTION_LIMITS.answer}
                     value={draft.text}
                     onChange={(event) =>
                       update(question, (current) => ({ ...current, text: event.target.value }))
@@ -278,7 +279,7 @@ export function AttentionCard({
                     required
                     aria-label={`Your answer: ${question.prompt}`}
                     placeholder="Your answer"
-                    maxLength={10000}
+                    maxLength={QUESTION_LIMITS.answer}
                     value={draft.text}
                     onChange={(event) =>
                       update(question, (current) => ({ ...current, text: event.target.value }))
