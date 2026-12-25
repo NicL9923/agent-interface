@@ -1430,7 +1430,7 @@ describe("progress lines", () => {
       "\n```";
     conversation = { ...conversation, messages: [prompt("q", "Chart?"), progress("n", page)] };
     await render();
-    expect(container.querySelector('[data-message-id="n"] iframe')).toBeNull();
+    expect(container.querySelector('[data-message-id="n"] .inline-ui')).toBeNull();
   });
 });
 

@@ -603,8 +603,8 @@ extension NotificationController {
   /// `at` is when the link was asked for, which a link handed over from the widget extension keeps.
   func open(_ url: URL, at: Date = Date()) async {
     guard let path = DeepLink.relativePath(for: url, allowListen: true) else { return }
-    if path.hasSuffix("&listen=1") { listenLinkAt = at }
     pendingURL = path
+    if path.hasSuffix("&listen=1") { listenLinkAt = at }
     await openPendingConversation()
   }
   /// Hands a question to the store, or keeps it until the store exists, as when Siri launched the app.

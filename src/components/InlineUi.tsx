@@ -140,6 +140,7 @@ export function InlineUi({ document }: { document: InlineDocument }) {
   const run = () => {
     // The button goes away, so keyboard and screen reader focus moves to what replaces it.
     view.current?.focus();
+    setExpanded(false);
     setStarted(document.html);
   };
   return (

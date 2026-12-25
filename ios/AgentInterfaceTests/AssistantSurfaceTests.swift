@@ -255,6 +255,26 @@ import XCTest
     store.suspend()
   }
 
+  func testAReplysLinkCannotReuseAnEarlierRequestToTalk() async throws {
+    let store = try askStore()
+    let controller = NotificationController()
+    // One request was used, the other was still waiting when another link took its place.
+    controller.store = store
+    await controller.open(DeepLink.bot("kitchen", listen: true))
+    XCTAssertEqual(store.listenRequest?.fresh(), true)
+    store.listenRequest = nil
+    await controller.handle(.open("/?bot=kitchen&listen=1"))
+    XCTAssertNil(store.listenRequest)
+    controller.store = nil
+    await controller.open(DeepLink.bot("kitchen", listen: true))
+    XCTAssertNotNil(controller.listenLinkAt)
+    controller.store = store
+    await controller.handle(.open("/?bot=kitchen&listen=1"))
+    XCTAssertEqual(store.selectedBotId, "kitchen")
+    XCTAssertNil(store.listenRequest)
+    store.suspend()
+  }
+
   func testTalkLinkNeverRecordsForAnAccountThatSignedInWhileTheChatOpened() async throws {
     let server = FakeServer { _ in .init(body: "{}") }
     let store = AppStore()

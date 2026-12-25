@@ -68,13 +68,13 @@ describe("assistant Markdown", () => {
     });
     const fence = "```wildbots-html\n" + payload + "\n```";
     await render(fence);
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector(".inline-ui")).toBeNull();
     await render("```wildbots-html\n" + payload, true);
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector(".inline-ui")).toBeNull();
     await render("````text\n" + fence + "\n````", true);
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector(".inline-ui")).toBeNull();
     await render("```wildbots-html extra\n" + payload + "\n```", true);
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector(".inline-ui")).toBeNull();
     await render(fence, true);
     expect(container.querySelector("iframe")).toBeNull();
     await act(async () => container.querySelector("button")!.click());
@@ -99,7 +99,7 @@ describe("assistant Markdown", () => {
     await act(async () => container.querySelector("button")!.click());
     expect(container.querySelector("iframe")).not.toBe(frame);
     await render("```wildbots-html\n{}\n```", true);
-    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector(".inline-ui")).toBeNull();
   });
   it("renders semantic headings, emphasis, lists, links, and GFM tables", async () => {
     await render(

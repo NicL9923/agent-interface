@@ -56,6 +56,7 @@ struct InlineUiView: View {
   /// The view a person chose to run. Another document in the same place waits for its own tap.
   @State private var started: InlineDocument?
   private var running: Bool { started == document }
+  @AccessibilityFocusState private var titleFocused: Bool
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       if !running {
@@ -90,6 +91,7 @@ struct InlineUiView: View {
       }
       HStack(spacing: 12) {
         Text("\(document.title) · Generated view").font(.caption).foregroundStyle(.secondary)
+          .accessibilityFocused($titleFocused)
         Spacer()
         if running {
           Button { expanded = true } label: {
@@ -123,6 +125,7 @@ struct InlineUiView: View {
       try? await Task.sleep(for: .seconds(2))
       if !Task.isCancelled { copiedSource = false }
     }
+    .onChange(of: document) { expanded = false }
     .sheet(isPresented: $expanded) {
       NavigationStack {
         Group {
@@ -153,6 +156,8 @@ struct InlineUiView: View {
   private func run() {
     reset()
     started = document
+    // The button goes away, so VoiceOver moves to what the view is called.
+    titleFocused = true
   }
   private func reset() {
     height = Self.initialHeight

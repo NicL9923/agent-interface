@@ -40,6 +40,9 @@ describe("InlineUi", () => {
       }),
     );
     expect(container.querySelector("iframe")).toBeNull();
+    // Running it starts it in place, not in the first view's expanded dialog.
+    await runView(container);
+    expect(container.querySelectorAll("iframe")).toHaveLength(1);
   });
 
   it("mounts a fresh iframe when the document changes, delivers the new HTML, and reuses the frame on equal re-renders", async () => {
