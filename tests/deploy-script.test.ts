@@ -26,6 +26,7 @@ import {
   type DeployFixture,
   type DeployRepoTemplate,
 } from "./helpers/deploy-fixture.js";
+import { resolveCommit } from "../scripts/deploy.js";
 
 describe("scripts/deploy.ts", () => {
   let template: DeployRepoTemplate;
@@ -56,6 +57,32 @@ describe("scripts/deploy.ts", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("Dry run: would deploy");
     expect(readlinkSync(join(fx.remoteRoot, "current"))).toBe(fx.prevRelease);
+  });
+
+  it("reads a signed commit when git is set to show signatures", () => {
+    const signer = join(fx.repo, "..", "fake-gpg");
+    writeFileSync(
+      signer,
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        '  *--verify*) echo "[GNUPG:] GOODSIG 0 Test"; echo "gpg: Good signature" >&2 ;;',
+        '  *) cat >/dev/null; echo "[GNUPG:] SIG_CREATED D" >&2',
+        '     printf -- "-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n" ;;',
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: fx.repo, encoding: "utf8" }).trim();
+    git("config", "gpg.program", signer);
+    git("config", "log.showSignature", "true");
+    git("commit", "-q", "--allow-empty", "-S", "-m", "Signed work");
+    expect(resolveCommit("HEAD", fx.repo)).toMatchObject({
+      sha: git("rev-parse", "HEAD"),
+      subject: "Signed work",
+    });
   });
 
   it("deploys release, checks pinned Bun, writes previous-release.json, flips symlink, and cleans staging", () => {
