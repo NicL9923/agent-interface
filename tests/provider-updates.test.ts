@@ -1,4 +1,14 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -214,5 +224,253 @@ describe("provider CLI updates", () => {
     expect(JSON.parse(readFileSync(join(prefix, "package.json"), "utf8"))).toEqual({
       allowScripts: { "@anthropic-ai/claude-code": true },
     });
+  });
+
+  const urlOf = (input: string | URL | Request): string =>
+    typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+  function makeTarball(root: string, entries: Record<string, string>): Buffer {
+    const src = mkdtempSync(join(root, "tar-src-"));
+    const names: string[] = [];
+    for (const [relPath, content] of Object.entries(entries)) {
+      const full = join(src, relPath);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, content);
+      names.push(relPath);
+    }
+    const out = join(root, `archive-${Math.random().toString(36).slice(2)}.tar.gz`);
+    execFileSync("tar", ["-czf", out, "-C", src, ...names]);
+    return readFileSync(out);
+  }
+
+  function setupAntigravityInstall(root: string) {
+    const oldBin = join(root, "runtime", "antigravity-v1.5.16", "antigravity");
+    mkdirSync(join(oldBin, ".."), { recursive: true });
+    writeFileSync(oldBin, "old-agy");
+    const link = join(root, "bin", "agy");
+    mkdirSync(join(link, ".."), { recursive: true });
+    symlinkSync(oldBin, link);
+    return { oldBin, link };
+  }
+
+  function setupCodexInstall(root: string) {
+    const oldBin = join(
+      root,
+      ".codex",
+      "packages",
+      "standalone",
+      "releases",
+      "0.172.0-x86_64-unknown-linux-musl",
+      "bin",
+      "codex",
+    );
+    mkdirSync(join(oldBin, ".."), { recursive: true });
+    writeFileSync(oldBin, "old-codex");
+    const link = join(root, "bin", "codex");
+    mkdirSync(join(link, ".."), { recursive: true });
+    symlinkSync(oldBin, link);
+    return { oldBin, link };
+  }
+
+  it("verifies checksums and non-empty bodies before unpacking downloaded provider archives", async () => {
+    const root = mkdtempSync(join(tmpdir(), "wb-prov-dl-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+
+    const agyArchive = makeTarball(root, { antigravity: "new-agy-binary" });
+    const agySha512 = createHash("sha512").update(agyArchive).digest("hex");
+    const agyUrl =
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-12345/linux-x64/cli_linux_x64.tar.gz";
+
+    const codexArchive = makeTarball(root, { "bin/codex": "new-codex-binary" });
+    const codexSha256 = createHash("sha256").update(codexArchive).digest("hex");
+    const codexFile = "codex-package-x86_64-unknown-linux-musl.tar.gz";
+    const codexReleaseBase = "https://github.com/openai/codex/releases/download/rust-v0.173.0";
+
+    const makeRun = (versionText: string) =>
+      vi.fn(async (command: string, args: string[]) => {
+        if (command === "tar") {
+          execFileSync("tar", args);
+          return { stdout: "", stderr: "" };
+        }
+        if (args[0] === "--version") return { stdout: versionText, stderr: "" };
+        throw new Error(`unexpected command: ${command} ${args.join(" ")}`);
+      });
+
+    // 1. Wrong SHA-512 for Antigravity
+    {
+      const { oldBin, link } = setupAntigravityInstall(join(root, "agy-bad-hash"));
+      const runCommand = makeRun("1.5.20\n");
+      const updater = createProviderUpdater({
+        platform: "linux",
+        arch: "x64",
+        resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
+        runCommand,
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = urlOf(input);
+          if (url.endsWith("/linux_amd64.json")) {
+            return Response.json({ version: "1.5.20", url: agyUrl, sha512: "f".repeat(128) });
+          }
+          if (url === agyUrl) return new Response(new Uint8Array(agyArchive), { status: 200 });
+          throw new Error(`unexpected url: ${url}`);
+        }) as typeof fetch,
+      });
+
+      await expect(updater.update("antigravity", "1.5.16")).rejects.toThrow(/checksum/i);
+      expect(runCommand.mock.calls.some(([cmd]) => cmd === "tar")).toBe(false);
+      expect(readlinkSync(link)).toBe(oldBin);
+      expect((await updater.inspect("antigravity", "1.5.16")).state).toBe("failed");
+    }
+
+    // 2. Wrong SHA-256 for Codex
+    {
+      const { oldBin, link } = setupCodexInstall(join(root, "codex-bad-hash"));
+      const runCommand = makeRun("codex-cli 0.173.0\n");
+      const updater = createProviderUpdater({
+        platform: "linux",
+        arch: "x64",
+        resolveBinary: async (bin) => (bin === "codex" ? link : undefined),
+        runCommand,
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = urlOf(input);
+          if (url === "https://registry.npmjs.org/@openai/codex/latest") {
+            return Response.json({ version: "0.173.0" });
+          }
+          if (url === `${codexReleaseBase}/codex-package_SHA256SUMS`) {
+            return new Response(`${"e".repeat(64)}  ${codexFile}\n`, { status: 200 });
+          }
+          if (url === `${codexReleaseBase}/${codexFile}`) {
+            return new Response(new Uint8Array(codexArchive), { status: 200 });
+          }
+          throw new Error(`unexpected url: ${url}`);
+        }) as typeof fetch,
+      });
+
+      await expect(updater.update("codex", "0.172.0")).rejects.toThrow(/checksum/i);
+      expect(runCommand.mock.calls.some(([cmd]) => cmd === "tar")).toBe(false);
+      expect(readlinkSync(link)).toBe(oldBin);
+      expect((await updater.inspect("codex", "0.172.0")).state).toBe("failed");
+    }
+
+    // 3. Empty body even when the checksum matches the empty digest
+    {
+      const { oldBin, link } = setupAntigravityInstall(join(root, "agy-empty"));
+      const emptySha512 = createHash("sha512").update(new Uint8Array()).digest("hex");
+      const runCommand = makeRun("1.5.20\n");
+      const updater = createProviderUpdater({
+        platform: "linux",
+        arch: "x64",
+        resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
+        runCommand,
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = urlOf(input);
+          if (url.endsWith("/linux_amd64.json")) {
+            return Response.json({ version: "1.5.20", url: agyUrl, sha512: emptySha512 });
+          }
+          if (url === agyUrl) return new Response(new Uint8Array(), { status: 200 });
+          throw new Error(`unexpected url: ${url}`);
+        }) as typeof fetch,
+      });
+
+      await expect(updater.update("antigravity", "1.5.16")).rejects.toThrow(/size/i);
+      expect(runCommand.mock.calls.some(([cmd]) => cmd === "tar")).toBe(false);
+      expect(readlinkSync(link)).toBe(oldBin);
+      expect((await updater.inspect("antigravity", "1.5.16")).state).toBe("failed");
+    }
+
+    // 4. Valid Antigravity archive unpacks and swaps symlink
+    {
+      const caseRoot = join(root, "agy-good");
+      const { link } = setupAntigravityInstall(caseRoot);
+      const runCommand = makeRun("1.5.20\n");
+      const requested: string[] = [];
+      const updater = createProviderUpdater({
+        platform: "linux",
+        arch: "x64",
+        resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
+        runCommand,
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = urlOf(input);
+          requested.push(url);
+          if (
+            url ===
+            "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json"
+          ) {
+            return Response.json({ version: "1.5.20", url: agyUrl, sha512: agySha512 });
+          }
+          if (url === agyUrl) return new Response(new Uint8Array(agyArchive), { status: 200 });
+          throw new Error(`unexpected url: ${url}`);
+        }) as typeof fetch,
+      });
+
+      const res = await updater.update("antigravity", "1.5.16");
+      const expectedBin = join(caseRoot, "runtime", "antigravity-v1.5.20", "antigravity");
+      expect(res).toEqual({
+        ok: true,
+        version: "1.5.20",
+        message: "Updated Antigravity to 1.5.20.",
+      });
+      expect(requested).toEqual([
+        "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+        agyUrl,
+      ]);
+      expect(runCommand.mock.calls.some(([cmd]) => cmd === "tar")).toBe(true);
+      expect(readlinkSync(link)).toBe(expectedBin);
+      expect(readFileSync(expectedBin, "utf8")).toBe("new-agy-binary");
+      expect((await updater.inspect("antigravity", "1.5.20")).state).toBe("succeeded");
+    }
+
+    // 5. Valid Codex standalone archive unpacks and swaps symlink
+    {
+      const caseRoot = join(root, "codex-good");
+      const { link } = setupCodexInstall(caseRoot);
+      const runCommand = makeRun("codex-cli 0.173.0\n");
+      const requested: string[] = [];
+      const updater = createProviderUpdater({
+        platform: "linux",
+        arch: "x64",
+        resolveBinary: async (bin) => (bin === "codex" ? link : undefined),
+        runCommand,
+        fetchImpl: (async (input: string | URL | Request) => {
+          const url = urlOf(input);
+          requested.push(url);
+          if (url === "https://registry.npmjs.org/@openai/codex/latest") {
+            return Response.json({ version: "0.173.0" });
+          }
+          if (url === `${codexReleaseBase}/codex-package_SHA256SUMS`) {
+            return new Response(`${codexSha256}  ${codexFile}\n`, { status: 200 });
+          }
+          if (url === `${codexReleaseBase}/${codexFile}`) {
+            return new Response(new Uint8Array(codexArchive), { status: 200 });
+          }
+          throw new Error(`unexpected url: ${url}`);
+        }) as typeof fetch,
+      });
+
+      const res = await updater.update("codex", "0.172.0");
+      const expectedBin = join(
+        caseRoot,
+        ".codex",
+        "packages",
+        "standalone",
+        "releases",
+        "0.173.0-x86_64-unknown-linux-musl",
+        "bin",
+        "codex",
+      );
+      expect(res).toEqual({
+        ok: true,
+        version: "0.173.0",
+        message: "Updated Codex to 0.173.0.",
+      });
+      expect(requested).toEqual([
+        "https://registry.npmjs.org/@openai/codex/latest",
+        `${codexReleaseBase}/codex-package_SHA256SUMS`,
+        `${codexReleaseBase}/${codexFile}`,
+      ]);
+      expect(runCommand.mock.calls.some(([cmd]) => cmd === "tar")).toBe(true);
+      expect(readlinkSync(link)).toBe(expectedBin);
+      expect(readFileSync(expectedBin, "utf8")).toBe("new-codex-binary");
+      expect((await updater.inspect("codex", "0.173.0")).state).toBe("succeeded");
+    }
   });
 });
