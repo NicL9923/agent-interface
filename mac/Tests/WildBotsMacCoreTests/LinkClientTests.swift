@@ -307,6 +307,23 @@ final class LinkClientTests: XCTestCase {
     await link.stop()
   }
 
+  func testScreenWakeWhileLinkedLeavesSameSocketOpen() async throws {
+    let connector = FakeConnector()
+    let link = try client(connector)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 && connector.sockets[0].sent.count == 1 }
+    connector.sockets[0].push(#"{"type":"welcome","protocol":1}"#)
+    try await waitUntil { self.statuses.last == .linked }
+    await link.wakeIfAsleep()
+    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertEqual(connector.sockets.count, 1)
+    XCTAssertNil(connector.sockets[0].closedByClient)
+    await link.suspendForSleep()
+    await link.wakeIfAsleep()
+    try await waitUntil { connector.sockets.count == 2 }
+    await link.stop()
+  }
+
   func testALinkSuspendedForASleepThatNeverCameReconnects() async throws {
     let connector = FakeConnector()
     var timing = LinkClient.Timing()

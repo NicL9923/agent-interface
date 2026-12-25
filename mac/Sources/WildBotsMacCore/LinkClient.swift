@@ -230,6 +230,12 @@ public actor LinkClient {
     wakeUp()
   }
 
+  /// Display woke: reconnect only if the link was suspended for system sleep.
+  public func wakeIfAsleep() {
+    guard asleep else { return }
+    resumeAfterSleep()
+  }
+
   /// Tells the server the Mac's state changed (pause, lock, folders, grants).
   public func sendState() async {
     guard let socket, status == .linked else {

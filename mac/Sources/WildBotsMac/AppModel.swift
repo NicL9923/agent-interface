@@ -133,6 +133,10 @@ enum Defaults {
       guard let self else { return }
       Task { await self.link.resumeAfterSleep() }
     }
+    watcher.onScreenWake = { [weak self] in
+      guard let self else { return }
+      Task { await self.link.wakeIfAsleep() }
+    }
     watcher.onSleep = { [weak self] in self?.closeLinkBeforeSleep() }
     watcher.onVolumesChanged = { [weak self] in self?.tick() }
     watcher.onTick = { [weak self] in self?.tick() }

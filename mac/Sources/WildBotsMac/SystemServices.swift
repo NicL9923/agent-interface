@@ -74,11 +74,13 @@ enum ScreenAccess {
   private var observers: [NSObjectProtocol] = []
   private let monitor = NWPathMonitor()
   private var timer: Timer?
-  private var sawFirstPath = false
+  private var networkChanges = NetworkChangeDetector()
+  private var networkDebounce: Task<Void, Never>?
   var onLockChange: (Bool) -> Void = { _ in }
   var onNetwork: () -> Void = {}
   var onSleep: () -> Void = {}
   var onWake: () -> Void = {}
+  var onScreenWake: () -> Void = {}
   var onVolumesChanged: () -> Void = {}
   var onTick: () -> Void = {}
 
@@ -96,9 +98,39 @@ enum ScreenAccess {
     return (type as String) == kIOPMACPowerKey
   }
 
-  private func networkChanged() {
-    // The first update describes the current network, not a change.
-    if sawFirstPath { onNetwork() } else { sawFirstPath = true }
+  private func handlePath(_ signature: NetworkSignature) {
+    if !signature.satisfied {
+      networkDebounce?.cancel()
+      networkDebounce = nil
+    }
+    guard networkChanges.observe(signature) else { return }
+    networkDebounce?.cancel()
+    networkDebounce = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 500_000_000)
+      guard !Task.isCancelled else { return }
+      self?.onNetwork()
+    }
+  }
+
+  private nonisolated static func signature(from path: NWPath) -> NetworkSignature {
+    let primary = path.availableInterfaces.first
+    let typeName: String? = primary.map {
+      switch $0.type {
+      case .wifi: return "wifi"
+      case .wiredEthernet: return "wiredEthernet"
+      case .cellular: return "cellular"
+      case .loopback: return "loopback"
+      case .other: return "other"
+      @unknown default: return "unknown"
+      }
+    }
+    return NetworkSignature(
+      satisfied: path.status == .satisfied,
+      interfaceName: primary?.name,
+      interfaceType: typeName,
+      supportsIPv4: path.supportsIPv4,
+      supportsIPv6: path.supportsIPv6,
+      gateways: path.gateways.map(\.debugDescription).sorted())
   }
 
   func start() {
@@ -112,12 +144,14 @@ enum ScreenAccess {
         MainActor.assumeIsolated { self?.onLockChange(false) }
       })
     let workspace = NSWorkspace.shared.notificationCenter
-    for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
-      observers.append(
-        workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-          MainActor.assumeIsolated { self?.onWake() }
-        })
-    }
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onWake() }
+      })
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onScreenWake() }
+      })
     observers.append(
       workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.onSleep() }
@@ -129,8 +163,8 @@ enum ScreenAccess {
         })
     }
     monitor.pathUpdateHandler = { [weak self] path in
-      guard path.status == .satisfied else { return }
-      Task { @MainActor in self?.networkChanged() }
+      let sig = Self.signature(from: path)
+      Task { @MainActor in self?.handlePath(sig) }
     }
     monitor.start(queue: .global(qos: .utility))
     timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
