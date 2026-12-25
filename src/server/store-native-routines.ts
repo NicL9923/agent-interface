@@ -65,6 +65,10 @@ export interface NativeRoutineRun {
   skipReason: string | null;
 }
 
+export type NativeRoutineRunSummary = Omit<NativeRoutineRun, "outputText"> & {
+  outputHead: string | null;
+};
+
 type RoutineDefaults =
   | "id"
   | "timezone"
@@ -147,7 +151,9 @@ type RoutineRow = Omit<
   quietHours: string | null;
 };
 type RunRow = Omit<NativeRoutineRun, "delivered"> & { delivered: number };
+type RunSummaryRow = Omit<NativeRoutineRunSummary, "delivered"> & { delivered: number };
 
+const LIST_OUTPUT_HEAD_CHARS = 4096;
 const routineColumns = `id,bot_id AS botId,name,kind,schedule_expr AS scheduleExpr,timezone,
   prompt,script_command AS scriptCommand,model_override AS modelOverride,enabled,try_once AS tryOnce,
   missed_policy AS missedPolicy,quiet_hours_json AS quietHours,deliver_to_group_id AS deliverToGroupId,
@@ -161,6 +167,10 @@ const readColumns = runColumns.replace(
   "status,",
   `CASE WHEN ${isMissed} THEN 'missed' ELSE status END AS status,`,
 );
+const readListColumns = readColumns.replace(
+  "output_text AS outputText,",
+  `substr(output_text,1,${LIST_OUTPUT_HEAD_CHARS}) AS outputHead,`,
+);
 
 function readRoutine({ enabled, tryOnce, quietHours, ...row }: RoutineRow): NativeRoutine {
   return {
@@ -173,6 +183,10 @@ function readRoutine({ enabled, tryOnce, quietHours, ...row }: RoutineRow): Nati
 }
 
 function readRun(row: RunRow): NativeRoutineRun {
+  return { ...row, delivered: row.delivered === 1 };
+}
+
+function readRunSummary(row: RunSummaryRow): NativeRoutineRunSummary {
   return { ...row, delivered: row.delivered === 1 };
 }
 
@@ -858,9 +872,13 @@ export class NativeRoutineRepository {
     return latest && { text: latest.text!, ownerOnly: latest.ownerOnly === 1 };
   }
 
-  listRuns(routineId: string, sinceMs?: number, limit = 100): NativeRoutineRun[] {
+  listRuns(routineId: string, sinceMs?: number, limit = 100): NativeRoutineRunSummary[] {
+    const routine = this.db
+      .prepare("SELECT bot_id AS botId FROM native_routines WHERE id=?")
+      .get(routineId) as { botId: string } | undefined;
+    if (!routine) return [];
     const sinceClause = sinceMs === undefined ? "" : " AND started_at>=?";
-    const statement = this.db.prepare(`SELECT ${readColumns} FROM native_routine_runs
+    const statement = this.db.prepare(`SELECT ${readListColumns} FROM native_routine_runs
       WHERE routine_id=?${sinceClause}
         AND (
           id IN (
@@ -868,21 +886,20 @@ export class NativeRoutineRepository {
             WHERE routine_id=?${sinceClause}
             ORDER BY started_at DESC,rowid DESC LIMIT ?
           )
-          OR EXISTS (
-            SELECT 1 FROM saved_items s
-            WHERE json_valid(s.value)
-              AND json_extract(s.value,'$.kind')='routine'
-              AND json_extract(s.value,'$.botId')=native_routine_runs.bot_id
-              AND json_extract(s.value,'$.routineId')=native_routine_runs.routine_id
-              AND json_extract(s.value,'$.resultId')=native_routine_runs.id
+          OR id IN (
+            SELECT json_extract(value,'$.resultId') FROM saved_items
+            WHERE json_valid(value)
+              AND json_extract(value,'$.kind')='routine'
+              AND json_extract(value,'$.routineId')=?
+              AND json_extract(value,'$.botId')=?
           )
         )
       ORDER BY started_at DESC,rowid DESC`);
     const rows =
       sinceMs === undefined
-        ? statement.all(routineId, routineId, limit)
-        : statement.all(routineId, sinceMs, routineId, sinceMs, limit);
-    return (rows as RunRow[]).map(readRun);
+        ? statement.all(routineId, routineId, limit, routineId, routine.botId)
+        : statement.all(routineId, sinceMs, routineId, sinceMs, limit, routineId, routine.botId);
+    return (rows as RunSummaryRow[]).map(readRunSummary);
   }
 
   forgetBot(botId: string): void {

@@ -555,7 +555,7 @@ export function createNativeRoutinesService({
           nextRunAt:
             existing.nextRunAt !== null ? new Date(existing.nextRunAt).toISOString() : undefined,
         }),
-        preview: run.outputText ? excerpt(run.outputText) : undefined,
+        preview: run.outputHead ? excerpt(run.outputHead) : undefined,
         previewOnly: false,
         ...failedRoomsOf(run.id),
         error: run.error ?? undefined,

@@ -186,6 +186,7 @@ describe("store migrations", () => {
     const routineRuns = explainPrepared(store, () => store.nativeRoutines.listRuns(routine.id));
     expect(growingTableScans(routineRuns)).toEqual([]);
     expect(combinedDetail(routineRuns)).toContain("native_routine_run_history");
+    expect(combinedDetail(routineRuns)).not.toMatch(/CORRELATED[\s\S]*SCAN saved_items/);
 
     const events = explainPrepared(store, () =>
       store.events.eventPage("one", 0, store.events.latestEventFrontier(), ["ranch"]),

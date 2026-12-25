@@ -386,5 +386,15 @@ describe("retention pruning and bounded routine runs", () => {
     // When the saved run is already inside the recent window, it is not duplicated.
     const withOverlap = store.nativeRoutines.listRuns(routine.id, undefined, 120);
     expect(withOverlap).toHaveLength(120);
+
+    // listRuns bounds outputHead while getRun keeps the full outputText.
+    const longOutput = "a".repeat(5000);
+    store.db
+      .prepare("UPDATE native_routine_runs SET output_text=? WHERE id=?")
+      .run(longOutput, "run-119");
+    expect(store.nativeRoutines.listRuns(routine.id, undefined, 1)[0]?.outputHead).toHaveLength(
+      4096,
+    );
+    expect(store.nativeRoutines.getRun("b1", routine.id, "run-119")?.outputText).toBe(longOutput);
   });
 });
