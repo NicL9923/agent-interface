@@ -98,16 +98,10 @@ function isoFromEpochSeconds(value: unknown): string | null {
   return new Date(value * 1000).toISOString();
 }
 
-function isoFromString(value: unknown): string | null {
+function isoFromString(value: unknown, requirePositive = false): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
-}
-
-function isoFromAntigravityResetTime(value: unknown): string | null {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  if (!Number.isFinite(parsed) || (requirePositive && parsed <= 0)) return null;
   return new Date(parsed).toISOString();
 }
 
@@ -398,7 +392,7 @@ export function parseAntigravityUsageOutput(stdout: string): ProviderUsageProbeR
       windows.push({
         label: `${groupName} · ${windowLabel}`,
         usedPercent: clampPercent((1 - bucket.remaining_fraction) * 100),
-        resetsAt: isoFromAntigravityResetTime(bucket.reset_time),
+        resetsAt: isoFromString(bucket.reset_time, true),
         detail: null,
         scope: "account",
       });

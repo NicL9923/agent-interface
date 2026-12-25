@@ -26,12 +26,12 @@ import type {
 import { apiRoute } from "./api-route.js";
 import { googleServicesFor } from "./google/connections.js";
 import { signedIn } from "./auth.js";
-import { notFound, visible } from "./bot-access.js";
+import { assistantNotFoundError, visible } from "./bot-access.js";
 import { ownChatOnly, serialDelivery } from "./collaboration.js";
 import { httpError } from "./http-error.js";
 import { localTime, memberTimezone } from "./reminders.js";
 import { RunSkipped } from "./scheduler.js";
-import { id, timezone } from "./schemas.js";
+import { ianaTimezone, id } from "./schemas.js";
 import { cleanSpeakerName } from "./speaker.js";
 import type { CheckInJob } from "./store-check-ins.js";
 import type { Store } from "./store.js";
@@ -385,8 +385,7 @@ export function installMainAssistantRoutes(
     const bots = await runtime.listBots();
     const bot = bots.find((row) => row.id === botId);
     const shown = bot && { ...bot, ...store.presentations.presentation(bot.id) };
-    if (!shown || !visible(shown, userId))
-      throw httpError(404, notFound.error, { code: notFound.code });
+    if (!shown || !visible(shown, userId)) throw assistantNotFoundError();
     const reason = mainIneligibleReason(shown, userId);
     if (reason)
       throw httpError(409, `${shown.name} can't be your main assistant. ${reason}`, {
@@ -517,7 +516,7 @@ export function installMainAssistantRoutes(
         .object({
           enabled: z.boolean(),
           everyHours: z.number(),
-          timezone,
+          timezone: ianaTimezone,
           allowUnattendedActions: z.boolean().optional(),
         })
         .strict(),
@@ -538,7 +537,7 @@ export function installMainAssistantRoutes(
         .object({
           enabled: z.boolean(),
           timeOfDay: z.string(),
-          timezone,
+          timezone: ianaTimezone,
           allowUnattendedActions: z.boolean().optional(),
         })
         .strict(),

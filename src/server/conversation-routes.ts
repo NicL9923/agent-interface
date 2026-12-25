@@ -901,13 +901,13 @@ export function installConversationRoutes(
       visibleTo(store, recorded.input.botId, signedIn(req).id)
         ? recorded
         : undefined;
-    if (recorded && !previous)
-      return {
-        requestId,
-        status: "uncertain",
-        message:
-          "No admission receipt was found yet. A delayed original request may still arrive. Preserve this request ID and review before retrying the same message.",
-      };
+    const noAdmissionReceipt = (): SubmissionReceipt => ({
+      requestId,
+      status: "uncertain",
+      message:
+        "No admission receipt was found yet. A delayed original request may still arrive. Preserve this request ID and review before retrying the same message.",
+    });
+    if (recorded && !previous) return noAdmissionReceipt();
     // The sender also learns what text the request carried; anyone else following a retry does not.
     const own =
       previous && previous.input.senderId === signedIn(req).id ? previous.input.text : undefined;
@@ -923,13 +923,7 @@ export function installConversationRoutes(
           // A client whose answer was lost learns the turn here.
           return told(withAdmission(receipt, previous?.receipt));
         }
-        if (!previous)
-          return {
-            requestId,
-            status: "uncertain",
-            message:
-              "No admission receipt was found yet. A delayed original request may still arrive. Preserve this request ID and review before retrying the same message.",
-          };
+        if (!previous) return noAdmissionReceipt();
       }
     } catch {
       /* Missing transport evidence stays uncertain, never replay. */

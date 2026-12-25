@@ -6,8 +6,7 @@ import { replyCardsFromText } from "../shared/reply-cards.js";
 import type { Message, Runtime } from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { notFound, redactAgents, visibleBots, type Roster } from "./bot-access.js";
-import { httpError } from "./http-error.js";
+import { assistantNotFoundError, redactAgents, visibleBots, type Roster } from "./bot-access.js";
 import { id } from "./schemas.js";
 import type { Store } from "./store.js";
 
@@ -123,8 +122,7 @@ export function installDeliverableRoutes(
       .parse(req.query);
     const bots = await visibleBots(runtime, store, userId);
     const selected = query.botId ? bots.filter((bot) => bot.id === query.botId) : bots;
-    if (query.botId && !selected.length)
-      throw httpError(404, notFound.error, { code: notFound.code });
+    if (query.botId && !selected.length) throw assistantNotFoundError();
     const redact = await redactAgents(store, roster, userId);
     const needle = query.q?.trim().toLowerCase() ?? "";
     const limit = query.limit ?? 80;
