@@ -753,23 +753,32 @@ import XCTest
     controller.run(replyId: "a1", store: value, connected: true)
     try await until { !controller.busy }
 
-    // 2. Second tap gets an uncertain receipt -> still reuses the same requestId.
+    // A refusal of the next tap says nothing about that lost one, so the ID stays.
     server.failing = nil
+    box.lock.withLock { box.sendStatus = 401 }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+    box.lock.withLock { box.sendStatus = 200 }
+
+    // 2. The next tap gets an uncertain receipt -> still reuses the same requestId.
     box.lock.withLock { box.receipt = "uncertain" }
     controller.run(replyId: "a1", store: value, connected: true)
     try await until { !controller.busy }
 
-    // 3. The third tap is refused, which settles nothing about the first request -> still reuses it.
+    // 3. Going offline hides the target and settles nothing. After it, a refused tap still reuses the ID.
+    controller.update(botId: "bot", conversation: value.conversation, connected: false, blocked: false)
+    XCTAssertNil(controller.targetReplyId)
+    controller.update(botId: "bot", conversation: value.conversation, connected: true, blocked: false)
     box.lock.withLock { box.sendStatus = 409 }
     controller.run(replyId: "a1", store: value, connected: true)
     try await until { !controller.busy }
 
-    // 4. The fourth learns that request was rejected -> clears requestId.
+    // 4. The next learns that request was rejected -> clears requestId.
     box.lock.withLock { box.sendStatus = 200; box.receipt = "rejected" }
     controller.run(replyId: "a1", store: value, connected: true)
     try await until { !controller.busy }
 
-    // 5. A fifth starts over, and a plain refusal of a new request clears that one too.
+    // 5. Another starts over, and a plain refusal of a new request clears that one too.
     box.lock.withLock { box.sendStatus = 400 }
     controller.run(replyId: "a1", store: value, connected: true)
     try await until { !controller.busy }
@@ -778,12 +787,12 @@ import XCTest
     try await until { !controller.busy }
 
     let postedIds = try sends(server).compactMap { $0["requestId"] as? String }
-    XCTAssertEqual(postedIds.count, 6)
-    XCTAssertEqual(Set(postedIds.prefix(4)).count, 1)
+    XCTAssertEqual(postedIds.count, 7)
+    XCTAssertEqual(Set(postedIds.prefix(5)).count, 1)
     XCTAssertEqual(Set(postedIds).count, 3)
-    XCTAssertNotEqual(postedIds[5], postedIds[4])
+    XCTAssertNotEqual(postedIds[6], postedIds[5])
     // Only a tap after an uncertain receipt asks the server to look again. Without that it repeats the receipt.
-    XCTAssertEqual(try sends(server).map { $0["reviewedUncertain"] as? Bool }, [nil, nil, true, true, nil, nil])
+    XCTAssertEqual(try sends(server).map { $0["reviewedUncertain"] as? Bool }, [nil, nil, nil, true, true, nil, nil])
   }
 
   func testConversationContextSummaryCountsVisibleMessagesAndEarlierHistory() {

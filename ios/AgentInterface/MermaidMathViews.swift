@@ -155,11 +155,11 @@ enum TeX {
   }
 
   private struct Reader {
-    /// A step costs at most about 4 KB of stack in an arm64 debug build, and a background thread has
-    /// 512 KB. Fifty steps, or 25 nested roots, stay under half of that.
+    /// A step costs about 4 KB of stack in an arm64 debug build, and a background thread has 512 KB.
+    /// Fifty steps, or 25 nested roots, stay near 200 KB.
     static let maxDepth = 50
-    /// Extra steps for a nested environment, which takes about 12 KB. Ten may nest; a deeper one
-    /// shows its source.
+    /// Extra steps for an environment, which takes about 12 KB with its options and cells. Ten may
+    /// nest; a deeper one shows its source.
     static let environmentDepth = 3
     let chars: [Character]
     var index = 0
@@ -252,10 +252,8 @@ enum TeX {
     mutating func command() -> String {
       index += 1  // The backslash.
       guard index < chars.count else { return "" }
-      guard depth < Self.maxDepth else {
-        index += 1
-        return ""
-      }
+      // Past the limit the backslash stays, and the caller shows the rest of the command as text.
+      guard depth < Self.maxDepth else { return "\\" }
       depth += 1
       defer { depth -= 1 }
       let first = chars[index]
@@ -351,6 +349,8 @@ enum TeX {
     }
     /// An environment's body, one line per row. `&` aligns columns, so it becomes space.
     mutating func environment(_ name: String) -> String {
+      depth += Self.environmentDepth
+      defer { depth -= Self.environmentDepth }
       if name == "array" || name == "alignat" || name == "alignat*" { _ = rawArgument() }
       var envDepth = 0, braces = 0
       var rows: [[String]] = [[]]
@@ -379,7 +379,7 @@ enum TeX {
         cell.append(c); index += 1
       }
       rows[rows.count - 1].append(cell)
-      let nestedDepth = depth + Self.environmentDepth
+      let nestedDepth = depth
       let lines = rows.map { row in row.map { TeX.unicode($0, depth: nestedDepth) } }
         .filter { row in !row.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
       let aligned = ["align", "align*", "aligned", "alignat", "alignat*", "split", "eqnarray", "eqnarray*", "flalign", "flalign*"]

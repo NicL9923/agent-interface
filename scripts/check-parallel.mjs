@@ -89,6 +89,7 @@ export async function runParallelChecks({
   now = () => performance.now(),
   writeStdout = (text) => process.stdout.write(text),
   writeStderr = (text) => process.stderr.write(text),
+  outputGraceMs = 5_000,
 } = {}) {
   const results = await Promise.all(
     checks.map(
@@ -97,9 +98,11 @@ export async function runParallelChecks({
           const startedAt = now();
           let output = "";
           let settled = false;
+          let grace;
           const finish = (outcome) => {
             if (settled) return;
             settled = true;
+            clearTimeout(grace);
             resolveRun({
               name,
               durationMs: Math.max(0, now() - startedAt),
@@ -120,10 +123,21 @@ export async function runParallelChecks({
           child.on("error", (error) => {
             finish({ ok: false, reason: error.message });
           });
-          // "exit" can come before the last output has been read; "close" cannot.
-          child.on("close", (code, signal) => {
+          const report = (code, signal) => {
             if (code === 0) finish({ ok: true, reason: "exit 0" });
             else finish({ ok: false, reason: signal ? `signal ${signal}` : `exit ${code}` });
+          };
+          // "exit" can come before the last output has been read; "close" cannot. A process the
+          // check left running can hold the output open for good, so the wait has a limit.
+          child.on("close", report);
+          child.on("exit", (code, signal) => {
+            grace = setTimeout(() => {
+              child.stdout?.destroy();
+              child.stderr?.destroy();
+              output +=
+                "\n(A process this check started is still running, so output may be missing.)\n";
+              report(code, signal);
+            }, outputGraceMs);
           });
         }),
     ),

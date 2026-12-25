@@ -1,9 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runParallelChecks } from "../scripts/check-parallel.mjs";
 import { formatSlowFilesSummary } from "../scripts/vitest-slow-summary.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../scripts/check-parallel.mjs", import.meta.url));
@@ -93,6 +94,32 @@ esac
     expect(result.stderr).toContain("--- FAIL: typecheck (exit 2,");
     expect(result.stderr).toContain("(no output)");
     expect(result.stderr).not.toContain("quiet passing output from");
+  });
+
+  it("reports a check whose leftover process never closes its output", async () => {
+    let stderr = "";
+    const leftovers: number[] = [];
+    const code = await runParallelChecks({
+      checks: ["lint"],
+      outputGraceMs: 100,
+      spawnImpl: ((_command: string, _args: string[], options: object) =>
+        spawn(
+          "bash",
+          ["-c", "echo broken; sleep 60 & echo pid=$!; exit 1"],
+          options,
+        )) as typeof spawn,
+      writeStdout: () => {},
+      writeStderr: (text: string) => {
+        stderr += text;
+        const pid = /pid=(\d+)/.exec(text);
+        if (pid) leftovers.push(Number(pid[1]));
+      },
+    });
+    for (const pid of leftovers) process.kill(pid);
+    expect(code).toBe(1);
+    expect(leftovers).toHaveLength(1);
+    expect(stderr).toContain("broken");
+    expect(stderr).toContain("output may be missing");
   });
 
   it("reports spawn failures cleanly when pnpm is missing from PATH", () => {

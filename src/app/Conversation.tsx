@@ -425,8 +425,12 @@ export const Conversation = memo(function Conversation({
   });
   useEffect(() => {
     regenInFlight.current = false;
-    regenRequest.current = null;
   }, [botId, regenTarget?.replyId]);
+  // The target also goes away while the chat is offline or working. That settles nothing about a
+  // request already sent for the reply, so only another assistant drops its ID here.
+  useEffect(() => {
+    regenRequest.current = null;
+  }, [botId]);
   const regenerate = useStableCallback((replyId: string) => {
     if (
       regenInFlight.current ||
@@ -479,13 +483,9 @@ export const Conversation = memo(function Conversation({
           history.refresh();
         }
       } catch (cause) {
-        // A refusal of a second look says nothing about the first request, so its ID is kept.
-        if (
-          !sent.uncertain &&
-          cause instanceof ApiError &&
-          cause.status >= 400 &&
-          cause.status < 500
-        )
+        // A refusal only settles a request this tap created. An earlier one with the same ID may
+        // have been admitted, so its ID is kept.
+        if (!reused && cause instanceof ApiError && cause.status >= 400 && cause.status < 500)
           clearRequest();
         if (botRef.current === forBot) {
           setError(

@@ -145,10 +145,17 @@ final class MarkdownLimitsTests: XCTestCase {
       String(repeating: "{", count: 25_000),
       String(repeating: "\\sqrt", count: 10_000),
       String(repeating: "^{", count: 10_000),
+      String(repeating: "\\sqrt[", count: 10_000),
+      String(repeating: "\\hat", count: 10_000),
+      String(repeating: "\\begin{array}", count: 300),
+      String(repeating: "\\begin{matrix}\\\\[", count: 300),
       matrices(200),
     ]
     XCTAssertEqual(TeX.unicode(matrices(9)), "x")
     XCTAssertTrue(TeX.unicode(matrices(200)).contains("x"), "What nests too deeply is shown as its source")
+    let fractions = String(repeating: "\\cfrac{1}{1+", count: 18) + "\\alpha+\\%5" + String(repeating: "}", count: 18)
+    let shown = TeX.unicode(fractions)
+    XCTAssertTrue(shown.contains("α+%5") || shown.contains("\\alpha+\\%5"), "A command past the limit keeps its first character: \(shown)")
     // Half the real stack, because frames differ in size between simulators, devices and compilers.
     runOnSmallStack(kilobytes: 256) {
       for input in inputs {

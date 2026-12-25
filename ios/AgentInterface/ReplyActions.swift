@@ -129,15 +129,13 @@ import SwiftUI
     guard !blocked, connected, let conversation, conversation.botId == botId,
       let target = RegenerateReply.target(conversation)
     else {
+      // The target also goes away while the chat is offline or working. That settles nothing about a
+      // request already sent for the reply, so its ID is kept. `run` uses it only for the same reply.
       if targetReplyId != nil { targetReplyId = nil }
       targetPrompt = nil
-      pendingRequest = nil
       return
     }
-    if targetReplyId != target.replyId {
-      targetReplyId = target.replyId
-      pendingRequest = nil
-    }
+    if targetReplyId != target.replyId { targetReplyId = target.replyId }
     targetPrompt = target.prompt
   }
 
@@ -201,8 +199,9 @@ import SwiftUI
           await store.refreshConversation()
         }
       } catch {
-        // A refusal of a second look says nothing about the first request, so its ID is kept.
-        if !reviewed, let apiError = error as? APIError, (400..<500).contains(apiError.status) { clearPending() }
+        // A refusal only settles a request this tap created. An earlier one with the same ID may have
+        // been admitted, so its ID is kept.
+        if earlier == nil, let apiError = error as? APIError, (400..<500).contains(apiError.status) { clearPending() }
         if generation == run, store.scope == scope {
           store.buzz(.failed)
           store.report(error)

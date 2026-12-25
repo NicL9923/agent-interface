@@ -247,9 +247,10 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
         reviewed.push((body as { reviewedUncertain?: boolean }).reviewedUncertain);
         attempt++;
         if (attempt === 1) throw new Error("Connection dropped");
-        if (attempt === 2) return { requestId, status: "uncertain" } as never;
-        if (attempt === 3) throw new ApiError("Review the interruption first", 409);
-        if (attempt === 4) return { requestId, status: "rejected", message: "Refused" } as never;
+        if (attempt === 2) throw new ApiError("Sign in again", 401);
+        if (attempt === 3) return { requestId, status: "uncertain" } as never;
+        if (attempt === 4) throw new ApiError("Review the interruption first", 409);
+        if (attempt === 5) return { requestId, status: "rejected", message: "Refused" } as never;
         return { requestId, status: "accepted" } as never;
       }
       return {} as never;
@@ -269,14 +270,24 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
     await act(async () => tryAgain().click());
     await waitForUi(() => expect(sentIds).toHaveLength(1));
 
-    // 2. Second tap reuses the exact same requestId, receives uncertain -> keeps requestId.
-    await act(async () => tryAgain().click());
-    await waitForUi(() => expect(sentIds).toHaveLength(2));
-    expect(sentIds[1]).toBe(sentIds[0]);
+    // 2. The second is refused, which settles nothing about the lost one. The third still reuses
+    // its requestId and receives uncertain -> keeps requestId.
+    for (const count of [2, 3]) {
+      await act(async () => tryAgain().click());
+      await waitForUi(() => expect(sentIds).toHaveLength(count));
+      expect(sentIds[count - 1]).toBe(sentIds[0]);
+    }
 
-    // 3. The third is refused, which settles nothing about the first request. The fourth still
-    // reuses it and learns it was rejected -> clears requestId.
-    for (const count of [3, 4]) {
+    // The button goes away while the chat works and comes back for the same reply -> keeps requestId.
+    conversation = { ...conversation, activity: { state: "working" } };
+    await act(async () => FakeEventSource.notifyAll());
+    await waitForUi(() => expect(tryAgain()).toBeNull());
+    conversation = { ...conversation, activity: { state: "idle" } };
+    await act(async () => FakeEventSource.notifyAll());
+    await waitForUi(() => expect(tryAgain()).not.toBeNull());
+
+    // 3. The fourth is refused. The fifth learns the request was rejected -> clears requestId.
+    for (const count of [4, 5]) {
       await act(async () => tryAgain().click());
       await waitForUi(() => expect(sentIds).toHaveLength(count));
       expect(sentIds[count - 1]).toBe(sentIds[0]);
@@ -284,9 +295,9 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
 
     // 4. The next tap generates a new requestId.
     await act(async () => tryAgain().click());
-    await waitForUi(() => expect(sentIds).toHaveLength(5));
-    expect(sentIds[4]).not.toBe(sentIds[0]);
+    await waitForUi(() => expect(sentIds).toHaveLength(6));
+    expect(sentIds[5]).not.toBe(sentIds[0]);
     // Only the taps after the uncertain receipt ask the server to look again.
-    expect(reviewed).toEqual([undefined, undefined, true, true, undefined]);
+    expect(reviewed).toEqual([undefined, undefined, undefined, true, true, undefined]);
   });
 });
