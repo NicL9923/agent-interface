@@ -87,9 +87,17 @@ extension ConversationView {
 
   /// Expands the latest turn's work disclosure (and matching tool call if present) and scrolls it into view.
   func inspectToolCall(_ callId: String, proxy: ScrollViewProxy) {
-    let targetTurn = store.turns.last(where: { !$0.intermediateGroups.isEmpty || (advanced && !$0.reasoning.isEmpty) }) ?? store.turns.last
-    guard let turn = targetTurn else { return }
-    let hasCallInTurn = turn.intermediateGroups.contains { group in
+    var target: (turn: ConversationTurn, groups: [CoordinationGroup])?
+    for turn in store.turns.reversed() {
+      let presentation = TurnPresentation(turn: turn, advanced: advanced)
+      if !presentation.groups.isEmpty || (advanced && !presentation.reasoning.isEmpty) {
+        target = (turn, presentation.groups)
+        break
+      }
+    }
+    guard let turn = target?.turn ?? store.turns.last else { return }
+    let groups = target?.groups ?? []
+    let hasCallInTurn = groups.contains { group in
       group.messages.contains { $0.toolCall?.id == callId }
     }
     inspectedToolCall = InspectedToolCall(turnId: turn.id, callId: callId)
@@ -180,11 +188,17 @@ extension ConversationView {
 struct LiveWork: Equatable {
   var receipt: String?
   var reasoning: String?
-  @MainActor init(turn: ConversationTurn?, toolCalls: [ToolCall]?) {
-    let calls = (turn?.activityGroups.flatMap(\.messages).compactMap(\.toolCall) ?? []) + (toolCalls ?? [])
+  @MainActor init(groups: [CoordinationGroup], reasoning: [String], toolCalls: [ToolCall]?) {
+    let calls = groups.flatMap(\.messages).compactMap(\.toolCall) + (toolCalls ?? [])
     receipt = calls.last { $0.status == "running" }.map { "\(ActionReceiptView(call: $0).label) · \($0.name)" }
-    reasoning = turn?.reasoning.last.flatMap { part in
+    self.reasoning = reasoning.last.flatMap { part in
       part.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
     }
+  }
+  @MainActor init(presentation: TurnPresentation?, toolCalls: [ToolCall]?) {
+    self.init(groups: presentation?.activityGroups ?? [], reasoning: presentation?.reasoning ?? [], toolCalls: toolCalls)
+  }
+  @MainActor init(turn: ConversationTurn?, toolCalls: [ToolCall]?) {
+    self.init(presentation: turn.map { TurnPresentation(turn: $0, advanced: false) }, toolCalls: toolCalls)
   }
 }

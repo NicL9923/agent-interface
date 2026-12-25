@@ -1107,16 +1107,17 @@ struct AgentHandoff {
     message.toolCall.map { isBotHandoffTool($0.name) } ?? false
   }
   /// The tool call can share a saved row with a normal reply. Its narration stays in chat.
-  static func exchangeMessage(_ message: Message) -> Message? {
+  static func exchangeMessage(_ message: Message, origin: MessageOrigin?) -> Message? {
     let narration = message.role == "assistant" && (!message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(message.files?.isEmpty ?? true))
     let handoff = isHandoffCall(message)
-    if message.isAgentExchange && !handoff {
+    let isExchange = message.isAgentExchange(origin: origin)
+    if isExchange && !handoff {
       if message.toolCall != nil && !narration { return nil }
       var reply = message
       reply.toolCall = nil
       return reply
     }
-    if message.isAgentExchange && !narration { return message }
+    if isExchange && !narration { return message }
     guard handoff else { return nil }
     var exchange = message
     exchange.id = "agent-call:" + message.id
@@ -1126,25 +1127,42 @@ struct AgentHandoff {
     exchange.origin = MessageOrigin(kind: "agent", visibility: "activity")
     return exchange
   }
-  static func displayMessages(_ messages: [Message]) -> [Message] {
-    messages.flatMap { message in
-      let exchange = exchangeMessage(message)
+  static func exchangeMessage(_ message: Message) -> Message? {
+    exchangeMessage(message, origin: message.presentationOrigin)
+  }
+  static func displayMessages(_ messages: [Message], origins: [MessageOrigin?]) -> [(message: Message, origin: MessageOrigin?)] {
+    var result: [(Message, MessageOrigin?)] = []
+    result.reserveCapacity(messages.count)
+    for (index, message) in messages.enumerated() {
+      let origin = origins[index]
+      let exchange = exchangeMessage(message, origin: origin)
       if let exchange, exchange.id != message.id {
         var narration = message
         narration.toolCall = nil
-        return [narration, exchange]
+        result.append((narration, origin))
+        result.append((exchange, exchange.origin))
+        continue
       }
-      if message.isAgentExchange, let call = message.toolCall, !isBotHandoffTool(call.name), var work = workMessage(message) {
+      if message.isAgentExchange(origin: origin), let call = message.toolCall, !isBotHandoffTool(call.name), var work = workMessage(message, origin: origin) {
         work.id = "agent-tool:" + message.id
-        return exchange.map { [$0, work] } ?? [work]
+        if let exchange { result.append((exchange, origin)) }
+        result.append((work, work.presentationOrigin))
+        continue
       }
-      if let exchange { return [exchange] }
-      return [message]
+      if let exchange {
+        result.append((exchange, exchange.origin ?? origin))
+      } else {
+        result.append((message, origin))
+      }
     }
+    return result
+  }
+  static func displayMessages(_ messages: [Message]) -> [Message] {
+    displayMessages(messages, origins: messages.map(\.presentationOrigin)).map(\.message)
   }
   /// Tools called while replying to a bot stay in the ordinary work fold.
-  static func workMessage(_ message: Message) -> Message? {
-    if message.isAgentExchange, let call = message.toolCall, !isBotHandoffTool(call.name) {
+  static func workMessage(_ message: Message, origin: MessageOrigin?) -> Message? {
+    if message.isAgentExchange(origin: origin), let call = message.toolCall, !isBotHandoffTool(call.name) {
       var work = message
       work.role = "tool"
       work.text = ""
@@ -1152,7 +1170,10 @@ struct AgentHandoff {
       work.files = nil
       return work
     }
-    return exchangeMessage(message) == nil ? message : nil
+    return exchangeMessage(message, origin: origin) == nil ? message : nil
+  }
+  static func workMessage(_ message: Message) -> Message? {
+    workMessage(message, origin: message.presentationOrigin)
   }
   var incoming: (name: String, body: String)?
   var target = "another assistant"

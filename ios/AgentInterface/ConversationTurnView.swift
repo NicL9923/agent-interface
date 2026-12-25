@@ -168,18 +168,18 @@ struct ConversationTurnView: View, Equatable {
     a.turn == b.turn && a.advanced == b.advanced && a.delivery == b.delivery && a.live == b.live && a.files == b.files && a.revisions == b.revisions && a.inspectedCall == b.inspectedCall
   }
   var body: some View {
-    let visible = turn.displayMessages.filter { $0.isConversationVisible || $0.isAgentExchange }
+    let presentation = TurnPresentation(turn: turn, advanced: advanced)
     VStack(alignment: .leading, spacing: 18) {
-      ForEach(turn.transcriptRows(advanced: advanced)) { row in
+      ForEach(presentation.rows) { row in
         switch row {
         case .work:
-          work
+          work(presentation)
           // A T3 Code thread the work started stays in view, so Open is one tap away.
-          ForEach(turn.t3Threads) { T3ThreadCardView(thread: $0) }
+          ForEach(presentation.threads) { T3ThreadCardView(thread: $0) }
         case .message(let index, let message):
-        let run = turn.replyRun(at: index, in: visible)
-        MessageView(message: message, continued: run.continued, endsRun: run.endsRun, when: run.when,
-          delivery: delivery?.id == message.id ? delivery?.status : nil, replyFiles: files[message.id]).id(message.id)
+          let run = turn.replyRun(at: index, in: presentation.visible)
+          MessageView(message: message, continued: run.continued, endsRun: run.endsRun, when: run.when,
+            delivery: delivery?.id == message.id ? delivery?.status : nil, replyFiles: files[message.id]).id(message.id)
         case .exchanges(let messages):
           AgentExchangeGroupView(messages: messages, recipient: recipient) {
             ForEach(messages) { message in MessageView(message: message).id(message.id) }
@@ -190,14 +190,14 @@ struct ConversationTurnView: View, Equatable {
   }
   /// All of a turn's intermediate work behind one row, so the conversation reads as messages.
   /// Expanded, it shows the grouped views as they were: reasoning, tool calls and each activity group.
-  private var work: some View {
+  private func work(_ presentation: TurnPresentation) -> some View {
     let hasSpecificCall = inspectedCall.map { target in
-      turn.intermediateGroups.contains { group in group.messages.contains { $0.toolCall?.id == target.callId } }
+      presentation.groups.contains { group in group.messages.contains { $0.toolCall?.id == target.callId } }
     } ?? false
     return DisclosureGroup(isExpanded: $workExpanded) {
       VStack(alignment: .leading, spacing: 12) {
-        if advanced && !turn.reasoning.isEmpty { reasoning }
-        ForEach(turn.intermediateGroups) { group in
+        if advanced && !presentation.reasoning.isEmpty { ReasoningDisclosure(parts: presentation.reasoning) }
+        ForEach(presentation.groups) { group in
           ActivityGroupDisclosure(
             group: group,
             advanced: advanced,
@@ -209,15 +209,12 @@ struct ConversationTurnView: View, Equatable {
         }
       }
     } label: {
-      WorkLabel(summary: WorkSummary(turn), live: live, connected: connected)
+      WorkLabel(summary: presentation.summary, live: live, connected: connected)
     }.font(.subheadline).disclosureIdentifier("turnWork")
       .id("turn-work-\(turn.id)")
       .onChange(of: inspectedCall, initial: true) { _, target in
         if target?.turnId == turn.id { workExpanded = true }
       }
-  }
-  private var reasoning: some View {
-    ReasoningDisclosure(parts: turn.reasoning)
   }
 }
 
@@ -297,7 +294,7 @@ struct ReasoningDisclosure: View {
 
 /// A turn's rows as the transcript shows them: its messages, with all intermediate work folded into
 /// one `work` row where the first of it would have been.
-enum TranscriptRow: Identifiable {
+enum TranscriptRow: Identifiable, Equatable {
   case message(Int, Message)
   case exchanges([Message])
   case work
@@ -309,45 +306,163 @@ enum TranscriptRow: Identifiable {
     }
   }
 }
+
+/// All derived structure for one `ConversationTurn`, built once per render so each message's
+/// `presentationOrigin` is evaluated at most once.
+struct TurnPresentation {
+  var visible: [Message]
+  var rows: [TranscriptRow]
+  var groups: [CoordinationGroup]
+  var activityGroups: [CoordinationGroup]
+  var reasoning: [String]
+  var summary: WorkSummary
+  var threads: [T3Thread]
+
+  init(turn: ConversationTurn, advanced: Bool) {
+    let messages = turn.messages
+    var origins: [MessageOrigin?] = []
+    origins.reserveCapacity(messages.count)
+    var baseVisible: [Message] = []
+    var rawActivity: [(id: String, items: [(Message, MessageOrigin?)])] = []
+    var rawActivityIndex: [String: Int] = [:]
+    var reasoning: [String] = []
+    var threads: [T3Thread] = []
+    var minTime: Date?
+    var maxTime: Date?
+    var firstMessageTime: Date?
+
+    for (idx, message) in messages.enumerated() {
+      let origin = message.presentationOrigin
+      origins.append(origin)
+      let isInternal = message.isInternalActivity(origin: origin)
+      if message.isConversationVisible(origin: origin) {
+        baseVisible.append(message)
+      }
+      if !isInternal && message.role == "assistant", let raw = message.reasoning {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { reasoning.append(trimmed) }
+      }
+      if isInternal || message.isToolActivity || message.toolCall != nil {
+        let label = isInternal ? message.activityGroup(origin: origin) : "Tool calls"
+        if let index = rawActivityIndex[label] {
+          rawActivity[index].items.append((message, origin))
+        } else {
+          rawActivityIndex[label] = rawActivity.count
+          rawActivity.append((label, [(message, origin)]))
+        }
+      }
+      if let call = message.toolCall, let thread = T3Thread.from(call) {
+        threads.append(thread)
+      }
+      if let created = message.createdAt.flatMap(ServerDate.parse) {
+        if idx == 0 { firstMessageTime = created }
+        if minTime == nil || created < minTime! { minTime = created }
+        if maxTime == nil || created > maxTime! { maxTime = created }
+      }
+      if let started = message.toolCall?.startedAt.flatMap(ServerDate.parse) {
+        if minTime == nil || started < minTime! { minTime = started }
+        if maxTime == nil || started > maxTime! { maxTime = started }
+      }
+      if let completed = message.toolCall?.completedAt.flatMap(ServerDate.parse) {
+        if minTime == nil || completed < minTime! { minTime = completed }
+        if maxTime == nil || completed > maxTime! { maxTime = completed }
+      }
+    }
+
+    let activityGroups = rawActivity.map { CoordinationGroup(id: $0.id, messages: $0.items.map(\.0)) }
+
+    var groups: [CoordinationGroup] = []
+    var groupIndex: [String: Int] = [:]
+    for bucket in rawActivity {
+      for (message, origin) in bucket.items {
+        guard let work = AgentHandoff.workMessage(message, origin: origin) else { continue }
+        let workOrigin = work.origin == message.origin && work.role == message.role ? origin : work.presentationOrigin
+        let label = work.isInternalActivity(origin: workOrigin) ? work.activityGroup(origin: workOrigin) : "Tool calls"
+        if let index = groupIndex[label] {
+          groups[index].messages.append(work)
+        } else {
+          groupIndex[label] = groups.count
+          groups.append(CoordinationGroup(id: label, messages: [work]))
+        }
+      }
+    }
+
+    let hasActivity = !activityGroups.isEmpty
+    var needsReasoning = advanced && !reasoning.isEmpty
+    var anchor: String?
+    var sawWork = false
+    for message in baseVisible {
+      if needsReasoning && message.role != "user" {
+        needsReasoning = false
+        sawWork = true
+      }
+      if hasActivity && message.id == turn.replyStart {
+        sawWork = true
+      }
+      if sawWork {
+        anchor = message.id
+        break
+      }
+    }
+
+    let hasWork = !groups.isEmpty || (advanced && !reasoning.isEmpty)
+    let shown = AgentHandoff.displayMessages(messages, origins: origins)
+    var visible: [Message] = []
+    var visibleIndex: [String: Int] = [:]
+    for (message, origin) in shown {
+      if message.isConversationVisible(origin: origin) || message.isAgentExchange(origin: origin) {
+        let offset = visible.count
+        visible.append(message)
+        if visibleIndex[message.id] == nil { visibleIndex[message.id] = offset }
+      }
+    }
+
+    var rows: [TranscriptRow] = []
+    var placedWork = false
+    var precedingExchange = false
+    for (message, origin) in shown {
+      if hasWork && message.id == anchor {
+        rows.append(.work)
+        placedWork = true
+      }
+      let isExchange = message.isAgentExchange(origin: origin)
+      if isExchange {
+        if precedingExchange, case .exchanges(let previous) = rows.last {
+          rows[rows.count - 1] = .exchanges(previous + [message])
+        } else {
+          rows.append(.exchanges([message]))
+        }
+      } else if let index = visibleIndex[message.id] {
+        rows.append(.message(index, message))
+      }
+      precedingExchange = isExchange
+    }
+    if hasWork && !placedWork { rows.append(.work) }
+
+    self.visible = visible
+    self.rows = rows
+    self.groups = groups
+    self.activityGroups = activityGroups
+    self.reasoning = reasoning
+    self.summary = WorkSummary(
+      counts: groups.map { WorkSummary.Count(group: $0.id, count: $0.messages.count) },
+      reasoning: !reasoning.isEmpty,
+      started: firstMessageTime ?? minTime,
+      ended: maxTime
+    )
+    self.threads = threads
+  }
+}
+
 extension ConversationTurn {
   var intermediateGroups: [CoordinationGroup] {
-    var groups: [CoordinationGroup] = []
-    for message in activityGroups.flatMap(\.messages).compactMap(AgentHandoff.workMessage) {
-      let label = message.isInternalActivity ? message.activityGroup : "Tool calls"
-      if let index = groups.firstIndex(where: { $0.id == label }) { groups[index].messages.append(message) }
-      else { groups.append(CoordinationGroup(id: label, messages: [message])) }
-    }
-    return groups
+    TurnPresentation(turn: self, advanced: false).groups
   }
   var displayMessages: [Message] {
     AgentHandoff.displayMessages(messages)
   }
   func transcriptRows(advanced: Bool) -> [TranscriptRow] {
-    let original = rows(advanced: advanced)
-    let workAt = original.firstIndex { row in
-      switch row { case .activity, .reasoning: true; case .message: false }
-    }
-    let anchor = workAt.flatMap { index in
-      original.dropFirst(index + 1).compactMap { row -> String? in
-        if case .message(_, let message) = row { return message.id }; return nil
-      }.first
-    }
-    let hasWork = !intermediateGroups.isEmpty || advanced && !reasoning.isEmpty
-    let shown = displayMessages
-    let visible = Dictionary(uniqueKeysWithValues: shown.filter { $0.isConversationVisible || $0.isAgentExchange }.enumerated().map { ($0.element.id, $0.offset) })
-    var result: [TranscriptRow] = []
-    var placedWork = false
-    var precedingExchange = false
-    for message in shown {
-      if hasWork && message.id == anchor { result.append(.work); placedWork = true }
-      if message.isAgentExchange {
-        if precedingExchange, case .exchanges(let previous) = result.last { result[result.count - 1] = .exchanges(previous + [message]) }
-        else { result.append(.exchanges([message])) }
-      } else if let index = visible[message.id] { result.append(.message(index, message)) }
-      precedingExchange = message.isAgentExchange
-    }
-    if hasWork && !placedWork { result.append(.work) }
-    return result
+    TurnPresentation(turn: self, advanced: advanced).rows
   }
 }
 
@@ -381,15 +496,14 @@ struct WorkSummary: Equatable {
   var reasoning: Bool
   var started: Date?
   var ended: Date?
+  init(counts: [Count], reasoning: Bool, started: Date?, ended: Date?) {
+    self.counts = counts
+    self.reasoning = reasoning
+    self.started = started
+    self.ended = ended
+  }
   init(_ turn: ConversationTurn) {
-    counts = turn.intermediateGroups.map { Count(group: $0.id, count: $0.messages.count) }
-    reasoning = !turn.reasoning.isEmpty
-    let times = turn.messages.flatMap { message in
-      [message.createdAt, message.toolCall?.startedAt, message.toolCall?.completedAt].compactMap { $0.flatMap(ServerDate.parse) }
-    }
-    // The turn starts with the person's message when it carries a time.
-    started = turn.messages.first?.createdAt.flatMap(ServerDate.parse) ?? times.min()
-    ended = times.max()
+    self = TurnPresentation(turn: turn, advanced: false).summary
   }
   /// The groups in words, such as "3 tool calls, 1 subagent".
   var detail: String {
