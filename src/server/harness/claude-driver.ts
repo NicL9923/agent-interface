@@ -48,7 +48,8 @@ import {
 } from "./process-spawn.js";
 import { runAsAccount, startPasteCodeLogin } from "./account-login.js";
 import { childEnv, type ChildEnv } from "../child-env.js";
-import { execFile, spawn } from "../child-process.js";
+import { spawn } from "../child-process.js";
+import { compareVersions, probeCliVersion, runCli } from "./cli-probe.js";
 import { createJsonlFramer } from "./jsonl-framer.js";
 import { createModelCache } from "./model-cache.js";
 
@@ -205,27 +206,27 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
       values: ctx?.env,
     });
 
-  const probe = async (): Promise<HarnessProbeResult> => {
-    const result = await runCommand(
+  const probe = (): Promise<HarnessProbeResult> =>
+    probeCliVersion({
       command,
-      [...prefixArgs, "--version"],
-      baseEnv(),
-      probeTimeoutMs,
-    );
-    if (result.error) return { available: false, reason: result.error };
-    if (result.code !== 0) {
-      const detail = lastLine(result.stderr) || lastLine(result.stdout);
-      return {
-        available: false,
-        reason: `\`${command} --version\` exited with ${result.code}${detail ? `: ${detail}` : ""}`,
-      };
-    }
-    const version = parseCliVersion(`${result.stdout}\n${result.stderr}`);
-    if (!version) {
-      return { available: false, reason: `\`${command} --version\` printed no version` };
-    }
-    return { available: true, version };
-  };
+      args: [...prefixArgs, "--version"],
+      env: baseEnv(),
+      timeoutMs: probeTimeoutMs,
+      maxBytes: 1024 * 1024,
+      label: "Claude Code",
+      streams: "both",
+      parseVersion: parseCliVersion,
+      messages: {
+        missing: `Claude Code CLI (\`${command}\`) was not found on PATH`,
+        timeout: `\`${command}\` timed out after ${probeTimeoutMs} ms`,
+        noVersion: `\`${command} --version\` printed no version`,
+        nonZero: (code, stdout, stderr) => {
+          const detail = lastLine(stderr) || lastLine(stdout);
+          return `\`${command} --version\` exited with ${code}${detail ? `: ${detail}` : ""}`;
+        },
+        error: (error) => describeSpawnError(command, error),
+      },
+    });
 
   const accountCommand = (ctx: HarnessAccountContext, ...args: string[]) => ({
     command,
@@ -251,13 +252,20 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
       if (result.code === null) return unanswered;
       output = result.output;
     } else {
-      const result = await runCommand(
-        command,
-        [...prefixArgs, "auth", "status", "--json"],
-        baseEnv(ctx),
-        probeTimeoutMs,
-      );
-      if (result.error) return { state: "unavailable", detail: result.error };
+      const result = await runCli(command, [...prefixArgs, "auth", "status", "--json"], {
+        env: baseEnv(ctx),
+        timeoutMs: probeTimeoutMs,
+        maxBytes: 1024 * 1024,
+      });
+      if (result.kind === "missing")
+        return { state: "unavailable", detail: describeSpawnError(command, result.error) };
+      if (result.kind === "timeout")
+        return {
+          state: "unavailable",
+          detail: `\`${command}\` timed out after ${probeTimeoutMs} ms`,
+        };
+      if (result.kind === "error")
+        return { state: "unavailable", detail: describeSpawnError(command, result.error) };
       output = result.stdout;
     }
     const signedOut: HarnessAuthStatus = {
@@ -365,14 +373,16 @@ export function createClaudeDriver(options: ClaudeDriverOptions = {}): HarnessDr
         };
       },
       async logout(ctx) {
-        const result = await runCommand(
-          command,
-          [...prefixArgs, "auth", "logout"],
-          baseEnv(ctx),
-          probeTimeoutMs,
-        );
+        const result = await runCli(command, [...prefixArgs, "auth", "logout"], {
+          env: baseEnv(ctx),
+          timeoutMs: probeTimeoutMs,
+          maxBytes: 1024 * 1024,
+        });
         modelCache.invalidate(ctx.cacheKey ?? "");
-        if (result.error) throw new Error(result.error);
+        if (result.kind === "missing" || result.kind === "error")
+          throw new Error(describeSpawnError(command, result.error));
+        if (result.kind === "timeout")
+          throw new Error(`\`${command}\` timed out after ${probeTimeoutMs} ms`);
       },
       validateKey: (key, signal) => checkVendorKey("anthropic", key, signal),
     },
@@ -1363,60 +1373,9 @@ class ClaudeSession implements HarnessSession {
   }
 }
 
-interface CommandResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  error?: string;
-}
-
-function runCommand(
-  command: string,
-  args: string[],
-  env: ChildEnv,
-  timeoutMs: number,
-): Promise<CommandResult> {
-  return new Promise((resolve) => {
-    execFile(
-      command,
-      args,
-      { env, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 },
-      (error, stdout, stderr) => {
-        const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
-        if (failure && typeof failure.code === "string") {
-          resolve({ code: null, stdout, stderr, error: describeSpawnError(command, failure) });
-        } else if (failure?.killed) {
-          resolve({
-            code: null,
-            stdout,
-            stderr,
-            error: `\`${command}\` timed out after ${timeoutMs} ms`,
-          });
-        } else {
-          resolve({
-            code: failure ? (typeof failure.code === "number" ? failure.code : 1) : 0,
-            stdout,
-            stderr,
-          });
-        }
-      },
-    );
-  });
-}
-
 /** Same pattern as t3code's `parseGenericCliVersion`: `2.1.330 (Claude Code)` → `2.1.330`. */
 export function parseCliVersion(output: string): string | undefined {
   return output.match(/\bv?(\d+\.\d+\.\d+)\b/)?.[1];
-}
-
-function compareVersions(left: string, right: string): number {
-  const a = left.split(".").map(Number);
-  const b = right.split(".").map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
 }
 
 /** `--mcp-config` file shape: `{ mcpServers: { name: { type, command | url, ... } } }`. */

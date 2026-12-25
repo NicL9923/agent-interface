@@ -44,7 +44,7 @@ import {
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
 import { createModelCache } from "./model-cache.js";
 import { childEnv, type ChildEnv } from "../child-env.js";
-import { execFileAsync } from "../child-process.js";
+import { probeCliVersion } from "./cli-probe.js";
 import { checkVendorKey, deliverHarnessEvent } from "./driver.js";
 import { otherHarnessUser } from "./process-spawn.js";
 import type {
@@ -637,29 +637,23 @@ export function createGrokDriver(options: GrokDriverOptions = {}): HarnessDriver
       supportsReasoning: true,
       supportsSpeed: false,
     },
-    async probe() {
-      try {
-        const { stdout, stderr } = await execFileAsync(command, args(["--version"]), {
-          env: environment(),
-          timeout: options.probeTimeoutMs ?? 10_000,
-          killSignal: "SIGKILL",
-          maxBuffer: 4096,
-          windowsHide: true,
-        });
-        const version = /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(`${stdout}\n${stderr}`)?.[0];
-        return version
-          ? { available: true, version }
-          : { available: false, reason: "Grok returned no version" };
-      } catch (error) {
-        const failure = error as NodeJS.ErrnoException & { killed?: boolean };
-        const reason =
-          failure.code === "ENOENT"
-            ? "Grok CLI is missing or not on PATH"
-            : failure.killed
-              ? "Grok version probe timed out"
-              : acpErrorMessage(error);
-        return { available: false, reason };
-      }
+    probe() {
+      return probeCliVersion({
+        command,
+        args: args(["--version"]),
+        env: environment(),
+        timeoutMs: options.probeTimeoutMs ?? 10_000,
+        maxBytes: 4096,
+        label: "Grok",
+        streams: "both",
+        parseVersion: (output) => /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(output)?.[0],
+        messages: {
+          missing: "Grok CLI is missing or not on PATH",
+          timeout: "Grok version probe timed out",
+          noVersion: "Grok returned no version",
+          error: (error) => acpErrorMessage(error),
+        },
+      });
     },
     listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
       return modelCache.get(ctx?.cacheKey ?? "", async () => {
