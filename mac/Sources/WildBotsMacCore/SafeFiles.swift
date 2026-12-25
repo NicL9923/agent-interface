@@ -160,6 +160,13 @@ public enum SafeFiles {
   public static func readFile(
     folder: FolderHandle, path: ResolvedPath, offset: Int, length: Int, cancel: CancellationFlag? = nil
   ) throws -> JSONValue {
+    try readFile(folder: folder, path: path, offset: offset, length: length, cancel: cancel, cache: .shared, onHash: {})
+  }
+
+  static func readFile(
+    folder: FolderHandle, path: ResolvedPath, offset: Int, length: Int, cancel: CancellationFlag? = nil,
+    cache: DigestCache?, onHash: () -> Void
+  ) throws -> JSONValue {
     try folder.verify()
     guard let name = path.relative.last else { throw ActionError(.notAFile, "\(path.display) is a folder.") }
     let parent = try openParent(folder, path)
@@ -167,12 +174,23 @@ public enum SafeFiles {
     let fd = try openRegularFile(parent, name, display: path.display)
     defer { close(fd) }
     var info = stat()
-    fstat(fd, &info)
+    guard fstat(fd, &info) == 0 else { throw posixError(errno, display: path.display) }
     let size = Int64(info.st_size)
     guard Int64(offset) <= size else {
       throw ActionError(.invalidArguments, "offset \(offset) is past the end of the file (\(size) bytes).")
     }
-    let digest = try sha256(fd: fd, size: size, display: path.display, cancel: cancel)
+    let beforeKey = FileDigestKey(info)
+    let digest: String
+    if let cached = cache?.get(beforeKey) {
+      digest = cached
+    } else {
+      onHash()
+      digest = try sha256(fd: fd, size: size, display: path.display, cancel: cancel)
+      var after = stat()
+      if fstat(fd, &after) == 0, FileDigestKey(after) == beforeKey {
+        cache?.set(beforeKey, digest: digest)
+      }
+    }
     let count = Int(min(Int64(length), size - Int64(offset)))
     var slice = Data(count: count)
     if count > 0 {
@@ -464,6 +482,71 @@ public enum SafeFiles {
     default: return ActionError(.failed, "\(display): \(String(cString: strerror(code))).")
     }
   }
+}
+
+struct FileDigestKey: Hashable, Sendable {
+  let device: dev_t
+  let inode: ino_t
+  let size: Int64
+  let mtimeSec: Int
+  let mtimeNsec: Int
+  let ctimeSec: Int
+  let ctimeNsec: Int
+
+  init(_ info: stat) {
+    device = info.st_dev
+    inode = info.st_ino
+    size = Int64(info.st_size)
+    mtimeSec = info.st_mtimespec.tv_sec
+    mtimeNsec = info.st_mtimespec.tv_nsec
+    ctimeSec = info.st_ctimespec.tv_sec
+    ctimeNsec = info.st_ctimespec.tv_nsec
+  }
+}
+
+/// Small bounded cache of full-file SHA-256 digests for `readFile` paging.
+final class DigestCache: @unchecked Sendable {
+  static let shared = DigestCache(capacity: 16)
+  let capacity: Int
+  private let lock = NSLock()
+  private var entries: [FileDigestKey: String] = [:]
+  private var order: [FileDigestKey] = []
+
+  init(capacity: Int = 16) {
+    self.capacity = capacity
+  }
+
+  func get(_ key: FileDigestKey) -> String? {
+    lock.withLock {
+      guard let digest = entries[key] else { return nil }
+      if let index = order.firstIndex(of: key) {
+        order.remove(at: index)
+        order.append(key)
+      }
+      return digest
+    }
+  }
+
+  func set(_ key: FileDigestKey, digest: String) {
+    lock.withLock {
+      if entries[key] != nil {
+        entries[key] = digest
+        if let index = order.firstIndex(of: key) {
+          order.remove(at: index)
+          order.append(key)
+        }
+        return
+      }
+      while order.count >= capacity, let oldest = order.first {
+        order.removeFirst()
+        entries.removeValue(forKey: oldest)
+      }
+      entries[key] = digest
+      order.append(key)
+    }
+  }
+
+  var count: Int { lock.withLock { entries.count } }
 }
 
 /// Lets writes from this app to one file take turns, so a version check and the rename that

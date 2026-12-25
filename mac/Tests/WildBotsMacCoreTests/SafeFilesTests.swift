@@ -106,6 +106,46 @@ final class SafeFilesTests: XCTestCase {
     assertActionError(.invalidArguments, containing: "past the end") { try read("a.txt", offset: 12) }
   }
 
+  func testReadFileCachesDigestAcrossPagesAndRehashesAfterChange() throws {
+    let path = box.granted + "/paged.txt"
+    box.write(path, "0123456789abcdef")
+    let (folder, resolved) = try resolve("paged.txt")
+    let cache = DigestCache(capacity: 16)
+    var hashes = 0
+
+    let p1 = try SafeFiles.readFile(folder: folder, path: resolved, offset: 0, length: 5, cache: cache) { hashes += 1 }
+    let p2 = try SafeFiles.readFile(folder: folder, path: resolved, offset: 5, length: 5, cache: cache) { hashes += 1 }
+    let p3 = try SafeFiles.readFile(folder: folder, path: resolved, offset: 10, length: 6, cache: cache) { hashes += 1 }
+    XCTAssertEqual(hashes, 1)
+    XCTAssertEqual(p1["sha256"], .string(sha("0123456789abcdef")))
+    XCTAssertEqual(p2["sha256"], p1["sha256"])
+    XCTAssertEqual(p3["sha256"], p1["sha256"])
+
+    // Changing one byte in place updates timestamps and triggers a fresh hash.
+    let fd = open(path, O_WRONLY)
+    XCTAssertGreaterThanOrEqual(fd, 0)
+    var byte: UInt8 = UInt8(ascii: "X")
+    XCTAssertEqual(pwrite(fd, &byte, 1, 0), 1)
+    close(fd)
+
+    let changed = try SafeFiles.readFile(folder: folder, path: resolved, offset: 0, length: 5, cache: cache) { hashes += 1 }
+    XCTAssertEqual(hashes, 2)
+    XCTAssertEqual(changed["sha256"], .string(sha("X123456789abcdef")))
+    XCTAssertEqual(changed["content"], "X1234")
+  }
+
+  func testDigestCacheEnforcesCapacityBound() throws {
+    let cache = DigestCache(capacity: 16)
+    var hashes = 0
+    for i in 0..<20 {
+      box.write(box.granted + "/c\(i).txt", "content-\(i)")
+      let (folder, resolved) = try resolve("c\(i).txt")
+      _ = try SafeFiles.readFile(folder: folder, path: resolved, offset: 0, length: 4, cache: cache) { hashes += 1 }
+    }
+    XCTAssertEqual(cache.count, 16)
+    XCTAssertEqual(hashes, 20)
+  }
+
   func testBinaryContentComesBackAsBase64() throws {
     let bytes = Data([0xff, 0xfe, 0x00, 0x01])
     FileManager.default.createFile(atPath: box.granted + "/b.bin", contents: bytes)
