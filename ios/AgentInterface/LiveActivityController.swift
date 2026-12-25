@@ -215,7 +215,7 @@ struct LiveActivityStartRegistration: Encodable {
       Task { await activity.end(content: nil, dismissalPolicy: .immediate) }
     }
     guard enabled, systemAllowed else {
-      if !enabled { await endAll(unregister: false) } else { await unregisterStartToken() }
+      if !enabled { await endAll() } else { await unregisterStartToken() }
       return
     }
     if let bots = store.bootstrap?.bots {
@@ -226,7 +226,7 @@ struct LiveActivityStartRegistration: Encodable {
     guard let status: LiveActivityStatus = try? await api.get(statePath(scope: scope)),
       token == api.token, scope == store.scope, !store.suspended
     else { return }
-    guard status.available else { await endAll(unregister: false); return }
+    guard status.available else { await endAll(); return }
     let state = seeded(status.state)
     if state.activeCount > 0 {
       await show(state, scope: scope)
@@ -292,7 +292,7 @@ struct LiveActivityStartRegistration: Encodable {
     await backgroundReadTask?.value
   }
   /// Sign-out and account changes. The server already drops the registration with the session.
-  func endAll(unregister: Bool) async {
+  func endAll() async {
     scheduledStatusRead?.cancel()
     scheduledStatusRead = nil
     backgroundReadTask?.cancel()
@@ -303,13 +303,8 @@ struct LiveActivityStartRegistration: Encodable {
     // The server drops the old account's start token with its session, or when the next account registers it.
     registeredStart = nil
     let activities = liveActivities()
-    let token = registeredToken
     registeredActivityId = nil
     registeredToken = nil
-    if unregister, let token, let api = store?.api, let scope = store?.scope, api.token != nil {
-      let _: EmptyResponse? = try? await api.write(
-        "/native/live-activity", ["deviceId": Self.deviceId(for: scope), "token": token], method: "DELETE")
-    }
     for activity in activities { await activity.end(content: nil, dismissalPolicy: .immediate) }
   }
   private func scheduleStatusRead(for scope: String) {

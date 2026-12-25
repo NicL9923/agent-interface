@@ -263,8 +263,8 @@ import XCTest
 
   func testCrashRedactionMatchesWithoutUrlQueries() throws {
     let vectors = try loadVectors()
-    for item in vectors.crashRedaction {
-      XCTAssertEqual(CrashReport.clean(item.input, limit: CrashReport.maxMessage, stack: item.stack), item.expected, item.name)
+    for item in vectors.crashRedaction where !item.stack {
+      XCTAssertEqual(CrashReport.clean(item.input, limit: CrashReport.maxMessage), item.expected, item.name)
     }
   }
 

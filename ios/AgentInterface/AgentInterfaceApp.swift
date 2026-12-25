@@ -88,7 +88,7 @@ import UserNotifications
           store.listenRequest = nil
           DeviceActivity.shared.accountChanged()
           Task {
-            if old != nil { await LiveActivityController.shared.endAll(unregister: false) }
+            if old != nil { await LiveActivityController.shared.endAll() }
             if new != nil {
               await CrashReporter.shared.flush()
               await NotificationController.shared.synchronizeSoon()

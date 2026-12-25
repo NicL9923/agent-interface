@@ -985,7 +985,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     publishWidgetSnapshot()
     CriticalAlarmManager.shared.cancelAll()
     BiometricGate.shared.lock()
-    Task { await LiveActivityController.shared.endAll(unregister: false) }
+    Task { await LiveActivityController.shared.endAll() }
   }
 }
 /// Resumes a continuation exactly once, for whichever of several racing waits finishes first.

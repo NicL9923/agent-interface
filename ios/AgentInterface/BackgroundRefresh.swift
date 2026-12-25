@@ -78,7 +78,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     senderAvatars?.sync(account: nil, bots: [])
     if let prefetchRoot { NotificationPrefetchStore.clear(root: prefetchRoot) }
     AuthenticatedImage.clearCaches()
-    Task { await LiveActivityController.shared.endAll(unregister: false) }
+    Task { await LiveActivityController.shared.endAll() }
     if let store = watchBridge.store, store.api?.baseURL == client.baseURL, store.api?.token == token {
       store.report(error)
     }
