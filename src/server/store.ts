@@ -87,6 +87,7 @@ export class Store {
     this.db = this.database.db;
     this.accounts = new AccountRepository(this.database);
     this.accounts.ensureFormSecret();
+    this.accounts.ensureNativeFlowSecret();
     this.files = new FileKeyRepository(this.database);
     this.files.ensureFileKey();
     this.devices = new DeviceRepository(this.database, this.accounts);
