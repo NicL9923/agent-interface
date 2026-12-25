@@ -473,7 +473,7 @@ struct DiscoveryView: View {
       }
       if let failure = row.lastError ?? row.lastDeliveryError { Text(failure).foregroundStyle(Palette.danger).font(.footnote) }
       Text("Notify: \(notifyNames(row))").font(.footnote).foregroundStyle(Palette.muted)
-      HStack {
+      WrapLayout(spacing: 8, lineSpacing: 8) {
         Button("View outputs") { store.routineResult = RoutineResultDestination(botId: row.botId, routineId: row.id) }
         if row.running == true {
           Button("Stop run") { Task { await perform { api in

@@ -870,7 +870,7 @@ struct ProviderAccountsView: View {
         Text(detail).font(.caption).foregroundStyle(Palette.muted)
       }
       if account.canManage {
-        HStack(spacing: 12) {
+        WrapLayout(spacing: 12, lineSpacing: 8) {
           if account.source == "cli_login" && account.state != "connected",
             let harness = account.harnesses.first
           {
