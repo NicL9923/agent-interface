@@ -1,3 +1,5 @@
+import { escapeHtml } from "../lib/escape-html";
+
 /** A rendered table's cells, header row first, as the reader sees them. */
 export function tableRows(table: HTMLTableElement): string[][] {
   return [...table.rows].map((row) =>
@@ -43,13 +45,6 @@ export function tableAlignments(table: HTMLTableElement): CellAlign[] {
   });
 }
 
-const HTML_ESCAPES: Record<string, string> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-};
-const escapeCell = (value: string) => value.replace(/[&<>"]/g, (c) => HTML_ESCAPES[c]);
 /**
  * Rows as a self-styled HTML table, which documents, mail and spreadsheets paste as a real table.
  * Inline styles, because a paste target keeps no style sheet. The first row is the header.
@@ -61,7 +56,7 @@ export function tableToHtml(rows: string[][], align: CellAlign[] = []) {
   const cells = (row: string[], tag: "th" | "td") =>
     Array.from({ length: width }, (_, index) => {
       const style = `${border};text-align:${align[index] ?? "left"}${tag === "th" ? ";background:#f3f4f6;font-weight:600" : ""}`;
-      return `<${tag} style="${style}">${escapeCell(row[index] ?? "")}</${tag}>`;
+      return `<${tag} style="${style}">${escapeHtml(row[index] ?? "")}</${tag}>`;
     }).join("");
   const body = rows.slice(1).map((row) => `<tr>${cells(row, "td")}</tr>`);
   return `<table style="border-collapse:collapse"><thead><tr>${cells(rows[0], "th")}</tr></thead>${

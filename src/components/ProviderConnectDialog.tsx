@@ -25,6 +25,7 @@ import { NativeSelect } from "./ui/native-select";
 import { FormMessage } from "./ui/form-message";
 import { Icon } from "./Icon";
 import { ProviderIcon } from "./ProviderIcon";
+import { safeExternalUrl } from "../lib/external-url";
 
 type MethodOption =
   | { kind: "host_cli"; source: "cli_login"; useHostHome: true; title: string; detail: string }
@@ -38,19 +39,6 @@ type MethodOption =
     }
   | { kind: "stored_key"; source: "stored_key"; title: string; detail: string }
   | { kind: "host_env"; source: "host_env"; title: string; detail: string };
-
-function safeExternalUrl(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "https:" ||
-      (url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))
-      ? url.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function defaultLabelFor(harness: NativeHarnessKind, option: MethodOption): string {
   const base = harnessLabel(harness);

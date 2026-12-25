@@ -20,6 +20,7 @@ import type {
 import { GoogleCard } from "./GoogleCard";
 import { Icon } from "./Icon";
 import { When } from "./When";
+import { safeExternalUrl } from "../lib/external-url";
 import { cn } from "../lib/utils";
 
 const EMPTY_MCP = {
@@ -74,18 +75,6 @@ const categoryLabels: Record<string, string> = {
   messaging: "Messaging",
   custom: "Custom connections",
 };
-function authorizationUrl(value?: string) {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" ||
-      (url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))
-      ? url.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * One assistant's connections. `only` narrows it to one catalog entry, as a connection request card
@@ -271,7 +260,7 @@ function IntegrationListInner({
       } catch {
         /* Private browsing can disable storage. */
       }
-    const url = authorizationUrl(next.url);
+    const url = safeExternalUrl(next.url);
     if (url && next.status === "pending") window.open(url, "_blank", "noopener,noreferrer");
   };
   const actionError = (cause: unknown, checking = false) =>
@@ -404,8 +393,8 @@ function IntegrationListInner({
           )}
           {copyCode.notice && <FormMessage tone="notice">{copyCode.notice}</FormMessage>}
           {copyCode.error && <FormMessage tone="error">{copyCode.error}</FormMessage>}
-          {flow.status === "pending" && authorizationUrl(flow.url) && (
-            <a href={authorizationUrl(flow.url)} target="_blank" rel="noopener noreferrer">
+          {flow.status === "pending" && safeExternalUrl(flow.url) && (
+            <a href={safeExternalUrl(flow.url)} target="_blank" rel="noopener noreferrer">
               Open sign-in <Icon name="external" size={15} />
             </a>
           )}
