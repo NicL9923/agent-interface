@@ -7,7 +7,7 @@ import { eventStreamConnection } from "../src/server/event-stream.js";
 import { loggerOptions } from "../src/server/logging.js";
 import { EventLoopMonitor, installRequestLog, slowRequestMs } from "../src/server/request-log.js";
 import type { Runtime } from "../src/shared/types.js";
-import { capabilitiesFixture } from "./helpers/runtime-fixtures.js";
+import { botFixture, capabilitiesFixture } from "./helpers/runtime-fixtures.js";
 import { fakeRuntime, localLogin } from "./helpers/server.js";
 
 const origin = "http://127.0.0.1:3000";
@@ -194,6 +194,51 @@ describe("request log", () => {
     expect((await app.inject("/slow")).statusCode).toBe(200);
     const lines = raw.map((line) => JSON.parse(line) as Line);
     expect(lines).toEqual([expect.objectContaining({ msg: "Slow request", route: "/slow" })]);
+  });
+
+  it("serializes raw Error instances logged under error and preserves plain values", async () => {
+    const raw: string[] = [];
+    const app = Fastify({
+      ...loggerOptions("warn", {
+        write: (line) => {
+          raw.push(line);
+        },
+      }),
+    });
+    apps.push(app);
+    app.log.warn({ error: new Error("socket hung up") }, "Raw error");
+    app.log.warn({ error: "already formatted" }, "Plain error");
+    const lines = raw.map((line) => JSON.parse(line) as Line);
+    expect(lines[0]).toMatchObject({
+      msg: "Raw error",
+      error: { type: "Error", message: "socket hung up" },
+    });
+    expect(lines[1]).toMatchObject({
+      msg: "Plain error",
+      error: "already formatted",
+    });
+
+    const s = await setup({
+      listBots: async () => [botFixture({ id: "scout", name: "Scout" })],
+      submit: async () => {
+        throw new Error("delivery channel closed");
+      },
+    });
+    const headers = await localLogin(s.app, origin);
+    const created = await s.app.inject({
+      method: "POST",
+      url: "/api/tasks",
+      headers,
+      payload: { botId: "scout", title: "Check fence", notify: true },
+    });
+    expect(created.statusCode).toBe(200);
+    expect(s.lines()).toContainEqual(
+      expect.objectContaining({
+        msg: "Could not confirm task delivery",
+        botId: "scout",
+        error: expect.objectContaining({ type: "Error", message: "delivery channel closed" }),
+      }),
+    );
   });
 });
 
