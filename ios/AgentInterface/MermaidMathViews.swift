@@ -1090,13 +1090,17 @@ private struct FigureHeader: View {
       Text(title).font(.caption).foregroundStyle(Palette.muted).lineLimit(1)
       Spacer()
       if let toggle {
-        Button(toggle.shown ? toggle.hide : toggle.show, action: onToggle)
-          .font(.caption).accessibilityAddTraits(toggle.shown ? .isSelected : [])
+        Button(action: onToggle) {
+          Text(toggle.shown ? toggle.hide : toggle.show)
+            .font(.caption).frame(minHeight: 44).contentShape(Rectangle())
+        }.accessibilityAddTraits(toggle.shown ? .isSelected : [])
           .accessibilityIdentifier("figureSourceToggle")
       }
-      Button(copied ? "Copied" : copyLabel, systemImage: copied ? "checkmark" : "doc.on.doc", action: onCopy)
-        .font(.caption).accessibilityIdentifier("figureCopyButton")
-    }.padding(.horizontal, 12).padding(.vertical, 8)
+      Button(action: onCopy) {
+        Label(copied ? "Copied" : copyLabel, systemImage: copied ? "checkmark" : "doc.on.doc")
+          .font(.caption).frame(minHeight: 44).contentShape(Rectangle())
+      }.accessibilityIdentifier("figureCopyButton")
+    }.padding(.horizontal, 12)
   }
 }
 

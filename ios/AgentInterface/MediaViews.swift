@@ -926,12 +926,17 @@ struct MarkdownCodeBlock: View {
       HStack(spacing: 10) {
         Text(language ?? "Code").font(.caption).foregroundStyle(Palette.muted).lineLimit(1)
         Spacer()
-        Button(wrapped ? "Unwrap" : "Wrap", systemImage: wrapped ? "arrow.left.and.right" : "arrow.turn.down.left") {
+        Button {
           wrapped.toggle()
-        }.font(.caption).accessibilityIdentifier("codeWrapToggle")
-        Button(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc", action: copy)
-          .font(.caption).accessibilityIdentifier("codeCopyButton")
-      }.padding(.horizontal, 12).padding(.vertical, 8)
+        } label: {
+          Label(wrapped ? "Unwrap" : "Wrap", systemImage: wrapped ? "arrow.left.and.right" : "arrow.turn.down.left")
+            .font(.caption).frame(minHeight: 44).contentShape(Rectangle())
+        }.accessibilityIdentifier("codeWrapToggle")
+        Button(action: copy) {
+          Label(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc")
+            .font(.caption).frame(minHeight: 44).contentShape(Rectangle())
+        }.accessibilityIdentifier("codeCopyButton")
+      }.padding(.horizontal, 12)
       Rectangle().fill(Palette.line).frame(height: 1)
       ZStack(alignment: .bottom) {
         if wrapped {
@@ -958,8 +963,7 @@ struct MarkdownCodeBlock: View {
           Text(expanded ? "Collapse" : "Expand (\(lines) lines)")
             .font(.caption.weight(.medium))
             .foregroundStyle(Palette.muted)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("codeCollapseToggle")
       }
