@@ -73,7 +73,7 @@ struct ToolCallNoteView: View {
       if load == .loading { ProgressView().controlSize(.mini) }
       Text(load.note).font(.caption).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       if load.retryable {
-        Button(touch: "Try again", action: retry).font(.caption.weight(.semibold)).buttonStyle(.borderless)
+        Button(touch: "Try again") { retry() }.font(.caption.weight(.semibold)).buttonStyle(.borderless)
           .accessibilityIdentifier("toolCall.retry")
       }
     }

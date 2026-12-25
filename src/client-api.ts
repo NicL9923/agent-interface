@@ -77,6 +77,7 @@ export async function api<T>(path: string, init: ApiInit = {}, retried = false):
     return value;
   } catch (error) {
     if (mark !== null && !accountStill(mark)) throw new AccountChanged();
+    if (!retried) tellSessionLost(path, error);
     throw error;
   }
 }
@@ -117,12 +118,11 @@ export function onSessionLost(listener: () => void) {
     sessionLost.delete(listener);
   };
 }
-/** The error for a refused request. A bootstrap's own refusal tells its caller, so it is not told twice. */
-function refusal(path: string, ...details: ConstructorParameters<typeof ApiError>) {
-  const error = new ApiError(...details);
-  if (error.status === 401 && error.code === "session_expired" && !path.startsWith("/bootstrap"))
-    for (const listener of sessionLost) listener();
-  return error;
+/** Tells listeners about a refused sign-in. A bootstrap's own refusal tells its caller, so it is not told twice. */
+function tellSessionLost(path: string, error: unknown) {
+  if (!(error instanceof ApiError) || error.status !== 401 || error.code !== "session_expired")
+    return;
+  if (!path.startsWith("/bootstrap")) for (const listener of sessionLost) listener();
 }
 async function send<T>(path: string, init: ApiInit, retried: boolean): Promise<T> {
   const headers = new Headers(init.headers);
@@ -197,8 +197,7 @@ async function send<T>(path: string, init: ApiInit, retried: boolean): Promise<T
           : typeof data.error === "string"
             ? data.error
             : `Request failed (${response.status})`;
-      throw refusal(
-        path,
+      throw new ApiError(
         detail,
         response.status,
         code as ErrorCode | undefined,
@@ -624,6 +623,13 @@ export function changeStream(
     if (options.onOpen) options.onOpen(reconnected);
     else onChange();
   };
+  /** The stream in use failed. Its caller hears once per outage when the server turned it away. */
+  const lost = (turnedAway: boolean) => {
+    fail();
+    if (!turnedAway || refused) return;
+    refused = true;
+    options.onRefused?.();
+  };
   /**
    * Speculatively races a fresh connection against an already-open stream that may have gone
    * half-open during sleep or a network switch, without tearing down the existing stream or
@@ -672,11 +678,14 @@ export function changeStream(
       notifyOpen();
     };
     candidate.onerror = () => {
+      const turnedAway = candidate.readyState === EventSource.CLOSED;
       if (candidate === challenger) {
         dropChallenger();
+        // The stream it raced may stay half open for a while. Probes are spaced out, so this cannot repeat quickly.
+        if (turnedAway && !refused) options.onRefused?.();
         return;
       }
-      if (candidate === source) fail();
+      if (candidate === source) lost(turnedAway);
     };
   };
   const connect = () => {
@@ -705,11 +714,7 @@ export function changeStream(
     // A refusal, which EventSource never retries, or a drop, which it would retry on the server's 3 seconds.
     current.onerror = () => {
       if (current !== source) return;
-      const turnedAway = current.readyState === EventSource.CLOSED;
-      fail();
-      if (!turnedAway || refused) return;
-      refused = true;
-      options.onRefused?.();
+      lost(current.readyState === EventSource.CLOSED);
     };
   };
   return { open, suspend, close, reconnect, probe };
@@ -873,15 +878,15 @@ export function uploadFile<T>(
             );
         }
         if (request.status >= 200 && request.status < 300) resolve(data as T);
-        else
-          reject(
-            refusal(
-              path,
-              data?.detail || data?.error || `Upload failed (${request.status})`,
-              request.status,
-              data?.code,
-            ),
+        else {
+          const error = new ApiError(
+            data?.detail || data?.error || `Upload failed (${request.status})`,
+            request.status,
+            data?.code,
           );
+          tellSessionLost(path, error);
+          reject(error);
+        }
       });
     request.onerror = () =>
       finish(() =>

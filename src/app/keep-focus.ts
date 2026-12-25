@@ -13,20 +13,27 @@ const nowhere = () => !document.activeElement || document.activeElement === docu
 /** Focusing a text field raises a phone's keyboard, so only someone at a keyboard is sent to one. */
 const welcome = (element: HTMLElement) => byKeyboard || !element.matches(TYPED);
 
+/** Focuses `element`, and says whether it took. One that is hidden or inert does not. */
+const focus = (element: HTMLElement) => {
+  element.focus({ preventScroll: true });
+  return document.activeElement === element;
+};
+
 /**
  * A ref for the control that stands in for one its own press removed, such as Stop recording for
- * Record voice. It takes focus as it appears, but only when that focus would otherwise be lost.
+ * Record voice. It takes focus as it appears, but only when that focus would otherwise be lost. While
+ * the removed control's own row is still there, only a control in that row stands in for it.
  */
 export const takesLostFocus = (element: HTMLElement | null) => {
-  if (element && held && !held.control.isConnected && nowhere() && welcome(element))
-    element.focus({ preventScroll: true });
+  if (!element || !held || held.control.isConnected || !nowhere() || !welcome(element)) return;
+  const row = held.places[0];
+  if (!row?.isConnected || row.contains(element)) focus(element);
 };
 
 function goTo(selector: string): boolean {
   const next = document.querySelector<HTMLElement>(selector);
   if (!next || next.matches(":disabled") || !welcome(next)) return false;
-  next.focus({ preventScroll: true });
-  return true;
+  return focus(next);
 }
 
 function restore() {
@@ -39,17 +46,20 @@ function restore() {
     else if (control.dataset.focusNext) goTo(control.dataset.focusNext);
     return;
   }
-  const place = places.find((item) => item.isConnected);
   held = undefined;
-  if (!place) return;
-  const named = place.closest<HTMLElement>("[data-focus-next]")?.dataset.focusNext;
+  const left = places.filter((item) => item.isConnected);
+  const named = left[0]?.closest<HTMLElement>("[data-focus-next]")?.dataset.focusNext;
   if (named && goTo(named)) return;
   // The place itself, not a control in it, so a repeated Enter cannot press something else.
-  if (!place.hasAttribute("tabindex")) {
-    place.tabIndex = -1;
-    place.addEventListener("blur", () => place.removeAttribute("tabindex"), { once: true });
+  for (const place of left) {
+    const own = place.hasAttribute("tabindex");
+    if (!own) place.tabIndex = -1;
+    const took = focus(place);
+    const tidy = () => place.removeAttribute("tabindex");
+    if (!own && took) place.addEventListener("blur", tidy, { once: true });
+    else if (!own) tidy();
+    if (took) return;
   }
-  place.focus({ preventScroll: true });
 }
 
 /**
@@ -61,6 +71,13 @@ function restore() {
  */
 export function keepFocus() {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    if (!held || !nowhere() || timer) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      restore();
+    }, GRACE_MS);
+  };
   const focused = ({ target }: FocusEvent) => {
     if (!(target instanceof HTMLElement)) return;
     const places: HTMLElement[] = [];
@@ -78,6 +95,8 @@ export function keepFocus() {
         !held.control.matches(":disabled")
       )
         held = undefined;
+      // A browser may take focus from a disabled control only after the page has changed.
+      else check();
     });
   const pressed = () => {
     byKeyboard = false;
@@ -86,13 +105,7 @@ export function keepFocus() {
   const typed = () => {
     byKeyboard = true;
   };
-  const watcher = new MutationObserver(() => {
-    if (!held || !nowhere() || timer) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      restore();
-    }, GRACE_MS);
-  });
+  const watcher = new MutationObserver(check);
   document.addEventListener("focusin", focused);
   document.addEventListener("focusout", left);
   document.addEventListener("pointerdown", pressed, true);

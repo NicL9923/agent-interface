@@ -235,6 +235,27 @@ describe("useSession change-triggered refreshes", () => {
     expect(accountEpoch.current).toBe(before + 1);
   });
 
+  it("asks again when a bootstrap let in before the sign-in ended answers after it", async () => {
+    const early = deferred<Bootstrap>();
+    let reads = 0;
+    vi.mocked(api).mockImplementation(async <T>() => {
+      reads++;
+      if (reads === 1) return bootstrapWith(["a"]) as T;
+      if (reads === 2) return (await early.promise) as T;
+      throw new ApiError("Sign in required", 401, "session_expired");
+    });
+    await mountRoot().render(createElement(Harness));
+    await advance(0);
+    const before = accountEpoch.current;
+    await act(async () => {
+      void session.refresh();
+      FakeEventSource.streams.values().next().value!.fail();
+    });
+    await act(async () => early.resolve(bootstrapWith(["a"])));
+    await advance(0);
+    expect(accountEpoch.current).toBe(before + 1);
+  });
+
   it("keeps the app open when one refused request turns out to be signed in", async () => {
     vi.stubGlobal(
       "fetch",

@@ -78,6 +78,30 @@ it("hands focus on from a control that names what comes after it, once that can 
   expect(document.activeElement).toBe(find("#message"));
 });
 
+it("moves on when a browser takes focus from a disabled control only later", async () => {
+  show(
+    '<button id="send" data-focus-next="#message">Send</button><textarea id="message"></textarea>',
+  );
+  key();
+  find("#send").focus();
+  find("#send").toggleAttribute("disabled", true);
+  await settle();
+  find("#send").blur();
+  await settle();
+  expect(document.activeElement).toBe(find("#message"));
+});
+
+it("passes over a place that cannot take focus, and leaves nothing on it", async () => {
+  show('<main><section id="closed"><button id="done">Done</button></section></main>');
+  // As a browser treats a hidden or inert element. jsdom focuses it anyway.
+  find("#closed").focus = () => {};
+  find("#done").focus();
+  find("#done").remove();
+  await settle();
+  expect(document.activeElement).toBe(find("main"));
+  expect(find("#closed").hasAttribute("tabindex")).toBe(false);
+});
+
 it("gives a busy control its focus back once it can be used again", async () => {
   show(
     '<div data-focus-next="#message"><button id="approve">Approve</button></div><textarea id="message"></textarea>',
@@ -135,4 +159,23 @@ it("hands focus to a control that replaces the removed one, and only then", asyn
   find("#record").remove();
   takesLostFocus(stand);
   expect(document.activeElement).toBe(stand);
+});
+
+it("keeps the stand-in to the removed control's own row while that row is there", () => {
+  show(`<ul><li id="a"></li><li id="b"><button id="snooze">Snooze</button></li></ul>`);
+  const [inA, inB] = [document.createElement("button"), document.createElement("button")];
+  find("#snooze").focus();
+  // Opening row B's choices closes row A's, so both rows get a new button, and A's comes first.
+  find("#snooze").remove();
+  find("#a").append(inA);
+  find("#b").append(inB);
+  takesLostFocus(inA);
+  expect(document.activeElement).toBe(document.body);
+  takesLostFocus(inB);
+  expect(document.activeElement).toBe(inB);
+
+  // A row that moved, such as a ticked list item, has its stand-in elsewhere.
+  find("#b").remove();
+  takesLostFocus(inA);
+  expect(document.activeElement).toBe(inA);
 });

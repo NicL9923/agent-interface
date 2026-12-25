@@ -1003,7 +1003,7 @@ struct ToolActivityView: View {
       }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
     } label: {
       HStack {
-        Label(message.displayToolName, systemImage: "wrench.and.screwdriver").font(.caption.bold())
+        Label(WorkTape.toolTitle(message.displayToolName), systemImage: "wrench.and.screwdriver").font(.caption.bold())
         Spacer()
         if let call = message.toolCall {
           Text(Self.status(call.status, connected: connected)).font(.caption)
@@ -1029,7 +1029,7 @@ struct ToolActivityView: View {
   private func section(_ title: String, _ text: String, danger: Bool = false) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       Text(title).font(.caption.bold()).accessibilityAddTraits(.isHeader)
-      ToolOutputView(text: text, label: "\(title) for \(message.displayToolName)").font(.caption)
+      ToolOutputView(text: text, label: "\(title) for \(WorkTape.toolTitle(message.displayToolName))").font(.caption)
     }.foregroundStyle(danger ? Palette.danger : Color.primary)
   }
   static func status(_ status: String, connected: Bool) -> String {

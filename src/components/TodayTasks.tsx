@@ -96,7 +96,11 @@ export function TaskCard({
   const changedWhileEditing = !!form && editRevision !== task.revision;
   const deliveryPending = task.delivery && task.delivery !== "accepted";
 
+  // Closing a form gives focus back to the button that opened it.
+  const [closedForm, setClosedForm] = useState(form);
+
   function openForm(next: typeof form) {
+    setClosedForm(form);
     setError("");
     setEditRevision(task.revision);
     setForm(next);
@@ -138,6 +142,7 @@ export function TaskCard({
   }
 
   const needsReply = task.status === "needs_input" && !deliveryPending;
+  const cameFromReply = closedForm === "reply" && needsReply;
   const done = task.status === "done";
   const complete = (
     <Button
@@ -362,7 +367,12 @@ export function TaskCard({
                     </Button>
                   </>
                 ) : needsReply ? (
-                  <Button className="primary" disabled={busy} onClick={() => openForm("reply")}>
+                  <Button
+                    ref={cameFromReply ? takesLostFocus : undefined}
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => openForm("reply")}
+                  >
                     Reply
                   </Button>
                 ) : (
@@ -370,7 +380,7 @@ export function TaskCard({
                 )}
                 {!done && !deliveryPending && (
                   <Button
-                    ref={takesLostFocus}
+                    ref={cameFromReply ? undefined : takesLostFocus}
                     disabled={busy}
                     onClick={() => {
                       const date = task.followUpAt ? new Date(task.followUpAt) : new Date();

@@ -39,7 +39,8 @@ private struct SignOutSheet: View {
           Text("Some work hasn’t synced. Review drafts, form answers, pending messages, uploads and settings before signing out.")
         }
         if let failure { ErrorBanner(message: failure) }
-        Button(role: .destructive) {
+        // No destructive role: the system may paint a prominent one its own red, which this label fails on.
+        Button {
           guard !busy else { return }
           busy = true
           failure = nil

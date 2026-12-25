@@ -98,6 +98,7 @@ export function VoiceControls({
       <div className="voice-actions flex flex-nowrap items-center gap-1 [&_button]:flex [&_button]:min-h-[44px] [&_button]:min-w-[44px] [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5 [&_button]:border-0 [&_button]:p-2 [&_button]:text-xs [&_button]:text-muted-text [&_button:hover:enabled]:text-ink [&_.tool-label]:hidden">
         {state === "recording" ? (
           <button
+            key="stop"
             type="button"
             ref={takesLostFocus}
             className="voice-recording !text-danger"
@@ -109,6 +110,7 @@ export function VoiceControls({
           </button>
         ) : (
           <button
+            key="record"
             type="button"
             aria-label="Record voice"
             disabled={disabled || connectionLost || busy || !!recording || !!elsewhere}

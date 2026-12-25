@@ -356,7 +356,8 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
           )
             void refresh();
         },
-        onRefused: () => void refresh(),
+        // A bootstrap already on its way may have been let in before the sign-in ended, so another follows it.
+        onRefused: () => void refreshAfterChange(),
       },
     });
     return () => stream.close();
@@ -366,9 +367,9 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
   useEffect(
     () =>
       onSessionLost(() => {
-        if (bootRef.current && !authRef.current) void refresh();
+        if (bootRef.current && !authRef.current) void refreshAfterChange();
       }),
-    [refresh],
+    [refreshAfterChange],
   );
 
   const applyPreferences = (value: Preferences) => preferencesQueue.confirm(value);

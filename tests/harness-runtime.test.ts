@@ -519,6 +519,41 @@ describe("native harness runtime", () => {
     },
   );
 
+  it("keeps saying who it waits for while several approvals and a question are open", async () => {
+    const { runtime, planner, codex, store } = await setup();
+    const start = await runtime.submit(submission(planner.id, "send both"));
+    const session = await nextSession(codex, start.runId);
+    const turnId = start.runId!;
+    const state = async () =>
+      (await runtime.conversation(planner.id, { history: false })).activity.state;
+    const ask = (title: string) =>
+      store.confirmations.createPending({
+        botId: planner.id,
+        kind: "send_email",
+        title,
+        summary: "Eight bags",
+      });
+    const [first, second] = [ask("One"), ask("Two")];
+    await vi.waitFor(async () => expect(await state()).toBe("waiting"));
+    store.confirmations.decide(planner.id, first.id, "approved", "sam");
+    expect(await state()).toBe("waiting");
+
+    session.emit({
+      type: "question.asked",
+      turnId,
+      requestId: "q",
+      prompt: "Which day?",
+      questions: [{ id: "day", question: "Which day?", options: [] }],
+    });
+    expect(await state()).toBe("blocked");
+
+    await runtime.stop(planner.id, turnId);
+    await vi.waitFor(async () => expect(await state()).not.toMatch(/waiting|blocked|working/));
+    // Deciding after the turn is over does not bring it back.
+    store.confirmations.decide(planner.id, second.id, "declined", "sam");
+    expect(await state()).not.toMatch(/waiting|blocked|working/);
+  });
+
   it("marks a single recommended question option and ignores ambiguous markers", async () => {
     const { runtime, planner, codex } = await setup();
     const start = await runtime.submit(submission(planner.id, "question"));

@@ -185,6 +185,22 @@ describe("the stream watchdog", () => {
     expect(opened()).toBe(2);
   });
 
+  it("tells its owner when a probe of a half-open stream is turned away", () => {
+    const onRefused = vi.fn();
+    const stream = changeStream("/events", vi.fn(), undefined, {}, undefined, {
+      random: middle,
+      onRefused,
+    });
+    stream.open();
+    live().connect();
+    vi.advanceTimersByTime(2_000);
+    stream.probe(true);
+    expect(opened()).toBe(2);
+    live().fail();
+    expect(onRefused).toHaveBeenCalledOnce();
+    stream.close();
+  });
+
   it("spreads the retry by the random source it was given", () => {
     const early = start(undefined, undefined, () => 0);
     live().fail();

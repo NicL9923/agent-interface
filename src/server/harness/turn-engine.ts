@@ -766,6 +766,7 @@ export function createTurnEngine({
       !turn.toolDispatched &&
       !turn.artifacts.size &&
       !turn.questions.size &&
+      !turn.approvals.size &&
       !turn.unanswered.length &&
       !turn.steering &&
       // A replacement session would receive only the original, uncorrected request.
