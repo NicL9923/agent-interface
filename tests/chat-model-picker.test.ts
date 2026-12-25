@@ -50,6 +50,7 @@ const bootstrap = {
 let container: HTMLDivElement, root: Root;
 const onSaved = vi.fn();
 beforeEach(() => {
+  vi.useFakeTimers();
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
     configurable: true,
     value: function (this: HTMLDialogElement) {
@@ -83,7 +84,7 @@ const render = (value: Bot = bot, disabled = false) =>
   );
 const settleFocus = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(30);
   });
 const openPicker = async () => {
   await act(async () => trigger().click());

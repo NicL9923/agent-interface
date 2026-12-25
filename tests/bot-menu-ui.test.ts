@@ -25,6 +25,7 @@ let props: SidebarProps;
 let Sidebar: typeof import("../src/app/Sidebar").Sidebar;
 
 beforeEach(async () => {
+  vi.useFakeTimers();
   ({ container, root } = mountRoot());
   // A fresh copy of the menu loader, which otherwise remembers having loaded.
   vi.resetModules();
@@ -75,7 +76,7 @@ const menus = () => [...document.body.querySelectorAll<HTMLElement>('[role="menu
 const items = () => [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 const wait = (milliseconds: number) =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, milliseconds));
+    await vi.advanceTimersByTimeAsync(milliseconds);
   });
 /** Lets the held menu code arrive, as the network eventually delivers it. */
 const arrive = async () => {
@@ -188,6 +189,9 @@ it("treats a quick tap or a scroll as a tap or a scroll, never as a long press",
   await touch(row, "touchstart");
   await touch(row, "touchcancel");
   await wait(520);
+  await act(async () => {
+    await vi.dynamicImportSettled();
+  });
   expect(menus()).toEqual([]);
   await touch(row, "touchstart");
   await touch(row, "touchend");
