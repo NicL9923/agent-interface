@@ -238,11 +238,13 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
   it("reuses the same requestId after a lost response or uncertain receipt, and generates a new one after refusal", async () => {
     setupApp();
     const sentIds: string[] = [];
+    const reviewed: unknown[] = [];
     let attempt = 0;
     vi.mocked(write).mockImplementation(async (path: string, body?: unknown, method = "POST") => {
       if (path === "/bots/shared/messages" && method === "POST") {
         const requestId = (body as { requestId: string }).requestId;
         sentIds.push(requestId);
+        reviewed.push((body as { reviewedUncertain?: boolean }).reviewedUncertain);
         attempt++;
         if (attempt === 1) throw new Error("Connection dropped");
         if (attempt === 2) return { requestId, status: "uncertain" } as never;
@@ -280,5 +282,7 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
     await act(async () => tryAgain().click());
     await waitForUi(() => expect(sentIds).toHaveLength(4));
     expect(sentIds[3]).not.toBe(sentIds[0]);
+    // Only the tap after the uncertain receipt asks the server to look again.
+    expect(reviewed).toEqual([undefined, undefined, true, undefined]);
   });
 });
