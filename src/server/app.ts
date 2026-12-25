@@ -29,6 +29,7 @@ import { installDiscoveryRoutes } from "./discovery.js";
 import { installAccountUsageRoutes } from "./account-usage.js";
 import { isHouseholdAdmin, sharedSignInAdmin } from "./shared-sign-in.js";
 import { installExperienceRoutes } from "./experience.js";
+import { installTodayRoutes } from "./today.js";
 import { installComputerRoutes, type Terminals } from "./computer.js";
 import { SystemTerminal } from "./terminal.js";
 import { installMacLink, MAX_FRAME } from "./mac-link.js";
@@ -207,6 +208,7 @@ export async function createApp(
   const macs = installMacLink(app, config, store);
   preCloseHandlers.push(() => macs.close());
   await installExperienceRoutes(app, runtime, store, roster);
+  installTodayRoutes(app, runtime, store, roster);
   await installDiscoveryRoutes(app, config, runtime, store, roster, {
     canManageHousehold: canManageIntegrations,
   });

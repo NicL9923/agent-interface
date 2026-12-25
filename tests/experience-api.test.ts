@@ -13,7 +13,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { installAuth } from "../src/server/auth.js";
 import { Store } from "../src/server/store.js";
 import { loadConfig } from "../src/server/config.js";
-import { installExperienceRoutes, TODAY_LATE_MS, TODAY_WAIT_MS } from "../src/server/experience.js";
+import { installExperienceRoutes } from "../src/server/experience.js";
+import { installTodayRoutes, TODAY_LATE_MS, TODAY_WAIT_MS } from "../src/server/today.js";
+import { assertRoutineEditable, installRoutineRoutes } from "../src/server/routine-routes.js";
+import { Roster } from "../src/server/bot-access.js";
 import { installEtags } from "../src/server/etag.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
@@ -90,6 +93,15 @@ async function setup(etags = false) {
   });
   const experienceRequest = vi.spyOn(runtime, "experienceRequest");
   await installExperienceRoutes(app, runtime, store);
+  installTodayRoutes(app, runtime, store);
+  installRoutineRoutes(app, {
+    config,
+    runtime,
+    store,
+    roster: new Roster(runtime),
+    requireCapability: async () => {},
+    canManageHousehold: () => false,
+  });
   app.addHook("onClose", async () => store.close());
   return {
     app,
@@ -662,7 +674,6 @@ it("keeps trial receipt scope after a one-shot routine disappears and refuses cr
   ).toMatchObject({ botId: "ranch", schedule: "0 7 * * *", timezone: "UTC", kind: "cron" });
 });
 it("fences routine edits during a trial and stops rereading terminal trial history", async () => {
-  const { assertRoutineEditable } = await import("../src/server/experience.js");
   const s = await setup(),
     requestId = randomUUID();
   s.store.routines.rememberRoutineTrial(requestId, "first", "routine", "ranch");
@@ -678,7 +689,6 @@ it("fences routine edits during a trial and stops rereading terminal trial histo
   expect(s.experienceRequest.mock.calls.length).toBe(count);
 });
 it("fences only the assistant whose routine runs a trial, when another assistant has a job with the same ID", async () => {
-  const { assertRoutineEditable } = await import("../src/server/experience.js");
   const s = await setup(),
     requestId = randomUUID();
   s.store.routines.rememberRoutineTrial(requestId, "first", "routine", "private");
