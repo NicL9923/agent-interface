@@ -390,12 +390,15 @@ export interface McpOAuthStorageHooks {
   nowMs: () => number;
 }
 
+const REFRESH_FAILURE_COOLDOWN_MS = 60_000;
+
 export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
   const { outboundFetch, runProbe, mcpStore, onAuthorized, now, nowMs } = hooks;
 
   const flowsById = new Map<string, PendingOAuthFlow>();
   const flowsByState = new Map<string, PendingOAuthFlow>();
   const refreshInFlight = new Map<string, Promise<StoredMcpServer | undefined>>();
+  const refreshCooldownUntil = new Map<string, number>();
 
   function toFlowResponse(flow: PendingOAuthFlow): IntegrationFlow {
     return {
@@ -765,7 +768,10 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     return toFlowResponse(flow);
   }
 
-  async function refreshOAuthServer(entry: ScopedMcpServer): Promise<StoredMcpServer | undefined> {
+  async function refreshOAuthServer(
+    entry: ScopedMcpServer,
+    options?: { bypassCooldown?: boolean },
+  ): Promise<StoredMcpServer | undefined> {
     const { scope } = entry;
     const server = mcpStore.getVersioned(scope, entry.server.name);
     if (!server) return undefined;
@@ -774,8 +780,23 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     if (!isSafeCredentialUrl(server.url) || isGooglePersonalMcpUrl(server.url)) return undefined;
     const startRevision = server.recordRevision!;
     const inflightKey = `${scope.kind}:${scope.id}:${server.name}:${startRevision}`;
+    if (!options?.bypassCooldown) {
+      const until = refreshCooldownUntil.get(inflightKey);
+      if (until !== undefined) {
+        if (nowMs() < until) return server;
+        refreshCooldownUntil.delete(inflightKey);
+      }
+    }
     const existingRefresh = refreshInFlight.get(inflightKey);
     if (existingRefresh) return existingRefresh;
+
+    const recordTransientFailure = () => {
+      const currentMs = nowMs();
+      for (const [key, expires] of refreshCooldownUntil.entries()) {
+        if (expires <= currentMs) refreshCooldownUntil.delete(key);
+      }
+      refreshCooldownUntil.set(inflightKey, currentMs + REFRESH_FAILURE_COOLDOWN_MS);
+    };
 
     const run = (async (): Promise<StoredMcpServer | undefined> => {
       const allowPrivate = (() => {
@@ -812,6 +833,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
           },
         );
       } catch {
+        recordTransientFailure();
         return mcpStore.get(scope, server.name);
       }
       const checkedAt = now();
@@ -824,6 +846,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       if (!response.ok || typeof payload.access_token !== "string" || !payload.access_token) {
         const oauthError = typeof payload.error === "string" ? payload.error : undefined;
         if (isTokenRevokedError(response.status, oauthError)) {
+          refreshCooldownUntil.delete(inflightKey);
           const expiredOAuth: StoredMcpOAuth = { ...oauth };
           delete expiredOAuth.accessToken;
           delete expiredOAuth.expiresAt;
@@ -837,8 +860,10 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
           }));
           return cas.ok ? cas.server : cas.reason === "conflict" ? cas.latest : undefined;
         }
+        if (response.status >= 500) recordTransientFailure();
         return mcpStore.get(scope, server.name);
       }
+      refreshCooldownUntil.delete(inflightKey);
       const expiresIn =
         typeof payload.expires_in === "number" && Number.isFinite(payload.expires_in)
           ? payload.expires_in
