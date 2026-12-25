@@ -346,37 +346,56 @@ export function createApnsSender(
   };
   const sendRequest: ApnsTransport =
     transport ?? ((url, headers, body) => sendOnce(url, headers, body, true));
-  const send: ApnsSender = async (device, payload) => {
-    if (device.environment !== config.environment)
+  const push = async (
+    target: Pick<NativeDevice, "token" | "environment">,
+    spec: {
+      topic?: string;
+      type: "alert" | "background" | "liveactivity";
+      priority: number;
+      ttlSeconds: number;
+      collapseId?: string;
+      body: string;
+      what: string;
+    },
+  ) => {
+    if (target.environment !== config.environment)
       throw new Error("APNs device environment does not match this host");
-    // The collapse ID only replaces a resend of the same notification; clears still match the payload's tag.
-    const tag = (JSON.parse(payload) as { tag?: unknown }).tag;
     const result = await sendRequest(
       origin,
       {
         ":method": "POST",
-        ":path": `/3/device/${device.token}`,
+        ":path": `/3/device/${target.token}`,
         authorization: `bearer ${providerToken()}`,
-        "apns-topic": config.topic,
-        "apns-push-type": "alert",
-        "apns-priority": "10",
-        "apns-expiration": String(Math.floor(Date.now() / 1000) + 86400),
+        "apns-topic": spec.topic ?? config.topic,
+        "apns-push-type": spec.type,
+        "apns-priority": String(spec.priority),
+        "apns-expiration": String(Math.floor(Date.now() / 1000) + spec.ttlSeconds),
         "content-type": "application/json",
-        ...(typeof tag === "string" && tag ? { "apns-collapse-id": apnsCollapseId(tag) } : {}),
+        ...(spec.collapseId ? { "apns-collapse-id": spec.collapseId } : {}),
       },
-      apnsPayload(payload),
+      spec.body,
     );
     if (result.statusCode !== 200)
       throw new ApnsError(
-        `APNs rejected notification (${result.statusCode})`,
+        `APNs rejected ${spec.what} (${result.statusCode})`,
         result.statusCode,
         result.reason,
       );
   };
+  const send: ApnsSender = async (device, payload) => {
+    // The collapse ID only replaces a resend of the same notification; clears still match the payload's tag.
+    const tag = (JSON.parse(payload) as { tag?: unknown }).tag;
+    await push(device, {
+      type: "alert",
+      priority: 10,
+      ttlSeconds: 86400,
+      collapseId: typeof tag === "string" && tag ? apnsCollapseId(tag) : undefined,
+      body: apnsPayload(payload),
+      what: "notification",
+    });
+  };
   // Live Activities take their own topic suffix and push type; the payload is built by LiveActivities.
   const liveActivity: LiveActivitySender = async (target, payload, priority) => {
-    if (target.environment !== config.environment)
-      throw new Error("APNs device environment does not match this host");
     const body = JSON.stringify(payload);
     if (Buffer.byteLength(body) > 4096)
       throw new ApnsError(
@@ -384,124 +403,47 @@ export function createApnsSender(
         413,
         "PayloadTooLarge",
       );
-    const result = await sendRequest(
-      origin,
-      {
-        ":method": "POST",
-        ":path": `/3/device/${target.token}`,
-        authorization: `bearer ${providerToken()}`,
-        "apns-topic": `${config.topic}.push-type.liveactivity`,
-        "apns-push-type": "liveactivity",
-        "apns-priority": String(priority),
-        "apns-expiration": String(Math.floor(Date.now() / 1000) + 900),
-        "content-type": "application/json",
-      },
+    await push(target, {
+      topic: `${config.topic}.push-type.liveactivity`,
+      type: "liveactivity",
+      priority,
+      ttlSeconds: 900,
       body,
-    );
-    if (result.statusCode !== 200)
-      throw new ApnsError(
-        `APNs rejected Live Activity update (${result.statusCode})`,
-        result.statusCode,
-        result.reason,
-      );
-  };
-  // Background pushes must use priority 5; iOS budgets them, so the worker sends one per device per pass.
-  const clear: ApnsClearSender = async (device, tags, badge) => {
-    if (device.environment !== config.environment)
-      throw new Error("APNs device environment does not match this host");
-    const result = await sendRequest(
-      origin,
-      {
-        ":method": "POST",
-        ":path": `/3/device/${device.token}`,
-        authorization: `bearer ${providerToken()}`,
-        "apns-topic": config.topic,
-        "apns-push-type": "background",
-        "apns-priority": "5",
-        "apns-expiration": String(Math.floor(Date.now() / 1000) + 86400),
-        "content-type": "application/json",
-      },
-      apnsClearPayload(tags, badge),
-    );
-    if (result.statusCode !== 200)
-      throw new ApnsError(
-        `APNs rejected notification clear (${result.statusCode})`,
-        result.statusCode,
-        result.reason,
-      );
-    // iOS drops background pushes for an app the person closed, so the badge goes separately too.
-    if (!count(badge)) return;
-    const shown = await sendRequest(
-      origin,
-      {
-        ":method": "POST",
-        ":path": `/3/device/${device.token}`,
-        authorization: `bearer ${providerToken()}`,
-        "apns-topic": config.topic,
-        "apns-push-type": "alert",
-        "apns-priority": "5",
-        "apns-expiration": String(Math.floor(Date.now() / 1000) + 86400),
-        "content-type": "application/json",
-      },
-      apnsBadgePayload(badge),
-    );
-    if (shown.statusCode !== 200)
-      throw new ApnsError(
-        `APNs rejected badge update (${shown.statusCode})`,
-        shown.statusCode,
-        shown.reason,
-      );
+      what: "Live Activity update",
+    });
   };
   // The same silent alert push a clear follows with. iOS applies it even while the app is closed.
   const badge: ApnsBadgeSender = async (device, value) => {
-    if (device.environment !== config.environment)
-      throw new Error("APNs device environment does not match this host");
     if (!count(value)) throw new Error("A badge must be a whole number of zero or more");
-    const result = await sendRequest(
-      origin,
-      {
-        ":method": "POST",
-        ":path": `/3/device/${device.token}`,
-        authorization: `bearer ${providerToken()}`,
-        "apns-topic": config.topic,
-        "apns-push-type": "alert",
-        "apns-priority": "5",
-        "apns-expiration": String(Math.floor(Date.now() / 1000) + 86400),
-        "content-type": "application/json",
-      },
-      apnsBadgePayload(value),
-    );
-    if (result.statusCode !== 200)
-      throw new ApnsError(
-        `APNs rejected badge update (${result.statusCode})`,
-        result.statusCode,
-        result.reason,
-      );
+    await push(device, {
+      type: "alert",
+      priority: 5,
+      ttlSeconds: 86400,
+      body: apnsBadgePayload(value),
+      what: "badge update",
+    });
+  };
+  // Background pushes must use priority 5; iOS budgets them, so the worker sends one per device per pass.
+  const clear: ApnsClearSender = async (device, tags, badgeCount) => {
+    await push(device, {
+      type: "background",
+      priority: 5,
+      ttlSeconds: 86400,
+      body: apnsClearPayload(tags, badgeCount),
+      what: "notification clear",
+    });
+    // iOS drops background pushes for an app the person closed, so the badge goes separately too.
+    if (count(badgeCount)) await badge(device, badgeCount);
   };
   // Budgeted by iOS like a clear; WidgetRefresh sends at most one per device every 15 minutes.
   const refresh: ApnsRefreshSender = async (device) => {
-    if (device.environment !== config.environment)
-      throw new Error("APNs device environment does not match this host");
-    const result = await sendRequest(
-      origin,
-      {
-        ":method": "POST",
-        ":path": `/3/device/${device.token}`,
-        authorization: `bearer ${providerToken()}`,
-        "apns-topic": config.topic,
-        "apns-push-type": "background",
-        "apns-priority": "5",
-        "apns-expiration": String(Math.floor(Date.now() / 1000) + 3600),
-        "content-type": "application/json",
-      },
-      apnsRefreshPayload(),
-    );
-    if (result.statusCode !== 200)
-      throw new ApnsError(
-        `APNs rejected widget refresh (${result.statusCode})`,
-        result.statusCode,
-        result.reason,
-      );
+    await push(device, {
+      type: "background",
+      priority: 5,
+      ttlSeconds: 3600,
+      body: apnsRefreshPayload(),
+      what: "widget refresh",
+    });
   };
   return Object.assign(send, {
     close() {

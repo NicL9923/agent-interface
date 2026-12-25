@@ -11,6 +11,7 @@ import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { assistantNotFoundError, visibleBots, visibleTo } from "./bot-access.js";
 import { httpError } from "./http-error.js";
+import { safeError } from "./logging.js";
 import { id } from "./schemas.js";
 import { followUpAtSchema } from "./store-tasks.js";
 import type { Store } from "./store.js";
@@ -41,7 +42,10 @@ export function installTaskRoutes(
             ? "uncertain"
             : "failed";
     } catch (error) {
-      app.log.warn({ botId: input.botId, error }, "Could not confirm task delivery");
+      app.log.warn(
+        { botId: input.botId, error: safeError(error) },
+        "Could not confirm task delivery",
+      );
     } finally {
       sending.delete(input.requestId);
     }

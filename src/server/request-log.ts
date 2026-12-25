@@ -71,7 +71,8 @@ export class EventLoopMonitor {
       histogram?: EventLoopHistogram;
     } = {},
   ) {
-    this.histogram = options.histogram ?? monitorEventLoopDelay({ resolution: 10 });
+    // 25 ms keeps 400 samples per 10 s window while staying below Node's 50 ms stall threshold.
+    this.histogram = options.histogram ?? monitorEventLoopDelay({ resolution: 25 });
   }
   private histogram: EventLoopHistogram;
   start() {

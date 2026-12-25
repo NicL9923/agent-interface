@@ -6,12 +6,14 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   realpath,
   rename,
   rm,
   symlink,
   writeFile,
+  type FileHandle,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -21,10 +23,10 @@ import type { ProviderUpdateInfo, ProviderUpdateState } from "../shared/provider
 const ANTIGRAVITY_MANIFEST_BASE =
   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 const CLAUDE_NATIVE_LATEST_URL = "https://downloads.claude.ai/claude-code-releases/latest";
-const CODEX_NPM_LATEST_URL = "https://registry.npmjs.org/@openai/codex/latest";
 const CODEX_RELEASES_BASE = "https://github.com/openai/codex/releases/download";
-const PI_NPM_LATEST_URL = "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest";
+const NPM_REGISTRY_BASE = "https://registry.npmjs.org";
 const CHECK_CACHE_TTL_MS = 15 * 60_000;
+const CHECK_FAILURE_RETRY_MS = 60_000;
 const CHECK_TIMEOUT_MS = 4_000;
 const UPDATE_TIMEOUT_MS = 180_000;
 /**
@@ -123,13 +125,56 @@ interface InstallStrategy {
   manualCommand?: string;
 }
 
-const BINARY_BY_HARNESS: Record<NativeHarnessKind, string> = {
-  codex: "codex",
-  "claude-code": "claude",
-  antigravity: "agy",
-  pi: "pi",
-  grok: "grok",
-};
+interface LatestResult {
+  latestVersion: string | null;
+  manifest?: AntigravityManifest;
+}
+
+interface UpdateOutcome {
+  ok: boolean;
+  version?: string;
+  message: string;
+}
+
+interface RecipeContext {
+  fetchImpl: typeof fetch;
+  runCommand: (
+    command: string,
+    args: string[],
+    options?: { timeoutMs?: number },
+  ) => Promise<{ stdout: string; stderr: string }>;
+  platform: NodeJS.Platform;
+  arch: string;
+  checkTimeoutMs: number;
+  updateTimeoutMs: number;
+  maxDownloadBytes: number;
+  lookupLatest: (harness: NativeHarnessKind, force?: boolean) => Promise<LatestResult>;
+}
+
+interface NativeDetectInput {
+  commandPath: string;
+  resolvedPath: string;
+  normalizedCmd: string;
+  isSymlink: boolean;
+  platform: NodeJS.Platform;
+  arch: string;
+}
+
+interface ProviderRecipe {
+  label: string;
+  binary: string;
+  npmPackage?: string;
+  manualCommand?: string;
+  npmManualCommand?: (isGlobal: boolean, prefixDir: string) => string;
+  detectNative?: (input: NativeDetectInput) => InstallStrategy | null;
+  latest: (ctx: RecipeContext) => Promise<LatestResult>;
+  npmInstall?: (ctx: RecipeContext, strategy: InstallStrategy) => Promise<void>;
+  native?: (
+    ctx: RecipeContext,
+    strategy: InstallStrategy,
+    installedVersion: string | undefined,
+  ) => Promise<UpdateOutcome | void>;
+}
 
 /** Where an installed CLI keeps its packages. Without these an update could not find them. */
 const updaterEnvironment = () =>
@@ -181,12 +226,322 @@ async function findExecutable(
   }
 }
 
+async function lookupNpmLatest(ctx: RecipeContext, pkg: string): Promise<LatestResult> {
+  const data = await fetchWithin(
+    ctx.fetchImpl,
+    `${NPM_REGISTRY_BASE}/${pkg}/latest`,
+    ctx.checkTimeoutMs,
+    async (resp, signal) => {
+      if (!resp.ok) {
+        await resp.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      return (await raceAbort(resp.json(), signal)) as { version?: unknown };
+    },
+  );
+  if (data && typeof data.version === "string" && SEMVER_RE.test(data.version)) {
+    return { latestVersion: data.version };
+  }
+  return { latestVersion: null };
+}
+
+async function npmInstall(
+  ctx: RecipeContext,
+  strategy: InstallStrategy,
+  pkg: string,
+): Promise<void> {
+  if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
+    await ctx.runCommand("npm", ["install", "--prefix", strategy.prefixDir, `${pkg}@latest`]);
+  } else {
+    await ctx.runCommand("npm", ["install", "-g", `${pkg}@latest`]);
+  }
+}
+
+async function installedVersionOf(
+  ctx: RecipeContext,
+  commandPath: string,
+): Promise<string | undefined> {
+  const { stdout } = await ctx.runCommand(commandPath, ["--version"], { timeoutMs: 10_000 });
+  return /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(stdout)?.[0];
+}
+
+async function installArchive(
+  ctx: RecipeContext,
+  spec: {
+    stagingPrefix: string;
+    archiveName: string;
+    url: string;
+    algorithm: "sha256" | "sha512";
+    hash: string;
+    targetDir: string;
+    binPath: string;
+    linkPath: string;
+  },
+): Promise<void> {
+  const staging = await mkdtemp(join(tmpdir(), spec.stagingPrefix));
+  try {
+    const archivePath = join(staging, spec.archiveName);
+    await downloadAndVerify(
+      ctx.fetchImpl,
+      spec.url,
+      spec.algorithm,
+      spec.hash,
+      archivePath,
+      ctx.updateTimeoutMs,
+      ctx.maxDownloadBytes,
+    );
+    await mkdir(spec.targetDir, { recursive: true });
+    await ctx.runCommand("tar", ["-xzf", archivePath, "-C", spec.targetDir]);
+    await chmod(spec.binPath, 0o755);
+    await ctx.runCommand(spec.binPath, ["--version"], { timeoutMs: 10_000 });
+    await swapSymlink(spec.linkPath, spec.binPath);
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
+  "claude-code": {
+    label: "Claude Code",
+    binary: "claude",
+    npmPackage: CLAUDE_PACKAGE,
+    manualCommand: "claude update",
+    npmManualCommand: (isGlobal, prefixDir) =>
+      isGlobal
+        ? `npm install -g ${ALLOW_CLAUDE_SCRIPT} ${CLAUDE_PACKAGE}@latest`
+        : `npm pkg set "allowScripts.${CLAUDE_PACKAGE}=true" --json --prefix ${prefixDir} && ` +
+          `npm install --prefix ${prefixDir} ${CLAUDE_PACKAGE}@latest`,
+    detectNative: ({ commandPath, resolvedPath, normalizedCmd }) =>
+      resolvedPath.includes("/.local/share/claude/") ||
+      resolvedPath.includes("/claude/versions/") ||
+      normalizedCmd.endsWith("/.local/bin/claude")
+        ? {
+            canUpdate: true,
+            installKind: "native",
+            commandPath,
+            resolvedPath,
+            manualCommand: "claude update",
+          }
+        : null,
+    latest: async (ctx) => {
+      const text = await fetchWithin(
+        ctx.fetchImpl,
+        CLAUDE_NATIVE_LATEST_URL,
+        ctx.checkTimeoutMs,
+        async (resp, signal) => {
+          if (!resp.ok) {
+            await resp.body?.cancel().catch(() => undefined);
+            return null;
+          }
+          return (await raceAbort(resp.text(), signal)).trim();
+        },
+      );
+      return { latestVersion: text && /^\d+\.\d+\.\d+/.test(text) ? text : null };
+    },
+    npmInstall: async (ctx, strategy) => {
+      if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
+        await allowClaudeScript(strategy.prefixDir);
+        await ctx.runCommand("npm", [
+          "install",
+          "--prefix",
+          strategy.prefixDir,
+          `${CLAUDE_PACKAGE}@latest`,
+        ]);
+      } else {
+        await ctx.runCommand("npm", [
+          "install",
+          "-g",
+          ALLOW_CLAUDE_SCRIPT,
+          `${CLAUDE_PACKAGE}@latest`,
+        ]);
+      }
+    },
+    native: async (ctx, strategy) => {
+      await ctx.runCommand(strategy.commandPath!, ["update"]);
+    },
+  },
+  codex: {
+    label: "Codex",
+    binary: "codex",
+    npmPackage: "@openai/codex",
+    manualCommand: "npm install -g @openai/codex@latest",
+    detectNative: ({ commandPath, resolvedPath, isSymlink, platform, arch }) =>
+      isSymlink &&
+      (resolvedPath.includes("/.codex/packages/standalone/releases/") ||
+        resolvedPath.includes("/runtime/codex"))
+        ? {
+            canUpdate: Boolean(codexStandaloneTarget(platform, arch)),
+            installKind: "standalone",
+            commandPath,
+            resolvedPath,
+          }
+        : null,
+    latest: (ctx) => lookupNpmLatest(ctx, "@openai/codex"),
+    native: async (ctx, strategy, installedVersion) => {
+      const target = codexStandaloneTarget(ctx.platform, ctx.arch);
+      const { latestVersion } = await ctx.lookupLatest("codex", true);
+      if (!target || !latestVersion) {
+        throw new Error("Could not determine the latest standalone Codex release.");
+      }
+      if (installedVersion && compareSemver(installedVersion, latestVersion) === 0) {
+        return {
+          ok: true,
+          version: installedVersion,
+          message: `Codex ${installedVersion} is already up to date.`,
+        };
+      }
+      const releaseBase = `${CODEX_RELEASES_BASE}/rust-v${latestVersion}`;
+      const sumsText = await fetchWithin(
+        ctx.fetchImpl,
+        `${releaseBase}/codex-package_SHA256SUMS`,
+        Math.min(15_000, ctx.updateTimeoutMs),
+        async (resp, signal) => {
+          if (!resp.ok) {
+            await resp.body?.cancel().catch(() => undefined);
+            throw new Error(`Could not fetch Codex checksums (HTTP ${resp.status}).`);
+          }
+          return await raceAbort(resp.text(), signal);
+        },
+      );
+      const fileName = `codex-package-${target}.tar.gz`;
+      const sha256 = parseSha256Sums(sumsText).get(fileName);
+      if (!sha256) throw new Error(`No checksum published for ${fileName}.`);
+
+      const releasesRoot =
+        strategy.resolvedPath && strategy.resolvedPath.includes("/releases/")
+          ? strategy.resolvedPath.slice(
+              0,
+              strategy.resolvedPath.indexOf("/releases/") + "/releases".length,
+            )
+          : join(homedir(), ".codex", "packages", "standalone", "releases");
+      const targetDir = join(releasesRoot, `${latestVersion}-${target}`);
+      await installArchive(ctx, {
+        stagingPrefix: "wildbots-codex-update-",
+        archiveName: fileName,
+        url: `${releaseBase}/${fileName}`,
+        algorithm: "sha256",
+        hash: sha256,
+        targetDir,
+        binPath: join(targetDir, "bin", "codex"),
+        linkPath: strategy.commandPath!,
+      });
+    },
+  },
+  antigravity: {
+    label: "Antigravity",
+    binary: "agy",
+    detectNative: ({ commandPath, resolvedPath, isSymlink, platform, arch }) =>
+      isSymlink && antigravityTarget(platform, arch)
+        ? {
+            canUpdate: true,
+            installKind: "standalone",
+            commandPath,
+            resolvedPath,
+          }
+        : null,
+    latest: async (ctx) => {
+      const target = antigravityTarget(ctx.platform, ctx.arch);
+      if (!target) return { latestVersion: null };
+      const parsed = await fetchWithin(
+        ctx.fetchImpl,
+        `${ANTIGRAVITY_MANIFEST_BASE}/${target}.json`,
+        ctx.checkTimeoutMs,
+        async (resp, signal) => {
+          if (!resp.ok) {
+            await resp.body?.cancel().catch(() => undefined);
+            return null;
+          }
+          return parseAntigravityManifest(
+            await raceAbort(resp.json(), signal),
+            ctx.platform,
+            ctx.arch,
+          );
+        },
+      );
+      return parsed ? { latestVersion: parsed.version, manifest: parsed } : { latestVersion: null };
+    },
+    native: async (ctx, strategy, installedVersion) => {
+      const { latestVersion, manifest } = await ctx.lookupLatest("antigravity", true);
+      if (!manifest || !latestVersion) {
+        throw new Error("Could not read the latest Antigravity release manifest.");
+      }
+      if (installedVersion && compareSemver(installedVersion, latestVersion) === 0) {
+        return {
+          ok: true,
+          version: installedVersion,
+          message: `Antigravity ${installedVersion} is already up to date.`,
+        };
+      }
+      const runtimeParent =
+        strategy.resolvedPath && /\/antigravity-v[^/]+\//.test(strategy.resolvedPath)
+          ? dirname(dirname(strategy.resolvedPath))
+          : join(homedir(), ".local", "share", "agent-interface", "runtime");
+      const targetDir = join(runtimeParent, `antigravity-v${latestVersion}`);
+      await installArchive(ctx, {
+        stagingPrefix: "wildbots-agy-update-",
+        archiveName: "antigravity.tar.gz",
+        url: manifest.url,
+        algorithm: "sha512",
+        hash: manifest.sha512,
+        targetDir,
+        binPath: join(targetDir, "antigravity"),
+        linkPath: strategy.commandPath!,
+      });
+      return {
+        ok: true,
+        version: latestVersion,
+        message: `Updated Antigravity to ${latestVersion}.`,
+      };
+    },
+  },
+  pi: {
+    label: "Pi",
+    binary: "pi",
+    npmPackage: "@earendil-works/pi-coding-agent",
+    manualCommand: "npm install -g @earendil-works/pi-coding-agent@latest",
+    latest: (ctx) => lookupNpmLatest(ctx, "@earendil-works/pi-coding-agent"),
+  },
+  grok: {
+    label: "Grok",
+    binary: "grok",
+    latest: async () => ({ latestVersion: null }),
+  },
+};
+
+function detectNpmStrategy(
+  recipe: ProviderRecipe,
+  commandPath: string,
+  resolvedPath: string,
+): InstallStrategy | null {
+  const pkg = recipe.npmPackage;
+  if (!pkg) return null;
+  const npmIdx = resolvedPath.indexOf(`/node_modules/${pkg}/`);
+  if (npmIdx <= 0) return null;
+  const prefixDir = resolvedPath.slice(0, npmIdx);
+  const isGlobal = prefixDir.endsWith("/lib");
+  const manualCommand = recipe.npmManualCommand
+    ? recipe.npmManualCommand(isGlobal, prefixDir)
+    : isGlobal
+      ? `npm install -g ${pkg}@latest`
+      : `npm install --prefix ${prefixDir} ${pkg}@latest`;
+  return {
+    canUpdate: true,
+    installKind: isGlobal ? "npm_global" : "npm_prefix",
+    commandPath,
+    resolvedPath,
+    ...(isGlobal ? {} : { prefixDir }),
+    manualCommand,
+  };
+}
+
 async function detectInstallStrategy(
   harness: NativeHarnessKind,
   resolveBinary: (binary: string) => Promise<string | undefined>,
+  platform: NodeJS.Platform,
+  arch: string,
 ): Promise<InstallStrategy> {
-  const binary = BINARY_BY_HARNESS[harness];
-  const commandPath = await resolveBinary(binary);
+  const recipe = RECIPES[harness];
+  const commandPath = await resolveBinary(recipe.binary);
   if (!commandPath) {
     return { canUpdate: false, installKind: "manual" };
   }
@@ -196,139 +551,85 @@ async function detectInstallStrategy(
     .then((info) => info.isSymbolicLink())
     .catch(() => false);
 
-  if (harness === "claude-code") {
-    if (
-      resolvedPath.includes("/.local/share/claude/") ||
-      resolvedPath.includes("/claude/versions/") ||
-      normalizedCmd.endsWith("/.local/bin/claude")
-    ) {
-      return {
-        canUpdate: true,
-        installKind: "native",
-        commandPath,
-        resolvedPath,
-        manualCommand: "claude update",
-      };
-    }
-    const npmIdx = resolvedPath.indexOf("/node_modules/@anthropic-ai/claude-code/");
-    if (npmIdx > 0) {
-      const prefixDir = resolvedPath.slice(0, npmIdx);
-      const isGlobal = prefixDir.endsWith("/lib");
-      return {
-        canUpdate: true,
-        installKind: isGlobal ? "npm_global" : "npm_prefix",
-        commandPath,
-        resolvedPath,
-        ...(isGlobal ? {} : { prefixDir }),
-        manualCommand: isGlobal
-          ? `npm install -g ${ALLOW_CLAUDE_SCRIPT} ${CLAUDE_PACKAGE}@latest`
-          : `npm pkg set "allowScripts.${CLAUDE_PACKAGE}=true" --json --prefix ${prefixDir} && ` +
-            `npm install --prefix ${prefixDir} ${CLAUDE_PACKAGE}@latest`,
-      };
-    }
-    return {
-      canUpdate: false,
-      installKind: "manual",
-      commandPath,
-      resolvedPath,
-      manualCommand: "claude update",
-    };
-  }
+  const nativeStrategy = recipe.detectNative?.({
+    commandPath,
+    resolvedPath,
+    normalizedCmd,
+    isSymlink,
+    platform,
+    arch,
+  });
+  if (nativeStrategy) return nativeStrategy;
 
-  if (harness === "codex") {
-    if (
-      isSymlink &&
-      (resolvedPath.includes("/.codex/packages/standalone/releases/") ||
-        resolvedPath.includes("/runtime/codex"))
-    ) {
-      return {
-        canUpdate: Boolean(codexStandaloneTarget()),
-        installKind: "standalone",
-        commandPath,
-        resolvedPath,
-      };
-    }
-    const npmIdx = resolvedPath.indexOf("/node_modules/@openai/codex/");
-    if (npmIdx > 0) {
-      const prefixDir = resolvedPath.slice(0, npmIdx);
-      const isGlobal = prefixDir.endsWith("/lib");
-      return {
-        canUpdate: true,
-        installKind: isGlobal ? "npm_global" : "npm_prefix",
-        commandPath,
-        resolvedPath,
-        ...(isGlobal ? {} : { prefixDir }),
-        manualCommand: isGlobal
-          ? "npm install -g @openai/codex@latest"
-          : `npm install --prefix ${prefixDir} @openai/codex@latest`,
-      };
-    }
-    return {
-      canUpdate: false,
-      installKind: "manual",
-      commandPath,
-      resolvedPath,
-      manualCommand: "npm install -g @openai/codex@latest",
-    };
-  }
+  const npmStrategy = detectNpmStrategy(recipe, commandPath, resolvedPath);
+  if (npmStrategy) return npmStrategy;
 
-  if (harness === "antigravity") {
-    if (isSymlink && antigravityTarget()) {
-      return {
-        canUpdate: true,
-        installKind: "standalone",
-        commandPath,
-        resolvedPath,
-      };
-    }
-    return {
-      canUpdate: false,
-      installKind: "manual",
-      commandPath,
-      resolvedPath,
-    };
-  }
-
-  if (harness === "pi") {
-    const npmIdx = resolvedPath.indexOf("/node_modules/@earendil-works/pi-coding-agent/");
-    if (npmIdx > 0) {
-      const prefixDir = resolvedPath.slice(0, npmIdx);
-      const isGlobal = prefixDir.endsWith("/lib");
-      return {
-        canUpdate: true,
-        installKind: isGlobal ? "npm_global" : "npm_prefix",
-        commandPath,
-        resolvedPath,
-        ...(isGlobal ? {} : { prefixDir }),
-        manualCommand: isGlobal
-          ? "npm install -g @earendil-works/pi-coding-agent@latest"
-          : `npm install --prefix ${prefixDir} @earendil-works/pi-coding-agent@latest`,
-      };
-    }
-    return {
-      canUpdate: false,
-      installKind: "manual",
-      commandPath,
-      resolvedPath,
-      manualCommand: "npm install -g @earendil-works/pi-coding-agent@latest",
-    };
-  }
-
-  return { canUpdate: false, installKind: "manual", commandPath, resolvedPath };
+  return {
+    canUpdate: false,
+    installKind: "manual",
+    commandPath,
+    resolvedPath,
+    ...(recipe.manualCommand ? { manualCommand: recipe.manualCommand } : {}),
+  };
 }
 
-async function fetchWithTimeout(
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error("Request aborted.");
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => undefined);
+      reject(abortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+async function fetchWithin<T>(
   fetchImpl: typeof fetch,
   url: string,
   timeoutMs: number,
-): Promise<Response> {
+  read: (response: Response, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(
+    () => controller.abort(new Error(`Request timed out after ${timeoutMs}ms.`)),
+    timeoutMs,
+  );
   timer.unref?.();
   try {
-    return await fetchImpl(url, { signal: controller.signal });
+    const response = await raceAbort(
+      fetchImpl(url, { signal: controller.signal }),
+      controller.signal,
+    );
+    return await read(response, controller.signal);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function writeAll(handle: FileHandle, chunk: Uint8Array): Promise<void> {
+  let offset = 0;
+  while (offset < chunk.byteLength) {
+    const { bytesWritten } = await handle.write(chunk, offset, chunk.byteLength - offset);
+    if (bytesWritten <= 0) throw new Error("Failed writing downloaded release archive.");
+    offset += bytesWritten;
   }
 }
 
@@ -338,18 +639,48 @@ async function downloadAndVerify(
   algorithm: "sha256" | "sha512",
   expectedHex: string,
   destination: string,
+  timeoutMs: number,
+  maxBytes: number,
 ): Promise<void> {
-  const response = await fetchWithTimeout(fetchImpl, url, UPDATE_TIMEOUT_MS);
-  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}).`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_DOWNLOAD_BYTES) {
-    throw new Error("Downloaded release archive had an unexpected size.");
-  }
-  const actual = createHash(algorithm).update(bytes).digest("hex");
-  if (actual !== expectedHex.toLowerCase()) {
-    throw new Error("Downloaded release failed checksum verification.");
-  }
-  await writeFile(destination, bytes);
+  await fetchWithin(fetchImpl, url, timeoutMs, async (response, signal) => {
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Download failed (HTTP ${response.status}).`);
+    }
+    if (!response.body) {
+      throw new Error("Downloaded release archive had an unexpected size.");
+    }
+    const reader = response.body.getReader();
+    const handle = await open(destination, "w");
+    const hash = createHash(algorithm);
+    let totalBytes = 0;
+    let succeeded = false;
+    try {
+      while (true) {
+        const { done, value } = await raceAbort(reader.read(), signal);
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          throw new Error("Downloaded release archive had an unexpected size.");
+        }
+        hash.update(value);
+        await writeAll(handle, value);
+      }
+      if (totalBytes === 0) {
+        throw new Error("Downloaded release archive had an unexpected size.");
+      }
+      const actual = hash.digest("hex");
+      if (actual !== expectedHex.toLowerCase()) {
+        throw new Error("Downloaded release failed checksum verification.");
+      }
+      succeeded = true;
+    } finally {
+      if (!succeeded) void reader.cancel().catch(() => undefined);
+      await handle.close().catch(() => undefined);
+      if (!succeeded) await rm(destination, { force: true }).catch(() => undefined);
+    }
+  });
 }
 
 async function swapSymlink(linkPath: string, targetPath: string): Promise<void> {
@@ -387,17 +718,23 @@ export interface ProviderUpdaterOptions {
   now?: () => number;
   platform?: NodeJS.Platform;
   arch?: string;
+  checkTimeoutMs?: number;
+  updateTimeoutMs?: number;
+  maxDownloadBytes?: number;
 }
 
 export function createProviderUpdater(options: ProviderUpdaterOptions = {}): ProviderUpdater {
   const fetchImpl = options.fetchImpl ?? fetch;
   const resolveBinary = options.resolveBinary ?? findExecutable;
+  const checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
+  const updateTimeoutMs = options.updateTimeoutMs ?? UPDATE_TIMEOUT_MS;
+  const maxDownloadBytes = options.maxDownloadBytes ?? MAX_DOWNLOAD_BYTES;
   const runCommand =
     options.runCommand ??
     (async (command: string, args: string[], opts?: { timeoutMs?: number }) => {
       const { stdout, stderr } = await execFileAsync(command, args, {
         env: updaterEnvironment(),
-        timeout: opts?.timeoutMs ?? UPDATE_TIMEOUT_MS,
+        timeout: opts?.timeoutMs ?? updateTimeoutMs,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
       });
@@ -409,7 +746,7 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
 
   const latestCache = new Map<
     NativeHarnessKind,
-    { at: number; latestVersion: string | null; manifest?: AntigravityManifest }
+    { expiresAt: number; latestVersion: string | null; manifest?: AntigravityManifest }
   >();
   const states = new Map<
     NativeHarnessKind,
@@ -422,69 +759,57 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
     }
   >();
 
-  async function lookupLatest(
-    harness: NativeHarnessKind,
-    force = false,
-  ): Promise<{ latestVersion: string | null; manifest?: AntigravityManifest }> {
+  const recipeCtx: RecipeContext = {
+    fetchImpl,
+    runCommand,
+    platform,
+    arch,
+    checkTimeoutMs,
+    updateTimeoutMs,
+    maxDownloadBytes,
+    lookupLatest,
+  };
+
+  async function lookupLatest(harness: NativeHarnessKind, force = false): Promise<LatestResult> {
     const cached = latestCache.get(harness);
-    if (!force && cached && now() - cached.at < CHECK_CACHE_TTL_MS) {
+    if (!force && cached && now() < cached.expiresAt) {
       return { latestVersion: cached.latestVersion, manifest: cached.manifest };
     }
-    let latestVersion: string | null = null;
-    let manifest: AntigravityManifest | undefined;
+    let result: LatestResult = { latestVersion: null };
     try {
-      if (harness === "antigravity") {
-        const target = antigravityTarget(platform, arch);
-        if (target) {
-          const resp = await fetchWithTimeout(
-            fetchImpl,
-            `${ANTIGRAVITY_MANIFEST_BASE}/${target}.json`,
-            CHECK_TIMEOUT_MS,
-          );
-          if (resp.ok) {
-            const parsed = parseAntigravityManifest(await resp.json(), platform, arch);
-            if (parsed) {
-              latestVersion = parsed.version;
-              manifest = parsed;
-            }
-          }
-        }
-      } else if (harness === "claude-code") {
-        const resp = await fetchWithTimeout(fetchImpl, CLAUDE_NATIVE_LATEST_URL, CHECK_TIMEOUT_MS);
-        if (resp.ok) {
-          const text = (await resp.text()).trim();
-          if (/^\d+\.\d+\.\d+/.test(text)) latestVersion = text;
-        }
-      } else if (harness === "codex") {
-        const resp = await fetchWithTimeout(fetchImpl, CODEX_NPM_LATEST_URL, CHECK_TIMEOUT_MS);
-        if (resp.ok) {
-          const data = (await resp.json()) as { version?: unknown };
-          if (typeof data.version === "string" && SEMVER_RE.test(data.version)) {
-            latestVersion = data.version;
-          }
-        }
-      } else if (harness === "pi") {
-        const resp = await fetchWithTimeout(fetchImpl, PI_NPM_LATEST_URL, CHECK_TIMEOUT_MS);
-        if (resp.ok) {
-          const data = (await resp.json()) as { version?: unknown };
-          if (typeof data.version === "string" && SEMVER_RE.test(data.version)) {
-            latestVersion = data.version;
-          }
-        }
-      }
+      result = await RECIPES[harness].latest(recipeCtx);
     } catch {
-      // Keep previous cached version if a transient check fails.
-      if (cached) return { latestVersion: cached.latestVersion, manifest: cached.manifest };
+      result = { latestVersion: null };
     }
-    latestCache.set(harness, { at: now(), latestVersion, manifest });
-    return { latestVersion, manifest };
+    if (result.latestVersion) {
+      latestCache.set(harness, {
+        expiresAt: now() + CHECK_CACHE_TTL_MS,
+        latestVersion: result.latestVersion,
+        manifest: result.manifest,
+      });
+      return result;
+    }
+    if (cached?.latestVersion) {
+      latestCache.set(harness, {
+        expiresAt: now() + CHECK_FAILURE_RETRY_MS,
+        latestVersion: cached.latestVersion,
+        manifest: cached.manifest,
+      });
+      return { latestVersion: cached.latestVersion, manifest: cached.manifest };
+    }
+    latestCache.set(harness, {
+      expiresAt: now() + CHECK_FAILURE_RETRY_MS,
+      latestVersion: null,
+    });
+    return { latestVersion: null };
   }
 
   async function executeUpdate(
     harness: NativeHarnessKind,
     installedVersion: string | undefined,
-  ): Promise<{ ok: boolean; version?: string; message: string }> {
-    const strategy = await detectInstallStrategy(harness, resolveBinary);
+  ): Promise<UpdateOutcome> {
+    const recipe = RECIPES[harness];
+    const strategy = await detectInstallStrategy(harness, resolveBinary, platform, arch);
     if (!strategy.canUpdate || !strategy.commandPath) {
       throw new Error(
         strategy.manualCommand
@@ -493,171 +818,35 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
       );
     }
 
-    if (harness === "claude-code") {
-      if (strategy.installKind === "native") {
-        await runCommand(strategy.commandPath, ["update"]);
-      } else if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
-        await allowClaudeScript(strategy.prefixDir);
-        await runCommand("npm", [
-          "install",
-          "--prefix",
-          strategy.prefixDir,
-          `${CLAUDE_PACKAGE}@latest`,
-        ]);
+    if (strategy.installKind === "npm_prefix" || strategy.installKind === "npm_global") {
+      if (recipe.npmInstall) {
+        await recipe.npmInstall(recipeCtx, strategy);
+      } else if (recipe.npmPackage) {
+        await npmInstall(recipeCtx, strategy, recipe.npmPackage);
       } else {
-        await runCommand("npm", ["install", "-g", ALLOW_CLAUDE_SCRIPT, `${CLAUDE_PACKAGE}@latest`]);
+        throw new Error("Automatic update is not supported for this provider.");
       }
-      const { stdout } = await runCommand(strategy.commandPath, ["--version"], {
-        timeoutMs: 10_000,
-      });
-      const nextVersion = /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(stdout)?.[0];
-      return {
-        ok: true,
-        version: nextVersion,
-        message: nextVersion ? `Updated Claude Code to ${nextVersion}.` : "Updated Claude Code.",
-      };
+    } else if (recipe.native) {
+      const direct = await recipe.native(recipeCtx, strategy, installedVersion);
+      if (direct) return direct;
+    } else {
+      throw new Error("Automatic update is not supported for this provider.");
     }
 
-    if (harness === "pi") {
-      if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
-        await runCommand("npm", [
-          "install",
-          "--prefix",
-          strategy.prefixDir,
-          "@earendil-works/pi-coding-agent@latest",
-        ]);
-      } else {
-        await runCommand("npm", ["install", "-g", "@earendil-works/pi-coding-agent@latest"]);
-      }
-      const { stdout } = await runCommand(strategy.commandPath, ["--version"], {
-        timeoutMs: 10_000,
-      });
-      const nextVersion = /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(stdout)?.[0];
-      return {
-        ok: true,
-        version: nextVersion,
-        message: nextVersion ? `Updated Pi to ${nextVersion}.` : "Updated Pi.",
-      };
-    }
-
-    if (harness === "antigravity") {
-      const { latestVersion, manifest } = await lookupLatest("antigravity", true);
-      if (!manifest || !latestVersion) {
-        throw new Error("Could not read the latest Antigravity release manifest.");
-      }
-      if (installedVersion && compareSemver(installedVersion, latestVersion) === 0) {
-        return {
-          ok: true,
-          version: installedVersion,
-          message: `Antigravity ${installedVersion} is already up to date.`,
-        };
-      }
-      const runtimeParent =
-        strategy.resolvedPath && /\/antigravity-v[^/]+\//.test(strategy.resolvedPath)
-          ? dirname(dirname(strategy.resolvedPath))
-          : join(homedir(), ".local", "share", "agent-interface", "runtime");
-      const targetDir = join(runtimeParent, `antigravity-v${latestVersion}`);
-      const staging = await mkdtemp(join(tmpdir(), "wildbots-agy-update-"));
-      try {
-        const archivePath = join(staging, "antigravity.tar.gz");
-        await downloadAndVerify(fetchImpl, manifest.url, "sha512", manifest.sha512, archivePath);
-        await mkdir(targetDir, { recursive: true });
-        await runCommand("tar", ["-xzf", archivePath, "-C", targetDir]);
-        const binPath = join(targetDir, "antigravity");
-        await chmod(binPath, 0o755);
-        await runCommand(binPath, ["--version"], { timeoutMs: 10_000 });
-        await swapSymlink(strategy.commandPath, binPath);
-        return {
-          ok: true,
-          version: latestVersion,
-          message: `Updated Antigravity to ${latestVersion}.`,
-        };
-      } finally {
-        await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-      }
-    }
-
-    if (harness === "codex") {
-      if (strategy.installKind === "npm_prefix" && strategy.prefixDir) {
-        await runCommand("npm", [
-          "install",
-          "--prefix",
-          strategy.prefixDir,
-          "@openai/codex@latest",
-        ]);
-      } else if (strategy.installKind === "npm_global") {
-        await runCommand("npm", ["install", "-g", "@openai/codex@latest"]);
-      } else {
-        const target = codexStandaloneTarget(platform, arch);
-        const { latestVersion } = await lookupLatest("codex", true);
-        if (!target || !latestVersion) {
-          throw new Error("Could not determine the latest standalone Codex release.");
-        }
-        if (installedVersion && compareSemver(installedVersion, latestVersion) === 0) {
-          return {
-            ok: true,
-            version: installedVersion,
-            message: `Codex ${installedVersion} is already up to date.`,
-          };
-        }
-        const releaseBase = `${CODEX_RELEASES_BASE}/rust-v${latestVersion}`;
-        const sumsResp = await fetchWithTimeout(
-          fetchImpl,
-          `${releaseBase}/codex-package_SHA256SUMS`,
-          15_000,
-        );
-        if (!sumsResp.ok)
-          throw new Error(`Could not fetch Codex checksums (HTTP ${sumsResp.status}).`);
-        const fileName = `codex-package-${target}.tar.gz`;
-        const sha256 = parseSha256Sums(await sumsResp.text()).get(fileName);
-        if (!sha256) throw new Error(`No checksum published for ${fileName}.`);
-
-        const releasesRoot =
-          strategy.resolvedPath && strategy.resolvedPath.includes("/releases/")
-            ? strategy.resolvedPath.slice(
-                0,
-                strategy.resolvedPath.indexOf("/releases/") + "/releases".length,
-              )
-            : join(homedir(), ".codex", "packages", "standalone", "releases");
-        const targetDir = join(releasesRoot, `${latestVersion}-${target}`);
-        const staging = await mkdtemp(join(tmpdir(), "wildbots-codex-update-"));
-        try {
-          const archivePath = join(staging, fileName);
-          await downloadAndVerify(
-            fetchImpl,
-            `${releaseBase}/${fileName}`,
-            "sha256",
-            sha256,
-            archivePath,
-          );
-          await mkdir(targetDir, { recursive: true });
-          await runCommand("tar", ["-xzf", archivePath, "-C", targetDir]);
-          const binPath = join(targetDir, "bin", "codex");
-          await chmod(binPath, 0o755);
-          await runCommand(binPath, ["--version"], { timeoutMs: 10_000 });
-          await swapSymlink(strategy.commandPath, binPath);
-        } finally {
-          await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-        }
-      }
-      const { stdout } = await runCommand(strategy.commandPath, ["--version"], {
-        timeoutMs: 10_000,
-      });
-      const nextVersion = /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(stdout)?.[0];
-      return {
-        ok: true,
-        version: nextVersion,
-        message: nextVersion ? `Updated Codex to ${nextVersion}.` : "Updated Codex.",
-      };
-    }
-
-    throw new Error("Automatic update is not supported for this provider.");
+    const nextVersion = await installedVersionOf(recipeCtx, strategy.commandPath);
+    return {
+      ok: true,
+      version: nextVersion,
+      message: nextVersion
+        ? `Updated ${recipe.label} to ${nextVersion}.`
+        : `Updated ${recipe.label}.`,
+    };
   }
 
   return {
     async inspect(harness, installedVersion, opts) {
       const [strategy, latest] = await Promise.all([
-        detectInstallStrategy(harness, resolveBinary),
+        detectInstallStrategy(harness, resolveBinary, platform, arch),
         installedVersion
           ? lookupLatest(harness, opts?.refresh)
           : Promise.resolve({ latestVersion: null }),
