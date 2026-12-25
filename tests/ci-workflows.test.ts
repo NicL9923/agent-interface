@@ -1,12 +1,25 @@
 /** The CI rules a workflow edit could break without any job turning red. */
 
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { gateClasses, TEST_DIRECTORY } from "../ios/tools/ci-gate-tests.mjs";
+import {
+  evaluateGateResults,
+  gateClasses,
+  runGateCheck,
+  TEST_DIRECTORY,
+} from "../ios/tools/ci-gate-tests.mjs";
 import { changedAreas, classify, IOS_INPUTS_OUTSIDE_IOS } from "../scripts/ci-changes.mjs";
 import { REQUIRED_CHECK } from "../scripts/deploy.js";
 
@@ -174,5 +187,264 @@ describe("the iOS classes that block a pull request", () => {
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }
+  });
+
+  function xcresultPayload(
+    suites: Array<{
+      name: string;
+      result?: string;
+      cases: Array<{ name: string; result: string }>;
+    }>,
+    bundleName = "AgentInterfaceTests",
+    bundleType = "Unit test bundle",
+  ) {
+    return {
+      testNodes: [
+        {
+          name: "AgentInterface",
+          nodeType: "Test Plan",
+          children: [
+            {
+              name: bundleName,
+              nodeType: bundleType,
+              children: suites.map((suite) => ({
+                name: suite.name,
+                nodeType: "Test Suite",
+                ...(suite.result ? { result: suite.result } : {}),
+                children: suite.cases.map((testCase) => ({
+                  name: testCase.name,
+                  nodeType: "Test Case",
+                  result: testCase.result,
+                })),
+              })),
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  it("evaluates xcresult payloads fail-closed for gate classes and warns only on non-gate failures", () => {
+    const required = ["ContractFixtureTests", "HomeParityTests"];
+
+    const allPass = evaluateGateResults(
+      xcresultPayload([
+        {
+          name: "ContractFixtureTests",
+          result: "Passed",
+          cases: [{ name: "testDecodes()", result: "Passed" }],
+        },
+        {
+          name: "HomeParityTests",
+          result: "Passed",
+          cases: [{ name: "testMatchesWeb()", result: "Passed" }],
+        },
+        {
+          name: "OtherTests",
+          result: "Passed",
+          cases: [{ name: "testOther()", result: "Passed" }],
+        },
+      ]),
+      required,
+    );
+    expect(allPass).toMatchObject({
+      ok: true,
+      warning: false,
+      gateFailures: [],
+      otherFailures: [],
+    });
+
+    const gateFailure = evaluateGateResults(
+      xcresultPayload([
+        {
+          name: "ContractFixtureTests",
+          result: "Failed",
+          cases: [{ name: "testDecodes()", result: "Failed" }],
+        },
+        {
+          name: "HomeParityTests",
+          result: "Passed",
+          cases: [{ name: "testMatchesWeb()", result: "Passed" }],
+        },
+      ]),
+      required,
+    );
+    expect(gateFailure.ok).toBe(false);
+    expect(gateFailure.gateFailures).toEqual(["ContractFixtureTests/testDecodes() (Failed)"]);
+
+    const otherFailure = evaluateGateResults(
+      xcresultPayload([
+        {
+          name: "ContractFixtureTests",
+          result: "Passed",
+          cases: [{ name: "testDecodes()", result: "Passed" }],
+        },
+        {
+          name: "HomeParityTests",
+          result: "Passed",
+          cases: [{ name: "testMatchesWeb()", result: "Passed" }],
+        },
+        {
+          name: "OtherTests",
+          result: "Failed",
+          cases: [{ name: "testFlaky()", result: "Failed" }],
+        },
+      ]),
+      required,
+      { testExitFailed: true },
+    );
+    expect(otherFailure.ok).toBe(true);
+    expect(otherFailure.warning).toBe(true);
+    expect(otherFailure.otherFailures).toEqual(["OtherTests/testFlaky() (Failed)"]);
+
+    const missingGate = evaluateGateResults(
+      xcresultPayload([
+        {
+          name: "ContractFixtureTests",
+          result: "Passed",
+          cases: [{ name: "testDecodes()", result: "Passed" }],
+        },
+      ]),
+      required,
+    );
+    expect(missingGate.ok).toBe(false);
+    expect(missingGate.missingGateClasses).toEqual(["HomeParityTests"]);
+
+    const skippedOutGate = evaluateGateResults(
+      xcresultPayload([
+        {
+          name: "ContractFixtureTests",
+          result: "Passed",
+          cases: [{ name: "testDecodes()", result: "Skipped" }],
+        },
+        {
+          name: "HomeParityTests",
+          result: "Passed",
+          cases: [{ name: "testMatchesWeb()", result: "Passed" }],
+        },
+      ]),
+      required,
+    );
+    expect(skippedOutGate.ok).toBe(false);
+    expect(skippedOutGate.gateFailures).toEqual(["ContractFixtureTests (no passing test cases)"]);
+
+    const suiteCrash = evaluateGateResults(
+      xcresultPayload([
+        {
+          name: "ContractFixtureTests",
+          result: "Failed",
+          cases: [],
+        },
+        {
+          name: "HomeParityTests",
+          result: "Passed",
+          cases: [{ name: "testMatchesWeb()", result: "Passed" }],
+        },
+      ]),
+      required,
+    );
+    expect(suiteCrash.ok).toBe(false);
+    expect(suiteCrash.gateFailures).toEqual(["ContractFixtureTests (suite Failed)"]);
+
+    const wrongBundle = evaluateGateResults(
+      xcresultPayload(
+        [
+          {
+            name: "ContractFixtureTests",
+            result: "Passed",
+            cases: [{ name: "testDecodes()", result: "Passed" }],
+          },
+          {
+            name: "HomeParityTests",
+            result: "Passed",
+            cases: [{ name: "testMatchesWeb()", result: "Passed" }],
+          },
+        ],
+        "AgentInterfaceUITests",
+        "UI test bundle",
+      ),
+      required,
+    );
+    expect(wrongBundle.ok).toBe(false);
+    expect(wrongBundle.missingGateClasses).toEqual(required);
+
+    for (const empty of [null, {}, { testNodes: [] }]) {
+      expect(evaluateGateResults(empty, required).ok).toBe(false);
+    }
+  });
+
+  it("runs the CLI gate check fail-closed on missing bundles, unreadable output, and non-gate warnings", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "wildbots-gate-cli-"));
+    try {
+      const swiftDir = join(tmp, "tests");
+      const binDir = join(tmp, "bin");
+      const bundle = join(tmp, "unit.xcresult");
+      mkdirSync(swiftDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(bundle, { recursive: true });
+      writeFileSync(
+        join(swiftDir, "ContractFixtureTests.swift"),
+        "final class ContractFixtureTests: XCTestCase {}\n",
+      );
+
+      const stderr: string[] = [];
+      const missingCode = runGateCheck(join(tmp, "missing.xcresult"), {
+        directory: swiftDir,
+        writeStderr: (line) => stderr.push(line),
+      });
+      expect(missingCode).toBe(1);
+      expect(stderr.join("")).toContain("Result bundle not found");
+
+      const stdout: string[] = [];
+      const warnCode = runGateCheck(bundle, {
+        directory: swiftDir,
+        testExitFailed: true,
+        execFileSyncImpl: () =>
+          JSON.stringify(
+            xcresultPayload([
+              {
+                name: "ContractFixtureTests",
+                result: "Passed",
+                cases: [{ name: "testOk()", result: "Passed" }],
+              },
+              {
+                name: "OtherTests",
+                result: "Failed",
+                cases: [{ name: "testBoom()", result: "Failed" }],
+              },
+            ]),
+          ),
+        writeStdout: (line) => stdout.push(line),
+        writeStderr: (line) => stderr.push(line),
+      });
+      expect(warnCode).toBe(0);
+      expect(stdout.join("")).toContain("::warning title=iOS unit tests::");
+      expect(stdout.join("")).toContain("OtherTests/testBoom()");
+
+      const xcrunPath = join(binDir, "xcrun");
+      writeFileSync(xcrunPath, `#!/usr/bin/env bash\necho '{"testNodes":[]}'\n`, "utf8");
+      chmodSync(xcrunPath, 0o755);
+      const cli = spawnSync(
+        process.execPath,
+        [join(root, "ios/tools/ci-gate-tests.mjs"), "check", bundle],
+        {
+          env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}` },
+          encoding: "utf8",
+        },
+      );
+      expect(cli.status).toBe(1);
+      expect(cli.stderr).toContain("iOS gate check failed");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("runs ios.yml unit tests once with timeouts, arm64-only build, and a fail-closed gate check", () => {
+    const ios = workflow("ios.yml");
+    expect([...ios.matchAll(/xcodebuild test-without-building/g)]).toHaveLength(1);
+    expect(ios).toContain("ARCHS=arm64");
+    expect(ios).toContain("-default-test-execution-time-allowance 60");
+    expect(ios).toContain("-maximum-test-execution-time-allowance 60");
+    expect(ios).toContain("node ios/tools/ci-gate-tests.mjs check build/unit.xcresult");
   });
 });
