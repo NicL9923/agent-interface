@@ -747,6 +747,33 @@ export function createTurnEngine({
     );
   }
 
+  function restartAttempt(turn: ActiveTurn, reason: string, target?: LaunchTarget) {
+    emitTurnUsage(turn.bot.id, sourceOf(turn), turn.runId, turn.model, turn.usage);
+    turn.rawText = "";
+    turn.rawReasoning = "";
+    turn.lastProgress = undefined;
+    turn.usage = createTurnUsage();
+    turn.reply.reasoning = undefined;
+    turn.activity.state = "thinking";
+    turn.watchdog?.restart();
+    void trackPreparation(
+      turn.bot.id,
+      coordinator
+        .retireSession(turn.bot.id)
+        .catch((error: unknown) => {
+          logStage(
+            "warn",
+            { botId: turn.bot.id, stage: "session.retire", error },
+            `Failed to retire session during ${reason}`,
+          );
+        })
+        .then(() => {
+          if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
+            return prepareTurn(turn, target);
+        }),
+    );
+  }
+
   /**
    * Retries a turn on a fresh session with history when its resumed session failed before any
    * output. `driverResumeFailed` covers a session the coordinator sees as live whose driver had
@@ -764,30 +791,7 @@ export function createTurnEngine({
     }
     turn.resumeFallbackAttempted = true;
     turn.resumedSession = false;
-    emitTurnUsage(turn.bot.id, sourceOf(turn), turn.runId, turn.model, turn.usage);
-    turn.rawText = "";
-    turn.rawReasoning = "";
-    turn.lastProgress = undefined;
-    turn.usage = createTurnUsage();
-    turn.reply.reasoning = undefined;
-    turn.activity.state = "thinking";
-    turn.watchdog?.restart();
-    void trackPreparation(
-      turn.bot.id,
-      coordinator
-        .retireSession(turn.bot.id)
-        .catch((error: unknown) => {
-          logStage(
-            "warn",
-            { botId: turn.bot.id, stage: "session.retire", error },
-            "Failed to retire session during resume fallback",
-          );
-        })
-        .then(() => {
-          if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
-            return prepareTurn(turn);
-        }),
-    );
+    restartAttempt(turn, "resume fallback");
     return true;
   }
 
@@ -800,30 +804,7 @@ export function createTurnEngine({
     );
     if (!target || !canRetry(turn)) return false;
     turn.fallbackAttempted = true;
-    emitTurnUsage(turn.bot.id, sourceOf(turn), turn.runId, turn.model, turn.usage);
-    turn.rawText = "";
-    turn.rawReasoning = "";
-    turn.lastProgress = undefined;
-    turn.usage = createTurnUsage();
-    turn.reply.reasoning = undefined;
-    turn.activity.state = "thinking";
-    turn.watchdog?.restart();
-    void trackPreparation(
-      turn.bot.id,
-      coordinator
-        .retireSession(turn.bot.id)
-        .catch((error: unknown) => {
-          logStage(
-            "warn",
-            { botId: turn.bot.id, stage: "session.retire", error },
-            "Failed to retire session during fallback",
-          );
-        })
-        .then(() => {
-          if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
-            return prepareTurn(turn, target);
-        }),
-    );
+    restartAttempt(turn, "fallback", target);
     return true;
   }
 
@@ -1082,25 +1063,7 @@ export function createTurnEngine({
     if (active(turn.bot.id) !== turn || turn.stopping) return;
     const failure = failureOf(turn, "start", errorText(error) ?? "The harness could not start.");
     failures.attempt(failure);
-    if (tryResumeFallback(turn)) return;
-    const target = launchPolicy.fallbackAfterFailure(
-      turn.bot,
-      errorText(error),
-      Boolean(turn.fallbackAttempted),
-    );
-    if (target && !isClosed() && canRetry(turn)) {
-      turn.fallbackAttempted = true;
-      await coordinator.retireSession(turn.bot.id).catch((retireError: unknown) => {
-        logStage(
-          "warn",
-          { botId: turn.bot.id, stage: "session.retire", error: retireError },
-          "Failed to retire session before fallback start",
-        );
-      });
-      if (isClosed() || active(turn.bot.id) !== turn || turn.stopping) return;
-      await prepareTurn(turn, target);
-      return;
-    }
+    if (tryResumeFallback(turn) || tryFallback(turn, errorText(error))) return;
     turn.stopping = true;
     const retired = coordinator.retireSession(turn.bot.id).catch((retireError: unknown) => {
       logStage(

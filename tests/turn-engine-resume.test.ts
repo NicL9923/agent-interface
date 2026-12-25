@@ -71,3 +71,56 @@ describe("a routine run whose session could not be resumed", () => {
     await eventually(() => expect(routine.latest()?.status).toBe("completed"));
   });
 });
+
+describe("a failed start that falls back to another model", () => {
+  it("clears prior reasoning and records the failed attempt's usage before starting the fallback", async () => {
+    const fixture = await turnFixture({
+      fallback: {
+        harness: "codex",
+        model: "fb-model",
+        provider: "",
+        credentialId: "codex-sub",
+      },
+    });
+    const origOpen = fixture.driver.openSession.bind(fixture.driver);
+    let opens = 0;
+    fixture.driver.openSession = async (spec) => {
+      const session = await origOpen(spec);
+      opens += 1;
+      if (opens === 1) {
+        session.startTurn = async (input) => {
+          session.turns.push(input);
+          session.emit({ type: "turn.started", turnId: input.turnId });
+          session.emit({ type: "reasoning.delta", turnId: input.turnId, delta: "OLD THOUGHTS " });
+          session.usage(1_000);
+          throw new Error("429 rate limit exceeded");
+        };
+      }
+      return session;
+    };
+
+    await fixture.submit("req-fb", "Try primary then fallback");
+    const fallbackSession = await fixture.driver.session(1);
+    expect(fallbackSession.spec.model).toBe("fb-model");
+    expect(fixture.runtime.inflight(fixture.bot.id)?.message.reasoning).toBeUndefined();
+
+    fallbackSession.usage(7);
+    fallbackSession.complete("Fallback reply.");
+
+    await eventually(() =>
+      expect(
+        fixture.store.transcripts
+          .listPage(fixture.bot.id, { limit: 10 })
+          .messages.map((m) => m.text),
+      ).toContain("Fallback reply."),
+    );
+
+    const rows = fixture.store.db
+      .prepare("SELECT model, input_tokens FROM turn_usage WHERE bot_id=? ORDER BY id")
+      .all(fixture.bot.id) as { model: string; input_tokens: number }[];
+    expect(rows).toEqual([
+      { model: "model-1", input_tokens: 1_000 },
+      { model: "fb-model", input_tokens: 7 },
+    ]);
+  });
+});
