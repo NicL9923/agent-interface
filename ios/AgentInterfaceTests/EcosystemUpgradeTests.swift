@@ -29,11 +29,11 @@ import os
     return url
   }
 
-  private func sampleBootstrap(pinned: [String] = ["kitchen"], main: String? = nil) throws -> Bootstrap {
+  private func sampleBootstrap(user: String = "one", pinned: [String] = ["kitchen"], main: String? = nil) throws -> Bootstrap {
     let mainJSON = main.map { #""mainBotId":"\#($0)","# } ?? ""
     let favJSON = pinned.map { #""\#($0)""# }.joined(separator: ",")
     return try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
+      {"user":{"id":"\(user)","name":"One","email":"one@example.test"},"household":[],
        "preferences":{"presentation":"simple","theme":"system",\(mainJSON)"favorites":[\(favJSON)],"sections":[],"followBots":[]},
        "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting"},
                {"id":"ranch","name":"Ranch","model":"m","shared":false,"ownerId":"one","activity":"working"},
@@ -1302,8 +1302,20 @@ import os
     let kept = try XCTUnwrap(UserDefaults.standard.data(forKey: key))
     store.leaveAccount(nextToken: "tok2")
     XCTAssertEqual(UserDefaults.standard.data(forKey: key), kept)
-    // Signing out clears it. The window closes after that, and must not write the draft back.
-    SecondaryChatModel.clearAll(forScope: scope)
+    // That member's own window for the same assistant opens empty.
+    store.bootstrap = try sampleBootstrap(user: "two")
+    let theirs = SecondaryChatModel(botId: "kitchen")
+    theirs.attach(store)
+    XCTAssertEqual(theirs.draft, "")
+    XCTAssertNil(theirs.pending)
+    // Back on this account, the draft is there until signing out clears it. The window closes after that, and must not
+    // write the draft back.
+    store.bootstrap = try sampleBootstrap()
+    let returned = SecondaryChatModel(botId: "kitchen")
+    returned.attach(store)
+    XCTAssertEqual(returned.draft, "Another note")
+    let signedOut = await store.signOut(localOnly: true)
+    XCTAssertTrue(signedOut)
     XCTAssertEqual(afterCrash.draft, "Another note")
     afterCrash.flushDraftSave()
     XCTAssertNil(UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")))
