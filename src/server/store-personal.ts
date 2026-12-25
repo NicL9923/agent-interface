@@ -66,6 +66,20 @@ export class PersonalRepository {
       )
       .run(userId, botId, messageId, cardId, JSON.stringify(value));
   }
+  /** Reads and saves one reply card's state in a single transaction so base-diff merges stay atomic. */
+  updateCardState(
+    userId: string,
+    botId: string,
+    messageId: string,
+    cardId: string,
+    update: (current: ReplyCardState) => ReplyCardState,
+  ): ReplyCardState {
+    return this.database.transaction(() => {
+      const next = update(this.cardState(userId, botId, messageId, cardId));
+      this.saveCardState(userId, botId, messageId, cardId, next);
+      return next;
+    });
+  }
   savedItems(userId: string): SavedItem[] {
     return (
       this.db

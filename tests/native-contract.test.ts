@@ -1481,7 +1481,11 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     expect(whole.result).toBe(searchResult);
     expect(whole.compacted).toBeUndefined();
     const card = "/api/bots/household/messages/message-assistant/cards/groceries/state";
-    await record("card-state-save", "PUT", card, { checkedIds: ["milk"], notes: {} });
+    await record("card-state-save", "PUT", card, {
+      checkedIds: ["milk"],
+      notes: {},
+      base: { checkedIds: [], notes: {} },
+    });
     await record("card-state", "GET", card);
 
     // Voice transcription, spoken playback, live Talk session, and live Talk ask.

@@ -13,6 +13,7 @@ import {
   eventCalendarFile,
   eventGoogleCalendarUrl,
   hasReplyCardProgress,
+  mergeReplyCardState,
   replyCardProgressText,
   savesState,
 } from "../shared/reply-cards";
@@ -172,6 +173,7 @@ function SavedCard({
 }: CardProps<ChecklistCard | ItineraryCard>) {
   const tools = useContext(TranscriptTools);
   const [saved, setSaved] = useState<ReplyCardState>(emptyState);
+  const savedRef = useRef<ReplyCardState>(emptyState());
   const [draft, setDraft] = useState<ReplyCardState>(emptyState);
   const [editing, setEditing] = useState<string | null>(null);
   const params = { id: botId ?? "", messageId: messageId ?? "", cardId: card.id };
@@ -180,6 +182,7 @@ function SavedCard({
       ? routeUrl("GET /bots/:id/messages/:messageId/cards/:cardId/state", params)
       : undefined;
   const accept = (state: ReplyCardState) => {
+    savedRef.current = state;
     setSaved(state);
     setDraft(state);
   };
@@ -193,19 +196,24 @@ function SavedCard({
   function save(next: ReplyCardState) {
     if (!path) return;
     setDraft(next);
-    // Each edit is a full snapshot. One writer owns the action lock until it catches up.
+    // Send the last server-confirmed state as `base` so another device's untouched edits survive.
     queued.current = next;
     void saving.run(async ({ current }) => {
       while (queued.current) {
         const state = queued.current;
+        const base = savedRef.current;
         queued.current = null;
         const result = await request("PUT /bots/:id/messages/:messageId/cards/:cardId/state", {
           params,
-          body: state,
+          body: { ...state, base },
         });
         if (!current()) return;
+        savedRef.current = result;
         setSaved(result);
-        if (!queued.current) {
+        if (queued.current) {
+          queued.current = mergeReplyCardState(result, state, queued.current);
+          setDraft(queued.current);
+        } else {
           setDraft(result);
           setEditing(null);
         }

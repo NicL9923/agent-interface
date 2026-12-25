@@ -19,7 +19,12 @@ import type {
   TodayMorningBrief,
   TodayOverview,
 } from "../shared/experience.js";
-import { replyCardsFromText, validReplyCardState } from "../shared/reply-cards.js";
+import {
+  mergeReplyCardState,
+  replyCardsFromText,
+  validReplyCardState,
+  type ReplyCardStateSave,
+} from "../shared/reply-cards.js";
 import { wireRevision } from "./memory-routes.js";
 import { routinePresets } from "../shared/routine-presets.js";
 import type { Store } from "./store.js";
@@ -614,10 +619,10 @@ export async function installExperienceRoutes(
       );
     return receipt;
   });
-  const cardState = async (
-    req: import("fastify").FastifyRequest,
-    state?: import("../shared/reply-cards.js").ReplyCardState,
-  ) => {
+  const cardStateShape = z
+    .object({ checkedIds: z.array(id).max(60), notes: z.record(id, z.string().max(2000)) })
+    .strict();
+  const cardState = async (req: import("fastify").FastifyRequest, save?: ReplyCardStateSave) => {
     const params = z.object({ id, messageId: messageIdSchema, cardId: id }).parse(req.params);
     await bot(params.id);
     const redact = await redactAgents(store, roster, signedIn(req).id);
@@ -627,11 +632,23 @@ export async function installExperienceRoutes(
       message && replyCardsFromText(message.text).find((card) => card.id === params.cardId);
     if (!card) throw httpError(404, "This interactive reply is no longer in the conversation");
     const userId = signedIn(req).id;
-    if (state) {
-      if (!validReplyCardState(card, state))
+    if (save) {
+      const { base, ...next } = save;
+      if (!validReplyCardState(card, next) || (base && !validReplyCardState(card, base)))
         throw httpError(400, "The saved choices do not belong to this reply");
-      store.personalState.saveCardState(userId, params.id, params.messageId, params.cardId, state);
-      return state;
+      return store.personalState.updateCardState(
+        userId,
+        params.id,
+        params.messageId,
+        params.cardId,
+        (stored) => {
+          if (!base) return next;
+          const current = validReplyCardState(card, stored)
+            ? stored
+            : { checkedIds: [], notes: {} };
+          return mergeReplyCardState(current, base, next);
+        },
+      );
     }
     const saved = store.personalState.cardState(userId, params.id, params.messageId, params.cardId);
     return validReplyCardState(card, saved) ? saved : { checkedIds: [], notes: {} };
@@ -643,9 +660,7 @@ export async function installExperienceRoutes(
     app,
     "PUT /bots/:id/messages/:messageId/cards/:cardId/state",
     {
-      body: z
-        .object({ checkedIds: z.array(id).max(60), notes: z.record(id, z.string().max(2000)) })
-        .strict(),
+      body: cardStateShape.extend({ base: cardStateShape.optional() }).strict(),
     },
     async (req, state) => cardState(req, state),
   );
