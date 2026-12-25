@@ -12,6 +12,8 @@ const OPENING_PAGE_LIMIT = 5;
 export interface GroupFeedBatch {
   previousCursor: number;
   incomingMessages: GroupEvent[];
+  /** What the room itself said, such as an assistant that could not answer. */
+  incomingNotices: string[];
   state: GroupState;
   hasMore: boolean;
   previousMore: boolean;
@@ -116,6 +118,14 @@ export function useGroupFeed(roomId: string, options: UseGroupFeedOptions = {}):
         callbacks.current.onMessages?.({
           previousCursor,
           incomingMessages,
+          incomingNotices: page.events.flatMap((event) =>
+            event.seq > previousCursor &&
+            event.kind === "room.notice" &&
+            typeof event.payload.text === "string" &&
+            event.payload.text.trim()
+              ? [event.payload.text.trim()]
+              : [],
+          ),
           state: loadedState,
           hasMore: page.has_more,
           previousMore: more,

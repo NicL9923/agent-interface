@@ -650,6 +650,44 @@ it("keeps transcript_fts while search backfill is unfinished and drops it when b
   }
 });
 
+it("searches an index from before attachments were indexed while the new one is filling", () => {
+  const directory = mkdtempSync(join(tmpdir(), "wildbots-older-index-"));
+  directories.push(directory);
+  const path = join(directory, "app.sqlite");
+  const initial = open(path);
+  initial.transcripts.appendMessages(
+    bot,
+    [message("old", { text: "feeding schedule for the barn" })],
+    runtime,
+  );
+  initial.db.exec(`
+    DROP TRIGGER transcript_search_insert;
+    DROP TRIGGER transcript_search_update;
+    DROP TRIGGER transcript_search_delete;
+    DROP TABLE transcript_search;
+    DROP TABLE transcript_search_state;
+    CREATE VIRTUAL TABLE transcript_fts USING fts5(
+      text, reasoning, tool_name, content='transcript_messages', content_rowid='row_id'
+    );
+    INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');
+  `);
+  initial.close();
+  stores.pop();
+
+  vi.useFakeTimers();
+  try {
+    const upgraded = open(path);
+    // The second word is nowhere, so this also covers the query for partial matches.
+    const [hit] = upgraded.transcripts.search([bot], "feeding saddle", { limit: 1 });
+    expect(hit?.messageId).toBe("old");
+    expect(hit?.snippet).toContain("[feeding]");
+    vi.runAllTimers();
+    expect(upgraded.transcripts.search([bot], "feed", { limit: 1 })[0]?.messageId).toBe("old");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("stores matching tool results once in text and reads both stored shapes", () => {
   const store = open();
   const call = { id: "c", name: "terminal", status: "completed" as const, result: "the output" };

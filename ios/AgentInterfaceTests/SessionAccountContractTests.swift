@@ -270,7 +270,9 @@ import Foundation
         value.publishedSurfaces.prefetch = NotificationPrefetchConfig(origin: server.origin.absoluteString, account: marker)
         value.leftForBackground = true
         value.lastRosterDigest = "member-one-digest"
-        value.rosterStreamLive = true
+        value.rosterStreamLive = true; value.rosterStreamHeardAt = .now
+        value.bootstrapNoticeRefreshAgain = value.generation; value.groupsNoticeRefreshAgain = value.generation
+        value.unwellBootstrapCount = 2
         value.toolCallDetails = ToolCallDetailCache(generation: value.generation, whole: [.init(botId: "bot", messageId: "m1", callId: "c1"): ToolCall(id: "c1", name: "read_file", status: "completed")])
         value.streamPingInterval = .seconds(10)
         value.unconfirmedDepartures = ["gone": Bot(id: "gone", name: "Gone", model: "m", shared: true, activity: .idle)]
@@ -303,6 +305,8 @@ import Foundation
         let kept: Set<String> = ["conversationScreens", "haptic", "hapticCount", "commandCount", "bootstrapReads", "appliedBootstrapRead",
             "conversationReadAsks", "conversationReads", "appliedConversationRead", "conversationRefreshes", "openRequests", "selections", "accountUsageGeneration", "windowGeneration",
             "computerEpoch", "announcements", "preferencesEditEpoch", "queueNotices",
+            // Whether a reader for stream notices is running; it clears these itself and checks each notice's session.
+            "bootstrapNoticeRefreshing", "groupsNoticeRefreshing",
             // The device's: where the server is and whether it has been unlocked since it restarted.
             "awaitingUnlock", "serverAddress", "signInAccess", "draftSaveDelay"]
         let mine = Self.storedState(value), theirs = Self.storedState(fresh)
@@ -348,6 +352,7 @@ import Foundation
         waitingPlaceholder pendingDecisionCount lastVisibleMessageId hasConversation conversationBotId earlierCount
         conversationSessionId lastMessageId transcriptIsEmpty transcriptMessageCount attention confirmations
         voiceRecordingURLs conversationChangeChecked liveCoalescing liveFlush
+        bootstrapNoticeRefreshAgain bootstrapNoticeRefreshing colorScheme groupsNoticeRefreshAgain groupsNoticeRefreshing rosterStreamHeardAt unwellBootstrapCount
         hydratingBootSnapshot leftForBackground publishedSurfaces routineAlarmRefresh rosterStreamLive toolCallDetails
         """.split(whereSeparator: \.isWhitespace).map(String.init))
     /// Each stored property of the store as text. Tasks and closures are handles, not state. Identities, clocks

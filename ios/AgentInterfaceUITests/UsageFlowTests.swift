@@ -5,22 +5,7 @@ import XCTest
 @MainActor final class UsageFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
   private func launch(dark: Bool = false) -> XCUIApplication {
-    let app = XCUIApplication()
-    if dark { app.launchEnvironment["AGENT_INTERFACE_UI_THEME"] = "dark" }
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launch()
-    return app
-  }
-  private func capture(_ name: String) throws {
-    let screenshot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
+    XCUIApplication.fixture(values: dark ? ["THEME": "dark"] : [:], home: true)
   }
   func testProfileMenuListsUsageSettingsAndSignOutAndUsageShowsTheAccounts() throws {
     let app = launch()

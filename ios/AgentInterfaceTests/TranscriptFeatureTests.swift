@@ -774,6 +774,8 @@ import XCTest
     XCTAssertEqual(postedIds[1], postedIds[0])
     XCTAssertEqual(postedIds[2], postedIds[0])
     XCTAssertNotEqual(postedIds[3], postedIds[0])
+    // Only a tap after an uncertain receipt asks the server to look again. Without that it repeats the receipt.
+    XCTAssertEqual(try sends(server).map { $0["reviewedUncertain"] as? Bool }, [nil, nil, true, nil])
   }
 
   func testConversationContextSummaryCountsVisibleMessagesAndEarlierHistory() {

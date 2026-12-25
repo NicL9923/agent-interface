@@ -156,6 +156,7 @@ describe("heartbeat quiet checks", () => {
     expect(quiet("2026-11-23T13:00:00Z")).toBe(false);
     expect(isInQuietHours({ start: "12:00", end: "13:00" }, "UTC", start)).toBe(true);
     expect(isInQuietHours({ start: "12:00", end: "12:00" }, "UTC", start)).toBe(false);
+    expect(() => isInQuietHours(quietHours, "Not/AZone", start)).toThrow(InvalidInput);
   });
 });
 

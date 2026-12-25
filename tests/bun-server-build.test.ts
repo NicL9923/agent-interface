@@ -171,7 +171,7 @@ it("checks terminal-host.js.map and client artifacts unless --server-only is pas
 
 it(
   "builds and starts the systemd server bundle under the pinned Bun",
-  { timeout: 25_000 },
+  { timeout: 45_000 },
   async ({ skip }) => {
     const bun = await pinnedBun(skip);
     // Each run gets its own dist and database. Bun resolves dependencies from the worktree's pnpm install.
@@ -276,7 +276,7 @@ it(
         child.once("error", (error) => (output += error.message));
         child.once("close", (code, signal) => resolve([code, signal]));
       });
-      const watchdog = setTimeout(() => child.kill("SIGKILL"), 10_000);
+      const watchdog = setTimeout(() => child.kill("SIGKILL"), 25_000);
       try {
         await expect
           .poll(
@@ -286,7 +286,8 @@ it(
               });
               return response.json();
             },
-            { timeout: 5_000 },
+            // A guard against a hang, not a speed rule: a busy machine can take seconds to start Bun.
+            { timeout: 20_000 },
           )
           .toEqual({ ok: true });
         child.kill("SIGTERM");

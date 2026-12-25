@@ -290,6 +290,48 @@ const request = (method: string, url: string, botId: string) => {
 const scoped = (url: string) => /^\/api\/bots\/:(id|botId)(\/|$)/.test(url);
 
 describe("private assistants", () => {
+  // The sweeps below read their routes from the table they check, so a route wrongly marked "none"
+  // would drop out of them. This list is written by hand to catch that.
+  it("checks the assistant on every route that names one outside its path", () => {
+    const checked: Record<string, string[]> = {
+      body: [
+        "PUT /api/preferences/main",
+        "POST /api/tasks",
+        "PUT /api/today/reviewed",
+        "POST /api/saved",
+        "POST /api/routines",
+        "POST /api/routines/preview",
+        "POST /api/integrations/:id/check",
+        "POST /api/integrations/:id/connect",
+        "POST /api/integrations/:id/disconnect",
+        "POST /api/integrations/mcp",
+        "POST /api/integrations/flows/:flowId/callback",
+        "POST /api/push/test",
+        "POST /api/native/push/test",
+      ],
+      query: [
+        "GET /api/tasks",
+        "GET /api/deliverables",
+        "GET /api/models",
+        "GET /api/search",
+        "GET /api/integrations",
+        "GET /api/integrations/flows/:flowId",
+        "DELETE /api/integrations/flows/:flowId",
+      ],
+      file: ["GET /api/files/:id"],
+      "routine and body": ["PUT /api/routines/:id"],
+      routine: [
+        "DELETE /api/routines/:id",
+        "PATCH /api/routines/:id/state",
+        "POST /api/routines/:id/stop",
+        "POST /api/routines/:id/run",
+        "GET /api/routines/:id/runs/:requestId",
+      ],
+    };
+    for (const [scope, routes] of Object.entries(checked))
+      for (const route of routes) expect(assistantRoutes[route], route).toBe(scope);
+  });
+
   it("classifies every API route and refuses to start with an unclassified one", async () => {
     const s = await setup();
     const api = new Set(
@@ -1518,7 +1560,7 @@ describe("private assistant redaction across tools, restarts and failed creation
     }
   });
 
-  it("returns assistant_not_found 404 when a listed bot is missing from botDetail and on native push test for a missing bot", async () => {
+  it("returns assistant_not_found 404 when a listed bot is missing from botDetail and on native push test for a missing or private bot", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bot-access-apns-"));
     directories.push(dir);
     const keyFile = join(dir, "apns.p8");
@@ -1546,6 +1588,7 @@ describe("private assistant redaction across tools, restarts and failed creation
         // Listed in roster (passing bot-access preHandler), but missing from botDetail so
         // the GET /api/bots/:id handler itself answers with assistantNotFoundError().
         botFixture({ id: "stale-ghost", name: "Stale Ghost", shared: true }),
+        botFixture({ id: "adas", name: "Ada's", shared: false }),
       ],
       botDetail: async (id) =>
         id === "shared"
@@ -1557,18 +1600,22 @@ describe("private assistant redaction across tools, restarts and failed creation
     store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.invalid" });
     const nativeToken = "A".repeat(43);
     store.accounts.nativeSession(hash(nativeToken), "sam", Date.now() + 600_000);
+    store.presentations.savePresentation("adas", { shared: false, ownerId: "ada" });
 
-    const missingPush = await app.inject({
-      method: "POST",
-      url: "/api/native/push/test",
-      headers: { authorization: `Bearer ${nativeToken}` },
-      payload: { botId: "does-not-exist" },
-    });
-    expect(missingPush.statusCode).toBe(404);
-    expect(missingPush.json()).toEqual({
-      error: "Assistant not found",
-      code: "assistant_not_found",
-    });
+    // Another member's private assistant gets the same answer as one that does not exist.
+    for (const botId of ["does-not-exist", "adas"]) {
+      const push = await app.inject({
+        method: "POST",
+        url: "/api/native/push/test",
+        headers: { authorization: `Bearer ${nativeToken}` },
+        payload: { botId },
+      });
+      expect(push.statusCode, botId).toBe(404);
+      expect(push.json(), botId).toEqual({
+        error: "Assistant not found",
+        code: "assistant_not_found",
+      });
+    }
 
     const staleDetail = await app.inject({
       method: "GET",

@@ -4,7 +4,7 @@ import XCTest
 /// Settled tool calls a conversation read sends as previews, read whole when someone opens one, as the web's
 /// src/app/conversation/tool-call-details.ts (tests/tool-call-details-ui.test.ts).
 @MainActor final class ToolCallPreviewTests: XCTestCase {
-  private let wholeBody = #"{"id":"call-1","name":"terminal","status":"completed","arguments":"{\"command\":\"ls\"}","result":"{\"ok\":true,\"output\":\"line 1\\nline 2\\nline 3\"}"}"#
+  nonisolated private static let wholeBody = #"{"id":"call-1","name":"terminal","status":"completed","arguments":"{\"command\":\"ls\"}","result":"{\"ok\":true,\"output\":\"line 1\\nline 2\\nline 3\"}"}"#
   private let preview = ToolCall(id: "call-1", name: "terminal", arguments: #"{"command":"ls"}"#, status: "completed",
                                  result: #"{"ok":true,"output":"line…"}"#, compacted: true)
   private func store(_ server: FakeServer) -> AppStore {
@@ -32,7 +32,7 @@ import XCTest
   }
 
   func testOpeningAPreviewReadsItWholeOnceAndNeverAgainThisSession() async throws {
-    let server = FakeServer { _ in .init(body: self.wholeBody) }
+    let server = FakeServer { _ in .init(body: Self.wholeBody) }
     let store = store(server)
     defer { FakeExchange.remove(host: server.origin.host!) }
     XCTAssertEqual(store.shownToolCall(preview, messageId: "row-1"), preview, "Nothing is read before it opens")
@@ -55,7 +55,7 @@ import XCTest
   }
 
   func testACallNoSavedMessageHoldsYetIsReadByItsIDAloneAndNotKept() async throws {
-    let server = FakeServer { _ in .init(body: self.wholeBody) }
+    let server = FakeServer { _ in .init(body: Self.wholeBody) }
     let store = store(server)
     defer { FakeExchange.remove(host: server.origin.host!) }
     let row = Message.liveRowPrefix + "call-1"
@@ -66,7 +66,7 @@ import XCTest
   }
 
   func testTwoViewsOpeningTogetherShareOneRead() async throws {
-    let server = FakeServer { _ in .init(body: self.wholeBody) }
+    let server = FakeServer { _ in .init(body: Self.wholeBody) }
     let store = store(server)
     defer { FakeExchange.remove(host: server.origin.host!) }
     let release = server.hold(path: "/api/bots/ranch/tool-calls/call-1")
@@ -94,7 +94,7 @@ import XCTest
     XCTAssertEqual(offline?.failureValue, .offline)
 
     server.failing = nil
-    server.reply = .init(body: wholeBody)
+    server.reply = .init(body: Self.wholeBody)
     let recovered = try await store.openToolCall(preview, messageId: "row-1")?.get()
     XCTAssertEqual(recovered?.result?.contains("line 3"), true)
     XCTAssertEqual(reads(server).count, 4, "Each failure was forgotten, so each opening read again")
@@ -102,7 +102,7 @@ import XCTest
   }
 
   func testReadsNothingForAWholeCallOrOneWithNowhereToAsk() async throws {
-    let server = FakeServer { _ in .init(body: self.wholeBody) }
+    let server = FakeServer { _ in .init(body: Self.wholeBody) }
     let store = store(server)
     defer { FakeExchange.remove(host: server.origin.host!) }
     var whole = preview; whole.compacted = nil
@@ -117,7 +117,7 @@ import XCTest
   }
 
   func testCallsReadForOneAccountNeverAnswerForTheNext() async throws {
-    let server = FakeServer { _ in .init(body: self.wholeBody) }
+    let server = FakeServer { _ in .init(body: Self.wholeBody) }
     let store = store(server)
     defer { FakeExchange.remove(host: server.origin.host!) }
     _ = await store.openToolCall(preview, messageId: "row-1")

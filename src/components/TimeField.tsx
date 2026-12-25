@@ -12,9 +12,11 @@ type TimeFieldProps = Omit<
    * resolving to `false`) to keep the typed value on screen after a local validation refusal.
    */
   onCommit: (value: string) => boolean | void | Promise<boolean | void>;
+  /** What a refusal depended on. When it changes, a value that was refused is offered again. */
+  retryKey?: string;
 };
 
-export function TimeField({ value, disabled, onCommit, ...rest }: TimeFieldProps) {
+export function TimeField({ value, disabled, onCommit, retryKey, ...rest }: TimeFieldProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [savedValue, setSavedValue] = useState(value);
   const draftRef = useRef<string | null>(null);
@@ -22,6 +24,7 @@ export function TimeField({ value, disabled, onCommit, ...rest }: TimeFieldProps
   const disabledRef = useRef(disabled);
   const onCommitRef = useRef(onCommit);
   const committedRef = useRef<string | null>(null);
+  const refusedRef = useRef(false);
   const mountedRef = useRef(true);
 
   if (value !== savedValue) {
@@ -39,6 +42,7 @@ export function TimeField({ value, disabled, onCommit, ...rest }: TimeFieldProps
 
   const commit = () => {
     const current = draftRef.current;
+    refusedRef.current = false;
     if (current === null) return;
     if (disabledRef.current || !current || current === valueRef.current) {
       setDraft(null);
@@ -48,12 +52,19 @@ export function TimeField({ value, disabled, onCommit, ...rest }: TimeFieldProps
     if (committedRef.current === current) return;
     committedRef.current = current;
     const outcome = onCommitRef.current(current);
-    if (outcome === false) return;
+    const refuse = () => {
+      refusedRef.current = true;
+      committedRef.current = null;
+    };
+    if (outcome === false) return refuse();
     if (outcome && typeof outcome === "object" && "then" in outcome) {
       void Promise.resolve(outcome).then(
         (resolved) => {
           if (!mountedRef.current) return;
-          if (resolved === false) return;
+          if (resolved === false) {
+            if (committedRef.current === current) refuse();
+            return;
+          }
           setDraft((previous) => (previous === current ? null : previous));
           if (committedRef.current === current) committedRef.current = null;
         },
@@ -68,6 +79,14 @@ export function TimeField({ value, disabled, onCommit, ...rest }: TimeFieldProps
     setDraft(null);
     committedRef.current = null;
   };
+
+  const commitRef = useRef(commit);
+  useInsertionEffect(() => {
+    commitRef.current = commit;
+  });
+  useEffect(() => {
+    if (refusedRef.current) commitRef.current();
+  }, [retryKey]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -94,6 +113,7 @@ export function TimeField({ value, disabled, onCommit, ...rest }: TimeFieldProps
       disabled={disabled}
       onChange={(event) => {
         committedRef.current = null;
+        refusedRef.current = false;
         setDraft(event.target.value);
       }}
       onBlur={commit}
@@ -105,6 +125,7 @@ export function TimeField({ value, disabled, onCommit, ...rest }: TimeFieldProps
           event.preventDefault();
           event.stopPropagation();
           committedRef.current = null;
+          refusedRef.current = false;
           setDraft(null);
         }
       }}

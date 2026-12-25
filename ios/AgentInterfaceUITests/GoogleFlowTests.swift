@@ -5,22 +5,8 @@ import XCTest
 @MainActor final class GoogleFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
 
-  private func capture(_ name: String) throws {
-    let screenshot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
-  }
-
   func testConnectingAndDisconnectingGmailAndReadingTheSetupSteps() throws {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(home: true)
     app.openSettingsFromProfileMenu()
     app.revealInSettings("integrations").tapWhenReady()
 
@@ -41,15 +27,14 @@ import XCTest
   }
 
   func testPendingIntegrationSignInOffersCopyCodeButton() throws {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(home: true)
     app.openSettingsFromProfileMenu()
     app.revealInSettings("integrations").tapWhenReady()
-    XCTAssertTrue(app.staticTexts["0 connected"].waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertTrue(app.buttons["google.setup"].waitForExistence(timeout: 10), app.debugDescription)
+    // The list sits under the Google section, below the first screen, and a row off screen does not exist yet.
+    let summary = app.staticTexts["0 connected"]
+    for _ in 0..<8 where !summary.exists { app.swipeUp() }
+    XCTAssertTrue(summary.waitForExistence(timeout: 5), app.debugDescription)
 
     for id in ["integration.connect.workspace", "integration.disconnect.workspace"] {
       let button = app.buttons[id]

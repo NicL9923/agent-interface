@@ -40,7 +40,14 @@ export type ResolvedCommit = {
 export function resolveCommit(ref: string, repo: string): ResolvedCommit {
   const output = execFileSync(
     "git",
-    ["show", "-s", "--format=%H%x00%cI%x00%s", "--end-of-options", `${ref}^{commit}`],
+    [
+      "show",
+      "-s",
+      "--no-show-signature",
+      "--format=%H%x00%cI%x00%s",
+      "--end-of-options",
+      `${ref}^{commit}`,
+    ],
     { cwd: repo, encoding: "utf8" },
   ).trimEnd();
   const [sha, date, subject] = output.split("\0");

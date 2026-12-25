@@ -5,15 +5,7 @@ import UIKit
   override func setUp() { continueAfterFailure = false }
 
   private func launch(outputs: Bool = false) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_MAIN"] = "1"
-    if outputs { app.launchEnvironment["AGENT_INTERFACE_UI_OUTPUTS_RETRY"] = "1" }
-    app.launch()
-    return app
+    XCUIApplication.fixture(outputs ? ["MAIN", "OUTPUTS_RETRY"] : ["MAIN"], home: true)
   }
 
   func testFindAnItineraryByTypeAndOpenItsSourceWithoutKnowingTheAuthor() {

@@ -514,6 +514,8 @@ extension CriticalAlarmBackend {
   ) async -> Bool {
     if let expectedEpoch, epoch != expectedEpoch { return false }
     guard !escalatedKeys.contains(fullKey) else { return false }
+    // This alarm replaces the one for an earlier next run, so a schedule changed back sets that one again.
+    if fireDate != nil { removeEscalated(containing: "\(scope)|routine-next|\(routine.id)|") }
     let id = UUID()
     let token = reserve(eventKey: eventKey, id: id, scope: scope)
     recordEscalated(fullKey, scope: scope)

@@ -166,6 +166,16 @@ import XCTest
     try await pause(value) { loop in loop.cancel() }
   }
 
+  func testAnUnconfirmedRosterStillReadsAChatWhoseStreamIsDown() throws {
+    let time = ContinuousClock.now
+    let server = NativeMockServer(), value = try idleStore(server, at: time); defer { clean(server, value) }
+    // One assistant reports `disconnected`, while the runtime answers for the rest.
+    value.unwellBootstrapCount = 6
+    XCTAssertEqual(value.nextPollDelay, .seconds(45), "The live stream follows the chat")
+    value.streamHeardAt = nil
+    XCTAssertEqual(value.nextPollDelay, .milliseconds(1_500))
+  }
+
   func testUnwellBootstrapAnswersBackOffAndResetOnceConnected() async throws {
     let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
     var time = ContinuousClock.now

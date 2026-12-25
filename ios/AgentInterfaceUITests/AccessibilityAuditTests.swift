@@ -86,13 +86,7 @@ import XCTest
   func testHomeSummaryAndTodayHeadingScaleWithDynamicType() throws {
     continueAfterFailure = false
     func heights(_ size: String) -> (summary: CGFloat, tasks: CGFloat, heading: CGFloat, timestamp: CGFloat) {
-      let app = XCUIApplication()
-      app.launchArguments += ["-UIPreferredContentSizeCategoryName", size]
-      app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-      app.launch()
+      let app = XCUIApplication.fixture(home: true, arguments: ["-UIPreferredContentSizeCategoryName", size])
       defer { app.terminate() }
       XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 15))
       let summary = app.staticTexts["Shared assistant"].firstMatch
@@ -118,10 +112,7 @@ import XCTest
       let timeFrame = timestamp.frame
       XCTAssertTrue(app.frame.contains(timeFrame))
       XCTAssertGreaterThanOrEqual(timeFrame.minY, frame.maxY)
-      let evidence = XCTAttachment(screenshot: app.screenshot())
-      evidence.name = "Today recap at \(size)"
-      evidence.lifetime = .keepAlways
-      add(evidence)
+      attach("Today recap at \(size)", of: app)
       return (summaryHeight, tasksHeight, frame.height, timeFrame.height)
     }
     let normal = heights("UICTContentSizeCategoryL")
@@ -137,13 +128,7 @@ import XCTest
 
   func testLargeTextAccessibility() throws {
     continueAfterFailure = false
-    let app = XCUIApplication()
-    app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launch()
+    let app = XCUIApplication.fixture(home: true, arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"])
     XCTAssertTrue(app.buttons["bot.ranch"].waitForExistence(timeout: 15))
     try audit(app, screen: "home")
     app.openSettingsFromProfileMenu()
@@ -162,10 +147,7 @@ import XCTest
     XCTAssertTrue(app.staticTexts["0 things need you"].exists)
     XCTAssertTrue(app.staticTexts["0 follow-ups due"].exists)
     XCTAssertTrue(app.buttons["1 new result"].isEnabled)
-    let summary = XCTAttachment(screenshot: app.screenshot())
-    summary.name = "Today at accessibility XL"
-    summary.lifetime = .keepAlways
-    add(summary)
+    attach("Today at accessibility XL", of: app)
     let create = app.buttons["newTrackedTask"]
     let completed = app.buttons["showCompletedTasks"]
     XCTAssertTrue(create.exists && completed.exists)
@@ -179,10 +161,7 @@ import XCTest
     XCTAssertEqual(audience.label, "Household")
     XCTAssertGreaterThanOrEqual(audience.frame.minY, app.navigationBars.firstMatch.frame.maxY)
     XCTAssertTrue(app.frame.contains(audience.frame))
-    let chat = XCTAttachment(screenshot: app.screenshot())
-    chat.name = "Chat audience at accessibility XL"
-    chat.lifetime = .keepAlways
-    add(chat)
+    attach("Chat audience at accessibility XL", of: app)
     // Chat opens at the bottom. At XL the intro's frame extends above the
     // screen, so the contrast audit samples the toolbar instead of the text.
     let transcript = app.scrollViews["conversationTranscript"]

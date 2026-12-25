@@ -344,7 +344,7 @@ final class TalkPlaybackTests: XCTestCase {
 }
 
 @MainActor final class TalkControllerTests: XCTestCase {
-  private let session = #"{"clientSecret":"ek_fixture","expiresAt":1790000000,"model":"gpt-realtime-2.1","voice":"cedar"}"#
+  nonisolated private static let session = #"{"clientSecret":"ek_fixture","expiresAt":1790000000,"model":"gpt-realtime-2.1","voice":"cedar"}"#
 
   override func setUp() async throws { MicrophoneOwnership.shared.owner = nil }
   override func tearDown() async throws { MicrophoneOwnership.shared.owner = nil }
@@ -365,7 +365,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testStartMintsASessionOpensTheVoiceAndOnlyThenTheMicrophone() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -387,7 +387,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testTheVoiceIsPlayedAndInterruptedSpeechIsTruncatedToWhatWasHeard() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -424,7 +424,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testAHeadsetCutCancelsOnlyTheResponseItCut() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -442,7 +442,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testMuteAndEndReleaseEverything() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -463,7 +463,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testEachRefusalSaysWhyAndHoldsNothing() async throws {
-    let denied = FakeServer { _ in .init(body: self.session) }, socket = FakeSocket(), audio = FakeAudio()
+    let denied = FakeServer { _ in .init(body: Self.session) }, socket = FakeSocket(), audio = FakeAudio()
     let first = talk(denied, socket: socket, audio: audio, allowed: false)
     first.start()
     try await until { first.status == .idle }
@@ -478,7 +478,7 @@ final class TalkPlaybackTests: XCTestCase {
     XCTAssertEqual(second.error, "Sign in to ChatGPT to use live Talk.")
     XCTAssertNil(socket.opened)
 
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let broken = FakeAudio(); broken.refuse = APIError(message: "No microphone was found. Connect one, then start Talk again.", status: 0)
     let third = talk(server, socket: socket, audio: broken)
     third.start()
@@ -491,7 +491,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testADroppedConnectionOrLostAudioEndsTalkWithItsReason() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -511,7 +511,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testEndingWhileTheSessionIsMintedNeverOpensTheVoice() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let release = server.hold(path: "/api/bots/ranch hand/talk/session")
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
@@ -527,7 +527,7 @@ final class TalkPlaybackTests: XCTestCase {
 
   func testQuietAndLongTalksEndByThemselves() async throws {
     for (quiet, notice) in [(true, "Talk ended after five quiet minutes."), (false, "Talk ended after 30 minutes. Start it again to keep talking.")] {
-      let server = FakeServer { _ in .init(body: self.session) }
+      let server = FakeServer { _ in .init(body: Self.session) }
       let socket = FakeSocket(), audio = FakeAudio()
       var clock = Date(timeIntervalSince1970: 1_800_000_000)
       let ticks = AsyncStream<Void>.makeStream()
@@ -566,7 +566,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testRecordingOrReadAloudHoldingTheMicrophoneKeepsTalkFromStarting() {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let talk = talk(server, socket: FakeSocket(), audio: FakeAudio())
     MicrophoneOwnership.shared.owner = UUID()
     talk.start()
@@ -575,7 +575,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testStartingTalkStopsAReplyBeingReadAloud() {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let talk = talk(server, socket: FakeSocket(), audio: FakeAudio())
     var stopped = false
     MicrophoneOwnership.shared.stopPlayback = { stopped = true }

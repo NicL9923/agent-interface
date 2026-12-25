@@ -198,7 +198,7 @@ public final class Dispatcher: @unchecked Sendable {
   private final class PendingCancellation {
     let flag: CancellationFlag
     var waiters: Int
-    var cancelled = false
+    var cancelled: CancellationFlag.Reason?
     init(flag: CancellationFlag, waiters: Int = 1) {
       self.flag = flag
       self.waiters = waiters
@@ -273,7 +273,7 @@ public final class Dispatcher: @unchecked Sendable {
     cancelEpoch += 1
     var flags = Array(running.values)
     for entry in pending.values {
-      entry.cancelled = true
+      entry.cancelled = entry.cancelled ?? .paused
       if !flags.contains(where: { $0 === entry.flag }) {
         flags.append(entry.flag)
       }
@@ -296,7 +296,7 @@ public final class Dispatcher: @unchecked Sendable {
       var matched: [CancellationFlag] = []
       if let flag = running[id] { matched.append(flag) }
       if let entry = pending[id] {
-        entry.cancelled = true
+        entry.cancelled = entry.cancelled ?? .cancelled
         if !matched.contains(where: { $0 === entry.flag }) {
           matched.append(entry.flag)
         }
@@ -417,12 +417,13 @@ public final class Dispatcher: @unchecked Sendable {
     }
 
     let refusal: ActionError? = lock.withLock {
-      let pendingCancelled = pending[invocation.id].map { $0.flag === flag && $0.cancelled } ?? false
+      // `cancel` marks the entry first and the flag just after, so either may hold the reason.
+      let cancelled = flag.reason ?? pending[invocation.id].flatMap { $0.flag === flag ? $0.cancelled : nil }
       guard admitting, cancelEpoch == epoch else {
         return Self.stoppedBeforeStart
       }
-      if pendingCancelled || flag.isCancelled {
-        return flag.reason == .cancelled ? SafeFiles.cancelled : Self.stoppedBeforeStart
+      if let cancelled {
+        return cancelled == .cancelled ? SafeFiles.cancelled : Self.stoppedBeforeStart
       }
       guard running.count < maxConcurrent else {
         return ActionError(.busy, "This Mac is already running \(maxConcurrent) actions. Try again shortly.")

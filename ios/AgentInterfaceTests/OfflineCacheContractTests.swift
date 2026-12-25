@@ -242,14 +242,12 @@ import Foundation
     func testOfflineRelaunchPreservesRecentChatOrderWhenEvicting() async throws {
         let botIds = ["alpha", "victor", "whiskey", "xray", "yankee", "zulu"]
         let offline = OSAllocatedUnfairLock(initialState: false)
-        // Built here: a closure inside the server's answer is main-actor isolated and traps on URLSession's queue.
-        let bootstrap = minimalBootstrapJSON(
-            bots: botIds.map { fixtureBot($0, model: "test") }, capabilities: ["chat": Capability(supported: true)])
         let server = FakeServer { request in
             if offline.withLock({ $0 }) { return .init(status: 503, body: #"{"error":"offline"}"#) }
             let path = request.url?.path ?? ""
             if path == "/api/bootstrap" {
-                return .init(body: bootstrap)
+                let bots = botIds.map { fixtureBot($0, model: "test") }
+                return .init(body: minimalBootstrapJSON(bots: bots, capabilities: ["chat": Capability(supported: true)]))
             }
             if path.hasPrefix("/api/bots/"), path.hasSuffix("/conversation") {
                 let botId = path.split(separator: "/")[2]

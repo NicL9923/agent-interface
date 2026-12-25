@@ -4,16 +4,7 @@ import XCTest
 /// answer from the fixture server is spoken back, and End releases the microphone.
 @MainActor final class TalkFlowTests: XCTestCase {
   private func launch(liveVoice: Bool = true) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    if !liveVoice { app.launchEnvironment["AGENT_INTERFACE_UI_LIVE_VOICE"] = "off" }
-    app.launch()
-    return app
-  }
-  private func capture(_ app: XCUIApplication, _ name: String) {
-    let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    XCUIApplication.fixture(values: liveVoice ? [:] : ["LIVE_VOICE": "off"])
   }
   private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
     app.descendants(matching: .any).matching(identifier: identifier).firstMatch
@@ -37,7 +28,7 @@ import XCTest
       XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
       XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(id) width \(button.frame.width) is under 44 pt")
     }
-    capture(app, "talk-live")
+    attach("talk-live", of: app)
     app.buttons["End talk"].firstMatch.tapWhenReady()
     XCTAssertTrue(element(app, "talkStatus").waitForDisappearance())
     XCTAssertTrue(app.buttons["Record voice"].wait(until: "enabled == true"))

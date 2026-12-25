@@ -9,24 +9,9 @@ import XCTest
   /// Launches on the open chat, losing `loss` `after` seconds from now on the clock the simulator shares.
   /// The first launch on a freshly booted simulator can take 11 seconds, so the default leaves 20.
   private func launch(_ loss: String, after seconds: TimeInterval = 20, _ switches: [String] = []) -> (XCUIApplication, Date) {
-    let app = XCUIApplication()
-    for name in switches { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = "1" }
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
     let lostAt = Date().addingTimeInterval(seconds)
-    app.launchEnvironment["AGENT_INTERFACE_UI_LOSE_CONNECTION"] = loss
-    app.launchEnvironment["AGENT_INTERFACE_UI_LOSE_AT"] = String(lostAt.timeIntervalSince1970)
-    app.launch()
+    let app = XCUIApplication.fixture(switches, values: ["LOSE_CONNECTION": loss, "LOSE_AT": String(lostAt.timeIntervalSince1970)])
     return (app, lostAt)
-  }
-  private func capture(_ name: String) throws {
-    let screenshot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
   }
   private func openChat(_ app: XCUIApplication, before lostAt: Date) -> XCUIElement {
     let composer = app.textViews["messageComposer"]
@@ -89,14 +74,14 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["homeSync"].exists, "Home says nothing is lost")
   }
 
-  /// Review finding 5: the chat whose reads failed stayed selected, so its loss disabled a healthy group
-  /// room's Send and made Settings say the server was reconnecting.
+  /// A selected chat whose reads fail says nothing about the household: a healthy group room keeps Send, and
+  /// Settings does not say the server is reconnecting.
   func testOneChatsFailedReadsLeaveGroupChatsAndSettingsLive() throws {
     let (app, lostAt) = launch("chat", ["GROUP"])
     _ = openChat(app, before: lostAt)
     XCTAssertTrue(app.staticTexts["Can't refresh this chat"].waitForExistence(timeout: 30), app.debugDescription)
     app.navigationBars.buttons.firstMatch.tapWhenReady()
-    // Round 2, finding 5: home's New group chat and a room's settings read the household too.
+    // Home's New group chat and a room's settings read the household, not the chat.
     app.buttons["newMenu"].tapWhenReady(timeout: 15)
     let newGroup = app.buttons["newGroup"]
     XCTAssertTrue(newGroup.waitForExistence(timeout: 5), app.debugDescription)
@@ -119,8 +104,8 @@ import XCTest
     app.buttons["Cancel"].tapWhenReady()
   }
 
-  /// Round 3, finding 4: an assistant's settings need the household, not the open chat. With the chat's reads
-  /// failing, Save was disabled and, once it ran, its tools step was refused after the profile saved.
+  /// An assistant's settings need the household, not the open chat: with the chat's reads failing, Save stays
+  /// enabled and its tools step reaches the server as the profile does.
   func testOneChatsFailedReadsLeaveItsAssistantsSettingsSavable() throws {
     let (app, lostAt) = launch("chat")
     _ = openChat(app, before: lostAt)

@@ -609,6 +609,19 @@ describe("native vault adapter", () => {
       }),
     ).rejects.toMatchObject({ statusCode: 403 });
 
+    // Nor change one, whether or not the request names the household.
+    for (const scope of ["household", undefined] as const)
+      await expect(
+        vault({
+          operation: "update_login",
+          profile: "alpha",
+          itemId: hhLoginId,
+          canManageHousehold: false,
+          login: { password: "changed", ...(scope && { scope }) },
+        }),
+        String(scope),
+      ).rejects.toMatchObject({ statusCode: 403 });
+
     // Unscoped remove by a non-admin NEVER touches household items.
     expect(
       await vault({
@@ -1064,6 +1077,8 @@ describe("native vault adapter", () => {
       label: "Portal Updated",
       identifier: "new@example.com",
     });
+    const [saved] = store.secrets.listScopeSecrets({ kind: "bot", id: "b1" });
+    expect(JSON.parse(saved!.value)).toMatchObject({ password: "secret-2" });
   });
 
   it("validates vault origins, secret names, keys, limits, and uncertain HTTP statuses", () => {

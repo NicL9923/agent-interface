@@ -25,6 +25,8 @@ import UserNotifications
   var now: @MainActor () -> Date = Date.init
   private struct AcknowledgedRegistration: Equatable {
     var scope: String
+    /// The sign-in that registered: the server sends to a device only while that sign-in lasts.
+    let signIn: String?
     var token: String
     var intent: NotificationIntent?
     var status: UNAuthorizationStatus
@@ -264,6 +266,7 @@ import UserNotifications
       if let acknowledged = lastAcknowledged,
         let token,
         acknowledged.scope == session.scope,
+        acknowledged.signIn == session.token,
         acknowledged.token == token,
         acknowledged.intent == intent,
         acknowledged.status == status,
@@ -333,6 +336,7 @@ import UserNotifications
       }
       lastAcknowledged = AcknowledgedRegistration(
         scope: session.scope,
+        signIn: session.token,
         token: token,
         intent: NotificationIntent.read(session.store) ?? intent,
         status: status,

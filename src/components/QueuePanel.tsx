@@ -250,21 +250,23 @@ function LiveQueue({
     const ids = changeable.map((entry) => entry.id).reverse();
     const all = changeable.length === items.length;
     setConfirmClearAll(false);
-    setEditing(null);
+    const cancelledIds = new Set<string>();
+    // Clearing a message drops the edit of it. One that already started keeps its edit for recovery.
+    const dropEdit = () => setEditing((open) => (open && cancelledIds.has(open.id) ? null : open));
     void action.run(async ({ current }) => {
       let latest: BotQueue | null = null;
-      let cancelled = 0;
       let skippedStarted = 0;
       for (const id of ids) {
         try {
           latest = await queueApi.cancel(targetBotId, id);
-          cancelled++;
+          cancelledIds.add(id);
         } catch (cause) {
           if (cause instanceof ApiError && cause.status === 409) {
             skippedStarted++;
             continue;
           }
           if (current() && latestBotId.current === targetBotId) {
+            dropEdit();
             if (latest) {
               setWaiting(latest.items.length > 0);
               queue.setData(latest);
@@ -282,9 +284,8 @@ function LiveQueue({
       } else {
         void queue.reload();
       }
-      if (activeEditing && latest && !latest.items.some((entry) => entry.id === activeEditing.id)) {
-        setEditing(null);
-      }
+      dropEdit();
+      const cancelled = cancelledIds.size;
       setAnnouncement(
         skippedStarted > 0
           ? `Cleared ${cancelled} queued ${cancelled === 1 ? "message" : "messages"}. ${skippedStarted} already started.`

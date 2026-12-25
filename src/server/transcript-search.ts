@@ -164,6 +164,11 @@ const distinct = (words: readonly string[]) =>
   [...new Map(words.map((word) => [word.toLowerCase(), word])).values()].slice(0, MAX_WORDS);
 const quoted = (value: string) => `"${value.replaceAll('"', '""')}"`;
 const WORD_COLUMNS = "{text reasoning tool_name file_names}";
+/** The previous index's own columns: one from before attachments were indexed has no `file_names`. */
+const previousWordColumns = (db: DatabaseSync) => {
+  const names = db.prepare("SELECT name FROM pragma_table_info('transcript_fts')").all();
+  return `{${names.map((column) => String(column.name)).join(" ")}}`;
+};
 
 /**
  * Where a match sorts. Messages holding every word come first: what people and assistants said
@@ -204,6 +209,7 @@ export function searchTranscriptRows(
   // Until the stemmed index is filled, the complete previous one answers with exact words.
   const stemmed = lowest(database) <= 0;
   const index = stemmed ? "transcript_search" : "transcript_fts";
+  const wordColumns = stemmed ? WORD_COLUMNS : previousWordColumns(db);
   // Filtering inside the index keeps a quiet assistant from costing a walk of everyone's matches.
   const scope =
     stemmed && botIds.every((id) => /[\p{L}\p{N}]/u.test(id))
@@ -236,7 +242,7 @@ export function searchTranscriptRows(
          WHERE ${index} MATCH ? AND f.rowid BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER) AND m.bot_id IN (SELECT value FROM json_each(?))
          ORDER BY f.rowid DESC LIMIT ${MATCH_WINDOW}`,
       )
-      .all(`${scope}${WORD_COLUMNS} : (${expression})`, from, upTo, bots) as (Match & {
+      .all(`${scope}${wordColumns} : (${expression})`, from, upTo, bots) as (Match & {
       guarded: number;
     })[];
     return rows.filter(shown);
@@ -306,7 +312,7 @@ export function searchTranscriptRows(
      FROM ${index} CROSS JOIN transcript_messages m ON m.row_id=${index}.rowid
      WHERE ${index} MATCH ? AND ${index}.rowid=CAST(? AS INTEGER)`,
   );
-  const any = `${WORD_COLUMNS} : (${words.map(quoted).join(" OR ")})`;
+  const any = `${wordColumns} : (${words.map(quoted).join(" OR ")})`;
   return ranked
     .sort(compare)
     .slice(offset, offset + limit)
