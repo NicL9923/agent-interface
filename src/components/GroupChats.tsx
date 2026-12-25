@@ -19,7 +19,7 @@ import { useStableCallback } from "../app/use-stable-callback";
 import { groupSendKey } from "../app/storage";
 import { GROUP_FALLBACK_POLL_MS, GROUPS_EVENT } from "../app/use-session";
 import { matchCombo, shortcuts } from "../app/shortcuts";
-import { matchRanges, shownMessages } from "../app/find-ranges";
+import { matchStaticRanges, shownMessages } from "../app/find-ranges";
 import { localMatches, quoteBlock } from "../app/transcript-logic";
 import { messageActionClass, messageActionsClass } from "../app/ReplyActions";
 import { FormMessage } from "./ui/form-message";
@@ -631,10 +631,8 @@ function GroupRoomViewInner({
       container = scroller.current;
     if (!finding || !registry || !container || !findNeedle) return;
     const ranges = (id: string) => {
-      const item = [...container.querySelectorAll<HTMLElement>("[data-event-id]")].find(
-        (element) => element.dataset.eventId === id,
-      );
-      return item ? matchRanges(item, findNeedle) : [];
+      const item = container.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(id)}"]`);
+      return item ? matchStaticRanges(item, findNeedle) : [];
     };
     registry.set("find-match", new Highlight(...findMatches.flatMap((m) => ranges(m.event_id))));
     if (currentFindMatch)

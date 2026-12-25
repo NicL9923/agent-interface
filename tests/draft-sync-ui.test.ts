@@ -692,4 +692,36 @@ describe("draft sync across devices", () => {
     await advance(400);
     expect(draftPuts("shared")).toHaveLength(2);
   });
+
+  it("stops retrying a draft save after assistant_not_found while keeping the local copy, and still retries 500", async () => {
+    await renderApp();
+    vi.mocked(write).mockImplementation(async (path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/draft" && method === "PUT") {
+        throw new ApiError("Assistant not found", 404, "assistant_not_found");
+      }
+      return {} as never;
+    });
+
+    await type("Keep my words");
+    await advance(500);
+    expect(draftPuts("shared")).toHaveLength(1);
+    // Advance 30 seconds in 500 ms steps so any scheduled React retry would fire.
+    for (let i = 0; i < 60; i++) await advance(500);
+    expect(draftPuts("shared")).toHaveLength(1);
+    expect(cached("shared")).toMatchObject({ text: "Keep my words", dirty: true });
+
+    // A 500 failure still retries on backoff.
+    vi.mocked(write).mockClear();
+    vi.mocked(write).mockImplementation(async (path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/draft" && method === "PUT") {
+        throw new ApiError("Server error", 500);
+      }
+      return {} as never;
+    });
+    await type("Keep my words updated");
+    await advance(500);
+    expect(draftPuts("shared")).toHaveLength(1);
+    for (let i = 0; i < 10; i++) await advance(500);
+    expect(draftPuts("shared").length).toBeGreaterThan(1);
+  });
 });

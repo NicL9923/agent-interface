@@ -12,7 +12,7 @@ import {
 import { Conversation } from "../src/app/Conversation";
 import type { SavedConversation } from "../src/app/storage";
 import type { Bootstrap, FileRef, Message } from "../src/shared/types";
-import { mountRoot, stubMatchMedia } from "./ui-harness";
+import { advance, mountRoot, stubMatchMedia } from "./ui-harness";
 import type { Mount } from "./ui-harness";
 
 describe("transcript-dates pure helpers", () => {
@@ -227,6 +227,53 @@ describe("Conversation dividers, 1:1 user Markdown, image lightbox, and Artifact
       } as unknown as Props["echo"],
     });
     expect(mount.container.querySelector(".transcript-unread-divider")).toBeNull();
+  });
+
+  it("updates Today and Yesterday dividers when local midnight passes", async () => {
+    vi.setSystemTime(new Date(2026, 10, 10, 23, 59, 30));
+    const earlier = new Date(2026, 10, 10, 9, 0, 0).toISOString();
+    const convo: SavedConversation = {
+      botId: "bot",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Morning check",
+          sender: { id: "nic", name: "Nic" },
+          createdAt: earlier,
+        },
+        { id: "a1", role: "assistant", text: "All clear.", createdAt: earlier },
+      ],
+      files: [],
+      activity: { state: "idle" },
+      draft: null,
+      readPosition: null,
+    };
+
+    await renderConversation(convo);
+    expect(
+      mount.container
+        .querySelector('[role="separator"].transcript-day-divider')
+        ?.getAttribute("aria-label"),
+    ).toBe("Today");
+
+    await advance(60_000);
+    expect(
+      mount.container
+        .querySelector('[role="separator"].transcript-day-divider')
+        ?.getAttribute("aria-label"),
+    ).toBe("Yesterday");
+
+    // Waking a tab on a later day updates dividers on visibilitychange even if timers slept.
+    vi.setSystemTime(new Date(2026, 10, 12, 8, 0, 0));
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(
+      mount.container
+        .querySelector('[role="separator"].transcript-day-divider')
+        ?.getAttribute("aria-label"),
+    ).toMatch(/Nov\s+10/);
   });
 
   it("renders Markdown inside 1:1 user bubbles and opens FileLink images in a lightbox", async () => {

@@ -1,6 +1,8 @@
+import { useEffect, useRef } from "react";
 import { request } from "../client-api";
 import { questionSummary } from "../shared/questions";
 import type { ActivityState, Bot } from "../shared/types";
+import { accountEpoch } from "./account-epoch";
 import type { SavedConversation } from "./storage";
 import { pageQuery } from "./conversation-page";
 import { useResource } from "./use-resource";
@@ -11,6 +13,8 @@ export type HomeReason = {
   needs: boolean;
   text: string;
 };
+
+type CachedReason = { key: string; reason: HomeReason | undefined };
 
 const stopped: ReadonlySet<ActivityState> = new Set(["blocked", "waiting", "failed"]);
 
@@ -34,26 +38,52 @@ export function useHomeReasons(
   activity: (bot: Bot) => ActivityState,
   open: { botId?: string; reason?: HomeReason },
 ) {
+  const cached = useRef<{ epoch: number; entries: Map<string, CachedReason> }>({
+    epoch: -1,
+    entries: new Map(),
+  });
   const stateKey = (bot: Bot) => `${activity(bot)}|${bot.lastMessage?.at ?? ""}`;
   const wanted = bots
     .filter((bot) => bot.id !== open.botId && stopped.has(activity(bot)))
     .map((bot) => [bot.id, stateKey(bot)] as const);
+  const epoch = accountEpoch.current;
+  useEffect(() => {
+    if (!wanted.length) cached.current.entries.clear();
+  }, [wanted.length]);
   const { data } = useResource(wanted.length ? "home-reasons" : null, {
-    deps: [JSON.stringify(wanted)],
+    deps: [epoch, JSON.stringify(wanted)],
     // The same read an opened chat makes, so home shows nothing that chat would not.
-    load: async (_, signal) =>
-      new Map(
+    load: async (_, signal) => {
+      if (cached.current.epoch !== epoch) {
+        cached.current.epoch = epoch;
+        cached.current.entries.clear();
+      }
+      const entries = cached.current.entries;
+      const wantedIds = new Set(wanted.map(([id]) => id));
+      for (const id of entries.keys()) {
+        if (!wantedIds.has(id)) entries.delete(id);
+      }
+      return new Map(
         await Promise.all(
           wanted.map(async ([botId, key]) => {
-            const reason = await request("GET /bots/:id/conversation", {
-              params: { id: botId },
-              query: pageQuery({ turns: 1 }),
-              signal,
-            }).then(reasonOf, () => undefined);
-            return [botId, { key, reason }] as const;
+            const kept = entries.get(botId);
+            if (kept && kept.key === key) return [botId, kept] as const;
+            try {
+              const page = await request("GET /bots/:id/conversation", {
+                params: { id: botId },
+                query: pageQuery({ turns: 1 }),
+                signal,
+              });
+              const entry: CachedReason = { key, reason: reasonOf(page) };
+              if (cached.current.epoch === epoch) entries.set(botId, entry);
+              return [botId, entry] as const;
+            } catch {
+              return [botId, { key, reason: undefined }] as const;
+            }
           }),
         ),
-      ),
+      );
+    },
   });
   return (bot: Bot): HomeReason | undefined => {
     if (bot.id === open.botId) return stopped.has(activity(bot)) ? open.reason : undefined;

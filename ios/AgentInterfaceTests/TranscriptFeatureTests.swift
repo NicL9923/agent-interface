@@ -739,6 +739,46 @@ import XCTest
     XCTAssertNil(RegenerateReply.target(streaming))
   }
 
+  func testRegenerateControllerReusesRequestIdAfterDroppedResponseOrUncertainAndRotatesAfterRefusal() async throws {
+    let box = Box()
+    box.state = "idle"
+    box.messages = [
+      ["id": "u1", "role": "user", "text": "Check the north gate."],
+      ["id": "a1", "role": "assistant", "text": "It is latched."],
+    ]
+    let (value, server) = try await store(box)
+    let controller = RegenerateController()
+    controller.update(botId: "bot", conversation: value.conversation, connected: true, blocked: false)
+    XCTAssertEqual(controller.targetReplyId, "a1")
+
+    // 1. Network drop -> request fails without HTTP status; next tap reuses requestId.
+    server.failing = URLError(.networkConnectionLost)
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    // 2. Second tap gets an uncertain receipt -> still reuses the same requestId.
+    server.failing = nil
+    box.lock.withLock { box.receipt = "uncertain" }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    // 3. Third tap gets a refusal (400) -> clears requestId.
+    box.lock.withLock { box.sendStatus = 400 }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    // 4. Fourth tap after refusal generates a new requestId.
+    box.lock.withLock { box.sendStatus = 200; box.receipt = "accepted" }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    let postedIds = try sends(server).compactMap { $0["requestId"] as? String }
+    XCTAssertEqual(postedIds.count, 4)
+    XCTAssertEqual(postedIds[1], postedIds[0])
+    XCTAssertEqual(postedIds[2], postedIds[0])
+    XCTAssertNotEqual(postedIds[3], postedIds[0])
+  }
+
   func testConversationContextSummaryCountsVisibleMessagesAndEarlierHistory() {
     let conversation = Conversation(
       botId: "bot",

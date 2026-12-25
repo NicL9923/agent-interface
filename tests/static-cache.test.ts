@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import {
   isHashedAsset,
   isPreviousAsset,
+  mustRevalidate,
   previousAssetFile,
   readPreviousAssets,
 } from "../src/server/static-cache.js";
@@ -436,5 +438,116 @@ describe("native shared desktop page", () => {
     ])
       expect(policy).toContain(directive);
     expect(response.headers["x-content-type-options"]).toBe("nosniff");
+  });
+});
+
+describe("precompressed static bundles", () => {
+  const writeCompressed = (file: string, content: string) => {
+    const raw = Buffer.from(content, "utf8");
+    writeFileSync(file, raw);
+    writeFileSync(`${file}.br`, brotliCompressSync(raw));
+    writeFileSync(`${file}.gz`, gzipSync(raw));
+  };
+
+  it("serves br, gzip, and plain variants with matching content-type, Vary, and cache headers", async () => {
+    const layout = releases();
+    const jsBody = "export const hello = " + JSON.stringify("world ".repeat(300)) + ";";
+    const htmlBody = "<!doctype html><html><body>" + "shell ".repeat(250) + "</body></html>";
+    const swBody = "// service worker\n" + "self.addEventListener('fetch', () => {});\n".repeat(40);
+    const prevWithBr = "export const retired = " + JSON.stringify("old ".repeat(300)) + ";";
+
+    writeCompressed(join(layout.clientRoot, "assets/live-AbC12345.js"), jsBody);
+    writeCompressed(join(layout.clientRoot, "index.html"), htmlBody);
+    writeCompressed(join(layout.clientRoot, "sw.js"), swBody);
+    writeCompressed(join(layout.previous, "assets/old-AbC12345.js"), prevWithBr);
+    // A previous-release asset with no compressed variants must still serve uncompressed cleanly.
+    writeFileSync(join(layout.previous, "assets/raw-AbC12345.js"), "export const raw = 1;");
+
+    const app = await withReleases(layout);
+
+    const cases = [
+      {
+        url: "/assets/live-AbC12345.js",
+        body: jsBody,
+        type: /javascript/,
+        cache: "public, max-age=31536000, immutable",
+      },
+      { url: "/index.html", body: htmlBody, type: /text\/html/, cache: "no-cache" },
+      { url: "/sw.js", body: swBody, type: /javascript/, cache: "no-cache" },
+      {
+        url: "/assets/old-AbC12345.js",
+        body: prevWithBr,
+        type: /javascript/,
+        cache: "public, max-age=31536000, immutable",
+      },
+    ];
+
+    for (const item of cases) {
+      const br = await app.inject({ url: item.url, headers: { "accept-encoding": "gzip, br" } });
+      expect(br.statusCode, `${item.url} br status`).toBe(200);
+      expect(br.headers["content-encoding"], `${item.url} br encoding`).toBe("br");
+      expect(String(br.headers.vary).toLowerCase(), `${item.url} br vary`).toContain(
+        "accept-encoding",
+      );
+      expect(String(br.headers["content-type"]), `${item.url} br type`).toMatch(item.type);
+      expect(br.headers["cache-control"], `${item.url} br cache`).toBe(item.cache);
+      expect(brotliDecompressSync(br.rawPayload).toString("utf8")).toBe(item.body);
+
+      const gz = await app.inject({ url: item.url, headers: { "accept-encoding": "gzip" } });
+      expect(gz.statusCode, `${item.url} gz status`).toBe(200);
+      expect(gz.headers["content-encoding"], `${item.url} gz encoding`).toBe("gzip");
+      expect(String(gz.headers.vary).toLowerCase(), `${item.url} gz vary`).toContain(
+        "accept-encoding",
+      );
+      expect(String(gz.headers["content-type"]), `${item.url} gz type`).toMatch(item.type);
+      expect(gz.headers["cache-control"], `${item.url} gz cache`).toBe(item.cache);
+      expect(gunzipSync(gz.rawPayload).toString("utf8")).toBe(item.body);
+
+      const plain = await app.inject({ url: item.url, headers: { "accept-encoding": "identity" } });
+      expect(plain.statusCode, `${item.url} plain status`).toBe(200);
+      expect(plain.headers["content-encoding"], `${item.url} plain encoding`).toBeUndefined();
+      expect(String(plain.headers.vary).toLowerCase(), `${item.url} plain vary`).toContain(
+        "accept-encoding",
+      );
+      expect(String(plain.headers["content-type"]), `${item.url} plain type`).toMatch(item.type);
+      expect(plain.headers["cache-control"], `${item.url} plain cache`).toBe(item.cache);
+      expect(plain.body).toBe(item.body);
+    }
+
+    // Previous-release file without .br/.gz falls back to uncompressed with immutable caching.
+    const rawOld = await app.inject({
+      url: "/assets/raw-AbC12345.js",
+      headers: { "accept-encoding": "br, gzip" },
+    });
+    expect(rawOld.statusCode).toBe(200);
+    expect(rawOld.headers["content-encoding"]).toBeUndefined();
+    expect(rawOld.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(rawOld.body).toBe("export const raw = 1;");
+
+    // Direct requests for .br or .gz files must answer 404, never 200 octet-stream or SPA HTML.
+    for (const url of [
+      "/assets/live-AbC12345.js.br",
+      "/assets/live-AbC12345.js.gz",
+      "/index.html.br",
+      "/sw.js.gz",
+      "/assets/old-AbC12345.js.br",
+    ]) {
+      expect([url, summary(await app.inject(url))]).toEqual([url, NOT_FOUND]);
+    }
+  });
+
+  it("strips .br and .gz suffixes when classifying hashed, revalidated, and previous-release paths", () => {
+    const layout = releases();
+    const previous = { directory: join(layout.previous, "assets") };
+    expect(isHashedAsset("/srv/client", "/srv/client/assets/index-AbC12345.js.br")).toBe(true);
+    expect(isHashedAsset("/srv/client", "/srv/client/assets/index-AbC12345.js.gz")).toBe(true);
+    expect(mustRevalidate("/srv/client", "/srv/client/index.html.br")).toBe(true);
+    expect(mustRevalidate("/srv/client", "/srv/client/sw.js.gz")).toBe(true);
+    expect(isPreviousAsset(previous, join(layout.previous, "assets/old-AbC12345.js.br"))).toBe(
+      true,
+    );
+    expect(isPreviousAsset(previous, join(layout.previous, "assets/old-AbC12345.js.gz"))).toBe(
+      true,
+    );
   });
 });

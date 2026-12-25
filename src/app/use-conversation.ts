@@ -89,9 +89,7 @@ export function firstMessageBelow(
   return items[low];
 }
 const messageElement = (container: HTMLElement, id: string) =>
-  [...container.querySelectorAll<HTMLElement>("[data-message-id]")].find(
-    (item) => item.dataset.messageId === id,
-  );
+  container.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`) ?? undefined;
 // Rows that hold the reader's place without being messages, such as routine run cards, so one
 // opened at the top of the view stays put. Read positions still name only messages.
 const placeRows = "[data-message-id], [data-place-id]";
@@ -158,6 +156,19 @@ export function useConversation(
   // The latest settled reply, worded for a screen reader's live region.
   const [reply, setReply] = useState<{ botId: string; id: string; text: string } | null>(null);
   const positionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSavedPosition = useRef<{
+    userId?: string;
+    botId: string;
+    scrollTop: number;
+    messageId?: string;
+  } | null>(null);
+  const userIdRef = useRef(userId);
+  useInsertionEffect(() => {
+    userIdRef.current = userId;
+  });
+  useEffect(() => {
+    lastSavedPosition.current = null;
+  }, [botId, userId]);
   useEffect(
     () => () => {
       if (positionTimer.current) clearTimeout(positionTimer.current);
@@ -681,10 +692,9 @@ export function useConversation(
   // later fold or leave must not turn into a blank screen below the finished reply. Only content
   // growing into the space fills it. A view that shrinks, as when a phone's keyboard opens, needs
   // less space for now, and gets it back when it grows again.
-  const reserveEnd = () => {
+  const reserveEnd = (sent: HTMLElement | undefined) => {
     const element = scroll.current,
       space = endSpace.current,
-      sent = sentMessage(),
       heldAnchor = sendAnchor.current;
     if (!element || !space) return;
     // What sits above the space is the content. The padding below it is not: on a phone it grows with the
@@ -766,10 +776,10 @@ export function useConversation(
   const place = () => {
     const element = scroll.current;
     if (!element) return;
-    reserveEnd();
+    const sent = sentMessage();
+    reserveEnd(sent);
     if (mode.current === "follow") element.scrollTop = element.scrollHeight;
     else if (mode.current === "anchored") {
-      const sent = sentMessage();
       if (sent)
         element.scrollTop +=
           sent.getBoundingClientRect().top - element.getBoundingClientRect().top - ANCHOR_GAP;
@@ -1068,6 +1078,7 @@ export function useConversation(
     }
     holdPlace();
     if (positionTimer.current) clearTimeout(positionTimer.current);
+    const positionUser = userId;
     const positionBot = botId;
     const visibleMessage = latest
       ? undefined
@@ -1076,14 +1087,31 @@ export function useConversation(
       ? conversation.messages.at(-1)?.id
       : (visibleMessage?.dataset.sourceMessageId ?? visibleMessage?.dataset.messageId);
     // Saving the scroll position is best effort; a failure leaves the previous position in place.
-    positionTimer.current = setTimeout(
-      () =>
-        void request("PUT /bots/:id/read-position", {
-          params: { id: positionBot },
-          body: { scrollTop: top, messageId },
-        }).catch(() => {}),
-      300,
-    );
+    positionTimer.current = setTimeout(() => {
+      const saved = lastSavedPosition.current;
+      if (
+        saved &&
+        saved.userId === positionUser &&
+        saved.botId === positionBot &&
+        saved.scrollTop === top &&
+        saved.messageId === messageId
+      )
+        return;
+      void request("PUT /bots/:id/read-position", {
+        params: { id: positionBot },
+        body: { scrollTop: top, messageId },
+      })
+        .then(() => {
+          if (userIdRef.current === positionUser && botIdRef.current === positionBot)
+            lastSavedPosition.current = {
+              userId: positionUser,
+              botId: positionBot,
+              scrollTop: top,
+              messageId,
+            };
+        })
+        .catch(() => {});
+    }, 300);
   };
   // Scrolling reports many events per frame. Placement is measured once per frame, with the
   // latest render's state, and at once before switching assistants.

@@ -117,21 +117,27 @@ import SwiftUI
   @ObservationIgnored private var targetPrompt: Message?
   @ObservationIgnored private var botId = ""
   @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var pendingRequest: (replyId: String, requestId: String)?
 
   func update(botId: String, conversation: Conversation?, connected: Bool, blocked: Bool) {
     if self.botId != botId {
       self.botId = botId
       generation += 1
       busy = false
+      pendingRequest = nil
     }
     guard !blocked, connected, let conversation, conversation.botId == botId,
       let target = RegenerateReply.target(conversation)
     else {
       if targetReplyId != nil { targetReplyId = nil }
       targetPrompt = nil
+      pendingRequest = nil
       return
     }
-    if targetReplyId != target.replyId { targetReplyId = target.replyId }
+    if targetReplyId != target.replyId {
+      targetReplyId = target.replyId
+      pendingRequest = nil
+    }
     targetPrompt = target.prompt
   }
 
@@ -141,6 +147,7 @@ import SwiftUI
     targetReplyId = nil
     targetPrompt = nil
     busy = false
+    pendingRequest = nil
   }
 
   private struct RegenerateRequest: Encodable {
@@ -156,23 +163,39 @@ import SwiftUI
       currentBotId == botId, connected, store.connected, store.supports(.chat) else { return }
     let run = generation
     let scope = store.scope
+    let requestId =
+      pendingRequest?.replyId == replyId ? pendingRequest!.requestId : UUID().uuidString.lowercased()
+    pendingRequest = (replyId, requestId)
+    let clearPending = { [weak self] in
+      if self?.pendingRequest?.requestId == requestId { self?.pendingRequest = nil }
+    }
     busy = true
-    let body = RegenerateRequest(requestId: UUID().uuidString.lowercased(), text: prompt.text,
+    let body = RegenerateRequest(requestId: requestId, text: prompt.text,
       attachments: prompt.files ?? [], reviewedInterruption: store.interruptionReviewed ? true : nil)
     Task {
       defer { if generation == run { busy = false } }
       do {
         let receipt: Receipt = try await api.write("/bots/\(APIClient.component(currentBotId))/messages", body)
         guard generation == run, store.scope == scope else { return }
-        if receipt.status == "rejected" || receipt.status == "interrupted" {
+        if receipt.status == "uncertain" {
+          store.buzz(.failed)
+          store.report(
+            APIError(
+              message: receipt.message.flatMap { $0.isEmpty ? nil : $0 }
+                ?? "Couldn't confirm whether the server started a new reply. Try again.",
+              status: 0))
+        } else if receipt.status == "rejected" || receipt.status == "interrupted" {
+          clearPending()
           store.buzz(.failed)
           store.report(APIError(message: receipt.message.flatMap { $0.isEmpty ? nil : $0 } ?? "The server didn't start a new reply.", status: 0))
         } else {
+          clearPending()
           store.buzz(.sent)
           AccessibilityNotification.Announcement("Asked for another reply.").post()
           await store.refreshConversation()
         }
       } catch {
+        if let apiError = error as? APIError, (400..<500).contains(apiError.status) { clearPending() }
         if generation == run, store.scope == scope {
           store.buzz(.failed)
           store.report(error)

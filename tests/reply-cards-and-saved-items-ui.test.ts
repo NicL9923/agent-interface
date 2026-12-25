@@ -563,4 +563,51 @@ describe("Saved items hydration/unsave (#8), prompt reuse & Try again (#10)", ()
     );
     expect(mount.container.querySelector('button[aria-label="Try again"]')).toBeNull();
   });
+
+  it("reuses the same requestId after a lost response or uncertain receipt, and generates a new one after refusal", async () => {
+    setupApp();
+    const sentIds: string[] = [];
+    let attempt = 0;
+    vi.mocked(write).mockImplementation(async (path: string, body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/messages" && method === "POST") {
+        const requestId = (body as { requestId: string }).requestId;
+        sentIds.push(requestId);
+        attempt++;
+        if (attempt === 1) throw new Error("Connection dropped");
+        if (attempt === 2) return { requestId, status: "uncertain" } as never;
+        if (attempt === 3) return { requestId, status: "rejected", message: "Refused" } as never;
+        return { requestId, status: "accepted" } as never;
+      }
+      return {} as never;
+    });
+
+    history.replaceState(null, "", "/?bot=shared");
+    const mount = mountRoot();
+    await mount.render(createElement(App));
+    await waitForUi(() =>
+      expect(mount.container.querySelector('button[aria-label="Try again"]')).not.toBeNull(),
+    );
+
+    const tryAgain = () =>
+      mount.container.querySelector<HTMLButtonElement>('button[aria-label="Try again"]')!;
+
+    // 1. Lost response (no HTTP status) -> keeps requestId.
+    await act(async () => tryAgain().click());
+    await waitForUi(() => expect(sentIds).toHaveLength(1));
+
+    // 2. Second tap reuses the exact same requestId, receives uncertain -> keeps requestId.
+    await act(async () => tryAgain().click());
+    await waitForUi(() => expect(sentIds).toHaveLength(2));
+    expect(sentIds[1]).toBe(sentIds[0]);
+
+    // 3. Third tap still reuses the same requestId, receives rejected -> clears requestId.
+    await act(async () => tryAgain().click());
+    await waitForUi(() => expect(sentIds).toHaveLength(3));
+    expect(sentIds[2]).toBe(sentIds[0]);
+
+    // 4. Fourth tap after refusal generates a new requestId.
+    await act(async () => tryAgain().click());
+    await waitForUi(() => expect(sentIds).toHaveLength(4));
+    expect(sentIds[3]).not.toBe(sentIds[0]);
+  });
 });

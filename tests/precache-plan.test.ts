@@ -1,8 +1,17 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { precachePlan } from "../scripts/precache-plan.mjs";
+import { collectClientFiles, precompressClient } from "../scripts/build-worker.mjs";
 
 const manifest = {
   "index.html": {
@@ -225,5 +234,39 @@ describe("service worker precache plan", () => {
       Object.entries(manifest).filter(([, entry]) => !("isEntry" in entry)),
     );
     expect(() => precachePlan(lazyOnly, files)).toThrow(/no HTML entries/);
+  });
+
+  it("keeps compressed variants out of collected client files and is idempotent across repeated runs", async () => {
+    const base = mkdtempSync(join(tmpdir(), "precache-compress-"));
+    try {
+      mkdirSync(join(base, "assets"), { recursive: true });
+      const big = "x".repeat(2048);
+      writeFileSync(join(base, "index.html"), `<html>${big}</html>`);
+      writeFileSync(join(base, "assets/index-a.js"), `export const a = "${big}";`);
+      writeFileSync(join(base, "assets/index-a.css"), `body { content: "${big}"; }`);
+      writeFileSync(join(base, "assets/tiny-a.js"), "export const x = 1;");
+      writeFileSync(join(base, "icon.svg"), `<svg>${big}</svg>`);
+      writeFileSync(join(base, "icon-192.png"), big);
+
+      const firstFiles = await collectClientFiles(base);
+      const firstNames = firstFiles.map((f) => relative(base, f).split("\\").join("/"));
+      const count1 = await precompressClient(firstFiles);
+      expect(count1).toBe(4);
+      expect(existsSync(join(base, "assets/index-a.js.br"))).toBe(true);
+      expect(existsSync(join(base, "assets/index-a.js.gz"))).toBe(true);
+      expect(existsSync(join(base, "assets/tiny-a.js.br"))).toBe(false);
+      expect(existsSync(join(base, "icon-192.png.br"))).toBe(false);
+
+      // A second run sees the exact same file list and never creates .br.br or .br.gz variants.
+      const secondFiles = await collectClientFiles(base);
+      const secondNames = secondFiles.map((f) => relative(base, f).split("\\").join("/"));
+      expect(secondNames).toEqual(firstNames);
+      const count2 = await precompressClient(secondFiles);
+      expect(count2).toBe(4);
+      expect(existsSync(join(base, "assets/index-a.js.br.br"))).toBe(false);
+      expect(existsSync(join(base, "assets/index-a.js.br.gz"))).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

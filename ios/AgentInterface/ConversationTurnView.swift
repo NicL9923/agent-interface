@@ -58,6 +58,26 @@ extension View {
   func appStore(_ store: AppStore) -> some View { environment(store) }
 }
 
+/// Reads only `MinuteClock.shared.dayKey` so day rollovers re-render the transcript without invalidating `ConversationView`.
+struct DayKeyedTranscriptTurns: View {
+  var turns: [ConversationTurn]
+  var advanced: Bool
+  var delivery: SentEcho.Delivery?
+  var liveTurn: String? = nil
+  var runSlots: [[RoutineRun]] = []
+  var botId = ""
+  var replyFiles: [String: [Artifact]] = [:]
+  var revisions: [String: DraftRevision] = [:]
+  var inspectedToolCall: InspectedToolCall? = nil
+  var unreadAnchor: TranscriptUnreadAnchor? = nil
+  var body: some View {
+    TranscriptTurns(
+      turns: turns, advanced: advanced, delivery: delivery, liveTurn: liveTurn, runSlots: runSlots,
+      botId: botId, replyFiles: replyFiles, revisions: revisions, inspectedToolCall: inspectedToolCall,
+      unreadAnchor: unreadAnchor, today: MinuteClock.shared.dayKey)
+  }
+}
+
 /// The loaded turns. Equatable, so the transcript renders again only when they change.
 struct TranscriptTurns: View, Equatable {
   var turns: [ConversationTurn]
@@ -76,10 +96,13 @@ struct TranscriptTurns: View, Equatable {
   var inspectedToolCall: InspectedToolCall? = nil
   /// Visit-stable unread boundary captured when opening the chat; nil when nothing is unread.
   var unreadAnchor: TranscriptUnreadAnchor? = nil
+  /// Local calendar day key (`YYYY-MM-DD`) so "Today" and "Yesterday" refresh after midnight.
+  var today: String = TranscriptDividers.calendarDayKey(.now)
   nonisolated static func == (a: Self, b: Self) -> Bool {
     a.turns == b.turns && a.advanced == b.advanced && a.delivery == b.delivery && a.liveTurn == b.liveTurn
       && a.runSlots == b.runSlots && a.botId == b.botId && a.replyFiles == b.replyFiles
       && a.revisions == b.revisions && a.inspectedToolCall == b.inspectedToolCall
+      && a.today == b.today
       && TranscriptDividers.unreadTurnIndex(turns: a.turns, anchor: a.unreadAnchor)
         == TranscriptDividers.unreadTurnIndex(turns: b.turns, anchor: b.unreadAnchor)
   }

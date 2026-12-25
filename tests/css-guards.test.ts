@@ -2,8 +2,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-// @ts-expect-error The repository tool is plain JavaScript without declarations.
-import { BEGIN, END, block, inputs, tints } from "../.agents/tools/season-tint.mjs";
 import { solidFill } from "../src/app/bot-tint";
 import { avatarColors } from "../src/components/Avatar";
 import {
@@ -90,10 +88,9 @@ describe("CSS keyframes", () => {
 
   it("gives no selector an animation from more than one rule under the same motion setting", () => {
     // A second rule silently loses to whichever loads later, and the built app's stylesheet order is not the source's:
-    // home.css and shell.css link after motion.css there, so their 140 to 220 ms ease-outs on `.bot-menu`,
-    // `.dock-item`, `.toast`, `.command-palette[open]` and `.settings-sheet[open]` beat the motion layer's springs,
-    // while the dev server ran the springs. `animation: none` under reduced motion removes an animation rather than
-    // giving one. Media, container and supports conditions other than the motion setting are part of the context: a
+    // component stylesheets such as avatar.css and message-markdown.css link after motion.css there, so a competing
+    // animation on the same selector would beat the motion layer's springs in the build while the dev server ran the
+    // springs. `animation: none` under reduced motion removes an animation rather than giving one. Media, container and supports conditions other than the motion setting are part of the context: a
     // rule with none meets every other, as the unconditional palette rule met the desktop spring, and two different
     // conditions meet too unless the helper lists them as complementary, as a desktop-only 1000px rule against the
     // motion layer's `(width > 620px)` one. A conditioned rule later in the same file as an unconditioned one is
@@ -150,7 +147,7 @@ describe("CSS keyframes", () => {
     ).toEqual([{ motions: ["no-preference"], value: expect.stringMatching(/^message-send\b/) }]);
   });
 
-  it("runs every animation in the motion layer only when motion is allowed, bar the two listed", () => {
+  it("runs every animation in the motion layer only when motion is allowed, bar the one listed", () => {
     // The layer is the only animation rule for its selectors, so nothing else turns a time-based animation off under
     // reduced motion: this gate is the whole protection. Moving `.toast`'s spring out of the no-preference block
     // would otherwise run `toast-in` for someone who asked for none.
@@ -158,12 +155,6 @@ describe("CSS keyframes", () => {
       // Driven by the transcript's scroll offset, not by time, and it only fades a border, a color and a shadow in;
       // nothing translates or scales, and it is already inside an @supports for scroll timelines.
       [/^\.chat-header-identity$/, "scroll-driven header lift"],
-      // Set only while a view transition runs, and none starts when reduced motion is asked for,
-      // so `data-navigation` never appears under it.
-      [
-        /^:root\[data-navigation="(forward|back)"\]::view-transition-(old|new)\(root\)$/,
-        "phone navigation slide",
-      ],
     ];
     const layer = animating.filter((declaration) => declaration.path === "src/motion.css");
     const allowed = (declaration: Declaration) =>
@@ -222,8 +213,8 @@ describe("the cascade layer order", () => {
 describe("the motion layer's stylesheet order", () => {
   // src/motion.css overrides other stylesheets at equal specificity by loading after them, and that order holds only
   // for the sheets src/main.tsx imports before it in the same chunk. Against any other stylesheet the order is the
-  // bundler's: on the dev server App's imports run first, so home.css and shell.css come before motion.css, while the
-  // build splits them into files it links after it, where they win. So a property the motion layer sets on a selector
+  // bundler's: on the dev server component stylesheets such as avatar.css and message-markdown.css can run before
+  // motion.css, while the build links them after it, where they win. So a property the motion layer sets on a selector
   // must not be set on that selector by any other stylesheet, or dev and the built app show different things.
   const before = [
     ...readFileSync("src/main.tsx", "utf8")
@@ -243,8 +234,9 @@ describe("the motion layer's stylesheet order", () => {
   };
 
   /**
-   * The `background` shorthand sets every background longhand, but two longhands are independent: the rail's color in
-   * home.css and the grain image here do not meet. Any other family stays whole, which can only over-report.
+   * The `background` shorthand sets every background longhand, but two longhands are independent: a sheet's
+   * `background-color` and the grain `background-image` here do not meet. Any other family stays whole, which can only
+   * over-report.
    */
   const sameBackground = (first: string, second: string) =>
     family(first) !== "background" ||
@@ -360,80 +352,6 @@ describe("solidFill", () => {
   it("has a vector for every avatar color", () => {
     const covered = new Set(vectors.cases.map((vector) => vector.color));
     expect(avatarColors.filter((color) => !covered.has(color))).toEqual([]);
-  });
-});
-
-describe("home's seasonal accents", () => {
-  const read = (path: string) => readFileSync(join(import.meta.dirname, "..", path), "utf8");
-  const styles = read("src/styles.css"),
-    motion = read("src/motion.css");
-
-  // WCAG 2 contrast, written out here rather than imported so the check does not share the generator's math.
-  const channel = (hex: string, i: number) => {
-    const c = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  const lum = (hex: string) =>
-    0.2126 * channel(hex, 0) + 0.7152 * channel(hex, 1) + 0.0722 * channel(hex, 2);
-  const contrast = (a: string, b: string) =>
-    (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
-
-  const tokens = (selector: string) => {
-    const start = styles.indexOf(selector + " {");
-    const body = styles.slice(start, styles.indexOf("}", start));
-    return Object.fromEntries(
-      [...body.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6});/g)].map((m) => [m[1], m[2]]),
-    ) as Record<string, string>;
-  };
-
-  const { themes, seasons } = inputs(styles, motion);
-  const rows = tints({ themes, seasons }) as {
-    name: string;
-    accent: [string, string];
-    soft: [string, string];
-  }[];
-
-  it("match the generator's output for the current theme tokens and season colors", () => {
-    const current = motion.slice(motion.indexOf(BEGIN), motion.indexOf(END) + END.length);
-    expect(current, "Run `node .agents/tools/season-tint.mjs --write`").toBe(block(rows));
-  });
-
-  it("read the dark tokens the system dark theme also uses", () => {
-    const system = tokens('  :root[data-theme="system"]');
-    expect([system["--accent"], system["--accent-soft"]]).toEqual([
-      themes.dark.accent,
-      themes.dark.soft,
-    ]);
-  });
-
-  // Every pair the rail draws with the accent: the accent against each surface, as text or as a fill under
-  // surface-colored text, and against its own soft fill; and ink on the soft fill. None may lose contrast
-  // to the season.
-  it.each([
-    ["light", 0, ":root"],
-    ["dark", 1, ':root[data-theme="dark"]'],
-  ] as const)("keep every %s contrast at or above the unseasoned theme's", (_, side, selector) => {
-    const theme = tokens(selector);
-    const pairs = (accent: string, soft: string) => [
-      ...[theme["--surface"]!, theme["--rail"]!, theme["--raised"]!, soft].map((fill) =>
-        contrast(accent, fill),
-      ),
-      contrast(theme["--ink"]!, soft),
-    ];
-    const base = pairs(theme["--accent"]!, theme["--accent-soft"]!);
-    for (const row of rows) {
-      const seasonal = pairs(row.accent[side], row.soft[side]);
-      seasonal.forEach((ratio, i) =>
-        expect(ratio, `${row.name} pair ${i}`).toBeGreaterThanOrEqual(base[i]!),
-      );
-    }
-  });
-
-  it("give every season its own visible shift from the base accent", () => {
-    const colors = rows.flatMap((row) => [...row.accent, ...row.soft]);
-    expect(new Set(colors).size).toBe(colors.length);
-    expect(colors).not.toContain(themes.light.accent);
-    expect(colors).not.toContain(themes.dark.soft);
   });
 });
 

@@ -107,6 +107,13 @@ extension AppStore {
       }
     } catch is CancellationError {
       throw CancellationError()
+    } catch let error as APIError where error.code == "assistant_not_found" {
+      guard currentGeneration == generation else { throw error }
+      draftRetryTasks[localKey]?.cancel()
+      draftRetryTasks[localKey] = nil
+      draftSaveFailures[localKey] = nil
+      draftRetryAt[localKey] = nil
+      throw error
     } catch {
       // A failed or timed-out save leaves the copy unsaved: check the rule again after a backoff.
       guard currentGeneration == generation else { throw error }

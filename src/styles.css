@@ -348,14 +348,6 @@
     font-size: 0.8125rem;
     gap: 10px;
   }
-  .form-row {
-    display: flex;
-    gap: 16px;
-  }
-  .form-row > label {
-    flex: 1;
-    min-width: 0;
-  }
   .capability-note {
     padding: 14px;
     background: var(--accent-soft);
@@ -665,10 +657,6 @@
     select,
     textarea {
       font-size: max(16px, 1rem);
-    }
-    .form-row {
-      flex-direction: column;
-      gap: 0;
     }
     .notice {
       padding: 10px 16px;

@@ -927,6 +927,75 @@ it("saves the original history row when reading a handoff projected from a reply
   expect(position).toMatchObject({ messageId: "narration" });
 });
 
+it("skips duplicate read-position saves and retries after a failed save", async () => {
+  let failSave = false;
+  vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+    if (path === "/bots/shared/read-position" && method === "PUT") {
+      if (failSave) return Promise.reject(new ApiError("Offline", 503)) as never;
+      return Promise.resolve({}) as never;
+    }
+    return unconfiguredClientApi(method, path);
+  });
+  conversation = {
+    ...conversation,
+    messages: [prompt("m1", "First"), answer("m2", "Second")],
+  };
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const id = this.getAttribute("data-message-id");
+    return {
+      top: id === "m1" ? 0 : 400,
+      bottom: id === "m1" ? 300 : 700,
+      height: 300,
+      left: 0,
+      right: 400,
+      width: 400,
+    } as DOMRect;
+  });
+  await render();
+  const transcript = container.querySelector<HTMLElement>(".transcript")!;
+  Object.defineProperties(transcript, {
+    scrollHeight: { configurable: true, value: 2000 },
+    clientHeight: { configurable: true, value: 500 },
+  });
+  const savedPositions = () =>
+    vi.mocked(write).mock.calls.filter(([path]) => path === "/bots/shared/read-position");
+
+  // Scroll to 200 and settle -> 1 save.
+  transcript.scrollTop = 200;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(1);
+
+  // Nudge away and back to 200 before settling -> identical position, no duplicate save.
+  transcript.scrollTop = 201;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  transcript.scrollTop = 200;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(1);
+
+  // Scroll elsewhere -> second save.
+  transcript.scrollTop = 450;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(2);
+
+  // Failed save at 600 does not record 600 as accepted, so settling at 600 again retries.
+  failSave = true;
+  transcript.scrollTop = 600;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(3);
+
+  failSave = false;
+  transcript.scrollTop = 601;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  transcript.scrollTop = 600;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(4);
+});
+
 describe("find in chat", () => {
   beforeEach(() => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
@@ -1988,7 +2057,7 @@ describe("send anchor", () => {
     );
   };
   const top = (id: string) =>
-    container.querySelector(`[data-message-id="${id}"]`)!.getBoundingClientRect().top;
+    container.querySelector(`[data-message-id="${CSS.escape(id)}"]`)!.getBoundingClientRect().top;
   const other = (id: string) =>
     prompt(id, "Another member's guidance", { sender: { id: "two", name: "Two" } });
   const show = (messages: Message[]) =>
@@ -2167,6 +2236,17 @@ describe("send anchor", () => {
     hook.history.sentAs("request-1", "mine");
     await show([...interim, prompt("mine", "My new question")]);
     expect(top("mine")).toBe(24);
+  });
+
+  it("locates anchored messages whose IDs contain quotes and backslashes", async () => {
+    const specialId = 'msg-"quote\\slash"';
+    layout({ q: 400, a: 600, [specialId]: 1800 });
+    conversation = { ...conversation, messages: [prompt("q", "Question"), answer("a", "Reply")] };
+    await act(async () => root.render(createElement(Harness)));
+    await act(async () => hook.history.anchorSend("request-special"));
+    hook.history.sentAs("request-special", specialId);
+    await show([...conversation.messages, prompt(specialId, "Special ID question")]);
+    expect(top(specialId)).toBe(24);
   });
 });
 

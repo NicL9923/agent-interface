@@ -4,7 +4,6 @@ import {
   awaitingTurn,
   COPY_HANDOFF_MS,
   ECHO_PATIENCE,
-  nextEcho,
   nextEchoes,
   nextSends,
   OWN_SENDS_KEPT,
@@ -16,7 +15,27 @@ import {
 } from "../src/app/sent-echo";
 import type { EchoState, OwnSend, SentEcho } from "../src/app/sent-echo";
 import type { Pending, SavedConversation } from "../src/app/storage";
+import type { SubmissionMap } from "../src/app/use-submission";
 import type { Message, SubmissionReceipt } from "../src/shared/types";
+
+type SingleSubmissionInput = {
+  pending?: Pending | null;
+  receipt?: SubmissionReceipt | null;
+  sending?: boolean;
+  conversation?: SavedConversation | null;
+  sender?: { id: string; name: string };
+  now?: number;
+};
+
+const toSubmissions = (
+  { pending = null, receipt = null, sending = false }: SingleSubmissionInput,
+  botId = pending?.botId ?? "bot",
+): SubmissionMap =>
+  pending
+    ? { [botId]: { kind: sending ? "sending" : "unconfirmed", pending } }
+    : receipt
+      ? { [botId]: { kind: "settled", receipt } }
+      : {};
 
 const sender = { id: "one", name: "One" };
 const request: Pending = {
@@ -37,16 +56,13 @@ const conversation = (
   draft: null,
   readPosition: null,
 });
-const step = (echo: SentEcho | null, input: Partial<Parameters<typeof nextEcho>[1]>) =>
-  nextEcho(echo, {
-    pending: null,
-    receipt: null,
-    sending: false,
-    conversation: conversation(),
-    sender,
-    now: 1000,
-    ...input,
-  });
+const step = (echo: SentEcho | null, input: SingleSubmissionInput) =>
+  nextEchoes(echo ? [echo] : [], {
+    submissions: toSubmissions(input, input.pending?.botId ?? echo?.request.botId ?? "bot"),
+    conversation: "conversation" in input ? (input.conversation ?? null) : conversation(),
+    sender: "sender" in input ? input.sender : sender,
+    now: input.now ?? 1000,
+  })[0] ?? null;
 const accepted: SubmissionReceipt = { requestId: "req", status: "accepted", messageId: "row-9" };
 const sending = step(null, { pending: request, sending: true })!;
 
@@ -233,18 +249,15 @@ describe("sent message echo", () => {
     };
     const guidance: Pending = { ...request, requestId: "guide", text: "Also check the gate" };
     const accept = (requestId: string): SubmissionReceipt => ({ requestId, status: "accepted" });
-    const steps = (
-      echoes: SentEcho[],
-      input: Partial<Extract<Parameters<typeof nextEchoes>[1], { pending: unknown }>>,
-    ) =>
+    const steps = (echoes: SentEcho[], input: SingleSubmissionInput) =>
       nextEchoes(echoes, {
-        pending: null,
-        receipt: null,
-        sending: false,
-        conversation: conversation(undefined, "working"),
-        sender,
-        now: 1000,
-        ...input,
+        submissions: toSubmissions(input, input.pending?.botId ?? "bot"),
+        conversation:
+          "conversation" in input
+            ? (input.conversation ?? null)
+            : conversation(undefined, "working"),
+        sender: "sender" in input ? input.sender : sender,
+        now: input.now ?? 1000,
       });
     let echoes = steps([], { pending: photo, sending: true });
     echoes = steps(echoes, { receipt: accept("photo") });
@@ -475,9 +488,7 @@ describe("the assistant thinking before the server reports the turn", () => {
     expect(step(sending, { receipt: { ...accepted, turn: "none" } })).toBeNull();
     expect(
       nextEchoes([sending], {
-        pending: null,
-        receipt: { ...accepted, turn: "none" },
-        sending: false,
+        submissions: toSubmissions({ receipt: { ...accepted, turn: "none" } }),
         conversation: conversation(),
         sender,
         now: 1000,
@@ -645,7 +656,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
     sends: OwnSend[] = [],
   ) => recordedFrom(send(words, requestId)!, accept({ requestId, ...receipt }), sends);
   const recordedFrom = (echo: SentEcho, receipt: SubmissionReceipt, sends: OwnSend[] = []) =>
-    nextSends(sends, [echo], [echo], { receipt, sender, conversation: null });
+    nextSends(sends, [echo], [echo], { receipts: [receipt], sender, conversation: null });
 
   it("records a send when the server accepts it, from the echo it had until then", () => {
     expect(recorded("Avoid flights", "req", { steered: true })).toEqual([
@@ -668,7 +679,7 @@ describe("the person's own sends, kept after their echo leaves", () => {
   ])("records nothing for %s", (_name, receipt) => {
     expect(
       nextSends([], [send("Avoid flights")!], [send("Avoid flights")!], {
-        receipt,
+        receipts: receipt ? [receipt] : [],
         sender,
         conversation: null,
       }),
@@ -679,18 +690,18 @@ describe("the person's own sends, kept after their echo leaves", () => {
     const sends = recorded("Avoid flights");
     const echo = send("Avoid flights")!;
     expect(
-      nextSends(sends, [echo], [echo], { receipt: accept(), sender, conversation: null }),
+      nextSends(sends, [echo], [echo], { receipts: [accept()], sender, conversation: null }),
     ).toBe(sends);
-    expect(nextSends(sends, [], [], { receipt: null, sender, conversation: null })).toBe(sends);
+    expect(nextSends(sends, [], [], { receipts: [], sender, conversation: null })).toBe(sends);
     expect(
       nextSends(sends, [], [], {
-        receipt: null,
+        receipts: [],
         sender: { id: "two", name: "Two" },
         conversation: null,
       }),
     ).toEqual([]);
     expect(
-      nextSends(sends, [], [], { receipt: null, sender: undefined, conversation: null }),
+      nextSends(sends, [], [], { receipts: [], sender: undefined, conversation: null }),
     ).toEqual([]);
   });
 
@@ -833,14 +844,11 @@ describe("the person's own sends, kept after their echo leaves", () => {
     const working = conversation([{ id: "a", role: "assistant", text: "Hi" }], "working");
     const settled = (rows: Message[]) =>
       conversation([{ id: "a", role: "assistant", text: "Hi" }, ...rows], "done");
-    const input = (extra: Partial<Parameters<typeof nextEcho>[1]>) => ({
-      pending: null,
-      receipt: null,
-      sending: false,
-      conversation: working,
-      sender,
-      now: 1000,
-      ...extra,
+    const input = (extra: SingleSubmissionInput) => ({
+      submissions: toSubmissions(extra, extra.pending?.botId ?? "bot"),
+      conversation: "conversation" in extra ? (extra.conversation ?? null) : working,
+      sender: "sender" in extra ? extra.sender : sender,
+      now: extra.now ?? 1000,
     });
     /** Both steers accepted while the chat is working, then the chat settles on `rows`. */
     const afterJoined = (rows: Message[], steers = ["Avoid flights", "Use trains"]) => {
@@ -898,14 +906,14 @@ describe("the person's own sends, kept after their echo leaves", () => {
       ];
       const echo = send("Avoid flights")!;
       const other = { ...conversation(), botId: "other" };
-      expect(nextSends(sends, [echo], [], { receipt: null, sender, conversation: other })).toBe(
+      expect(nextSends(sends, [echo], [], { receipts: [], sender, conversation: other })).toBe(
         sends,
       );
-      expect(nextSends(sends, [echo], [], { receipt: null, sender, conversation: null })).toBe(
+      expect(nextSends(sends, [echo], [], { receipts: [], sender, conversation: null })).toBe(
         sends,
       );
       expect(
-        nextSends(sends, [echo], [], { receipt: null, sender, conversation: conversation() }),
+        nextSends(sends, [echo], [], { receipts: [], sender, conversation: conversation() }),
       ).toEqual([]);
     });
   });

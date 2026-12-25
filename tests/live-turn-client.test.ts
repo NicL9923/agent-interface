@@ -157,9 +157,7 @@ describe("a turn event and the sent echo", () => {
   it("replaces the echo with the server's copy, once, even before the send's receipt", () => {
     const before = read();
     const echoes = nextEchoes([], {
-      pending,
-      receipt: null,
-      sending: true,
+      submissions: { bot: { kind: "sending", pending } },
       conversation: before,
       sender,
       now: 1000,
@@ -178,9 +176,7 @@ describe("a turn event and the sent echo", () => {
       }),
     )!;
     const next = nextEchoes(echoes, {
-      pending,
-      receipt: null,
-      sending: true,
+      submissions: { bot: { kind: "sending", pending } },
       conversation: after,
       sender,
       now: 1100,
@@ -194,9 +190,12 @@ describe("a turn event and the sent echo", () => {
     // The receipt arriving later brings nothing back.
     expect(
       nextEchoes(next, {
-        pending: null,
-        receipt: { requestId: "req-3", status: "accepted", runId: "run-3" },
-        sending: false,
+        submissions: {
+          bot: {
+            kind: "settled",
+            receipt: { requestId: "req-3", status: "accepted", runId: "run-3" },
+          },
+        },
         conversation: after,
         sender,
         now: 1200,

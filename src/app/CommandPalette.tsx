@@ -108,7 +108,6 @@ export function CommandPalette({
   const [active, setActive] = useState(0);
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLDivElement>(null);
   const shortcutOrder = useMemo(
     () => pinnedShortcutBots(boot.preferences, boot.bots, boot.channels).map((bot) => bot.id),
     [boot.preferences, boot.bots, boot.channels],
@@ -554,7 +553,6 @@ export function CommandPalette({
         </kbd>
       </div>
       <div
-        ref={list}
         id={listId}
         role="listbox"
         aria-label="Results"

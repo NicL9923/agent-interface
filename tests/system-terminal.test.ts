@@ -172,12 +172,14 @@ it(
       // Large paste arrives without loss or deadlock.
       const payload = Buffer.from("bounded-paste-🌵".repeat(8000), "utf8");
       const expectedHash = createHash("sha256").update(payload).digest("hex");
-      const readerCode = `const crypto=require("node:crypto");const target=${payload.length};process.stdin.setRawMode(true);process.stdin.resume();const chunks=[];let got=0;console.log("RAW_READY");process.stdin.on("data",(c)=>{chunks.push(c);got+=c.length;if(got>=target){const buf=Buffer.concat(chunks).subarray(0,target);process.stdin.setRawMode(false);console.log("PASTE_HASH="+crypto.createHash("sha256").update(buf).digest("hex"));process.exit(0);}});`;
+      // The marker is built from two parts so the echoed command never matches it, and no line ending is
+      // expected after it because tmux may redraw the line first.
+      const readerCode = `const crypto=require("node:crypto");const target=${payload.length};process.stdin.setRawMode(true);process.stdin.resume();const chunks=[];let got=0;console.log("RAW_"+"READY");process.stdin.on("data",(c)=>{chunks.push(c);got+=c.length;if(got>=target){const buf=Buffer.concat(chunks).subarray(0,target);process.stdin.setRawMode(false);console.log("PASTE_HASH="+crypto.createHash("sha256").update(buf).digest("hex"));process.exit(0);}});`;
       send(second, {
         type: "input",
         data: `node -e ${JSON.stringify(readerCode)}\n`,
       });
-      await waitOutput(second, "RAW_READY\r\n");
+      await waitOutput(second, "RAW_READY");
       const text = payload.toString("utf8");
       for (let start = 0; start < text.length; start += 3000) {
         send(second, { type: "input", data: text.slice(start, start + 3000) });
@@ -342,11 +344,11 @@ it(
       const messages = Array.from({ length: 20 }, () => chunkText);
       const payload = Buffer.from(messages.join(""), "utf8");
       const expectedHash = createHash("sha256").update(payload).digest("hex");
-      const readerCode = `const crypto=require("node:crypto");const target=${payload.length};process.stdin.setRawMode(true);process.stdin.resume();const chunks=[];let got=0;console.log("RAW_READY");process.stdin.on("data",(c)=>{chunks.push(c);got+=c.length;if(got>=target){const buf=Buffer.concat(chunks).subarray(0,target);process.stdin.setRawMode(false);console.log("PASTE_HASH="+crypto.createHash("sha256").update(buf).digest("hex"));process.exit(0);}});`;
+      const readerCode = `const crypto=require("node:crypto");const target=${payload.length};process.stdin.setRawMode(true);process.stdin.resume();const chunks=[];let got=0;console.log("RAW_"+"READY");process.stdin.on("data",(c)=>{chunks.push(c);got+=c.length;if(got>=target){const buf=Buffer.concat(chunks).subarray(0,target);process.stdin.setRawMode(false);console.log("PASTE_HASH="+crypto.createHash("sha256").update(buf).digest("hex"));process.exit(0);}});`;
       proc.stdin.write(
         `${JSON.stringify({ type: "input", data: `node -e ${JSON.stringify(readerCode)}\n` })}\n`,
       );
-      await waitOutput(proc, "RAW_READY\r\n");
+      await waitOutput(proc, "RAW_READY");
 
       const burst = messages.map((data) => `${JSON.stringify({ type: "input", data })}\n`).join("");
       expect(Buffer.byteLength(burst, "utf8")).toBeGreaterThan(131_072);

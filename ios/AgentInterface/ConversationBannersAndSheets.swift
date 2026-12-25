@@ -75,7 +75,12 @@ extension ConversationView {
       Text(FindMatches.status(position: position, count: count)).font(.caption).monospacedDigit()
         .accessibilityIdentifier("findStatus")
       HStack(spacing: 0) {
-        if let current, let cursor = current.nextCursor {
+        if let current, current.failed {
+          Button("Retry") { Task { await searchHistory(cursor: current.nextCursor, immediate: true) } }
+            .font(.caption.weight(.medium))
+            .accessibilityLabel("Retry searching older messages")
+            .disabled(current.loading)
+        } else if let current, let cursor = current.nextCursor {
           Button { Task { await searchHistory(cursor: cursor) } } label: { FindBarGlyph(systemName: "ellipsis") }
             .accessibilityLabel("Load older matches").disabled(current.loading)
         }
@@ -161,9 +166,9 @@ extension ConversationView {
   /// After a 300 ms pause in typing, moves to the first loaded match, so the chat does not jump on
   /// every keystroke, then asks the server for matches in this chat's history, as the web's find
   /// does, for two characters or more. A later query cancels this one, and a late answer is dropped.
-  func searchHistory(cursor: String? = nil) async {
+  func searchHistory(cursor: String? = nil, immediate: Bool = false) async {
     guard findOpen, !findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { findHits = nil; return }
-    if cursor == nil { try? await Task.sleep(for: .milliseconds(300)) }
+    if cursor == nil && !immediate { try? await Task.sleep(for: .milliseconds(300)) }
     guard !Task.isCancelled else { return }
     if findTarget == nil { find(0) }
     let query = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -172,6 +177,9 @@ extension ConversationView {
     let previous = cursor == nil ? nil : findHits
     if let cursor {
       guard previous?.query == typed, previous?.nextCursor == cursor, previous?.loading == false else { return }
+      findHits?.loading = true
+    } else if immediate && findHits?.query == typed {
+      guard findHits?.loading == false else { return }
       findHits?.loading = true
     }
     let result: SearchResponse? = try? await api.get(SearchResponse.path(query: query, botId: bot.id, cursor: cursor))

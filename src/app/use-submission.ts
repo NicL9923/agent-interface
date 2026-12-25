@@ -15,6 +15,7 @@ import {
 import type { Draft, Pending } from "./storage";
 import { contentHash } from "./draft-merge";
 import { restoreSent } from "./sent-echo";
+import { useReceiptCheck } from "./use-receipt-check";
 
 export type BotSubmissionState =
   | { kind: "idle" }
@@ -261,35 +262,22 @@ export function useSubmission({
       setError(e instanceof Error ? e.message : String(e));
   });
 
+  const unconfirmed =
+    activeState.kind === "unconfirmed" && activeState.pending.botId === botId && userId
+      ? activeState.pending
+      : undefined;
+  const checkEpoch = useRef(0);
   useEffect(() => {
-    if (activeState.kind !== "unconfirmed" || activeState.pending.botId !== botId || !userId)
-      return;
-    const unconfirmedPending = activeState.pending;
-    let live = true;
-    let loading = false;
-    const epoch = identityEpoch.current;
-    const reconcile = async () => {
-      if (loading || navigator.onLine === false || document.visibilityState === "hidden") return;
-      loading = true;
-      try {
-        const result = await apiRequest("GET /submissions/:id", {
-          params: { id: unconfirmedPending.requestId },
-        });
-        if (!live || epoch !== identityEpoch.current) return;
-        settleResult(unconfirmedPending, userId, result);
-      } catch {
-        /* Unknown submission stays pending until a reliable reconciliation. */
-      } finally {
-        loading = false;
-      }
-    };
-    void reconcile();
-    const timer = setInterval(() => void reconcile(), 2000);
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
-  }, [activeState, userId, botId, identityEpoch, settleResult]);
+    if (unconfirmed) checkEpoch.current = identityEpoch.current;
+  }, [unconfirmed, identityEpoch]);
+  useReceiptCheck(
+    unconfirmed?.requestId,
+    (result) => {
+      if (!unconfirmed || !userId || checkEpoch.current !== identityEpoch.current) return;
+      settleResult(unconfirmed, userId, result);
+    },
+    unconfirmed ? `${userId}:${botId}` : undefined,
+  );
 
   /** `onStart` hears the request once it is on its way, such as to anchor the view to it. */
   const send = async (onStart?: (request: Pending) => void) => {

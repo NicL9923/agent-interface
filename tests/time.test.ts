@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { formatFull, formatListDate, formatWhen } from "../src/time";
+import { formatFull, formatListDate, formatWhen, resetDateFormats } from "../src/time";
 import type { WhenOptions } from "../src/time";
+import { formatDayLabel } from "../src/app/transcript-dates";
 import { When } from "../src/components/When";
 import { advance, mountRoot } from "./ui-harness";
 
@@ -83,6 +84,55 @@ describe("timestamp labels", () => {
     expect(formatFull(at(10, 3, 18, 38), "en-US").replace(/ /g, " ")).toBe(
       "Saturday, October 3, 2026 at 6:38:00 PM",
     );
+  });
+
+  it("reuses one Intl.DateTimeFormat per locale and option set across repeated calls", () => {
+    resetDateFormats();
+    const Original = Intl.DateTimeFormat;
+    let created = 0;
+    const Spy = function (
+      this: unknown,
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      created++;
+      return new Original(locales, options);
+    } as unknown as typeof Intl.DateTimeFormat;
+    Spy.supportedLocalesOf = (...args) => Original.supportedLocalesOf(...args);
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(Spy);
+    try {
+      for (let i = 0; i < 100; i++) {
+        const d = at(10, 3, 8, i % 60);
+        formatWhen(d, { now: saturdayEvening, locale: "en-US" });
+        formatFull(d, "en-US");
+        formatDayLabel(at(3, 1 + (i % 28), 10), { now: saturdayEvening, locale: "en-US" });
+      }
+      expect(created).toBe(3);
+    } finally {
+      vi.restoreAllMocks();
+      resetDateFormats();
+    }
+  });
+
+  it("picks up a new time zone after clearing cached formatters", () => {
+    const previousTz = process.env.TZ;
+    const instant = "2026-10-03T15:00:00Z";
+    const now = Date.parse("2026-10-03T18:00:00Z");
+    try {
+      process.env.TZ = "UTC";
+      resetDateFormats();
+      const utcLabel = formatWhen(instant, { now, locale: "en-US" }).replace(/\u202f/g, " ");
+      expect(utcLabel).toBe("Today, 3:00 PM");
+
+      process.env.TZ = "America/New_York";
+      resetDateFormats();
+      const nyLabel = formatWhen(instant, { now, locale: "en-US" }).replace(/\u202f/g, " ");
+      expect(nyLabel).toBe("Today, 11:00 AM");
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+      resetDateFormats();
+    }
   });
 });
 

@@ -6,13 +6,15 @@ import { Icon } from "../components/Icon";
 import type { SavedConversation } from "./storage";
 import { localMatches, mergeFindMatches } from "./transcript-logic";
 import type { FindMatch } from "./transcript-logic";
-import { shownMessages, matchRanges } from "./find-ranges";
+import { shownMessages, matchStaticRanges } from "./find-ranges";
 import { useStableCallback } from "./use-stable-callback";
 import { imeKey } from "./ime";
 
 /** Server search waits for a pause in typing, and needs at least this many characters. */
 const SEARCH_DELAY = 300;
 const SEARCH_MIN = 2;
+/** Streamed conversation updates with the same query share one scan per window. */
+const CONVERSATION_SCAN_DELAY = 250;
 const highlights = () =>
   typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined"
     ? CSS.highlights
@@ -56,16 +58,38 @@ export function FindBar({
     input.current?.focus();
     input.current?.select();
   }, []);
-  // Loaded matches follow what is on screen, including replies still arriving. A new query brings
-  // its newest loaded match into view, without loading anything.
+  const scanState = useRef<{
+    query: string;
+    scroll: HTMLDivElement | null;
+    timer?: ReturnType<typeof setTimeout>;
+  }>({ query: "", scroll: null });
+  useEffect(() => () => clearTimeout(scanState.current.timer), []);
+  // Loaded matches follow what is on screen, including replies still arriving. A new query scans
+  // at once; streamed conversation updates with the same query coalesce into a trailing scan.
   useEffect(() => {
-    const controller = new AbortController();
-    queueMicrotask(() => {
-      if (controller.signal.aborted) return;
+    const sameSearch =
+      scanState.current.query === query && scanState.current.scroll === scroll.current;
+    scanState.current.query = query;
+    scanState.current.scroll = scroll.current;
+    const runScan = () => {
       setLocal({
         needle,
         matches: scroll.current ? localMatches(shownMessages(scroll.current), query) : [],
       });
+    };
+    if (sameSearch) {
+      if (!needle || scanState.current.timer !== undefined) return;
+      scanState.current.timer = setTimeout(() => {
+        scanState.current.timer = undefined;
+        runScan();
+      }, CONVERSATION_SCAN_DELAY);
+      return;
+    }
+    clearTimeout(scanState.current.timer);
+    scanState.current.timer = undefined;
+    const controller = new AbortController();
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) runScan();
     });
     return () => {
       controller.abort();
@@ -75,7 +99,16 @@ export function FindBar({
   const latest = useRef(0);
   const fetchPage = useStableCallback(
     async (q: string, ticket: number, previous?: NonNullable<typeof remote>) => {
-      if (previous) setRemote({ ...previous, loading: true });
+      setRemote((current) =>
+        previous
+          ? { ...previous, loading: true }
+          : {
+              query: q,
+              hits: [],
+              loading: true,
+              ...(current?.query === q && current.failed ? { failed: true } : {}),
+            },
+      );
       try {
         const result = await request("GET /search", {
           query: { q, botId, ...(previous?.cursor ? { cursor: previous.cursor } : {}) },
@@ -135,7 +168,7 @@ export function FindBar({
       const item = container.querySelector<HTMLElement>(
         `article[data-message-id="${CSS.escape(id)}"]`,
       );
-      return item ? matchRanges(item, needle) : [];
+      return item ? matchStaticRanges(item, needle) : [];
     };
     registry.set("find-match", new Highlight(...local.flatMap((match) => ranges(match.messageId))));
     if (current?.loaded) registry.set("find-current", new Highlight(...ranges(current.messageId)));
@@ -159,7 +192,9 @@ export function FindBar({
     openMessage(next.messageId, true, needle);
   };
   const remoteForQuery = remote?.query === query.trim() ? remote : null;
-  const searching = query.trim().length >= SEARCH_MIN && !remoteForQuery;
+  const searching =
+    query.trim().length >= SEARCH_MIN &&
+    (!remoteForQuery || (!!remoteForQuery.loading && !remoteForQuery.failed));
   const remoteIncomplete = remoteForQuery?.failed || remoteForQuery?.partial;
   const status = !needle
     ? ""
@@ -174,7 +209,7 @@ export function FindBar({
             : "No matches";
   return (
     <div
-      className="find-bar absolute top-2.5 right-[max(16px,calc((100%-760px)/2))] z-[3] flex w-[min(420px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
+      className="find-bar absolute top-2.5 right-[max(16px,calc((100%-760px)/2))] z-[3] flex w-[min(500px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
       role="search"
       onKeyDown={(event) => {
         if (event.key === "Escape" && !imeKey(event.nativeEvent)) {
@@ -204,20 +239,38 @@ export function FindBar({
           go(event.shiftKey ? 1 : -1);
         }}
       />
-      {remoteForQuery?.cursor && (
-        <button
-          type="button"
-          className="shrink-0 px-1 text-xs"
-          aria-label="Load older matches"
-          disabled={remoteForQuery.loading}
-          onClick={() => void fetchPage(remoteForQuery.query, ++latest.current, remoteForQuery)}
-        >
-          {remoteForQuery.loading ? "…" : "More"}
-        </button>
-      )}
       <span className="find-count shrink-0 text-xs whitespace-nowrap tabular-nums" role="status">
         {status}
       </span>
+      {remoteForQuery?.failed ? (
+        <button
+          type="button"
+          className="inline-flex h-7 min-h-0 shrink-0 items-center rounded-lg px-2 py-0 text-xs"
+          aria-label="Retry searching older messages"
+          disabled={remoteForQuery.loading}
+          onClick={() =>
+            void fetchPage(
+              remoteForQuery.query,
+              ++latest.current,
+              remoteForQuery.cursor ? remoteForQuery : undefined,
+            )
+          }
+        >
+          {remoteForQuery.loading ? "…" : "Retry"}
+        </button>
+      ) : (
+        remoteForQuery?.cursor && (
+          <button
+            type="button"
+            className="inline-flex h-7 min-h-0 shrink-0 items-center rounded-lg px-2 py-0 text-xs"
+            aria-label="Load older matches"
+            disabled={remoteForQuery.loading}
+            onClick={() => void fetchPage(remoteForQuery.query, ++latest.current, remoteForQuery)}
+          >
+            {remoteForQuery.loading ? "…" : "More"}
+          </button>
+        )
+      )}
       <button
         type="button"
         className="icon-button h-[34px] w-[34px] rounded-lg coarse:h-[44px] coarse:w-[44px]"
