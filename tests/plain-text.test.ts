@@ -111,7 +111,27 @@ it("shows the words on a reply card, not its JSON, wherever the snippet cuts it"
   expect(snippetPlain(`${`\`\`\`agent-ui\n${card}\n\`\`\``}\n\nRun \`git pull\` after.`)).toBe(
     'Vet visit · Barn · Yearly "shots". Run git pull after.',
   );
+  // Cut only at the end, before any words.
+  expect(
+    snippetPlain(
+      '```agent-ui\n{"version":1,"cards":[{"id":"vet","type":"event","start":"2027-01-09T…',
+    ),
+  ).toBe("…");
+  expect(snippetPlain('…","id":"city","kind":"text","placeholder":"Austin","required":true…')).toBe(
+    "Austin",
+  );
+  expect(
+    snippetPlain('…","id":"trip","type":"form","submitLabel":"Send answers","fields":[…'),
+  ).toBe("Send answers");
+  expect(snippetPlain('…true,"help":"The day you prefer for the barn…')).toBe(
+    "The day you prefer for the barn…",
+  );
+  expect(snippetPlain('…},{"id":"vet","title":"Vet visit"}')).toBe("Vet visit");
   // JSON that is not a card, and a sentence that only quotes one key, stay as written.
+  const quoting = 'She wrote "done", "text": "call the vet" in her notes.';
+  expect(snippetPlain(quoting)).toBe(quoting);
+  const counting = 'In step 1, "label": "Name" is optional.';
+  expect(snippetPlain(counting)).toBe(counting);
   const plain = `{"port": 4310, "host": "localhost"}`;
   expect(snippetPlain(plain)).toBe(plain);
   expect(snippetPlain(`Set "title": "Barn" in the file`)).toBe(`Set "title": "Barn" in the file`);

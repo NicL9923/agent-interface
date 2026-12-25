@@ -179,7 +179,7 @@ struct WatchHomeView: View {
 
   private func pinnedRow(_ assistant: WidgetSnapshot.Assistant) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(assistant.name).font(.headline).lineLimit(1)
+      Text(assistant.name).font(.headline).lineLimit(2)
       TextFieldLink(prompt: Text("Draft for \(assistant.name)")) {
         Label("Dictate draft", systemImage: "mic.fill")
           .font(.caption2)

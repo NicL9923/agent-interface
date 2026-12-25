@@ -8,6 +8,7 @@ import {
   retryDelay,
   streamSilence,
 } from "../src/client-api";
+import { settleAccount } from "../src/app/account-epoch";
 import { FakeEventSource } from "./fake-event-source";
 
 // A stream that a proxy, a sleeping laptop or a phone's radio cut can stay open and silent. Each stream
@@ -198,6 +199,22 @@ describe("the stream watchdog", () => {
     expect(opened()).toBe(2);
     live().fail();
     expect(onRefused).toHaveBeenCalledOnce();
+    stream.close();
+  });
+
+  it("leaves the next account signed in when the last one's probe is turned away", () => {
+    const onRefused = vi.fn();
+    const stream = changeStream("/events", vi.fn(), undefined, {}, undefined, {
+      random: middle,
+      onRefused,
+    });
+    stream.open();
+    live().connect();
+    vi.advanceTimersByTime(2_000);
+    stream.probe(true);
+    settleAccount({ user: "two" });
+    live().fail();
+    expect(onRefused).not.toHaveBeenCalled();
     stream.close();
   });
 

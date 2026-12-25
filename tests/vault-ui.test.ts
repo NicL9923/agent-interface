@@ -249,6 +249,7 @@ it("adds a login through the dedicated vault route and requires review after unc
   vi.mocked(api).mockResolvedValue(vault);
   vi.mocked(write).mockRejectedValue(new ApiError("password leaked upstream", 502));
   await render(createElement(VaultPanel, { name: "Ranch Hand", botId: "ranch" }));
+  expect(container.textContent).toContain("Assistant: Ranch Hand.");
   await click("Add login");
   await type("Label", "Ranch account");
   await type("Website address", "https://example.invalid");

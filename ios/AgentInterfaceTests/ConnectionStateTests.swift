@@ -473,6 +473,18 @@ final class ConnectionCopyTests: XCTestCase {
     XCTAssertEqual(value.assistantName("ranch"), value.bootstrap?.bots.first?.name)
   }
 
+  func testASignInThatExpiresDuringAnOutageIsNotARecovery() async throws {
+    let value = try store()
+    value.deviceOffline = true
+    try await move(to: 3_000, value)
+    XCTAssertTrue(value.appOutage.shown)
+    let before = said
+    value.sessionExpired = true
+    XCTAssertFalse(value.connectionShown)
+    XCTAssertEqual(value.appOutage.recoveries, 0)
+    XCTAssertEqual(said, before, "Nothing came back")
+  }
+
   func testAChatThatComesBackSaysSoAndItsNoticeStaysOutItsSecond() async throws {
     let value = try store()
     value.readFailedFor = "ranch"

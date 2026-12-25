@@ -559,10 +559,14 @@ import XCTest
     let transcript = app.scrollViews["conversationTranscript"]
     transcript.swipeDown(velocity: .slow)
     transcript.swipeUp()
+    let box = app.descendants(matching: .any)["composerArea"]
+    let height = box.frame.height
     try app.performAccessibilityAudit(for: .dynamicType) { _ in true }
     let answers = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Fixture answer'"))
     XCTAssertTrue(waitFor { answers.allElementsBoundByIndex.contains { $0.hasFrame && transcript.frame.intersects($0.frame) } },
       "The chat is blank: \(transcript.debugDescription)")
+    XCTAssertTrue(waitFor { abs(box.frame.height - height) < 1 },
+      "The empty message box is \(box.frame.height) points tall, not \(height), back at the first text size")
     try capture("text-size-changed", of: app)
   }
 

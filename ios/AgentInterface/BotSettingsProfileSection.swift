@@ -176,7 +176,7 @@ extension BotSettingsView {
         .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 10))
         .modifier(EnabledPrimaryMenuLabel())
     }.accessibilityIdentifier("avatarPreviewProp")
-      .accessibilityLabel("Tool prop").accessibilityValue(currentLabel)
+      .accessibilityLabel("Tool: \(currentLabel)")
   }
 
   var avatarPreview: some View {

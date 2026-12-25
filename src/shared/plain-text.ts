@@ -605,7 +605,7 @@ export function markdownPlain(markdown: string, cut = false): string {
 const CARD_KEY = /"([a-zA-Z]+)"\s*:/g;
 /** The fields of a reply card that a person reads as words. */
 const CARD_WORDS =
-  /"(?:title|text|time|detail|location|description|subject|body|label|help)"\s*:\s*"((?:[^"\\]|\\.)*)/g;
+  /"(?:title|text|time|detail|location|description|subject|body|label|help|placeholder|submitLabel)"\s*:\s*"((?:[^"\\]|\\.)*)/g;
 /** The fields that hold none. */
 const CARD_SHAPE =
   /^(?:version|cards|items|fields|options|id|type|kind|start|end|url|to|cc|required|value)$/;
@@ -616,13 +616,20 @@ function cardWords(snippet: string): string {
   const first = keys[0];
   if (!first) return snippet;
   const opening = snippet.slice(0, first.index);
-  // One key is JSON only right after another value. Alone, it may be a sentence that quotes one.
-  if (keys.length < 2 && !/["\d}\]]\s*,\s*[{[]*\s*$/.test(opening)) return snippet;
+  const cut = snippet.startsWith("…") || snippet.endsWith("…");
+  // One key is JSON only cut out right after another value. Alone, it may be a sentence that quotes one.
+  if (
+    keys.length < 2 &&
+    !(snippet.startsWith("…") && /(?:["\d}\]]|true|false|null)\s*,\s*[{[]*\s*$/.test(opening))
+  )
+    return snippet;
   const words = [...snippet.matchAll(CARD_WORDS)].map((match) => match[1]!.trim()).filter(Boolean);
   // Without words it may be other JSON, unless it is cut out of something longer and has only a card's fields.
-  if (!words.length && !(snippet.startsWith("…") && keys.every((key) => CARD_SHAPE.test(key[1]!))))
-    return snippet;
-  const before = opening.replace(/(?:```\s*agent-ui\s*)?[\s{[]*$/, "");
+  if (!words.length && !(cut && keys.every((key) => CARD_SHAPE.test(key[1]!)))) return snippet;
+  const before = opening
+    .replace(/(?:```\s*agent-ui\s*)?[\s{[]*$/, "")
+    // Cut between two values, only their punctuation is left.
+    .replace(/^…(?:true|false|null)?[\s}\],{[]*$/, "");
   // Ending in a quote and a comma, it is the tail of a value, and one without a word is a cut time or number.
   const value = /^(.*)"[\s}\],{[]*$/s.exec(before);
   const lead = value ? (/\p{L}{2}/u.test(value[1]!) ? value[1]! : "") : before;

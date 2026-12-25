@@ -112,9 +112,7 @@ struct ComposerView: View {
       }
   }
   private var inputLineHeight: CGFloat {
-    let _ = dynamicTypeSize
-    let line = UIFont.preferredFont(forTextStyle: .body).lineHeight
-    return ComposerTextView.fittedHeight(fitted: 0, line: line, maximumLines: 1)
+    ComposerTextView.fittedHeight(fitted: 0, line: ComposerTextView.font(at: dynamicTypeSize).lineHeight, maximumLines: 1)
   }
   private var card: some View {
     VStack(alignment: .leading, spacing: 6) {

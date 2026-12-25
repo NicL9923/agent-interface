@@ -90,11 +90,16 @@ struct ComposerTextView: UIViewRepresentable {
   var onPasteLongText: (String) -> Void = { _ in }
   var maximumLines = 6
 
+  /// The message's font at SwiftUI's own text size. A font that adjusts itself changes only after SwiftUI has
+  /// measured the box, which then keeps the height of the old size.
+  static func font(at size: DynamicTypeSize) -> UIFont {
+    .preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size)))
+  }
+
   func makeUIView(context: Context) -> ComposerUITextView {
     let view = ComposerUITextView()
     view.delegate = context.coordinator
-    view.font = .preferredFont(forTextStyle: .body)
-    view.adjustsFontForContentSizeCategory = true
+    view.font = Self.font(at: context.environment.dynamicTypeSize)
     view.backgroundColor = .clear
     view.textContainerInset = Self.contentInsets
     view.textContainer.lineFragmentPadding = 0
@@ -108,6 +113,8 @@ struct ComposerTextView: UIViewRepresentable {
   }
   func updateUIView(_ view: ComposerUITextView, context: Context) {
     context.coordinator.parent = self
+    let font = Self.font(at: context.environment.dynamicTypeSize)
+    if view.font != font { view.font = font }
     // Replacing the text mid-composition would drop the characters being composed.
     if view.text != text && view.markedTextRange == nil { view.text = text }
     if view.isEditable != editable { view.isEditable = editable }
