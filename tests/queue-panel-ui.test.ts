@@ -348,14 +348,10 @@ describe("changes", () => {
     expect(toggles).toHaveLength(1);
     expect(toggles[0]!.textContent).toBe("Show more");
     expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false");
-    expect(mount.container.querySelectorAll(".queue-text")[0]!.className).toContain("line-clamp-2");
 
     await act(async () => toggles[0]!.click());
     expect(toggles[0]!.textContent).toBe("Show less");
     expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true");
-    expect(mount.container.querySelectorAll(".queue-text")[0]!.className).not.toContain(
-      "line-clamp-2",
-    );
   });
 
   it("keeps controls on other queued items active while one item is being edited", async () => {

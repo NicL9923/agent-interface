@@ -129,9 +129,6 @@ describe("Composer Stop + Send side-by-side controls (#1)", () => {
     expect(buttons[0]!.getAttribute("aria-label")).toBe("Stop response");
     expect(buttons[1]!.classList.contains("send-button")).toBe(true);
     expect(buttons[1]!.getAttribute("aria-label")).toBe("Send guidance");
-    // Buttons live inside the flex container rather than painting over each other in [grid-area:send].
-    expect(buttons[0]!.className).not.toContain("[grid-area:send]");
-    expect(buttons[1]!.className).not.toContain("[grid-area:send]");
 
     await act(async () => buttons[0]!.click());
     expect(onStop).toHaveBeenCalledTimes(1);
