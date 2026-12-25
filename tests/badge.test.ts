@@ -149,3 +149,83 @@ it("sends the badge with every push and with the read-elsewhere clear", async ()
     store.close();
   }
 });
+
+it("sends a read-elsewhere clear or badge only to a phone its reader still holds", async () => {
+  const store = people();
+  const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });
+  config.apns = {
+    teamId: "TEAM123456",
+    keyId: "KEY1234567",
+    topic: "test.agentinterface",
+    privateKeyFile: "unused",
+    environment: "sandbox",
+  };
+  const signIn = (user: string, phone: string) => {
+    store.accounts.nativeSession(`${user}-${phone}`, user, Date.now() + 100_000);
+    store.devices.registerNativeDevice(
+      user,
+      `${user}-${phone}`,
+      phone,
+      phone === "alerted" ? "ab".repeat(32) : "cd".repeat(32),
+      "sandbox",
+    );
+  };
+  let handover = () => {};
+  const reached: string[] = [];
+  const worker = new BackgroundWorker(
+    store,
+    fakeRuntime({
+      listBots: async () => {
+        handover();
+        return [botFixture({ lastMessage: { text: "Old", at: at(20) } })];
+      },
+      capabilities: async () => capabilitiesFixture(),
+    }),
+    config,
+    undefined,
+    async () => {},
+    undefined,
+    undefined,
+    async (device) => {
+      reached.push(`clear ${device.deviceId}`);
+    },
+    undefined,
+    async (device) => {
+      reached.push(`badge ${device.deviceId}`);
+    },
+  );
+  const read = async (id: string) => {
+    reached.length = 0;
+    store.notifications.queueNotification(id, "one", {
+      botId: "shared",
+      kind: "completed",
+      tag: id,
+    });
+    const row = store.notifications.outbox().find((item) => JSON.parse(item.payload).tag === id)!;
+    for (const endpoint of [
+      `apns:sandbox:${"ab".repeat(32)}`,
+      `skipped:apns:sandbox:${"cd".repeat(32)}`,
+    ])
+      store.notifications.markDelivered(row.id, endpoint);
+    store.notifications.finishDelivery(row.id);
+    store.notifications.chatPresence("one", "shared", "desk", "left");
+    await worker.tick();
+    return reached.toSorted();
+  };
+  try {
+    for (const phone of ["alerted", "quiet"]) signIn("one", phone);
+    expect(await read("kept")).toEqual(["badge quiet", "clear alerted"]);
+    // Member two takes both phones while the assistants are being read.
+    handover = () => {
+      handover = () => {};
+      for (const phone of ["alerted", "quiet"]) {
+        store.accounts.deleteNativeSession(`one-${phone}`);
+        signIn("two", phone);
+      }
+    };
+    expect(await read("moved")).toEqual([]);
+  } finally {
+    await worker.stop();
+    store.close();
+  }
+});
