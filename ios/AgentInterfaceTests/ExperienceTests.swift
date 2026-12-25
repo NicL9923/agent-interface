@@ -153,7 +153,7 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(failed.pendingSave, pending)
   }
 
-  /// The cases of tests/web-guards-ui.test.ts and tests/experience-ui.test.ts: what the drivers send is
+  /// The cases of tests/attention-card-ui.test.ts and tests/today-panel-ui.test.ts: what the drivers send is
   /// the questions joined, and Today names the request by what is asked.
   func testHomeSaysWhyAnAssistantStopped() throws {
     func page(_ state: String, detail: String = "", attention: String = "[]", confirmations: String = "[]") throws -> Conversation {
