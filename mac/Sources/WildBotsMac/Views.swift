@@ -117,6 +117,10 @@ struct LinkView: View {
         } footer: {
           Text("Unlinking ends the connection and deletes this Mac's credential. Revoke it in WildBots Settings > Macs to remove it from the list there.")
         }
+      } else if model.isLinked {
+        Section("This Mac") {
+          LabeledContent("Status", value: ActivityText.status(model.status, linked: true))
+        }
       } else {
         Section {
           TextField("Household address", text: $model.serverText, prompt: Text("https://agentui.example.com"))

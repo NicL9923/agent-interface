@@ -28,6 +28,7 @@ enum Defaults {
   var linking = false
   var error: String?
   private(set) var credential: DeviceCredential?
+  private(set) var credentialPending = false
   private(set) var status: LinkStatus = .unlinked(reason: nil)
 
   // Policy
@@ -105,7 +106,13 @@ enum Defaults {
       onRevoked: { Task { @MainActor in AppModel.shared?.revoked() } },
       onAssistants: { list in Task { @MainActor in AppModel.shared?.assistantsListed(list) } },
       onLatestVersion: { version in Task { @MainActor in AppModel.shared?.latestVersion = version } })
-    credential = credentials.load()
+    do {
+      credential = try credentials.load()
+    } catch {
+      credential = nil
+      credentialPending = true
+      status = .retrying(at: Date(), reason: "This Mac's link could not be read from the Keychain.")
+    }
     activity = activityLog.entries
     rebuildSnapshot()
   }
@@ -129,7 +136,7 @@ enum Defaults {
     watcher.onTick = { [weak self] in self?.tick() }
     watcher.start()
     if notifyUnattended { Notifier.requestPermission() }
-    if credential != nil { Task { await link.start() } }
+    if isLinked { Task { await link.start() } }
     updateAwake()
   }
 
@@ -166,7 +173,7 @@ enum Defaults {
 
   // MARK: Linking
 
-  var isLinked: Bool { credential != nil }
+  var isLinked: Bool { credential != nil || credentialPending }
 
   func linkThisMac() async {
     error = nil
@@ -196,6 +203,7 @@ enum Defaults {
         server: server.absoluteString, deviceId: enrollment.deviceId, credential: enrollment.credential, name: enrollment.name)
       try credentials.save(saved)
       credential = saved
+      credentialPending = false
       try? journal.discardUnacknowledged()
       updatePolicy { $0.knownAssistants = assistants }
       dispatcher.openAdmission()
@@ -226,6 +234,7 @@ enum Defaults {
     }
     credentials.delete()
     credential = nil
+    credentialPending = false
     status = .unlinked(reason: nil)
     updateAwake()
   }
@@ -244,11 +253,23 @@ enum Defaults {
 
   private func statusChanged(_ status: LinkStatus) {
     self.status = status
+    switch status {
+    case .connecting, .linked:
+      if credential == nil, let loaded = try? credentials.load() {
+        credential = loaded
+        credentialPending = false
+      }
+    case .unlinked:
+      credentialPending = false
+    default:
+      break
+    }
     updateAwake()
   }
 
   private func revoked() {
     credential = nil
+    credentialPending = false
     Notifier.unlinked("This Mac was unlinked from WildBots. Assistants can no longer use it.")
     updateAwake()
   }

@@ -163,8 +163,21 @@ final class HangingFirstConnector: LinkConnector, @unchecked Sendable {
 final class MemoryCredentials: CredentialStore, @unchecked Sendable {
   private let lock = NSLock()
   private var value: DeviceCredential?
-  init(_ value: DeviceCredential?) { self.value = value }
-  func load() -> DeviceCredential? { lock.withLock { value } }
+  private var loadFailuresRemaining = 0
+  init(_ value: DeviceCredential?, failLoads: Int = 0) {
+    self.value = value
+    self.loadFailuresRemaining = failLoads
+  }
+  func load() throws -> DeviceCredential? {
+    try lock.withLock {
+      if loadFailuresRemaining > 0 {
+        loadFailuresRemaining -= 1
+        throw HouseholdError(message: "Keychain locked", status: 0)
+      }
+      return value
+    }
+  }
+  func setFailLoads(_ count: Int) { lock.withLock { loadFailuresRemaining = count } }
   func save(_ credential: DeviceCredential) throws { lock.withLock { value = credential } }
   func delete() { lock.withLock { value = nil } }
 }
@@ -437,7 +450,7 @@ final class LinkClientTests: XCTestCase {
         connector.sockets[0].serverClose(LinkCloseCode.unauthorized)
       }
       try await waitUntil { self.statuses.revocations == 1 }
-      XCTAssertNil(credentials.load(), ending)
+      XCTAssertNil(try credentials.load(), ending)
       XCTAssertEqual(statuses.last, .unlinked(reason: "This Mac was unlinked from WildBots."), ending)
       try await Task.sleep(nanoseconds: 100_000_000)
       XCTAssertEqual(connector.sockets.count, 1, "\(ending): reconnected after revocation")
@@ -463,7 +476,7 @@ final class LinkClientTests: XCTestCase {
       }
       guard case .stopped(let message) = statuses.last else { return XCTFail("\(code) did not stop") }
       XCTAssertTrue(message.contains(reason), message)
-      XCTAssertNotNil(credentials.load())
+      XCTAssertNotNil(try credentials.load())
       try await Task.sleep(nanoseconds: 100_000_000)
       XCTAssertEqual(connector.sockets.count, 1)
     }
@@ -476,7 +489,7 @@ final class LinkClientTests: XCTestCase {
     try await waitUntil { connector.sockets.count == 1 }
     connector.sockets[0].serverClose(LinkCloseCode.unavailable)
     try await waitUntil { connector.sockets.count == 2 }
-    XCTAssertNotNil(credentials.load())
+    XCTAssertNotNil(try credentials.load())
     await link.stop()
   }
 
@@ -665,6 +678,50 @@ final class LinkClientTests: XCTestCase {
     await link.start()
     try await waitUntil { self.statuses.last == .unlinked(reason: nil) }
     XCTAssertTrue(connector.authorizations.isEmpty)
+  }
+
+  func testKeychainLoadErrorRetriesAndEventuallyLinksWithoutRevoking() async throws {
+    credentials = MemoryCredentials(
+      DeviceCredential(server: "https://agentui.example", deviceId: "mac_1", credential: "secret", name: "Test Mac"),
+      failLoads: 2)
+    let connector = FakeConnector()
+    let link = try client(connector)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    connector.sockets[0].push(#"{"type":"welcome","protocol":1}"#)
+    try await waitUntil { self.statuses.last == .linked }
+    XCTAssertEqual(statuses.revocations, 0)
+    XCTAssertNotNil(try credentials.load())
+    await link.stop()
+  }
+
+  func testKeychainLoadErrorDuringOfflineDeliveryKeepsResultUnacknowledged() async throws {
+    let shots = HeldScreenshots()
+    let connector = FakeConnector()
+    let link = try client(connector, screenshots: shots)
+    await link.start()
+    try await waitUntil { connector.sockets.count == 1 }
+    let first = connector.sockets[0]
+    first.push(#"{"type":"welcome","protocol":1}"#)
+    try await waitUntil { self.statuses.last == .linked }
+    first.push(Self.screenshotInvoke)
+    try await waitUntil { shots.count == 1 }
+    credentials.setFailLoads(10)
+    first.serverClose(1006)
+    try await waitUntil {
+      if case .retrying(_, let reason) = self.statuses.last {
+        return reason.contains("Keychain")
+      }
+      return false
+    }
+    shots.release()
+    try await Task.sleep(nanoseconds: 100_000_000)
+    XCTAssertEqual(journal.unacknowledged().map(\.id), ["s1"])
+    credentials.setFailLoads(0)
+    await link.nudge()
+    try await waitUntil { connector.sockets.count == 2 && connector.sockets[1].sent.count == 2 }
+    XCTAssertEqual(connector.sockets[1].sent[1]["id"], "s1")
+    await link.stop()
   }
 
   func testBackoffDoublesFromOneSecondUpToSixty() {

@@ -229,13 +229,20 @@ public struct KeychainCredentialStore: CredentialStore {
     [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service, kSecAttrAccount as String: account]
   }
 
-  public func load() -> DeviceCredential? {
+  public func load() throws -> DeviceCredential? {
     var query = self.query
     query[kSecReturnData as String] = true
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     var item: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
-    return try? JSONDecoder().decode(DeviceCredential.self, from: data)
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess else {
+      throw HouseholdError(message: "This Mac's link could not be read from the Keychain (\(status)).", status: 0)
+    }
+    guard let data = item as? Data, let credential = try? JSONDecoder().decode(DeviceCredential.self, from: data) else {
+      throw HouseholdError(message: "This Mac's link in the Keychain could not be read.", status: 0)
+    }
+    return credential
   }
 
   public func save(_ credential: DeviceCredential) throws {
