@@ -89,14 +89,14 @@ import XCTest
     XCTAssertFalse(app.descendants(matching: .any)["homeSync"].exists, "Home says nothing is lost")
   }
 
-  /// Review finding 5: the chat whose reads failed stayed selected, so its loss disabled a healthy group
-  /// room's Send and made Settings say the server was reconnecting.
+  /// A selected chat whose reads fail says nothing about the household: a healthy group room keeps Send, and
+  /// Settings does not say the server is reconnecting.
   func testOneChatsFailedReadsLeaveGroupChatsAndSettingsLive() throws {
     let (app, lostAt) = launch("chat", ["GROUP"])
     _ = openChat(app, before: lostAt)
     XCTAssertTrue(app.staticTexts["Can't refresh this chat"].waitForExistence(timeout: 30), app.debugDescription)
     app.navigationBars.buttons.firstMatch.tapWhenReady()
-    // Round 2, finding 5: home's New group chat and a room's settings read the household too.
+    // Home's New group chat and a room's settings read the household, not the chat.
     app.buttons["newMenu"].tapWhenReady(timeout: 15)
     let newGroup = app.buttons["newGroup"]
     XCTAssertTrue(newGroup.waitForExistence(timeout: 5), app.debugDescription)
@@ -119,8 +119,8 @@ import XCTest
     app.buttons["Cancel"].tapWhenReady()
   }
 
-  /// Round 3, finding 4: an assistant's settings need the household, not the open chat. With the chat's reads
-  /// failing, Save was disabled and, once it ran, its tools step was refused after the profile saved.
+  /// An assistant's settings need the household, not the open chat: with the chat's reads failing, Save stays
+  /// enabled and its tools step reaches the server as the profile does.
   func testOneChatsFailedReadsLeaveItsAssistantsSettingsSavable() throws {
     let (app, lostAt) = launch("chat")
     _ = openChat(app, before: lostAt)

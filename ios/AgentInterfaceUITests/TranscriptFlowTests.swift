@@ -434,7 +434,7 @@ import XCTest
           "AGENT_INTERFACE_UI_CHAT_STYLE": style], ready: "Copy code")
       }
     }
-    // Review fixes: a quote in a bubble with a table after it, a scheduled delivery holding a table, and solid
+    // The crowded cases: a quote in a bubble with a table after it, a scheduled delivery holding a table, and solid
     // bubbles with Increase Contrast on and while a message is on its way.
     for theme in ["light", "dark"] {
       try shoot("review-solid-\(theme)", ["AGENT_INTERFACE_UI_BUBBLE_REVIEW": "1", "AGENT_INTERFACE_UI_THEME": theme,
