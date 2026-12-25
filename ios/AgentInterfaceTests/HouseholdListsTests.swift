@@ -96,8 +96,7 @@ import XCTest
     let release = server.hold(path: "/api/lists/g/items/milk")
 
     let first = Task { await model.setChecked(store, milk, true) }
-    let sent = expectation(for: NSPredicate { _, _ in server.requests.contains { $0.httpMethod == "PATCH" } }, evaluatedWith: nil)
-    await fulfillment(of: [sent], timeout: 10)
+    try await until { server.requests.contains { $0.httpMethod == "PATCH" } }
     await model.setChecked(store, milk, false)
     XCTAssertEqual(model.saving["milk"], false, "The box shows the last choice")
     release()

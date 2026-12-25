@@ -198,7 +198,7 @@ import CryptoKit
         try await server.waitForHeld(path)
         value.updateDraft(Draft(text: "A", attachments: []))
         // Timer: the revert's typing pause passes while the older save is still held.
-        try await Task.sleep(for: AppStore.draftSaveDelay + .milliseconds(200))
+        try await Task.sleep(for: value.draftSaveDelay + .milliseconds(200))
         server.release(path)
         try await until { server.draftRecord()?["text"] as? String == "A" && value.draft.dirty == false }
         await value.refreshConversation()
@@ -324,7 +324,7 @@ import CryptoKit
         try await server.waitForHeld(path)
         value.updateDraft(Draft(text: "AB", attachments: []))
         // Timer: the AB edit's typing pause passes while the first save is still held.
-        try await Task.sleep(for: AppStore.draftSaveDelay + .milliseconds(100))
+        try await Task.sleep(for: value.draftSaveDelay + .milliseconds(100))
         await value.select("other")
         try await until { server.draftSaves().contains { $0.text == "AB" } }
         server.failHeld(path)
@@ -382,7 +382,7 @@ import CryptoKit
         try await server.waitForHeld(path)
         value.updateDraft(Draft(text: "AB", attachments: []))
         // Timer: the AB edit's typing pause passes while the first save is still held.
-        try await Task.sleep(for: AppStore.draftSaveDelay + .milliseconds(100))
+        try await Task.sleep(for: value.draftSaveDelay + .milliseconds(100))
         server.failHeld(path)
         // Absence check: well inside the 1 s retry backoff, nothing is saved.
         try await Task.sleep(for: .milliseconds(300))

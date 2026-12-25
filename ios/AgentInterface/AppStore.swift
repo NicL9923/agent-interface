@@ -431,6 +431,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var readRetry: Task<Void, Never>?
   /// The wait before a failed conversation read is tried again. Tests substitute one they control.
   @ObservationIgnored var readRetryPause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  /// The typing pause before the open draft saves to the server. Tests shorten it.
+  @ObservationIgnored var draftSaveDelay: Duration = AppStore.defaultDraftSaveDelay
   /// Clears this account's delivered notifications of chats whose assistants left its roster. On a shared
   /// device another member's for the same assistant stay. Tests watch it.
   @ObservationIgnored var removeDeliveredChats: (_ bots: Set<String>, _ account: String) -> Void = { ids, account in

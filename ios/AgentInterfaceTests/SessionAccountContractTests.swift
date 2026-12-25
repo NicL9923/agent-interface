@@ -304,7 +304,7 @@ import Foundation
             "conversationReadAsks", "conversationReads", "appliedConversationRead", "conversationRefreshes", "openRequests", "selections", "accountUsageGeneration", "windowGeneration",
             "computerEpoch", "announcements", "preferencesEditEpoch", "queueNotices",
             // The device's: where the server is and whether it has been unlocked since it restarted.
-            "awaitingUnlock", "serverAddress", "signInAccess"]
+            "awaitingUnlock", "serverAddress", "signInAccess", "draftSaveDelay"]
         let mine = Self.storedState(value), theirs = Self.storedState(fresh)
         let left = mine.keys.filter { !kept.contains($0) && mine[$0] != theirs[$0] }.sorted()
         XCTAssertEqual(left, [], left.map { "\($0): \(mine[$0] ?? "") instead of \(theirs[$0] ?? "")" }.joined(separator: "; "))
@@ -329,7 +329,7 @@ import Foundation
         conversationRefreshedAt conversationRefreshes
         conversationRefreshing conversationRequest conversationScreens date deletedBotId
         desktopCleanup desktopCleanupWait deviceNotifications deviceOffline dismissedPolls draft draftBackgroundTask
-        draftPersistTask draftReady draftRetryAt draftRevisions draftSaveFailures draftSavesInFlight draftSeqs draftTask
+        draftPersistTask draftReady draftRetryAt draftRevisions draftSaveDelay draftSaveFailures draftSavesInFlight draftSeqs draftTask
         earlierFileCache earlierFilesFailure earlyAdditions echoDeadline echoTimer echoes error eventBotId eventTask
         everConnected failures fileTask focus focusedMessage generation groupCatalog groupLoadId groupNoticeScope
         haptic hapticCount heldTurn historyStarts homeRequest host inferenceSettingsCache inferenceSettingsInflight interruptionReviewed keyboardCommand knownBots
