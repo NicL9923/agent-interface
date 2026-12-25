@@ -293,7 +293,7 @@ struct DiscoveryView: View {
             ForEach([7, 30, 90], id: \.self) { days in Text("Last \(days) days").tag(days) }
           }.disabled(busy).accessibilityIdentifier("usageTimeframe")
           ForEach(overview?.usage ?? [],id:\.botId) { usage in
-            VStack(alignment:.leading,spacing:4) { Text(name(usage.botId)).font(.headline);Text("\(usage.sessions) sessions · \(usage.inputTokens.formatted()) input / \(usage.cachedInputTokens.map { $0 > 0 ? "\($0.formatted()) cached / " : "" } ?? "")\(usage.outputTokens.formatted()) output tokens");Text("Reported cost: \(cost(usage.actualCost))\(usage.partial && usage.actualCost != nil ? " (partial)" : "") · Estimate: \(cost(usage.estimatedCost))") }.font(.footnote)
+            VStack(alignment:.leading,spacing:4) { Text(name(usage.botId)).font(.headline);Text("\(usage.sessions) \(usage.sessions == 1 ? "session" : "sessions") · \(usage.inputTokens.formatted()) input / \(usage.cachedInputTokens.map { $0 > 0 ? "\($0.formatted()) cached / " : "" } ?? "")\(usage.outputTokens.formatted()) output tokens");Text("Reported cost: \(cost(usage.actualCost))\(usage.partial && usage.actualCost != nil ? " (partial)" : "") · Estimate: \(cost(usage.estimatedCost))") }.font(.footnote)
           }
           if let overview, !overview.unavailableBots.isEmpty { Text("Usage unavailable for \(overview.unavailableBots.count) assistant(s).") }
           UsageBySourceRows(rows: overview?.usage ?? [])

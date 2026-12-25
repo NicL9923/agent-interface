@@ -337,6 +337,9 @@ import XCTest
   }
 
   func testReconnectsBackOffThenStopForAManualReconnect() {
+    XCTAssertTrue(DesktopLink.placeholder(.reconnecting, available: true) == ("Reconnecting desktop", true))
+    XCTAssertTrue(DesktopLink.placeholder(.reconnecting, available: false) == ("Desktop unavailable", false),
+      "A desktop that is not configured never says it is on its way")
     XCTAssertEqual((0..<6).map { DesktopLink.retryDelay(attempt: $0) }, [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(8), nil])
   }
 

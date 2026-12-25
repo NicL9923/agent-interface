@@ -133,14 +133,10 @@ struct WatchHomeView: View {
         Text(preview).font(.caption2).foregroundStyle(.secondary).lineLimit(2).privacySensitive()
       }
       if assistant.needsAttention {
-        HStack(spacing: 6) {
-          Button { session.review(assistant) } label: { Text("Review").foregroundStyle(.black) }
-            .buttonStyle(.borderedProminent)
-            .tint(.teal)
-          if assistant.declinable != nil {
-            Button(role: .destructive) { declining = assistant } label: { Text("Decline").foregroundStyle(.white) }
-              .buttonStyle(.bordered)
-          }
+        // Side by side while both words fit.
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 6) { reviewButtons(assistant) }
+          VStack(spacing: 6) { reviewButtons(assistant) }
         }
         .font(.caption2)
       } else if assistant.isWorking, let runId = assistant.runId, !runId.isEmpty {
@@ -154,6 +150,16 @@ struct WatchHomeView: View {
       }
     }
     .padding(.vertical, 2)
+  }
+
+  @ViewBuilder private func reviewButtons(_ assistant: WidgetSnapshot.Assistant) -> some View {
+    Button { session.review(assistant) } label: { Text("Review").foregroundStyle(.black) }
+      .buttonStyle(.borderedProminent)
+      .tint(.teal)
+    if assistant.declinable != nil {
+      Button(role: .destructive) { declining = assistant } label: { Text("Decline").foregroundStyle(.white) }
+        .buttonStyle(.bordered)
+    }
   }
 
   @ViewBuilder private func status(_ assistant: WidgetSnapshot.Assistant) -> some View {

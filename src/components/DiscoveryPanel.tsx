@@ -1045,7 +1045,8 @@ function Usage({
           >
             <strong>{name(row.botId)}</strong>
             <p>
-              {row.sessions} sessions · {row.inputTokens.toLocaleString()} input /{" "}
+              {row.sessions} {row.sessions === 1 ? "session" : "sessions"} ·{" "}
+              {row.inputTokens.toLocaleString()} input /{" "}
               {!!row.cachedInputTokens && `${row.cachedInputTokens.toLocaleString()} cached / `}
               {row.outputTokens.toLocaleString()} output tokens
             </p>
