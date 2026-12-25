@@ -1553,7 +1553,10 @@ class InlineParser {
       if (!image) {
         opener = this.brackets;
         while (opener) {
-          if (!opener.image) opener.active = false;
+          if (!opener.image) {
+            if (!opener.active) break;
+            opener.active = false;
+          }
           opener = opener.previous;
         }
       }
