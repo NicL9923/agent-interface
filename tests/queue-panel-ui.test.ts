@@ -434,6 +434,103 @@ describe("changes", () => {
     await advance(0);
     expect(mount.container.querySelector(".queue-clear-all")).toBeNull();
   });
+
+  it("keeps an unsaved edit when its message starts and lets the person move it to the message box or discard it", async () => {
+    const moved: QueuedMessage[] = [];
+    queue = [item("a", "Original question")];
+    await render({ onMoveToDraft: (entry) => moved.push(entry), canMoveToDraft: true });
+    await advance(0);
+
+    await press("Edit queued message 1");
+    const field = mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea")!;
+    await typeInto(field, "Rewritten follow-up");
+
+    // The queued item starts and leaves the queue while being edited.
+    queue = [];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+
+    expect(mount.container.textContent).toContain(
+      "That message already started. Your edit was not sent.",
+    );
+    expect(mount.container.textContent).toContain("Rewritten follow-up");
+
+    await act(async () => button("Move to message box").click());
+    expect(moved).toEqual([{ id: "a", text: "Rewritten follow-up" }]);
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+
+    // Also verify Discard drops the recovered edit cleanly.
+    queue = [item("b", "Second message")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    await press("Edit queued message 1");
+    await typeInto(
+      mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea")!,
+      "Temporary rewrite",
+    );
+    queue = [];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    expect(mount.container.textContent).toContain("Temporary rewrite");
+    await act(async () => button("Discard").click());
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+  });
+
+  it("closes an unchanged edit quietly when its message starts", async () => {
+    queue = [item("a", "Original question")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+
+    await press("Edit queued message 1");
+    queue = [];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+
+    expect(mount.container.textContent).not.toContain("Your edit was not sent");
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+  });
+
+  it("still announces cancellation and shows errors when the last queued item leaves", async () => {
+    queue = [item("a")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({ body: { items: [] } });
+    await press("Cancel queued message 1");
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+    expect(mount.container.querySelector('[role="status"]')?.textContent).toBe(
+      "Cancelled the message.",
+    );
+
+    // A 409 on the last item still shows the error after the queue empties.
+    queue = [item("b")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    routes["DELETE /api/bots/ranch/queue/b"] = () => ({
+      status: 409,
+      body: { error: "Queue item is running." },
+    });
+    queue = [];
+    await press("Cancel queued message 1");
+    await advance(0);
+    expect(mount.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "That message already started",
+    );
+  });
 });
 
 describe("a paused queue", () => {

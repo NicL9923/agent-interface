@@ -122,4 +122,20 @@ import XCTest
     XCTAssertEqual(MessageQueueRules.sendLabel(active: true, alreadyNext: true), "Next up")
   }
 
+  func testReconcileEditPreservesDirtyEditWhenItemLeavesQueue() {
+    let dirty = QueuedEditState(id: "a", original: "Original", draft: "Rewritten")
+    let kept = MessageQueueRules.reconcileEdit(dirty, items: [QueuedMessage(id: "a", text: "Original")])
+    XCTAssertEqual(kept.editing, dirty)
+    XCTAssertNil(kept.unsaved)
+
+    let lost = MessageQueueRules.reconcileEdit(dirty, items: [])
+    XCTAssertNil(lost.editing)
+    XCTAssertEqual(lost.unsaved, dirty)
+
+    let clean = QueuedEditState(id: "a", original: "Original", draft: "Original")
+    let closed = MessageQueueRules.reconcileEdit(clean, items: [])
+    XCTAssertNil(closed.editing)
+    XCTAssertNil(closed.unsaved)
+  }
+
 }
