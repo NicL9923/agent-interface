@@ -3,14 +3,14 @@ import UIKit
 
 extension Color {
   init(hex: String) {
-    let (r, g, b) = AvatarMotion.rgb(hex) ?? (0x10, 0x84, 0xFE)
+    let (r, g, b) = ColorMath.parseHex(hex, requireHash: false) ?? (0x10, 0x84, 0xFE)
     self.init(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
   }
   /// A color that follows the system light or dark appearance.
   static func adaptive(light: String, dark: String) -> Color {
     Color(
       uiColor: UIColor { traits in
-        let (r, g, b) = AvatarMotion.rgb(traits.userInterfaceStyle == .dark ? dark : light) ?? (0, 0, 0)
+        let (r, g, b) = ColorMath.parseHex(traits.userInterfaceStyle == .dark ? dark : light, requireHash: false) ?? (0, 0, 0)
         return UIColor(
           red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
       })
@@ -831,21 +831,14 @@ enum AvatarMotion {
   }
 
   static func rgb(_ color: String) -> (Int, Int, Int)? {
-    var hex = color.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-    if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
-    guard hex.count == 6, let value = Int(hex, radix: 16) else { return nil }
-    return ((value >> 16) & 255, (value >> 8) & 255, value & 255)
+    ColorMath.parseHex(color, requireHash: false)
   }
   static func luminance(_ color: String) -> Double? {
-    guard let value = rgb(color) else { return nil }
-    let (r, g, b) = value
-    func channel(_ value: Int) -> Double {
-      let c = Double(value) / 255
-      return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-    }
-    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    ColorMath.relativeLuminance(color, requireHash: false)
   }
-  static func contrast(_ a: Double, _ b: Double) -> Double { (max(a, b) + 0.05) / (min(a, b) + 0.05) }
+  static func contrast(_ a: Double, _ b: Double) -> Double {
+    ColorMath.contrast(a, b)
+  }
   /// Readable eye color for any body color, including custom picks. Eyes are cream cutouts while
   /// cream holds at least 2:1 against the body, which every palette color does; otherwise the
   /// stronger of cream and dark ink wins.
