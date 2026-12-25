@@ -340,7 +340,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     (id) => {
       gone(id);
       setBotId("");
-      void session.refresh();
+      void session.refreshAfterChange();
     },
     boot?.bots.find((bot) => bot.id === botId)?.sessionId,
   );
@@ -1339,12 +1339,12 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             }}
             editPreferences={editPreferences}
             saveRefusal={saveRefusal}
-            onSaved={() => void session.refresh()}
+            onSaved={() => void session.refreshAfterChange()}
             onCreated={
               panel.fromMain
                 ? setSetupBot
                 : (id) =>
-                    void session.refresh().then((next) => {
+                    void session.refreshAfterChange().then((next) => {
                       if (next?.bots.some((bot) => bot.id === id)) selectBot(id);
                     })
             }
@@ -1490,7 +1490,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                 onClose={() => closePanels("channel-create")}
                 onCreated={(id) => {
                   closePanels("channel-create");
-                  void session.refresh().then((next) => {
+                  void session.refreshAfterChange().then((next) => {
                     if (next?.bots.some((bot) => bot.id === id)) selectBot(id);
                   });
                 }}
