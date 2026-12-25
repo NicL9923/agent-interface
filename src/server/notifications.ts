@@ -680,8 +680,10 @@ export class BackgroundWorker {
       const device = userDevices.find(
         (candidate) => `apns:${candidate.environment}:${candidate.token}` === endpoint,
       );
-      const entry = byDevice.get(endpoint) ?? { device, userId: row.user_id, tags: [], rows: [] };
-      byDevice.set(endpoint, entry);
+      // A phone that changed hands can have rows for both people.
+      const key = `${row.user_id} ${endpoint}`;
+      const entry = byDevice.get(key) ?? { device, userId: row.user_id, tags: [], rows: [] };
+      byDevice.set(key, entry);
       entry.rows.push({ id: row.outbox_id, endpoint: row.endpoint });
       // The device that read the chat already cleared its own notifications.
       if (!skipped && device && device.deviceId !== row.reader) entry.tags.push(row.tag);

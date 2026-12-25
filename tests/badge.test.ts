@@ -194,21 +194,22 @@ it("sends a read-elsewhere clear or badge only to a phone its reader still holds
       reached.push(`badge ${device.deviceId}`);
     },
   );
-  const read = async (id: string) => {
+  const read = async (id: string, users = ["one"]) => {
     reached.length = 0;
-    store.notifications.queueNotification(id, "one", {
-      botId: "shared",
-      kind: "completed",
-      tag: id,
-    });
-    const row = store.notifications.outbox().find((item) => JSON.parse(item.payload).tag === id)!;
-    for (const endpoint of [
-      `apns:sandbox:${"ab".repeat(32)}`,
-      `skipped:apns:sandbox:${"cd".repeat(32)}`,
-    ])
-      store.notifications.markDelivered(row.id, endpoint);
-    store.notifications.finishDelivery(row.id);
-    store.notifications.chatPresence("one", "shared", "desk", "left");
+    for (const user of users) {
+      const tag = `${id}-${user}`;
+      store.notifications.queueNotification(tag, user, { botId: "shared", kind: "completed", tag });
+      const row = store.notifications
+        .outbox()
+        .find((item) => JSON.parse(item.payload).tag === tag)!;
+      for (const endpoint of [
+        `apns:sandbox:${"ab".repeat(32)}`,
+        `skipped:apns:sandbox:${"cd".repeat(32)}`,
+      ])
+        store.notifications.markDelivered(row.id, endpoint);
+      store.notifications.finishDelivery(row.id);
+      store.notifications.chatPresence(user, "shared", "desk", "left");
+    }
     await worker.tick();
     return reached.toSorted();
   };
@@ -224,6 +225,8 @@ it("sends a read-elsewhere clear or badge only to a phone its reader still holds
       }
     };
     expect(await read("moved")).toEqual([]);
+    // What is left from member one does not stand in the way of member two's own.
+    expect(await read("both", ["one", "two"])).toEqual(["badge quiet", "clear alerted"]);
   } finally {
     await worker.stop();
     store.close();
