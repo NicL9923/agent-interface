@@ -488,13 +488,11 @@ extension AppStore {
     return true
   }
   /// Leaves the signed-in account for another member's: drops its offline copy and the conversations the
-  /// notification extension fetched for it, keeps the open draft on this device under that account's name, hands the server a new client signed in with `nextToken`,
+  /// notification extension fetched for it, keeps its drafts in both windows on this device under that account's name, hands the server a new client signed in with `nextToken`,
   /// then clears what the account owns.
   func leaveAccount(nextToken: String?) {
-    let leavingScope = scope
     clearOfflineLibrary()
     clearNotificationPrefetch()
-    SecondaryChatModel.clearAll(forScope: leavingScope)
     persistDraft()
     replaceClient(token: nextToken)
     resetAccountContent()

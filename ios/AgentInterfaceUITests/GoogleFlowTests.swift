@@ -30,7 +30,11 @@ import XCTest
     let app = XCUIApplication.fixture(home: true)
     app.openSettingsFromProfileMenu()
     app.revealInSettings("integrations").tapWhenReady()
-    XCTAssertTrue(app.staticTexts["0 connected"].waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertTrue(app.buttons["google.setup"].waitForExistence(timeout: 10), app.debugDescription)
+    // The list sits under the Google section, below the first screen, and a row off screen does not exist yet.
+    let summary = app.staticTexts["0 connected"]
+    for _ in 0..<8 where !summary.exists { app.swipeUp() }
+    XCTAssertTrue(summary.waitForExistence(timeout: 5), app.debugDescription)
 
     for id in ["integration.connect.workspace", "integration.disconnect.workspace"] {
       let button = app.buttons[id]

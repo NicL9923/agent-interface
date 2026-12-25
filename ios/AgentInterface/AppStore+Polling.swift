@@ -203,7 +203,9 @@ extension AppStore {
   /// The wait the loop takes after the pass that just ended, from the state that pass left.
   var nextPollDelay: Duration {
     if failures > 0 { return Self.pollDelay(failures: failures, idle: false, nextDue: nil) }
-    if unwellBootstrapCount > 0, !appUnavailable, !deviceOffline, !sessionExpired,
+    // A connected runtime can still answer for the open chat, which nothing else follows without its stream.
+    let chatNeedsReads = bootstrap?.connection.connected == true && followedBotId.map { !streamingChanges(of: $0) } == true
+    if unwellBootstrapCount > 0, !chatNeedsReads, !appUnavailable, !deviceOffline, !sessionExpired,
       backgroundRenewalTask == nil, pendings.isEmpty, !uploads.uploading,
       !uploads.items.contains(where: { $0.status == .queued }),
       !signInNeedsPassSoon,

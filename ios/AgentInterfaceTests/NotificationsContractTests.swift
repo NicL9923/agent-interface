@@ -214,6 +214,11 @@ import Foundation
         currentTime = currentTime.addingTimeInterval(NotificationController.registrationRefreshAge)
         await controller.synchronize()
         XCTAssertEqual(notifications.devicePuts(server), 3)
+
+        // The same member signs in again. The server tied the registration to the sign-in that ended, so it is sent again.
+        value.replaceClient(token: "second-sign-in")
+        await controller.synchronize()
+        XCTAssertEqual(notifications.devicePuts(server), 4)
     }
     func testTurningOffDuringAnInFlightRegistrationEndsUnregistered() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }

@@ -1295,13 +1295,15 @@ import os
     XCTAssertEqual(afterDiscard.draft, "Never arrived")
     XCTAssertNil(afterDiscard.pending)
 
-    // Account change clears all secondary keys for the previous scope.
+    // Another member's sign-in keeps the draft on this device under this member's name, as the main window's is.
     afterCrash.draft = "Another note"
     afterCrash.flushDraftSave()
-    XCTAssertNotNil(UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")))
+    let key = SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")
+    let kept = try XCTUnwrap(UserDefaults.standard.data(forKey: key))
     store.leaveAccount(nextToken: "tok2")
-    XCTAssertNil(UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")))
-    // The window closes after that, and must not write the draft back.
+    XCTAssertEqual(UserDefaults.standard.data(forKey: key), kept)
+    // Signing out clears it. The window closes after that, and must not write the draft back.
+    SecondaryChatModel.clearAll(forScope: scope)
     XCTAssertEqual(afterCrash.draft, "Another note")
     afterCrash.flushDraftSave()
     XCTAssertNil(UserDefaults.standard.data(forKey: SecondaryChatModel.storageKey(scope: scope, botId: "kitchen")))
@@ -1723,6 +1725,27 @@ import os
     manager.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
     await manager.reconcile(routines: [r1], scope: "scope-1")
     XCTAssertEqual(backend.liveIds.count, 1, "Re-enabling routine must reschedule the same occurrence")
+  }
+
+  func testCriticalAlarmFollowsAScheduleThatChangesAndChangesBack() async throws {
+    let defaults = isolatedDefaults()
+    let backend = FakeAlarmBackend()
+    backend.authState = .authorized
+    backend.nextAuthResult = .authorized
+    let manager = CriticalAlarmManager(backend: backend, defaults: defaults)
+    _ = await manager.setEnabled(true, for: "scope-1")
+    manager.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
+    let first = Date().addingTimeInterval(600), second = Date().addingTimeInterval(1_200)
+    for next in [first, second, first] {
+      var routine = Routine.empty(botId: "kitchen").with(id: "rt-1", name: "Daily check")
+      routine.enabled = true
+      routine.nextRunAt = ServerDate.string(next)
+      // Each change arrives after a relaunch, which reads the kept keys back.
+      let relaunched = CriticalAlarmManager(backend: backend, defaults: defaults)
+      await relaunched.reconcile(routines: [routine], scope: "scope-1")
+      let live = backend.scheduled.filter { backend.liveIds.contains($0.id) }
+      XCTAssertEqual(live.map { $0.fireDate.map(ServerDate.string) }, [ServerDate.string(next)])
+    }
   }
 
   func testCriticalAlarmsPersistDedupAcrossRelaunchAndKeepSeparateFailureAndNextRunAlarms() async throws {

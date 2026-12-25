@@ -117,7 +117,7 @@ import SwiftUI
   @ObservationIgnored private var targetPrompt: Message?
   @ObservationIgnored private var botId = ""
   @ObservationIgnored private var generation = 0
-  @ObservationIgnored private var pendingRequest: (replyId: String, requestId: String)?
+  @ObservationIgnored private var pendingRequest: (replyId: String, requestId: String, uncertain: Bool)?
 
   func update(botId: String, conversation: Conversation?, connected: Bool, blocked: Bool) {
     if self.botId != botId {
@@ -155,6 +155,7 @@ import SwiftUI
     var text: String
     var attachments: [FileRef]
     var reviewedInterruption: Bool?
+    var reviewedUncertain: Bool?
   }
 
   func run(replyId: String, store: AppStore?, connected: Bool) {
@@ -163,21 +164,26 @@ import SwiftUI
       currentBotId == botId, connected, store.connected, store.supports(.chat) else { return }
     let run = generation
     let scope = store.scope
-    let requestId =
-      pendingRequest?.replyId == replyId ? pendingRequest!.requestId : UUID().uuidString.lowercased()
-    pendingRequest = (replyId, requestId)
+    let earlier = pendingRequest?.replyId == replyId ? pendingRequest : nil
+    let requestId = earlier?.requestId ?? UUID().uuidString.lowercased()
+    // Without this the server answers a repeated ID with the same uncertain receipt and never looks further.
+    // With it, the server asks the assistant first and sends the prompt only if it never arrived.
+    let reviewed = earlier?.uncertain == true
+    pendingRequest = (replyId, requestId, reviewed)
     let clearPending = { [weak self] in
       if self?.pendingRequest?.requestId == requestId { self?.pendingRequest = nil }
     }
     busy = true
     let body = RegenerateRequest(requestId: requestId, text: prompt.text,
-      attachments: prompt.files ?? [], reviewedInterruption: store.interruptionReviewed ? true : nil)
+      attachments: prompt.files ?? [], reviewedInterruption: store.interruptionReviewed ? true : nil,
+      reviewedUncertain: reviewed ? true : nil)
     Task {
       defer { if generation == run { busy = false } }
       do {
         let receipt: Receipt = try await api.write("/bots/\(APIClient.component(currentBotId))/messages", body)
         guard generation == run, store.scope == scope else { return }
         if receipt.status == "uncertain" {
+          if pendingRequest?.requestId == requestId { pendingRequest?.uncertain = true }
           store.buzz(.failed)
           store.report(
             APIError(

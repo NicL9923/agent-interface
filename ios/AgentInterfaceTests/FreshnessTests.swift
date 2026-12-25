@@ -15,23 +15,23 @@ import XCTest
       set { lock.withLock { table[path] = newValue } }
     }
   }
-  private static func json(_ object: Any) -> String {
+  nonisolated private static func json(_ object: Any) -> String {
     String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
   }
-  private static func bot(unread: Bool?, at: String?) -> [String: Any] {
+  nonisolated private static func bot(unread: Bool?, at: String?) -> [String: Any] {
     var bot: [String: Any] = ["id": "bot", "name": "Bot", "model": "test", "shared": true, "activity": "idle"]
     if let unread { bot["unread"] = unread }
     if let at { bot["lastMessage"] = ["text": "Feed the horses", "at": at] }
     return bot
   }
-  private static func bootstrap(user: String = "one", bots: [[String: Any]]) -> String {
+  nonisolated private static func bootstrap(user: String = "one", bots: [[String: Any]]) -> String {
     json([
       "user": ["id": user, "name": user, "email": "\(user)@example.test"], "household": [],
       "preferences": ["presentation": "simple", "theme": "system", "favorites": [], "sections": [], "followBots": []],
       "bots": bots, "capabilities": ["chat": ["supported": true]], "connection": ["connected": true],
     ])
   }
-  private static func conversation(state: String = "idle", reply: String? = nil) -> String {
+  nonisolated private static func conversation(state: String = "idle", reply: String? = nil) -> String {
     var messages: [[String: Any]] = []
     if let reply { messages.append(["id": "s-inflight", "role": "assistant", "text": reply]) }
     return json([
