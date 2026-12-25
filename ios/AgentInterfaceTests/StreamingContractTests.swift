@@ -1360,18 +1360,21 @@ import UIKit
 
     func testSSESilenceWatchdogCancelsHungStreamAndRespectsHeartbeats() async throws {
         var timedOut = 0
-        let watchdog = SSESilenceWatchdog(timeout: .milliseconds(80)) {
+        var time = ContinuousClock.now
+        let watchdog = SSESilenceWatchdog(timeout: .milliseconds(80), clock: { time }) {
             timedOut += 1
         }
         defer { watchdog.stop() }
-        // Feed heartbeats past the original deadline so a live stream stays open.
+        // Heartbeats carry the test's clock past the original deadline while the stream stays live.
         for _ in 0..<3 {
-            // Timer: pace heartbeats across the 80ms watchdog window to confirm resets prevent timeout.
-            try await Task.sleep(for: .milliseconds(45))
+            time += .milliseconds(45)
             watchdog.heard()
         }
+        // Timer: the first wait, set for 80 ms, ends in here and finds the stream was heard since.
+        try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(timedOut, 0)
         // Stop feeding heartbeats and verify the watchdog fires once promptly.
+        time += .milliseconds(80)
         try await until { watchdog.didTimeout }
         XCTAssertEqual(timedOut, 1)
     }
