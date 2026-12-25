@@ -1013,4 +1013,48 @@ describe("avatar observer and listener hygiene", () => {
   it("memoizes Avatar", () => {
     expect((Avatar as unknown as { $$typeof?: symbol }).$$typeof).toBe(Symbol.for("react.memo"));
   });
+
+  it("falls back to the default geometric face when a portrait fails, recovers on a new src, and retries on online", async () => {
+    await render("idle", {
+      mode: "portrait",
+      src: "/api/files/broken-portrait",
+      origin: "uploaded",
+    });
+    const img = container.querySelector("img.avatar-portrait")!;
+    expect(img).not.toBeNull();
+    expect(container.querySelector("svg.avatar-svg")).toBeNull();
+
+    // Failing to load swaps in the default geometric face while keeping the portrait ring.
+    await act(async () => {
+      img.dispatchEvent(new Event("error"));
+    });
+    expect(container.querySelector("img.avatar-portrait")).toBeNull();
+    expect(container.querySelector(".avatar-ring")).not.toBeNull();
+    expect(container.querySelector("svg.avatar-svg .avatar-body")).not.toBeNull();
+
+    // Coming back online retries loading the same portrait URL.
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    const retried = container.querySelector<HTMLImageElement>("img.avatar-portrait");
+    expect(retried).not.toBeNull();
+    expect(retried?.getAttribute("src")).toBe("/api/files/broken-portrait");
+    expect(retried?.style.display).not.toBe("none");
+
+    // Failing again and receiving a new src immediately shows the new image.
+    await act(async () => {
+      retried!.dispatchEvent(new Event("error"));
+    });
+    expect(container.querySelector("img.avatar-portrait")).toBeNull();
+
+    await render("idle", {
+      mode: "portrait",
+      src: "/api/files/fresh-portrait",
+      origin: "uploaded",
+    });
+    const fresh = container.querySelector<HTMLImageElement>("img.avatar-portrait");
+    expect(fresh).not.toBeNull();
+    expect(fresh?.getAttribute("src")).toBe("/api/files/fresh-portrait");
+    expect(fresh?.style.display).not.toBe("none");
+  });
 });

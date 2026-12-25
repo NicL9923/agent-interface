@@ -394,6 +394,16 @@ export const Avatar = memo(function Avatar({
   const wrapper = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(true);
   const [boopTick, setBoopTick] = useState(0);
+  const [failedPortraitSrc, setFailedPortraitSrc] = useState<string | null>(null);
+  const portraitSrc = avatar.mode === "portrait" ? avatar.src : "";
+  const portraitFailed =
+    avatar.mode === "portrait" && !!portraitSrc && failedPortraitSrc === portraitSrc;
+  useEffect(() => {
+    if (!portraitFailed) return;
+    const retry = () => setFailedPortraitSrc(null);
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [portraitFailed]);
   const reduce = useReducedMotionPref(reducedMotion);
   const darkSurface = useDarkSurface();
   const id = useId().replace(/:/g, "");
@@ -1418,18 +1428,22 @@ export const Avatar = memo(function Avatar({
       {avatar.mode === "portrait" ? (
         <>
           <span className="avatar-ring" aria-hidden="true" />
-          <img
-            className="avatar-portrait"
-            src={avatar.src || undefined}
-            alt=""
-            width={size}
-            height={size}
-            loading="lazy"
-            decoding="async"
-            onError={(e) => {
-              e.currentTarget.style.display = "none";
-            }}
-          />
+          {portraitFailed ? (
+            renderGeometricSvg()
+          ) : (
+            <img
+              className="avatar-portrait"
+              src={avatar.src || undefined}
+              alt=""
+              width={size}
+              height={size}
+              loading="lazy"
+              decoding="async"
+              onError={() => {
+                if (avatar.src) setFailedPortraitSrc(avatar.src);
+              }}
+            />
+          )}
         </>
       ) : avatar.mode === "wisp" ? (
         renderWispSvg()
