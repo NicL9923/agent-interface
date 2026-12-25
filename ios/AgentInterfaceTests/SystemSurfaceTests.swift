@@ -448,6 +448,54 @@ import XCTest
       XCTAssertNil(DeepLink.relativePath(for: URL(string: rejected)!), rejected)
     }
   }
+
+  func testNotificationDestinationParsesAllSupportedURLFormsAndResetsPendingListenOnToday() async throws {
+    let origin = URL(string: "https://app.example.test")!
+    let table: [(String, NotificationController.Destination?)] = [
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.home)), .home),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.today)), .today),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.search)), .search),
+      ("/?view=find", .search),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.saved)), .saved),
+      ("/?view=search&tab=saved", .saved),
+      ("/?view=search&tab=automations", .automations),
+      ("/?view=outputs", .outputs),
+      ("/?view=lists", .lists),
+      ("/?view=accounts", .accounts),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.group("room-1"))), .group("room-1")),
+      ("/?view=group&room=family", .group("family")),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.bot("a b&c"))), .chat(botId: "a b&c", routineId: nil, listen: false)),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.bot("kitchen", listen: true))), .chat(botId: "kitchen", routineId: nil, listen: true)),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.routine(botId: "kitchen", routineId: "morning"))), .chat(botId: "kitchen", routineId: "morning", listen: false)),
+      // Rejected forms: wrong origin, protocol-relative, non-root path, unknown view, empty IDs.
+      ("https://other.example.test/?view=today", nil),
+      ("http://app.example.test/?bot=kitchen", nil),
+      ("//other.example.test/?bot=kitchen", nil),
+      ("/api/files/1?bot=kitchen", nil),
+      ("/?view=settings", nil),
+      ("/?group=", nil),
+      ("/?view=group&room=", nil),
+      ("/?bot=", nil),
+    ]
+    for (path, expected) in table {
+      XCTAssertEqual(NotificationController.destination(for: path, origin: origin), expected, path)
+    }
+
+    // Navigating to Today resets pendingListen just like every other destination branch.
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = APIClient(baseURL: origin)
+    store.bootstrap = try bootstrap()
+    defer { store.suspend() }
+    let controller = NotificationController()
+    controller.store = store
+    controller.pendingListen = true
+    controller.pendingURL = "/?view=today"
+    await controller.openPendingConversation()
+    XCTAssertNotNil(store.todayRequest)
+    XCTAssertFalse(controller.pendingListen)
+    XCTAssertNil(controller.pendingURL)
+  }
   /// iOS ends the app when a feature asks for a device permission without a purpose string, and
   /// the simulator hides the camera, so only this check catches a missing one.
   func testEveryRequestedDevicePermissionHasAPurposeString() {
