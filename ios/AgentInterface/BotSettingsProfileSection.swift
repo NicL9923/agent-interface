@@ -875,8 +875,10 @@ extension BotSettingsView {
       guard ["image/png", "image/jpeg", "image/webp"].contains(mime) else {
         throw APIError(message: "Choose a PNG, JPEG, or WebP portrait.", status: 400)
       }
-      let file = try await api.upload(
-        botId: bot.id, name: "portrait.png", mime: "image/png", data: PortraitUpload.prepare(Data(contentsOf: url)))
+      let data = try await Task.detached(priority: .userInitiated) {
+        try PortraitUpload.prepare(Data(contentsOf: url))
+      }.value
+      let file = try await api.upload(botId: bot.id, name: "portrait.png", mime: "image/png", data: data)
       guard store.scope == startedScope, store.api === api else { return }
       avatar.src = file.url ?? "/api/files/\(APIClient.component(file.id))"
       avatar.origin = "uploaded"

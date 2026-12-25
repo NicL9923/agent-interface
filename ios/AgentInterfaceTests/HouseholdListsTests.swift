@@ -129,6 +129,89 @@ import XCTest
       ["DELETE /api/lists/g/items/milk", "POST /api/lists/g/items/restore"])
   }
 
+  func testInitialLoadErrorClearsAfterRecoveryWhileMutationErrorStays() async throws {
+    let failGet = OSAllocatedUnfairLock(initialState: true)
+    let lists = #"{"lists":["# + list + "]}"
+    let server = FakeServer { request in
+      if request.httpMethod == "GET" {
+        return failGet.withLock { $0 }
+          ? .init(status: 503, body: #"{"error":"Lists are temporarily unavailable."}"#)
+          : .init(body: lists)
+      }
+      return .init(status: 409, body: #"{"error":"This list is full."}"#)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    store.api = server.api()
+    store.bootstrap = try fixtureBootstrap()
+    let model = HouseholdListsModel()
+
+    await model.load(store)
+    XCTAssertNil(model.lists)
+    XCTAssertEqual(model.error, "Lists are temporarily unavailable.")
+
+    failGet.withLock { $0 = false }
+    await model.load(store)
+    XCTAssertEqual(model.lists?.count, 1)
+    XCTAssertNil(model.error, "Recovering from a failed initial read clears the loading error")
+
+    let added = await model.add(store, "Eggs")
+    XCTAssertFalse(added)
+    XCTAssertEqual(model.error, "Couldn't add Eggs. This list is full.")
+
+    await model.load(store)
+    XCTAssertEqual(model.error, "Couldn't add Eggs. This list is full.", "A good poll leaves a mutation error on screen")
+  }
+
+  func testSelectedListIsRememberedPerScopeAndClearedOnSignOut() async throws {
+    let suiteName = "HouseholdListsTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let lists = #"{"lists":["# + list + #",{"id":"h","name":"Hardware","items":[]}]}"#
+    let firstServer = FakeServer { _ in .init(body: lists) }
+    let secondServer = FakeServer { _ in .init(body: lists) }
+    defer {
+      FakeExchange.remove(host: firstServer.origin.host!)
+      FakeExchange.remove(host: secondServer.origin.host!)
+    }
+
+    let firstStore = AppStore()
+    firstStore.widgetSnapshotURL = nil
+    firstStore.api = firstServer.api()
+    firstStore.bootstrap = try fixtureBootstrap()
+
+    let secondStore = AppStore()
+    secondStore.widgetSnapshotURL = nil
+    secondStore.api = secondServer.api()
+    secondStore.bootstrap = try fixtureBootstrap()
+    XCTAssertNotEqual(firstStore.scope, secondStore.scope)
+
+    let firstModel = HouseholdListsModel(defaults: defaults)
+    await firstModel.load(firstStore)
+    XCTAssertEqual(firstModel.list?.id, "g")
+    firstModel.selected = "h"
+
+    let reopened = HouseholdListsModel(defaults: defaults)
+    await reopened.load(firstStore)
+    XCTAssertEqual(reopened.list?.id, "h", "A new model for the same scope reopens the saved list")
+
+    let otherScope = HouseholdListsModel(defaults: defaults)
+    await otherScope.load(secondStore)
+    XCTAssertEqual(otherScope.list?.id, "g", "Another scope does not inherit the first scope's list")
+
+    // Sign-out clears the saved list selection in UserDefaults.standard for the leaving scope.
+    let standardModel = HouseholdListsModel()
+    await standardModel.load(firstStore)
+    standardModel.selected = "h"
+    let savedScope = try XCTUnwrap(firstStore.scope)
+    defer { HouseholdListsModel.clearSelection(for: savedScope) }
+    XCTAssertEqual(UserDefaults.standard.string(forKey: HouseholdListsModel.selectionKey(for: savedScope)), "h")
+    _ = await firstStore.signOut(localOnly: true)
+    XCTAssertNil(UserDefaults.standard.string(forKey: HouseholdListsModel.selectionKey(for: savedScope)))
+  }
+
   private func fixtureBootstrap() throws -> Bootstrap {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
     let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])

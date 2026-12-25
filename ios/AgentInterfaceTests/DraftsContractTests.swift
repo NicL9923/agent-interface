@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 import Foundation
 import CryptoKit
@@ -705,6 +706,62 @@ import CryptoKit
         // Choosing the playing reply again stops it.
         speech.toggle(Message(id: "reply-2", role: "assistant", text: "The latch is open."))
         XCTAssertNil(speech.current)
+    }
+    func testSpokenReplyPausesForAudioInterruptionsAndRouteChanges() async throws {
+        let server = NativeMockServer(); defer { FakeExchange.remove(host: server.origin.host!) }
+        let speech = SpeechController(); speech.api = client(server); speech.botId = "bot"
+        defer { speech.cancel() }
+        let reply = Message(id: "reply-1", role: "assistant", text: "The gate is closed.")
+        speech.toggle(reply)
+        try await until { speech.current?.phase == .speaking }
+        let speakCount = server.requests.filter { $0.url?.path.hasSuffix("/voice/speak") == true }.count
+        XCTAssertEqual(speakCount, 1)
+
+        // An interruption pauses playback while keeping the prepared audio.
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+        )
+        try await until { speech.current == .init(id: "reply-1", phase: .ready) }
+
+        // Ending the interruption with shouldResume resumes the kept player without another request.
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+            ]
+        )
+        try await until { speech.current == .init(id: "reply-1", phase: .speaking) }
+        XCTAssertEqual(server.requests.filter { $0.url?.path.hasSuffix("/voice/speak") == true }.count, 1)
+
+        // Unplugging headphones pauses playback and keeps the prepared audio for replay.
+        NotificationCenter.default.post(
+            name: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]
+        )
+        try await until { speech.current == .init(id: "reply-1", phase: .ready) }
+
+        // An interruption ending with shouldResume does not resume audio paused by route change.
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+            ]
+        )
+        // Absence: confirm the ended interruption does not resume playback.
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(speech.current, .init(id: "reply-1", phase: .ready))
+
+        // Tapping Play replays the kept audio without requesting speech from the server again.
+        speech.toggle(reply)
+        XCTAssertEqual(speech.current, .init(id: "reply-1", phase: .speaking))
+        XCTAssertEqual(server.requests.filter { $0.url?.path.hasSuffix("/voice/speak") == true }.count, 1)
     }
     func testDelayedPreferencesCannotReplaceNewIdentityPreferencesAndFailedLogoutRetainsToken() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }

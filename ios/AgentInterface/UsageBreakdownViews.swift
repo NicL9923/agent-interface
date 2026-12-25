@@ -70,7 +70,7 @@ struct BackgroundLimitRows: View {
   var body: some View {
     if limit.canChange || limit.monthlyTokens != nil {
       if let paused = limit.paused {
-        Text(paused).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("backgroundPaused")
+        Text(paused).font(.footnote).foregroundStyle(Palette.danger).accessibilityIdentifier("backgroundPaused")
       }
       if limit.canChange {
         Picker("Monthly limit for background work", selection: Binding(get: { limit.monthlyTokens }, set: change)) {

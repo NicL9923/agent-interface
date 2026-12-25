@@ -30,6 +30,10 @@ import SwiftUI
   @ObservationIgnored private let playbackOwner = UUID()
   /// The Lock Screen's handlers while this controller holds audio, removed with it.
   @ObservationIgnored private var remoteTargets: [(MPRemoteCommand, Any)] = []
+  /// Audio session observers registered while playback is active, removed with Now Playing.
+  @ObservationIgnored private var audioObservers: [NSObjectProtocol] = []
+  /// True only when an audio interruption paused playback, so `.shouldResume` does not override a manual pause.
+  @ObservationIgnored private var pausedByInterruption = false
 
   /// Starts speaking the reply, plays prepared audio again, or stops this reply. Another reply's
   /// playback stops first.
@@ -108,6 +112,7 @@ import SwiftUI
   private func play(_ id: String, fromStart: Bool) {
     guard MicrophoneOwnership.shared.owner == nil, let player else { return }
     claimPlayback()
+    pausedByInterruption = false
     failure = nil
     current = Current(id: id, phase: .preparing)
     let session = AVAudioSession.sharedInstance()
@@ -143,6 +148,7 @@ import SwiftUI
     }
   }
   private func releaseAudio() {
+    pausedByInterruption = false
     player?.delegate = nil
     player?.stop()
     player = nil
@@ -151,12 +157,37 @@ import SwiftUI
   }
   /// Pauses where it is, as the Lock Screen's pause does. Play audio in the chat starts over.
   private func pause() {
+    pausedByInterruption = false
     guard let player, let current, current.phase == .speaking else { return }
     player.pause()
     self.current = Current(id: current.id, phase: .ready)
     MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] = 0.0
     MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime
     MPNowPlayingInfoCenter.default().playbackState = .paused
+  }
+  private func handleInterruption(typeRaw: UInt?, optionsRaw: UInt) {
+    guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+    switch type {
+    case .began:
+      if current?.phase == .speaking {
+        pause()
+        pausedByInterruption = true
+      }
+    case .ended:
+      let resume = pausedByInterruption
+      pausedByInterruption = false
+      let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+      if resume, options.contains(.shouldResume), let id = current?.id, current?.phase == .ready {
+        play(id, fromStart: false)
+      }
+    @unknown default:
+      break
+    }
+  }
+  private func handleRouteChange(reasonRaw: UInt?) {
+    guard let reasonRaw, let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+      reason == .oldDeviceUnavailable else { return }
+    pause()
   }
   private func showNowPlaying(_ player: AVAudioPlayer) {
     MPNowPlayingInfoCenter.default().nowPlayingInfo = [
@@ -189,10 +220,22 @@ import SwiftUI
       if speech.current?.phase == .speaking { speech.pause() } else { speech.current.map { speech.play($0.id, fromStart: false) } }
     }
     handle(center.stopCommand) { $0.cancel() }
+    let notifications = NotificationCenter.default
+    audioObservers.append(notifications.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+      let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+      let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+      MainActor.assumeIsolated { self?.handleInterruption(typeRaw: typeRaw, optionsRaw: optionsRaw) }
+    })
+    audioObservers.append(notifications.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+      let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+      MainActor.assumeIsolated { self?.handleRouteChange(reasonRaw: reasonRaw) }
+    })
   }
   private func hideNowPlaying() {
     for (command, target) in remoteTargets { command.removeTarget(target) }
     remoteTargets = []
+    for observer in audioObservers { NotificationCenter.default.removeObserver(observer) }
+    audioObservers = []
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     MPNowPlayingInfoCenter.default().playbackState = .stopped
   }

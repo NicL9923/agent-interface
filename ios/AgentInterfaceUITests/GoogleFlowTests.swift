@@ -39,4 +39,34 @@ import XCTest
     XCTAssertTrue(app.staticTexts["google.copyText"].waitForExistence(timeout: 10), app.debugDescription)
     try capture("ios-google-setup")
   }
+
+  func testPendingIntegrationSignInOffersCopyCodeButton() throws {
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
+    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
+    app.launch()
+    app.openSettingsFromProfileMenu()
+    app.revealInSettings("integrations").tapWhenReady()
+    XCTAssertTrue(app.staticTexts["0 connected"].waitForExistence(timeout: 10), app.debugDescription)
+
+    let reconnect = app.buttons["integration.connect.github"]
+    for _ in 0..<8 {
+      if reconnect.canTap { break }
+      app.swipeUp()
+    }
+    reconnect.tapWhenReady()
+    XCTAssertTrue(reconnect.wait(until: "isEnabled == false", timeout: 10), app.debugDescription)
+
+    let copyCode = app.buttons["integration.copyCode"]
+    for _ in 0..<8 {
+      if copyCode.canTap { break }
+      app.swipeDown()
+    }
+    XCTAssertTrue(copyCode.waitForExistence(timeout: 10), app.debugDescription)
+    XCTAssertEqual(copyCode.label, "Copy code")
+    copyCode.tapWhenReady()
+    XCTAssertTrue(copyCode.wait(until: "label == %@", "Copied"), app.debugDescription)
+  }
 }
