@@ -250,7 +250,7 @@ struct HouseholdListsView: View {
         items(list)
       } else if model.lists != nil {
         Text("No lists yet.").foregroundStyle(Palette.muted).listRowBackground(Color.clear)
-      } else if model.error == nil {
+      } else if model.error == nil && !store.sessionExpired {
         ProgressView("Loading lists…").frame(maxWidth: .infinity).listRowBackground(Color.clear)
       }
     }

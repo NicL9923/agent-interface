@@ -208,8 +208,8 @@ struct RootView: View {
       })) {
         pushed(root).navigationDestination(for: HomeRoute.self) { pushed($0) }
       }.id(root)
-    } else if destination == .room, let room = openedRoom {
-      GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id)
+    } else if destination == .room, openedRoom != nil {
+      pushed(.room)
     } else if let bot = store.bot {
       ConversationView(bot: bot, edit: { settingsBot = bot }).id(bot.id)
     } else if store.bootstrap?.bots.isEmpty == true {
@@ -329,11 +329,20 @@ struct RootView: View {
         .navigationDestination(for: HomeRoute.self) { route in pushed(route) }
     }
   }
-  @ViewBuilder private func pushed(_ route: HomeRoute) -> some View {
+  private func pushed(_ route: HomeRoute) -> some View {
+    screen(route).safeAreaInset(edge: .top, spacing: 0) {
+      // A chat has its own prompt, which also says its draft is saved.
+      if store.sessionExpired && route != .chat {
+        SignInAgainNotice().frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal).padding(.vertical, 8).background(Palette.surface(scheme))
+      }
+    }
+  }
+  @ViewBuilder private func screen(_ route: HomeRoute) -> some View {
     switch route {
     case .today: today
     case .outputs: OutputsView().id(store.publishableScope)
-    case .lists: HouseholdListsView().id(store.publishableScope)
+    case .lists: HouseholdListsView().id(store.scope)
     case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id) }
     case .search: DiscoveryView(session: discovery).id(ObjectIdentifier(discovery))
     case .chat:
@@ -545,6 +554,16 @@ struct NoticeBanner: View {
     }.padding(12).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 12))
   }
 }
+/// Why nothing on the screen updates or sends after a sign-in ends, and the way back.
+struct SignInAgainNotice: View {
+  @Environment(AppStore.self) private var store
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Sign in again to continue").font(.footnote).foregroundStyle(Palette.secondaryText)
+      Button(touch: "Sign in again") { Task { await store.signIn() } }
+    }
+  }
+}
 struct ErrorBanner: View {
   var message: String
   var dismiss: (() -> Void)? = nil
@@ -642,10 +661,7 @@ struct BotListView: View {
         }
         NotificationOnboardingCard()
         if store.sessionExpired {
-          VStack(alignment: .leading, spacing: 8) {
-            Text("Sign in again to continue").font(.footnote).foregroundStyle(Palette.secondaryText)
-            Button(touch: "Sign in again") { Task { await store.signIn() } }
-          }
+          SignInAgainNotice()
         }
         if let bootstrap = store.bootstrap {
           WrapLayout(spacing: 10, lineSpacing: 8) { householdLinks }
