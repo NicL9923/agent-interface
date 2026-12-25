@@ -1460,4 +1460,72 @@ describe("native integration credential handling", () => {
     expect(await handler.prepareMcpServersForBot("alpha", ["s1", "s2", "s3"])).toEqual([]);
     expect(calls).toBe(callsAfterManualCheck + 3);
   });
+
+  it("requires re-entering a bearer token when changing an MCP server origin, but keeps it for same-origin path updates", async () => {
+    const { handler, probeMcp } = setup();
+
+    await handler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      mcp: {
+        name: "crm",
+        url: "https://crm.example.test/mcp",
+        auth: "bearer",
+        token: "initial-token",
+        scope: "bot",
+      },
+    });
+    expect(probeMcp).toHaveBeenCalledTimes(1);
+
+    // Changing origin without a new token is refused before probing and leaves the saved server intact.
+    await expect(
+      handler.handle({
+        operation: "connect",
+        profile: "alpha",
+        id: "mcp:crm",
+        fields: { url: "https://other.example.test/mcp", token: "" },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: "Enter the access token again to use a different server address.",
+    });
+    expect(probeMcp).toHaveBeenCalledTimes(1);
+    expect(handler.mcpServersForBot("alpha")).toEqual([
+      {
+        name: "crm",
+        transport: "http",
+        url: "https://crm.example.test/mcp",
+        headers: { Authorization: "Bearer initial-token" },
+      },
+    ]);
+
+    // Changing only the path on the same origin keeps the saved token.
+    await handler.handle({
+      operation: "connect",
+      profile: "alpha",
+      id: "mcp:crm",
+      fields: { url: "https://crm.example.test/v2/mcp", token: "" },
+    });
+    expect(probeMcp).toHaveBeenLastCalledWith("https://crm.example.test/v2/mcp", "initial-token");
+
+    // Changing origin with an explicit token updates both URL and token.
+    await handler.handle({
+      operation: "connect",
+      profile: "alpha",
+      id: "mcp:crm",
+      fields: { url: "https://other.example.test/mcp", token: "replacement-token" },
+    });
+    expect(probeMcp).toHaveBeenLastCalledWith(
+      "https://other.example.test/mcp",
+      "replacement-token",
+    );
+    expect(handler.mcpServersForBot("alpha")).toEqual([
+      {
+        name: "crm",
+        transport: "http",
+        url: "https://other.example.test/mcp",
+        headers: { Authorization: "Bearer replacement-token" },
+      },
+    ]);
+  });
 });

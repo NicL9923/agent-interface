@@ -946,10 +946,20 @@ export function createNativeIntegrationsHandler({
               requestedScopes: input.fields?.oauthScopes,
             });
           }
-          const token = input.fields?.token?.trim() ? input.fields.token.trim() : existing.token;
+          const submittedToken = input.fields?.token?.trim();
+          const token = submittedToken || existing.token;
           const url = validateMcpServerUrl(input.fields?.url?.trim() || existing.url, {
             requireHttpsUnlessLoopback: Boolean(token),
           });
+          if (
+            !submittedToken &&
+            existing.token &&
+            new URL(url).origin !== new URL(existing.url).origin
+          ) {
+            throw new InvalidInput(
+              "Enter the access token again to use a different server address.",
+            );
+          }
           const probe = await runProbe(url, token);
           const checkedAt = now();
           oauthManager.cancelPendingFlowsFor(entry.scope, name);
