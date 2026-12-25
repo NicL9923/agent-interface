@@ -92,11 +92,11 @@ struct ShareCaptureView: View {
           Picker("Assistant",selection:$botId) { Text("Choose an assistant").tag("");ForEach(store.bootstrap?.bots ?? []) { bot in Text(bot.name).tag(bot.id) } }.disabled(busy || waitingForSend || needsCaptureSave)
           TextEditor(text:$capture.text).frame(minHeight:120).accessibilityLabel("Shared text").disabled(busy || waitingForSend || needsCaptureSave)
           ForEach(capture.files,id:\.self) { Text($0) }
-          Text("Add this to the assistant’s editable draft. Existing draft text and attachments are kept. Review before sending.").font(.footnote).foregroundStyle(.secondary)
+          Text("Add this to the assistant’s editable draft. Existing draft text and attachments are kept. Review before sending.").font(.footnote).foregroundStyle(Palette.secondaryText)
         }
         if let error { ErrorBanner(message:error) }
-        if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
-        if waitingForSend { Text("Your last message to this assistant is still on its way. This is added to the draft once it settles.").font(.footnote).foregroundStyle(.secondary) }
+        if let notice { Text(notice).font(.footnote).foregroundStyle(Palette.secondaryText) }
+        if waitingForSend { Text("Your last message to this assistant is still on its way. This is added to the draft once it settles.").font(.footnote).foregroundStyle(Palette.secondaryText) }
         let state = Self.addToDraftState(
           store: store,
           botId: botId,
@@ -106,7 +106,7 @@ struct ShareCaptureView: View {
         )
         Section {
           Button("Add to draft") { Task { await importDraft() } }.disabled(!state.enabled)
-          if let hint = state.hint { Text(hint).font(.footnote).foregroundStyle(.secondary) }
+          if let hint = state.hint { Text(hint).font(.footnote).foregroundStyle(Palette.secondaryText) }
         }
         Section { Button("Discard shared draft",role:.destructive) { confirmDiscard = true }.disabled(busy) }
         if busy { ProgressView("Adding to draft…") }

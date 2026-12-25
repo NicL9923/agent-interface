@@ -207,7 +207,7 @@ private struct MainActionEditor: View {
     NavigationStack {
       Form {
         if action == .capture { captureFields } else { channelFields }
-        if !available { Text("Reconnect to your household to continue.").foregroundStyle(.secondary) }
+        if !available { Text("Reconnect to your household to continue.").foregroundStyle(Palette.secondaryText) }
         if let error { ErrorBanner(message: error) }
         Button {
           guard canSubmit else { return }
@@ -253,12 +253,12 @@ private struct MainActionEditor: View {
 
   @ViewBuilder private var captureFields: some View {
     Section {
-      Text("\(main.name) can turn your notes into tasks, hand off work and prepare drafts for review.").foregroundStyle(.secondary)
+      Text("\(main.name) can turn your notes into tasks, hand off work and prepare drafts for review.").foregroundStyle(Palette.secondaryText)
       TextField("Brain dump notes", text: $draft.notes, axis: .vertical)
         .lineLimit(5...12).focused($focused).disabled(busy).accessibilityIdentifier("brainDumpNotes")
       if JS.length(draft.notes) > 20_000 { Text("Shorten your notes to 20,000 characters.").foregroundStyle(Palette.danger) }
       if draft.checkingDelivery {
-        Text("Delivery is uncertain. Check the chat first. Editing these notes starts a new request.").foregroundStyle(.secondary)
+        Text("Delivery is uncertain. Check the chat first. Editing these notes starts a new request.").foregroundStyle(Palette.secondaryText)
       }
       if voice.state == .recording {
         Button { voice.stopRecording() } label: {

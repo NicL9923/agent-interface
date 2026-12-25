@@ -43,7 +43,7 @@ extension ConversationView {
     // until it reloads; the runtime itself is reachable, so the reconnect card would mislead.
     if let date = store.offlineSavedAt, store.householdConnected, !reachability.offline {
       Text("Saved on this device \(date.formatted(date: .abbreviated, time: .shortened)). Reloading this chat…")
-        .font(.caption).foregroundStyle(.secondary).padding(8).accessibilityIdentifier("chatSavedCopy")
+        .font(.caption).foregroundStyle(Palette.secondaryText).padding(8).accessibilityIdentifier("chatSavedCopy")
     }
     // A failed poll waits with the connection notice and gives way to it; see `chatErrorShown`.
     if let error = store.chatErrorBanner {
@@ -61,7 +61,7 @@ extension ConversationView {
     let current = findHits?.query == findQuery ? findHits : nil
     return VStack(spacing: 0) {
       if let current, current.failed || current.partial {
-        Text("Older matches may be missing.").font(.caption).foregroundStyle(.secondary)
+        Text("Older matches may be missing.").font(.caption).foregroundStyle(Palette.secondaryText)
       }
       findControls(position: position, count: matches.count, current: current)
     }

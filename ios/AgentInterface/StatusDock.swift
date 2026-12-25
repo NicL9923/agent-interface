@@ -103,7 +103,7 @@ struct StatusDock: View {
       Text(message).font(.footnote).foregroundStyle(Palette.attention).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(DockCard(opaqueFill: true))
     case .notAdmitted(let message):
-      Text(message).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+      Text(message).font(.footnote).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(DockCard())
         .accessibilityIdentifier("sendNotAdmitted")
     case .interruptedSubmission:
@@ -130,7 +130,7 @@ struct StatusDock: View {
       }.modifier(DockCard())
     case .heldText:
       Text("Text from a notification, Siri or the Share sheet joins this draft once your last message settles.")
-        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        .font(.footnote).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(DockCard())
     }
   }
@@ -155,7 +155,7 @@ struct StatusDock: View {
         Text(copy.title).font(.subheadline.bold()).accessibilityIdentifier("connectionTitle")
       }
       if let detail = copy.detail {
-        Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(detail).font(.caption).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("connectionDetail")
         if !offline {
           Button(checkingConnection ? "Checking connection…" : copy.setup ? "Check connection" : "Reconnect now") {
@@ -176,7 +176,7 @@ struct StatusDock: View {
               }
               Text("For a read-only connection check on that computer, run `pnpm run doctor`.")
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-          }.font(.caption).foregroundStyle(.secondary)
+          }.font(.caption).foregroundStyle(Palette.secondaryText)
         }
       }
     }.modifier(DockCard())

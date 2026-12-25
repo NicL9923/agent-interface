@@ -111,7 +111,7 @@ struct LaunchStateView: View {
   private var status: some View {
     HStack(spacing: 8) {
       if !store.appUnavailable { ProgressView() }
-      Text(WelcomeCopy.status(unavailable: store.appUnavailable)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+      Text(WelcomeCopy.status(unavailable: store.appUnavailable)).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
     }.accessibilityElement(children: .combine).accessibilityIdentifier("launchStatus")
   }
   /// A wrong or retired server address would otherwise strand a person here.
@@ -181,7 +181,7 @@ struct ConnectionPanel: View {
       VStack(spacing: 8) {
         Text("Your household workspace").font(.caption.weight(.semibold)).tracking(1.1).textCase(.uppercase).foregroundStyle(Palette.muted)
         Text(copy.title).font(.title2.bold()).multilineTextAlignment(.center)
-        if let detail = copy.detail { Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+        if let detail = copy.detail { Text(detail).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center) }
       }
       if copy.setup { steps }
       if !offline {
@@ -206,7 +206,7 @@ struct ConnectionPanel: View {
         .background(Palette.accentSoft, in: Circle()).foregroundStyle(Palette.accent).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
         Text(title).font(.subheadline.weight(.semibold))
-        Text(detail).font(.footnote).foregroundStyle(.secondary)
+        Text(detail).font(.footnote).foregroundStyle(Palette.secondaryText)
       }
     }.accessibilityElement(children: .combine)
   }
@@ -218,7 +218,7 @@ struct ConnectionPanel: View {
         if let last = connection?.lastConnectedAt, !When.format(last).isEmpty { Text("Last connected \(When.format(last, inline: true)).") }
         if copy.setup { setupCommand }
         Text("For a read-only connection check on that computer, run `pnpm run doctor`.")
-      }.font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+      }.font(.footnote).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
     }.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
   }
   @ViewBuilder private var setupCommand: some View {
@@ -259,10 +259,10 @@ struct HomeEmptyDetail: View {
     VStack(spacing: 14) {
       AvatarView(avatar: AvatarConfig(), size: 100, name: "Assistant", forceReducedMotion: true).accessibilityHidden(true)
       Text("A little less to carry.").font(.title2.bold())
-      Text("Return to the same assistants, with the context and conversations you share.").foregroundStyle(.secondary).multilineTextAlignment(.center)
+      Text("Return to the same assistants, with the context and conversations you share.").foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
       Button("Create an assistant", action: create).buttonStyle(.accentProminent).controlSize(.large)
         .disabled(store.assistantSetupBlock != nil).accessibilityIdentifier("createAssistant")
-      if let reason = store.assistantSetupBlock { Text(reason).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+      if let reason = store.assistantSetupBlock { Text(reason).font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center) }
     }.frame(maxWidth: 520).frame(maxWidth: .infinity)
   }
 }

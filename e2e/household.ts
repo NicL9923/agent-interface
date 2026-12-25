@@ -123,7 +123,7 @@ const FORM = fence("agent-ui", {
           options: ["Home", "The park", "Skating rink"],
         },
         { id: "food", label: "Food", kind: "multi", options: ["Pizza", "Tacos", "Cake"] },
-        { id: "gifts", label: "Gifts welcome", kind: "toggle", value: "true" },
+        { id: "gifts", label: "Gifts welcome", kind: "toggle", value: true },
         { id: "notes", label: "Anything else", kind: "textarea" },
       ],
     },

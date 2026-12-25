@@ -34,7 +34,7 @@ struct AuthenticatedImage: View {
         ThumbnailPlaceholder(failed: failed, aspectRatio: Self.aspectRatios[key], maxHeight: thumbnailMaxHeight)
       } else if failed {
         Image(systemName: "photo.badge.exclamationmark").resizable().scaledToFit().padding(10)
-          .foregroundStyle(.secondary)
+          .foregroundStyle(Palette.secondaryText)
       } else {
         ProgressView()
       }
@@ -304,7 +304,7 @@ struct ThumbnailPlaceholder: View {
     let box = RoundedRectangle(cornerRadius: 12).fill(Palette.line.opacity(0.25))
       .overlay {
         if failed {
-          Image(systemName: "photo.badge.exclamationmark").font(.title2).foregroundStyle(.secondary)
+          Image(systemName: "photo.badge.exclamationmark").font(.title2).foregroundStyle(Palette.secondaryText)
         } else {
           ProgressView()
         }
@@ -374,7 +374,7 @@ struct FileAttachmentView: View {
         Label(file.name, systemImage: icon(location)).lineLimit(2)
         if let size = file.size {
           Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)).font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Palette.secondaryText)
         }
       }.frame(maxWidth: .infinity, alignment: .leading)
     }.buttonStyle(.plain).disabled(location == .unsupported)
@@ -656,7 +656,7 @@ struct MarkdownListView: View {
     }
   }
   /// A task's box. On a solid fill both states are white: the system's secondary gray vanishes into the green in light.
-  static func boxColor(done: Bool, onSolid: Bool) -> Color { onSolid ? .white : done ? Palette.accent : .secondary }
+  static func boxColor(done: Bool, onSolid: Bool) -> Color { onSolid ? .white : done ? Palette.accent : Palette.secondaryText }
   /// Ordered items count up from the list's first number; bullets change with nesting.
   static func marker(_ list: MarkdownList, index: Int, depth: Int) -> String {
     if let start = list.start { return "\(start + index)." }

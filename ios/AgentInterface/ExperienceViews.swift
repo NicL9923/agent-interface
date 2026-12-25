@@ -148,7 +148,7 @@ struct TodayView: View {
         Section {
           ErrorBanner(message: TodayCopy.failure(error))
           if value == nil {
-            Text("Today is unavailable right now.").foregroundStyle(.secondary)
+            Text("Today is unavailable right now.").foregroundStyle(Palette.secondaryText)
             Button("Retry overview") { Task { await load(manual: true) } }
           }
         }.listRowBackground(Color.clear)

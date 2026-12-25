@@ -119,6 +119,14 @@ import XCTest
     ])
   }
 
+  /// Captions, dates, hints and previews use one color wherever they sit, so it has to read on every fill.
+  func testSecondaryTextReadsOnEveryFill() {
+    let page = Fill.system("the system's grouped page", .systemGroupedBackground)
+    check(Palette.secondaryText, [
+      ("supporting text", [Self.surface, Self.raised, Self.rail, Self.selected, page, .palette("a reply bubble", Palette.replyBubble)] + Self.systemRows, 4.5)
+    ])
+  }
+
   /// The other places the attention color is text or a mark, each on the fill its view draws. These pairs are written here,
   /// so they follow a palette change but not a view that moves to another fill.
   func testAttentionKeepsItsContrastOnEveryFillItSitsOn() {

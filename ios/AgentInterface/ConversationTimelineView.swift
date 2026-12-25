@@ -333,7 +333,7 @@ extension ConversationView {
         VStack(spacing: 14) {
           AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: .disconnected, size: 112, name: bot.name, forceReducedMotion: true)
           Text("This conversation hasn't loaded yet").font(.title2.bold())
-          Text("It will show here as soon as the connection is back.").foregroundStyle(.secondary)
+          Text("It will show here as soon as the connection is back.").foregroundStyle(Palette.secondaryText)
         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 36)
           .accessibilityElement(children: .combine).accessibilityIdentifier("conversationNotLoaded")
       } else { ProgressView("Opening your conversation…").frame(maxWidth: .infinity).padding(40) }
@@ -342,7 +342,7 @@ extension ConversationView {
       VStack(spacing: 14) {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 112, name: bot.name, forceReducedMotion: true)
         Text("What can \(bot.name) help with?").font(.title2.bold())
-        Text(description).foregroundStyle(.secondary)
+        Text(description).foregroundStyle(Palette.secondaryText)
         VStack(spacing: 8) {
           ForEach(Array(ExampleRequest.all.enumerated()), id: \.offset) { index, example in
             Button {
@@ -355,7 +355,7 @@ extension ConversationView {
               .accessibilityIdentifier("exampleRequest.\(index)")
           }
         }
-        if !store.supports(.chat) { Text(store.reason(.chat)).font(.footnote).foregroundStyle(.secondary) }
+        if !store.supports(.chat) { Text(store.reason(.chat)).font(.footnote).foregroundStyle(Palette.secondaryText) }
       }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 36).id("welcome")
     }
   }
@@ -998,7 +998,7 @@ struct ToolActivityView: View {
         if let result { section("Result", result) }
         if let error = call?.error, !error.isEmpty { section("Error", error, danger: true) }
         if let waiting = Self.waiting(call, result: result, connected: connected) {
-          Text(waiting).font(.footnote).foregroundStyle(.secondary)
+          Text(waiting).font(.footnote).foregroundStyle(Palette.secondaryText)
         }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
     } label: {
@@ -1007,7 +1007,7 @@ struct ToolActivityView: View {
         Spacer()
         if let call = message.toolCall {
           Text(Self.status(call.status, connected: connected)).font(.caption)
-            .foregroundStyle(call.status == "failed" ? Palette.danger : .secondary)
+            .foregroundStyle(call.status == "failed" ? Palette.danger : Palette.secondaryText)
         }
       }
     }

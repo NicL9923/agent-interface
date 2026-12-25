@@ -16,11 +16,11 @@ struct AssistantCheckRow: View {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 32, name: bot.name, forceReducedMotion: true)
         VStack(alignment: .leading, spacing: 2) {
           Text(bot.name).foregroundStyle(Color.primary)
-          if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+          if let note { Text(note).font(.caption).foregroundStyle(Palette.secondaryText) }
         }
         Spacer(minLength: 8)
         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-          .font(.title3).foregroundStyle(selected ? Palette.accent : Color.secondary.opacity(0.5))
+          .font(.title3).foregroundStyle(selected ? Palette.accent : Palette.secondaryText)
           .accessibilityHidden(true)
       }.contentShape(Rectangle())
     }.buttonStyle(TactilePressButtonStyle())
@@ -81,7 +81,7 @@ struct HomeSectionRows: View {
     }
     if let addError { Text(addError).font(.footnote).foregroundStyle(Palette.danger) }
     if preferences.canAddSection { addRow } else {
-      Text("You have the most sections home can show (\(Preferences.sectionLimit)).").font(.footnote).foregroundStyle(.secondary)
+      Text("You have the most sections home can show (\(Preferences.sectionLimit)).").font(.footnote).foregroundStyle(Palette.secondaryText)
     }
   }
   private func sectionSummary(_ section: BotSection) -> String {

@@ -21,3 +21,23 @@ describe("iOS prominent button style guard", () => {
     expect(violations).toEqual([]);
   });
 });
+
+describe("iOS text contrast guard", () => {
+  it("draws supporting text in Palette.secondaryText, not the system's fainter .secondary or .tertiary", () => {
+    const violations = readdirSync(iosDir)
+      .filter((name) => name.endsWith(".swift"))
+      .sort()
+      .flatMap((name) =>
+        readFileSync(join(iosDir, name), "utf8")
+          .split("\n")
+          .flatMap((line, index) =>
+            /(?:foregroundStyle|AnyShapeStyle|foregroundColor)\([^)]*\.(?:secondary|tertiary)\b/.test(
+              line,
+            )
+              ? [`ios/AgentInterface/${name}:${index + 1}: ${line.trim()}`]
+              : [],
+          ),
+      );
+    expect(violations).toEqual([]);
+  });
+});

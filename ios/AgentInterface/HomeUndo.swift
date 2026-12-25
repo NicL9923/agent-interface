@@ -130,7 +130,7 @@ struct UndoToastView: View {
       if let dismiss {
         Button(action: dismiss) {
           Image(systemName: "xmark").font(.footnote.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
-        }.buttonStyle(TactilePressButtonStyle()).foregroundStyle(.secondary)
+        }.buttonStyle(TactilePressButtonStyle()).foregroundStyle(Palette.secondaryText)
           .accessibilityLabel("Dismiss").accessibilityIdentifier("undoToastDismiss")
       }
     }.padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 4)

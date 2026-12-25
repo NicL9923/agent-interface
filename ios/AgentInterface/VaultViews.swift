@@ -297,18 +297,18 @@ struct VaultView: View {
       if let catalog {
         Section {
           Text("Assistant: \(catalog.profile)").font(.subheadline.bold())
-          Text(catalog.notice).font(.footnote).foregroundStyle(.secondary)
-          Text("Usernames, site details, and secret names are visible metadata. Passwords and secret values are encrypted in WildBots outside chat.").font(.footnote).foregroundStyle(.secondary)
+          Text(catalog.notice).font(.footnote).foregroundStyle(Palette.secondaryText)
+          Text("Usernames, site details, and secret names are visible metadata. Passwords and secret values are encrypted in WildBots outside chat.").font(.footnote).foregroundStyle(Palette.secondaryText)
         }
         Section("Saved logins") {
-          if catalog.items.isEmpty { Text("No saved logins in the enabled sources.").foregroundStyle(.secondary) }
+          if catalog.items.isEmpty { Text("No saved logins in the enabled sources.").foregroundStyle(Palette.secondaryText) }
           ForEach(catalog.items) { login in
             VStack(alignment: .leading, spacing: 6) {
               Text(login.label).font(.headline)
               Text(login.origin).font(.footnote).textSelection(.enabled)
               Text(login.identifier).font(.subheadline).textSelection(.enabled)
-              Text(login.backendLabel).font(.caption).foregroundStyle(.secondary)
-              if login.hasOtp { Text("Includes a saved authenticator secret.").font(.caption).foregroundStyle(.secondary) }
+              Text(login.backendLabel).font(.caption).foregroundStyle(Palette.secondaryText)
+              if login.hasOtp { Text("Includes a saved authenticator secret.").font(.caption).foregroundStyle(Palette.secondaryText) }
               if login.canRemove {
                 HStack(spacing: 16) {
                   if login.backend == "local" {
@@ -325,11 +325,11 @@ struct VaultView: View {
         }.disabled(uncertain)
         Section("Saved secrets") {
           let secrets = catalog.secrets ?? []
-          if secrets.isEmpty { Text("No saved API keys or custom secrets for this assistant.").foregroundStyle(.secondary) }
+          if secrets.isEmpty { Text("No saved API keys or custom secrets for this assistant.").foregroundStyle(Palette.secondaryText) }
           ForEach(secrets) { secret in
             VStack(alignment: .leading, spacing: 6) {
               Text(secret.name).font(.headline.monospaced()).textSelection(.enabled)
-              Text(secret.sourceLabel).font(.caption).foregroundStyle(.secondary)
+              Text(secret.sourceLabel).font(.caption).foregroundStyle(Palette.secondaryText)
               if secret.canRemove {
                 Button("Remove secret", role: .destructive) { removingSecret = secret; showRemoveSecret = true }
                   .accessibilityIdentifier("vault.removeSecret.\(secret.id)")
@@ -340,7 +340,7 @@ struct VaultView: View {
         }.disabled(uncertain)
         Section {
           ForEach(catalog.sources) { source in
-            HStack { Text(source.displayName).font(.headline); Spacer(); Text(source.statusText).font(.caption).foregroundStyle(.secondary) }
+            HStack { Text(source.displayName).font(.headline); Spacer(); Text(source.statusText).font(.caption).foregroundStyle(Palette.secondaryText) }
               .padding(.vertical, 5)
           }
         } header: { Text("Password sources") } footer: { Text("WildBots encrypts saved logins and secrets at rest.") }
@@ -482,7 +482,7 @@ private struct AddVaultLoginView: View {
           if !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !VaultSafety.validOrigin(origin) {
             Text(VaultSafety.invalidOriginMessage).font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("vault.originError")
           }
-          Text("Use the exact website, such as https://example.com, without a page path. WildBots checks the website before filling credentials.").font(.caption).foregroundStyle(.secondary)
+          Text("Use the exact website, such as https://example.com, without a page path. WildBots checks the website before filling credentials.").font(.caption).foregroundStyle(Palette.secondaryText)
           Picker("Identifier type", selection: $identifierType) { Text("Email").tag("email"); Text("Username").tag("username"); Text("Phone").tag("phone") }
           TextField("Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.loginIdentifier")
           SecureField("Password", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.loginPassword")
@@ -771,7 +771,7 @@ struct SecureAttentionView: View {
         }
         Text(secure.waitingNotice)
           .font(.footnote).accessibilityIdentifier("secure.waiting")
-        Text("Messages you send reach \(assistantName ?? "the assistant") after they answer.").font(.caption).foregroundStyle(.secondary)
+        Text("Messages you send reach \(assistantName ?? "the assistant") after they answer.").font(.caption).foregroundStyle(Palette.secondaryText)
       } else if let secure = request.secure {
         if secure.method == "vault.save_login" {
           if let explicit = secure.explicit {
@@ -788,7 +788,7 @@ struct SecureAttentionView: View {
           Text(secure.prompt ?? "").font(.footnote)
         }
         SecureField(input.sendingIdentifier != nil && !input.sendingCancel ? "••••••••••" : fieldLabel(secure), text: $input.value).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("secure.value").disabled(input.busy || input.blocked)
-        Text("Sent directly to WildBots, outside chat and the model's context. Login identifiers remain visible metadata.").font(.caption).foregroundStyle(.secondary)
+        Text("Sent directly to WildBots, outside chat and the model's context. Login identifiers remain visible metadata.").font(.caption).foregroundStyle(Palette.secondaryText)
         if let accepted = input.accepted {
           Label(accepted, systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.accent).accessibilityIdentifier("secure.accepted")
         } else if let message = input.message { Text(message).font(.footnote).accessibilityIdentifier("secure.status") }
@@ -802,7 +802,7 @@ struct SecureAttentionView: View {
             Button(input.sendingCancel && input.busy ? "Cancelling…" : "Cancel request", role: .destructive) { submit(cancel: true) }.disabled(input.busy).accessibilityIdentifier("secure.cancel")
           }
           Text("Need to change something? Send a message instead. That cancels this request so \(assistantName ?? "the assistant") can read it and ask again.")
-            .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("secure.replyHint")
+            .font(.caption).foregroundStyle(Palette.secondaryText).accessibilityIdentifier("secure.replyHint")
         }
       }
     }.disabled(!store.connected || scenePhase == .background)
@@ -839,14 +839,14 @@ struct VerificationCodeDetails: View {
         Text(address).font(.subheadline.bold()).textSelection(.enabled).accessibilityIdentifier("secure.codeHost")
       }
       if request.origin?.hasPrefix("http://") == true {
-        Text("This address does not use HTTPS.").font(.caption).foregroundStyle(.secondary)
+        Text("This address does not use HTTPS.").font(.caption).foregroundStyle(Palette.secondaryText)
       }
       if let description = request.description {
-        Text("The assistant's description: \(description)").font(.footnote).foregroundStyle(.secondary)
+        Text("The assistant's description: \(description)").font(.footnote).foregroundStyle(Palette.secondaryText)
           .accessibilityIdentifier("secure.codeDescription")
       }
       if let hint = request.hint {
-        Text("The assistant says: \(hint)").font(.footnote).foregroundStyle(.secondary)
+        Text("The assistant says: \(hint)").font(.footnote).foregroundStyle(Palette.secondaryText)
       }
     }
   }
@@ -867,14 +867,14 @@ struct ExplicitLoginDetails: View {
         Text(origin).font(.footnote.monospaced()).textSelection(.enabled).accessibilityIdentifier("secure.origin")
       }
       Text("WildBots has not opened or checked this address." + (origin.hasPrefix("http://") ? " It does not use HTTPS." : ""))
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       LabeledContent("Name", value: request.label)
       LabeledContent("Asked by", value: asker)
       LabeledContent("Reason, in the assistant's words") { Text(request.purpose).font(.footnote) }
       Text("Saved in this assistant's encrypted WildBots vault until someone removes it in Logins. The assistant gets a handle and the username, never the password. WildBots fills the password only on pages at exactly this address.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       Text("Household members with access to this assistant, and tools running on the WildBots server, can use saved logins.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
     }.accessibilityElement(children: .contain).accessibilityIdentifier("secure.explicit")
   }
 }

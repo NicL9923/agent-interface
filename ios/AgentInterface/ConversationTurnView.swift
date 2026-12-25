@@ -615,7 +615,7 @@ struct TranscriptDisclosureStyle: DisclosureGroupStyle {
           withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { configuration.isExpanded.toggle() }
         } label: {
           HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Palette.secondaryText)
               .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0)).accessibilityHidden(true)
             configuration.label.frame(maxWidth: .infinity, alignment: .leading)
           }.padding(.vertical, 4).contentShape(Rectangle())

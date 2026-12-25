@@ -364,7 +364,7 @@ struct SaveToListButton: View {
         .confirmationDialog("Save to a list everyone in your household sees", isPresented: $choosing, titleVisibility: .visible) {
           ForEach(lists) { list in Button(list.name) { Task { await save(list) } } }
         }
-      if let result { Text(result).font(.footnote).foregroundStyle(.secondary) }
+      if let result { Text(result).font(.footnote).foregroundStyle(Palette.secondaryText) }
       if let error { ErrorBanner(message: error) }
     }
   }

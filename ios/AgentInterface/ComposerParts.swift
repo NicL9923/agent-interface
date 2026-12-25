@@ -305,7 +305,7 @@ struct DraftAttachmentChip: View {
       }.accessibilityLabel("Preview \(file.name)")
       VStack(alignment: .leading, spacing: 2) {
         Text(file.name).lineLimit(1)
-        Text(attachmentMeta(name: file.name, mime: file.mime, size: file.size)).font(.caption2).foregroundStyle(.secondary)
+        Text(attachmentMeta(name: file.name, mime: file.mime, size: file.size)).font(.caption2).foregroundStyle(Palette.secondaryText)
       }.frame(maxWidth: 160, alignment: .leading)
       Button {
         var next = store.draft
@@ -329,7 +329,7 @@ private struct UploadChip: View {
       thumbnail.frame(width: 40, height: 40)
       VStack(alignment: .leading, spacing: 2) {
         Text(upload.name).lineLimit(1)
-        Text(upload.caption).font(.caption2).foregroundStyle(failed ? Palette.danger : .secondary)
+        Text(upload.caption).font(.caption2).foregroundStyle(failed ? Palette.danger : Palette.secondaryText)
       }.frame(maxWidth: 160, alignment: .leading)
       if failed {
         Button { Task { await store.uploads.retry(upload.id) } } label: {

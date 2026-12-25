@@ -521,9 +521,9 @@ struct InteractiveReplyCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Text(typeLabel).font(.caption2.weight(.semibold)).textCase(.uppercase).foregroundStyle(.secondary)
+        Text(typeLabel).font(.caption2.weight(.semibold)).textCase(.uppercase).foregroundStyle(Palette.secondaryText)
         Spacer()
-        if card.type == "checklist" { Text("\(edits.draft.checkedIds.count) / \(card.items?.count ?? 0)").font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+        if card.type == "checklist" { Text("\(edits.draft.checkedIds.count) / \(card.items?.count ?? 0)").font(.caption).foregroundStyle(Palette.secondaryText).monospacedDigit() }
       }
       Text(card.title).font(.headline)
       if card.type == "event" {
@@ -533,13 +533,13 @@ struct InteractiveReplyCard: View {
         if let location = card.location { Label(location, systemImage: "mappin") }
         if let description = card.description { Text(description).font(.footnote) }
         Button("Review calendar event", systemImage: "calendar.badge.plus") { eventOpen = true }.buttonStyle(.bordered)
-        Text("Review and choose Save in Apple's event editor to add it to your calendar.").font(.caption).foregroundStyle(.secondary)
+        Text("Review and choose Save in Apple's event editor to add it to your calendar.").font(.caption).foregroundStyle(Palette.secondaryText)
       } else if card.type == "email" {
         EmailDraftCardView(card: card, revision: revisions[DraftDiff.key(messageId, card.id)], outputSource: source)
       } else if card.type == "form" {
         if source != nil {
           Text("Open this chat in the main window to answer")
-            .font(.footnote).foregroundStyle(.secondary)
+            .font(.footnote).foregroundStyle(Palette.secondaryText)
         } else {
           FormReplyCardView(card: card, messageId: messageId)
         }
@@ -569,7 +569,7 @@ struct InteractiveReplyCard: View {
             Label("Share update", systemImage: "paperplane")
           }.buttonStyle(.bordered).accessibilityIdentifier("cardShareUpdate.\(card.id)")
         }
-        Text("Checks and notes are saved for your account. The assistant's proposal stays in the conversation.").font(.caption).foregroundStyle(.secondary)
+        Text("Checks and notes are saved for your account. The assistant's proposal stays in the conversation.").font(.caption).foregroundStyle(Palette.secondaryText)
         if edits.status == .saving { ProgressView("Saving…") }
         if edits.status == .loading && edits.error == nil { ProgressView("Loading saved choices…") }
       }
@@ -586,7 +586,7 @@ struct InteractiveReplyCard: View {
   private func itineraryItem(_ item: ReplyCardItem) -> some View {
     let note = edits.draft.notes[item.id] ?? ""
     return VStack(alignment: .leading, spacing: 5) {
-      if let time = item.time { Text(time).font(.caption.weight(.semibold)).textCase(.uppercase).foregroundStyle(.secondary) }
+      if let time = item.time { Text(time).font(.caption.weight(.semibold)).textCase(.uppercase).foregroundStyle(Palette.secondaryText) }
       Text(item.title ?? "").font(.subheadline.bold())
       if let detail = item.detail { Text(detail).font(.footnote) }
       if !note.isEmpty && edits.editing != item.id { Text("Your note: \(note)").font(.footnote) }

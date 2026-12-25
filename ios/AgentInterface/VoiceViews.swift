@@ -500,7 +500,7 @@ struct VoicePanel: View {
             if voice.state == .transcribing || voice.state == .requesting {
               ProgressView().controlSize(.small).accessibilityHidden(true)
             }
-            Text(busy ? voice.state.label : voice.notice).font(.caption).foregroundStyle(.secondary)
+            Text(busy ? voice.state.label : voice.notice).font(.caption).foregroundStyle(Palette.secondaryText)
           }
         }
         if !voice.error.isEmpty {
@@ -538,15 +538,15 @@ struct VoiceKeptReminder: View {
       urlFor: { store.voiceRecordingURL(botId: $0) }) {
       let chat = store.knownBot(origin.botId).map { "\($0.name)'s chat" } ?? "another chat"
       HStack(spacing: 10) {
-        Image(systemName: "waveform").foregroundStyle(.secondary).accessibilityHidden(true)
-        Text("Your recording is kept in \(chat).").font(.caption).foregroundStyle(.secondary)
+        Image(systemName: "waveform").foregroundStyle(Palette.secondaryText).accessibilityHidden(true)
+        Text("Your recording is kept in \(chat).").font(.caption).foregroundStyle(Palette.secondaryText)
           .frame(maxWidth: .infinity, alignment: .leading)
         Button("Open") { Task { await store.select(origin.botId) } }
           .font(.caption.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
           .accessibilityLabel("Open \(chat) to finish the recording")
         Button { kept.dismiss() } label: {
           Image(systemName: "xmark").font(.caption2.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss recording reminder")
+        }.buttonStyle(.plain).foregroundStyle(Palette.secondaryText).accessibilityLabel("Dismiss recording reminder")
       }
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("voiceKeptReminder")

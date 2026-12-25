@@ -135,8 +135,10 @@ struct ComposerView: View {
           sendButton
         }.animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: focused)
       }
-      VoicePanel(voice: voice, disabled: voiceDisabled, bot: bot)
-      footnotes
+      Group {
+        VoicePanel(voice: voice, disabled: voiceDisabled, bot: bot)
+        footnotes
+      }.padding(.horizontal, 14)  // In line with the message, clear of the card's round corners.
     }.padding(4).glassSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
   }
   private var input: some View {
@@ -409,7 +411,7 @@ private struct DraftChoice: View {
         if store.scope == scope, store.selectedBotId == botId, let other = reviewed.otherDraft {
           List {
             Text("Your choice replaces the other copy. Nothing will be sent.")
-              .foregroundStyle(.secondary).font(.subheadline)
+              .foregroundStyle(Palette.secondaryText).font(.subheadline)
             option("This device", text: reviewed.text, files: reviewed.attachments, useOther: false, reviewed: reviewed)
             option("Other device", text: other.text, files: other.attachments, useOther: true, reviewed: reviewed)
           }
@@ -425,7 +427,7 @@ private struct DraftChoice: View {
   private func option(_ title: String, text: String, files: [FileRef], useOther: Bool, reviewed: Draft) -> some View {
     Section(title) {
       if !text.isEmpty { Text(verbatim: text).textSelection(.enabled) }
-      if text.isEmpty && files.isEmpty { Text("Empty draft").foregroundStyle(.secondary) }
+      if text.isEmpty && files.isEmpty { Text("Empty draft").foregroundStyle(Palette.secondaryText) }
       ForEach(files) { file in Label(file.name, systemImage: "paperclip").font(.subheadline) }
       Button(useOther ? "Use other draft" : "Keep this draft") {
         store.chooseDraft(reviewed, useOther: useOther, botId: botId, scope: scope)
@@ -602,7 +604,7 @@ private struct ComposerDropOverlay: View {
       Image(systemName: unavailable == nil ? "paperclip" : "exclamationmark.circle").font(.title2)
       Text(unavailable == nil ? "Drop to attach for \(botName)" : "Attachments are unavailable").font(.headline)
       Text(unavailable ?? "Images, PDFs, or text · up to \(UploadRules.formatBytes(UploadRules.maxBytes)) each")
-        .font(.footnote).foregroundStyle(.secondary)
+        .font(.footnote).foregroundStyle(Palette.secondaryText)
     }.multilineTextAlignment(.center).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(Palette.surface(scheme).opacity(0.94))
       .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(unavailable == nil ? Palette.accent : Palette.danger, style: StrokeStyle(lineWidth: 2, dash: [6])))

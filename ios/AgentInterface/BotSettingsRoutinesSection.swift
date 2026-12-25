@@ -493,7 +493,7 @@ private struct RoutineAdvancedFields: View {
   var body: some View {
     DisclosureGroup("Advanced", isExpanded: $expanded) {
       Text("Overrides apply only to this routine. Saved settings stay in place unless you change them.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       if loading { ProgressView("Loading advanced choices") }
       ForEach(errors, id: \.self) { message in
         Text(message).foregroundStyle(Palette.danger).accessibilityAddTraits(.updatesFrequently)
@@ -506,7 +506,7 @@ private struct RoutineAdvancedFields: View {
         get: { routine.script ?? "" }, set: { let v = Utf16Limit.clip($0, to: RoutineLimits.script); routine.script = v.isEmpty ? nil : v }))
         .textInputAutocapitalization(.never).autocorrectionDisabled()
       Text("Use an existing file in this assistant's scripts directory. With a model, its output becomes context. This option skips the model for script execution. Delivery to WildBots Bot Chat starts a separate model turn. Shell commands are not supported. Only a household administrator can save or turn on a routine with a script.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       if routine.noAgent == true && (routine.script ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         Text("Script-only routines require a profile script.").foregroundStyle(Palette.danger)
       }
@@ -564,7 +564,7 @@ private struct RoutineAdvancedFields: View {
   }
   @ViewBuilder private var agentFields: some View {
     if routine.noAgent == true {
-      Text("Model settings are kept and are used when this option is turned off.").font(.caption).foregroundStyle(.secondary)
+      Text("Model settings are kept and are used when this option is turned off.").font(.caption).foregroundStyle(Palette.secondaryText)
     }
     Picker("Provider", selection: Binding(
       get: { routine.provider ?? "" },
@@ -601,7 +601,7 @@ private struct RoutineAdvancedFields: View {
     Text("Context from previous runs").font(.headline)
     Toggle("Include this routine's previous result", isOn: contextBinding("self"))
     Text("Include the latest result from other routines for this assistant. This does not change when they run.")
-      .font(.caption).foregroundStyle(.secondary)
+      .font(.caption).foregroundStyle(Palette.secondaryText)
     if loaded && sources.isEmpty { Text("No other routines for this assistant.").font(.caption) }
     ForEach(sources) { source in Toggle(source.name, isOn: contextBinding(source.id)) }
     ForEach((routine.contextFrom ?? []).filter { ref in ref != "self" && !sources.contains { $0.id == ref } }, id: \.self) { ref in

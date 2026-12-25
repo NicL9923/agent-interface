@@ -75,7 +75,7 @@ struct InlineUiView: View {
           }
       }
       HStack(spacing: 12) {
-        Text("\(document.title) · Generated view").font(.caption).foregroundStyle(.secondary)
+        Text("\(document.title) · Generated view").font(.caption).foregroundStyle(Palette.secondaryText)
         Spacer()
         Button { expanded = true } label: {
           Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")

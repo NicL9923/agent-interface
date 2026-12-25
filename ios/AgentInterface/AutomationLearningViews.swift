@@ -216,14 +216,14 @@ private struct LearningProposalReview: View {
       Form {
         LearningStatusSection(control: control)
         Section {
-          if let botName { Text(botName).font(.subheadline).foregroundStyle(.secondary) }
+          if let botName { Text(botName).font(.subheadline).foregroundStyle(Palette.secondaryText) }
           Text("\(proposal.targetLabel): \(proposal.name) (\(proposal.action))").font(.headline)
           if !proposal.reason.isEmpty {
             Text(proposal.reason).font(.caption).foregroundStyle(Palette.muted)
           }
           if control.value != nil && !available {
             Text("This change is no longer pending. Refresh status to check the current list.")
-              .foregroundStyle(.secondary)
+              .foregroundStyle(Palette.secondaryText)
           }
         }
         if let previous = proposal.previous {

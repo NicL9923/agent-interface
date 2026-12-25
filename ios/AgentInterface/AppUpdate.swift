@@ -53,7 +53,7 @@ struct AppVersionRows: View {
         Button("Update") { openURL(url) }.buttonStyle(.accentProminent).controlSize(.small)
           .accessibilityIdentifier("preferencesUpdateButton")
       }
-    case .upToDate: Label("Up to date", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+    case .upToDate: Label("Up to date", systemImage: "checkmark.circle").foregroundStyle(Palette.secondaryText)
     case nil: EmptyView()
     }
   }

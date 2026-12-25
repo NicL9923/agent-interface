@@ -203,7 +203,7 @@ struct NewReminderForm: View {
           }.accessibilityIdentifier("reminderRecipient")
         }
         if trimmed.utf16.count > ReminderRules.textMax {
-          Text("Use up to \(ReminderRules.textMax) characters.").foregroundStyle(.secondary)
+          Text("Use up to \(ReminderRules.textMax) characters.").foregroundStyle(Palette.secondaryText)
         }
       }
       .disabled(model.busy).navigationTitle("New reminder").navigationBarTitleDisplayMode(.inline)

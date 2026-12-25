@@ -174,7 +174,7 @@ struct RootView: View {
       if let date = store.offlineSavedAt, !store.householdConnected {
         // When the copy was saved, and nothing more: the header says the connection's state once.
         Text("Saved on this device \(date.formatted(date: .abbreviated, time: .shortened)).")
-          .font(.caption).foregroundStyle(.secondary).padding(8)
+          .font(.caption).foregroundStyle(Palette.secondaryText).padding(8)
       }
       if UIDevice.current.userInterfaceIdiom == .phone { compactNavigation } else { splitNavigation }
     }
@@ -473,7 +473,7 @@ struct ConnectionView: View {
         .font(.largeTitle.bold()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         .accessibilityAddTraits(.isHeader)
       Text(store.api == nil ? WelcomeCopy.connectDetail : WelcomeCopy.signInDetail)
-        .foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        .foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
     }
   }
   private var connectForm: some View {
@@ -494,16 +494,16 @@ struct ConnectionView: View {
       Task { await store.signIn() }
     }.disabled(store.signingIn).accessibilityIdentifier("householdSignIn")
     if store.authConfig == nil && store.error == nil {
-      Text(WelcomeCopy.checkingSignIn).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("checkingSignIn")
+      Text(WelcomeCopy.checkingSignIn).font(.footnote).foregroundStyle(Palette.secondaryText).accessibilityIdentifier("checkingSignIn")
     }
     if store.authConfig?.localDevAuth == true {
       Text("This development server also offers local test accounts in the sign-in browser.")
         .fixedSize(horizontal: false, vertical: true)
-        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        .font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
     }
     // The server, and the two ways to recover from a wrong or sleeping one, in one quiet line.
     VStack(spacing: 6) {
-      Label(store.host, systemImage: "server.rack").font(.footnote).foregroundStyle(.secondary)
+      Label(store.host, systemImage: "server.rack").font(.footnote).foregroundStyle(Palette.secondaryText)
         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
       HStack(spacing: 18) {
         Button { Task { await store.restore() } } label: {
@@ -643,7 +643,7 @@ struct BotListView: View {
         NotificationOnboardingCard()
         if store.sessionExpired {
           VStack(alignment: .leading, spacing: 8) {
-            Text("Sign in again to continue").font(.footnote).foregroundStyle(.secondary)
+            Text("Sign in again to continue").font(.footnote).foregroundStyle(Palette.secondaryText)
             Button("Sign in again") { Task { await store.signIn() } }
           }
         }
@@ -839,11 +839,11 @@ struct BotListView: View {
     } else {
       VStack(spacing: 12) {
         Text("No assistants yet").font(.title3.bold())
-        Text("Create one to help your household plan, remember and get things done.").foregroundStyle(.secondary).multilineTextAlignment(.center)
+        Text("Create one to help your household plan, remember and get things done.").foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
         Button("Create an assistant", action: createOrExplain).buttonStyle(.accentProminent)
           .opacity(store.assistantSetupBlock == nil ? 1 : 0.4).accessibilityHint(store.assistantSetupBlock ?? "")
           .accessibilityIdentifier("createAssistant")
-        if let reason = store.assistantSetupBlock { Text(reason).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+        if let reason = store.assistantSetupBlock { Text(reason).font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center) }
       }.frame(maxWidth: .infinity)
     }
   }
@@ -946,7 +946,7 @@ struct BotListView: View {
           }
           if activity.captioned { ActivityLabel(state: why?.needs == true ? .blocked : activity) }
           if let why {
-            Text(why.text).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(why.text).font(.caption).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
               .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
           }
         }
@@ -989,7 +989,7 @@ struct BotListView: View {
           else {
             Text(bot.lastMessage?.text.isEmpty == false ? bot.lastMessage!.text : bot.shared ? "Shared assistant" : "Personal assistant")
               .font(unread ? .subheadline.weight(.medium) : .subheadline)
-              .foregroundStyle(unread ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+              .foregroundStyle(unread ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.secondaryText)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
@@ -1158,7 +1158,7 @@ struct AssistantListDate: View {
   var date: Date
   private let clock = MinuteClock.shared
   var body: some View {
-    Text(When.listDate(date, now: clock.now)).font(.caption).foregroundStyle(.secondary).fixedSize()
+    Text(When.listDate(date, now: clock.now)).font(.caption).foregroundStyle(Palette.secondaryText).fixedSize()
   }
 }
 

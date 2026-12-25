@@ -108,7 +108,7 @@ struct ComputerView: View {
       toolbar
       if let message = error ?? desktop.error ?? displaced ?? status?.reason { notice(message) }
       else if let info {
-        Text(info).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        Text(info).font(.footnote).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 12).padding(.bottom, 8).accessibilityIdentifier("computerInfo")
       }
       screen.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -186,7 +186,7 @@ struct ComputerView: View {
           Text(ownerLabel).font(.subheadline.weight(.semibold))
         }
         Text(controlHint)
-          .font(.caption).foregroundStyle(.secondary)
+          .font(.caption).foregroundStyle(Palette.secondaryText)
       }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
         .accessibilityIdentifier("computerStatus")
       Button(desktop.submitting ? "Updating…" : desktop.held ? "Hand back" : "Take over") {
@@ -290,7 +290,7 @@ struct ComputerView: View {
           Image(systemName: "desktopcomputer").font(.title).foregroundStyle(Palette.muted)
           Text(phaseLabel).font(.headline)
           if case .failed(let reason) = phase {
-            Text(reason).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text(reason).font(.footnote).foregroundStyle(Palette.secondaryText).multilineTextAlignment(.center)
             Button("Reconnect") { Task { await attach(fresh: true) } }.buttonStyle(.bordered).accessibilityIdentifier("computerReconnect")
           } else { ProgressView() }
         }.padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)).padding()
@@ -315,7 +315,7 @@ struct ComputerView: View {
         HStack(spacing: 16) { links }.fixedSize(horizontal: true, vertical: false)
         VStack(alignment: .leading, spacing: 12) { links }
       }.font(.footnote)
-      Text("The desktop and browser logins stay on the server when you leave this screen.").font(.caption).foregroundStyle(.secondary)
+      Text("The desktop and browser logins stay on the server when you leave this screen.").font(.caption).foregroundStyle(Palette.secondaryText)
     }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
   }
   @ViewBuilder private var links: some View {
@@ -721,12 +721,12 @@ struct ComputerHandoffView: View {
       Text("\(name) needs you on the computer").font(.subheadline.bold())
       ForEach([("Why", handoff.reason), ("What to do", handoff.whatToDo)], id: \.0) { label, value in
         VStack(alignment: .leading, spacing: 2) {
-          Text(label).font(.caption).foregroundStyle(.secondary)
+          Text(label).font(.caption).foregroundStyle(Palette.secondaryText)
           Text(value).font(.subheadline).textSelection(.enabled)
         }.accessibilityElement(children: .combine)
       }
       Text("In \(name)'s words. \(name) pauses its computer actions while you have control.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       if let state { Text(state).font(.footnote).accessibilityIdentifier("handoff.state") }
       HStack {
         // Someone else's control is only ever taken from inside the computer screen.
@@ -741,7 +741,7 @@ struct ComputerHandoffView: View {
         }
       }
       Text("Or send a message instead. That cancels this request so \(name) can read it.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       if let error { Text(error).font(.footnote).foregroundStyle(Palette.attention).accessibilityIdentifier("handoff.error") }
     }.task { while !Task.isCancelled { await store.refreshComputer(); try? await Task.sleep(for: .seconds(4)) } }
       .accessibilityElement(children: .contain).accessibilityIdentifier("handoff")
@@ -824,10 +824,10 @@ struct ComputerHelpSheet: View {
               Label {
                 VStack(alignment: .leading, spacing: 4) {
                   Text(item.title)
-                  Text(item.detail).font(.subheadline).foregroundStyle(.secondary)
+                  Text(item.detail).font(.subheadline).foregroundStyle(Palette.secondaryText)
                 }
               } icon: {
-                Image(systemName: item.symbol).foregroundStyle(.secondary)
+                Image(systemName: item.symbol).foregroundStyle(Palette.secondaryText)
               }.padding(.vertical, 4).accessibilityElement(children: .combine)
             }
           }

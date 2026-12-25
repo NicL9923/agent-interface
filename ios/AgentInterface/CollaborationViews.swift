@@ -30,7 +30,7 @@ struct RoutineResultsView: View {
   var body: some View {
     List {
       Section {
-        Text("Recent scheduled and manual runs saved by WildBots.").foregroundStyle(.secondary)
+        Text("Recent scheduled and manual runs saved by WildBots.").foregroundStyle(Palette.secondaryText)
         Button("Refresh results") { revision += 1 }.disabled(busy)
         if busy { ProgressView("Loading routine history…") }
         if let notice { NoticeBanner(message: notice) { self.notice = nil } }
@@ -58,7 +58,7 @@ struct RoutineResultsView: View {
       if let output {
         Section("Output") {
           Button("Save output") { Task { await saveOutput() } }
-          if output.previewOnly { Text("The server exposes a preview for this script run. Full output is available in the native cron output files.").font(.footnote).foregroundStyle(.secondary) }
+          if output.previewOnly { Text("The server exposes a preview for this script run. Full output is available in the native cron output files.").font(.footnote).foregroundStyle(Palette.secondaryText) }
           if output.messages.isEmpty { Text("No assistant output was saved for this run.") }
           ForEach(output.messages) { message in
             MarkdownView(text: message.text)
@@ -1365,7 +1365,7 @@ private struct GroupComposerView: View {
       }
       if let retry {
         Text(retry.text).font(.footnote).textSelection(.enabled)
-        Text("This message may have arrived. Retry the same saved message to check without sending a duplicate.").font(.caption).foregroundStyle(.secondary)
+        Text("This message may have arrived. Retry the same saved message to check without sending a duplicate.").font(.caption).foregroundStyle(Palette.secondaryText)
         Button(action: send) {
           HStack(spacing: 8) {
             if busy { ProgressView() }
@@ -1579,7 +1579,7 @@ struct GroupRoomRow: View {
               if let at = room.latest?.at, let date = ServerDate.parse(at) { AssistantListDate(date: date) }
             }
           }
-          Text(GroupRows.preview(room)).font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+          Text(GroupRows.preview(room)).font(.subheadline).foregroundStyle(Palette.secondaryText).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
     }.buttonStyle(TactilePressButtonStyle())
@@ -1601,7 +1601,7 @@ struct PendingGroupRow: View {
         VStack(alignment: .leading, spacing: 5) {
           Text("Finish creating group").font(.body.weight(.semibold)).foregroundStyle(Palette.accent)
           Text("\(request.name) · \(request.botIds.count) assistants. The saved request will be checked with the server.")
-            .font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+            .font(.subheadline).foregroundStyle(Palette.secondaryText).lineLimit(3)
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.horizontal, 10).padding(.vertical, 12).contentShape(Rectangle())
     }.buttonStyle(TactilePressButtonStyle()).accessibilityIdentifier("finishGroup")

@@ -411,7 +411,7 @@ struct IntegrationsView: View {
       if showsGoogle { GoogleConnectionSection(model: google) }
       if botId == nil {
         Section {
-          Text(IntegrationInput.intro).foregroundStyle(.secondary)
+          Text(IntegrationInput.intro).foregroundStyle(Palette.secondaryText)
           if (store.bootstrap?.bots.count ?? 0) > 1 {
             Picker("Connections for", selection: $selectedProfile) {
               ForEach(store.bootstrap?.bots ?? []) { Text($0.name).tag($0.id) }
@@ -435,7 +435,7 @@ struct IntegrationsView: View {
             }
           }
         }
-        if catalog.connections.isEmpty { Text("No connections are configured for this assistant yet.").foregroundStyle(.secondary) }
+        if catalog.connections.isEmpty { Text("No connections are configured for this assistant yet.").foregroundStyle(Palette.secondaryText) }
         if catalog.canManage {
           Section { Button("Add custom MCP connection", systemImage: "plus") { custom = true } }
         }
@@ -457,7 +457,7 @@ struct IntegrationsView: View {
   private var statusSection: some View {
     Section {
       HStack {
-        Text(catalog?.connectedSummary ?? "Checking connections…").foregroundStyle(.secondary)
+        Text(catalog?.connectedSummary ?? "Checking connections…").foregroundStyle(Palette.secondaryText)
         Spacer()
         Button(model.loading ? "Refreshing…" : "Refresh status") { Task { await refresh(force: true) } }
           .disabled(model.loading || model.busy).accessibilityIdentifier("refreshIntegrations")
@@ -545,7 +545,7 @@ struct IntegrationsView: View {
     NavigationStack {
       Form {
         TextField("Connection name", text: $mcpName).textInputAutocapitalization(.never).autocorrectionDisabled()
-        Text("Use letters, numbers, underscores, or hyphens, up to 80 characters.").font(.caption).foregroundStyle(.secondary)
+        Text("Use letters, numbers, underscores, or hyphens, up to 80 characters.").font(.caption).foregroundStyle(Palette.secondaryText)
         TextField("https://server-address", text: $mcpURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
         if !mcpURL.isEmpty && !IntegrationInput.validServerURL(mcpURL) {
           Text("Enter the full server address, starting with https://.").font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("mcpURLError")
