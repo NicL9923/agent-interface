@@ -127,11 +127,11 @@ it("shows a person every character of what they approve, in the order it is writ
     "action_confirm",
     {
       kind: "send_email",
-      title: "Send\u200B it",
+      title: "Send\u200B\u0000\u009B it",
       summary: "To the vet\u{E0061}\u{E0062}.",
       target: "\u202Emoc.elpmaxe\u202C",
       fields: [
-        { label: "Bo\u00ADdy", value: "Hi \u2066there\u2069" },
+        { label: "Bo\u00ADdy", value: "Hi \u2066there\u2069,\n\tfriend" },
         {
           label: "Signed",
           value: "👩‍👧 ☕️ 🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} می‌خواهم",
@@ -145,7 +145,7 @@ it("shows a person every character of what they approve, in the order it is writ
     summary: "To the vet.",
     target: "moc.elpmaxe",
     fields: [
-      { label: "Body", value: "Hi there" },
+      { label: "Body", value: "Hi there,\n\tfriend" },
       {
         label: "Signed",
         value: "👩‍👧 ☕️ 🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} می‌خواهم",
@@ -155,7 +155,7 @@ it("shows a person every character of what they approve, in the order it is writ
   const nothing = tools.callTool(
     { botId: "ranch", ownerId: "alice", shared: false, scheduled: false },
     "action_confirm",
-    { ...request, fields: [{ label: "Amount", value: "\u200B\u{E0061}" }] },
+    { ...request, fields: [{ label: "Amount", value: "\u200B\u{E0061}\u0000" }] },
     new AbortController().signal,
   );
   await expect(nothing).rejects.toThrow(/fields/);
