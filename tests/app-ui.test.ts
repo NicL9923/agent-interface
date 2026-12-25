@@ -3223,6 +3223,14 @@ describe("conversation state", () => {
     );
   });
 
+  it("tells a screen reader an assistant waits for an answer, and never that it is ready", async () => {
+    conversation = { ...conversation, activity: { state: "blocked", runId: "old-run" } };
+    await render();
+    const row = container.querySelector(".conversation-activity")!;
+    expect(row.querySelector('[role="status"]')!.textContent).toContain("waiting for your input");
+    expect(row.querySelector('[role="img"]')!.closest('[aria-hidden="true"]')).not.toBeNull();
+  });
+
   it("says why Enter did not send while an interrupted run still needs its review", async () => {
     await render();
     const textarea = container.querySelector("textarea")!;

@@ -773,15 +773,18 @@ export const Conversation = memo(function Conversation({
                     className={`activity-status conversation-activity message-activity state-${state} mb-7 flex min-h-[68px] items-center gap-[15px] text-[0.6875rem] text-muted-text phone:gap-2.5 [&>button]:flex [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-[7px] [&>button]:border [&>button]:border-line [&>button]:px-[13px] [&>button]:py-[9px] [&>button]:text-xs phone:[&>button]:min-h-[44px] phone:[&>button]:p-[9px] [&_button:not(.work-tape-button)]:border-0 [&_button:not(.work-tape-button)]:px-2 [&_button:not(.work-tape-button)]:py-[3px] [&_button:not(.work-tape-button)]:text-[0.6875rem]${state === "failed" || state === "interrupted" ? " recovery-activity items-start" : ""}`}
                   >
                     {/* Headers, home and lists keep avatars still; this one moves to show live work. */}
-                    <Avatar
-                      avatar={selected.avatar}
-                      state={state === "blocked" ? "idle" : state}
-                      size={52}
-                      name={selected.name}
-                      botId={selected.id}
-                      offline={offline}
-                      prop={state === "working" ? prop : undefined}
-                    />
+                    {/* The status beside it says the same in words, and names states the drawing does not. */}
+                    <span className="flex shrink-0" aria-hidden="true">
+                      <Avatar
+                        avatar={selected.avatar}
+                        state={state === "blocked" ? "idle" : state}
+                        size={52}
+                        name={selected.name}
+                        botId={selected.id}
+                        offline={offline}
+                        prop={state === "working" ? prop : undefined}
+                      />
+                    </span>
                     <div className="activity-copy min-w-0 flex-1 [&_p]:mt-[5px] [&_p]:mb-0 [&_p]:text-xs [&_p]:leading-[1.4] [&_p]:[overflow-wrap:anywhere] [&_strong]:flex [&_strong]:items-center [&_strong]:gap-[7px] [&_strong]:text-[0.8125rem] [&_strong]:font-medium [&_strong]:text-ink">
                       {/* Offline is the connection's news, which the app's connection live region announces once. */}
                       <div
