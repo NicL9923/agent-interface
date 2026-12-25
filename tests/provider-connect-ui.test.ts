@@ -7,7 +7,7 @@ import {
   providerFlowStorageKey,
 } from "../src/components/ProviderConnectDialog";
 import { ProviderAccountsPanel } from "../src/components/ProviderAccountsPanel";
-import { api, write } from "../src/client-api";
+import { ApiError, api, write } from "../src/client-api";
 import type { ProviderAccountsOverview } from "../src/shared/provider-accounts";
 import { click, mountRoot, typeInto } from "./ui-harness";
 
@@ -512,6 +512,142 @@ describe("ProviderConnectDialog", () => {
     });
     // Switching to Claude loads Claude's persisted pending flow
     expect(container.textContent).toContain("claude auth login");
+  });
+
+  it("stops polling, clears storage, and holds auto sign-in when a pending flow returns 404", async () => {
+    vi.useFakeTimers();
+    try {
+      const existingAccount = {
+        ...overview.accounts[0],
+        id: "acc-expired",
+        state: "signed_out" as const,
+        useHostHome: false,
+      };
+      const pendingFlow = {
+        flowId: "flow-expired-404",
+        kind: "device_code" as const,
+        status: "pending" as const,
+        userCode: "DEAD-4040",
+        url: "https://auth.openai.com/codex/device",
+        message: "Enter code.",
+        accountId: existingAccount.id,
+      };
+      const key = providerFlowStorageKey("user-1", existingAccount.id);
+      sessionStorage.setItem(key, JSON.stringify(pendingFlow));
+
+      vi.mocked(api).mockImplementation(async (path: string) => {
+        if (path === "/provider-accounts/flows/flow-expired-404") {
+          throw new ApiError("Flow not found", 404);
+        }
+        return overview as never;
+      });
+
+      await act(async () =>
+        root.render(
+          createElement(ProviderConnectDialog, {
+            userId: "user-1",
+            harness: "codex",
+            existingAccount,
+            onClose: vi.fn(),
+            onConnected: vi.fn(),
+          }),
+        ),
+      );
+
+      expect(container.textContent).toContain("This sign-in expired. Start again.");
+      expect(container.textContent).not.toContain("DEAD-4040");
+      expect(sessionStorage.getItem(key)).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+
+      const pollCallsBefore = vi
+        .mocked(api)
+        .mock.calls.filter(([path]) => path === "/provider-accounts/flows/flow-expired-404").length;
+      expect(pollCallsBefore).toBe(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+
+      const pollCallsAfter = vi
+        .mocked(api)
+        .mock.calls.filter(([path]) => path === "/provider-accounts/flows/flow-expired-404").length;
+      expect(pollCallsAfter).toBe(1);
+      expect(write).not.toHaveBeenCalled();
+
+      // Clicking "Start again" explicitly starts a new sign-in flow.
+      const freshFlow = {
+        ...pendingFlow,
+        flowId: "flow-fresh-200",
+        userCode: "NEW-9999",
+      };
+      vi.mocked(api).mockImplementation(async (path: string) =>
+        path === "/provider-accounts/flows/flow-fresh-200"
+          ? (freshFlow as never)
+          : (overview as never),
+      );
+      vi.mocked(write).mockResolvedValueOnce(freshFlow);
+      await click("Start again", container);
+      expect(write).toHaveBeenCalledWith("/provider-accounts/acc-expired/sign-in", {});
+      expect(container.textContent).toContain("NEW-9999");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a transient 502 poll error while keeping the flow alive and recovers on the next poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const onConnected = vi.fn();
+      const pendingFlow = {
+        flowId: "flow-transient-502",
+        kind: "device_code" as const,
+        status: "pending" as const,
+        userCode: "TEMP-5020",
+        url: "https://auth.openai.com/codex/device",
+        message: "Enter code.",
+        accountId: "acc-transient",
+      };
+      const key = providerFlowStorageKey("user-1", "codex");
+      sessionStorage.setItem(key, JSON.stringify(pendingFlow));
+
+      let polls = 0;
+      vi.mocked(api).mockImplementation(async (path: string) => {
+        if (path === "/provider-accounts/flows/flow-transient-502") {
+          polls++;
+          if (polls === 1) throw new ApiError("Bad gateway", 502);
+          return { ...pendingFlow, status: "approved" as const } as never;
+        }
+        return overview as never;
+      });
+
+      await act(async () =>
+        root.render(
+          createElement(ProviderConnectDialog, {
+            userId: "user-1",
+            harness: "codex",
+            onClose: vi.fn(),
+            onConnected,
+          }),
+        ),
+      );
+
+      expect(container.textContent).toContain("Bad gateway");
+      expect(container.textContent).toContain("TEMP-5020");
+      expect(sessionStorage.getItem(key)).not.toBeNull();
+      expect(onConnected).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+
+      expect(polls).toBe(2);
+      expect(onConnected).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "acc-transient", state: "connected" }),
+      );
+      expect(sessionStorage.getItem(key)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

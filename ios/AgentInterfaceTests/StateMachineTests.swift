@@ -496,6 +496,26 @@ import Foundation
     XCTAssertFalse(ConnectFlowPhase.done.acceptsPollUpdate(for: "flow-1"))
     XCTAssertTrue(ConnectFlowPhase.cancelling(pending).isBusy)
     XCTAssertFalse(ConnectFlowPhase.polling(pending).isBusy)
+
+    var transient = ConnectFlowPhase.polling(pending)
+    XCTAssertEqual(
+      transient.applyPollFailure(status: 502, message: "Bad gateway", for: "flow-1"),
+      "Bad gateway"
+    )
+    XCTAssertEqual(transient, .polling(pending))
+    XCTAssertTrue(transient.acceptsPollUpdate(for: "flow-1"))
+
+    var expired = ConnectFlowPhase.polling(pending)
+    XCTAssertEqual(
+      expired.applyPollFailure(status: 404, message: "Not found", for: "flow-1"),
+      ConnectFlowPhase.expiredMessage
+    )
+    XCTAssertEqual(expired, .idle)
+    XCTAssertFalse(expired.acceptsPollUpdate(for: "flow-1"))
+
+    var mismatched = ConnectFlowPhase.polling(pending)
+    XCTAssertNil(mismatched.applyPollFailure(status: 404, message: "Not found", for: "flow-2"))
+    XCTAssertEqual(mismatched, .polling(pending))
   }
 
   // MARK: 8. BotSettingsView DetailLoadState & RoutineAdvancedLoadRules
