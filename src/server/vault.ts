@@ -10,7 +10,7 @@ import type {
   SecureRequestAnswer,
   VaultRequest,
 } from "../shared/vault.js";
-import { secureRequester } from "../shared/vault.js";
+import { newOriginNeedsPassword, secureRequester } from "../shared/vault.js";
 import { httpError } from "./http-error.js";
 const itemScope = z.enum(["bot", "owner", "household"]);
 const method = z.enum(["vault.save_login", "vault.code", "secret"]);
@@ -116,7 +116,8 @@ export async function installVaultRoutes(
       return await runtime.vaultRequest(input);
     } catch (error) {
       // Secret-bearing operations never forward exception text, even in development.
-      const { statusCode: status } = error as { statusCode?: number };
+      const { statusCode: status, message } = error as { statusCode?: number; message?: string };
+      if (message === newOriginNeedsPassword) throw httpError(400, newOriginNeedsPassword);
       if (status === 403)
         throw httpError(
           403,

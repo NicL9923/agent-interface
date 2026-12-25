@@ -27,6 +27,15 @@ export function validOrigin(value: string): boolean {
   }
 }
 
+/** Whether two valid addresses name one website, however each is written. */
+export function sameOrigin(a: string, b: string): boolean {
+  return new URL(a.trim()).origin === new URL(b.trim()).origin;
+}
+
+/** Why an edit was refused, and what the form says before it is sent. */
+export const newOriginNeedsPassword =
+  "Enter the password for the new website. A saved password or authenticator secret never moves to another website.";
+
 export function validSecretName(value: string): boolean {
   return SECRET_NAME.test(value.trim());
 }

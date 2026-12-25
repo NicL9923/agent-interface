@@ -3,11 +3,13 @@ import { Conflict, InvalidInput, NotFound } from "../src/shared/errors.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 import {
   isUncertainVaultStatus,
+  newOriginNeedsPassword,
   secretKey,
   validOrigin,
   validSecretName,
   VAULT_LIMITS,
   type ProfileVault,
+  type UpdateVaultLogin,
   type VaultRequest,
 } from "../src/shared/vault.js";
 import { createNativeVaultService } from "../src/server/harness/native-vault.js";
@@ -1079,6 +1081,59 @@ describe("native vault adapter", () => {
     });
     const [saved] = store.secrets.listScopeSecrets({ kind: "bot", id: "b1" });
     expect(JSON.parse(saved!.value)).toMatchObject({ password: "secret-2" });
+  });
+
+  it("never carries a saved password or authenticator secret to another website", async () => {
+    const { store, vault } = setup();
+    const { id } = (await vault({
+      operation: "add_login",
+      profile: "alpha",
+      actor: "one",
+      login: {
+        label: "Portal",
+        origin: "https://portal.example.test",
+        identifierType: "username",
+        identifier: "alice",
+        password: "first-password",
+        otpSecret: "JBSWY3DPEHPK3PXP",
+      },
+    })) as { id: string };
+    const update = (login: UpdateVaultLogin) =>
+      vault({ operation: "update_login", profile: "alpha", actor: "two", itemId: id, login });
+    const saved = () =>
+      JSON.parse(store.secrets.listScopeSecrets({ kind: "bot", id: "alpha" })[0]!.value);
+
+    for (const origin of [
+      "https://other.example.test",
+      "http://portal.example.test",
+      "https://portal.example.test:8443",
+    ])
+      await expect(update({ origin }), origin).rejects.toMatchObject({
+        statusCode: 400,
+        message: newOriginNeedsPassword,
+      });
+    expect(saved()).toMatchObject({
+      origin: "https://portal.example.test",
+      allowedOrigins: ["https://portal.example.test"],
+      password: "first-password",
+      otpSecret: "JBSWY3DPEHPK3PXP",
+    });
+
+    // The same website, however it is written, keeps both.
+    await update({ origin: "https://PORTAL.example.test:443/", label: "Renamed" });
+    expect(saved()).toMatchObject({
+      label: "Renamed",
+      password: "first-password",
+      otpSecret: "JBSWY3DPEHPK3PXP",
+    });
+
+    await update({ origin: "https://other.example.test", password: "second-password" });
+    expect(saved()).toMatchObject({
+      origin: "https://other.example.test",
+      allowedOrigins: ["https://other.example.test"],
+      password: "second-password",
+    });
+    expect(saved()).not.toHaveProperty("otpSecret");
   });
 
   it("validates vault origins, secret names, keys, limits, and uncertain HTTP statuses", () => {

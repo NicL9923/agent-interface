@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError, write } from "../src/client-api";
 import { SecureRequestCard } from "../src/components/SecureRequestCard";
 import { secretKey, VaultPanel } from "../src/components/VaultPanel";
+import { newOriginNeedsPassword } from "../src/shared/vault";
 import type { ProfileVault, SecureRequest } from "../src/shared/vault";
 import { button, click, mountRoot, typeInto } from "./ui-harness";
 
@@ -661,6 +662,27 @@ it("returns focus to the Edit button after a saved edit", async () => {
   await submit();
   expect(write).toHaveBeenCalled();
   expect(document.activeElement).toBe(button("Edit"));
+});
+
+it("asks for a password again when an edit moves a login to another website", async () => {
+  vi.mocked(api).mockResolvedValue(vault);
+  vi.mocked(write).mockResolvedValue({});
+  await render(createElement(VaultPanel, { botId: "ranch" }));
+  await click("Edit");
+  const optional = "New password (leave blank to keep current)";
+  await type("Website address", "https://EXAMPLE.invalid/");
+  await type(optional, "");
+  expect(button("Update login").disabled).toBe(false);
+
+  await type("Website address", "https://moved.invalid");
+  expect(container.textContent).toContain(newOriginNeedsPassword);
+  expect(button("Update login").disabled).toBe(true);
+  await type("Password for the new website", "entered-again");
+  await submit();
+  expect(vi.mocked(write).mock.calls[0]![1]).toMatchObject({
+    origin: "https://moved.invalid",
+    password: "entered-again",
+  });
 });
 
 it("moves focus into the new form across mode switches and returns to that form's own trigger on close", async () => {
