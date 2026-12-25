@@ -70,6 +70,7 @@ import {
 import {
   captureUnreadAnchor,
   planTurnDividers,
+  useLocalDay,
   type TurnDividers,
   type UnreadAnchor,
 } from "./transcript-dates";
@@ -252,13 +253,14 @@ export const Conversation = memo(function Conversation({
     });
   }
   const activeAnchor = visitAnchor.botId === botId && !echo ? visitAnchor.anchor : null;
+  const today = useLocalDay();
   const dividers = useMemo(
     () =>
       planTurnDividers(
         blocks.map((block) => ({ timestamp: turnTime(block), messageIds: block.order })),
-        { unreadAnchor: activeAnchor },
+        { unreadAnchor: activeAnchor, now: today.at },
       ),
-    [blocks, activeAnchor],
+    [blocks, activeAnchor, today.at],
   );
   // The Outputs panel opened from a chip, on one file or, from "+N more", on the first.
   const [artifactFocus, setArtifactFocus] = useState<{ fileId?: string } | null>(null);

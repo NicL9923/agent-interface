@@ -78,4 +78,28 @@ final class TranscriptDividersTests: XCTestCase {
       readThroughAt: "2026-11-10T09:30:00Z")
     XCTAssertEqual(TranscriptDividers.unreadTurnIndex(turns: turns, anchor: fromThrough), 1)
   }
+
+  func testTranscriptTurnsEqualityIncludesCalendarDay() {
+    let turns = [turn("u1", at: "2026-11-10T09:00:00Z", extraIds: ["a1"])]
+    let dayOne = TranscriptTurns(turns: turns, advanced: false, today: "2026-11-10")
+    let dayOneCopy = TranscriptTurns(turns: turns, advanced: false, today: "2026-11-10")
+    let dayTwo = TranscriptTurns(turns: turns, advanced: false, today: "2026-11-11")
+
+    XCTAssertEqual(dayOne, dayOneCopy)
+    XCTAssertNotEqual(dayOne, dayTwo)
+  }
+
+  @MainActor func testMinuteClockUpdatesDayKeyAcrossMidnight() {
+    var current = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 10, hour: 23, minute: 58))!
+    let clock = MinuteClock(date: { current }, interval: 3600)
+    XCTAssertEqual(clock.dayKey, "2026-11-10")
+
+    current = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 10, hour: 23, minute: 59))!
+    clock.tick()
+    XCTAssertEqual(clock.dayKey, "2026-11-10")
+
+    current = Calendar.current.date(from: DateComponents(year: 2026, month: 11, day: 11, hour: 0, minute: 1))!
+    clock.tick()
+    XCTAssertEqual(clock.dayKey, "2026-11-11")
+  }
 }

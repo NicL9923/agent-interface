@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { ReadPosition } from "../shared/api";
 import type { Message } from "../shared/types";
 import { dateFormat } from "../time";
@@ -137,6 +138,41 @@ export function unreadTurnIndex(
     const turnMs = parseTime(turn.timestamp)?.getTime();
     return turnMs !== undefined && turnMs > readMs;
   });
+}
+
+/** Milliseconds remaining until the next local calendar midnight. */
+export function msUntilNextLocalMidnight(now = Date.now()): number {
+  const date = new Date(now);
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 0, 0, 0, 0);
+  return Math.max(1, next.getTime() - now);
+}
+
+/** Tracks the local calendar day, updating at local midnight and when the page becomes visible. */
+export function useLocalDay(): { key: string; at: number } {
+  const [day, setDay] = useState(() => {
+    const now = Date.now();
+    return { key: calendarDayKey(now) ?? "", at: now };
+  });
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sync = () => {
+      const now = Date.now();
+      const nextKey = calendarDayKey(now) ?? "";
+      setDay((previous) => (previous.key === nextKey ? previous : { key: nextKey, at: now }));
+      clearTimeout(timer);
+      timer = setTimeout(sync, msUntilNextLocalMidnight(now));
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") sync();
+    };
+    timer = setTimeout(sync, msUntilNextLocalMidnight());
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+  return day;
 }
 
 /**

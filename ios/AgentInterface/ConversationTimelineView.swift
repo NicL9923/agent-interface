@@ -246,7 +246,7 @@ extension ConversationView {
         Text("This is the start of your conversation with \(bot.name).").font(.caption).foregroundStyle(Palette.muted).frame(maxWidth: .infinity)
       }
       emptyState
-      TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
+      DayKeyedTranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
         liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
         replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
