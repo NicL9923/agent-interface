@@ -24,7 +24,7 @@ vi.mock("../src/client-api", async (original) =>
 const h = createBotSettingsHarness();
 
 describe("assistant deletion", () => {
-  beforeEach(() => h.open());
+  beforeEach(() => h.open({ initialTab: "profile" }));
 
   it("opens and cancels confirmation without submitting the settings form", async () => {
     await click("Delete assistant");
@@ -51,7 +51,7 @@ describe("making an assistant personal", () => {
   const uncheckShared = () => act(async () => h.checkbox("Shared with your household").click());
 
   it("asks before hiding a shared assistant from the household, and sends nothing until confirmed", async () => {
-    await h.open();
+    await h.open({ initialTab: "profile" });
     h.serveWrite("PATCH /bots/shared");
     await uncheckShared();
     expect(h.container.textContent).toContain("Only you see a personal assistant in WildBots.");
@@ -95,6 +95,7 @@ describe("making an assistant personal", () => {
 
   it("shows why sharing failed and reloads nothing", async () => {
     await h.open({
+      initialTab: "profile",
       bot: { ...bot, id: "mine", shared: false, ownerId: "one" },
       bootstrap: { ...bootstrap, preferences: { ...bootstrap.preferences, mainBotId: "mine" } },
     });
@@ -114,7 +115,7 @@ describe("making an assistant personal", () => {
   });
 
   it("asks again after the assistant is re-shared instead of reusing old consent", async () => {
-    await h.open();
+    await h.open({ initialTab: "profile" });
     h.serveWrite("PATCH /bots/shared");
     await uncheckShared();
     await h.submit();
@@ -138,10 +139,9 @@ describe("making an assistant personal", () => {
 });
 
 describe("settings confirmations", () => {
-  beforeEach(() => h.open());
-
   const prompt = () => h.container.querySelector<HTMLDialogElement>('[role="alertdialog"]')!;
   const askPersonal = async () => {
+    await h.open({ initialTab: "profile" });
     await act(async () => h.checkbox("Shared with your household").click());
     h.saveButton().focus();
     await click("Save changes");
@@ -174,6 +174,7 @@ describe("settings confirmations", () => {
   });
 
   it("puts the server's model warning inside the confirmation without a second banner", async () => {
+    await h.open();
     await h.editInstructions();
     vi.mocked(write).mockRejectedValueOnce(
       new ApiError("This model has a higher price", 409, "MODEL_CONFIRMATION_REQUIRED", true),
@@ -188,6 +189,7 @@ describe("settings confirmations", () => {
   });
 
   it("returns focus to Delete assistant after keeping it", async () => {
+    await h.open({ initialTab: "profile" });
     const trigger = Array.from(h.container.querySelectorAll("button")).find(
       (button) => button.textContent === "Delete assistant",
     )!;
@@ -204,6 +206,7 @@ describe("settings confirmations", () => {
       { id: "web", name: "Web search", description: "", enabled: true },
     ]);
     h.serveWrite("PATCH /bots/shared");
+    await h.open();
     await h.editInstructions();
     await act(async () => h.checkbox("Web search").click());
     vi.mocked(write).mockRejectedValueOnce(
@@ -232,7 +235,6 @@ describe("settings confirmations", () => {
 });
 
 it("clears expensive-model confirmation when a different model is selected", async () => {
-  await h.open();
   h.serve("/models", {
     provider: "provider",
     model: "test",
@@ -246,6 +248,7 @@ it("clears expensive-model confirmation when a different model is selected", asy
     ],
   });
   h.serveWrite("PATCH /bots/shared");
+  await h.open();
   await h.editInstructions();
   vi.mocked(write).mockRejectedValueOnce(
     new ApiError("This model has a higher price", 409, "MODEL_CONFIRMATION_REQUIRED", true),
@@ -281,7 +284,8 @@ describe("phone navigation", () => {
       ),
     );
     stubImmediateFrames();
-    await h.open();
+    // A phone opens on the section list only when no section was asked for.
+    await h.open({ initialTab: undefined });
     return media;
   };
   const rows = () =>

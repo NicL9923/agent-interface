@@ -163,7 +163,8 @@ export function createBotSettingsHarness() {
       root.render(createElement(BotSettings, { bot, bootstrap, onClose, onSaved, ...props })),
     );
   const open = async (props: Partial<Parameters<typeof BotSettings>[0]> = {}) => {
-    await render(props);
+    // Profile mounts over a hundred avatar SVGs, so tests open Behavior unless they need Profile.
+    await render({ initialTab: "behavior", ...props });
     vi.mocked(api).mockClear();
   };
   const remountRoot = async () => {

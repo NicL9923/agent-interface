@@ -97,7 +97,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("uses the saved name in the heading and confirmations after a rename", async () => {
-    await h.open();
+    await h.open({ initialTab: "profile" });
     h.serveWrite("PATCH /bots/shared");
     const heading = () => h.container.querySelector("#assistant-settings-title")!.textContent;
     await typeInto(
@@ -127,7 +127,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("treats an unsaved avatar change as an edit until it is saved", async () => {
-    await h.open();
+    await h.open({ initialTab: "profile" });
     h.serveWrite("PUT /bots/shared/avatar");
     await act(async () =>
       h.container.querySelector<HTMLInputElement>('input[name$="-shape"]:not(:checked)')!.click(),
@@ -197,10 +197,9 @@ describe("closing with unsaved edits", () => {
   });
 
   it("asks about skills toggled but not yet saved", async () => {
-    await h.open();
     h.serve("/bots/shared/skills", [{ id: "one", name: "One", description: "", enabled: true }]);
     h.serveWrite("PUT /bots/shared/skills");
-    await click("Behavior");
+    await h.open();
     await escape();
     expect(h.onClose).toHaveBeenCalledTimes(1);
     h.onClose.mockClear();
@@ -276,9 +275,8 @@ describe("closing with unsaved edits", () => {
   });
 
   it("keeps staged skill choices, and the prompt that protects them, across a visit to another section", async () => {
-    await h.open();
     h.serve("/bots/shared/skills", [{ id: "one", name: "One", description: "", enabled: true }]);
-    await click("Behavior");
+    await h.open();
     await act(async () => h.checkbox("One").click());
     await click("Access");
     vi.mocked(api).mockClear();
