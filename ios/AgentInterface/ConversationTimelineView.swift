@@ -901,7 +901,7 @@ struct AgentExchangeView: View {
           .font(.subheadline.weight(.semibold)).buttonStyle(.bordered).tint(Palette.accent)
           .accessibilityIdentifier("openExchangeChat.\(partner.id)")
       }
-      if let time = message.createdAt { Text(When.format(time)).font(.caption).foregroundStyle(Palette.muted) }
+      if let time = message.createdAt { WhenText(value: time).font(.caption).foregroundStyle(Palette.muted) }
     }.padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
       .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }
   }

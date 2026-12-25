@@ -174,6 +174,13 @@ import XCTest
     XCTAssertTrue(WhenText.ticks(now.addingTimeInterval(2 * 86_400), now: now), "A future time counts down too")
     XCTAssertFalse(WhenText.ticks(now.addingTimeInterval(-WhenText.tickingWindow - 60), now: now))
     XCTAssertFalse(WhenText.ticks(now.addingTimeInterval(WhenText.tickingWindow + 60), now: now))
+    let fromDate = WhenText(date: now)
+    XCTAssertEqual(fromDate.date, now)
+    XCTAssertTrue(WhenText.ticks(fromDate.date!, now: now))
+    let fromString = WhenText(value: ServerDate.string(now))
+    XCTAssertNotNil(fromString.date)
+    XCTAssertEqual(fromString.date!.timeIntervalSince1970, now.timeIntervalSince1970, accuracy: 0.001)
+    XCTAssertNil(WhenText(value: "not-a-date").date)
   }
 
   func testATimeBeyondTheWindowKeepsItsWordsAsDaysPass() {

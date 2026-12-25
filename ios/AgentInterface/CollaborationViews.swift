@@ -1086,7 +1086,7 @@ struct GroupConversationView: View {
           Text(author(event)).font(.subheadline.bold())
           if let routine = GroupActivity.scheduledPost(event) { routineTag(routine.failed) }
         }
-        Text(When.format(Date(timeIntervalSince1970: event.created_at))).font(.caption).foregroundStyle(Palette.muted)
+        WhenText(date: Date(timeIntervalSince1970: event.created_at)).font(.caption).foregroundStyle(Palette.muted)
       }
       // One stop for VoiceOver, so the speaker is read right before what they said.
       .accessibilityElement(children: .combine).accessibilityIdentifier("groupSpeaker-\(event.id)")
@@ -1163,7 +1163,7 @@ struct GroupConversationView: View {
         Text(author(event)).font(.subheadline.bold())
         if let routine = GroupActivity.scheduledPost(event) { routineTag(routine.failed) }
         Spacer()
-        Text(When.format(Date(timeIntervalSince1970: event.created_at))).font(.caption).foregroundStyle(Palette.muted)
+        WhenText(date: Date(timeIntervalSince1970: event.created_at)).font(.caption).foregroundStyle(Palette.muted)
       }
       if let root, root.id != event.id { threadContext(root, thread: event.payload.thread_id, proxy: proxy) }
       ForEach(parts) { part in

@@ -497,10 +497,18 @@ struct ShimmerText: View {
 /// shares `MinuteClock`'s one tick instead of a timeline per row, and a time far enough away that
 /// minutes and midnights no longer change its words never observes the clock at all.
 struct WhenText: View {
-  var value: String
+  var date: Date?
   var inline = false
+  init(value: String, inline: Bool = false) {
+    date = ServerDate.parse(value)
+    self.inline = inline
+  }
+  init(date: Date, inline: Bool = false) {
+    self.date = date
+    self.inline = inline
+  }
   var body: some View {
-    if let date = ServerDate.parse(value) {
+    if let date {
       if Self.ticks(date, now: Date()) { WhenTicking(date: date, inline: inline) }
       else { Text(When.format(date, now: Date(), inline: inline)) }
     } else {
