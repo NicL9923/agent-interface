@@ -11,8 +11,18 @@ import {
   validMorningBriefTime,
   sharingTurnsOff,
 } from "../shared/main-assistant.js";
+import { NotFound } from "../shared/errors.js";
 import { dueByToday } from "../shared/reminders.js";
-import type { Bot, Preferences, RequireCapability, Routine, Runtime } from "../shared/types.js";
+import type {
+  Bot,
+  CheckInSettings,
+  MorningBriefSettings,
+  Preferences,
+  RequireCapability,
+  Routine,
+  Runtime,
+  User,
+} from "../shared/types.js";
 import { apiRoute } from "./api-route.js";
 import { googleServicesFor } from "./google/connections.js";
 import { signedIn } from "./auth.js";
@@ -23,6 +33,7 @@ import { localTime, memberTimezone } from "./reminders.js";
 import { RunSkipped } from "./scheduler.js";
 import { id, timezone } from "./schemas.js";
 import { cleanSpeakerName } from "./speaker.js";
+import type { CheckInJob } from "./store-check-ins.js";
 import type { Store } from "./store.js";
 export { scheduleMinutes };
 
@@ -214,20 +225,95 @@ export function assertNotManaged(
     );
 }
 
+type ManagedSettingsMap = {
+  checkIns: CheckInSettings;
+  morningBrief: MorningBriefSettings;
+};
+type ManagedRoutineKind = keyof ManagedSettingsMap;
+
+interface ManagedRoutineSpec<K extends ManagedRoutineKind> {
+  key: K;
+  name: string;
+  mainRequiredMessage: string;
+  prompt: (settings: ManagedSettingsMap[K], user: User | undefined) => string;
+  schedule: (settings: ManagedSettingsMap[K]) => string;
+  validate: (settings: ManagedSettingsMap[K]) => void;
+  current: (store: Store) => CheckInJob[];
+  track: (store: Store, row: CheckInJob) => void;
+  removed: (store: Store, botId: string, jobId: string) => void;
+}
+
+const managedRoutines: { [K in ManagedRoutineKind]: ManagedRoutineSpec<K> } = {
+  checkIns: {
+    key: "checkIns",
+    name: CHECK_IN_ROUTINE_NAME,
+    mainRequiredMessage: "Choose a main assistant before turning on check-ins.",
+    prompt: (settings, user) =>
+      checkInPrompt({
+        member: user?.name ?? "this member",
+        timezone: settings.timezone,
+        everyHours: settings.everyHours,
+      }),
+    schedule: (settings) => checkInSchedule(settings.everyHours),
+    validate: (settings) => {
+      if (!validCheckInHours(settings.everyHours))
+        throw httpError(400, "Check in every 1 to 4 hours.", { code: "check_in_hours" });
+    },
+    current: (store) => store.checkIns.current(),
+    track: (store, row) => store.checkIns.track(row),
+    removed: (store, botId, jobId) => store.checkIns.removed(botId, jobId),
+  },
+  morningBrief: {
+    key: "morningBrief",
+    name: MORNING_BRIEF_ROUTINE_NAME,
+    mainRequiredMessage: "Choose a main assistant before turning on Morning brief.",
+    prompt: (settings, user) =>
+      morningBriefPrompt({
+        member: user?.name ?? "this member",
+        timezone: settings.timezone,
+        timeOfDay: settings.timeOfDay,
+      }),
+    schedule: (settings) => morningBriefCron(settings.timeOfDay),
+    validate: (settings) => {
+      if (!validMorningBriefTime(settings.timeOfDay))
+        throw httpError(400, "Choose a morning brief time as HH:MM (24-hour clock).", {
+          code: "morning_brief_time",
+        });
+    },
+    current: (store) => store.checkIns.currentBriefs(),
+    track: (store, row) => store.checkIns.trackBrief(row),
+    removed: (store, botId, jobId) => store.checkIns.removedBrief(botId, jobId),
+  },
+};
+
+function untrackManagedRoutine(
+  store: Store,
+  kind: ManagedRoutineKind,
+  row: Pick<CheckInJob, "botId" | "jobId">,
+) {
+  managedRoutines[kind].removed(store, row.botId, row.jobId);
+  store.routines.routineRecipients(row.botId, row.jobId, []);
+}
+
+async function dropManagedRoutine(
+  store: Store,
+  runtime: Pick<Runtime, "deleteRoutine">,
+  kind: ManagedRoutineKind,
+  row: Pick<CheckInJob, "botId" | "jobId">,
+) {
+  await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
+  untrackManagedRoutine(store, kind, row);
+}
+
 async function removeManagedRoutinesForBot(
   store: Store,
   runtime: Pick<Runtime, "deleteRoutine">,
   botId: string,
 ) {
-  for (const row of store.checkIns.current().filter((job) => job.botId === botId)) {
-    await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
-    store.checkIns.removed(row.botId, row.jobId);
-    store.routines.routineRecipients(row.botId, row.jobId, []);
-  }
-  for (const row of store.checkIns.currentBriefs().filter((job) => job.botId === botId)) {
-    await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
-    store.checkIns.removedBrief(row.botId, row.jobId);
-    store.routines.routineRecipients(row.botId, row.jobId, []);
+  for (const kind of ["checkIns", "morningBrief"] as const) {
+    for (const row of managedRoutines[kind].current(store).filter((job) => job.botId === botId)) {
+      await dropManagedRoutine(store, runtime, kind, row);
+    }
   }
 }
 
@@ -270,19 +356,18 @@ export async function clearMainAssistantAfterSharing(
   userId: string,
   botId: string,
 ) {
-  const value = store.personalState.preferences(userId);
-  const main = value.mainBotId === botId;
+  const main = store.personalState.preferences(userId).mainBotId === botId;
   const hasCheckIns = store.checkIns.current().some((job) => job.botId === botId);
   const hasBriefs = store.checkIns.currentBriefs().some((job) => job.botId === botId);
   if (!main && !hasCheckIns && !hasBriefs) return;
   await removeManagedRoutinesForBot(store, runtime, botId);
   if (main)
-    store.personalState.savePreferences(userId, {
-      ...value,
-      mainBotId: undefined,
-      checkIns: value.checkIns && { ...value.checkIns, enabled: false },
-      morningBrief: value.morningBrief && { ...value.morningBrief, enabled: false },
-    });
+    store.personalState.updatePreferences(userId, (current) => ({
+      ...current,
+      mainBotId: current.mainBotId === botId ? undefined : current.mainBotId,
+      checkIns: current.checkIns && { ...current.checkIns, enabled: false },
+      morningBrief: current.morningBrief && { ...current.morningBrief, enabled: false },
+    }));
 }
 
 export function installMainAssistantRoutes(
@@ -331,8 +416,7 @@ export function installMainAssistantRoutes(
     async (req, { botId }) => {
       const userId = signedIn(req).id;
       await serialDelivery(store, async () => {
-        const value = store.personalState.preferences(userId);
-        const previous = value.mainBotId;
+        const previous = store.personalState.preferences(userId).mainBotId;
         if (botId !== null) {
           const bot = await eligibleBot(userId, botId);
           if (previous !== botId) {
@@ -350,18 +434,78 @@ export function installMainAssistantRoutes(
         if (changed && previous) {
           await removeManagedRoutinesForBot(store, runtime, previous);
         }
-        store.personalState.savePreferences(userId, {
-          ...value,
+        store.personalState.updatePreferences(userId, (current) => ({
+          ...current,
           mainBotId: botId ?? undefined,
-          ...(changed && value.checkIns ? { checkIns: { ...value.checkIns, enabled: false } } : {}),
-          ...(changed && value.morningBrief
-            ? { morningBrief: { ...value.morningBrief, enabled: false } }
+          ...(changed && current.checkIns
+            ? { checkIns: { ...current.checkIns, enabled: false } }
             : {}),
-        });
+          ...(changed && current.morningBrief
+            ? { morningBrief: { ...current.morningBrief, enabled: false } }
+            : {}),
+        }));
       });
       return preferences(userId);
     },
   );
+
+  async function applyManagedRoutine<K extends ManagedRoutineKind>(
+    kind: K,
+    userId: string,
+    settings: ManagedSettingsMap[K],
+    allowUnattendedActions: boolean | undefined,
+  ) {
+    const spec = managedRoutines[kind];
+    spec.validate(settings);
+    const user = store.accounts.getUser(userId);
+    await serialDelivery(store, async () => {
+      const mainBotId = store.personalState.preferences(userId).mainBotId;
+      if (!mainBotId) throw httpError(409, spec.mainRequiredMessage, { code: "main_required" });
+      if (settings.enabled) await eligibleBot(userId, mainBotId);
+      const existing = spec.current(store).filter((row) => row.userId === userId);
+      if (!settings.enabled) {
+        for (const row of existing) await dropManagedRoutine(store, runtime, kind, row);
+        store.personalState.updatePreferences(userId, (current) => ({
+          ...current,
+          [spec.key]: settings,
+        }));
+        return;
+      }
+      const onMain = existing.find((row) => row.botId === mainBotId);
+      for (const row of existing) {
+        if (row !== onMain) await dropManagedRoutine(store, runtime, kind, row);
+      }
+      const routineInput: Omit<Routine, "id"> = {
+        botId: mainBotId,
+        name: spec.name,
+        prompt: spec.prompt(settings, user),
+        schedule: spec.schedule(settings),
+        timezone: settings.timezone,
+        enabled: true,
+        ...(allowUnattendedActions === undefined ? {} : { allowUnattendedActions }),
+      };
+      let savedRoutine: Routine;
+      if (onMain) {
+        try {
+          savedRoutine = await runtime.saveRoutine(routineInput, onMain.jobId);
+        } catch (error) {
+          if (!(error instanceof NotFound)) throw error;
+          untrackManagedRoutine(store, kind, onMain);
+          savedRoutine = await runtime.saveRoutine(routineInput);
+        }
+      } else {
+        savedRoutine = await runtime.saveRoutine(routineInput);
+      }
+      if (onMain && savedRoutine.id !== onMain.jobId) untrackManagedRoutine(store, kind, onMain);
+      spec.track(store, { botId: mainBotId, jobId: savedRoutine.id, userId });
+      store.routines.routineRecipients(mainBotId, savedRoutine.id, [userId]);
+      store.personalState.updatePreferences(userId, (current) => ({
+        ...current,
+        [spec.key]: settings,
+      }));
+    });
+    return preferences(userId);
+  }
 
   apiRoute(
     app,
@@ -380,79 +524,8 @@ export function installMainAssistantRoutes(
     },
     // The routine holds the allowance, not the saved settings. Only the owner of their own personal
     // assistant gets this far with it on, which is who may allow it on any routine.
-    async (req, { allowUnattendedActions, ...settings }) => {
-      const userId = signedIn(req).id;
-      if (!validCheckInHours(settings.everyHours))
-        throw httpError(400, "Check in every 1 to 4 hours.", { code: "check_in_hours" });
-      const user = store.accounts.getUser(userId);
-      await serialDelivery(store, async () => {
-        const mainBotId = store.personalState.preferences(userId).mainBotId;
-        if (!mainBotId)
-          throw httpError(409, "Choose a main assistant before turning on check-ins.", {
-            code: "main_required",
-          });
-        if (settings.enabled) await eligibleBot(userId, mainBotId);
-        const existing = store.checkIns.current().filter((row) => row.userId === userId);
-        if (!settings.enabled) {
-          for (const row of existing) {
-            await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
-            store.checkIns.removed(row.botId, row.jobId);
-            store.routines.routineRecipients(row.botId, row.jobId, []);
-          }
-          store.personalState.savePreferences(userId, {
-            ...store.personalState.preferences(userId),
-            checkIns: settings,
-          });
-          return;
-        }
-        const prompt = checkInPrompt({
-          member: user?.name ?? "this member",
-          timezone: settings.timezone,
-          everyHours: settings.everyHours,
-        });
-        const schedule = checkInSchedule(settings.everyHours);
-        const onMain = existing.find((row) => row.botId === mainBotId);
-        for (const row of existing) {
-          if (row !== onMain) {
-            await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
-            store.checkIns.removed(row.botId, row.jobId);
-            store.routines.routineRecipients(row.botId, row.jobId, []);
-          }
-        }
-        const routineInput: Omit<Routine, "id"> = {
-          botId: mainBotId,
-          name: CHECK_IN_ROUTINE_NAME,
-          prompt,
-          schedule,
-          timezone: settings.timezone,
-          enabled: true,
-          ...(allowUnattendedActions === undefined ? {} : { allowUnattendedActions }),
-        };
-        let savedRoutine: Routine;
-        if (onMain) {
-          try {
-            savedRoutine = await runtime.saveRoutine(routineInput, onMain.jobId);
-          } catch {
-            store.checkIns.removed(onMain.botId, onMain.jobId);
-            store.routines.routineRecipients(onMain.botId, onMain.jobId, []);
-            savedRoutine = await runtime.saveRoutine(routineInput);
-          }
-        } else {
-          savedRoutine = await runtime.saveRoutine(routineInput);
-        }
-        if (onMain && savedRoutine.id !== onMain.jobId) {
-          store.checkIns.removed(onMain.botId, onMain.jobId);
-          store.routines.routineRecipients(onMain.botId, onMain.jobId, []);
-        }
-        store.checkIns.track({ botId: mainBotId, jobId: savedRoutine.id, userId });
-        store.routines.routineRecipients(mainBotId, savedRoutine.id, [userId]);
-        store.personalState.savePreferences(userId, {
-          ...store.personalState.preferences(userId),
-          checkIns: settings,
-        });
-      });
-      return preferences(userId);
-    },
+    async (req, { allowUnattendedActions, ...settings }) =>
+      applyManagedRoutine("checkIns", signedIn(req).id, settings, allowUnattendedActions),
   );
 
   apiRoute(
@@ -470,80 +543,7 @@ export function installMainAssistantRoutes(
         })
         .strict(),
     },
-    async (req, { allowUnattendedActions, ...settings }) => {
-      const userId = signedIn(req).id;
-      if (!validMorningBriefTime(settings.timeOfDay))
-        throw httpError(400, "Choose a morning brief time as HH:MM (24-hour clock).", {
-          code: "morning_brief_time",
-        });
-      const user = store.accounts.getUser(userId);
-      await serialDelivery(store, async () => {
-        const mainBotId = store.personalState.preferences(userId).mainBotId;
-        if (!mainBotId)
-          throw httpError(409, "Choose a main assistant before turning on Morning brief.", {
-            code: "main_required",
-          });
-        if (settings.enabled) await eligibleBot(userId, mainBotId);
-        const existing = store.checkIns.currentBriefs().filter((row) => row.userId === userId);
-        if (!settings.enabled) {
-          for (const row of existing) {
-            await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
-            store.checkIns.removedBrief(row.botId, row.jobId);
-            store.routines.routineRecipients(row.botId, row.jobId, []);
-          }
-          store.personalState.savePreferences(userId, {
-            ...store.personalState.preferences(userId),
-            morningBrief: settings,
-          });
-          return;
-        }
-        const prompt = morningBriefPrompt({
-          member: user?.name ?? "this member",
-          timezone: settings.timezone,
-          timeOfDay: settings.timeOfDay,
-        });
-        const schedule = morningBriefCron(settings.timeOfDay);
-        const onMain = existing.find((row) => row.botId === mainBotId);
-        for (const row of existing) {
-          if (row !== onMain) {
-            await runtime.deleteRoutine(row.jobId, row.botId).catch(() => {});
-            store.checkIns.removedBrief(row.botId, row.jobId);
-            store.routines.routineRecipients(row.botId, row.jobId, []);
-          }
-        }
-        const routineInput: Omit<Routine, "id"> = {
-          botId: mainBotId,
-          name: MORNING_BRIEF_ROUTINE_NAME,
-          prompt,
-          schedule,
-          timezone: settings.timezone,
-          enabled: true,
-          ...(allowUnattendedActions === undefined ? {} : { allowUnattendedActions }),
-        };
-        let savedRoutine: Routine;
-        if (onMain) {
-          try {
-            savedRoutine = await runtime.saveRoutine(routineInput, onMain.jobId);
-          } catch {
-            store.checkIns.removedBrief(onMain.botId, onMain.jobId);
-            store.routines.routineRecipients(onMain.botId, onMain.jobId, []);
-            savedRoutine = await runtime.saveRoutine(routineInput);
-          }
-        } else {
-          savedRoutine = await runtime.saveRoutine(routineInput);
-        }
-        if (onMain && savedRoutine.id !== onMain.jobId) {
-          store.checkIns.removedBrief(onMain.botId, onMain.jobId);
-          store.routines.routineRecipients(onMain.botId, onMain.jobId, []);
-        }
-        store.checkIns.trackBrief({ botId: mainBotId, jobId: savedRoutine.id, userId });
-        store.routines.routineRecipients(mainBotId, savedRoutine.id, [userId]);
-        store.personalState.savePreferences(userId, {
-          ...store.personalState.preferences(userId),
-          morningBrief: settings,
-        });
-      });
-      return preferences(userId);
-    },
+    async (req, { allowUnattendedActions, ...settings }) =>
+      applyManagedRoutine("morningBrief", signedIn(req).id, settings, allowUnattendedActions),
   );
 }

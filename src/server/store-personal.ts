@@ -23,6 +23,14 @@ export class PersonalRepository {
       )
       .run(id, JSON.stringify(value));
   }
+  /** Reads and saves a person's preferences in one transaction so concurrent updates keep each other's fields. */
+  updatePreferences(id: string, update: (current: Preferences) => Preferences): Preferences {
+    return this.database.transaction(() => {
+      const next = update(this.preferences(id));
+      this.savePreferences(id, next);
+      return next;
+    });
+  }
   // Drafts go through draft() and saveDraft() so every change advances the revision.
   personal(table: "read_positions", userId: string, botId: string) {
     const row = this.db

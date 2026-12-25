@@ -200,10 +200,10 @@ export function installBootstrapRoutes(
     },
     async (req, patch) => {
       const userId = signedIn(req).id;
-      const previous = store.personalState.preferences(userId);
-      store.personalState.savePreferences(
-        userId,
-        partial(req) ? patched(previous, patch) : whole(previous, preferences.parse(req.body)),
+      const isPartial = partial(req);
+      const wholeValue = isPartial ? undefined : preferences.parse(req.body);
+      store.personalState.updatePreferences(userId, (previous) =>
+        isPartial ? patched(previous, patch) : whole(previous, wholeValue!),
       );
       return preferencesFor(userId);
     },
@@ -214,10 +214,10 @@ export function installBootstrapRoutes(
     { body: z.object({ modelFavorites: modelFavoriteList }).strict() },
     async (req, { modelFavorites }) => {
       const userId = signedIn(req).id;
-      store.personalState.savePreferences(userId, {
-        ...store.personalState.preferences(userId),
+      store.personalState.updatePreferences(userId, (current) => ({
+        ...current,
         modelFavorites,
-      });
+      }));
       return { modelFavorites };
     },
   );
