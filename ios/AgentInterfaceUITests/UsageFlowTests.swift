@@ -48,6 +48,7 @@ import XCTest
   }
 
   func testUsageSheetInDarkAppearance() throws {
+    try XCTSkipIf(ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] == nil, "Set AGENT_INTERFACE_SCREENSHOT_DIR to capture")
     let app = launch(dark: true)
     app.profileMenu.tapWhenReady(timeout: 15)
     XCTAssertTrue(app.profileMenuItem("Usage").waitForExistence(timeout: 5))

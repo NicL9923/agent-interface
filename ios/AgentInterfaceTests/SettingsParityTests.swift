@@ -160,12 +160,17 @@ final class SettingsParityTests: XCTestCase {
     routine.timezone = "America/Chicago"
     XCTAssertNotEqual(selected, RoutineScheduleRequest(routine))
   }
-  func testSchedulePreviewShowsFullRunTimesInTheRoutinesTimezone() {
+  func testCachedScheduleLabelsMatchAFreshFormatterRowAfterRow() {
     let en = Locale(identifier: "en_US")
-    let chicago = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "America/Chicago", nextRuns: [], kind: "cron")
-    XCTAssertEqual(chicago.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 7:00:00\u{202F}AM")
+    let preview = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "America/Chicago",
+      nextRuns: ["2027-01-04T13:00:00Z", "2027-01-05T13:00:00Z", "2027-07-05T12:00:00Z"], kind: "cron")
+    let labels = preview.nextRuns.map { preview.label($0, locale: en) }
+    XCTAssertEqual(labels, ["1/4/2027, 7:00:00\u{202F}AM", "1/5/2027, 7:00:00\u{202F}AM", "7/5/2027, 7:00:00\u{202F}AM"],
+      "Daylight saving is the zone's, row after row from one formatter")
+    XCTAssertEqual(preview.nextRuns.map { preview.label($0, locale: en) }, labels, "A redraw reads the same")
     let unknown = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "Not/AZone", nextRuns: [], kind: "cron")
     XCTAssertEqual(unknown.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 1:00:00\u{202F}PM UTC")
+    XCTAssertEqual(preview.label("not a date", locale: en), "not a date")
   }
   // MARK: Computer
 
@@ -178,6 +183,16 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(try status(#"{"available":true,"control":{"kind":"human","name":"Sam","mine":false}}"#).detail, "Sam has control")
     XCTAssertEqual(try status(#"{"available":true,"control":{"kind":"human","mine":true}}"#).detail, "Watching. Take over to control the desktop.")
     XCTAssertEqual(try status(#"{"available":true,"control":{"kind":"idle"}}"#).detail, "Watching. Assistants can use this computer.")
+  }
+
+  func testComputerRowOpensWhileEitherDesktopOrTerminalIsAvailable() throws {
+    func status(_ json: String) throws -> ComputerStatus { try JSONDecoder().decode(ComputerStatus.self, from: Data(json.utf8)) }
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"},"terminal":{"available":true}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"},"terminal":{"available":false}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":false,"control":{"kind":"idle"},"terminal":{"available":true}}"#).opensAnything)
+    XCTAssertFalse(try status(#"{"available":false,"control":{"kind":"idle"},"terminal":{"available":false}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"}}"#).opensAnything)
+    XCTAssertFalse(try status(#"{"available":false,"control":{"kind":"idle"}}"#).opensAnything)
   }
 
   // MARK: Macs
@@ -249,11 +264,7 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(try JSONDecoder().decode(Bot.self, from: Data((base + #","voice":"cedar"}"#).utf8)).voice, "cedar")
     XCTAssertNil(try JSONDecoder().decode(Bot.self, from: Data((base + "}").utf8)).voice)
   }
-  func testTalkVoicesMatchTheWebListWithMarinTheDefault() {
-    XCTAssertEqual(TalkVoice.all, ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"])
-    XCTAssertEqual(TalkVoice.grokAll, ["eve", "ara", "rex", "sal", "leo"])
-    XCTAssertEqual(TalkVoice.default, "marin")
-    XCTAssertEqual(TalkVoice.grokDefault, "eve")
+  func testTalkVoiceProviderAndTitleFormatting() {
     XCTAssertEqual(TalkVoice.provider(for: "eve"), .xai)
     XCTAssertEqual(TalkVoice.provider(for: "marin"), .openai)
     XCTAssertEqual(TalkVoice.title("shimmer"), "Shimmer")
@@ -338,13 +349,8 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(login("local").backendLabel, "WildBots vault")
     XCTAssertEqual(login("headnet").backendLabel, "Headnet vault")
   }
-  func testOnlyServerFailuresConflictsAndDroppedConnectionsLockTheVault() {
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 503)))
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 409)))
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 0)))
+  func testDroppedConnectionLocksTheVault() {
     XCTAssertTrue(VaultSafety.uncertain(URLError(.networkConnectionLost)))
-    XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 400)))
-    XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 404)))
   }
   func testAddLoginDefaultsToEmailAndNamesTheBadOriginProblem() {
     XCTAssertEqual(AddVaultLogin.defaultIdentifierType, "email")

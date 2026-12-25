@@ -503,6 +503,7 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
     }
     func store(_ server: NativeMockServer) throws -> AppStore {
         let value = AppStore(); value.api = client(server)
+        value.draftSaveDelay = .milliseconds(50)
         value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: server.bootstrapData())
         value.selectedBotId = "bot"; value.conversation = try JSONDecoder().decode(Conversation.self, from: server.conversationData())
         value.draft = Draft(text: "Send this", attachments: [], dirty: true); value.draftReady = true

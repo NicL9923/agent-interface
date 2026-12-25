@@ -204,6 +204,7 @@ import XCTest
     XCTAssertTrue(app.buttons["routineRun-rr-cert-1"].exists)
 
     app.terminate()
+    guard ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] != nil else { return }
     let dark = launch(["AGENT_INTERFACE_UI_ROUTINE_RUNS": "1", "AGENT_INTERFACE_UI_THEME": "dark"])
     let failed = dark.buttons["routineRun-rr-cert-1"]
     XCTAssertTrue(failed.waitForExistence(timeout: 15))

@@ -33,10 +33,14 @@ import type { Preferences, ToolCall } from "../src/shared/types.js";
 import { formatBytes, MAX_ATTACHMENTS, MAX_UPLOAD_BYTES } from "../src/shared/uploads.js";
 import { isUncertainVaultStatus, secretKey } from "../src/shared/vault.js";
 import {
+  DEFAULT_GROK_TALK_VOICE,
+  DEFAULT_TALK_VOICE,
+  GROK_TALK_VOICES,
   MAX_HEARD_LINES,
   MAX_RECORDING_SECONDS,
   MAX_SPOKEN_TEXT,
   MAX_VOICE_BYTES,
+  TALK_VOICES,
 } from "../src/shared/voice.js";
 
 const vectorsPath = fileURLToPath(
@@ -221,6 +225,13 @@ describe("single-source cross-platform parity vectors", () => {
     for (const item of vectors.crashRedaction) {
       expect(withoutUrlQueries(item.input, { stack: item.stack }), item.name).toBe(item.expected);
     }
+  });
+
+  it("matches talk voice lists and defaults", () => {
+    expect([...TALK_VOICES]).toEqual(vectors.talkVoices.openai);
+    expect([...GROK_TALK_VOICES]).toEqual(vectors.talkVoices.xai);
+    expect(DEFAULT_TALK_VOICE).toBe(vectors.talkVoices.defaultOpenai);
+    expect(DEFAULT_GROK_TALK_VOICE).toBe(vectors.talkVoices.defaultXai);
   });
 
   it("matches shared limits vector", () => {

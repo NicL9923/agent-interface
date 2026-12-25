@@ -41,7 +41,7 @@ import XCTest
   }
 
   func testChoosingAMainAssistantFromTheHomeSuggestion() throws {
-    for theme in ["light", "dark"] {
+    for theme in screenshotThemes {
       let app = launch("suggest", theme: theme)
       XCTAssertTrue(app.descendants(matching: .any)["mainSuggestion"].waitForExistence(timeout: 15), app.debugDescription)
       try capture("ios-home-suggestion-\(theme)")
@@ -66,7 +66,7 @@ import XCTest
   }
 
   func testChangingTheMainAssistantSaysWhatTurnsOffAndCancelChangesNothing() throws {
-    for theme in ["light", "dark"] {
+    for theme in screenshotThemes {
       let app = launch("switch", theme: theme)
       app.buttons["bot.helper"].tapWhenReady()
       app.openBotProfile("Errand helper")
@@ -94,7 +94,7 @@ import XCTest
   }
 
   func testTheMainAssistantLeadsHomeChecksInAndHandsOff() throws {
-    for theme in ["light", "dark"] {
+    for theme in screenshotThemes {
       let app = launch("1", theme: theme)
       let main = app.buttons["bot.personal"]
       XCTAssertTrue(main.waitForExistence(timeout: 15), app.debugDescription)

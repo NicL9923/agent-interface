@@ -53,28 +53,15 @@ import XCTest
     XCTAssertTrue(composer.wait(until: "value == %@", "Keep this"), "\(composer.value ?? "")")
   }
 
-  func testANoSenderMessageIsLabeledInASharedChatAndNotInAPrivateOne() throws {
-    // Ranch hand is shared, so a message with no sender could be any member's.
+  func testANoSenderMessageIsLabeledAndRecalledByChatPrivacy() throws {
+    // Ranch hand is shared, so a message with no sender could be any member's, and recall passes over it.
     let shared = launch(["UNKNOWN_SENDER"])
+    let sharedComposer = shared.textViews["messageComposer"]
+    XCTAssertTrue(sharedComposer.waitForExistence(timeout: 15), shared.debugDescription)
     XCTAssertTrue(shared.staticTexts["Noted your note."].waitForExistence(timeout: 15), shared.debugDescription)
     XCTAssertTrue(shared.staticTexts["Household member"].exists, "The native client's message is not drawn as this person's own")
     XCTAssertEqual(shared.staticTexts.matching(NSPredicate(format: "label == %@", "Household member")).count, 1, "Only the row with no sender")
     XCTAssertFalse(shared.staticTexts["Local test member"].exists, "This person's own message names no one")
-    shared.terminate()
-    // My assistant is private to this person, the only member who can write in it.
-    let privateChat = launch(["UNKNOWN_SENDER"], home: true)
-    privateChat.buttons["bot.personal"].tapWhenReady()
-    XCTAssertTrue(privateChat.staticTexts["Noted your note."].waitForExistence(timeout: 15), privateChat.debugDescription)
-    XCTAssertTrue(privateChat.staticTexts["Fixture note from a native client"].exists)
-    XCTAssertFalse(privateChat.staticTexts["Household member"].exists, "Nobody else can have written in a private chat")
-  }
-
-  func testUpArrowRecallsANoSenderMessageOnlyInAPrivateChat() throws {
-    // In the shared chat a no-sender message could be another member's, so recall passes over it.
-    let shared = launch(["UNKNOWN_SENDER"])
-    let sharedComposer = shared.textViews["messageComposer"]
-    XCTAssertTrue(sharedComposer.waitForExistence(timeout: 15), shared.debugDescription)
-    XCTAssertTrue(shared.staticTexts["Noted your note."].waitForExistence(timeout: 10))
     sharedComposer.tapWhenReady()
     XCTAssertTrue(sharedComposer.waitForKeyboardFocus())
     shared.typeKey(.upArrow, modifierFlags: [])
@@ -85,12 +72,14 @@ import XCTest
     shared.typeKey(.downArrow, modifierFlags: [])
     XCTAssertTrue(sharedComposer.wait(until: "value == nil OR value == %@", ""), "Not the native client's message: \(sharedComposer.value ?? "")")
     shared.terminate()
-    // Nobody else can have written in a private chat, so its no-sender message is this person's own.
+    // My assistant is private to this person, the only member who can write in it, so its no-sender message is this person's own.
     let privateChat = launch(["UNKNOWN_SENDER"], home: true)
     privateChat.buttons["bot.personal"].tapWhenReady()
     let composer = privateChat.textViews["messageComposer"]
     XCTAssertTrue(composer.waitForExistence(timeout: 15), privateChat.debugDescription)
-    XCTAssertTrue(privateChat.staticTexts["Noted your note."].waitForExistence(timeout: 10))
+    XCTAssertTrue(privateChat.staticTexts["Noted your note."].waitForExistence(timeout: 15), privateChat.debugDescription)
+    XCTAssertTrue(privateChat.staticTexts["Fixture note from a native client"].exists)
+    XCTAssertFalse(privateChat.staticTexts["Household member"].exists, "Nobody else can have written in a private chat")
     composer.tapWhenReady()
     XCTAssertTrue(composer.waitForKeyboardFocus())
     privateChat.typeKey(.upArrow, modifierFlags: [])

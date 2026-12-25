@@ -257,7 +257,7 @@ struct PreferencesView: View {
           // the desktop, so the row stays open while either works.
           NavigationLink { ComputerView() } label: {
             settingsRow("Computer", icon: "desktopcomputer", detail: store.computerStatus?.detail ?? "Shared desktop and terminal")
-          }.disabled(store.computerStatus.map { !$0.available && $0.terminal?.available != true } ?? false)
+          }.disabled(store.computerStatus.map { !$0.opensAnything } ?? false)
             .accessibilityIdentifier("sharedComputer")
             .contextMenu {
               if UIDevice.current.userInterfaceIdiom == .pad {

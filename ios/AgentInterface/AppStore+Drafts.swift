@@ -19,7 +19,7 @@ extension AppStore {
     let token = UUID()
     scheduledDraftSave = token
     draftTask = Task {
-      try? await Task.sleep(for: Self.draftSaveDelay)
+      try? await Task.sleep(for: self.draftSaveDelay)
       guard !Task.isCancelled, self.scheduledDraftSave == token else { return }
       self.startDraftSave(botId: botId)
     }
@@ -215,7 +215,7 @@ extension AppStore {
   }
   static let draftPersistDelay: Duration = .milliseconds(300)
   /// A typing pause this long saves the open draft to the server.
-  static let draftSaveDelay: Duration = .milliseconds(600)
+  static let defaultDraftSaveDelay: Duration = .milliseconds(600)
   /// The open chat's message on its way, if any. Accepted ones read as ordinary messages.
   var outgoing: SentEcho.Delivery? { echoes.lazy.filter { $0.request.botId == self.selectedBotId }.compactMap(\.delivery).first }
   /// Whether the open draft is the message on its way. The transcript shows it, so the composer

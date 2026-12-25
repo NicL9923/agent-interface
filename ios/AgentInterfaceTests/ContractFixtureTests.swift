@@ -227,6 +227,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     "group-log": check(GroupPage.self) {
       XCTAssertEqual($0.events.map(\.seq), [1, 2])
       XCTAssertEqual($0.events.last?.payload.text, "Plan dinners together")
+      XCTAssertNotNil($0.events.last?.payload.thread_id)
       XCTAssertEqual($0.events.last?.sender?.id, "local-one")
       XCTAssertFalse($0.has_more)
     },

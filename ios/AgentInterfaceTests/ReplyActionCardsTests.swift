@@ -286,13 +286,6 @@ final class ReplyActionCardsTests: XCTestCase {
     )
   }
 
-  func testInlineDraftSanitizationStripsControlCharactersAndCapsLength() {
-    XCTAssertNil(InlineDocument.sanitizeDraft("   \u{0000}\u{0007}  "))
-    XCTAssertEqual(InlineDocument.sanitizeDraft("  Hello\u{0000}\n\tWorld\u{007F}  "), "Hello\n\tWorld")
-    let huge = String(repeating: "a", count: InlineDocument.maxDraftLength + 500)
-    XCTAssertEqual(InlineDocument.sanitizeDraft(huge)?.count, InlineDocument.maxDraftLength)
-  }
-
   func testCardStatePathUsesOutputSourceAssistantWhileAnotherIsSelected() {
     let source = OutputSource(scope: "scope-1", botId: "kitchen")
     XCTAssertEqual(

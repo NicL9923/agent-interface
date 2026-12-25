@@ -1,6 +1,5 @@
 import SwiftUI
 import XCTest
-import os
 
 @testable import AgentInterface
 
@@ -249,25 +248,19 @@ import os
   }
 
   func testTalkLinkNeverRecordsForAnAccountThatSignedInWhileTheChatOpened() async throws {
-    let gate = DispatchSemaphore(value: 0), holding = OSAllocatedUnfairLock(initialState: false)
-    let server = FakeServer { _ in
-      if holding.withLock({ $0 }) { _ = gate.wait(timeout: .now() + 10) }
-      return .init(body: "{}")
-    }
+    let server = FakeServer { _ in .init(body: "{}") }
     let store = AppStore()
     store.widgetSnapshotURL = nil
     store.api = server.api()
     store.bootstrap = try askBootstrap()
     let controller = NotificationController()
     controller.store = store
-    let before = server.requests.count
-    holding.withLock { $0 = true }
+    let release = server.hold(path: "/api/bots/kitchen/conversation")
     let opening = Task { await controller.open(DeepLink.bot("kitchen", listen: true)) }
-    try await until { server.requests.count > before }
+    try await until { server.requests.contains { $0.url?.path == "/api/bots/kitchen/conversation" } }
     var other = try askBootstrap(); other.user.id = "two"
     store.bootstrap = other
-    holding.withLock { $0 = false }
-    for _ in 0..<20 { gate.signal() }
+    release()
     await opening.value
     XCTAssertNil(store.listenRequest, "The request belonged to the account that asked for it")
     store.suspend()

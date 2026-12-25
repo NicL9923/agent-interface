@@ -75,23 +75,31 @@ private final class SlowServer: @unchecked Sendable {
   func testAFileThatIsStillMovingOutlivesTheAPILimit() async throws {
     let api = APIClient(baseURL: origin, limits: RequestLimits(api: 1, file: 30))
     defer { api.retire() }
-    let download = try await api.file("/api/files/f1")
-    XCTAssertFalse(download.isEmpty, "A download")
-    let upload = try await api.upload(botId: "ranch", name: "notes.txt", mime: "text/plain", data: Data("x".utf8))
-    XCTAssertEqual(upload.id, "f1", "An upload")
+    async let download = api.file("/api/files/f1")
+    async let upload = api.upload(botId: "ranch", name: "notes.txt", mime: "text/plain", data: Data("x".utf8))
+    let (downloaded, uploaded) = try await (download, upload)
+    XCTAssertFalse(downloaded.isEmpty, "A download")
+    XCTAssertEqual(uploaded.id, "f1", "An upload")
   }
 
   func testAnAPICallAndAFileEachStopAtTheirOwnOverallLimit() async throws {
     let api = APIClient(baseURL: origin, limits: RequestLimits(api: 1, file: 1))
     defer { api.retire() }
-    for read in ["api", "file"] {
+    func code(for read: String) async throws -> String? {
       do {
-        if read == "api" { _ = try await api.data(path: "/api/bootstrap", method: "GET") } else { _ = try await api.file("/api/files/f1") }
+        if read == "api" { _ = try await api.data(path: "/api/bootstrap", method: "GET") }
+        else { _ = try await api.file("/api/files/f1") }
         XCTFail("The \(read) read ran past its limit")
+        return nil
       } catch let error as APIError {
-        XCTAssertEqual(error.code, "CONNECTION_UNAVAILABLE", read)
+        return error.code
       }
     }
+    async let apiCode = code(for: "api")
+    async let fileCode = code(for: "file")
+    let (apiResult, fileResult) = try await (apiCode, fileCode)
+    XCTAssertEqual(apiResult, "CONNECTION_UNAVAILABLE", "api")
+    XCTAssertEqual(fileResult, "CONNECTION_UNAVAILABLE", "file")
   }
 
   func testTheDefaultFileLimitIsFarLongerThanTheAPILimit() {

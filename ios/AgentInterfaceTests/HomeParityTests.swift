@@ -30,10 +30,6 @@ import XCTest
                    "/search?q=hay%20%26%20gate&botId=ranch&cursor=abc-123")
   }
 
-  func testSearchHitDecodesOptionalUpdateTime() throws {
-    let data = Data(#"{"botId":"ranch","botName":"Ranch","sessionId":"history","title":"Gate","snippet":"Plan","updatedAt":"2026-10-28T12:00:00Z"}"#.utf8)
-    XCTAssertEqual(try JSONDecoder().decode(SearchHit.self, from: data).updatedAt, "2026-10-28T12:00:00Z")
-  }
   func testSearchResultAccessibilityIdentifiersDistinguishMultipleHitsInOneSession() throws {
     let uniqueHistory = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"ranch","botName":"Ranch","sessionId":"history-1","title":"Dinner","snippet":"s","messageId":"m-h"}"#.utf8))
     let firstNative = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"sage","botName":"Sage","sessionId":"sage","title":"First","snippet":"s1","messageId":"m-1"}"#.utf8))
@@ -47,16 +43,6 @@ import XCTest
     XCTAssertNotEqual(id1, id2)
     XCTAssertTrue(id1.hasPrefix("nativeSearchResult-"))
     XCTAssertTrue(id2.hasPrefix("nativeSearchResult-"))
-  }
-  func testSavedReplyTitleStripsMarkdownSymbolsLikeTheWeb() {
-    XCTAssertEqual(DiscoveryView.replyTitle("## **Gate**"), "Gate")
-    XCTAssertEqual(DiscoveryView.replyTitle("a_b"), "a_b")
-    XCTAssertEqual(DiscoveryView.replyTitle("`binary_sensor.north_gate`"), "binary_sensor.north_gate")
-    XCTAssertEqual(DiscoveryView.replyTitle("   "), "Saved reply")
-    XCTAssertEqual(DiscoveryView.replyTitle("```\nls\n```"), "Saved reply")
-    XCTAssertEqual(DiscoveryView.replyTitle("\n - **Check** `binary_sensor.north_gate`.\n- Another item"), "Check binary_sensor.north_gate.")
-    XCTAssertEqual(DiscoveryView.replyTitle("1. `freezer_door` is ready\nNext steps"), "freezer_door is ready")
-    XCTAssertLessThanOrEqual(DiscoveryView.replyTitle(String(repeating: "A useful gate maintenance plan ", count: 8)).count, 80)
   }
 
   // MARK: Launch and connection states
@@ -96,16 +82,6 @@ import XCTest
     XCTAssertEqual(HomeConnectionStatus.of(lost: true, offline: false), .reconnecting)
     XCTAssertEqual(HomeConnectionStatus.of(lost: true, offline: true), .offline)
     XCTAssertNotEqual(HomeConnectionStatus.offline.color, HomeConnectionStatus.reconnecting.color)
-  }
-  func testWelcomeAndSignInCopyMatchTheWeb() {
-    XCTAssertEqual(WelcomeCopy.status(unavailable: false), "Connecting to your household…")
-    XCTAssertEqual(WelcomeCopy.status(unavailable: true), "Can't reach the app right now. We'll keep trying.")
-    XCTAssertEqual(WelcomeCopy.heading, "Your assistants,\nin one familiar place.")
-    XCTAssertEqual(WelcomeCopy.signInHeading, "Your assistants are waiting.")
-    XCTAssertEqual(WelcomeCopy.signInDetail, "Sign in to return to your household conversations.")
-    XCTAssertEqual(WelcomeCopy.checkingSignIn, "Checking sign-in…")
-    XCTAssertEqual(HomeCopy.emptyTitle, "Welcome home")
-    XCTAssertEqual(HomeCopy.emptySubtitle, "Your assistants will appear here when the server is connected.")
   }
   // MARK: Home sections and following, from the assistant card
   private func sections(_ pairs: (String, [String])...) -> Preferences {

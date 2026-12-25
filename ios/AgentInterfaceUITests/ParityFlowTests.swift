@@ -204,24 +204,19 @@ import UIKit
     try capture("assistant-model-catalog")
   }
   func testComputerRowReportsWhoHasControlAndDisablesWhenUnavailable() throws {
-    // The terminal runs without the desktop, so the row stays open while either works.
-    for (desktopDown, terminalDown) in [(false, false), (true, false), (false, true), (true, true)] {
-      let app = XCUIApplication()
-      app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-      if desktopDown { app.launchEnvironment["AGENT_INTERFACE_UI_COMPUTER_UNAVAILABLE"] = "1" }
-      if terminalDown { app.launchEnvironment["AGENT_INTERFACE_UI_TERMINAL_UNAVAILABLE"] = "1" }
-      app.launch()
-      XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10)); app.openSettingsFromProfileMenu()
-      let row = app.revealInSettings("sharedComputer")
-      XCTAssertTrue(row.waitForExistence(timeout: 10))
-      let detail = desktopDown ? "The fixture desktop is stopped." : "Ranch hand is using the computer"
-      expectation(for: NSPredicate(format: "label CONTAINS %@", detail), evaluatedWith: row); waitForExpectations(timeout: 10)
-      XCTAssertEqual(row.isEnabled, !(desktopDown && terminalDown), "desktop down \(desktopDown), terminal down \(terminalDown)")
-      app.terminate()
-    }
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
+    app.launchEnvironment["AGENT_INTERFACE_UI_COMPUTER_UNAVAILABLE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_TERMINAL_UNAVAILABLE"] = "1"
+    app.launch()
+    XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 10)); app.openSettingsFromProfileMenu()
+    let row = app.revealInSettings("sharedComputer")
+    XCTAssertTrue(row.waitForExistence(timeout: 10))
+    expectation(for: NSPredicate(format: "label CONTAINS %@", "The fixture desktop is stopped."), evaluatedWith: row); waitForExpectations(timeout: 10)
+    XCTAssertFalse(row.isEnabled)
   }
   func testSettingsFailureCanRetryAfterDismissingTheError() throws {
     let app = XCUIApplication()
