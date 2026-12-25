@@ -16,7 +16,7 @@ struct AskRequest: Equatable {
 }
 
 enum AssistantIntentError: Error, CustomLocalizedStringResourceConvertible {
-  case signedOut, missing, empty, tooLong, sendDisabled, sendTooLong, rateLimited, routinesNotLoaded, failed(String)
+  case signedOut, missing, empty, tooLong, sendDisabled, sendTooLong, rateLimited, routinesNotLoaded, unconfirmed(String), failed(String)
   var localizedStringResource: LocalizedStringResource {
     switch self {
     case .signedOut: "Open WildBots and sign in first."
@@ -27,6 +27,8 @@ enum AssistantIntentError: Error, CustomLocalizedStringResourceConvertible {
     case .sendTooLong: "Messages sent from Siri and Shortcuts can contain up to 4,000 characters."
     case .rateLimited: "Wait a few seconds before sending another automated message to this assistant."
     case .routinesNotLoaded: "Open Automations once to load your routines."
+    case .unconfirmed(let assistantName):
+      LocalizedStringResource(stringLiteral: "WildBots could not confirm whether \(assistantName) got this. Check the chat before sending again.")
     case .failed(let reason): LocalizedStringResource(stringLiteral: reason)
     }
   }
@@ -405,10 +407,15 @@ struct SendAssistantMessageIntent: AppIntent {
     return try await Self.send(trimmed, to: botId, named: assistantName, using: client)
   }
 
+  /// Wait schedule across up to three `GET /submissions/:id` checks (~5 s total) when a send's
+  /// response is lost or returns `uncertain`, staying inside Siri and Shortcuts intent time limits.
+  @MainActor static var confirmationDelays: [Duration] = [.milliseconds(500), .milliseconds(1500), .seconds(3)]
+
   /// Sends one message and says whether the server took it.
   @MainActor static func send(_ text: String, to botId: String, named assistantName: String, using client: APIClient) async throws -> String {
+    let requestId = UUID().uuidString.lowercased()
     let submission = PendingSubmission(
-      requestId: UUID().uuidString.lowercased(),
+      requestId: requestId,
       botId: botId,
       text: text,
       attachments: [],
@@ -420,12 +427,63 @@ struct SendAssistantMessageIntent: AppIntent {
       if receipt.admitted {
         return "Sent to \(assistantName)."
       }
+      if receipt.status == "uncertain" {
+        return try await confirmSubmission(requestId: requestId, assistantName: assistantName, using: client)
+      }
       throw AssistantIntentError.failed(receipt.message ?? "\(assistantName) did not accept the message.")
     } catch let error as AssistantIntentError {
       throw error
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch let apiError as APIError {
+      if (400..<500).contains(apiError.status) {
+        throw AssistantIntentError.failed(apiError.localizedDescription)
+      }
+      if apiError.code == "CONNECTION_UNAVAILABLE" || apiError.status == 0 {
+        return try await confirmSubmission(requestId: requestId, assistantName: assistantName, using: client)
+      }
+      throw AssistantIntentError.failed(apiError.localizedDescription)
     } catch {
-      throw AssistantIntentError.failed(error.localizedDescription)
+      return try await confirmSubmission(requestId: requestId, assistantName: assistantName, using: client)
     }
+  }
+
+  @MainActor private static func confirmSubmission(
+    requestId: String,
+    assistantName: String,
+    using client: APIClient
+  ) async throws -> String {
+    let path = "/submissions/\(APIClient.component(requestId))"
+    for delay in confirmationDelays {
+      if delay > .zero {
+        try await Task.sleep(for: delay)
+      }
+      do {
+        let receipt: Receipt = try await client.get(path)
+        if receipt.admitted {
+          return "Sent to \(assistantName)."
+        }
+        if receipt.status == "uncertain" {
+          continue
+        }
+        throw AssistantIntentError.failed(receipt.message ?? "\(assistantName) did not accept the message.")
+      } catch let error as AssistantIntentError {
+        throw error
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch let apiError as APIError {
+        if apiError.status == 404 {
+          continue
+        }
+        if (400..<500).contains(apiError.status) {
+          throw AssistantIntentError.failed(apiError.localizedDescription)
+        }
+        continue
+      } catch {
+        continue
+      }
+    }
+    throw AssistantIntentError.unconfirmed(assistantName)
   }
 }
 
