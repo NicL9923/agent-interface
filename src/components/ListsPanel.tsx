@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { request } from "../client-api";
 import { listFailure } from "../app/list-failure";
 import { useResource } from "../app/use-resource";
@@ -56,8 +56,28 @@ export function ListsPanel() {
   const inFlight = useRef(new Set<string>());
   /** The latest choice for each of those items. The save in flight sends it before it ends. */
   const wanted = useRef(new Map<string, boolean>());
+  const listSectionRef = useRef<HTMLElement>(null);
+  const pendingFocus = useRef<string | null>(null);
   const lists = loaded.data?.lists;
   const list = lists?.find((item) => item.id === chosen) ?? lists?.[0];
+
+  useEffect(() => {
+    const targetId = pendingFocus.current;
+    if (!targetId) return;
+    pendingFocus.current = null;
+    const section = listSectionRef.current;
+    if (!section) return;
+    if (targetId !== "__add__") {
+      const nextBox = section.querySelector<HTMLElement>(
+        `[data-item="${CSS.escape(targetId)}"] input[type="checkbox"]`,
+      );
+      if (nextBox) {
+        nextBox.focus();
+        return;
+      }
+    }
+    section.querySelector<HTMLInputElement>('input[aria-label^="Add an item"]')?.focus();
+  }, [list?.items]);
 
   const choose = (id: string) => {
     setChosen(id);
@@ -70,6 +90,28 @@ export function ListsPanel() {
       return {
         lists: rest.some((item) => item.id === changed.id)
           ? rest.map((item) => (item.id === changed.id ? changed : item))
+          : [...rest, changed],
+      };
+    });
+  /** Merges only one item from a check response so concurrent checks do not undo each other. */
+  const showItem = (changed: HouseholdList, itemId: string) =>
+    loaded.setData((data) => {
+      const rest = data?.lists ?? [];
+      const updated = changed.items.find((entry) => entry.id === itemId);
+      return {
+        lists: rest.some((entry) => entry.id === changed.id)
+          ? rest.map((entry) => {
+              if (entry.id !== changed.id) return entry;
+              if (!updated) {
+                return { ...entry, items: entry.items.filter((row) => row.id !== itemId) };
+              }
+              return {
+                ...entry,
+                items: entry.items.some((row) => row.id === itemId)
+                  ? entry.items.map((row) => (row.id === itemId ? updated : row))
+                  : [...entry.items, updated],
+              };
+            })
           : [...rest, changed],
       };
     });
@@ -112,7 +154,7 @@ export function ListsPanel() {
               params: { id: list.id, itemId: item.id },
               body: { checked: sent },
             });
-            show(changed);
+            showItem(changed, item.id);
           } catch (cause) {
             // A newer choice still gets its own try.
             if (latest() === sent) throw cause;
@@ -128,8 +170,12 @@ export function ListsPanel() {
       (await request("POST /lists/:id/items/restore", { params: { id: listId }, body: { ids } }))
         .list,
     );
-  const remove = (list: HouseholdList, item: ListItem) =>
-    change(item.id, `Couldn't remove ${item.text}.`, async () => {
+  const remove = (list: HouseholdList, item: ListItem) => {
+    const section = item.checked ? done : waiting;
+    const other = item.checked ? waiting : done;
+    const index = section.findIndex((entry) => entry.id === item.id);
+    const nextItem = section[index + 1] ?? section[index - 1] ?? other[0];
+    return change(item.id, `Couldn't remove ${item.text}.`, async () => {
       show(
         (
           await request("DELETE /lists/:id/items/:itemId", {
@@ -137,8 +183,10 @@ export function ListsPanel() {
           })
         ).list,
       );
+      pendingFocus.current = nextItem?.id ?? "__add__";
       setUndo({ message: `Removed ${item.text}.`, run: restoreItems(list.id, [item.id]) });
     });
+  };
   const clear = (list: HouseholdList) =>
     change(list.id, `Couldn't clear ${list.name}.`, async () => {
       const result = await request("POST /lists/:id/clear", { params: { id: list.id } });
@@ -245,7 +293,7 @@ export function ListsPanel() {
         {error && <FormMessage tone="error">{error}</FormMessage>}
         {lists && !list && <p className="text-muted-text">No lists yet.</p>}
         {list && (
-          <section key={list.id} aria-labelledby="list-title">
+          <section ref={listSectionRef} key={list.id} aria-labelledby="list-title">
             <h2 id="list-title" className={`${heading} mb-2`}>
               {list.name}
             </h2>

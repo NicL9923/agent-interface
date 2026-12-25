@@ -111,7 +111,7 @@ export class SecretRepository {
   private readonly returnedValues = new Map<string, Set<string>>();
 
   constructor(
-    private readonly database: Pick<StoreDatabase, "db" | "transaction">,
+    private readonly database: Pick<StoreDatabase, "db" | "transaction" | "changeMark">,
     {
       key = process.env.WILDBOTS_VAULT_KEY,
       requireKey = false,
@@ -128,8 +128,7 @@ export class SecretRepository {
     } = {},
   ) {
     this.headnetVault = headnetVault;
-    const loadKey = () => this.loadKey(key, requireKey);
-    this.key = this.db.isTransaction ? loadKey() : database.transaction(loadKey);
+    this.key = database.transaction(() => this.loadKey(key, requireKey));
   }
 
   private get db() {
@@ -478,29 +477,16 @@ export class SecretRepository {
 
   /** One active turn owns one set of plaintext literals, shared by its text and reasoning. */
   streamRedactor(botId: string): (rawText: string) => string {
-    // total_changes covers this connection, including ownership changes, retention deletes and
-    // writes through other repositories. data_version covers commits from other connections.
-    // Read both before loading literals so a concurrent write can only cause an extra refresh.
-    const version = this.db.prepare(
-      "SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version",
-    );
-    let cached:
-      | { writes: number; external: number; returned: number; literals: string[] }
-      | undefined;
+    let cached: { mark: string; returned: number; literals: string[] } | undefined;
     return (rawText) => {
       if (!rawText) return rawText;
       // Never retain a snapshot of uncommitted secrets. A rollback need not advance either counter.
       if (this.db.isTransaction) return this.redactStreamForBot(botId, rawText);
-      const { writes, external } = version.get() as { writes: number; external: number };
+      const mark = this.database.changeMark();
       // The set is append-only, including values obtained from Headnet without a SQLite write.
       const returned = this.returnedValues.get(botId)?.size ?? 0;
-      if (
-        !cached ||
-        cached.writes !== writes ||
-        cached.external !== external ||
-        cached.returned !== returned
-      ) {
-        cached = { writes, external, returned, literals: this.secretLiteralsForBot(botId) };
+      if (!cached || cached.mark !== mark || cached.returned !== returned) {
+        cached = { mark, returned, literals: this.secretLiteralsForBot(botId) };
       }
       return this.redactWithRanges(rawText, cached.literals, true);
     };

@@ -177,16 +177,119 @@ struct IntegrationFocus {
   var approved: @MainActor (String?) -> Void
 }
 
+/// Loads and updates one assistant's integrations catalog, isolating profile switches and keeping
+/// unconfirmed action warnings visible across background polls.
+@MainActor @Observable final class IntegrationsModel {
+  private(set) var profile = ""
+  private(set) var catalog: IntegrationCatalog?
+  private(set) var loadError: String?
+  private(set) var actionError: String?
+  private(set) var busy = false
+  private(set) var loading = false
+  @ObservationIgnored var report: (Error) -> Void = { _ in }
+  @ObservationIgnored var onLoaded: ((IntegrationCatalog) -> Void)?
+  @ObservationIgnored private var loadToken = UUID()
+  @ObservationIgnored private var actionToken = UUID()
+
+  var error: String? { actionError ?? loadError }
+
+  func selectProfile(_ next: String) {
+    profile = next
+    loadToken = UUID()
+    actionToken = UUID()
+    catalog = nil
+    loadError = nil
+    actionError = nil
+    busy = false
+    loading = false
+  }
+
+  static func formatActionError(_ error: Error) -> String {
+    if let apiError = error as? APIError, apiError.status >= 500 {
+      return "We couldn't confirm this connection change. Refresh status before trying again. The request won't be sent again automatically."
+    }
+    return error.localizedDescription
+  }
+
+  @discardableResult
+  func refresh(api: APIClient, force: Bool = false, currentClient: (() -> Bool)? = nil) async -> IntegrationCatalog? {
+    guard !profile.isEmpty, !busy else { return nil }
+    let currentProfile = profile
+    let token = UUID()
+    loadToken = token
+    if force {
+      actionError = nil
+      loadError = nil
+    }
+    busy = true
+    loading = true
+    defer {
+      if loadToken == token {
+        busy = false
+        loading = false
+      }
+    }
+    let query = force ? "&refresh=1" : ""
+    do {
+      let value: IntegrationCatalog = try await api.get("/integrations?profile=\(APIClient.component(currentProfile))\(query)")
+      guard loadToken == token, profile == currentProfile, currentClient?() ?? true else { return nil }
+      catalog = value
+      loadError = nil
+      onLoaded?(value)
+      return value
+    } catch {
+      if error is CancellationError { return nil }
+      guard loadToken == token, profile == currentProfile, currentClient?() ?? true else { return nil }
+      loadError = error.localizedDescription
+      if (error as? APIError)?.status == 401 { report(error) }
+      return nil
+    }
+  }
+
+  /// Runs a user-triggered mutation and records failures on `actionError` so polls do not clear them.
+  @discardableResult
+  func performAction<Value>(
+    api: APIClient,
+    currentClient: (() -> Bool)? = nil,
+    _ work: () async throws -> Value
+  ) async -> Value? {
+    guard !busy else { return nil }
+    let currentProfile = profile
+    let token = UUID()
+    actionToken = token
+    busy = true
+    actionError = nil
+    defer {
+      if actionToken == token { busy = false }
+    }
+    do {
+      let value = try await work()
+      guard actionToken == token, profile == currentProfile, currentClient?() ?? true else { return nil }
+      return value
+    } catch {
+      if error is CancellationError { return nil }
+      guard actionToken == token, profile == currentProfile, currentClient?() ?? true else { return nil }
+      actionError = Self.formatActionError(error)
+      if (error as? APIError)?.status == 401 { report(error) }
+      return nil
+    }
+  }
+
+  func recordFlowError(_ error: Error, profile expectedProfile: String, currentClient: (() -> Bool)? = nil) {
+    if error is CancellationError { return }
+    guard profile == expectedProfile, currentClient?() ?? true else { return }
+    loadError = error.localizedDescription
+    if (error as? APIError)?.status == 401 { report(error) }
+  }
+}
+
 struct IntegrationsView: View {
   var botId: String?
   var focus: IntegrationFocus? = nil
   @Environment(AppStore.self) private var store
   @Environment(\.scenePhase) private var scenePhase
   @State private var selectedProfile = ""
-  @State private var catalog: IntegrationCatalog?
-  @State private var error: String?
-  @State private var busy = false
-  @State private var loading = false
+  @State private var model = IntegrationsModel()
   @State private var editing: IntegrationConnection?
   @State private var fields: [String: String] = [:]
   @State private var flow: IntegrationFlow?
@@ -208,6 +311,7 @@ struct IntegrationsView: View {
   private var showsGoogle: Bool { botId == nil && focus == nil && !google.unsupported }
   @State private var editingScope = "bot"
   private var profile: String { botId ?? selectedProfile }
+  private var catalog: IntegrationCatalog? { model.catalog }
   private var allowOwnerScope: Bool { store.bootstrap?.bots.first { $0.id == profile }?.shared == false }
   private func assistantName(_ id: String) -> String? { store.bootstrap?.bots.first { $0.id == id }?.name }
   private func audience(_ scope: String?) -> String {
@@ -228,7 +332,9 @@ struct IntegrationsView: View {
           selectedProfile = store.selectedBotId ?? store.bootstrap?.bots.first?.id ?? ""
           return
         }
-        catalog = nil
+        model.report = { store.report($0) }
+        model.onLoaded = { focus?.loaded($0) }
+        model.selectProfile(profile)
         flow = nil
         mcpScope = "bot"; mcpToken = ""; editingScope = "bot"; fields = [:]
         if let flowId = UserDefaults.standard.string(forKey: flowKey) {
@@ -268,13 +374,13 @@ struct IntegrationsView: View {
                 else { TextField(field.label, text: fieldBinding(field.key)).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(field.kind == "url" ? .URL : .default) }
               }
             } footer: { Text("Credentials stay encrypted in WildBots. Secret fields are cleared after saving.") }
-            if let error { Text(error).foregroundStyle(.red) }
+            if let error = model.actionError { Text(error).foregroundStyle(Palette.danger) }
             let scope = connection.id.hasPrefix("key:") ? editingScope : connection.scope
             Text(audience(scope)).font(.footnote)
-            Button("Connect") { Task { await operate(connection, "connect"); if error == nil { editing = nil; fields = [:] } } }
-              .disabled(busy || !canWrite(scope) || connection.setup.contains { $0.required && (fields[$0.key] ?? "").trimmingCharacters(in: .whitespaces).isEmpty })
+            Button("Connect") { Task { await operate(connection, "connect"); if model.actionError == nil { editing = nil; fields = [:] } } }
+              .disabled(model.busy || !canWrite(scope) || connection.setup.contains { $0.required && (fields[$0.key] ?? "").trimmingCharacters(in: .whitespaces).isEmpty })
           }.navigationTitle("Connect \(connection.name)").toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = nil; fields = [:] }.disabled(busy) }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = nil; fields = [:] }.disabled(model.busy) }
           }
         }
       }
@@ -287,7 +393,7 @@ struct IntegrationsView: View {
   /// connection is the card's to explain from `focus.loaded`, so this shows only what can be acted on.
   @ViewBuilder private func focusedBlock(_ focus: IntegrationFocus) -> some View {
     VStack(alignment: .leading, spacing: 10) {
-      if let error { Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Palette.attention) }
+      if let error = model.error { Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Palette.attention) }
       if let flow {
         Text(flow.heading).font(.subheadline.bold())
         flowContent(flow)
@@ -296,8 +402,8 @@ struct IntegrationsView: View {
         if let connection = catalog.connections.first(where: { $0.id == focus.id && $0.id != "apple" }) {
           connectionRow(connection, canManage: catalog.canManage)
         }
-      } else if busy || loading { ProgressView("Loading connection…") }
-      else if error != nil { Button("Try again") { Task { await refresh() } } }
+      } else if model.busy || model.loading { ProgressView("Loading connection…") }
+      else if model.error != nil { Button("Try again") { Task { await refresh() } } }
     }
   }
   private var list: some View {
@@ -314,10 +420,10 @@ struct IntegrationsView: View {
         }
       }
       if !profile.isEmpty { statusSection }
-      if let error {
+      if let error = model.error {
         Section {
-          Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-          if catalog == nil && !loading { Button("Try again") { Task { await refresh() } } }
+          Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.danger)
+          if catalog == nil && !model.loading { Button("Try again") { Task { await refresh() } } }
         }
       }
       if let flow { flowSection(flow) }
@@ -333,7 +439,7 @@ struct IntegrationsView: View {
         if catalog.canManage {
           Section { Button("Add custom MCP connection", systemImage: "plus") { custom = true } }
         }
-      } else if busy { ProgressView("Loading connections…") }
+      } else if model.busy { ProgressView("Loading connections…") }
       else if profile.isEmpty { Text("Create an assistant before connecting its services.") }
       if catalog?.connections.contains(where: { $0.id == "apple" }) != true { Section {
         NavigationLink { AppleDeviceConnectionsView(botId: profile) } label: {
@@ -353,8 +459,8 @@ struct IntegrationsView: View {
       HStack {
         Text(catalog?.connectedSummary ?? "Checking connections…").foregroundStyle(.secondary)
         Spacer()
-        Button(loading ? "Refreshing…" : "Refresh status") { Task { await refresh(force: true) } }
-          .disabled(loading || busy).accessibilityIdentifier("refreshIntegrations")
+        Button(model.loading ? "Refreshing…" : "Refresh status") { Task { await refresh(force: true) } }
+          .disabled(model.loading || model.busy).accessibilityIdentifier("refreshIntegrations")
       }
     }
   }
@@ -389,17 +495,27 @@ struct IntegrationsView: View {
         }.font(.footnote)
       }
       if connection.actions.connect {
-        let connectButton = Button(["not_connected", "unsupported"].contains(connection.status) ? "Connect" : "Reconnect") {
+        let connectTitle = ["not_connected", "unsupported"].contains(connection.status) ? "Connect" : "Reconnect"
+        let connectButton = Button {
           fields = Dictionary(uniqueKeysWithValues: connection.setup.compactMap { field in field.defaultValue.map { (field.key, $0) } })
           editingScope = (connection.scope == "household" && catalog?.allowsHousehold != true) ? "bot" : (connection.scope ?? "bot")
           if connection.setup.isEmpty { Task { await operate(connection, "connect") } } else { editing = connection }
-        }.disabled(busy || !canManage || (!connection.id.hasPrefix("key:") && !canWrite(connection.scope)) || flow?.status == "pending")
+        } label: {
+          Text(connectTitle)
+            // The prominent style's own padding brings a 30-point label to 44.
+            .frame(minWidth: 44, minHeight: connection.recommendsConnect ? 30 : 44,
+              alignment: connection.recommendsConnect ? .center : .leading)
+            .contentShape(Rectangle())
+        }.disabled(model.busy || !canManage || (!connection.id.hasPrefix("key:") && !canWrite(connection.scope)) || flow?.status == "pending")
+          .accessibilityIdentifier("integration.connect.\(connection.id)")
         if connection.recommendsConnect { connectButton.buttonStyle(.accentProminent) }
         else { connectButton }
       }
       if connection.actions.disconnect {
-        Button(connection.removal, role: .destructive) { disconnecting = connection; showDisconnect = true }
-          .disabled(busy || !canManage || !canWrite(connection.scope))
+        Button(role: .destructive) { disconnecting = connection; showDisconnect = true } label: {
+          Text(connection.removal).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }.disabled(model.busy || !canManage || !canWrite(connection.scope))
+          .accessibilityIdentifier("integration.disconnect.\(connection.id)")
       }
     }.padding(.vertical, 8).buttonStyle(.borderless)
     }
@@ -410,14 +526,18 @@ struct IntegrationsView: View {
   @ViewBuilder private func flowContent(_ value: IntegrationFlow) -> some View {
     Group {
       Text(value.message)
-      if let code = value.userCode { LabeledContent("Sign-in code", value: code).textSelection(.enabled) }
+      if let code = value.userCode {
+        LabeledContent("Sign-in code", value: code).textSelection(.enabled)
+        CopyTextButton(title: "Copy code", text: code)
+          .accessibilityIdentifier("integration.copyCode")
+      }
       if value.status == "pending" {
         if let url = safeURL(value.url) { Button("Open sign-in") { browser = IntegrationBrowser(url: url) } }
         if value.callbackInput == true {
           TextField("Returned browser address", text: $callback).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-          Button("Finish connection") { Task { await finishFlow(cancel: false) } }.disabled(busy || callback.isEmpty)
+          Button("Finish connection") { Task { await finishFlow(cancel: false) } }.disabled(model.busy || callback.isEmpty)
         }
-        Button("Cancel sign-in", role: .destructive) { Task { await finishFlow(cancel: true) } }.disabled(busy)
+        Button("Cancel sign-in", role: .destructive) { Task { await finishFlow(cancel: true) } }.disabled(model.busy)
       } else { Button("Dismiss") { flow = nil } }
     }
   }
@@ -428,7 +548,7 @@ struct IntegrationsView: View {
         Text("Use letters, numbers, underscores, or hyphens, up to 80 characters.").font(.caption).foregroundStyle(.secondary)
         TextField("https://server-address", text: $mcpURL).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
         if !mcpURL.isEmpty && !IntegrationInput.validServerURL(mcpURL) {
-          Text("Enter the full server address, starting with https://.").font(.caption).foregroundStyle(.red).accessibilityIdentifier("mcpURLError")
+          Text("Enter the full server address, starting with https://.").font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("mcpURLError")
         }
         Picker("Sign-in method", selection: $mcpAuth) {
           Text("No sign-in").tag("none"); Text("Sign in with browser").tag("oauth"); Text("Access token").tag("bearer")
@@ -455,88 +575,89 @@ struct IntegrationsView: View {
               .textSelection(.enabled)
           }
         }
-        if let error { Text(error).foregroundStyle(.red) }
+        if let error = model.actionError { Text(error).foregroundStyle(Palette.danger) }
         Text(audience(mcpScope)).font(.footnote)
-        Button("Add connection") { Task { await addCustom() } }.disabled(busy || !canWrite(mcpScope) || mcpName.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) == nil || !IntegrationInput.validServerURL(mcpURL) || mcpAuth == "bearer" && mcpToken.isEmpty)
-      }.navigationTitle("Custom connection").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { custom = false }.disabled(busy) } }
+        Button("Add connection") { Task { await addCustom() } }.disabled(model.busy || !canWrite(mcpScope) || mcpName.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) == nil || !IntegrationInput.validServerURL(mcpURL) || mcpAuth == "bearer" && mcpToken.isEmpty)
+      }.navigationTitle("Custom connection").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { custom = false }.disabled(model.busy) } }
     }
   }
   private func fieldBinding(_ key: String) -> Binding<String> { Binding(get: { fields[key] ?? "" }, set: { fields[key] = $0 }) }
   private func categories(_ value: IntegrationCatalog) -> [String] { value.connections.reduce(into: []) { if !$0.contains($1.category) { $0.append($1.category) } } }
   private func categoryLabel(_ category: String) -> String { ["productivity": "Accounts & productivity", "development": "Development & infrastructure", "files": "Files & storage", "home": "Home", "devices": "On your devices", "providers": "Models, search & images", "messaging": "Messaging", "custom": "Custom connections"][category] ?? category }
   private func safeURL(_ value: String?) -> URL? { guard let value, let url = URL(string: value), url.scheme == "https" || url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "") else { return nil }; return url }
-  private func actionError(_ error: Error) -> String {
-    if let apiError = error as? APIError, apiError.status >= 500 { return "We couldn't confirm this connection change. Refresh status before trying again. The request won't be sent again automatically." }
-    return error.localizedDescription
-  }
   private func refresh(force: Bool = false) async {
-    guard let api = store.api, !profile.isEmpty, !busy else { return }
-    let currentProfile = profile
-    if force { self.error = nil }
-    busy = true; loading = true; defer { busy = false; loading = false }
-    let query = force ? "&refresh=1" : ""
-    do { let value: IntegrationCatalog = try await api.get("/integrations?profile=\(APIClient.component(currentProfile))\(query)"); guard profile == currentProfile, store.api === api else { return }; catalog = value; error = nil; focus?.loaded(value) }
-    catch { self.error = error.localizedDescription; if (error as? APIError)?.status == 401 { store.report(error) } }
+    guard let api = store.api, !profile.isEmpty else { return }
+    await model.refresh(api: api, force: force, currentClient: { store.api === api })
   }
   private func operate(_ connection: IntegrationConnection, _ action: String) async {
     let scope = action == "connect" && connection.id.hasPrefix("key:") ? editingScope : connection.scope
-    guard let api = store.api, !busy, profile == connection.profile, canWrite(scope) else { return }
-    busy = true; error = nil
-    do {
-      if action == "connect" {
-        let value: IntegrationFlow = try await api.write("/integrations/\(APIClient.component(connection.id))/connect", IntegrationConnectInput(profile: profile, fields: fields, scope: scope))
-        guard store.api === api, connection.profile == profile else { busy = false; return }
-        fields = [:]; flow = value
-        if value.succeeded { focus?.approved(value.connectionId ?? connection.id) }
-        if let id = value.flowId, value.status == "pending" { UserDefaults.standard.set(id, forKey: flowKey) }
-        if editing == nil, let url = safeURL(value.url) { browser = IntegrationBrowser(url: url) }
-      } else if action == "disconnect" {
-        let _: IntegrationDisconnectResponse = try await api.write("/integrations/\(APIClient.component(connection.id))/disconnect", IntegrationActionInput(profile: profile, scope: connection.scope))
-      } else {
-        let _: IntegrationConnection = try await api.write("/integrations/\(APIClient.component(connection.id))/\(action)", IntegrationActionInput(profile: profile, scope: connection.scope))
+    guard let api = store.api, !model.busy, profile == connection.profile, canWrite(scope) else { return }
+    let currentProfile = profile
+    if action == "connect" {
+      let submittedFields = fields
+      let value: IntegrationFlow? = await model.performAction(api: api, currentClient: { store.api === api }) {
+        try await api.write("/integrations/\(APIClient.component(connection.id))/connect", IntegrationConnectInput(profile: currentProfile, fields: submittedFields, scope: scope))
       }
-    } catch { self.error = actionError(error); if (error as? APIError)?.status == 401 { store.report(error) } }
-    busy = false
-    if error == nil { await refresh() }
+      guard let value else { return }
+      fields = [:]; flow = value
+      if value.succeeded { focus?.approved(value.connectionId ?? connection.id) }
+      if let id = value.flowId, value.status == "pending" { UserDefaults.standard.set(id, forKey: flowKey) }
+      if editing == nil, let url = safeURL(value.url) { browser = IntegrationBrowser(url: url) }
+      await refresh()
+    } else if action == "disconnect" {
+      let done: IntegrationDisconnectResponse? = await model.performAction(api: api, currentClient: { store.api === api }) {
+        try await api.write("/integrations/\(APIClient.component(connection.id))/disconnect", IntegrationActionInput(profile: currentProfile, scope: connection.scope))
+      }
+      if done != nil { await refresh() }
+    } else {
+      let done: IntegrationConnection? = await model.performAction(api: api, currentClient: { store.api === api }) {
+        try await api.write("/integrations/\(APIClient.component(connection.id))/\(action)", IntegrationActionInput(profile: currentProfile, scope: connection.scope))
+      }
+      if done != nil { await refresh() }
+    }
   }
   private func refreshFlow() async {
-    guard let api = store.api, let id = flow?.flowId, flow?.status == "pending", !busy else { return }
+    guard let api = store.api, let id = flow?.flowId, flow?.status == "pending", !model.busy else { return }
+    let currentProfile = profile
     do {
-      let value: IntegrationFlow = try await api.get("/integrations/flows/\(APIClient.component(id))?profile=\(APIClient.component(profile))")
-      guard flow?.flowId == id, store.api === api else { return }
+      let value: IntegrationFlow = try await api.get("/integrations/flows/\(APIClient.component(id))?profile=\(APIClient.component(currentProfile))")
+      guard flow?.flowId == id, profile == currentProfile, store.api === api else { return }
       flow = value
       if value.succeeded { focus?.approved(value.connectionId) }
       if value.status != "pending" { UserDefaults.standard.removeObject(forKey: flowKey); browser = nil; await refresh() }
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      model.recordFlowError(error, profile: currentProfile, currentClient: { store.api === api })
+    }
   }
   private func finishFlow(cancel: Bool) async {
-    guard let api = store.api, let id = flow?.flowId, !busy else { return }
-    busy = true; error = nil; defer { busy = false }
-    do {
-      let value: IntegrationFlow
+    guard let api = store.api, let id = flow?.flowId, !model.busy else { return }
+    let currentProfile = profile
+    let submittedCallback = callback
+    let value: IntegrationFlow? = await model.performAction(api: api, currentClient: { store.api === api }) {
       if cancel {
-        let path = "/api/integrations/flows/\(APIClient.component(id))?profile=\(APIClient.component(profile))"
+        let path = "/api/integrations/flows/\(APIClient.component(id))?profile=\(APIClient.component(currentProfile))"
         let data = try await api.data(path: path, method: "DELETE")
-        value = try await APIClient.decoded(data, from: path)
+        return try await APIClient.decoded(data, from: path)
       }
-      else { value = try await api.write("/integrations/flows/\(APIClient.component(id))/callback", ["profile": profile, "callbackUrl": callback]) }
-      guard flow?.flowId == id, store.api === api else { return }
-      flow = value; callback = ""
-      if value.succeeded { focus?.approved(value.connectionId) }
-      if value.status != "pending" { UserDefaults.standard.removeObject(forKey: flowKey); browser = nil }
-    } catch { self.error = error.localizedDescription }
+      return try await api.write("/integrations/flows/\(APIClient.component(id))/callback", ["profile": currentProfile, "callbackUrl": submittedCallback])
+    }
+    guard let value, flow?.flowId == id else { return }
+    flow = value; callback = ""
+    if value.succeeded { focus?.approved(value.connectionId) }
+    if value.status != "pending" { UserDefaults.standard.removeObject(forKey: flowKey); browser = nil }
   }
   private func addCustom() async {
-    guard let api = store.api, !busy else { return }
-    busy = true; error = nil
-    do {
-      let trimmedScopes = mcpOAuthScopes.trimmingCharacters(in: .whitespacesAndNewlines)
-      let client = IntegrationInput.oauthClient(auth: mcpAuth, canManageHousehold: catalog?.allowsHousehold == true, id: mcpClientId, secret: mcpClientSecret)
-      let response: CustomMcpResponse = try await api.write("/integrations/mcp", CustomMcpRequest(profile: profile, name: mcpName, url: mcpURL.trimmingCharacters(in: .whitespacesAndNewlines), auth: mcpAuth, token: mcpAuth == "bearer" ? mcpToken : nil, scope: mcpScope == "bot" ? nil : mcpScope, oauthScopes: mcpAuth == "oauth" && !trimmedScopes.isEmpty ? trimmedScopes : nil, clientId: client.id, clientSecret: client.secret))
-      if let value = response.flow { flow = value; if let id = value.flowId, value.status == "pending" { UserDefaults.standard.set(id, forKey: flowKey) } }
-      mcpToken = ""; mcpOAuthScopes = ""; mcpClientId = ""; mcpClientSecret = ""; mcpScope = "bot"; custom = false; mcpName = ""; mcpURL = ""
-    } catch { self.error = actionError(error) }
-    busy = false
-    if error == nil { await refresh() }
+    guard let api = store.api, !model.busy else { return }
+    let currentProfile = profile
+    let trimmedScopes = mcpOAuthScopes.trimmingCharacters(in: .whitespacesAndNewlines)
+    let client = IntegrationInput.oauthClient(auth: mcpAuth, canManageHousehold: catalog?.allowsHousehold == true, id: mcpClientId, secret: mcpClientSecret)
+    let request = CustomMcpRequest(profile: currentProfile, name: mcpName, url: mcpURL.trimmingCharacters(in: .whitespacesAndNewlines), auth: mcpAuth, token: mcpAuth == "bearer" ? mcpToken : nil, scope: mcpScope == "bot" ? nil : mcpScope, oauthScopes: mcpAuth == "oauth" && !trimmedScopes.isEmpty ? trimmedScopes : nil, clientId: client.id, clientSecret: client.secret)
+    let response: CustomMcpResponse? = await model.performAction(api: api, currentClient: { store.api === api }) {
+      try await api.write("/integrations/mcp", request)
+    }
+    guard let response else { return }
+    if let value = response.flow { flow = value; if let id = value.flowId, value.status == "pending" { UserDefaults.standard.set(id, forKey: flowKey) } }
+    mcpToken = ""; mcpOAuthScopes = ""; mcpClientId = ""; mcpClientSecret = ""; mcpScope = "bot"; custom = false; mcpName = ""; mcpURL = ""
+    await refresh()
   }
 }

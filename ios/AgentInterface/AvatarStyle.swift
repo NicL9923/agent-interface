@@ -28,95 +28,10 @@ enum AvatarStyle {
   static let wispLightInk = "#FAF9F5"
   private static let degToRad = Double.pi / 180
 
-  private static func parseHex(_ color: String) -> (r: Int, g: Int, b: Int)? {
-    guard color.hasPrefix("#") else { return nil }
-    var digits = String(color.dropFirst())
-    guard digits.count == 3 || digits.count == 6,
-      digits.allSatisfy({ $0.isASCII && $0.isHexDigit })
-    else { return nil }
-    if digits.count == 3 {
-      digits = digits.map { "\($0)\($0)" }.joined()
-    }
-    guard let value = Int(digits, radix: 16) else { return nil }
-    return ((value >> 16) & 255, (value >> 8) & 255, value & 255)
-  }
-
-  private static func linear(_ c: Double) -> Double {
-    c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
-  }
-
-  private static func encoded(_ c: Double) -> Double {
-    c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1.0 / 2.4) - 0.055
-  }
-
-  private static func clamp01(_ v: Double) -> Double {
-    min(max(v, 0), 1)
-  }
-
-  /// Björn Ottosson's OKLab from sRGB channels in 0...1.
-  private static func oklabFromSrgb(_ red: Double, _ green: Double, _ blue: Double) -> (
-    l: Double, a: Double, b: Double
-  ) {
-    let r = linear(red)
-    let g = linear(green)
-    let b = linear(blue)
-    let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
-    let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
-    let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
-    return (
-      l: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-      a: 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-      b: 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
-    )
-  }
-
-  /// Linear sRGB channels from OKLab; values outside 0...1 fall outside sRGB gamut.
-  private static func linearRgbFromOklab(_ lightness: Double, _ a: Double, _ b: Double) -> (
-    r: Double, g: Double, b: Double
-  ) {
-    let lRoot = lightness + 0.3963377774 * a + 0.2158037573 * b
-    let mRoot = lightness - 0.1055613458 * a - 0.0638541728 * b
-    let sRoot = lightness - 0.0894841775 * a - 1.291485548 * b
-    let l = lRoot * lRoot * lRoot
-    let m = mRoot * mRoot * mRoot
-    let s = sRoot * sRoot * sRoot
-    return (
-      r: 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-      g: -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-      b: -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s
-    )
-  }
-
-  private static func inGamut(_ lightness: Double, _ a: Double, _ b: Double) -> Bool {
-    let rgb = linearRgbFromOklab(lightness, a, b)
-    return rgb.r >= -1e-6 && rgb.r <= 1 + 1e-6
-      && rgb.g >= -1e-6 && rgb.g <= 1 + 1e-6
-      && rgb.b >= -1e-6 && rgb.b <= 1 + 1e-6
-  }
-
-  /// The largest chroma at most `chroma` that fits inside sRGB at this lightness and hue.
-  private static func largestChromaInGamut(_ lightness: Double, _ hue: Double, _ chroma: Double)
-    -> Double
-  {
-    if chroma <= 0 { return 0 }
-    if inGamut(lightness, chroma * cos(hue), chroma * sin(hue)) { return chroma }
-    var low = 0.0
-    var high = chroma
-    for _ in 0..<40 {
-      let middle = (low + high) / 2
-      if inGamut(lightness, middle * cos(hue), middle * sin(hue)) {
-        low = middle
-      } else {
-        high = middle
-      }
-    }
-    return low
-  }
-
   /// Converts a `#RRGGBB` (or `#RGB`) hex string to OKLCH (hue in radians).
   static func oklchFromHex(_ hex: String) -> OklchColor? {
-    guard let rgb = parseHex(hex) else { return nil }
-    let lab = oklabFromSrgb(Double(rgb.r) / 255, Double(rgb.g) / 255, Double(rgb.b) / 255)
+    guard let rgb = ColorMath.parseHex(hex, requireHash: true) else { return nil }
+    let lab = OKLab.from(red: Double(rgb.r) / 255, green: Double(rgb.g) / 255, blue: Double(rgb.b) / 255)
     return OklchColor(
       l: lab.l,
       c: sqrt(lab.a * lab.a + lab.b * lab.b),
@@ -126,27 +41,21 @@ enum AvatarStyle {
 
   /// Converts OKLCH (hue in radians) to uppercase `#RRGGBB`, fitting chroma cleanly into sRGB.
   static func hexFromOklch(_ l: Double, _ c: Double, _ h: Double) -> String {
-    let lightness = clamp01(l)
-    let fitted = largestChromaInGamut(lightness, h, max(0, c))
-    let rgb = linearRgbFromOklab(lightness, fitted * cos(h), fitted * sin(h))
-    let rb = Int((encoded(clamp01(rgb.r)) * 255).rounded(.toNearestOrAwayFromZero))
-    let gb = Int((encoded(clamp01(rgb.g)) * 255).rounded(.toNearestOrAwayFromZero))
-    let bb = Int((encoded(clamp01(rgb.b)) * 255).rounded(.toNearestOrAwayFromZero))
+    let lightness = ColorMath.clamp01(l)
+    let fitted = OKLab.largestChromaInGamut(lightness: lightness, hue: h, upTo: max(0, c))
+    let (rb, gb, bb) = OKLab.rgb(lightness: lightness, a: fitted * cos(h), b: fitted * sin(h))
     return String(format: "#%02X%02X%02X", rb, gb, bb)
   }
 
   /// WCAG 2.x relative luminance in [0, 1], or nil for an invalid hex color.
   static func relativeLuminance(_ hex: String) -> Double? {
-    guard let rgb = parseHex(hex) else { return nil }
-    return 0.2126 * linear(Double(rgb.r) / 255)
-      + 0.7152 * linear(Double(rgb.g) / 255)
-      + 0.0722 * linear(Double(rgb.b) / 255)
+    ColorMath.relativeLuminance(hex, requireHash: true)
   }
 
   /// WCAG contrast ratio between two hex colors, or nil if either is invalid.
   static func contrastRatio(_ aHex: String, _ bHex: String) -> Double? {
     guard let a = relativeLuminance(aHex), let b = relativeLuminance(bHex) else { return nil }
-    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    return ColorMath.contrast(a, b)
   }
 
   /// Harmonious secondary color shifted in OKLCH hue and lightness for duotone gradients
@@ -191,8 +100,8 @@ enum AvatarStyle {
     }
     let darkLum = relativeLuminance(wispDarkInk)!
     let lightLum = relativeLuminance(wispLightInk)!
-    let darkScore = (max(lum, darkLum) + 0.05) / (min(lum, darkLum) + 0.05)
-    let lightScore = (max(lum, lightLum) + 0.05) / (min(lum, lightLum) + 0.05)
+    let darkScore = ColorMath.contrast(lum, darkLum)
+    let lightScore = ColorMath.contrast(lum, lightLum)
     return darkScore >= lightScore ? wispDarkInk : wispLightInk
   }
 
@@ -381,7 +290,7 @@ enum AvatarStyle {
   private static let visibleFlairs: [AvatarFlair] = AvatarFlair.all.filter { $0 != .plain }
 
   private static func pick<T>(_ items: [T], using rand: () -> Double) -> T {
-    let index = min(items.count - 1, Int(floor(clamp01(rand()) * Double(items.count))))
+    let index = min(items.count - 1, Int(floor(ColorMath.clamp01(rand()) * Double(items.count))))
     return items[index]
   }
 
@@ -391,7 +300,7 @@ enum AvatarStyle {
     using rand: () -> Double = { Double.random(in: 0..<1) }
   ) -> AvatarConfig {
     if mode == .wisp {
-      let seed = min(999, Int(floor(clamp01(rand()) * 1000)))
+      let seed = min(999, Int(floor(ColorMath.clamp01(rand()) * 1000)))
       return AvatarConfig.wisp(
         variant: pick(WispVariant.all, using: rand),
         color: pick(randomPalette, using: rand),

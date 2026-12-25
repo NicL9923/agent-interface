@@ -47,6 +47,15 @@ private struct Refused: LocalizedError { var errorDescription: String? { "Talk i
     ["type": "response.function_call_arguments.done", "name": name, "call_id": id, "arguments": arguments]
   }
 
+  func testUnknownTalkStateDecodesAsWorkingAndNonFinal() throws {
+    let answer = try JSONDecoder().decode(TalkAnswer.self, from: Data(#"{"state":"future"}"#.utf8))
+    XCTAssertEqual(answer.state, .working)
+    XCTAssertFalse(answer.state.final)
+    let done = try JSONDecoder().decode(TalkAnswer.self, from: Data(#"{"state":"done","text":"Ready"}"#.utf8))
+    XCTAssertEqual(done.state, .done)
+    XCTAssertTrue(done.state.final)
+  }
+
   func testAResponseRequestedWhileOneIsActiveWaitsForItToEnd() {
     let host = LoopHost(), loop = loop(host)
     loop.respond()
@@ -335,7 +344,7 @@ final class TalkPlaybackTests: XCTestCase {
 }
 
 @MainActor final class TalkControllerTests: XCTestCase {
-  private let session = #"{"clientSecret":"ek_fixture","expiresAt":1790000000,"model":"gpt-realtime-2.1","voice":"cedar"}"#
+  nonisolated private static let session = #"{"clientSecret":"ek_fixture","expiresAt":1790000000,"model":"gpt-realtime-2.1","voice":"cedar"}"#
 
   override func setUp() async throws { MicrophoneOwnership.shared.owner = nil }
   override func tearDown() async throws { MicrophoneOwnership.shared.owner = nil }
@@ -356,7 +365,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testStartMintsASessionOpensTheVoiceAndOnlyThenTheMicrophone() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -378,7 +387,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testTheVoiceIsPlayedAndInterruptedSpeechIsTruncatedToWhatWasHeard() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -415,7 +424,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testAHeadsetCutCancelsOnlyTheResponseItCut() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -433,7 +442,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testMuteAndEndReleaseEverything() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -454,7 +463,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testEachRefusalSaysWhyAndHoldsNothing() async throws {
-    let denied = FakeServer { _ in .init(body: self.session) }, socket = FakeSocket(), audio = FakeAudio()
+    let denied = FakeServer { _ in .init(body: Self.session) }, socket = FakeSocket(), audio = FakeAudio()
     let first = talk(denied, socket: socket, audio: audio, allowed: false)
     first.start()
     try await until { first.status == .idle }
@@ -469,7 +478,7 @@ final class TalkPlaybackTests: XCTestCase {
     XCTAssertEqual(second.error, "Sign in to ChatGPT to use live Talk.")
     XCTAssertNil(socket.opened)
 
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let broken = FakeAudio(); broken.refuse = APIError(message: "No microphone was found. Connect one, then start Talk again.", status: 0)
     let third = talk(server, socket: socket, audio: broken)
     third.start()
@@ -482,7 +491,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testADroppedConnectionOrLostAudioEndsTalkWithItsReason() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
     talk.start()
@@ -502,7 +511,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testEndingWhileTheSessionIsMintedNeverOpensTheVoice() async throws {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let release = server.hold(path: "/api/bots/ranch hand/talk/session")
     let socket = FakeSocket(), audio = FakeAudio()
     let talk = talk(server, socket: socket, audio: audio)
@@ -518,7 +527,7 @@ final class TalkPlaybackTests: XCTestCase {
 
   func testQuietAndLongTalksEndByThemselves() async throws {
     for (quiet, notice) in [(true, "Talk ended after five quiet minutes."), (false, "Talk ended after 30 minutes. Start it again to keep talking.")] {
-      let server = FakeServer { _ in .init(body: self.session) }
+      let server = FakeServer { _ in .init(body: Self.session) }
       let socket = FakeSocket(), audio = FakeAudio()
       var clock = Date(timeIntervalSince1970: 1_800_000_000)
       let ticks = AsyncStream<Void>.makeStream()
@@ -557,7 +566,7 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testRecordingOrReadAloudHoldingTheMicrophoneKeepsTalkFromStarting() {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let talk = talk(server, socket: FakeSocket(), audio: FakeAudio())
     MicrophoneOwnership.shared.owner = UUID()
     talk.start()
@@ -566,12 +575,257 @@ final class TalkPlaybackTests: XCTestCase {
   }
 
   func testStartingTalkStopsAReplyBeingReadAloud() {
-    let server = FakeServer { _ in .init(body: self.session) }
+    let server = FakeServer { _ in .init(body: Self.session) }
     let talk = talk(server, socket: FakeSocket(), audio: FakeAudio())
     var stopped = false
     MicrophoneOwnership.shared.stopPlayback = { stopped = true }
     defer { MicrophoneOwnership.shared.stopPlayback = nil }
     talk.start()
     XCTAssertTrue(stopped)
+  }
+}
+
+/// What a test's uplink sent, kept on the main actor where the uplink delivers.
+@MainActor private final class SentEvents { var events: [String] = [] }
+
+/// The Talk meter's audio level and the microphone uplink.
+@MainActor final class TalkLevelTests: XCTestCase {
+  private func pcm(_ samples: [Int16]) -> Data {
+    samples.withUnsafeBufferPointer { Data(buffer: $0) }
+  }
+
+  /// A 440 Hz tone at `amplitude` of full scale, 24 kHz mono 16-bit.
+  private func tone(amplitude: Double, frames: Int = 2_400) -> [Int16] {
+    (0..<frames).map { Int16((amplitude * 32_767 * sin(2 * .pi * 440 * Double($0) / 24_000)).rounded()) }
+  }
+
+  func testSilenceReadsAsAnEmptyMeterAndSpeechFillsItWithinBounds() {
+    XCTAssertEqual(TalkLevel.level(pcm: pcm(Array(repeating: 0, count: 2_400))), 0)
+    XCTAssertEqual(TalkLevel.level(pcm: Data()), 0, "No audio is silence, not a crash")
+    XCTAssertEqual(TalkLevel.level(pcm: Data([7])), 0, "A lone byte is no sample")
+    // Faint hiss under the floor stays empty, so a quiet room does not twitch the bars.
+    XCTAssertEqual(TalkLevel.level(pcm: pcm(tone(amplitude: 0.001))), 0)
+
+    let speech = TalkLevel.level(pcm: pcm(tone(amplitude: 0.05)))
+    XCTAssertGreaterThan(speech, 0)
+    XCTAssertLessThan(speech, 1)
+    XCTAssertGreaterThan(TalkLevel.level(pcm: pcm(tone(amplitude: 0.2))), speech, "Louder speech reads higher")
+    XCTAssertEqual(TalkLevel.level(pcm: pcm(Array(repeating: .min, count: 480))), 1, "Full scale is capped at 1")
+  }
+
+  func testRootMeanSquareMatchesASineWave() {
+    // A sine's RMS is its amplitude over the square root of two.
+    XCTAssertEqual(TalkLevel.rms(pcm: pcm(tone(amplitude: 0.5, frames: 24_000))), 0.5 / 2.0.squareRoot(), accuracy: 0.001)
+    let samples = tone(amplitude: 0.5, frames: 24_000)
+    let viaPointer = samples.withUnsafeBufferPointer { TalkLevel.rms($0) }
+    XCTAssertEqual(viaPointer, TalkLevel.rms(pcm: pcm(samples)), accuracy: 1e-9, "The audio thread's path agrees with the playback path")
+  }
+
+  func testSmoothingRisesFastFallsSlowlyAndStaysInRange() {
+    let up = TalkLevel.smoothed(0, toward: 1)
+    let down = TalkLevel.smoothed(1, toward: 0)
+    XCTAssertEqual(up, TalkLevel.attack, accuracy: 1e-9)
+    XCTAssertEqual(down, 1 - TalkLevel.release, accuracy: 1e-9)
+    XCTAssertGreaterThan(up, 1 - down, "The meter jumps up with a word and eases down after it")
+    for reading in [-3.0, 0.4, 7.0, .infinity] {
+      let value = TalkLevel.smoothed(0.5, toward: reading)
+      XCTAssertTrue((0...1).contains(value), "\(reading) gave \(value)")
+    }
+  }
+
+  func testThePlaybackEnvelopeFollowsWhatPlaysNotWhatArrived() {
+    var envelope = TalkPlaybackEnvelope()
+    let loud = pcm(tone(amplitude: 0.3, frames: 2_400)), quiet = pcm(Array(repeating: 0, count: 2_400))
+    envelope.schedule(pcm: loud, at: 1_000)
+    // Queued behind the loud chunk, so it plays from frame 3,400.
+    envelope.schedule(pcm: quiet, at: 1_100)
+    XCTAssertEqual(envelope.level(at: 999), 0, "Nothing plays before the first chunk")
+    XCTAssertGreaterThan(envelope.level(at: 2_000), 0)
+    XCTAssertEqual(envelope.level(at: 4_000), 0, "The silent chunk reads silent when it plays")
+    XCTAssertEqual(envelope.level(at: 10_000), 0, "The voice ran dry")
+    // A chunk after a gap starts at the clock, not where the last one ended.
+    envelope.schedule(pcm: loud, at: 20_000)
+    XCTAssertGreaterThan(envelope.level(at: 20_100), 0)
+    envelope.reset()
+    XCTAssertEqual(envelope.level(at: 20_100), 0, "An interruption stops the meter with the voice")
+  }
+
+  func testTheMeterBarsStayWithinTheirFrameInEveryMode() {
+    for mode in [TalkMeter.Mode.level, .breathing, .resting] {
+      for energy in [-1.0, 0, 0.5, 1, 4] {
+        for index in 0..<5 {
+          for time in stride(from: 0.0, to: 2, by: 0.13) {
+            let height = TalkMeter.height(index, mode: mode, energy: energy, time: time)
+            XCTAssertTrue((TalkMeter.rest...1).contains(height), "\(mode) \(energy) \(index) \(time): \(height)")
+          }
+        }
+      }
+    }
+    XCTAssertEqual(TalkMeter.height(2, mode: .level, energy: 0, time: 1), TalkMeter.rest, "Silence rests, it does not wave")
+    XCTAssertGreaterThan(TalkMeter.height(2, mode: .level, energy: 1, time: 1), TalkMeter.height(2, mode: .level, energy: 0.2, time: 1))
+  }
+
+  func testMicrophoneChunksAreSentInOrderAsAppendEvents() async throws {
+    let box = SentEvents()
+    let uplink = TalkUplink { box.events.append($0) }
+    let chunks = (0..<20).map { Data([UInt8($0), 0]) }
+    for chunk in chunks { uplink.push(chunk) }
+    try await until { box.events.count == chunks.count }
+    XCTAssertEqual(box.events, chunks.map(TalkUplink.event))
+    XCTAssertEqual(TalkUplink.event(Data([1, 0, 2, 0])), #"{"type":"input_audio_buffer.append","audio":"AQACAA=="}"#)
+    uplink.close()
+    uplink.push(Data([9, 9]))
+    // Absence: a chunk after close must never be sent.
+    try await Task.sleep(for: .milliseconds(100))
+    XCTAssertEqual(box.events.count, chunks.count)
+  }
+}
+
+/// Dictation: where a recording and its transcript go, and which engine writes it.
+@MainActor final class VoiceControllerTests: XCTestCase {
+  // MARK: A recording outlives a chat switch
+
+  private func signIn(_ root: URL, token: String = "token-a") -> URL { root.appendingPathComponent(token + ".json") }
+
+  private func clip(_ library: URL, _ chat: String) -> URL {
+    library.deletingPathExtension().appendingPathExtension(chat + ".m4a")
+  }
+
+  func testRecordingFilesTellTheSameSignInApartFromAnother() {
+    let root = URL(fileURLWithPath: "/tmp/offline/origin", isDirectory: true)
+    let origin = VoiceOrigin(botId: "ranch", recordingURL: clip(signIn(root), "aaa"))
+    XCTAssertTrue(origin.sameSignIn(clip(signIn(root), "bbb")))
+    XCTAssertFalse(origin.sameSignIn(clip(signIn(root, token: "token-b"), "bbb")), "Another member's chat")
+    XCTAssertFalse(origin.sameSignIn(nil), "No chat open, as after sign-out")
+  }
+
+  func testAnotherChatPointsBackToARecordingKeptForThisSignIn() {
+    let root = URL(fileURLWithPath: "/tmp/offline/origin", isDirectory: true)
+    let origin = VoiceOrigin(botId: "ranch", recordingURL: clip(signIn(root), "aaa"))
+    let urls = ["ranch": origin.recordingURL]
+    XCTAssertEqual(VoiceKeptElsewhere.reminder(origin, currentBotId: "kitchen", urlFor: { urls[$0] }), origin)
+    XCTAssertNil(VoiceKeptElsewhere.reminder(origin, currentBotId: "ranch", urlFor: { urls[$0] }), "Its own chat shows the recording itself")
+    XCTAssertNil(VoiceKeptElsewhere.reminder(origin, currentBotId: "kitchen", urlFor: { _ in nil }), "Signed out, or that chat left")
+    XCTAssertNil(VoiceKeptElsewhere.reminder(nil, currentBotId: "kitchen", urlFor: { urls[$0] }))
+
+    let kept = VoiceKeptElsewhere()
+    kept.note(origin)
+    kept.clear(clip(signIn(root), "bbb"))
+    XCTAssertEqual(kept.origin, origin, "Another chat's file leaves the reminder")
+    kept.clear(origin.recordingURL)
+    XCTAssertNil(kept.origin)
+  }
+
+  private func temporaryRoot() -> URL {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("voice-switch-\(UUID().uuidString)", isDirectory: true)
+    addTeardownBlock { @MainActor in
+      try? FileManager.default.removeItem(at: root)
+      VoiceController.fixtureRecording = false
+      VoiceKeptElsewhere.shared.dismiss()
+      MicrophoneOwnership.shared.owner = nil
+    }
+    return root
+  }
+
+  func testSwitchingChatsWhileRecordingKeepsTheAudioInTheChatItBeganIn() async throws {
+    let root = temporaryRoot()
+    VoiceController.fixtureRecording = true
+    let library = signIn(root)
+    let ranch = clip(library, "ranch"), kitchen = clip(library, "kitchen")
+    let voice = VoiceController()
+    voice.botId = "ranch"; voice.restoreRecording(from: ranch)
+    await voice.startRecording()
+    XCTAssertEqual(voice.state, .recording)
+
+    // The composer moves to another chat as it does on a switch: it cancels, then points the controller there.
+    voice.cancel()
+    voice.botId = "kitchen"; voice.restoreRecording(from: kitchen)
+    XCTAssertEqual(voice.state, .idle)
+    XCTAssertNil(voice.recording, "The kitchen chat has no recording of its own")
+    XCTAssertTrue(voice.notice.isEmpty, "The ranch chat's status stays with it")
+    XCTAssertEqual(try Data(contentsOf: ranch), Data("fixture-recording".utf8), "What was said is kept for the ranch chat")
+    XCTAssertEqual(VoiceKeptElsewhere.shared.origin, VoiceOrigin(botId: "ranch", recordingURL: ranch))
+
+    // Going back picks it up, ready to transcribe there, and the reminder goes.
+    voice.botId = "ranch"; voice.restoreRecording(from: ranch)
+    XCTAssertEqual(voice.recording, Data("fixture-recording".utf8))
+    XCTAssertEqual(voice.notice, "Recording kept. Transcribe it when you're ready, or discard it.")
+    XCTAssertNil(VoiceKeptElsewhere.shared.origin)
+  }
+
+  func testAChatSwitchThatSkipsCancelStillKeepsTheAudioWithItsChat() async throws {
+    let root = temporaryRoot()
+    VoiceController.fixtureRecording = true
+    let library = signIn(root)
+    let ranch = clip(library, "ranch"), kitchen = clip(library, "kitchen")
+    let voice = VoiceController()
+    voice.botId = "ranch"; voice.restoreRecording(from: ranch)
+    await voice.startRecording()
+    voice.botId = "kitchen"; voice.restoreRecording(from: kitchen)
+    XCTAssertEqual(voice.state, .idle, "A capture never carries on into another chat")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: ranch.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: kitchen.path), "Nothing lands in the chat opened meanwhile")
+  }
+
+  func testAnotherAccountOrCancelVoiceDropsTheCapture() async throws {
+    let root = temporaryRoot()
+    VoiceController.fixtureRecording = true
+    let ranch = clip(signIn(root), "ranch")
+    let voice = VoiceController()
+    voice.botId = "ranch"; voice.restoreRecording(from: ranch)
+    await voice.startRecording()
+    voice.cancel()
+    voice.restoreRecording(from: clip(signIn(root, token: "token-b"), "ranch"))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: ranch.path), "One member's audio never outlives their sign-in")
+    XCTAssertNil(VoiceKeptElsewhere.shared.origin)
+
+    let other = VoiceController()
+    other.botId = "ranch"; other.restoreRecording(from: ranch)
+    await other.startRecording()
+    other.discardCapture()
+    other.restoreRecording(from: clip(signIn(root), "kitchen"))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: ranch.path), "Cancel voice drops what was said")
+    XCTAssertNil(VoiceKeptElsewhere.shared.origin)
+  }
+
+  func testATranscriptReachesTheChatThatAskedForItEvenAfterTheComposerMovesOn() async throws {
+    let server = FakeServer { _ in .init(body: #"{"text":"Close the north gate","provider":"fixture"}"#) }
+    let voice = VoiceController()
+    voice.api = server.api(token: "fixture-token")
+    voice.botId = "ranch"
+    voice.localTranscriber = nil
+    var ranch: [String] = [], kitchen: [String] = []
+    voice.onTranscript = { ranch.append($0) }
+    voice.transcribe(Data([1, 2, 3]))
+    voice.onTranscript = { kitchen.append($0) }
+    try await until { voice.state == .idle && !ranch.isEmpty }
+    XCTAssertEqual(ranch, ["Close the north gate"])
+    XCTAssertTrue(kitchen.isEmpty)
+  }
+
+  // MARK: Transcription
+
+  func testOnDeviceTranscriptionComesFirstAndTheServerCoversWhatItCannot() async throws {
+    let server = FakeServer { _ in .init(body: #"{"text":"Check the pasture gate","provider":"fixture"}"#) }
+    let voice = VoiceController()
+    voice.api = server.api(token: "fixture-token")
+    voice.botId = "ranch"
+    var transcripts: [String] = []
+    voice.onTranscript = { transcripts.append($0) }
+
+    voice.localTranscriber = LocalTranscriber { _ in "Open the north gate" }
+    voice.transcribe(Data([1, 2, 3]))
+    try await until { voice.state == .idle && !transcripts.isEmpty }
+    XCTAssertEqual(transcripts, ["Open the north gate"])
+    XCTAssertNil(server.lastRequest, "On-device speech never uploads the recording")
+
+    for local in [LocalTranscriber { _ in nil }, LocalTranscriber { _ in "" }] {
+      transcripts = []
+      voice.localTranscriber = local
+      voice.transcribe(Data([1, 2, 3]))
+      try await until { voice.state == .idle && !transcripts.isEmpty }
+      XCTAssertEqual(transcripts, ["Check the pasture gate"])
+    }
+    XCTAssertEqual(server.lastRequest?.url?.path, "/api/bots/ranch/voice/transcribe")
   }
 }

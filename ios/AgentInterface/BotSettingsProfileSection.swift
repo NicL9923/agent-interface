@@ -76,7 +76,7 @@ extension BotSettingsView {
           focusNameRequest = 0
         }
         .onChange(of: form.name) { _, value in
-          if value.count > SettingsLimits.name { form.name = String(value.prefix(SettingsLimits.name)) }
+          if !Utf16Limit.fits(value, SettingsLimits.name) { form.name = Utf16Limit.clip(value, to: SettingsLimits.name) }
         }
     } header: { settingsHeader("Name") }
   }
@@ -87,6 +87,9 @@ extension BotSettingsView {
       TextField("What is it for?", text: $form.description,
         prompt: Text("Like planning easy dinners and keeping the shopping list").foregroundColor(Palette.muted), axis: .vertical)
         .lineLimit(2...4).accessibilityIdentifier("assistantPurpose")
+        .onChange(of: form.description) { _, value in
+          if !Utf16Limit.fits(value, SettingsLimits.description) { form.description = Utf16Limit.clip(value, to: SettingsLimits.description) }
+        }
     } header: { settingsHeader("What is it for?") }
   }
 
@@ -111,6 +114,9 @@ extension BotSettingsView {
   var descriptionSection: some View {
     Section {
       TextField("Description", text: $form.description, prompt: Text("Description").foregroundColor(Palette.muted), axis: .vertical).lineLimit(1...4)
+        .onChange(of: form.description) { _, value in
+          if !Utf16Limit.fits(value, SettingsLimits.description) { form.description = Utf16Limit.clip(value, to: SettingsLimits.description) }
+        }
     } header: { settingsHeader("Description") }
   }
 
@@ -561,7 +567,7 @@ extension BotSettingsView {
                 .overlay(Circle().strokeBorder(selected ? Palette.accent : .clear, lineWidth: 2))
             }
             .buttonStyle(TactilePressButtonStyle())
-            .accessibilityLabel("Ink color \(swatch.label) \(swatch.hex)")
+            .accessibilityLabel("Ink color \(swatch.label)")
             .accessibilityAddTraits(selected ? .isSelected : [])
           }
           ColorPicker(
@@ -688,6 +694,23 @@ extension BotSettingsView {
     }
   }
 
+  private static let presetColorNames: [String: String] = [
+    "#D97757": "Terracotta",
+    "#1084FE": "Blue",
+    "#FF6700": "Orange",
+    "#00BCA6": "Teal",
+    "#FF263C": "Red",
+    "#FF309B": "Pink",
+    "#9159FE": "Purple",
+    "#FF9800": "Amber",
+    "#97683D": "Brown",
+    "#292929": "Charcoal",
+  ]
+
+  static func avatarColorLabel(_ hex: String) -> String {
+    presetColorNames[hex.uppercased()] ?? "Color \(hex)"
+  }
+
   func colorSwatchGrid(
     palette: [String],
     currentHex: String,
@@ -704,7 +727,7 @@ extension BotSettingsView {
             .overlay(Circle().strokeBorder(Palette.muted, lineWidth: 1))
             .frame(width: 36, height: 36).frame(width: 44, height: 44).contentShape(Rectangle())
             .overlay(Circle().strokeBorder(selected ? Palette.accent : .clear, lineWidth: 2))
-        }.buttonStyle(TactilePressButtonStyle()).accessibilityLabel("Color \(hex)")
+        }.buttonStyle(TactilePressButtonStyle()).accessibilityLabel(Self.avatarColorLabel(hex))
           .accessibilityAddTraits(selected ? .isSelected : [])
       }
       ColorPicker(
@@ -852,8 +875,10 @@ extension BotSettingsView {
       guard ["image/png", "image/jpeg", "image/webp"].contains(mime) else {
         throw APIError(message: "Choose a PNG, JPEG, or WebP portrait.", status: 400)
       }
-      let file = try await api.upload(
-        botId: bot.id, name: "portrait.png", mime: "image/png", data: PortraitUpload.prepare(Data(contentsOf: url)))
+      let data = try await Task.detached(priority: .userInitiated) {
+        try PortraitUpload.prepare(Data(contentsOf: url))
+      }.value
+      let file = try await api.upload(botId: bot.id, name: "portrait.png", mime: "image/png", data: data)
       guard store.scope == startedScope, store.api === api else { return }
       avatar.src = file.url ?? "/api/files/\(APIClient.component(file.id))"
       avatar.origin = "uploaded"
@@ -1070,7 +1095,7 @@ private struct AvatarStage: View {
           .font(.title3.weight(.semibold)).lineLimit(1).foregroundStyle(caption.isEmpty ? Palette.muted : Color.primary)
           .accessibilityHidden(true)
       }
-      ChipFlow(spacing: 6) {
+      WrapLayout(spacing: 6, lineSpacing: 6, alignment: .center) {
         ForEach(states, id: \.self) { option in
           let selected = option == state
           Button { state = option } label: {
@@ -1089,7 +1114,7 @@ private struct AvatarStage: View {
       if showProp {
         VStack(spacing: 6) {
           Text("Tool prop").font(.caption).foregroundStyle(Palette.muted)
-          ChipFlow(spacing: 6) {
+          WrapLayout(spacing: 6, lineSpacing: 6, alignment: .center) {
             ForEach(avatarPropOptions) { option in
               let selected = option.prop == prop
               Button { prop = option.prop } label: {
@@ -1158,54 +1183,5 @@ private struct AvatarTiles<Value: OpenVocabulary>: View {
           .accessibilityIdentifier("avatarTile.\(group).\(value.rawValue)")
       }
     }.padding(.vertical, 4)
-  }
-}
-
-/// Wraps chips onto centered rows.
-private struct ChipFlow: Layout {
-  var spacing: CGFloat
-  private func rows(_ width: CGFloat, _ subviews: Subviews) -> [[(Int, CGSize)]] {
-    var rows: [[(Int, CGSize)]] = [[]]
-    var x: CGFloat = 0
-    for (index, view) in subviews.enumerated() {
-      let size = view.sizeThatFits(.unspecified)
-      if x > 0 && x + size.width > width {
-        rows.append([])
-        x = 0
-      }
-      rows[rows.count - 1].append((index, size))
-      x += size.width + spacing
-    }
-    return rows
-  }
-  // Small typed steps keep older Swift type checkers within their time limit.
-  private func width(of row: [(Int, CGSize)]) -> CGFloat {
-    let content: CGFloat = row.map(\.1.width).reduce(0, +)
-    return content + spacing * CGFloat(max(row.count - 1, 0))
-  }
-  private func height(of row: [(Int, CGSize)]) -> CGFloat {
-    row.map(\.1.height).max() ?? 0
-  }
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let rows = rows(proposal.width ?? .infinity, subviews)
-    let content: CGFloat = rows.map(height(of:)).reduce(0, +)
-    let height = content + spacing * CGFloat(max(rows.count - 1, 0))
-    let widest: CGFloat = rows.map(width(of:)).max() ?? 0
-    return CGSize(width: proposal.width ?? widest, height: height)
-  }
-  func placeSubviews(
-    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
-  ) {
-    var y = bounds.minY
-    for row in rows(bounds.width, subviews) {
-      let rowWidth = width(of: row)
-      let rowHeight = height(of: row)
-      var x = bounds.midX - rowWidth / 2
-      for (index, size) in row {
-        subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-        x += size.width + spacing
-      }
-      y += rowHeight + spacing
-    }
   }
 }

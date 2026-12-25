@@ -19,10 +19,6 @@ export type RosterPresentation = ReturnType<typeof readPresentation> & {
   topicChannel?: true;
 };
 
-/**
- * Who may see each assistant, now and over time, its avatar and its names. Sharing writes carry
- * an in-memory version so a request can tell whether sharing changed while it ran.
- */
 // Whether someone could see an assistant with this visibility history when its event happened. An
 // event without a readable time counts as private whenever the assistant has ever been.
 function receivedAt(
@@ -38,6 +34,10 @@ function receivedAt(
   return period.ownerId === null || period.ownerId === userId;
 }
 
+/**
+ * Who may see each assistant, now and over time, its avatar and its names. Sharing writes carry
+ * an in-memory version so a request can tell whether sharing changed while it ran.
+ */
 export class PresentationRepository {
   constructor(
     private readonly database: StoreDatabase,

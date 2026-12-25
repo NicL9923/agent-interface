@@ -27,10 +27,8 @@ import {
   expressionFor,
   faceInk,
   frozenStates,
-  hash,
   idleQuietAt,
   motionClock,
-  motionSeed,
   orbitArcs,
   perspective,
   pitchEyes,
@@ -64,6 +62,7 @@ import {
   type WispSpark,
   type WispStroke,
 } from "./avatar-wisp";
+import { avatarConductor } from "./avatar-conductor";
 import { startFrames } from "./avatar-frames";
 import "./avatar.css";
 import { shapes } from "./avatar-shapes";
@@ -277,18 +276,16 @@ const morphTargets = (state: ActivityState) => ({
   bang: state === "blocked" ? 1 : 0,
 });
 
-/** Stable motion owner key per bot or avatar instance. */
+/**
+ * Who the conductor sees. A bot's ID wins over its name, because two bots can share a name and
+ * must still move independently; an avatar with neither counts as its own bot.
+ */
 export function motionOwner(botId: string | undefined, name: string | undefined, instance: string) {
   return botId !== undefined
     ? `bot:${botId}`
     : name !== undefined
       ? `name:${name}`
       : `avatar-${instance}`;
-}
-
-function ownerPlan(owner: string): MotionPlan {
-  const seed = motionSeed(owner);
-  return { phase: hash(seed + 17), tempo: 0.92 + 0.16 * hash(seed + 29) };
 }
 
 function renderWispStrokes(
@@ -394,6 +391,16 @@ export const Avatar = memo(function Avatar({
   const wrapper = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(true);
   const [boopTick, setBoopTick] = useState(0);
+  const [failedPortraitSrc, setFailedPortraitSrc] = useState<string | null>(null);
+  const portraitSrc = avatar.mode === "portrait" ? avatar.src : "";
+  const portraitFailed =
+    avatar.mode === "portrait" && !!portraitSrc && failedPortraitSrc === portraitSrc;
+  useEffect(() => {
+    if (!portraitFailed) return;
+    const retry = () => setFailedPortraitSrc(null);
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [portraitFailed]);
   const reduce = useReducedMotionPref(reducedMotion);
   const darkSurface = useDarkSurface();
   const id = useId().replace(/:/g, "");
@@ -413,12 +420,12 @@ export const Avatar = memo(function Avatar({
     if (!needsVisibility || !element) return;
     return observeVisibility(element, setVisible);
   }, [needsVisibility]);
-  const rawPlan = ownerPlan(owner);
-  const basePlan: MotionPlan = { ...rawPlan, tempo: vibeTempo(rawPlan.tempo, vibe) };
   const initialClock = {
     state,
     since: 0,
-    plan: basePlan,
+    /** Whether `since` marks a state change rather than the mount. */
+    entered: false,
+    plan: soloPlan,
     elapsed: 0,
     level: 0,
     sweep: 0,
@@ -461,6 +468,7 @@ export const Avatar = memo(function Avatar({
       ...clock,
       state,
       since: performance.now(),
+      entered: true,
       elapsed: 0,
       carry: clock.level,
       carrySweep: clock.sweep,
@@ -486,17 +494,26 @@ export const Avatar = memo(function Avatar({
       });
       return;
     }
-    const owned = ownerPlan(owner);
-    const plan: MotionPlan = { ...owned, tempo: vibeTempo(owned.tempo, vibe) };
     let last = performance.now();
     return startFrames({
       advance: (now) => {
         const dt = Math.min(Math.max(0, (now - last) / 1000), 0.05);
         last = now;
         const clock = motion.current;
-        const t = Math.max(0, (now - clock.since) / 1000);
+        const cue = avatarConductor.cue(
+          owner,
+          state,
+          clock.since / 1000,
+          clock.entered,
+          !!clock.prop,
+          now / 1000,
+        );
+        // The conductor keeps changing its own plan, so each frame draws from a copy.
+        const plan: MotionPlan = { ...cue.plan, tempo: vibeTempo(cue.plan.tempo, vibe) };
+        const t = Math.max(0, now / 1000 - cue.since);
         const boopAge = clock.boopAt !== null ? (now - clock.boopAt) / 1000 : undefined;
-        const booping = boopAge !== undefined && boopAge >= 0 && boopAge < BOOP_DURATION;
+        // A frame can be stamped just before the tap that asked for it, so a negative age still counts.
+        const booping = boopAge !== undefined && boopAge < BOOP_DURATION;
         const nextBoopAt = booping ? clock.boopAt : null;
 
         if (avatar.mode === "wisp") {
@@ -1418,18 +1435,22 @@ export const Avatar = memo(function Avatar({
       {avatar.mode === "portrait" ? (
         <>
           <span className="avatar-ring" aria-hidden="true" />
-          <img
-            className="avatar-portrait"
-            src={avatar.src || undefined}
-            alt=""
-            width={size}
-            height={size}
-            loading="lazy"
-            decoding="async"
-            onError={(e) => {
-              e.currentTarget.style.display = "none";
-            }}
-          />
+          {portraitFailed ? (
+            renderGeometricSvg()
+          ) : (
+            <img
+              className="avatar-portrait"
+              src={avatar.src || undefined}
+              alt=""
+              width={size}
+              height={size}
+              loading="lazy"
+              decoding="async"
+              onError={() => {
+                if (avatar.src) setFailedPortraitSrc(avatar.src);
+              }}
+            />
+          )}
         </>
       ) : avatar.mode === "wisp" ? (
         renderWispSvg()

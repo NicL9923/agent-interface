@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -38,25 +39,7 @@ const bootstrap: Bootstrap = {
   household: [],
   preferences: { ...defaultPreferences, startPage: "assistant" },
   bots: [{ id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" }],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "test",
 };
@@ -83,12 +66,17 @@ beforeEach(() => {
         canSend: true,
         rooms: [{ room_id: "room", name: "Supper planning", members: [] }],
       }) as never;
-    if (path === "/groups/room")
-      return Promise.resolve({
-        room: { room_id: "room", name: "Supper planning", members: [], latest_seq: 0 },
-      }) as never;
     if (path.startsWith("/groups/room/log?"))
-      return Promise.resolve({ events: [], cursor: 0, latest_seq: 0, has_more: false }) as never;
+      return Promise.resolve({
+        state: {
+          room: { room_id: "room", name: "Supper planning", members: [], latest_seq: 0 },
+          driver_status: { working: false, blocked: false, pending_actions: [] },
+        },
+        events: [],
+        cursor: 0,
+        latest_seq: 0,
+        has_more: false,
+      }) as never;
     return unconfiguredClientApi(init?.method ?? "GET", path);
   });
   ({ container, root } = mountRoot());

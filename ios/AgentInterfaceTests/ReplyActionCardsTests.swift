@@ -286,10 +286,16 @@ final class ReplyActionCardsTests: XCTestCase {
     )
   }
 
-  func testInlineDraftSanitizationStripsControlCharactersAndCapsLength() {
-    XCTAssertNil(InlineDocument.sanitizeDraft("   \u{0000}\u{0007}  "))
-    XCTAssertEqual(InlineDocument.sanitizeDraft("  Hello\u{0000}\n\tWorld\u{007F}  "), "Hello\n\tWorld")
-    let huge = String(repeating: "a", count: InlineDocument.maxDraftLength + 500)
-    XCTAssertEqual(InlineDocument.sanitizeDraft(huge)?.count, InlineDocument.maxDraftLength)
+  func testCardStatePathUsesOutputSourceAssistantWhileAnotherIsSelected() {
+    let source = OutputSource(scope: "scope-1", botId: "kitchen")
+    XCTAssertEqual(
+      InteractiveReplyCard.statePath(source: source, selectedBotId: "ranch", messageId: "msg-1", cardId: "pack"),
+      "/bots/kitchen/messages/msg-1/cards/pack/state",
+      "Secondary windows must save card state against their own assistant, not the main window's selection"
+    )
+    XCTAssertEqual(
+      InteractiveReplyCard.statePath(source: nil, selectedBotId: "ranch", messageId: "msg-1", cardId: "pack"),
+      "/bots/ranch/messages/msg-1/cards/pack/state"
+    )
   }
 }

@@ -5,23 +5,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createPromptBuilder } from "../src/server/harness/prompt-builder.js";
 import { fileSigner } from "../src/server/file-signer.js";
 import { checkInPrompt, morningBriefPrompt } from "../src/server/main-assistant.js";
-import { createArtifactMcpTools } from "../src/server/mcp/artifact-tools.js";
-import { createComputerMcpTools } from "../src/server/mcp/computer-tools.js";
-import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
-import { createListMcpTools } from "../src/server/mcp/list-tools.js";
-import { createMacMcpTools } from "../src/server/mcp/mac-tools.js";
-import { createTaskMcpTools } from "../src/server/mcp/task-tools.js";
-import { createTranscriptMcpTools } from "../src/server/mcp/transcript-tools.js";
-import { createVaultMcpTools } from "../src/server/mcp/vault-tools.js";
+import { wildbotsToolProviders } from "../src/server/mcp/tool-providers.js";
 import { createWildbotsMcpServer, type McpToolDefinition } from "../src/server/mcp/wildbots-mcp.js";
-import { memoryToolProvider } from "../src/server/native-harness.js";
 import { SecretRepository } from "../src/server/store-secrets.js";
 import { Store } from "../src/server/store.js";
 import { buildBrainDumpPrompt } from "../src/shared/brain-dump.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
 
 /** Characters. Every turn of every assistant pays for these, so growth should be on purpose. */
-const BUDGET = { systemPrompt: 8_500, toolList: 22_500 };
+const BUDGET = { systemPrompt: 8_500, toolList: 23_500, googleTools: 4_200 };
 
 const unused = () => {
   throw new Error("Listing tools must not run one.");
@@ -74,11 +66,12 @@ function assistant(id: string, overrides: Partial<ManagedBotRecord> = {}) {
 }
 
 /** What the WildBots MCP server lists for an owner's assistant with every tool family switched on. */
-async function listTools(): Promise<McpToolDefinition[]> {
+async function listTools(options: { ownerOnly?: boolean } = {}): Promise<McpToolDefinition[]> {
   // Mac tools are only listed for an assistant shown as this member's own.
   store.presentations.savePresentation("main", { shared: false, ownerId: "alice" });
   const secrets = new SecretRepository(store);
   const files = fileSigner(store.files.fileKeys());
+  await server?.close();
   server = await createWildbotsMcpServer({
     store,
     secrets,
@@ -86,33 +79,38 @@ async function listTools(): Promise<McpToolDefinition[]> {
     onSecretRequest: async () => unused(),
     onMessageBot: async () => unused(),
     imageGeneration: { apiKey: "synthetic-image-key", outputDir: directory, files },
-    extraToolProviders: [
-      createArtifactMcpTools({ outputDir: directory, files, resolveWorkspaceDir: () => directory }),
-      memoryToolProvider(store.memory, () => []),
-      createTranscriptMcpTools({
-        presentations: store.presentations,
-        turnOrigin: () => undefined,
-        transcripts: store.transcripts,
-        redact: (_bot, text) => text,
-      }),
-      createTaskMcpTools(store.tasks),
-      createListMcpTools({ store, requester: () => undefined }),
-      createConfirmationMcpTools(store.confirmations, { turnOrigin: () => undefined }),
-      createMacMcpTools({ store, relay: { invoke: async () => unused() } }),
-      createVaultMcpTools({
+    extraToolProviders: wildbotsToolProviders({
+      store,
+      config: { householdEmails: [], localDevAuth: true, production: false },
+      artifacts: { outputDir: directory, files, resolveWorkspaceDir: () => directory },
+      ownerPersonalBots: () => [],
+      redactForBot: (_bot, text) => text,
+      turnOrigin: () => undefined,
+      requester: () => undefined,
+      macRelay: { invoke: async () => unused() },
+      google: {
+        connected: () => ["calendar", "gmail"],
+        callTool: async () => unused(),
+      },
+      vault: {
         secrets,
         assertSession: () => {},
         browserBridge: { fillLoginFields: unused, fillTotpField: unused } as never,
         onRequestLogin: async () => unused(),
         onRequestCode: async () => unused(),
-      }),
-      createComputerMcpTools({
+      },
+      computer: {
         backend: { execute: async () => unused() },
         onHandoffRequest: async () => unused(),
-      }),
-    ],
+      },
+    }),
   });
-  const { spec } = server.createSessionSpec({ botId: "main", ownerId: "alice", shared: false });
+  const { spec } = server.createSessionSpec({
+    botId: "main",
+    ownerId: "alice",
+    shared: false,
+    ownerOnly: options.ownerOnly ?? false,
+  });
   const rpc = async (method: string, params?: unknown) => {
     const response = await fetch(spec.url!, {
       method: "POST",
@@ -155,8 +153,7 @@ function overfill(botId: string) {
       { op: "create", slug, title: slug, description: "Synthetic.", body: "1. Do it." },
       { origin: "learning", reason: "test" },
     );
-    if (outcome.status === "pending")
-      store.memory.approveProposal(botId, outcome.revision.id, "user:test");
+    if (outcome.status === "pending") store.memory.approve(botId, outcome.revision.id, "user:test");
   }
   expect(store.memory.listEntries(botId, "active")).toHaveLength(4);
   expect(store.memory.listSkills(botId, "active")).toHaveLength(2);
@@ -167,7 +164,7 @@ function overfill(botId: string) {
 /** Words shaped like one of our tool names. `computer_*` stands for the whole family. */
 const toolMentions = (text: string) =>
   text.match(
-    /\b(?:secret|memory|shared_memory|skill|task|conversation|computer|browser|vault|mac|file|image|action|message|list)_(?:[a-z_]+|\*)/g,
+    /\b(?:secret|memory|shared_memory|skill|task|reminder|conversation|computer|browser|vault|mac|file|image|action|message|list|google_calendar|gmail)_(?:[a-z_]+|\*)/g,
   ) ?? [];
 
 function inputs(schema: unknown, path: string): { path: string; description?: unknown }[] {
@@ -220,7 +217,7 @@ describe("prompt and tool hygiene", () => {
 
   it("describes every tool input", async () => {
     assistant("main");
-    const tools = await listTools();
+    const tools = await listTools({ ownerOnly: true });
     const undescribed = tools
       .flatMap((tool) => inputs(tool.inputSchema, tool.name))
       .filter((input) => typeof input.description !== "string" || !input.description.trim())
@@ -231,9 +228,14 @@ describe("prompt and tool hygiene", () => {
   it("keeps the fixed prompt and the tool list within budget", async () => {
     assistant("main");
     assistant("helper");
-    const tools = await listTools();
+    const baseTools = await listTools({ ownerOnly: false });
+    const fullTools = await listTools({ ownerOnly: true });
+    const baseNames = new Set(baseTools.map((tool) => tool.name));
+    const googleTools = fullTools.filter((tool) => !baseNames.has(tool.name));
+    expect(googleTools.length).toBeGreaterThan(0);
     const { basePrompt } = promptBuilder().promptPartsFor(store.managedBots.getManagedBot("main")!);
     expect(basePrompt.length).toBeLessThanOrEqual(BUDGET.systemPrompt);
-    expect(JSON.stringify(tools).length).toBeLessThanOrEqual(BUDGET.toolList);
+    expect(JSON.stringify(baseTools).length).toBeLessThanOrEqual(BUDGET.toolList);
+    expect(JSON.stringify(googleTools).length).toBeLessThanOrEqual(BUDGET.googleTools);
   });
 });

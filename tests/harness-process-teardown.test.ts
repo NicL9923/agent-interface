@@ -44,12 +44,9 @@ function supervise(childScript: string) {
     if (sup.exitCode === null && sup.signalCode === null) sup.kill("SIGKILL");
   });
   const waitFor = (text: string) =>
-    vi.waitFor(
-      () => {
-        if (!output.includes(text)) throw new Error(`Waiting for ${text}`);
-      },
-      { timeout: 3_000, interval: 10 },
-    );
+    vi.waitFor(() => {
+      if (!output.includes(text)) throw new Error(`Waiting for ${text}`);
+    });
   return { sup, waitFor, output: () => output };
 }
 
@@ -85,7 +82,7 @@ describe("cross-user process supervisor", () => {
     const orphan = Number(/orphan=(\d+)/.exec(output())![1]);
     const [code] = (await once(sup, "exit")) as [number | null];
     expect(code).toBe(3);
-    await vi.waitFor(() => expect(alive(orphan)).toBe(false), { timeout: 2_000 });
+    await vi.waitFor(() => expect(alive(orphan)).toBe(false));
   });
 
   it("relays SIGINT to the command and stays up while it handles the interrupt", async () => {
@@ -223,7 +220,7 @@ if (args[0] === "auth" && args[1] === "status") {
       );
       return {
         ...actual,
-        HARNESS_PROCESS_GRACE_MS: 200,
+        HARNESS_PROCESS_GRACE_MS: 50,
         otherHarnessUser: (u?: string) => u,
         spawnHarnessProcess: () => {
           // Spawn a dummy process that ignores EOF until killed.
@@ -234,8 +231,8 @@ if (args[0] === "auth" && args[1] === "status") {
           const close = async () => {
             closeProcessCalls.push(mode);
             if (mode === "slow-resolve") {
-              // Longer than 3 * 250ms (750ms) to prove openJsonRpcStdio waits for closeProcess!
-              await new Promise((resolve) => setTimeout(resolve, 900));
+              // Longer than 3 * exitGraceMs (150ms) to prove openJsonRpcStdio waits for closeProcess!
+              await new Promise((resolve) => setTimeout(resolve, 220));
               child.kill("SIGKILL");
               await once(child, "exit");
             } else if (mode === "reject") {
@@ -260,29 +257,50 @@ if (args[0] === "auth" && args[1] === "status") {
 
     const { AcpStdio, openJsonRpcStdio } = await import("../src/server/harness/json-rpc-stdio.js");
 
-    // 1. openJsonRpcStdio waits for closeProcess (> 750ms) before resolving close().
+    // 1. openJsonRpcStdio waits for closeProcess (> 3 * 50ms = 150ms) before resolving close().
     mode = "slow-resolve";
-    const rpc = openJsonRpcStdio({ command: "fake", args: [], env: childEnv(), osUser: "bob" });
+    const rpc = openJsonRpcStdio({
+      command: "fake",
+      args: [],
+      env: childEnv(),
+      osUser: "bob",
+      exitGraceMs: 50,
+      closeProcessTimeoutMs: 450,
+    });
     const rpcStart = Date.now();
     await rpc.close();
     const rpcElapsed = Date.now() - rpcStart;
     expect(closeProcessCalls).toContain("slow-resolve");
-    expect(rpcElapsed).toBeGreaterThanOrEqual(850);
+    expect(rpcElapsed).toBeGreaterThanOrEqual(200);
 
     // 2. AcpStdio catches rejected closeProcess without unhandled rejection.
     mode = "reject";
-    const acpReject = new AcpStdio({ command: "fake", args: [], env: childEnv(), osUser: "bob" });
+    const acpReject = new AcpStdio({
+      command: "fake",
+      args: [],
+      env: childEnv(),
+      osUser: "bob",
+      exitGraceMs: 50,
+      closeProcessTimeoutMs: 450,
+    });
     await expect(acpReject.close()).resolves.toBeUndefined();
     expect(closeProcessCalls).toContain("reject");
 
-    // 3. AcpStdio bounds a hanging closeProcess via fallback timer (250 + 2*200 + 1000 = 1650ms).
+    // 3. AcpStdio bounds a hanging closeProcess via fallback timer.
     mode = "hang";
-    const acpHang = new AcpStdio({ command: "fake", args: [], env: childEnv(), osUser: "bob" });
+    const acpHang = new AcpStdio({
+      command: "fake",
+      args: [],
+      env: childEnv(),
+      osUser: "bob",
+      exitGraceMs: 50,
+      closeProcessTimeoutMs: 450,
+    });
     const hangStart = Date.now();
     await expect(acpHang.close()).resolves.toBeUndefined();
     const hangElapsed = Date.now() - hangStart;
-    expect(hangElapsed).toBeGreaterThanOrEqual(1_400);
-    expect(hangElapsed).toBeLessThan(3_500);
+    expect(hangElapsed).toBeGreaterThanOrEqual(350);
+    expect(hangElapsed).toBeLessThan(1_500);
   });
 
   it("tears down a cross-user Claude session through the supervisor close, not a direct signal", async () => {
@@ -293,6 +311,8 @@ if (args[0] === "auth" && args[1] === "status") {
     const dir = makeTempDir("wildbots-claude-sudo-");
     let closeSudoCalled = 0;
     let stagingDir: string | undefined;
+    const aclGrants: Array<{ file: string; user: string }> = [];
+    let spawnedArgs: readonly string[] = [];
     const spawned: ReturnType<typeof spawn>[] = [];
 
     vi.doMock("../src/server/harness/process-spawn.js", async () => {
@@ -306,8 +326,11 @@ if (args[0] === "auth" && args[1] === "status") {
           stagingDir = mkdtempSync(join(tmpdir(), "wildbots-claude-acl-"));
           return stagingDir;
         },
-        grantStagingFileReadAcl: async () => {},
+        grantStagingFileReadAcl: async (file: string, user: string) => {
+          aclGrants.push({ file, user });
+        },
         spawnHarnessProcess: (command: string, args: readonly string[], opts: { cwd: string }) => {
+          spawnedArgs = args;
           // Spawn a child that responds to initialize, then stays alive ignoring stdin EOF so terminate() escalates!
           const child = spawn(
             command,
@@ -367,6 +390,7 @@ if (args[0] === "auth" && args[1] === "status") {
       sessionKey: "s-sudo",
       cwd: dir,
       model: "claude-sonnet-5-5",
+      systemPrompt: "Cross-user instructions.",
       fullPermissions: false,
       osUser: "bob",
       mcpServers: [{ name: "test-mcp", transport: "http", url: "https://mcp.example.test" }],
@@ -374,6 +398,10 @@ if (args[0] === "auth" && args[1] === "status") {
 
     expect(stagingDir).toBeDefined();
     expect(existsSync(stagingDir!)).toBe(true);
+    expect(spawnedArgs).not.toContain("--append-system-prompt");
+    const promptPath = spawnedArgs[spawnedArgs.indexOf("--append-system-prompt-file") + 1]!;
+    expect(promptPath).toBe(join(stagingDir!, "system-prompt.md"));
+    expect(aclGrants).toContainEqual({ file: promptPath, user: "bob" });
 
     const child = spawned[0]!;
     const directKillSpy = vi.spyOn(child, "kill");

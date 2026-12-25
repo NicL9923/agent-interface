@@ -348,14 +348,6 @@
     font-size: 0.8125rem;
     gap: 10px;
   }
-  .form-row {
-    display: flex;
-    gap: 16px;
-  }
-  .form-row > label {
-    flex: 1;
-    min-width: 0;
-  }
   .capability-note {
     padding: 14px;
     background: var(--accent-soft);
@@ -666,10 +658,6 @@
     textarea {
       font-size: max(16px, 1rem);
     }
-    .form-row {
-      flex-direction: column;
-      gap: 0;
-    }
     .notice {
       padding: 10px 16px;
       font-size: 0.6875rem;
@@ -742,5 +730,12 @@
 }
 .transcript:not([data-render-turns])
   .conversation-turn[data-settled]:not(:has(.markdown-table-copy[open])) {
+  content-visibility: auto;
+}
+.group-message {
+  contain-intrinsic-size: auto 120px;
+}
+.group-transcript:not([data-find-highlights])
+  .group-message[data-settled]:not(:has(.markdown-table-copy[open])) {
   content-visibility: auto;
 }

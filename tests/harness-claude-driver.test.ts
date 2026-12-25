@@ -1,20 +1,24 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { loadConfig } from "../src/server/config.js";
 import {
   type ClaudeDriverOptions,
+  claudeMcpConfig,
   createClaudeDriver,
-  createClaudeJsonlFramer,
 } from "../src/server/harness/claude-driver.js";
-import type {
-  HarnessEvent,
-  HarnessSession,
-  HarnessSessionSpec,
+import { createJsonlFramer } from "../src/server/harness/jsonl-framer.js";
+import {
+  normalizeModelImageMime,
+  type HarnessEvent,
+  type HarnessSession,
+  type HarnessSessionSpec,
 } from "../src/server/harness/driver.js";
 import { applyUsageEvent, createTurnUsage } from "../src/server/harness/launch-policy.js";
+import { assertValidOsUsername, OS_USERNAME_PATTERN } from "../src/server/harness/process-spawn.js";
 
 const MOCK = fileURLToPath(new URL("./fixtures/harness/claude-mock-cli.mjs", import.meta.url));
 
@@ -335,7 +339,14 @@ describe("session launch", () => {
     expect(flag("--permission-prompt-tool")).toBe("stdio");
     expect(flag("--model")).toBe("claude-opus-5-5");
     expect(flag("--effort")).toBe("max");
-    expect(flag("--append-system-prompt")).toBe("You are Ranger.");
+    expect(argv).not.toContain("--append-system-prompt");
+    expect(argv!.some((entry) => entry.includes("You are Ranger."))).toBe(false);
+    const promptFile = flag("--append-system-prompt-file")!;
+    expect(readFileSync(promptFile, "utf8")).toBe("You are Ranger.");
+    if (process.platform !== "win32") {
+      expect(statSync(promptFile).mode & 0o777).toBe(0o600);
+      expect(statSync(dirname(promptFile)).mode & 0o777).toBe(0o700);
+    }
     expect(JSON.parse(flag("--settings"))).toEqual({ fastMode: true });
     expect(argv).not.toContain("--resume");
     expect(argv).not.toContain("--permission-mode");
@@ -350,6 +361,9 @@ describe("session launch", () => {
       type: "session.ready",
       providerSessionId: session.providerSessionId,
     });
+    await session.close();
+    expect(existsSync(promptFile)).toBe(false);
+    expect(existsSync(dirname(promptFile))).toBe(false);
   });
 
   it("drops fast mode for a model that lacks it and strips ambient keys a sign-in must not inherit", async () => {
@@ -383,20 +397,25 @@ describe("session launch", () => {
     ]);
   });
 
-  it("passes a long system prompt through a private file", async () => {
-    const prompt = "x".repeat(70 * 1024);
-    await start({}, { systemPrompt: prompt });
-    const { argv } = launch();
-    expect(argv).not.toContain("--append-system-prompt");
-    const file = argv![argv!.indexOf("--append-system-prompt-file") + 1]!;
-    expect(readFileSync(file, "utf8")).toBe(prompt);
-  });
-
-  it("fails to open when the CLI exits before the initialize handshake", async () => {
+  it("fails to open when the CLI exits before the initialize handshake and removes the prompt file", async () => {
+    const argvPath = join(dir, "failed-argv.json");
     const script = join(dir, "exit.mjs");
-    writeFileSync(script, "console.error('bad flag'); process.exit(2);\n");
+    writeFileSync(
+      script,
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)));
+console.error("bad flag");
+process.exit(2);\n`,
+    );
     const failing = createClaudeDriver({ command: process.execPath, args: [script] });
-    await expect(failing.openSession(spec())).rejects.toThrow(/failed to start.*bad flag/);
+    await expect(
+      failing.openSession(spec({ systemPrompt: "Session startup prompt." })),
+    ).rejects.toThrow(/failed to start.*bad flag/);
+    const failedArgv = JSON.parse(readFileSync(argvPath, "utf8")) as string[];
+    const promptFile = failedArgv[failedArgv.indexOf("--append-system-prompt-file") + 1]!;
+    expect(promptFile).toBeDefined();
+    expect(existsSync(promptFile)).toBe(false);
+    expect(existsSync(dirname(promptFile))).toBe(false);
   });
 
   it("fails to open when the executable is missing", async () => {
@@ -421,11 +440,10 @@ describe("full permissions guard", () => {
     ).rejects.toThrow(/refuses full permissions/);
   });
 
-  it("lets a root server hand full permissions to a non-root osUser", async () => {
-    // The guard passes; the lookup of this made-up account is what stops the launch.
+  it("refuses bypassPermissions as root even when a non-root osUser is set", async () => {
     await expect(
-      asRoot().openSession(spec({ fullPermissions: true, osUser: "wildbots-no-such-user" })),
-    ).rejects.toThrow(/Unknown osUser "wildbots-no-such-user"/);
+      asRoot().openSession(spec({ fullPermissions: true, osUser: "wildbots-other-user" })),
+    ).rejects.toThrow(/refuses full permissions.*root/);
   });
 
   it("allows root without full permissions", async () => {
@@ -434,10 +452,10 @@ describe("full permissions guard", () => {
     expect(launch().argv).not.toContain("bypassPermissions");
   });
 
-  it("refuses to switch users when the server is not root", async () => {
+  it("refuses to switch users without allowUserSwitch", async () => {
     await expect(
       driver({}, { getuid: () => 1000 }).openSession(spec({ osUser: "someone-else" })),
-    ).rejects.toThrow(/switching users needs the server to run as root/);
+    ).rejects.toThrow(/session's Unix account/);
   });
 
   it("passes bypassPermissions with its acknowledgement flag for a non-root server", async () => {
@@ -594,7 +612,6 @@ describe("turns", () => {
       type: "turn.failed",
       turnId: "t1",
       message: "mock failure",
-      recoverable: true,
     });
   });
 
@@ -713,7 +730,7 @@ describe("turns", () => {
     ).toBe("before\u2028middle\u2029after");
 
     // Oversized records are dropped cleanly without corrupting subsequent frames.
-    const framer = createClaudeJsonlFramer(16);
+    const framer = createJsonlFramer(16);
     expect(framer('0123456789abcdefX\n{"ok":true}\n')).toEqual(['{"ok":true}']);
   });
 
@@ -761,11 +778,18 @@ describe("MCP config and shutdown", () => {
     expect(env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
     expect(mcpConfig).toEqual({
       mcpServers: {
-        wildbots: { type: "stdio", command: "node", args: ["mcp.js"], env: { A: "1" } },
+        wildbots: {
+          type: "stdio",
+          command: "node",
+          args: ["mcp.js"],
+          env: { A: "1" },
+          timeout: 86_400_000,
+        },
         remote: {
           type: "http",
           url: "https://mcp.example/x",
           headers: { Authorization: "Bearer t" },
+          timeout: 86_400_000,
         },
       },
     });
@@ -781,6 +805,20 @@ describe("MCP config and shutdown", () => {
     ).rejects.toThrow(/"broken" needs a url/);
   });
 
+  it("sets a long tool timeout on both http and stdio MCP servers", () => {
+    expect(
+      claudeMcpConfig([
+        { name: "local", transport: "stdio", command: "node", args: ["a.js"] },
+        { name: "remote", transport: "http", url: "http://127.0.0.1:9/mcp" },
+      ]),
+    ).toEqual({
+      mcpServers: {
+        local: { type: "stdio", command: "node", args: ["a.js"], timeout: 86_400_000 },
+        remote: { type: "http", url: "http://127.0.0.1:9/mcp", timeout: 86_400_000 },
+      },
+    });
+  });
+
   it("reports a non-zero exit mid-turn as an unexpected close and cleans up", async () => {
     const { session, events } = await start(
       {},
@@ -792,7 +830,6 @@ describe("MCP config and shutdown", () => {
     expect(closed.reason).toContain("code 3");
     expect(await until(events, "turn.failed")).toMatchObject({
       turnId: "t1",
-      recoverable: false,
       message: expect.stringContaining("fatal: mock crash"),
     });
     // Nobody called close(): the exit handler alone must remove the token-bearing config.
@@ -925,7 +962,7 @@ describe("MCP config and shutdown", () => {
     expect(resumed.session.providerSessionId).toBe(resumeSessionId);
   });
 
-  it("clears providerSessionId and marks turn.failed unrecoverable on No conversation found", async () => {
+  it("clears providerSessionId on No conversation found", async () => {
     const script = join(dir, "no-conversation.cjs");
     writeFileSync(
       script,
@@ -999,7 +1036,6 @@ describe("MCP config and shutdown", () => {
       type: "turn.failed",
       turnId: "t1",
       message: "No conversation found with session ID: dead-session",
-      recoverable: false,
     });
     expect(idOnTurnFailed).toBeUndefined();
     expect(errorsSession.providerSessionId).toBeUndefined();
@@ -1018,7 +1054,6 @@ describe("MCP config and shutdown", () => {
       type: "turn.failed",
       turnId: "t2",
       message: "No conversation found with session ID: dead-session-result",
-      recoverable: false,
     });
     expect(resultFieldSession.providerSessionId).toBeUndefined();
 
@@ -1129,7 +1164,7 @@ describe("background tasks", () => {
     session.yieldTurn!("t1");
     await completion("t1");
     release(how);
-    await vi.waitFor(() => expect(wakes()).toBe(1), { timeout: 5_000 });
+    await vi.waitFor(() => expect(wakes()).toBe(1));
     // The mock's last output can still be in the pipe.
     await new Promise((resolve) => setTimeout(resolve, 100));
     await session.startTurn({ turnId: "t2", text: "hello" });
@@ -1167,5 +1202,46 @@ describe("background tasks", () => {
     await session.startTurn({ turnId: "t2", text: "hello" });
     expect(await completion("t2")).toMatchObject({ text: "Hello world" });
     expect(events).not.toContainEqual({ type: "turn.waiting", turnId: "t2" });
+  });
+});
+
+describe("driver OS username and image MIME normalization", () => {
+  it("shares OS_USERNAME_PATTERN / assertValidOsUsername across process-spawn, config, and claude-driver", async () => {
+    expect(OS_USERNAME_PATTERN.test("wildbots-shared")).toBe(true);
+    expect(OS_USERNAME_PATTERN.test("BadUser")).toBe(false);
+    expect(OS_USERNAME_PATTERN.test("bad.user")).toBe(false);
+    expect(OS_USERNAME_PATTERN.test("bad$")).toBe(false);
+    expect(() => assertValidOsUsername("BadUser")).toThrow(
+      "Invalid Unix user for a harness process.",
+    );
+
+    expect(() =>
+      loadConfig({
+        APP_DATABASE: ":memory:",
+        WILDBOTS_WORKSPACE_ROOT: "/tmp/ws",
+        WILDBOTS_SHARED_OS_USER: "Bad.User",
+      }),
+    ).toThrow(/WILDBOTS_SHARED_OS_USER/);
+
+    const claude = createClaudeDriver({ getuid: () => 0 });
+    await expect(
+      claude.openSession({
+        botId: "b",
+        sessionKey: "s",
+        cwd: tmpdir(),
+        osUser: "Bad.User$",
+        model: "claude-opus-5-5",
+        fullPermissions: false,
+      }),
+    ).rejects.toThrow("Invalid Unix user for a harness process.");
+  });
+
+  it("normalizes image MIME types with parameters and uppercase in normalizeModelImageMime", () => {
+    expect(normalizeModelImageMime("IMAGE/PNG; charset=binary")).toBe("image/png");
+    expect(normalizeModelImageMime(" image/jpeg ; foo=bar ")).toBe("image/jpeg");
+    expect(normalizeModelImageMime("image/webp")).toBe("image/webp");
+    expect(normalizeModelImageMime("image/gif")).toBe("image/gif");
+    expect(normalizeModelImageMime("image/svg+xml")).toBeUndefined();
+    expect(normalizeModelImageMime("application/pdf")).toBeUndefined();
   });
 });

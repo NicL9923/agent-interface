@@ -2,6 +2,11 @@ import EventKit
 import EventKitUI
 import SwiftUI
 
+enum ReplyCardLimits {
+  static let note = 2_000
+  static let formAnswer = 4_000
+}
+
 struct ReplyCardItem: Decodable, Identifiable {
   var id: String
   var text: String?
@@ -30,7 +35,53 @@ struct ReplyCard: Decodable, Identifiable {
   var fields: [FormField]?
 }
 struct ReplyCardDocument: Decodable { var version: Int; var cards: [ReplyCard] }
-struct ReplyCardState: Codable, Equatable { var checkedIds: [String] = []; var notes: [String: String] = [:] }
+struct ReplyCardState: Codable, Equatable {
+  var checkedIds: [String] = []
+  var notes: [String: String] = [:]
+
+  /// Applies only the checks, unchecks and note edits made between `base` and `self` onto `current`.
+  func merged(onto current: ReplyCardState, from base: ReplyCardState) -> ReplyCardState {
+    let baseChecked = Set(base.checkedIds)
+    let nextChecked = Set(checkedIds)
+    var mergedChecked = current.checkedIds.filter { !(baseChecked.contains($0) && !nextChecked.contains($0)) }
+    var seen = Set(mergedChecked)
+    for id in checkedIds where !baseChecked.contains(id) && seen.insert(id).inserted {
+      mergedChecked.append(id)
+    }
+    var mergedNotes = current.notes
+    for key in Set(base.notes.keys).union(notes.keys) where base.notes[key] != notes[key] {
+      if let value = notes[key] { mergedNotes[key] = value }
+      else { mergedNotes.removeValue(forKey: key) }
+    }
+    return ReplyCardState(checkedIds: mergedChecked, notes: mergedNotes)
+  }
+}
+
+struct ReplyCardStateSave: Encodable, Equatable {
+  var checkedIds: [String]
+  var notes: [String: String]
+  var base: ReplyCardState?
+
+  init(_ state: ReplyCardState, base: ReplyCardState? = nil) {
+    checkedIds = state.checkedIds
+    notes = state.notes
+    self.base = base
+  }
+
+  /// Retries without `base` when an older strict server rejects the unknown field with 400.
+  @MainActor static func save(
+    _ state: ReplyCardState,
+    base: ReplyCardState?,
+    path: String,
+    api: APIClient
+  ) async throws -> ReplyCardState {
+    do {
+      return try await api.write(path, Self(state, base: base), method: "PUT")
+    } catch let failure as APIError where failure.status == 400 && failure.code == nil && base != nil {
+      return try await api.write(path, Self(state, base: nil), method: "PUT")
+    }
+  }
+}
 enum PendingCardKind: Equatable {
   case card
   case interactiveView
@@ -341,6 +392,9 @@ struct ReplyContentView: View {
   /// Set for an assistant answer in the bubbles style: whether this message ends the reply, so its
   /// last bubble carries the tail. Nil renders the reply flat, as the classic style does.
   var bubbles: Bool? = nil
+  /// Identifies the assistant when rendered outside the main window's `selectedBotId`, such as in
+  /// a secondary iPad conversation window, so card state saves against the right assistant.
+  var outputSource: OutputSource? = nil
   var body: some View {
     if message.isReply {
       let streaming = message.id.hasSuffix("-inflight")
@@ -355,8 +409,8 @@ struct ReplyContentView: View {
         ForEach(parts) { part in
           if let markdown = part.markdown { MarkdownView(text: markdown, streaming: streaming) }
           if let pending = part.pending { PendingCardPlaceholderView(kind: pending) }
-          if let inline = part.inline { InlineUiView(document: inline) }
-          if let cards = part.cards { ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: message.id) } }
+          if let inline = part.inline { InlineUiView(document: inline, outputSource: outputSource) }
+          if let cards = part.cards { ForEach(cards) { card in InteractiveReplyCard(card: card, messageId: message.id, source: outputSource) } }
         }
       }
     } else if !message.text.isEmpty {
@@ -370,6 +424,7 @@ struct ReplyContentView: View {
 /// completion cannot erase a new account's draft or end a newer save.
 struct ReplyCardEdits {
   enum Status { case loading, ready, saving, failed }
+  enum Reload: Equatable { case none, quiet, full }
   var saved = ReplyCardState()
   var draft = ReplyCardState()
   var pendingSave: ReplyCardState?
@@ -377,6 +432,23 @@ struct ReplyCardEdits {
   var error: String?
   var editing: String?
   private var writer: UUID?
+  private var inFlight: ReplyCardState?
+
+  /// Decides whether re-entering a lazy transcript stack should skip loading, refresh quietly, or reload in full.
+  mutating func reappeared() -> Reload {
+    if status == .loading { return .full }
+    if status == .ready && pendingSave == nil && editing == nil && draft == saved {
+      return .quiet
+    }
+    return .none
+  }
+
+  /// Applies a quiet refresh only when the card stayed untouched while the fetch ran.
+  mutating func applyQuietLoad(_ value: ReplyCardState) {
+    guard status == .ready, pendingSave == nil, editing == nil, draft == saved else { return }
+    saved = value
+    draft = value
+  }
 
   mutating func enqueue(_ value: ReplyCardState) -> UUID? {
     guard status != .loading else { return nil }
@@ -392,17 +464,26 @@ struct ReplyCardEdits {
   mutating func take(_ id: UUID, sameAccount: Bool) -> ReplyCardState? {
     guard writer == id else { return nil }
     guard sameAccount else { self = ReplyCardEdits(); return nil }
-    defer { pendingSave = nil }
-    return pendingSave
+    let next = pendingSave
+    pendingSave = nil
+    inFlight = next
+    return next
   }
 
   mutating func finish(_ id: UUID, _ result: Result<ReplyCardState, Error>?, sameAccount: Bool) {
     guard writer == id else { return }
     guard sameAccount else { self = ReplyCardEdits(); return }
+    let sent = inFlight
+    inFlight = nil
     switch result {
     case .success(let value)?:
       saved = value
-      guard pendingSave == nil else { return }
+      if let queued = pendingSave {
+        let rebased = sent.map { queued.merged(onto: value, from: $0) } ?? queued
+        pendingSave = rebased
+        draft = rebased
+        return
+      }
       draft = value
       editing = nil
       status = .ready
@@ -426,9 +507,13 @@ struct InteractiveReplyCard: View {
   @Environment(\.draftRevisions) private var revisions
   @Environment(\.colorScheme) private var scheme
   @State private var edits = ReplyCardEdits()
+  @State private var loadedKey: String?
   @State private var eventOpen = false
   /// Counts checklist taps, so each plays one selection tick.
   @State private var checks = 0
+  private var cardKey: String {
+    "\(store?.scope ?? ""):\(source?.botId ?? store?.selectedBotId ?? ""):\(messageId):\(card.id)"
+  }
   private var busy: Bool { edits.status == .loading || edits.status == .saving || !connected }
   private var typeLabel: String {
     switch card.type { case "event": "Calendar proposal"; case "itinerary": "Itinerary"; case "email": "Email draft"; case "form": "Questions"; default: "Checklist" }
@@ -452,7 +537,12 @@ struct InteractiveReplyCard: View {
       } else if card.type == "email" {
         EmailDraftCardView(card: card, revision: revisions[DraftDiff.key(messageId, card.id)], outputSource: source)
       } else if card.type == "form" {
-        FormReplyCardView(card: card, messageId: messageId)
+        if source != nil {
+          Text("Open this chat in the main window to answer")
+            .font(.footnote).foregroundStyle(.secondary)
+        } else {
+          FormReplyCardView(card: card, messageId: messageId)
+        }
       } else {
         ForEach(card.items ?? []) { item in
           if card.type == "checklist" {
@@ -486,11 +576,11 @@ struct InteractiveReplyCard: View {
       if let error = edits.error {
         ErrorBanner(message: error)
         if edits.pendingSave != nil { Button("Retry saving") { save(edits.draft) }.buttonStyle(.bordered).disabled(!connected) }
-        else { Button("Reload saved state") { Task { await load() } }.buttonStyle(.bordered).disabled(!connected) }
+        else { Button("Reload saved state") { Task { await load(key: cardKey, force: true) } }.buttonStyle(.bordered).disabled(!connected) }
       }
     }.padding(14).background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 14))
       .sensoryFeedback(.selection, trigger: checks)
-      .task(id: "\(store?.scope ?? ""):\(messageId):\(card.id)") { await load() }
+      .task(id: cardKey) { await load(key: cardKey, force: false) }
       .sheet(isPresented: $eventOpen) { CalendarProposalEditor(card: card) }
   }
   private func itineraryItem(_ item: ReplyCardItem) -> some View {
@@ -507,7 +597,7 @@ struct InteractiveReplyCard: View {
         }
       }
       if edits.editing == item.id {
-        TextField("Your itinerary note", text: Binding(get: { edits.draft.notes[item.id] ?? "" }, set: { edits.draft.notes[item.id] = String($0.prefix(2000)) }), axis: .vertical)
+        TextField("Your itinerary note", text: Binding(get: { edits.draft.notes[item.id] ?? "" }, set: { edits.draft.notes[item.id] = Utf16Limit.clip($0, to: ReplyCardLimits.note) }), axis: .vertical)
           .lineLimit(3...8).textFieldStyle(.roundedBorder).disabled(busy)
         HStack {
           Button("Save note") { save(edits.draft) }.disabled(busy)
@@ -518,15 +608,43 @@ struct InteractiveReplyCard: View {
       }
     }
   }
-  private var path: String { "/bots/\(APIClient.component(source?.botId ?? store?.selectedBotId ?? ""))/messages/\(APIClient.component(messageId))/cards/\(APIClient.component(card.id))/state" }
-  private func load() async {
+  nonisolated static func statePath(
+    source: OutputSource?, selectedBotId: String?, messageId: String, cardId: String
+  ) -> String {
+    "/bots/\(APIClient.component(source?.botId ?? selectedBotId ?? ""))/messages/\(APIClient.component(messageId))/cards/\(APIClient.component(cardId))/state"
+  }
+  private var path: String {
+    Self.statePath(source: source, selectedBotId: store?.selectedBotId, messageId: messageId, cardId: card.id)
+  }
+  private func load(key: String, force: Bool) async {
     // Only checklists and itineraries save per-person state on the server.
     guard card.type == "checklist" || card.type == "itinerary", let store, store.api != nil else { return }
-    edits = ReplyCardEdits()
-    switch await store.attempt(current: { source?.isCurrent(store) ?? true }, { (context) -> ReplyCardState in try await context.api.get(path) }) {
-    case .success(let value)?: edits.saved = value; edits.draft = value; edits.status = .ready
-    case .failure(let failure)?: edits.error = failure.localizedDescription; edits.status = .failed
-    case nil: break
+    let mode: ReplyCardEdits.Reload
+    if force || loadedKey != key {
+      loadedKey = key
+      edits = ReplyCardEdits()
+      mode = .full
+    } else {
+      mode = edits.reappeared()
+    }
+    switch mode {
+    case .none:
+      return
+    case .full:
+      switch await store.attempt(current: { (source?.isCurrent(store) ?? true) && loadedKey == key }, { (context) -> ReplyCardState in try await context.api.get(path) }) {
+      case .success(let value)?:
+        guard loadedKey == key else { return }
+        edits.saved = value; edits.draft = value; edits.status = .ready; edits.error = nil
+      case .failure(let failure)?:
+        guard loadedKey == key else { return }
+        edits.error = failure.localizedDescription; edits.status = .failed
+      case nil: break
+      }
+    case .quiet:
+      if case .success(let value)? = await store.attempt(current: { (source?.isCurrent(store) ?? true) && loadedKey == key }, { (context) -> ReplyCardState in try await context.api.get(path) }) {
+        guard loadedKey == key else { return }
+        edits.applyQuietLoad(value)
+      }
     }
   }
   private func save(_ value: ReplyCardState) {
@@ -534,8 +652,9 @@ struct InteractiveReplyCard: View {
     let route = path
     Task {
       while let next = edits.take(id, sameAccount: store.scope == scope) {
+        let base = edits.saved
         let result = await store.attempt(current: { source?.isCurrent(store) ?? true }, { (context) -> ReplyCardState in
-          try await context.api.write(route, next, method: "PUT")
+          try await ReplyCardStateSave.save(next, base: base, path: route, api: context.api)
         })
         edits.finish(id, result, sameAccount: store.scope == scope)
       }

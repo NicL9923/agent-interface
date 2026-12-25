@@ -75,7 +75,12 @@ extension ConversationView {
       Text(FindMatches.status(position: position, count: count)).font(.caption).monospacedDigit()
         .accessibilityIdentifier("findStatus")
       HStack(spacing: 0) {
-        if let current, let cursor = current.nextCursor {
+        if let current, current.failed {
+          Button("Retry") { Task { await searchHistory(cursor: current.nextCursor, immediate: true) } }
+            .font(.caption.weight(.medium))
+            .accessibilityLabel("Retry searching older messages")
+            .disabled(current.loading)
+        } else if let current, let cursor = current.nextCursor {
           Button { Task { await searchHistory(cursor: cursor) } } label: { FindBarGlyph(systemName: "ellipsis") }
             .accessibilityLabel("Load older matches").disabled(current.loading)
         }
@@ -161,9 +166,9 @@ extension ConversationView {
   /// After a 300 ms pause in typing, moves to the first loaded match, so the chat does not jump on
   /// every keystroke, then asks the server for matches in this chat's history, as the web's find
   /// does, for two characters or more. A later query cancels this one, and a late answer is dropped.
-  func searchHistory(cursor: String? = nil) async {
+  func searchHistory(cursor: String? = nil, immediate: Bool = false) async {
     guard findOpen, !findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { findHits = nil; return }
-    if cursor == nil { try? await Task.sleep(for: .milliseconds(300)) }
+    if cursor == nil && !immediate { try? await Task.sleep(for: .milliseconds(300)) }
     guard !Task.isCancelled else { return }
     if findTarget == nil { find(0) }
     let query = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -172,6 +177,9 @@ extension ConversationView {
     let previous = cursor == nil ? nil : findHits
     if let cursor {
       guard previous?.query == typed, previous?.nextCursor == cursor, previous?.loading == false else { return }
+      findHits?.loading = true
+    } else if immediate && findHits?.query == typed {
+      guard findHits?.loading == false else { return }
       findHits?.loading = true
     }
     let result: SearchResponse? = try? await api.get(SearchResponse.path(query: query, botId: bot.id, cursor: cursor))
@@ -459,14 +467,15 @@ struct ShimmerText: View {
   var moving: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
-  /// Off screen, as a row scrolled out of a lazy stack or under a sheet, the sweep stops drawing.
+  @Environment(\.motionPaused) private var motionPaused
+  /// Off screen, as a row scrolled out of a lazy stack, or when covered by a sheet, the sweep stops drawing.
   @State private var visible = false
   var body: some View {
     let label = Text(text).font(.footnote)
     if moving && !reduceMotion {
       label.foregroundStyle(Palette.muted).overlay {
         // A footnote's sweep reads the same at 30 frames a second, at a fraction of the redraws.
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: scenePhase != .active || !visible)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: scenePhase != .active || !visible || motionPaused)) { context in
           let progress = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.8) / 2.8
           label.foregroundStyle(.primary).mask {
             GeometryReader { proxy in
@@ -488,10 +497,18 @@ struct ShimmerText: View {
 /// shares `MinuteClock`'s one tick instead of a timeline per row, and a time far enough away that
 /// minutes and midnights no longer change its words never observes the clock at all.
 struct WhenText: View {
-  var value: String
+  var date: Date?
   var inline = false
+  init(value: String, inline: Bool = false) {
+    date = ServerDate.parse(value)
+    self.inline = inline
+  }
+  init(date: Date, inline: Bool = false) {
+    self.date = date
+    self.inline = inline
+  }
   var body: some View {
-    if let date = ServerDate.parse(value) {
+    if let date {
       if Self.ticks(date, now: Date()) { WhenTicking(date: date, inline: inline) }
       else { Text(When.format(date, now: Date(), inline: inline)) }
     } else {

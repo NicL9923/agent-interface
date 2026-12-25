@@ -18,9 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   static func launch() -> Startup {
     do {
-      let model = try AppModel()
+      let appDataDir = try HostEnvironment.defaultAppDataDir()
+      let lock = try InstanceLock(url: URL(fileURLWithPath: appDataDir).appendingPathComponent("lock"))
+      let model = try AppModel(instanceLock: lock)
       model.start()
       return .running(model)
+    } catch InstanceLock.LockError.alreadyRunning {
+      return .failed("WildBots for Mac is already running.", damage: nil)
     } catch {
       NSLog("WildBots for Mac could not start: \(error)")
       if let damage = error as? DamagedJournal { return .failed(damage.message, damage: damage) }

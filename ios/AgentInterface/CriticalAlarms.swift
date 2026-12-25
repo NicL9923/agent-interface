@@ -180,6 +180,8 @@ extension CriticalAlarmBackend {
   @ObservationIgnored private var keyGeneration: [String: UInt64] = [:]
 
   private static let ownedStorageKey = "native.criticalAlarms.owned"
+  private static let escalatedStorageKey = "native.criticalAlarms.escalated"
+  private static let escalatedPerScopeLimit = 200
   private struct OwnedEntry: Codable {
     var scope: String
     var id: UUID
@@ -190,6 +192,7 @@ extension CriticalAlarmBackend {
     self.defaults = defaults
     self.authorization = backend.authorizationState()
     loadPersistedIds()
+    loadPersistedEscalatedKeys()
   }
 
   var isSupported: Bool { backend.isSupported }
@@ -216,6 +219,66 @@ extension CriticalAlarmBackend {
   private func loadPersistedIds() {
     let owned = loadPersistedOwned()
     scheduledIds = owned.mapValues(\.id)
+  }
+
+  private func loadPersistedEscalated() -> [String: [String]] {
+    guard let data = defaults.data(forKey: Self.escalatedStorageKey),
+      let decoded = try? JSONDecoder().decode([String: [String]].self, from: data)
+    else { return [:] }
+    return decoded
+  }
+
+  private func savePersistedEscalated(_ escalated: [String: [String]]) {
+    let cleaned = escalated.filter { !$0.value.isEmpty }
+    if cleaned.isEmpty {
+      defaults.removeObject(forKey: Self.escalatedStorageKey)
+    } else if let data = try? JSONEncoder().encode(cleaned) {
+      defaults.set(data, forKey: Self.escalatedStorageKey)
+    }
+  }
+
+  private func loadPersistedEscalatedKeys() {
+    let persisted = loadPersistedEscalated()
+    escalatedKeys = Set(persisted.values.flatMap { $0 })
+  }
+
+  private func recordEscalated(_ fullKey: String, scope: String) {
+    var persisted = loadPersistedEscalated()
+    var list = (persisted[scope] ?? []).filter { $0 != fullKey }
+    list.append(fullKey)
+    if list.count > Self.escalatedPerScopeLimit {
+      list = Array(list.suffix(Self.escalatedPerScopeLimit))
+    }
+    persisted[scope] = list
+    savePersistedEscalated(persisted)
+    escalatedKeys = Set(persisted.values.flatMap { $0 })
+  }
+
+  private func removeEscalated(_ fullKey: String, scope: String) {
+    escalatedKeys.remove(fullKey)
+    var persisted = loadPersistedEscalated()
+    guard var list = persisted[scope], list.contains(fullKey) else { return }
+    list.removeAll { $0 == fullKey }
+    persisted[scope] = list
+    savePersistedEscalated(persisted)
+  }
+
+  private func removeEscalated(containing needle: String) {
+    if escalatedKeys.contains(where: { $0.contains(needle) }) {
+      escalatedKeys = escalatedKeys.filter { !$0.contains(needle) }
+    }
+    var persisted = loadPersistedEscalated()
+    var changed = false
+    for (scope, list) in persisted {
+      let filtered = list.filter { !$0.contains(needle) }
+      if filtered.count != list.count {
+        persisted[scope] = filtered
+        changed = true
+      }
+    }
+    if changed {
+      savePersistedEscalated(persisted)
+    }
   }
 
   private func reserve(eventKey: String, id: UUID, scope: String) -> (epoch: UInt64, gen: UInt64) {
@@ -282,6 +345,8 @@ extension CriticalAlarmBackend {
     var ids = Set(defaults.stringArray(forKey: Self.routinesKey(scope)) ?? [])
     if enabled { ids.insert(routineId) } else {
       ids.remove(routineId)
+      cancel(eventKey: "routine-failed:\(routineId)")
+      cancel(eventKey: "routine-next:\(routineId)")
       cancel(eventKey: "routine:\(routineId)")
     }
     defaults.set(Array(ids).sorted(), forKey: Self.routinesKey(scope))
@@ -319,8 +384,12 @@ extension CriticalAlarmBackend {
   ) async {
     let startEpoch = expectedEpoch ?? epoch
     guard epoch == startEpoch, isEnabled(for: scope) else { return }
-    for assistant in assistants where assistant.needsAttention {
+    for assistant in assistants {
       guard epoch == startEpoch, isEnabled(for: scope) else { return }
+      guard assistant.needsAttention else {
+        cancel(eventKey: "waiting:\(assistant.id)")
+        continue
+      }
       let dedup = assistant.approvalId ?? assistant.lastMessage ?? assistant.activity
       let reason = assistant.activity == "waiting" ? "Needs your approval" : "Needs your input"
       _ = await escalateWaitingIfOptedIn(
@@ -352,7 +421,7 @@ extension CriticalAlarmBackend {
     let eventKey = "waiting:\(botId)"
     let id = UUID()
     let token = reserve(eventKey: eventKey, id: id, scope: scope)
-    escalatedKeys.insert(fullKey)
+    recordEscalated(fullKey, scope: scope)
     let request = CriticalAlarmRequest(
       id: id,
       title: "\(botName): \(reason)",
@@ -370,18 +439,19 @@ extension CriticalAlarmBackend {
       else {
         backend.cancel(id: id)
         unreserve(eventKey: eventKey, id: id)
-        escalatedKeys.remove(fullKey)
+        removeEscalated(fullKey, scope: scope)
         return false
       }
       return true
     } catch {
       unreserve(eventKey: eventKey, id: id)
-      escalatedKeys.remove(fullKey)
+      removeEscalated(fullKey, scope: scope)
       return false
     }
   }
 
-  /// Schedules or escalates an alarm for a routine the user explicitly marked alarm-worthy.
+  /// Schedules or escalates alarms for a routine the user explicitly marked alarm-worthy,
+  /// tracking failure escalations and upcoming scheduled runs under separate event keys.
   @discardableResult func scheduleRoutineAlarmIfOptedIn(
     routine: Routine,
     scope: String?,
@@ -389,31 +459,66 @@ extension CriticalAlarmBackend {
     expectedEpoch: UInt64? = nil
   ) async -> Bool {
     if let expectedEpoch, epoch != expectedEpoch { return false }
-    let eventKey = "routine:\(routine.id)"
+    let failedKey = "routine-failed:\(routine.id)"
+    let nextKey = "routine-next:\(routine.id)"
     guard let scope, isEnabled(for: scope), routineEnabled(routine.id, for: scope), routine.enabled else {
-      cancel(eventKey: eventKey)
+      cancel(eventKey: failedKey)
+      cancel(eventKey: nextKey)
       return false
     }
     guard backend.authorizationState() == .authorized else { return false }
     let failed = routine.lastStatus == "failed" || routine.lastStatus == "error" || routine.lastStatus == "delivery_failed"
-    let fireDate: Date?
-    let dedupKey: String
+    var scheduledAny = false
     if failed {
-      fireDate = nil
-      dedupKey = "failed:\(routine.lastRunAt ?? routine.id)"
-    } else if let next = routine.nextRunAt.flatMap(ServerDate.parse), next > now {
-      fireDate = next
-      dedupKey = "next:\(routine.nextRunAt ?? "")"
+      let dedupKey = "failed:\(routine.lastRunAt ?? routine.id)"
+      let scheduled = await scheduleRoutineEvent(
+        eventKey: failedKey,
+        fullKey: "\(scope)|routine-failed|\(routine.id)|\(dedupKey)",
+        title: "\(routine.name) failed",
+        fireDate: nil,
+        routine: routine,
+        scope: scope,
+        expectedEpoch: expectedEpoch
+      )
+      scheduledAny = scheduledAny || scheduled
     } else {
-      cancel(eventKey: eventKey)
-      return false
+      cancel(eventKey: failedKey)
     }
-    let fullKey = "\(scope)|routine|\(routine.id)|\(dedupKey)"
+    if let expectedEpoch, epoch != expectedEpoch { return scheduledAny }
+    if let next = routine.nextRunAt.flatMap(ServerDate.parse), next > now {
+      let dedupKey = "next:\(routine.nextRunAt ?? "")"
+      let scheduled = await scheduleRoutineEvent(
+        eventKey: nextKey,
+        fullKey: "\(scope)|routine-next|\(routine.id)|\(dedupKey)",
+        title: "\(routine.name) starting",
+        fireDate: next,
+        routine: routine,
+        scope: scope,
+        expectedEpoch: expectedEpoch
+      )
+      scheduledAny = scheduledAny || scheduled
+    } else {
+      cancel(eventKey: nextKey)
+    }
+    return scheduledAny
+  }
+
+  private func scheduleRoutineEvent(
+    eventKey: String,
+    fullKey: String,
+    title: String,
+    fireDate: Date?,
+    routine: Routine,
+    scope: String,
+    expectedEpoch: UInt64?
+  ) async -> Bool {
+    if let expectedEpoch, epoch != expectedEpoch { return false }
     guard !escalatedKeys.contains(fullKey) else { return false }
+    // This alarm replaces the one for an earlier next run, so a schedule changed back sets that one again.
+    if fireDate != nil { removeEscalated(containing: "\(scope)|routine-next|\(routine.id)|") }
     let id = UUID()
     let token = reserve(eventKey: eventKey, id: id, scope: scope)
-    escalatedKeys.insert(fullKey)
-    let title = failed ? "\(routine.name) failed" : "\(routine.name) starting"
+    recordEscalated(fullKey, scope: scope)
     let request = CriticalAlarmRequest(id: id, title: title, botId: routine.botId, routineId: routine.id, scope: scope, fireDate: fireDate)
     do {
       try await backend.schedule(request)
@@ -424,13 +529,13 @@ extension CriticalAlarmBackend {
       else {
         backend.cancel(id: id)
         unreserve(eventKey: eventKey, id: id)
-        escalatedKeys.remove(fullKey)
+        removeEscalated(fullKey, scope: scope)
         return false
       }
       return true
     } catch {
       unreserve(eventKey: eventKey, id: id)
-      escalatedKeys.remove(fullKey)
+      removeEscalated(fullKey, scope: scope)
       return false
     }
   }
@@ -450,14 +555,26 @@ extension CriticalAlarmBackend {
       cancelAll()
       return
     }
-    let liveKeys = Set(routines.map { "routine:\($0.id)" })
-    let trackedRoutineKeys = Set(scheduledIds.keys).union(loadPersistedOwned().keys).filter { $0.hasPrefix("routine:") }
+    let liveKeys = Set(routines.flatMap { ["routine-failed:\($0.id)", "routine-next:\($0.id)"] })
+    let trackedRoutineKeys = Set(scheduledIds.keys).union(loadPersistedOwned().keys).filter {
+      $0.hasPrefix("routine:") || $0.hasPrefix("routine-failed:") || $0.hasPrefix("routine-next:")
+    }
     for staleKey in trackedRoutineKeys where !liveKeys.contains(staleKey) {
       cancel(eventKey: staleKey)
     }
     for routine in routines {
       guard epoch == startEpoch, isEnabled(for: scope) else { return }
       _ = await scheduleRoutineAlarmIfOptedIn(routine: routine, scope: scope, now: now, expectedEpoch: startEpoch)
+    }
+  }
+
+  /// Reconciles on initial account load (`nil -> scope`) without dropping scheduled alarms, and
+  /// cancels everything on sign-out or account switch (`scope -> nil` or `scopeA -> scopeB`).
+  func handleScopeChange(from old: String?, to new: String?) {
+    if old == nil {
+      reconcileOnLaunch(activeScope: new)
+    } else {
+      cancelAll()
     }
   }
 
@@ -480,6 +597,12 @@ extension CriticalAlarmBackend {
     }
     savePersistedOwned(kept)
     scheduledIds = kept.mapValues(\.id)
+    let persistedEscalated = loadPersistedEscalated()
+    let keptEscalated = persistedEscalated[activeScope].map { [activeScope: $0] } ?? [:]
+    if persistedEscalated != keptEscalated {
+      savePersistedEscalated(keptEscalated)
+    }
+    escalatedKeys = Set(keptEscalated[activeScope] ?? [])
   }
 
   func cancel(eventKey: String) {
@@ -488,7 +611,7 @@ extension CriticalAlarmBackend {
     let parts = eventKey.split(separator: ":", maxSplits: 1)
     if parts.count == 2 {
       let needle = "|\(parts[0])|\(parts[1])|"
-      escalatedKeys = escalatedKeys.filter { !$0.contains(needle) }
+      removeEscalated(containing: needle)
     }
     var owned = loadPersistedOwned()
     if let id = scheduledIds.removeValue(forKey: eventKey) {
@@ -513,5 +636,6 @@ extension CriticalAlarmBackend {
     escalatedKeys.removeAll()
     keyGeneration.removeAll()
     savePersistedOwned([:])
+    savePersistedEscalated([:])
   }
 }

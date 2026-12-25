@@ -510,7 +510,7 @@ struct VoicePanel: View {
     }
   }
   @ViewBuilder private func actions(busy: Bool) -> some View {
-    HStack(spacing: 14) {
+    WrapLayout(spacing: 14, lineSpacing: 4) {
       if busy {
         Button { voice.discardCapture() } label: { target("Cancel voice") }
       }

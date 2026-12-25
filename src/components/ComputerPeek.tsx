@@ -15,10 +15,23 @@ export function ComputerPeek({ name }: { name: string }) {
   const [attempt, setAttempt] = useState(0);
   const [settled, setSettled] = useState<{ attempt: number; state: "live" | "gone" } | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  const [hidden, setHidden] = useState(
+    () => typeof document !== "undefined" && document.visibilityState === "hidden",
+  );
+  useEffect(() => {
+    const sync = () => {
+      const nextHidden = document.visibilityState === "hidden";
+      setHidden(nextHidden);
+      if (nextHidden) setSettled((current) => (current?.state === "live" ? null : current));
+    };
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
   const state: "connecting" | "live" | "gone" =
     settled?.attempt === attempt ? settled.state : "connecting";
+  const gone = state === "gone";
   useEffect(() => {
-    if (dismissed) return;
+    if (dismissed || hidden || gone) return;
     const controller = new AbortController();
     let client: RFB | null = null;
     void (async () => {
@@ -35,9 +48,15 @@ export function ComputerPeek({ name }: { name: string }) {
         client.viewOnly = true;
         client.scaleViewport = true;
         client.resizeSession = false;
-        client.addEventListener("connect", () => setSettled({ attempt, state: "live" }));
-        client.addEventListener("disconnect", () => setSettled({ attempt, state: "gone" }));
-        client.addEventListener("securityfailure", () => setSettled({ attempt, state: "gone" }));
+        client.addEventListener("connect", () => {
+          if (!controller.signal.aborted) setSettled({ attempt, state: "live" });
+        });
+        client.addEventListener("disconnect", () => {
+          if (!controller.signal.aborted) setSettled({ attempt, state: "gone" });
+        });
+        client.addEventListener("securityfailure", () => {
+          if (!controller.signal.aborted) setSettled({ attempt, state: "gone" });
+        });
       } catch {
         if (!controller.signal.aborted) setSettled({ attempt, state: "gone" });
       }
@@ -46,7 +65,7 @@ export function ComputerPeek({ name }: { name: string }) {
       controller.abort();
       client?.disconnect();
     };
-  }, [dismissed, attempt]);
+  }, [dismissed, hidden, attempt, gone]);
   if (dismissed || state === "gone") {
     const label = dismissed ? "Show live desktop" : "Reconnect desktop preview";
     return (

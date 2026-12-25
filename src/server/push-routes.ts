@@ -60,7 +60,6 @@ export function installPushRoutes(
       return { registered };
     },
   );
-  // BEGIN device activity
   // A heartbeat from the installation its person is using now, on any screen. A notification then
   // goes only to such installations; see BackgroundWorker.deliver.
   const activity = z
@@ -90,7 +89,6 @@ export function installPushRoutes(
       store.reminders.setTimezone(signedIn(req).id, body.timezone);
     return { ok: true };
   });
-  // END device activity
   const subscription = z.object({
     endpoint: pushEndpoint,
     keys: z.object({

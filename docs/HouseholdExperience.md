@@ -1,6 +1,6 @@
 # Household experience
 
-Web and iOS share household sign-in, conversations, tasks and SQLite memory.
+What members see on web and iOS. iOS-only behavior is in [ios/README.md](../ios/README.md).
 
 ## Personal assistants
 
@@ -54,9 +54,7 @@ chat; non-silent ones post a message). Check-ins do not appear in Today's schedu
 
 The routine appears as managed in routine lists and cannot be edited, paused, or deleted there.
 Turning the switch off, switching main assistants, sharing/deleting the assistant, or leaving the
-household removes it. The server tracks managed check-in and morning-brief routines in SQLite and
-enforces them with `assertNotManaged` (refusing edits, pauses, or deletes from routine routes) and
-`assertMainOwnChat` (restricting delivery of a main assistant's routines to its own chat).
+household removes it.
 
 ### Hand-offs
 
@@ -64,7 +62,7 @@ Each hand-off is checked against who the sender may reach: a personal assistant 
 its owner's personal assistants plus shared assistants; a shared or unowned assistant sees only
 shared assistants. Another member's personal assistant is never listed or reachable.
 
-A main assistant's routines post only in its own chat (`ownChatOnly`); routines
+A main assistant's routines post only in its own chat; routines
 targeting a group chat or another destination are refused, and an assistant
 cannot be made main while any routine posts outside its own chat.
 
@@ -77,8 +75,7 @@ Transcripts render hand-offs as agent-exchange cards with **Open \<Name\>'s chat
 A turn that came from a member's personal assistant stays that member's, even through further
 hand-offs. Others see only that a private message arrived, and nothing it said or did. They cannot
 change or cancel it while it is queued, their messages wait instead of steering it, and no later
-turn of theirs is given its text. Saved lists, tasks and reminders stay household-visible. See
-`src/server/turn-privacy.ts`.
+turn of theirs is given its text. Saved lists, tasks and reminders stay household-visible.
 
 ## Today
 
@@ -126,14 +123,12 @@ discard. Retry failed recordings.
 
 The speaker button on a completed reply plays server-generated speech through a short-lived,
 single-use URL bound to the signed-in account, one reply at a time, with **Stop speaking**.
-Provider credentials stay on the server. iOS records M4A voice messages into the draft, plays the
-same server audio (refusing Ogg/WebM), and exposes Lock Screen / Control Center playback controls.
+Provider credentials stay on the server.
 
 ### Live Talk
 
-**Talk** (beside Record voice on web and iOS) runs a live spoken conversation where a voice model
-listens/speaks while the assistant executes real requests as ordinary messages using standard
-admission and steering (never sending twice). While the assistant works, Talk plays a short
+**Talk** (beside Record voice) runs a live spoken conversation. A voice model listens and speaks;
+the assistant gets each request as an ordinary message, never twice. While the assistant works, Talk plays a short
 filler, speaks each new [progress line](#progress-lines) once briefly when idle, reads the final
 answer (truncated at a sentence for long replies, pointing to chat), and asks the person to check
 the screen when a confirmation or question waits.
@@ -144,8 +139,8 @@ ends on **End**, switching assistants, leaving the chat/page, 5 quiet minutes, 3
 or mobile web backgrounding. The voice model receives only the assistant's name and description.
 
 Talk requires `OPENAI_API_KEY` (or `XAI_API_KEY` for Grok voices); see
-[Hosting](Hosting.md#live-talk-and-voice). Rate limits: once every 5 seconds and 20 starts per
-hour per person.
+[Hosting](Hosting.md#live-talk-and-voice). Each person can start it every 5 seconds and
+20 times an hour.
 
 Assistant settings > **Voice** picks a Live Talk voice from the OpenAI Realtime and xAI Grok
 Voice catalogs in [src/shared/voice.ts](../src/shared/voice.ts) (defaults: `marin` for OpenAI,
@@ -214,18 +209,14 @@ Always enabled via system prompt instructions:
   **Open in Gmail**, and **Copy** (nothing sends from WildBots). Revised drafts encode lineage in
   `id` as `NEW__revises__EARLIER` (max 80 chars total; longer IDs render as code) and highlight
   word-level recipient, subject, and body diffs with **Hide changes** / **Show changes** (latest
-  matching earlier card wins; >1,000,000 word pairs collapse the middle). Shared rules live in
-  `src/shared/draft-diff.ts`, `DraftDiff.swift`, and
-  `ios/AgentInterfaceTests/Vectors/draft-diff.json`.
+  matching earlier card wins; >1,000,000 word pairs collapse the middle).
 - `form`: title, optional description/submit label, and 1–20 fields (`text`, `textarea`,
   `number`, `date`, `select`, `choice`, `multi`, `toggle`; 1–20 options for selection kinds;
   optional `required` and starting `value`).
 
 **Send answers** posts a user message ("Label: answer" lines) through durable admission without
-touching the composer draft (carrying any interruption review tick). Request IDs derive
-deterministically per person (`formKey`), message, card, and attempt number so every device
-admits once, reconciles uncertain outcomes across reloads, skips rejected attempts, and folds
-sent forms into a read-only summary.
+touching the composer draft (carrying any interruption review tick). Every device admits a form
+once, and a sent form folds into a read-only summary.
 
 ### T3 Code threads
 
@@ -286,16 +277,12 @@ run status before starting another run.
 
 ## Tracked tasks and routine options
 
-- **Tracked tasks:** Assistants and household members track ongoing work in SQLite via
-  `/api/tasks` (surfaced in Today with `working`, `needs_input`, `ready_for_review`, and `done`
-  states). Only members complete or reopen tasks. **Assign** and **Ask to resume** send
+- **Tracked tasks:** Assistants and members track ongoing work, shown in Today. Only members complete or reopen tasks. **Assign** and **Ask to resume** send
   the task and notes in chat. Edits and **Reopen** only update tracking. The sender can retry
   unconfirmed or failed assignments from Today without adding feedback twice.
   Schedule, change or clear a follow-up in Today. Follow-ups appear when due and inform the
   assistant's enabled check-ins and morning brief. For an exact-time alert, add a reminder in Today
   or ask an assistant.
-- **Memory & skills:** Assistant settings > **Memory & learning** manages editable SQLite memory
-  and skills injected into the assistant's system prompt.
 - **Routine Advanced options:** select skills, provider/model pin, scripts, script-only
   mode (no model runs; the script's output is posted as it is),
   quiet hours, missed-run policy, and context from the same assistant's other routines (cycles and

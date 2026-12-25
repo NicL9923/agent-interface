@@ -20,14 +20,18 @@ jobs:
     concurrency:
       group: ui-tests-${{ github.ref }}
       cancel-in-progress: true
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
+    env:
+      # Match ios.yml so the manual UI run exercises the same Xcode and simulator runtime.
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DESTINATION: platform=iOS Simulator,OS=27.2,name=iPhone 18 Pro
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           filter: blob:none
-      - name: Show the image's default Xcode
+      - name: Show the toolchain
         id: xcode
         run: |
           xcodebuild -version
@@ -38,8 +42,7 @@ jobs:
           key: derived-data-ui-${{ steps.xcode.outputs.version }}-${{ hashFiles('ios/**') }}
           restore-keys: derived-data-ui-${{ steps.xcode.outputs.version }}-
       - name: Run native UI tests
-        # Ad hoc simulator signing, as in .agents/tools/validate-ios.sh. The
-        # screenshot tour skips itself unless asked for evidence, and is excluded to say so.
+        # Ad hoc simulator signing, as in .agents/tools/validate-ios.sh.
         # A manual run can name just the tests it needs, so checking one fix takes minutes:
         #   gh workflow run "iOS UI tests" --ref BRANCH -f only=VaultFlowTests,DailyFlowTests/testSearchOpensTheMatchingReply
         env:
@@ -52,13 +55,11 @@ jobs:
             IFS=, read -ra tests <<< "$ONLY"
             for test in "${tests[@]}"; do [ -n "$test" ] && selection+=("-only-testing:AgentInterfaceUITests/$test"); done
           fi
-          simulator=$(bash ios/tools/ci-simulator.sh)
           xcodebuild -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
-            -destination "platform=iOS Simulator,id=$simulator" -derivedDataPath build/ios \
+            -destination "$DESTINATION" -derivedDataPath build/ios \
             -resultBundlePath build/ui-tests.xcresult \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
-            -parallel-testing-enabled NO "${selection[@]}" \
-            -skip-testing:AgentInterfaceUITests/ScreenshotTourTests test
+            -parallel-testing-enabled NO "${selection[@]}" test
       - name: Keep the result bundle
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

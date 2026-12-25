@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OUTAGE_GRACE_MS, OUTAGE_LASTING_MS, useOutage, type Outage } from "../src/app/outage";
 import { mountRoot, type Mount } from "./ui-harness";
 
@@ -14,9 +14,6 @@ beforeEach(() => {
   vi.useFakeTimers({ now: Date.parse("2026-11-19T12:00:00Z") });
   seen = [];
   mount = mountRoot();
-});
-afterEach(() => {
-  vi.useRealTimers();
 });
 const advance = (ms: number) =>
   act(async () => {

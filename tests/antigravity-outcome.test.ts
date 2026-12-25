@@ -13,6 +13,7 @@ import {
   watchAntigravityPromptOutcome,
 } from "../src/server/harness/antigravity-outcome.js";
 import { extractAntigravityInlineError } from "../src/server/harness/antigravity-driver.js";
+import { isQuotaOrRateLimitMessage } from "../src/server/harness/driver.js";
 
 function encodeVarint(value: number): Uint8Array {
   const out: number[] = [];
@@ -75,7 +76,6 @@ describe("antigravity turn outcome & quirks", () => {
       kind: "usage_limit",
       code: "QUOTA_EXHAUSTED",
       brokenSession: false,
-      recoverable: true,
     });
     expect(outcome?.message).toContain("You have reached your Antigravity quota for this period.");
   });
@@ -116,7 +116,7 @@ describe("antigravity turn outcome & quirks", () => {
     expect(outcome?.message).toContain("Resets in 5m.");
   });
 
-  it("marks INVALID_THINKING_SIGNATURE as a broken non-recoverable session", () => {
+  it("marks INVALID_THINKING_SIGNATURE as a broken session", () => {
     const payload = Buffer.from(
       "Error 400, Message: messages.2.content.0.thinking.signature: Field required, Status: INVALID_ARGUMENT",
     );
@@ -129,7 +129,6 @@ describe("antigravity turn outcome & quirks", () => {
       kind: "provider_error",
       code: "INVALID_THINKING_SIGNATURE",
       brokenSession: true,
-      recoverable: false,
     });
   });
 
@@ -216,7 +215,6 @@ describe("antigravity turn outcome & quirks", () => {
       kind: "usage_limit",
       code: "QUOTA_EXHAUSTED",
       resetAt: "2026-11-29T12:02:30.000Z",
-      recoverable: true,
     });
     expect(jsonQuota?.message).toContain("Resets in 3m.");
 
@@ -234,7 +232,7 @@ describe("antigravity turn outcome & quirks", () => {
     );
   });
 
-  it("uses reachedModel to distinguish transient edge 404 from unentitled/unknown model 404", async () => {
+  it("classifies 404 NOT_FOUND trajectory steps as non-broken provider errors", async () => {
     const errorPayload = Buffer.from(
       "Error 404, Message: Requested entity was not found., Status: NOT_FOUND",
     );
@@ -248,7 +246,6 @@ describe("antigravity turn outcome & quirks", () => {
     ).toMatchObject({
       kind: "provider_error",
       code: "NOT_FOUND",
-      recoverable: true,
       brokenSession: false,
     });
 
@@ -260,7 +257,6 @@ describe("antigravity turn outcome & quirks", () => {
     expect(unentitled).toMatchObject({
       kind: "provider_error",
       code: "NOT_FOUND",
-      recoverable: false,
       brokenSession: false,
     });
 
@@ -280,8 +276,9 @@ describe("antigravity turn outcome & quirks", () => {
       errorPayload,
     );
     expect(await checkBeforeModel("end_turn")).toMatchObject({
-      recoverable: false,
+      kind: "provider_error",
       code: "NOT_FOUND",
+      brokenSession: false,
     });
 
     const checkAfterModel = await watchAntigravityPromptOutcome(profileDir, "sess_404");
@@ -298,8 +295,9 @@ describe("antigravity turn outcome & quirks", () => {
     db.close();
 
     expect(await checkAfterModel("end_turn")).toMatchObject({
-      recoverable: true,
+      kind: "provider_error",
       code: "NOT_FOUND",
+      brokenSession: false,
     });
   });
 
@@ -444,7 +442,7 @@ describe("antigravity turn outcome & quirks", () => {
         payload: Buffer.from(text),
         reachedModel: false,
       }),
-    ).toMatchObject({ code, brokenSession: true, recoverable: false });
+    ).toMatchObject({ code, brokenSession: true });
   });
 
   it.each([
@@ -467,7 +465,7 @@ describe("antigravity turn outcome & quirks", () => {
         payload: Buffer.from(text),
         reachedModel: false,
       }),
-    ).toMatchObject({ code, message, brokenSession: false, recoverable: true });
+    ).toMatchObject({ code, message, brokenSession: false });
   });
 
   const openLog = (name: string) => {
@@ -506,5 +504,56 @@ describe("antigravity turn outcome & quirks", () => {
     db.prepare("INSERT INTO steps VALUES (0, 17, ?)").run(Buffer.from("request failed"));
     db.close();
     expect(await check("end_turn")).toBeUndefined();
+  });
+
+  it("classifies quota and rate-limit messages consistently across driver, antigravity-driver, and antigravity-outcome", () => {
+    for (const sample of [
+      "RESOURCE_EXHAUSTED (code 429): quota exceeded",
+      "HTTP 429 Too Many Requests",
+      "RATE_LIMIT_EXCEEDED: slow down",
+      "You have reached your Antigravity quota for this period.",
+      "Usage limit reached",
+      "You exceeded your current quota, please check your plan and billing details.",
+      "429 status code (no body)",
+      "status: 429",
+      '{"code":429}',
+      "Your quota will reset after 2h.",
+    ]) {
+      expect(isQuotaOrRateLimitMessage(sample), sample).toBe(true);
+    }
+    expect(isQuotaOrRateLimitMessage("Syntax error in prompt")).toBe(false);
+    expect(isQuotaOrRateLimitMessage("You are close to your Drive storage quota.")).toBe(false);
+    expect(isQuotaOrRateLimitMessage("Error 429 items found")).toBe(false);
+    expect(isQuotaOrRateLimitMessage(undefined)).toBe(false);
+
+    expect(extractAntigravityInlineError("⚠️ Too many requests, try again shortly.")).toContain(
+      "Too many requests",
+    );
+    expect(
+      extractAntigravityInlineError("⚠️ You are close to your Drive storage quota."),
+    ).toBeUndefined();
+
+    const quotaProjectError = evaluateAntigravityTurnOutcome("end_turn", {
+      type: 17,
+      payload: Buffer.from(
+        "Error 403, Message: Caller requires a quota project, Status: PERMISSION_DENIED",
+      ),
+      reachedModel: false,
+    });
+    expect(quotaProjectError?.kind).toBe("provider_error");
+
+    const rateLimitOutcome = evaluateAntigravityTurnOutcome("end_turn", {
+      type: 17,
+      payload: Buffer.from("Error 429, Message: Too many requests, Status: RESOURCE_EXHAUSTED"),
+      reachedModel: false,
+    });
+    expect(rateLimitOutcome?.kind).toBe("usage_limit");
+
+    const unstructuredQuotaOutcome = evaluateAntigravityTurnOutcome("end_turn", {
+      type: 17,
+      payload: Buffer.from("RATE_LIMIT_EXCEEDED while calling model"),
+      reachedModel: false,
+    });
+    expect(unstructuredQuotaOutcome?.kind).toBe("usage_limit");
   });
 });

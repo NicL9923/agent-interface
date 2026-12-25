@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -42,25 +43,7 @@ beforeEach(() => {
     household: [],
     preferences: { ...structuredClone(defaultPreferences), startPage: "assistant" },
     bots: [{ id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" }],
-    capabilities: Object.fromEntries(
-      [
-        "chat",
-        "steering",
-        "approvals",
-        "uploads",
-        "generatedFiles",
-        "botConfiguration",
-        "tools",
-        "skills",
-        "routines",
-        "durableEvents",
-        "idempotency",
-        "imageGeneration",
-        "stop",
-        "portraitGeneration",
-        "avatarMetadata",
-      ].map((key) => [key, { supported: true }]),
-    ) as Bootstrap["capabilities"],
+    capabilities: allCapabilities(),
     connection: { connected: true },
     csrfToken: "csrf-one",
   };
@@ -1198,16 +1181,6 @@ it("offers example requests in an empty chat, adding to the draft without sendin
   expect(write).not.toHaveBeenCalledWith("/bots/shared/messages", expect.anything());
 });
 it("lets the next sign-in send after signing out while a send was unanswered", async () => {
-  for (const [name, open] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const)
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = open;
-      },
-    });
   authConfig = { localDevAuth: true };
   const previous = vi.mocked(api).getMockImplementation()!;
   vi.mocked(api).mockImplementation((path: string, init?: RequestInit) => {

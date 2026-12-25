@@ -16,7 +16,7 @@ public struct DeviceCredential: Codable, Equatable, Sendable {
 }
 
 public protocol CredentialStore: Sendable {
-  func load() -> DeviceCredential?
+  func load() throws -> DeviceCredential?
   func save(_ credential: DeviceCredential) throws
   func delete()
 }
@@ -230,6 +230,12 @@ public actor LinkClient {
     wakeUp()
   }
 
+  /// Display woke: reconnect only if the link was suspended for system sleep.
+  public func wakeIfAsleep() {
+    guard asleep else { return }
+    resumeAfterSleep()
+  }
+
   /// Tells the server the Mac's state changed (pause, lock, folders, grants).
   public func sendState() async {
     guard let socket, status == .linked else {
@@ -263,7 +269,17 @@ public actor LinkClient {
         asleep = false
         continue
       }
-      guard let credential = credentials.load(), let url = LinkEndpoint.url(server: credential.server) else {
+      let loaded: DeviceCredential?
+      do {
+        loaded = try credentials.load()
+      } catch {
+        failures += 1
+        let delay = Backoff.delay(afterFailures: failures) * timing.backoffScale
+        publish(.retrying(at: Date().addingTimeInterval(delay), reason: "This Mac's link could not be read from the Keychain."))
+        await sleep(delay)
+        continue
+      }
+      guard let credential = loaded, let url = LinkEndpoint.url(server: credential.server) else {
         publish(.unlinked(reason: nil))
         loop = nil
         return
@@ -443,7 +459,7 @@ public actor LinkClient {
   /// Mac no longer is (it linked again) means nothing to the new link and is dropped.
   private func deliver(id: String, outcome: ActionOutcome, deviceId: String) async {
     guard let socket else {
-      if let current = credentials.load()?.deviceId, current != deviceId { try? journal.acknowledge(id: id) }
+      if let current = (try? credentials.load())?.deviceId, current != deviceId { try? journal.acknowledge(id: id) }
       return
     }
     guard socketDeviceId == deviceId else {

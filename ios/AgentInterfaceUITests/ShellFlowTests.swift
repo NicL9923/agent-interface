@@ -5,25 +5,6 @@ import XCTest
 /// server; they establish native behavior, not a real runtime or desktop.
 @MainActor final class ShellFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
-  private func launch(_ switches: [String] = [], values: [String: String] = [:], home: Bool = false) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    if home { app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1" }
-    for name in switches { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = "1" }
-    for (name, value) in values { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = value }
-    app.launch()
-    return app
-  }
-  private func capture(_ name: String) throws {
-    let screenshot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
-  }
   private func openHome(_ app: XCUIApplication) {
     if app.buttons["openSettings"].waitForExistence(timeout: 5) { return }
     app.navigationBars.buttons.firstMatch.tapWhenReady()
@@ -31,7 +12,7 @@ import XCTest
   }
 
   func testUpArrowRecallsOwnMessagesNewestFirstAndDownRestoresTheEmptyDraft() throws {
-    let app = launch(["RECALL"])
+    let app = XCUIApplication.fixture(["RECALL"])
     let composer = app.textViews["messageComposer"]
     XCTAssertTrue(composer.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertTrue(app.staticTexts["Garden watered."].waitForExistence(timeout: 10))
@@ -53,28 +34,15 @@ import XCTest
     XCTAssertTrue(composer.wait(until: "value == %@", "Keep this"), "\(composer.value ?? "")")
   }
 
-  func testANoSenderMessageIsLabeledInASharedChatAndNotInAPrivateOne() throws {
-    // Ranch hand is shared, so a message with no sender could be any member's.
-    let shared = launch(["UNKNOWN_SENDER"])
+  func testANoSenderMessageIsLabeledAndRecalledByChatPrivacy() throws {
+    // Ranch hand is shared, so a message with no sender could be any member's, and recall passes over it.
+    let shared = XCUIApplication.fixture(["UNKNOWN_SENDER"])
+    let sharedComposer = shared.textViews["messageComposer"]
+    XCTAssertTrue(sharedComposer.waitForExistence(timeout: 15), shared.debugDescription)
     XCTAssertTrue(shared.staticTexts["Noted your note."].waitForExistence(timeout: 15), shared.debugDescription)
     XCTAssertTrue(shared.staticTexts["Household member"].exists, "The native client's message is not drawn as this person's own")
     XCTAssertEqual(shared.staticTexts.matching(NSPredicate(format: "label == %@", "Household member")).count, 1, "Only the row with no sender")
     XCTAssertFalse(shared.staticTexts["Local test member"].exists, "This person's own message names no one")
-    shared.terminate()
-    // My assistant is private to this person, the only member who can write in it.
-    let privateChat = launch(["UNKNOWN_SENDER"], home: true)
-    privateChat.buttons["bot.personal"].tapWhenReady()
-    XCTAssertTrue(privateChat.staticTexts["Noted your note."].waitForExistence(timeout: 15), privateChat.debugDescription)
-    XCTAssertTrue(privateChat.staticTexts["Fixture note from a native client"].exists)
-    XCTAssertFalse(privateChat.staticTexts["Household member"].exists, "Nobody else can have written in a private chat")
-  }
-
-  func testUpArrowRecallsANoSenderMessageOnlyInAPrivateChat() throws {
-    // In the shared chat a no-sender message could be another member's, so recall passes over it.
-    let shared = launch(["UNKNOWN_SENDER"])
-    let sharedComposer = shared.textViews["messageComposer"]
-    XCTAssertTrue(sharedComposer.waitForExistence(timeout: 15), shared.debugDescription)
-    XCTAssertTrue(shared.staticTexts["Noted your note."].waitForExistence(timeout: 10))
     sharedComposer.tapWhenReady()
     XCTAssertTrue(sharedComposer.waitForKeyboardFocus())
     shared.typeKey(.upArrow, modifierFlags: [])
@@ -85,12 +53,14 @@ import XCTest
     shared.typeKey(.downArrow, modifierFlags: [])
     XCTAssertTrue(sharedComposer.wait(until: "value == nil OR value == %@", ""), "Not the native client's message: \(sharedComposer.value ?? "")")
     shared.terminate()
-    // Nobody else can have written in a private chat, so its no-sender message is this person's own.
-    let privateChat = launch(["UNKNOWN_SENDER"], home: true)
+    // My assistant is private to this person, the only member who can write in it, so its no-sender message is this person's own.
+    let privateChat = XCUIApplication.fixture(["UNKNOWN_SENDER"], home: true)
     privateChat.buttons["bot.personal"].tapWhenReady()
     let composer = privateChat.textViews["messageComposer"]
     XCTAssertTrue(composer.waitForExistence(timeout: 15), privateChat.debugDescription)
-    XCTAssertTrue(privateChat.staticTexts["Noted your note."].waitForExistence(timeout: 10))
+    XCTAssertTrue(privateChat.staticTexts["Noted your note."].waitForExistence(timeout: 15), privateChat.debugDescription)
+    XCTAssertTrue(privateChat.staticTexts["Fixture note from a native client"].exists)
+    XCTAssertFalse(privateChat.staticTexts["Household member"].exists, "Nobody else can have written in a private chat")
     composer.tapWhenReady()
     XCTAssertTrue(composer.waitForKeyboardFocus())
     privateChat.typeKey(.upArrow, modifierFlags: [])
@@ -100,7 +70,7 @@ import XCTest
   }
 
   func testDockCountsWaitingDecisionsAndOffersReview() throws {
-    let app = launch(["QUESTION"])
+    let app = XCUIApplication.fixture(["QUESTION"])
     XCTAssertTrue(app.staticTexts["1 thing needs you"].waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertTrue(app.descendants(matching: .any)["statusDock"].exists, "It sits in the dock above the composer")
     try capture("02-dock-decisions")
@@ -109,7 +79,7 @@ import XCTest
   }
 
   func testPinningFromHomeShowsUndoThatPutsItBack() throws {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     let row = app.buttons["bot.kitchen"]
     XCTAssertTrue(row.waitForExistence(timeout: 15), app.debugDescription)
     row.press(forDuration: 1.0)
@@ -134,7 +104,7 @@ import XCTest
   }
 
   func testSearchPagesRetainEarlierResultsAndExplainMissingRoutines() {
-    let app = launch(["SEARCH_PAGES"], home: true)
+    let app = XCUIApplication.fixture(["SEARCH_PAGES"], home: true)
     app.buttons["openDiscovery"].tapWhenReady(timeout: 15)
     app.textFields["Search conversations"].typeWhenFocused("gate")
     app.buttons["loadMoreSearch"].tapWhenReady()
@@ -145,7 +115,7 @@ import XCTest
   }
 
   func testSearchRunsAsYouTypeAndOpensACurrentHitInTheLiveChat() throws {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     app.buttons["openDiscovery"].tapWhenReady(timeout: 15)
     let field = app.textFields["Search conversations"]
     XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -164,7 +134,7 @@ import XCTest
   }
 
   func testGroupRowsSitBesideAssistantsAndOpenLikeAConversation() throws {
-    let app = launch(["GROUP"], home: true)
+    let app = XCUIApplication.fixture(["GROUP"], home: true)
     let row = app.buttons["room.fixture-room"]
     XCTAssertTrue(row.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertTrue(app.buttons["bot.ranch"].exists, "Assistants and rooms share home")
@@ -180,7 +150,7 @@ import XCTest
   }
 
   func testARoomAnotherMemberMadeAppearsOnHomeFromTheStreamNotice() throws {
-    let app = launch(["GROUP", "GROUP_NOTICE"], home: true)
+    let app = XCUIApplication.fixture(["GROUP", "GROUP_NOTICE"], home: true)
     XCTAssertTrue(app.buttons["room.fixture-room"].waitForExistence(timeout: 15), app.debugDescription)
     // The household stream's `groups` notice brings it, well before the 5-minute fallback poll.
     let added = app.buttons["room.fixture-notice-room"]
@@ -189,7 +159,7 @@ import XCTest
   }
 
   func testGroupChatNamesSendersSuggestsMentionsAndUpdatesLive() throws {
-    let app = launch(["GROUP"], home: true)
+    let app = XCUIApplication.fixture(["GROUP"], home: true)
     // The room is a row on home beside the assistants.
     app.buttons["room.fixture-room"].tapWhenReady(timeout: 15)
     XCTAssertTrue(speaker(app, "Second test member").waitForExistence(timeout: 10), app.debugDescription)
@@ -213,7 +183,7 @@ import XCTest
   }
 
   func testRemovingTheLastPersonalAssistantRequiresAnExplicitShare() {
-    let app = launch(["GROUP", "PRIVATE_GROUP"], home: true)
+    let app = XCUIApplication.fixture(["GROUP", "PRIVATE_GROUP"], home: true)
     app.buttons["room.fixture-room"].tapWhenReady(timeout: 15)
     app.buttons["groupSettings"].tapWhenReady()
     let personal = app.switches["groupMember.personal"].firstMatch
@@ -230,7 +200,7 @@ import XCTest
   }
 
   func testGroupShowsWhoIsWorkingAndSavesItsPurposeFromSettings() throws {
-    let app = launch(["GROUP", "GROUP_WORKING"], home: true)
+    let app = XCUIApplication.fixture(["GROUP", "GROUP_WORKING"], home: true)
     app.buttons["room.fixture-room"].tapWhenReady(timeout: 15)
     // Simple presentation names who works, without tools or rounds.
     let kitchen = app.descendants(matching: .any).matching(identifier: "groupActivity.kitchen").firstMatch
@@ -265,16 +235,7 @@ import XCTest
   /// Opens the group fixture that holds every kind of speaker in the chat style the environment sets. The app opens the
   /// room itself, so this works where home's row is out of reach, as on an iPad or at an accessibility text size.
   private func openStyledGroup(_ environment: [String: String], arguments: [String] = []) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_GROUP"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_GROUP_BUBBLES"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_CAPTURE_GROUP"] = "1"
-    for (key, value) in environment { app.launchEnvironment[key] = value }
-    app.launchArguments += arguments
-    app.launch()
+    let app = XCUIApplication.fixture(["GROUP", "GROUP_BUBBLES", "CAPTURE_GROUP"], values: environment, arguments: arguments)
     XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "groupComposer").firstMatch.waitForExistence(timeout: 15), app.debugDescription)
     // The latest message, which the room opens at.
     app.staticTexts["Then the trailer fits through."].revealInGroup(app)
@@ -290,7 +251,7 @@ import XCTest
     // One that wraps on a phone and one that does not, so a shared trailing edge cannot be a coincidence of length.
     let own = ["I can light the smoker at six. Who brings the rub?", "Then the trailer fits through."]
     for style in ["bubbles", "classic"] {
-      let app = openStyledGroup(["AGENT_INTERFACE_UI_CHAT_STYLE": style])
+      let app = openStyledGroup(["CHAT_STYLE": style])
       func frame(_ element: XCUIElement) -> CGRect { element.revealInGroup(app); return element.frame }
       func starting(_ label: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
       let othersFrames = others.map { frame(app.staticTexts[$0]) }
@@ -340,21 +301,21 @@ import XCTest
   /// Classic's shows in a diff.
   func testGroupChatStyleScreens() throws {
     try captureGroups([
-      ("classic-light", ["AGENT_INTERFACE_UI_CHAT_STYLE": "classic", "AGENT_INTERFACE_UI_THEME": "light"], []),
-      ("classic-dark", ["AGENT_INTERFACE_UI_CHAT_STYLE": "classic", "AGENT_INTERFACE_UI_THEME": "dark"], []),
-      ("bubbles-light", ["AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_THEME": "light"], []),
-      ("bubbles-dark", ["AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_THEME": "dark"], []),
+      ("classic-light", ["CHAT_STYLE": "classic", "THEME": "light"], []),
+      ("classic-dark", ["CHAT_STYLE": "classic", "THEME": "dark"], []),
+      ("bubbles-light", ["CHAT_STYLE": "bubbles", "THEME": "light"], []),
+      ("bubbles-dark", ["CHAT_STYLE": "bubbles", "THEME": "dark"], []),
     ])
   }
   /// The group's Solid and Increase Contrast captures, apart from the rest so each stays within the time allowance on a
   /// shared Mac. Runs only when screenshots are written.
   func testGroupSolidAndContrastScreens() throws {
     try captureGroups([
-      ("bubbles-solid-dark", ["AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_OWN_BUBBLE": "solid", "AGENT_INTERFACE_UI_THEME": "dark"], []),
-      ("bubbles-solid-light", ["AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_OWN_BUBBLE": "solid", "AGENT_INTERFACE_UI_THEME": "light"], []),
-      ("bubbles-solid-contrast-dark", ["AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_OWN_BUBBLE": "solid",
-        "AGENT_INTERFACE_UI_THEME": "dark", "AGENT_INTERFACE_UI_INCREASE_CONTRAST": "1"], []),
-      ("bubbles-contrast-light", ["AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_THEME": "light", "AGENT_INTERFACE_UI_INCREASE_CONTRAST": "1"], []),
+      ("bubbles-solid-dark", ["CHAT_STYLE": "bubbles", "OWN_BUBBLE": "solid", "THEME": "dark"], []),
+      ("bubbles-solid-light", ["CHAT_STYLE": "bubbles", "OWN_BUBBLE": "solid", "THEME": "light"], []),
+      ("bubbles-solid-contrast-dark", ["CHAT_STYLE": "bubbles", "OWN_BUBBLE": "solid",
+        "THEME": "dark", "INCREASE_CONTRAST": "1"], []),
+      ("bubbles-contrast-light", ["CHAT_STYLE": "bubbles", "THEME": "light", "INCREASE_CONTRAST": "1"], []),
     ])
   }
   /// A link, inline code and task boxes in the person's bubble, tinted and solid, which draw in colors of their own
@@ -362,7 +323,7 @@ import XCTest
   func testGroupInkScreens() throws {
     try XCTSkipIf(ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] == nil, "Set AGENT_INTERFACE_SCREENSHOT_DIR to capture")
     for (own, theme) in [("solid", "light"), ("solid", "dark"), ("tint", "light"), ("tint", "dark")] {
-      let app = launch(["GROUP", "GROUP_INK", "CAPTURE_GROUP"], values: ["CHAT_STYLE": "bubbles", "OWN_BUBBLE": own, "THEME": theme])
+      let app = XCUIApplication.fixture(["GROUP", "GROUP_INK", "CAPTURE_GROUP"], values: ["CHAT_STYLE": "bubbles", "OWN_BUBBLE": own, "THEME": theme])
       let text = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "See the plan")).firstMatch
       XCTAssertTrue(text.waitForExistence(timeout: 15), app.debugDescription)
       try capture("group-ink-\(own)-\(theme)")
@@ -374,8 +335,8 @@ import XCTest
   func testGroupLargeTextScreens() throws {
     let large = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
     try captureGroups([
-      ("bubbles-large-light", ["AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_THEME": "light"], large),
-      ("bubbles-solid-large-dark", ["AGENT_INTERFACE_UI_CHAT_STYLE": "bubbles", "AGENT_INTERFACE_UI_OWN_BUBBLE": "solid", "AGENT_INTERFACE_UI_THEME": "dark"], large),
+      ("bubbles-large-light", ["CHAT_STYLE": "bubbles", "THEME": "light"], large),
+      ("bubbles-solid-large-dark", ["CHAT_STYLE": "bubbles", "OWN_BUBBLE": "solid", "THEME": "dark"], large),
     ])
   }
   private func captureGroups(_ variants: [(String, [String: String], [String])]) throws {
@@ -408,7 +369,7 @@ import XCTest
   }
 
   func testComputerOpensInTheAppAndTakesOverThenHandsBack() throws {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
     let row = app.revealInSettings("sharedComputer")
     XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -479,7 +440,7 @@ import XCTest
   }
 
   func testTakingTheDesktopFromAnotherMemberAsksFirst() throws {
-    let app = launch(["COMPUTER_HELD"], home: true)
+    let app = XCUIApplication.fixture(["COMPUTER_HELD"], home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
     app.revealInSettings("sharedComputer").tapWhenReady()
     let status = app.descendants(matching: .any)["computerStatus"]
@@ -500,7 +461,7 @@ import XCTest
   }
 
   func testTerminalCanReturnDesktopBeforeOpeningShell() {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
     app.revealInSettings("sharedComputer").tapWhenReady()
     let control = app.buttons["computerControl"]
@@ -516,7 +477,7 @@ import XCTest
   }
 
   func testTerminalConfirmsThenTypesIntoAShellAndEndsIt() throws {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
     app.revealInSettings("sharedComputer").tapWhenReady()
     app.buttons["computerTerminal"].tapWhenReady()
@@ -565,7 +526,7 @@ import XCTest
   }
 
   func testTerminalSaysWhyAnotherMemberCannotOpenIt() throws {
-    let app = launch(["TERMINAL_UNAVAILABLE"], home: true)
+    let app = XCUIApplication.fixture(["TERMINAL_UNAVAILABLE"], home: true)
     app.openSettingsFromProfileMenu(timeout: 15)
     app.revealInSettings("sharedComputer").tapWhenReady()
     app.buttons["computerTerminal"].tapWhenReady()
@@ -577,7 +538,7 @@ import XCTest
   }
 
   func testCommandKOpensTheQuickSwitcherAndGoesWhereChosen() throws {
-    let app = launch(home: true)
+    let app = XCUIApplication.fixture(home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 15))
     let field = app.textFields["quickSwitcherField"]
     app.shortcut("k", shows: field)
@@ -594,7 +555,7 @@ import XCTest
   }
 
   func testAssistantCardShowsRoleModelAndLastActivity() throws {
-    let app = launch()
+    let app = XCUIApplication.fixture()
     app.openBotProfile("Ranch hand")
     XCTAssertTrue(app.staticTexts["Everyday household help"].exists)
     XCTAssertTrue(app.descendants(matching: .any)["profileModel"].exists)

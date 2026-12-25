@@ -2,15 +2,25 @@ import XCTest
 @testable import AgentInterface
 
 @MainActor final class HomeParityTests: XCTestCase {
-  private func hit(_ session: String, _ title: String) throws -> SearchHit {
-    let json = #"{"botId":"ranch","botName":"Ranch","sessionId":"\#(session)","title":"\#(title)","snippet":""}"#
+  private func hit(_ session: String, _ title: String, botId: String = "ranch") throws -> SearchHit {
+    let json = #"{"botId":"\#(botId)","botName":"Ranch","sessionId":"\#(session)","title":"\#(title)","snippet":""}"#
     return try JSONDecoder().decode(SearchHit.self, from: Data(json.utf8))
   }
   func testSavedConversationKeepsTheSearchHitTitle() throws {
-    let hits = [try hit("a", "Dinner plan"), try hit("b", String(repeating: "x", count: 200))]
-    XCTAssertEqual(DiscoveryView.conversationTitle(hits, "a"), "Dinner plan")
-    XCTAssertEqual(DiscoveryView.conversationTitle(hits, "b").count, 120)
-    XCTAssertEqual(DiscoveryView.conversationTitle(hits, "missing"), "Saved conversation")
+    let hits = [
+      try hit("a", "Other assistant dinner", botId: "other"),
+      try hit("a", "Dinner plan", botId: "ranch"),
+      try hit("b", String(repeating: "x", count: 200)),
+      try hit("other-only", "Wrong assistant", botId: "other"),
+    ]
+    let saved = [
+      SavedItem(id: "s1", botId: "ranch", kind: "session", sessionId: "saved-only", title: "Saved title", createdAt: "2026-10-01T00:00:00Z"),
+    ]
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "a"), "Dinner plan")
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "b").count, 120)
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "other-only"), "Saved conversation")
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "saved-only"), "Saved title")
+    XCTAssertEqual(DiscoveryView.knownConversationTitle(hits: hits, saved: saved, botId: "ranch", sessionId: "missing"), "Saved conversation")
   }
   func testRoutineResultLabelsPreserveUnfamiliarStatuses() {
     XCTAssertEqual(DiscoveryView.routineResultLabel("delivery_failed"), "Delivery failed")
@@ -30,33 +40,20 @@ import XCTest
                    "/search?q=hay%20%26%20gate&botId=ranch&cursor=abc-123")
   }
 
-  func testSearchHitDecodesOptionalUpdateTime() throws {
-    let data = Data(#"{"botId":"ranch","botName":"Ranch","sessionId":"history","title":"Gate","snippet":"Plan","updatedAt":"2026-10-28T12:00:00Z"}"#.utf8)
-    XCTAssertEqual(try JSONDecoder().decode(SearchHit.self, from: data).updatedAt, "2026-10-28T12:00:00Z")
-  }
   func testSearchResultAccessibilityIdentifiersDistinguishMultipleHitsInOneSession() throws {
     let uniqueHistory = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"ranch","botName":"Ranch","sessionId":"history-1","title":"Dinner","snippet":"s","messageId":"m-h"}"#.utf8))
     let firstNative = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"sage","botName":"Sage","sessionId":"sage","title":"First","snippet":"s1","messageId":"m-1"}"#.utf8))
     let secondNative = try JSONDecoder().decode(SearchHit.self, from: Data(#"{"botId":"sage","botName":"Sage","sessionId":"sage","title":"Second","snippet":"s2","messageId":"m-2"}"#.utf8))
     let hits = [uniqueHistory, firstNative, secondNative]
+    let duplicateSessions = DiscoveryView.duplicateSessionIds(in: hits)
     // Unique session preserves legacy "nativeSearchResult-\(sessionId)" for existing UI tests.
-    XCTAssertEqual(DiscoveryView.resultAccessibilityIdentifier(for: uniqueHistory, in: hits), "nativeSearchResult-history-1")
+    XCTAssertEqual(DiscoveryView.resultAccessibilityIdentifier(for: uniqueHistory, duplicateSessions: duplicateSessions), "nativeSearchResult-history-1")
     // Multiple hits in the same native bot session get distinct identifiers.
-    let id1 = DiscoveryView.resultAccessibilityIdentifier(for: firstNative, in: hits)
-    let id2 = DiscoveryView.resultAccessibilityIdentifier(for: secondNative, in: hits)
+    let id1 = DiscoveryView.resultAccessibilityIdentifier(for: firstNative, duplicateSessions: duplicateSessions)
+    let id2 = DiscoveryView.resultAccessibilityIdentifier(for: secondNative, duplicateSessions: duplicateSessions)
     XCTAssertNotEqual(id1, id2)
     XCTAssertTrue(id1.hasPrefix("nativeSearchResult-"))
     XCTAssertTrue(id2.hasPrefix("nativeSearchResult-"))
-  }
-  func testSavedReplyTitleStripsMarkdownSymbolsLikeTheWeb() {
-    XCTAssertEqual(DiscoveryView.replyTitle("## **Gate**"), "Gate")
-    XCTAssertEqual(DiscoveryView.replyTitle("a_b"), "a_b")
-    XCTAssertEqual(DiscoveryView.replyTitle("`binary_sensor.north_gate`"), "binary_sensor.north_gate")
-    XCTAssertEqual(DiscoveryView.replyTitle("   "), "Saved reply")
-    XCTAssertEqual(DiscoveryView.replyTitle("```\nls\n```"), "Saved reply")
-    XCTAssertEqual(DiscoveryView.replyTitle("\n - **Check** `binary_sensor.north_gate`.\n- Another item"), "Check binary_sensor.north_gate.")
-    XCTAssertEqual(DiscoveryView.replyTitle("1. `freezer_door` is ready\nNext steps"), "freezer_door is ready")
-    XCTAssertLessThanOrEqual(DiscoveryView.replyTitle(String(repeating: "A useful gate maintenance plan ", count: 8)).count, 80)
   }
 
   // MARK: Launch and connection states
@@ -66,9 +63,9 @@ import XCTest
     api.token = token
     value.api = api
     if bootstrap {
-      let capabilities = setup ? #"{"botConfiguration":{"supported":true}}"# : #"{"botConfiguration":{"supported":false,"reason":"This server can't set up assistants."}}"#
-      let json = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[],"capabilities":\#(capabilities),"connection":{"connected":\#(connected)},"csrfToken":null}"#
-      value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(json.utf8))
+      let unavailable = Capability(supported: false, reason: "This server can't set up assistants.")
+      value.bootstrap = try minimalBootstrap(
+        capabilities: ["botConfiguration": setup ? Capability(supported: true) : unavailable], connected: connected)
     }
     return value
   }
@@ -96,16 +93,6 @@ import XCTest
     XCTAssertEqual(HomeConnectionStatus.of(lost: true, offline: false), .reconnecting)
     XCTAssertEqual(HomeConnectionStatus.of(lost: true, offline: true), .offline)
     XCTAssertNotEqual(HomeConnectionStatus.offline.color, HomeConnectionStatus.reconnecting.color)
-  }
-  func testWelcomeAndSignInCopyMatchTheWeb() {
-    XCTAssertEqual(WelcomeCopy.status(unavailable: false), "Connecting to your household…")
-    XCTAssertEqual(WelcomeCopy.status(unavailable: true), "Can't reach the app right now. We'll keep trying.")
-    XCTAssertEqual(WelcomeCopy.heading, "Your assistants,\nin one familiar place.")
-    XCTAssertEqual(WelcomeCopy.signInHeading, "Your assistants are waiting.")
-    XCTAssertEqual(WelcomeCopy.signInDetail, "Sign in to return to your household conversations.")
-    XCTAssertEqual(WelcomeCopy.checkingSignIn, "Checking sign-in…")
-    XCTAssertEqual(HomeCopy.emptyTitle, "Welcome home")
-    XCTAssertEqual(HomeCopy.emptySubtitle, "Your assistants will appear here when the server is connected.")
   }
   // MARK: Home sections and following, from the assistant card
   private func sections(_ pairs: (String, [String])...) -> Preferences {

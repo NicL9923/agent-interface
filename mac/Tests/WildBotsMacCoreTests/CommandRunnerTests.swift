@@ -121,7 +121,8 @@ final class CommandRunnerTests: XCTestCase {
       }
       flag.cancel()
     }
-    let output = try run(#"trap 'echo trapped; exit 7' TERM; echo ready > "$G/ready"; sleep 10"#, cancel: flag)
+    // `wait` answers a signal at once. A foreground `sleep` can swallow it while it is starting.
+    let output = try run(#"trap 'echo trapped; exit 7' TERM; sleep 10 & echo ready > "$G/ready"; wait"#, cancel: flag)
     XCTAssertFalse(output.cancelled, "normal exit (signal == 0) must report real output instead of cancelled")
     XCTAssertEqual(output.exitCode, 7)
     XCTAssertEqual(output.stdout, "trapped\n")

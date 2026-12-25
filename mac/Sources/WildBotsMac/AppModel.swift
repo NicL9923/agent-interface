@@ -28,6 +28,7 @@ enum Defaults {
   var linking = false
   var error: String?
   private(set) var credential: DeviceCredential?
+  private(set) var credentialPending = false
   private(set) var status: LinkStatus = .unlinked(reason: nil)
 
   // Policy
@@ -61,8 +62,9 @@ enum Defaults {
   }
 
   @ObservationIgnored let environment: HostEnvironment
+  @ObservationIgnored private let instanceLock: InstanceLock
   @ObservationIgnored private let credentials = KeychainCredentialStore()
-  @ObservationIgnored private let policyURL: URL
+  @ObservationIgnored private let policyStore: PolicyStore
   @ObservationIgnored private let snapshot: SnapshotBox
   @ObservationIgnored private let activityLog: ActivityLog
   @ObservationIgnored private let dispatcher: Dispatcher
@@ -73,12 +75,15 @@ enum Defaults {
   @ObservationIgnored private let browser = SignInBrowser()
   @ObservationIgnored private let folderBook = FolderBook()
 
-  init() throws {
+  init(instanceLock: InstanceLock) throws {
+    self.instanceLock = instanceLock
     environment = try HostEnvironment.current()
     let data = URL(fileURLWithPath: environment.appDataDir)
-    policyURL = data.appendingPathComponent("policy.json")
-    let loaded = PolicyDocument.load(from: policyURL)
+    let policyStore = PolicyStore(url: data.appendingPathComponent("policy.json"))
+    self.policyStore = policyStore
+    let loaded = policyStore.policy
     policy = loaded
+    error = policyStore.loadError
     UserDefaults.standard.register(defaults: [Defaults.notifyUnattended: true, Defaults.keepAwake: false])
     notifyUnattended = UserDefaults.standard.bool(forKey: Defaults.notifyUnattended)
     keepAwake = UserDefaults.standard.bool(forKey: Defaults.keepAwake)
@@ -94,7 +99,7 @@ enum Defaults {
     }
     let dispatcher = Dispatcher(
       journal: journal, activity: activityLog, environment: environment, screenshots: ScreenCaptureProvider(),
-      snapshot: { box.current }, onEvent: events)
+      refreshScreenPermission: { ScreenAccess.current }, snapshot: { box.current }, onEvent: events)
     self.dispatcher = dispatcher
     link = LinkClient(
       connector: URLSessionLinkConnector(), credentials: credentials, dispatcher: dispatcher, journal: journal,
@@ -103,7 +108,13 @@ enum Defaults {
       onRevoked: { Task { @MainActor in AppModel.shared?.revoked() } },
       onAssistants: { list in Task { @MainActor in AppModel.shared?.assistantsListed(list) } },
       onLatestVersion: { version in Task { @MainActor in AppModel.shared?.latestVersion = version } })
-    credential = credentials.load()
+    do {
+      credential = try credentials.load()
+    } catch {
+      credential = nil
+      credentialPending = true
+      status = .retrying(at: Date(), reason: "This Mac's link could not be read from the Keychain.")
+    }
     activity = activityLog.entries
     rebuildSnapshot()
   }
@@ -114,6 +125,7 @@ enum Defaults {
   func start() {
     AppModel.shared = self
     watcher.onLockChange = { [weak self] locked in self?.setLocked(locked) }
+    watcher.onPowerChange = { [weak self] in self?.updateAwake() }
     watcher.onNetwork = { [weak self] in
       guard let self else { return }
       Task { await self.link.nudge() }
@@ -122,17 +134,22 @@ enum Defaults {
       guard let self else { return }
       Task { await self.link.resumeAfterSleep() }
     }
+    watcher.onScreenWake = { [weak self] in
+      guard let self else { return }
+      Task { await self.link.wakeIfAsleep() }
+    }
     watcher.onSleep = { [weak self] in self?.closeLinkBeforeSleep() }
-    watcher.onVolumesChanged = { [weak self] in self?.tick() }
+    watcher.onWillUnmount = { [weak self] path in self?.releaseVolume(path) }
+    watcher.onVolumesChanged = { [weak self] path in self?.volumeChanged(path) }
     watcher.onTick = { [weak self] in self?.tick() }
     watcher.start()
     if notifyUnattended { Notifier.requestPermission() }
-    if credential != nil { Task { await link.start() } }
+    if isLinked { Task { await link.start() } }
     updateAwake()
   }
 
   func shutdown() {
-    dispatcher.closeAdmission()
+    dispatcher.stopAndWait(grace: 0.5)
     guard let link else { return }
     let done = DispatchSemaphore(value: 0)
     Task.detached {
@@ -164,7 +181,7 @@ enum Defaults {
 
   // MARK: Linking
 
-  var isLinked: Bool { credential != nil }
+  var isLinked: Bool { credential != nil || credentialPending }
 
   func linkThisMac() async {
     error = nil
@@ -189,11 +206,10 @@ enum Defaults {
       let session = try await api.exchange(code: pkce.code(from: callback), pkce: pkce)
       token = session
       let assistants = (try? await api.personalAssistants(bearer: session)) ?? []
-      let enrollment = try await api.enroll(request, bearer: session)
-      let saved = DeviceCredential(
-        server: server.absoluteString, deviceId: enrollment.deviceId, credential: enrollment.credential, name: enrollment.name)
-      try credentials.save(saved)
+      let saved = try await MacEnrollment.enrollAndSave(
+        request: request, bearer: session, api: api, store: credentials)
       credential = saved
+      credentialPending = false
       try? journal.discardUnacknowledged()
       updatePolicy { $0.knownAssistants = assistants }
       dispatcher.openAdmission()
@@ -224,6 +240,7 @@ enum Defaults {
     }
     credentials.delete()
     credential = nil
+    credentialPending = false
     status = .unlinked(reason: nil)
     updateAwake()
   }
@@ -242,11 +259,23 @@ enum Defaults {
 
   private func statusChanged(_ status: LinkStatus) {
     self.status = status
+    switch status {
+    case .connecting, .linked:
+      if credential == nil, let loaded = try? credentials.load() {
+        credential = loaded
+        credentialPending = false
+      }
+    case .unlinked:
+      credentialPending = false
+    default:
+      break
+    }
     updateAwake()
   }
 
   private func revoked() {
     credential = nil
+    credentialPending = false
     Notifier.unlinked("This Mac was unlinked from WildBots. Assistants can no longer use it.")
     updateAwake()
   }
@@ -327,16 +356,11 @@ enum Defaults {
   }
 
   private func updatePolicy(_ change: (inout PolicyDocument) -> Void) {
-    var next = policy
-    change(&next)
-    guard next != policy else { return }
-    do {
-      try next.save(to: policyURL)
-    } catch {
-      self.error = "Your change could not be saved: \(error.localizedDescription)"
-      return
-    }
-    policy = next
+    let previous = policy
+    let result = policyStore.apply(change)
+    if let saveError = result.saveError { self.error = saveError }
+    guard result.policy != previous else { return }
+    policy = result.policy
     rebuildSnapshot()
     Task { await link.sendState() }
     updateAwake()
@@ -350,14 +374,15 @@ enum Defaults {
     effective.folders = policy.folders.filter { opened.errors[$0.path] == nil }
     snapshot.current = LiveSnapshot(
       policy: effective, folders: opened.handles, screenLocked: screenLocked, screenPermission: screenPermission)
+    watcher.setFastPolling(!folderErrors.isEmpty || policyStore.dirty)
   }
 
   // MARK: System
 
   private func handle(_ event: DispatchEvent) {
     switch event {
-    case .activeCount(let count):
-      activeCount = count
+    case .activeCount:
+      activeCount = dispatcher.activeCount
     case .recorded(let entry):
       activity = activityLog.entries
       if entry.scheduled, !entry.wasRefused, notifyUnattended { Notifier.unattended(entry) }
@@ -371,29 +396,54 @@ enum Defaults {
     Task { await link.sendState() }
   }
 
+  private func releaseVolume(_ volumePath: String) {
+    guard folderBook.release(under: volumePath) else { return }
+    rebuildSnapshot()
+    Task { await link.sendState() }
+  }
+
+  private func volumeChanged(_ volumePath: String?) {
+    folderBook.volumeDidChange(under: volumePath)
+    tick()
+  }
+
+  /// Reads UI-visible permissions and login item status when the menu or window opens.
+  func refreshOnAppear() {
+    if readScreenState() {
+      rebuildSnapshot()
+      Task { await link.sendState() }
+    }
+    launchAtLogin = LoginItem.enabled
+    updateAwake()
+  }
+
+  /// Reads what the server is told about the screen, and returns whether any of it changed.
+  private func readScreenState() -> Bool {
+    let permission = ScreenAccess.current, locked = SystemWatcher.screenIsLocked
+    let changed = permission != screenPermission || locked != screenLocked
+    if permission != screenPermission { screenPermission = permission }
+    if locked != screenLocked { screenLocked = locked }
+    return changed
+  }
+
   private func tick() {
-    var changed = false
-    let locked = SystemWatcher.screenIsLocked
-    if locked != screenLocked {
-      screenLocked = locked
-      changed = true
-    }
-    let permission = ScreenAccess.current
-    if permission != screenPermission {
-      screenPermission = permission
-      changed = true
-    }
+    let changed = readScreenState()
     // Tries unavailable folders again, such as a drive mounted after login.
     let unavailable = folderErrors
     rebuildSnapshot()
     if changed || folderErrors != unavailable { Task { await link.sendState() } }
-    launchAtLogin = LoginItem.enabled
+    if policyStore.dirty {
+      if policyStore.retrySave() == nil, error == PolicyStore.unsavedRestrictionMessage {
+        error = nil
+      }
+      watcher.setFastPolling(!folderErrors.isEmpty || policyStore.dirty)
+    }
     updateAwake()
   }
 
   func requestScreenAccess() {
     ScreenAccess.request()
-    tick()
+    refreshOnAppear()
   }
 
   func setLaunchAtLogin(_ on: Bool) {

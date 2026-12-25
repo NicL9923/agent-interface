@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { Store } from "../src/server/store.js";
 import { defaultPreferences, type RuntimeEvent } from "../src/shared/types.js";
@@ -6,8 +9,10 @@ import { defaultPreferences, type RuntimeEvent } from "../src/shared/types.js";
 // participants and new followers still hear about recent news. These pin what that replay must keep doing.
 const day = 86400000;
 const stores: Store[] = [];
+const dirs: string[] = [];
 afterEach(() => {
   for (const store of stores.splice(0)) store.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
 function seeded() {
@@ -282,4 +287,59 @@ it("batches pending notification_batch_items and delivered lookups inside delive
   expect(groups.find((group) => group.id === "old-batch")?.items.map((row) => row.id)).toEqual([
     "item-already-batched",
   ]);
+});
+
+it("skips idle notification scans until a write occurs, then picks up new followers, participants, reads, deliveries, and external commits", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-replay-idle-"));
+  dirs.push(dir);
+  const path = join(dir, "app.sqlite");
+  const store = new Store(path);
+  stores.push(store);
+  const peer = new Store(path);
+  stores.push(peer);
+  for (const id of ["one", "two", "three"])
+    store.accounts.user({ id, name: id, email: `${id}@example.test` });
+  follow(store, "one", "shared");
+  store.events.recordEvents([done("e1")], "c");
+
+  // First replay finds nothing and caches the change mark; second idle pass skips the scan.
+  store.events.enqueueKnownEvents();
+  const prepareSpy = vi.spyOn(store.db, "prepare");
+  store.events.enqueueKnownEvents();
+  expect(prepareSpy.mock.calls.every(([sql]) => sql.includes("pragma_data_version"))).toBe(true);
+
+  // New follower invalidates the idle mark.
+  follow(store, "two", "shared");
+  store.events.enqueueKnownEvents();
+  expect(outbox(store).map((r) => r.userId)).toEqual(["one", "two"]);
+
+  // Idle again, then a new participant on a second connection invalidates via data_version.
+  store.events.enqueueKnownEvents();
+  peer.submissions.participate("run-e1", "three");
+  store.events.enqueueKnownEvents();
+  expect(outbox(store).map((r) => r.userId)).toEqual(["one", "three", "two"]);
+
+  // readOnDevices skips when idle and wakes on chat read, delivery, and second-connection writes.
+  expect(store.notifications.readOnDevices()).toEqual([]);
+  prepareSpy.mockClear();
+  expect(store.notifications.readOnDevices()).toEqual([]);
+  expect(prepareSpy.mock.calls.every(([sql]) => sql.includes("pragma_data_version"))).toBe(true);
+
+  const rows = store.db.prepare("SELECT id,user_id FROM outbox").all() as {
+    id: string;
+    user_id: string;
+  }[];
+  const oneRow = rows.find((row) => row.user_id === "one")!;
+  const twoRow = rows.find((row) => row.user_id === "two")!;
+  store.notifications.markDelivered(oneRow!.id, "apns:sandbox:tok-1");
+  expect(store.notifications.readOnDevices()).toEqual([]);
+  store.notifications.chatPresence("one", "shared", "client-a", "active");
+  expect(store.notifications.readOnDevices().map((row) => row.outbox_id)).toEqual([oneRow!.id]);
+  store.notifications.markCleared(oneRow!.id, "apns:sandbox:tok-1");
+  expect(store.notifications.readOnDevices()).toEqual([]);
+
+  // Second connection records a delivery and read after an idle pass.
+  peer.notifications.markDelivered(twoRow!.id, "apns:sandbox:tok-2");
+  peer.notifications.chatPresence("two", "shared", "client-b", "active");
+  expect(store.notifications.readOnDevices().map((row) => row.outbox_id)).toEqual([twoRow!.id]);
 });

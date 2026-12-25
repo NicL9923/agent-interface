@@ -1,3 +1,4 @@
+import Observation
 import os
 import XCTest
 @testable import AgentInterface
@@ -38,7 +39,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = TodayRemindersModel()
     await model.load(store)
     let reminder = try XCTUnwrap(model.list?.reminders.first)
@@ -57,9 +58,25 @@ import XCTest
     XCTAssertEqual(model.list?.reminders.map(\.id), ["a"])
   }
 
-  private func fixtureBootstrap() throws -> Bootstrap {
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
-    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-    return try JSONDecoder().decode(Bootstrap.self, from: JSONSerialization.data(withJSONObject: envelope["response"] ?? envelope))
+  func testIdenticalReminderPollsDoNotTriggerObservationChanges() async throws {
+    let initial = #"{"you":"one","members":[{"id":"one","name":"One"}],"reminders":[{"id":"a","text":"Stretch","at":"2026-11-07T22:00:00Z","state":"due","recipient":{"id":"one","name":"One"},"creator":{"id":"one","name":"One"}}]}"#
+    let payload = OSAllocatedUnfairLock(initialState: initial)
+    let server = FakeServer { _ in .init(body: payload.withLock { $0 }) }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    store.api = server.api()
+    store.bootstrap = try contractBootstrap()
+    let model = TodayRemindersModel()
+    await model.load(store)
+
+    let changed = OSAllocatedUnfairLock(initialState: 0)
+    withObservationTracking { _ = model.list } onChange: { changed.withLock { $0 += 1 } }
+    await model.load(store)
+    XCTAssertEqual(changed.withLock { $0 }, 0, "Identical reminder poll must not publish")
+
+    payload.withLock { $0 = #"{"you":"one","members":[{"id":"one","name":"One"}],"reminders":[]}"# }
+    await model.load(store)
+    XCTAssertEqual(changed.withLock { $0 }, 1, "Different reminder poll must publish")
   }
 }

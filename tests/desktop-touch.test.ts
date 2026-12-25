@@ -24,9 +24,6 @@ beforeEach(() => {
     () => zoomed,
   );
 });
-afterEach(() => {
-  vi.useRealTimers();
-});
 const p = (x: number, y: number) => ({ x, y });
 const later = (ms: number) => {
   clock += ms;

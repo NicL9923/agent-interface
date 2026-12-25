@@ -54,7 +54,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   expect(unexpected).toEqual([]);
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

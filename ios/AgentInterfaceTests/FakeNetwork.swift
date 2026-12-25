@@ -90,11 +90,13 @@ final class FakeServer: FakeHost, @unchecked Sendable {
   let origin = URL(string: "https://fake-\(UUID().uuidString.lowercased()).example.test")!
   private let lock = NSLock()
   private var seen: [(request: URLRequest, body: Data?)] = []
-  private var answer: ((URLRequest) -> Reply)?
+  /// Runs on a networking thread. `@Sendable` keeps a closure written in a main-actor test from inheriting its actor,
+  /// which would stop the process when the request arrives.
+  private var answer: (@Sendable (URLRequest) -> Reply)?
   private var fixed = Reply()
   private var failure: URLError?
   private var held: [String: DispatchSemaphore] = [:]
-  init(answer: ((URLRequest) -> Reply)? = nil) { self.answer = answer }
+  init(answer: (@Sendable (URLRequest) -> Reply)? = nil) { self.answer = answer }
 
   /// Answers every request with this, unless an `answer` closure decides per request.
   var reply: Reply { get { lock.withLock { fixed } } set { lock.withLock { fixed = newValue } } }
@@ -120,11 +122,13 @@ final class FakeServer: FakeHost, @unchecked Sendable {
 
   func receive(_ exchange: FakeExchange) {
     let body = FakeExchange.body(exchange.request)
-    let (reply, failure, gate) = lock.withLock { () -> (Reply, URLError?, DispatchSemaphore?) in
+    let (answer, fixed, failure, gate) = lock.withLock {
+      () -> ((@Sendable (URLRequest) -> Reply)?, Reply, URLError?, DispatchSemaphore?) in
       seen.append((exchange.request, body))
-      return (answer?(exchange.request) ?? fixed, self.failure, held.removeValue(forKey: exchange.request.url?.path ?? ""))
+      return (self.answer, self.fixed, self.failure, held.removeValue(forKey: exchange.request.url?.path ?? ""))
     }
     if let failure { exchange.fail(failure); return }
+    let reply = answer?(exchange.request) ?? fixed
     guard let gate else { exchange.respond(status: reply.status, data: Data(reply.body.utf8), headers: reply.headers); return }
     DispatchQueue.global().async { gate.wait(); exchange.respond(status: reply.status, data: Data(reply.body.utf8), headers: reply.headers) }
   }

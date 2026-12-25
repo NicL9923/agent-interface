@@ -384,7 +384,6 @@ it("sends cancel only for the active turn and can start another after cancellati
   });
   await session.startTurn({ turnId: "failed", text: "Fail" });
   await expect(wait("turn.failed", "failed")).resolves.toMatchObject({
-    recoverable: true,
     message: "Grok prompt failed",
   });
   await session.startTurn({ turnId: "retry", text: "Stream" });
@@ -437,7 +436,10 @@ it("fails the active turn and reports a bounded diagnostic when the child dies u
   expect(closed.reason).toContain("SIGKILL");
   expect(closed.reason).toContain("Grok fixture crashed");
   expect(closed.reason?.length).toBeLessThan(4200);
-  await expect(wait("turn.failed", "crash")).resolves.toMatchObject({ recoverable: false });
+  await expect(wait("turn.failed", "crash")).resolves.toMatchObject({
+    type: "turn.failed",
+    turnId: "crash",
+  });
   await expect(session.startTurn({ turnId: "stale", text: "Hello" })).rejects.toThrow("closed");
 });
 
@@ -445,9 +447,14 @@ it.each([
   { scenario: "malformed", reason: /malformed JSON/ },
   { scenario: "bad-version", reason: /unsupported ACP protocol version: 99/ },
   { scenario: "missing-session", reason: /did not return an ACP session ID/ },
-  { scenario: "startup-timeout", reason: /timed out after 500 ms: initialize/ },
-])("reaps the child on $scenario during startup", async ({ scenario, reason }) => {
-  const { open, messages } = await fixture(scenario, { requestTimeoutMs: 500 });
+  // Only this one waits the limit out. For the rest, a slow start must not look like a timeout.
+  {
+    scenario: "startup-timeout",
+    reason: /timed out after 500 ms: initialize/,
+    options: { requestTimeoutMs: 500 },
+  },
+])("reaps the child on $scenario during startup", async ({ scenario, reason, options }) => {
+  const { open, messages } = await fixture(scenario, options);
   await expect(open()).rejects.toThrow(reason);
   const [{ pid }] = await messages();
   expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
@@ -463,4 +470,89 @@ it("rejects mismatched OS users and incomplete MCP settings before spawning", as
     "requires a URL",
   );
   await expect(messages()).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("emits overwrite-mode ACP usage_update and final result.usage", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wildbots-grok-usage-"));
+  disposers.push(() => rm(dir, { recursive: true, force: true }));
+  const mockScript = join(dir, "mock-acp-usage.mjs");
+  await writeFile(
+    mockScript,
+    `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
+  } else if (msg.method === "authenticate") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-1" } });
+  } else if (msg.method === "session/set_model" || msg.method === "session/set_config_option") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "usage_update", inputTokens: 100, outputTokens: 20, used: 120, size: 500000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "usage_update", inputTokens: 150, outputTokens: 30, used: 270, size: 500000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { stopReason: "end_turn", usage: { inputTokens: 250, outputTokens: 50 } },
+    });
+  }
+});
+`,
+  );
+
+  const grok = createGrokDriver({
+    command: process.execPath,
+    args: [mockScript],
+  });
+  const session = await grok.openSession({
+    botId: "b",
+    sessionKey: "s-grok",
+    cwd: dir,
+    model: "",
+    fullPermissions: true,
+  });
+  disposers.push(() => session.close());
+  const events: HarnessEvent[] = [];
+  session.events((e) => events.push(e));
+  await session.startTurn({ turnId: "t-grok", text: "go" });
+  await vi.waitFor(() => expect(events.some((e) => e.type === "turn.completed")).toBe(true));
+  expect(events.filter((e) => e.type === "usage.reported")).toEqual([
+    {
+      type: "usage.reported",
+      turnId: "t-grok",
+      inputTokens: 100,
+      outputTokens: 20,
+      contextTokens: 120,
+      contextWindow: 500_000,
+    },
+    {
+      type: "usage.reported",
+      turnId: "t-grok",
+      inputTokens: 150,
+      outputTokens: 30,
+      contextTokens: 270,
+      contextWindow: 500_000,
+    },
+    {
+      type: "usage.reported",
+      turnId: "t-grok",
+      inputTokens: 250,
+      outputTokens: 50,
+    },
+  ]);
 });

@@ -1,8 +1,8 @@
 name: Mac companion
 
 # The Mac companion's headless core (protocol, policy, confinement, journal, link state machine)
-# builds and tests with SwiftPM on GitHub's free standard macOS runner. `Checks` calls this when a
-# change touches `mac/**` or this file, so Node-only changes never wait for it.
+# builds and tests with SwiftPM. `Checks` calls this when a change touches `mac/**` or this file, so
+# Node-only changes never wait for it. It uses the same free standard runner and Xcode as `ios.yml`.
 on:
   workflow_call:
   workflow_dispatch:
@@ -13,8 +13,10 @@ permissions:
 jobs:
   swift-test:
     name: swift test (mac/)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

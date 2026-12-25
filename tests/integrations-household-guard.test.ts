@@ -212,7 +212,7 @@ it("still lets an administrator change and delete household entries without nami
   const s = await setup();
   const repointed = await s.post(s.admin, "mcp:home-ha/connect", {
     profile: "shared-bot",
-    fields: { url: "https://ha2.example.test/mcp" },
+    fields: { url: "https://ha2.example.test/mcp", token: "new-server-token" },
   });
   expect(repointed.statusCode).toBe(200);
   expect(JSON.parse(s.householdRow("mcp:home-ha")!)).toMatchObject({

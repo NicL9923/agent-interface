@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { createConnection, type Socket } from "node:net";
 import WebSocket, { type RawData } from "ws";
-import type { DisplayBridge } from "../../shared/computer.js";
+import type { DisplayBridge } from "../computer.js";
 import { RfbInputFilter } from "./rfb-input.js";
 
 /**
@@ -89,7 +89,10 @@ export class RfbBridge extends EventEmitter implements DisplayBridge {
       this.destroyTimer = undefined;
     }
     if (this.readyState === WebSocket.CLOSED) return;
-    this.readyState = WebSocket.CLOSED;
-    this.socket.destroy();
+    if (this.readyState !== WebSocket.CLOSING) {
+      this.closeCode = 1006;
+      this.readyState = WebSocket.CLOSING;
+    }
+    if (!this.socket.destroyed) this.socket.destroy();
   }
 }

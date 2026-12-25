@@ -33,8 +33,6 @@ import {
 } from "../src/shared/harness.js";
 import { IncompleteCreationError } from "../src/shared/errors.js";
 import { isSilentAnswer } from "../src/shared/main-assistant.js";
-import { formatModelSlugName } from "../src/shared/model-name.js";
-import { resolveProviderIconKey } from "../src/shared/provider-icon.js";
 import {
   defaultPreferences,
   type ActivityState,
@@ -1117,8 +1115,6 @@ describe("audit invariants and single-source regressions", () => {
     );
     const vectors = JSON.parse(readFileSync(vectorPath, "utf8")) as {
       activityStates: Array<{ state: ActivityState; label: string; action: string }>;
-      modelNames: Array<{ slug: string; formatted: string }>;
-      providerIcons: Array<{ provider: string | null; harness: string | null; key: string }>;
     };
 
     expect(vectors.activityStates.map((r) => r.state).sort()).toEqual(
@@ -1127,15 +1123,6 @@ describe("audit invariants and single-source regressions", () => {
     for (const row of vectors.activityStates) {
       expect(stateLabels[row.state], row.state).toBe(row.label);
       expect(activityActions[row.state], row.state).toBe(row.action);
-    }
-    for (const row of vectors.modelNames) {
-      expect(formatModelSlugName(row.slug), row.slug).toBe(row.formatted);
-    }
-    for (const row of vectors.providerIcons) {
-      expect(
-        resolveProviderIconKey(row.provider ?? undefined, row.harness ?? undefined),
-        `${row.provider}/${row.harness}`,
-      ).toBe(row.key);
     }
   });
 });

@@ -181,9 +181,13 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual($0.attention?.first?.questions?.first?.options, ["Market", "Co-op"])
       let extras = try XCTUnwrap($0.attention?.first?.questions?.last)
       XCTAssertEqual(extras.multiple, true); XCTAssertEqual(extras.options?.first, "Basil (Recommended)")
+      XCTAssertEqual(extras.recommended, 0)
       XCTAssertEqual($0.messages.filter { $0.steered == true }.map(\.id), ["message-steer"])
       XCTAssertEqual($0.toolCalls?.map(\.id), ["call-search", "call-calendar"])
-      XCTAssertEqual($0.activityMessages.compactMap(\.toolCall).map(\.id), ["call-search", "call-search", "call-calendar"])
+      XCTAssertEqual(
+        $0.presentationTurns.flatMap(\.activityGroups).flatMap(\.messages).compactMap(\.toolCall).map(\.id),
+        ["call-search", "call-search", "call-calendar", "call-search"]
+      )
       XCTAssertEqual($0.toolCalls?.last?.error, "Calendar access expired.")
       XCTAssertEqual($0.draft?.text, "Add basil"); XCTAssertEqual($0.readPosition?.scrollTop, 240.5)
       // A progress line is the assistant talking before it works, and never its reply.
@@ -226,6 +230,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     "group-log": check(GroupPage.self) {
       XCTAssertEqual($0.events.map(\.seq), [1, 2])
       XCTAssertEqual($0.events.last?.payload.text, "Plan dinners together")
+      XCTAssertNotNil($0.events.last?.payload.thread_id)
       XCTAssertEqual($0.events.last?.sender?.id, "local-one")
       XCTAssertFalse($0.has_more)
     },

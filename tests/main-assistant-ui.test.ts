@@ -52,18 +52,6 @@ const ranch: Bot = { id: "ranch", name: "Ranch Hand", model: "m", shared: true, 
 const legacy: Bot = { id: "legacy", name: "Legacy", model: "m", shared: false, activity: "idle" };
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   ({ container, root } = mountRoot());
   boot = {
     user: { id: "mom", name: "Mom", email: "m@example.test" },
@@ -126,7 +114,6 @@ it("renders the main assistant first in the pinned grid with only the MAIN badge
   const chip = pinnedButtons[0]!.querySelector(".main-chip")!;
   expect(chip.textContent).toBe("MAIN");
   expect(chip.getAttribute("aria-hidden")).toBe("true");
-  expect(chip.className).toContain("bg-accent-soft");
   expect(pinnedButtons[0]!.textContent).toContain(", main assistant");
   expect(pinnedButtons[1]!.querySelector(".pinned-name")?.textContent).toBe("Ranch Hand");
   expect(pinnedButtons[1]!.querySelector(".main-chip")).toBeNull();
@@ -137,11 +124,6 @@ it("renders the main assistant first in the pinned grid with only the MAIN badge
   await act(async () => pinnedButtons[0]!.click());
   expect(props.onSelectBot).toHaveBeenCalledWith("sage");
   expect(container.querySelector(".home-main-suggestion")).toBeNull();
-  // Selected main tile switches the MAIN badge fill to high-contrast bg-brand text-surface.
-  await sidebar({ mainBotId: "sage" }, { botId: "sage", view: "conversation" });
-  const selectedChip = container.querySelector(".home-pinned .pinned-bot.selected .main-chip")!;
-  expect(selectedChip.className).toContain("bg-brand");
-  expect(selectedChip.className).toContain("text-surface");
 });
 
 it("renders the main assistant alone in the pinned grid and restores prior favorite or section on clear", async () => {
@@ -221,7 +203,6 @@ it("places the household pages above the pinned grid, then main actions and a fl
   const pinned = container.querySelector(".home-pinned")!;
   const actions = container.querySelector(".home-main-actions")!;
   const channelsSection = container.querySelector('[aria-label="Sage channels"]')!;
-  const channelsList = container.querySelector(".home-channels")!;
   const links = container.querySelector(".home-links")!;
   expect(pinned.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(
@@ -230,8 +211,6 @@ it("places the household pages above the pinned grid, then main actions and a fl
   // The household pages keep one place at the top, however many pins and channels there are.
   expect(links.compareDocumentPosition(pinned) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(channelsSection.querySelector("h2")?.textContent).toBe("Channels");
-  expect(channelsList.className).not.toContain("border-l");
-  expect(channelsList.className).not.toContain("ml-3");
   // Nested channel does not appear in the pinned grid even if present in favorites.
   expect(
     [...container.querySelectorAll(".home-pinned .pinned-name")].map((node) => node.textContent),

@@ -1,3 +1,4 @@
+import os
 import XCTest
 
 @testable import AgentInterface
@@ -73,34 +74,23 @@ import XCTest
   func testAnUnconfirmedRosterMarksTheStoredSnapshotAtItsRealAge() throws {
     let url = temporaryFile("snapshot.json")
     WidgetSnapshotStore.write(snapshot([assistant("kitchen", "idle"), assistant("garden", "idle")]), to: url)
-    func roster(connected: Bool, garden: String) throws -> Bootstrap {
-      try JSONDecoder().decode(Bootstrap.self, from: Data("""
-        {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-         "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-         "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"},
-                 {"id":"garden","name":"Garden","model":"m","shared":false,"activity":"\(garden)"}],
-         "capabilities":{},"connection":{"connected":\(connected)}}
-        """.utf8))
+    func roster(connected: Bool, garden: ActivityState) throws -> Bootstrap {
+      try minimalBootstrap(bots: [fixtureBot("kitchen"), fixtureBot("garden", shared: false, activity: garden)], connected: connected)
     }
-    let one = try XCTUnwrap(WidgetSnapshotStore.markUnchecked(by: roster(connected: true, garden: "disconnected"), at: url))
+    let one = try XCTUnwrap(WidgetSnapshotStore.markUnchecked(by: roster(connected: true, garden: .disconnected), at: url))
     XCTAssertEqual(one.assistants.map(\.unchecked), [nil, true])
     XCTAssertEqual(one.generatedAt, now, "Marking is not news, so the age stays")
-    let all = try XCTUnwrap(WidgetSnapshotStore.markUnchecked(by: roster(connected: false, garden: "idle"), at: url))
+    let all = try XCTUnwrap(WidgetSnapshotStore.markUnchecked(by: roster(connected: false, garden: .idle), at: url))
     XCTAssertEqual(all.summary, "2 not checked")
     XCTAssertEqual(WidgetSnapshotStore.read(from: url), all)
-    XCTAssertNil(try WidgetSnapshotStore.markUnchecked(by: roster(connected: false, garden: "idle"), at: url),
+    XCTAssertNil(try WidgetSnapshotStore.markUnchecked(by: roster(connected: false, garden: .idle), at: url),
       "Nothing changed, so nothing reloads")
   }
 
   // MARK: The Watch declines only what it can name
 
   func testARequestWithoutATitleCannotBeDeclinedAndAnEarlierWatchSeesNoRequestID() throws {
-    let bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting"}],
-       "capabilities":{},"connection":{"connected":true}}
-      """#.utf8))
+    let bootstrap = try minimalBootstrap(bots: [fixtureBot("kitchen", activity: .waiting)])
     let unnamed = WidgetSnapshot(bootstrap: bootstrap, scope: "a", at: now, pendingApprovals: ["kitchen": "cf-1"])
     XCTAssertNil(unnamed.assistants[0].declinable)
     let named = WidgetSnapshot(bootstrap: bootstrap, scope: "a", at: now, pendingApprovals: ["kitchen": "cf-1"],
@@ -122,12 +112,7 @@ import XCTest
   }
 
   func testTheTitleTravelsWithTheApprovalFromTheServerAndSurvivesAFailedRead() async throws {
-    let bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting"}],
-       "capabilities":{},"connection":{"connected":true}}
-      """#.utf8))
+    let bootstrap = try minimalBootstrap(bots: [fixtureBot("kitchen", activity: .waiting)])
     let server = FakeServer { _ in
       .init(body: #"{"confirmations":[{"id":"cf-1","botId":"kitchen","title":"Email the feed store","summary":"s","status":"pending"}]}"#)
     }
@@ -165,12 +150,8 @@ import XCTest
     }
     store.widgetSnapshotURL = nil
     store.api = server.api()
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"routines-\#(UUID().uuidString)","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"}],
-       "capabilities":{"routines":{"supported":true}},"connection":{"connected":true}}
-      """#.utf8))
+    store.bootstrap = try minimalBootstrap(
+      user: "routines-\(UUID().uuidString)", bots: [fixtureBot("kitchen")], capabilities: ["routines": Capability(supported: true)])
     func reads() -> Int { server.requests.filter { $0.url?.path == "/api/routines" }.count }
     await store.refreshSavedRoutines()
     XCTAssertEqual(reads(), 1, "Nothing saved, as after signing in again")
@@ -262,5 +243,150 @@ import XCTest
       }
     }
     XCTAssertEqual(server.requests.count, 1)
+  }
+
+  private final class SubmissionTestHost: FakeHost, @unchecked Sendable {
+    let origin = URL(string: "https://submit-intent-\(UUID().uuidString.lowercased()).example.test")!
+    private let lock = NSLock()
+    private let onRequest: @Sendable (FakeExchange) -> Void
+    private var postCount = 0
+    private var getCount = 0
+
+    init(onRequest: @escaping @Sendable (FakeExchange) -> Void) {
+      self.onRequest = onRequest
+    }
+
+    var posts: Int { lock.withLock { postCount } }
+    var gets: Int { lock.withLock { getCount } }
+
+    func receive(_ exchange: FakeExchange) {
+      lock.withLock {
+        if exchange.request.httpMethod == "POST" { postCount += 1 }
+        if exchange.request.httpMethod == "GET" { getCount += 1 }
+      }
+      onRequest(exchange)
+    }
+  }
+
+  func testSendIntentChecksSubmissionAfterDroppedResponseOrUncertainReceipt() async throws {
+    let previousDelays = SendAssistantMessageIntent.confirmationDelays
+    SendAssistantMessageIntent.confirmationDelays = [.zero, .zero, .zero]
+    defer { SendAssistantMessageIntent.confirmationDelays = previousDelays }
+
+    // 1. Response dropped on POST, then GET /submissions/<id> finds it admitted.
+    let host1 = SubmissionTestHost { exchange in
+      if exchange.request.httpMethod == "POST" {
+        exchange.fail(URLError(.networkConnectionLost))
+        return
+      }
+      if exchange.request.httpMethod == "GET",
+        let id = exchange.request.url?.lastPathComponent,
+        exchange.request.url?.path.hasPrefix("/api/submissions/") == true
+      {
+        exchange.respond(status: 200, data: Data(#"{"requestId":"\#(id)","status":"accepted","turn":"started"}"#.utf8))
+        return
+      }
+      exchange.respond(status: 500, data: Data(#"{"error":"unexpected"}"#.utf8))
+    }
+    defer { FakeExchange.remove(host: host1.origin.host!) }
+    let reply1 = try await SendAssistantMessageIntent.send("Buy feed", to: "mine", named: "Mine", using: FakeExchange.client(for: host1))
+    XCTAssertEqual(reply1, "Sent to Mine.")
+    XCTAssertEqual(host1.posts, 1)
+    XCTAssertEqual(host1.gets, 1)
+
+    // 2. Response dropped on POST, then GET /submissions/<id> returns 404 -> unconfirmed error, never reposts.
+    let host2 = SubmissionTestHost { exchange in
+      if exchange.request.httpMethod == "POST" {
+        exchange.fail(URLError(.networkConnectionLost))
+        return
+      }
+      exchange.respond(status: 404, data: Data(#"{"error":"Not found"}"#.utf8))
+    }
+    defer { FakeExchange.remove(host: host2.origin.host!) }
+    do {
+      _ = try await SendAssistantMessageIntent.send("Buy feed", to: "mine", named: "Mine", using: FakeExchange.client(for: host2))
+      XCTFail("Expected unconfirmed error")
+    } catch let error as AssistantIntentError {
+      XCTAssertEqual(
+        String(localized: error.localizedStringResource),
+        "WildBots could not confirm whether Mine got this. Check the chat before sending again."
+      )
+    }
+    XCTAssertEqual(host2.posts, 1)
+
+    // 3. POST returns an uncertain receipt, then GET /submissions/<id> confirms admission.
+    let host3 = SubmissionTestHost { exchange in
+      if exchange.request.httpMethod == "POST" {
+        exchange.respond(status: 200, data: Data(#"{"requestId":"r-uncertain","status":"uncertain","message":"Pending"}"#.utf8))
+        return
+      }
+      if exchange.request.httpMethod == "GET",
+        let id = exchange.request.url?.lastPathComponent,
+        exchange.request.url?.path.hasPrefix("/api/submissions/") == true
+      {
+        exchange.respond(status: 200, data: Data(#"{"requestId":"\#(id)","status":"accepted","turn":"started"}"#.utf8))
+        return
+      }
+      exchange.respond(status: 500, data: Data(#"{"error":"unexpected"}"#.utf8))
+    }
+    defer { FakeExchange.remove(host: host3.origin.host!) }
+    let reply3 = try await SendAssistantMessageIntent.send("Buy feed", to: "mine", named: "Mine", using: FakeExchange.client(for: host3))
+    XCTAssertEqual(reply3, "Sent to Mine.")
+    XCTAssertEqual(host3.posts, 1)
+    XCTAssertEqual(host3.gets, 1)
+
+    // 4. 4xx response on POST stays a plain failure without polling submissions.
+    let host4 = SubmissionTestHost { exchange in
+      exchange.respond(status: 400, data: Data(#"{"error":"Bad message"}"#.utf8))
+    }
+    defer { FakeExchange.remove(host: host4.origin.host!) }
+    do {
+      _ = try await SendAssistantMessageIntent.send("Buy feed", to: "mine", named: "Mine", using: FakeExchange.client(for: host4))
+      XCTFail("Expected 4xx failure")
+    } catch let error as AssistantIntentError {
+      XCTAssertEqual(String(localized: error.localizedStringResource), "Bad message")
+    }
+    XCTAssertEqual(host4.posts, 1)
+    XCTAssertEqual(host4.gets, 0)
+  }
+
+  // MARK: Widget refresh and the IDs its buttons act on
+
+  func testWidgetSnapshotDecodesWithAndWithoutApprovalAndRunIdsAndRefreshIntentCallsHandler() async throws {
+    let legacyJSON = #"{"scope":"a","generatedAt":0,"assistants":[{"id":"k","name":"Kitchen","activity":"waiting","pinned":true}]}"#
+    let legacy = try JSONDecoder().decode(WidgetSnapshot.self, from: Data(legacyJSON.utf8))
+    XCTAssertNil(legacy.assistants[0].approvalId)
+    XCTAssertNil(legacy.assistants[0].runId)
+
+    let withIds = WidgetSnapshot(scope: "a", generatedAt: Date(), assistants: [
+      .init(id: "k", name: "Kitchen", activity: "waiting", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: true, approvalId: "ap-9", runId: "run-7"),
+    ])
+    let roundTrip = try JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(withIds))
+    XCTAssertEqual(roundTrip.assistants[0].approvalId, "ap-9")
+    XCTAssertEqual(roundTrip.assistants[0].runId, "run-7")
+
+    let previous = ActivityActions.refreshHandler
+    defer { ActivityActions.refreshHandler = previous }
+    var refreshed = false
+    ActivityActions.refreshHandler = { refreshed = true }
+    _ = try await RefreshWidgetsIntent().perform()
+    XCTAssertTrue(refreshed)
+  }
+
+  // MARK: Siri's status answer
+
+  func testSiriSaysWhoNeedsYouThenWhoIsWorkingAndHowOldItIs() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func assistant(_ name: String, _ activity: String) -> WidgetSnapshot.Assistant {
+      .init(id: name, name: name, activity: activity, lastMessage: nil, lastMessageAt: nil, color: nil, pinned: false)
+    }
+    let busy = WidgetSnapshot(scope: "a", generatedAt: now, assistants: [
+      assistant("Garden", "working"), assistant("Kitchen", "waiting"), assistant("Pantry", "blocked"), assistant("Shop", "thinking"), assistant("Barn", "idle"),
+    ])
+    XCTAssertEqual(busy.spokenSummary(at: now),
+      "Kitchen needs your approval. Pantry needs your input. Garden and Shop are working.")
+    let quiet = WidgetSnapshot(scope: "a", generatedAt: now, assistants: [assistant("Barn", "idle")])
+    XCTAssertEqual(quiet.spokenSummary(at: now), "All caught up. Nobody needs you and nothing is running.")
+    XCTAssertTrue(quiet.spokenSummary(at: now.addingTimeInterval(45 * 60)).hasPrefix("WildBots last checked"))
   }
 }

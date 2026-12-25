@@ -1,5 +1,7 @@
 import AuthenticationServices
 import JavaScriptCore
+import SwiftUI
+import WebKit
 import XCTest
 
 @testable import AgentInterface
@@ -204,5 +206,48 @@ import XCTest
     let now = try XCTUnwrap(ServerDate.parse("2026-11-07T12:00:00Z"))
     XCTAssertEqual(DesktopLink.connectWait(expiresAt: "2026-11-07T12:00:30Z", now: now), .seconds(30))
     XCTAssertNil(DesktopLink.connectWait(expiresAt: "soon", now: Date()))
+  }
+
+  func testWebContentProcessTerminationResetsDesktopTerminalAndRetriesInline() {
+    let webView = WKWebView()
+
+    var desktopEvents: [DesktopWebView.Event] = []
+    let desktop = DesktopWebView(base: base, path: "/api/computer/desktop/ws?ticket=\(ticket)", control: false, trackpad: false,
+      typing: DesktopTyping(bridge: .desktop)) { desktopEvents.append($0) }
+    let desktopCoordinator = desktop.makeCoordinator()
+    desktopCoordinator.loaded = true
+    desktopCoordinator.loading = true
+    desktopCoordinator.applied = "path=old"
+    desktopCoordinator.webViewWebContentProcessDidTerminate(webView)
+    XCTAssertFalse(desktopCoordinator.loaded)
+    XCTAssertFalse(desktopCoordinator.loading)
+    XCTAssertNil(desktopCoordinator.applied)
+    XCTAssertEqual(desktopEvents, [.disconnected(nil)])
+
+    var terminalEvents: [TerminalWebView.Event] = []
+    let terminal = TerminalWebView(base: base, path: path, typing: DesktopTyping(bridge: .terminal)) { terminalEvents.append($0) }
+    let terminalCoordinator = terminal.makeCoordinator()
+    terminalCoordinator.loaded = true
+    terminalCoordinator.loading = true
+    terminalCoordinator.applied = "path=old"
+    terminalCoordinator.webViewWebContentProcessDidTerminate(webView)
+    XCTAssertFalse(terminalCoordinator.loaded)
+    XCTAssertFalse(terminalCoordinator.loading)
+    XCTAssertNil(terminalCoordinator.applied)
+    XCTAssertEqual(terminalEvents, [.disconnected(nil)])
+
+    var failed = false
+    let doc = InlineDocument(version: 1, title: "Chart", html: "<p>Hello</p>")
+    let inline = InlineWebView(document: doc, dark: false, failed: Binding(get: { failed }, set: { failed = $0 }))
+    let inlineCoordinator = inline.makeCoordinator()
+    inlineCoordinator.webViewWebContentProcessDidTerminate(webView)
+    XCTAssertFalse(failed, "First termination reloads the inline view instead of failing immediately")
+    XCTAssertTrue(inlineCoordinator.terminatedWithoutLoad)
+    inlineCoordinator.webView(webView, didFinish: nil)
+    XCTAssertFalse(inlineCoordinator.terminatedWithoutLoad)
+    inlineCoordinator.webViewWebContentProcessDidTerminate(webView)
+    XCTAssertFalse(failed, "A later termination after a finished load recovers again")
+    inlineCoordinator.webViewWebContentProcessDidTerminate(webView)
+    XCTAssertTrue(failed, "Back-to-back terminations without a completed load mark the view failed")
   }
 }

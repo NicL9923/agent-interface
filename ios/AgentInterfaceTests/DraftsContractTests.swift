@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 import Foundation
 import CryptoKit
@@ -197,7 +198,7 @@ import CryptoKit
         try await server.waitForHeld(path)
         value.updateDraft(Draft(text: "A", attachments: []))
         // Timer: the revert's typing pause passes while the older save is still held.
-        try await Task.sleep(for: AppStore.draftSaveDelay + .milliseconds(200))
+        try await Task.sleep(for: value.draftSaveDelay + .milliseconds(200))
         server.release(path)
         try await until { server.draftRecord()?["text"] as? String == "A" && value.draft.dirty == false }
         await value.refreshConversation()
@@ -323,7 +324,7 @@ import CryptoKit
         try await server.waitForHeld(path)
         value.updateDraft(Draft(text: "AB", attachments: []))
         // Timer: the AB edit's typing pause passes while the first save is still held.
-        try await Task.sleep(for: AppStore.draftSaveDelay + .milliseconds(100))
+        try await Task.sleep(for: value.draftSaveDelay + .milliseconds(100))
         await value.select("other")
         try await until { server.draftSaves().contains { $0.text == "AB" } }
         server.failHeld(path)
@@ -381,7 +382,7 @@ import CryptoKit
         try await server.waitForHeld(path)
         value.updateDraft(Draft(text: "AB", attachments: []))
         // Timer: the AB edit's typing pause passes while the first save is still held.
-        try await Task.sleep(for: AppStore.draftSaveDelay + .milliseconds(100))
+        try await Task.sleep(for: value.draftSaveDelay + .milliseconds(100))
         server.failHeld(path)
         // Absence check: well inside the 1 s retry backoff, nothing is saved.
         try await Task.sleep(for: .milliseconds(300))
@@ -706,6 +707,62 @@ import CryptoKit
         speech.toggle(Message(id: "reply-2", role: "assistant", text: "The latch is open."))
         XCTAssertNil(speech.current)
     }
+    func testSpokenReplyPausesForAudioInterruptionsAndRouteChanges() async throws {
+        let server = NativeMockServer(); defer { FakeExchange.remove(host: server.origin.host!) }
+        let speech = SpeechController(); speech.api = client(server); speech.botId = "bot"
+        defer { speech.cancel() }
+        let reply = Message(id: "reply-1", role: "assistant", text: "The gate is closed.")
+        speech.toggle(reply)
+        try await until { speech.current?.phase == .speaking }
+        let speakCount = server.requests.filter { $0.url?.path.hasSuffix("/voice/speak") == true }.count
+        XCTAssertEqual(speakCount, 1)
+
+        // An interruption pauses playback while keeping the prepared audio.
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]
+        )
+        try await until { speech.current == .init(id: "reply-1", phase: .ready) }
+
+        // Ending the interruption with shouldResume resumes the kept player without another request.
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+            ]
+        )
+        try await until { speech.current == .init(id: "reply-1", phase: .speaking) }
+        XCTAssertEqual(server.requests.filter { $0.url?.path.hasSuffix("/voice/speak") == true }.count, 1)
+
+        // Unplugging headphones pauses playback and keeps the prepared audio for replay.
+        NotificationCenter.default.post(
+            name: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]
+        )
+        try await until { speech.current == .init(id: "reply-1", phase: .ready) }
+
+        // An interruption ending with shouldResume does not resume audio paused by route change.
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [
+                AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue,
+                AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue,
+            ]
+        )
+        // Absence: confirm the ended interruption does not resume playback.
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(speech.current, .init(id: "reply-1", phase: .ready))
+
+        // Tapping Play replays the kept audio without requesting speech from the server again.
+        speech.toggle(reply)
+        XCTAssertEqual(speech.current, .init(id: "reply-1", phase: .speaking))
+        XCTAssertEqual(server.requests.filter { $0.url?.path.hasSuffix("/voice/speak") == true }.count, 1)
+    }
     func testDelayedPreferencesCannotReplaceNewIdentityPreferencesAndFailedLogoutRetainsToken() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var preferences = Preferences(); preferences.theme = "dark"
@@ -824,15 +881,7 @@ import CryptoKit
             }
             func answer(_ index: Int, etag: String?, userId: String) {
                 let exchange = lock.withLock { exchanges[index] }
-                let body = NativeMockServer.json([
-                    "user": ["id": userId, "name": userId, "email": "\(userId)@example.test", "picture": NSNull()],
-                    "household": [],
-                    "preferences": ["presentation": "simple", "theme": "system", "favorites": [], "sections": [], "followBots": []],
-                    "bots": [],
-                    "capabilities": [:],
-                    "connection": ["connected": true],
-                    "csrfToken": NSNull(),
-                ])
+                let body = Data(minimalBootstrapJSON(user: userId) { $0.user.name = userId }.utf8)
                 exchange.respond(status: 200, data: body, headers: etag.map { ["ETag": $0] } ?? [:])
             }
         }

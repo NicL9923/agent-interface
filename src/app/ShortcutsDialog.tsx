@@ -38,7 +38,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const row = ([keys, label]: [string, string]) => (
     <div
       className="shortcut-row flex min-h-[46px] items-center justify-between gap-4 border-b border-line px-4 py-2 last:border-b-0"
-      key={label}
+      key={`${keys} ${label}`}
     >
       <dt className="text-sm">{label}</dt>
       <dd className="m-0 shrink-0">

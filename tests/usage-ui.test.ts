@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError, api, write } from "../src/client-api";
 import { AccountMenu } from "../src/app/AccountMenu";
 import { UsagePanel } from "../src/components/UsagePanel";
@@ -55,18 +55,6 @@ let root: Root, container: HTMLDivElement;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-11-08T12:00:00Z"));
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   overview = {
     unavailableBots: [],
     accounts: [
@@ -93,9 +81,6 @@ beforeEach(() => {
     .mockImplementation(async () => overview);
   vi.mocked(write).mockReset();
   ({ root, container } = mountRoot());
-});
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 const panel = () =>

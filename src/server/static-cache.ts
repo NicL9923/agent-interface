@@ -8,7 +8,10 @@ const hashedName = /^[^/]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$/;
 const hashedAsset = /^assets\/[^/]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$/;
 export const immutableCacheControl = "public, max-age=31536000, immutable";
 
-const clientPath = (root: string, file: string) => relative(root, file).split(sep).join("/");
+const compressedVariant = /\.(br|gz)$/;
+const stripCompression = (file: string) => file.replace(compressedVariant, "");
+const clientPath = (root: string, file: string) =>
+  relative(root, stripCompression(file)).split(sep).join("/");
 export function isHashedAsset(root: string, file: string) {
   return hashedAsset.test(clientPath(root, file));
 }
@@ -74,9 +77,10 @@ function previousRoot(previous: PreviousAssets) {
  * response for an unhashed live file costs no realpath.
  */
 export function isPreviousAsset(previous: PreviousAssets | undefined, file: string) {
-  if (!previous || !hashedName.test(basename(file))) return false;
+  const original = stripCompression(file);
+  if (!previous || !hashedName.test(basename(original))) return false;
   const root = previousRoot(previous);
-  return root !== undefined && dirname(file) === root;
+  return root !== undefined && dirname(original) === root;
 }
 
 /**

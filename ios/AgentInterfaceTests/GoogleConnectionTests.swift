@@ -108,4 +108,112 @@ import XCTest
     try await store.setMorningBrief(enabled: true, allowUnattendedActions: false)
     XCTAssertEqual(try server.lastJSON()["allowUnattendedActions"] as? Bool, false)
   }
+
+  private nonisolated static func integrationsCatalog(_ request: URLRequest) -> FakeServer.Reply {
+    let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    var profile = ""
+    for item in query where item.name == "profile" { profile = item.value ?? "" }
+    return FakeServer.Reply(body: #"{"profile":"\#(profile)","canManage":true,"connections":[]}"#)
+  }
+
+  func testSwitchingIntegrationsProfileIgnoresCancellationAndLoadsImmediately() async throws {
+    let server = FakeServer(answer: Self.integrationsCatalog)
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    let api = server.api()
+    let model = IntegrationsModel()
+    let releaseFirst = server.hold(path: "/api/integrations")
+    var released = false
+    let releaseOnce = {
+      guard !released else { return }
+      released = true
+      releaseFirst()
+    }
+    defer { releaseOnce() }
+
+    model.selectProfile("first")
+    let firstTask = Task { await model.refresh(api: api) }
+    try await until { server.requests.contains { $0.url?.query?.contains("profile=first") == true } }
+    XCTAssertTrue(model.busy)
+    XCTAssertTrue(model.loading)
+
+    // Switch assistants while the first request is still held.
+    model.selectProfile("second")
+    XCTAssertFalse(model.busy)
+    XCTAssertFalse(model.loading)
+
+    let loaded = await model.refresh(api: api)
+    XCTAssertEqual(loaded?.profile, "second")
+    XCTAssertEqual(model.catalog?.profile, "second")
+    XCTAssertNil(model.loadError)
+    XCTAssertNil(model.error)
+
+    releaseOnce()
+    _ = await firstTask.value
+    XCTAssertEqual(model.catalog?.profile, "second", "Late first response does not replace the active profile")
+    XCTAssertNil(model.loadError)
+    XCTAssertNil(model.error)
+    XCTAssertFalse(model.busy)
+    XCTAssertFalse(model.loading)
+
+    // A cancelled transport request never stores a cancellation error or leaves the model busy.
+    server.failing = URLError(.cancelled)
+    let cancelled = await model.refresh(api: api)
+    XCTAssertNil(cancelled)
+    XCTAssertNil(model.loadError, "Cancelling a refresh never stores a cancellation error")
+    XCTAssertNil(model.error)
+    XCTAssertFalse(model.busy)
+    XCTAssertFalse(model.loading)
+  }
+
+  private nonisolated static func failingDisconnect(_ request: URLRequest) -> FakeServer.Reply {
+    if request.url?.path.hasSuffix("/disconnect") == true {
+      return FakeServer.Reply(status: 500, body: #"{"error":"Upstream error"}"#)
+    }
+    return FakeServer.Reply(body: #"{"profile":"ranch","canManage":true,"connections":[]}"#)
+  }
+
+  func testIntegrationActionErrorSurvivesPollUntilCleared() async throws {
+    let server = FakeServer(answer: Self.failingDisconnect)
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    let api = server.api()
+    let model = IntegrationsModel()
+    model.selectProfile("ranch")
+    await model.refresh(api: api)
+    XCTAssertEqual(model.catalog?.profile, "ranch")
+
+    let failed: IntegrationDisconnectResponse? = await model.performAction(api: api) {
+      try await api.write("/integrations/github/disconnect", IntegrationActionInput(profile: "ranch"))
+    }
+    XCTAssertNil(failed)
+    let expectedWarning = "We couldn't confirm this connection change. Refresh status before trying again. The request won't be sent again automatically."
+    XCTAssertEqual(model.actionError, expectedWarning)
+    XCTAssertEqual(model.error, expectedWarning)
+
+    // A regular background poll clears loadError but keeps actionError visible.
+    await model.refresh(api: api)
+    XCTAssertNil(model.loadError)
+    XCTAssertEqual(model.actionError, expectedWarning)
+    XCTAssertEqual(model.error, expectedWarning)
+
+    // Explicit Refresh status clears actionError.
+    await model.refresh(api: api, force: true)
+    XCTAssertNil(model.actionError)
+    XCTAssertNil(model.error)
+
+    // Starting another action or switching profile also clears a prior actionError.
+    _ = await model.performAction(api: api) {
+      let _: IntegrationDisconnectResponse = try await api.write("/integrations/github/disconnect", IntegrationActionInput(profile: "ranch"))
+    }
+    XCTAssertEqual(model.actionError, expectedWarning)
+    let nextResult: String? = await model.performAction(api: api) { "ok" }
+    XCTAssertEqual(nextResult, "ok")
+    XCTAssertNil(model.actionError)
+
+    _ = await model.performAction(api: api) {
+      let _: IntegrationDisconnectResponse = try await api.write("/integrations/github/disconnect", IntegrationActionInput(profile: "ranch"))
+    }
+    XCTAssertEqual(model.actionError, expectedWarning)
+    model.selectProfile("other")
+    XCTAssertNil(model.actionError)
+  }
 }

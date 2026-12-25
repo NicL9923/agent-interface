@@ -93,7 +93,9 @@ struct UsageView: View {
         }
         Spacer(minLength: 8)
         if loading { ProgressView().controlSize(.small) }
-        Button("Refresh") { Task { await load(refresh: true) } }.buttonStyle(.bordered).controlSize(.small)
+        Button { Task { await load(refresh: true) } } label: {
+          Text("Refresh").frame(minHeight: 30)
+        }.buttonStyle(.bordered)
           .disabled(loading).accessibilityIdentifier("usage.refresh")
       }
       if !overview.unavailableBots.isEmpty {

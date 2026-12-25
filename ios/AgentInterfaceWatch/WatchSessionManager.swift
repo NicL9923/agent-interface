@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import WatchConnectivity
 import WidgetKit
 
@@ -16,6 +17,10 @@ import WidgetKit
 
   @ObservationIgnored private var started = false
   @ObservationIgnored private var contextEpoch: UInt64 = 0
+  @ObservationIgnored private let backgroundDelivery = WatchBackgroundDeliveryCoordinator()
+  @ObservationIgnored nonisolated private let pendingApplies = OSAllocatedUnfairLock<Int>(initialState: 0)
+  @ObservationIgnored private var pendingObservation: NSKeyValueObservation?
+  @ObservationIgnored private var activationObservation: NSKeyValueObservation?
   @ObservationIgnored var snapshotURL: URL? = WidgetSnapshotStore.defaultURL
 
   override init() {
@@ -29,8 +34,42 @@ import WidgetKit
     guard WCSession.isSupported() else { return }
     let session = WCSession.default
     session.delegate = self
+    pendingObservation = session.observe(\.hasContentPending, options: [.new]) { [weak self] _, _ in
+      Task { @MainActor [weak self] in
+        self?.noteSessionState()
+      }
+    }
+    activationObservation = session.observe(\.activationState, options: [.new]) { [weak self] _, _ in
+      Task { @MainActor [weak self] in
+        self?.noteSessionState()
+      }
+    }
     session.activate()
     applyContext(session.receivedApplicationContext)
+    noteSessionState()
+  }
+
+  func handleBackgroundDelivery() async {
+    await backgroundDelivery.waitUntilSettled(
+      isSupported: WCSession.isSupported(),
+      activate: { self.start() },
+      isReady: { self.isBackgroundDeliverySettled() }
+    )
+  }
+
+  private func isBackgroundDeliverySettled() -> Bool {
+    guard WCSession.isSupported() else { return true }
+    let session = WCSession.default
+    return session.activationState == .activated
+      && !session.hasContentPending
+      && pendingApplies.withLock { $0 == 0 }
+  }
+
+  private func noteSessionState(activationFailed: Bool = false) {
+    backgroundDelivery.noteStateChanged(
+      isReady: isBackgroundDeliverySettled(),
+      activationFailed: activationFailed
+    )
   }
 
   /// Applies an application context pushed from the paired iPhone. Sign-out immediately clears
@@ -43,14 +82,14 @@ import WidgetKit
   }
 
   func apply(signedOut: Bool, snapshotData: Data?) {
-    contextEpoch &+= 1
-    if signedOut {
-      replaceSnapshot(nil)
+    switch WatchPayload.resolveContext(current: snapshot, signedOut: signedOut, snapshotData: snapshotData) {
+    case .ignore:
       return
-    }
-    if let snapshotData,
-      let decoded = try? JSONDecoder().decode(WidgetSnapshot.self, from: snapshotData)
-    {
+    case .clear:
+      contextEpoch &+= 1
+      replaceSnapshot(nil)
+    case .replace(let decoded):
+      contextEpoch &+= 1
       replaceSnapshot(decoded)
     }
   }
@@ -141,9 +180,16 @@ extension WatchSessionManager: WCSessionDelegate {
     let raw = session.receivedApplicationContext
     let signedOut = raw[WatchPayload.signedOutKey] as? Bool == true
     let snapshotData = raw[WatchPayload.snapshotKey] as? Data
+    let failed = activationState != .activated || error != nil
+    pendingApplies.withLock { $0 += 1 }
     Task { @MainActor [weak self] in
-      self?.reachable = isReachable
-      self?.apply(signedOut: signedOut, snapshotData: snapshotData)
+      guard let self else { return }
+      defer {
+        self.pendingApplies.withLock { $0 -= 1 }
+        self.noteSessionState(activationFailed: failed)
+      }
+      self.reachable = isReachable
+      self.apply(signedOut: signedOut, snapshotData: snapshotData)
     }
   }
 
@@ -157,8 +203,14 @@ extension WatchSessionManager: WCSessionDelegate {
   nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
     let signedOut = applicationContext[WatchPayload.signedOutKey] as? Bool == true
     let snapshotData = applicationContext[WatchPayload.snapshotKey] as? Data
+    pendingApplies.withLock { $0 += 1 }
     Task { @MainActor [weak self] in
-      self?.apply(signedOut: signedOut, snapshotData: snapshotData)
+      guard let self else { return }
+      defer {
+        self.pendingApplies.withLock { $0 -= 1 }
+        self.noteSessionState()
+      }
+      self.apply(signedOut: signedOut, snapshotData: snapshotData)
     }
   }
 }

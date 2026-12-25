@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   codexDefaultReasoningEffortOverride,
   codexEffort,
+  codexMcpConfig,
   codexServiceTier,
   createCodexDriver,
   type CodexModelProvider,
@@ -235,6 +236,27 @@ describe("Codex app-server HarnessDriver", () => {
     ).rejects.toThrow("requires a name and a command or URL");
   });
 
+  it("sets a long tool timeout on both http and stdio MCP servers", () => {
+    expect(
+      codexMcpConfig([
+        { name: "local", transport: "stdio", command: "mcp-tool", args: ["--demo"] },
+        { name: "remote", transport: "http", url: "http://127.0.0.1:9/mcp" },
+      ]),
+    ).toEqual({
+      local: {
+        command: "mcp-tool",
+        args: ["--demo"],
+        env: undefined,
+        tool_timeout_sec: 86_400,
+      },
+      remote: {
+        url: "http://127.0.0.1:9/mcp",
+        http_headers: undefined,
+        tool_timeout_sec: 86_400,
+      },
+    });
+  });
+
   it("streams a turn, accepts scoped approvals, steers and answers the provider's question", async () => {
     const session = await open(driver("turn"), {
       fullPermissions: true,
@@ -378,7 +400,7 @@ describe("Codex app-server HarnessDriver", () => {
     const session = await open(
       createCodexDriver({
         ...launches,
-        requestTimeoutMs: 500,
+        turnStartTimeoutMs: 250,
         env: { CODEX_MOCK_SCENARIO: scenario },
       }),
     );

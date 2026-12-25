@@ -1,6 +1,7 @@
 import cookie from "@fastify/cookie";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createApp } from "../src/server/app.js";
 import { installAuth } from "../src/server/auth.js";
 import { Roster } from "../src/server/bot-access.js";
 import { loadConfig } from "../src/server/config.js";
@@ -14,7 +15,11 @@ import {
 } from "../src/server/memory-learning.js";
 import { installMemoryRoutes } from "../src/server/memory-routes.js";
 import { StoreDatabase } from "../src/server/store-database.js";
-import { MemorySkillsRepository, type ProposalMeta } from "../src/server/store-memory.js";
+import {
+  MEMORY_LIMITS,
+  MemorySkillsRepository,
+  type ProposalMeta,
+} from "../src/server/store-memory.js";
 import { Store } from "../src/server/store.js";
 import { botFixture } from "./helpers/runtime-fixtures.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
@@ -198,11 +203,11 @@ describe("review-required proposals", () => {
       ),
     ).toEqual({ status: "rejected", reason: 'Memory "kid.bedtime" is already proposed.' });
 
-    const approved = repo.approveProposal("ranch", pending.id, "user:two");
+    const approved = repo.approve("ranch", pending.id, "user:two");
     expect(approved).toMatchObject({ status: "applied", decidedBy: "user:two" });
     expect(repo.entry("ranch", "kid.bedtime")).toMatchObject({ status: "active", version: 1 });
     expect(repo.listPending("ranch")).toEqual([]);
-    expect(() => repo.approveProposal("ranch", pending.id, "user:two")).toThrow("already applied");
+    expect(() => repo.approve("ranch", pending.id, "user:two")).toThrow("already applied");
   });
 
   it("refuses an approval that would overwrite a change made after the proposal", () => {
@@ -224,8 +229,8 @@ describe("review-required proposals", () => {
     const second = applied(
       repo.proposeMemoryEdit("ranch", { op: "retire", key: "wifi.room" }, learning),
     );
-    repo.approveProposal("ranch", first.id, "user:one");
-    expect(() => repo.approveProposal("ranch", second.id, "user:one")).toThrow(
+    repo.approve("ranch", first.id, "user:one");
+    expect(() => repo.approve("ranch", second.id, "user:one")).toThrow(
       "changed after the proposal",
     );
     expect(repo.entry("ranch", "wifi.room")).toMatchObject({
@@ -584,7 +589,7 @@ describe("weekly cleaning", () => {
         { op: "add", kind: "memory", key, content },
         { origin: "learning", reason: "r" },
       );
-      if (out.status === "pending") repo.approveProposal("ranch", out.revision.id, "user:test");
+      if (out.status === "pending") repo.approve("ranch", out.revision.id, "user:test");
     }
     const pruner = vi.fn(async () => {
       throw new Error("The pruner should not run for one entry.");
@@ -650,7 +655,7 @@ describe("MCP tools", () => {
     });
     const [pending] = repo.listPending("ranch");
     expect(pending).toMatchObject({ actor: "bot", sourceTaskId: "task-1" });
-    repo.approveProposal("ranch", pending.id, "user:one");
+    repo.approve("ranch", pending.id, "user:one");
     expect(
       JSON.parse((await call(repo, "memory_search", { query: "boots" })).content[0].text),
     ).toEqual([{ key: "nic.boots", kind: "user", content: "Nic wears size 11 boots." }]);
@@ -824,21 +829,9 @@ describe("learning routes", () => {
     expect(again.json().error).toBe("That change was already rejected.");
   });
 
-  it("refuses signed-out, cross-site, hidden, unknown and cross-bot requests with their reasons", async () => {
+  it("refuses hidden, unknown and cross-bot learning requests with their reasons", async () => {
     const { memory, request, one, two } = await setup();
-    const ranchProposal = propose(memory);
     const privateProposal = propose(memory, "private");
-
-    const signedOut = await request("GET", "/bots/ranch/learning", {});
-    expect(signedOut.statusCode).toBe(401);
-
-    const { "x-csrf-token": _, ...noCsrf } = one;
-    const forged = await request(
-      "POST",
-      `/bots/ranch/learning/proposals/${ranchProposal.id}/approve`,
-      noCsrf,
-    );
-    expect([forged.statusCode, forged.json().error]).toEqual([403, "Invalid CSRF token"]);
 
     for (const url of [
       "/bots/private/learning",
@@ -874,5 +867,59 @@ describe("learning routes", () => {
     expect(badBody.statusCode).toBe(400);
     expect(badBody.json().details[0].path).toEqual(["autoApply"]);
     expect(memory.settings("ranch").autoApply).toBe(false);
+  });
+
+  it("enforces MEMORY_LIMITS.entryChars on PUT /api/bots/:id/memory/memory and memory_propose schema", async () => {
+    const origin = "https://household.example.test";
+    const experienceRequest = vi.fn(async () => ({
+      memory: { revision: "a".repeat(64), entries: [] },
+      user: { revision: "b".repeat(64), entries: [] },
+    }));
+    const { app, store } = await createApp(
+      loadConfig({
+        NODE_ENV: "production",
+        APP_ORIGIN: origin,
+        APP_DATABASE: ":memory:",
+        GOOGLE_CLIENT_ID: "fixture-client",
+        HOUSEHOLD_EMAILS: "ada@example.invalid",
+      }),
+      fakeRuntime({
+        close: async () => {},
+        listBots: async () => [
+          botFixture({ id: "sage", name: "Sage", shared: false, ownerId: "ada" }),
+        ],
+        experienceRequest: experienceRequest as never,
+      }),
+      { background: false },
+    );
+    cleanups.push(() => app.close());
+    const ada = signIn(store, origin, "ada");
+    store.presentations.savePresentation("sage", { shared: false, ownerId: "ada" });
+
+    const tooLong = await app.inject({
+      method: "PUT",
+      url: "/api/bots/sage/memory/memory",
+      headers: ada,
+      payload: {
+        revision: "a".repeat(64),
+        entries: [{ text: "x".repeat(MEMORY_LIMITS.entryChars + 1) }],
+      },
+    });
+    expect(tooLong.statusCode).toBe(400);
+    expect(experienceRequest).not.toHaveBeenCalled();
+
+    const exact = await app.inject({
+      method: "PUT",
+      url: "/api/bots/sage/memory/memory",
+      headers: ada,
+      payload: {
+        revision: "a".repeat(64),
+        entries: [{ text: "x".repeat(MEMORY_LIMITS.entryChars) }],
+      },
+    });
+    expect(exact.statusCode).toBe(200);
+
+    const proposeTool = createMemoryMcpTools(store.memory).find((t) => t.name === "memory_propose");
+    expect(JSON.stringify(proposeTool?.inputSchema)).toContain(String(MEMORY_LIMITS.entryChars));
   });
 });

@@ -1,13 +1,21 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Conflict, InvalidInput, NotFound } from "../src/shared/errors.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
-import type { ProfileVault, VaultRequest } from "../src/shared/vault.js";
+import {
+  isUncertainVaultStatus,
+  secretKey,
+  validOrigin,
+  validSecretName,
+  VAULT_LIMITS,
+  type ProfileVault,
+  type VaultRequest,
+} from "../src/shared/vault.js";
 import { createNativeVaultService } from "../src/server/harness/native-vault.js";
 import { Store } from "../src/server/store.js";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
 type Unsaid<T> = T extends unknown
@@ -601,6 +609,19 @@ describe("native vault adapter", () => {
       }),
     ).rejects.toMatchObject({ statusCode: 403 });
 
+    // Nor change one, whether or not the request names the household.
+    for (const scope of ["household", undefined] as const)
+      await expect(
+        vault({
+          operation: "update_login",
+          profile: "alpha",
+          itemId: hhLoginId,
+          canManageHousehold: false,
+          login: { password: "changed", ...(scope && { scope }) },
+        }),
+        String(scope),
+      ).rejects.toMatchObject({ statusCode: 403 });
+
     // Unscoped remove by a non-admin NEVER touches household items.
     expect(
       await vault({
@@ -974,5 +995,115 @@ describe("native vault adapter", () => {
     expect(anyones.secure).not.toHaveProperty("requestedBy");
     expect(await respond(anyones.id, "two")).toEqual({ status: "ok" });
     expect(await open).toMatchObject({ status: "submitted", save: { createdBy: "two" } });
+  });
+
+  it("updates saved vault logins via update_login", async () => {
+    const store = new Store(":memory:");
+    cleanups.push(() => store.close());
+    store.managedBots.upsertCredential({
+      id: "cred-1",
+      label: "Key",
+      kind: "api_key",
+      vendor: "openai",
+      envVar: "TEST_KEY",
+      allowedHarnesses: ["codex"],
+    });
+    const bot: ManagedBotRecord = {
+      id: "b1",
+      name: "Bot One",
+      description: "",
+      instructions: "",
+      harness: "codex",
+      model: "m1",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      ownerId: "u1",
+      ownerOsUser: "alice",
+      shared: false,
+      credentialId: "cred-1",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+      createdAt: 1_790_000_000_000,
+      updatedAt: 1_790_000_000_000,
+    };
+    store.managedBots.upsertManagedBot(bot);
+    const handler = createNativeVaultService({
+      store,
+      requireBot: (id) => {
+        const found = store.managedBots.getManagedBot(id);
+        if (!found) throw new Error("not found");
+        return found;
+      },
+    }).handle;
+
+    const added = (await handler({
+      operation: "add_login",
+      canManageHousehold: true,
+      profile: "b1",
+      actor: "u1",
+      login: {
+        label: "Portal",
+        origin: "https://portal.example",
+        identifierType: "email",
+        identifier: "old@example.com",
+        password: "secret-1",
+      },
+    })) as { id: string };
+
+    const updated = (await handler({
+      operation: "update_login",
+      canManageHousehold: true,
+      profile: "b1",
+      actor: "u1",
+      itemId: added.id,
+      login: {
+        label: "Portal Updated",
+        identifier: "new@example.com",
+        password: "secret-2",
+      },
+    })) as { id: string };
+    expect(updated.id).toBe(added.id);
+    const overview = (await handler({
+      operation: "overview",
+      profile: "b1",
+      canManageHousehold: true,
+    })) as {
+      items: Array<{ id: string; label: string; identifier: string }>;
+    };
+    expect(overview.items[0]).toMatchObject({
+      id: added.id,
+      label: "Portal Updated",
+      identifier: "new@example.com",
+    });
+    const [saved] = store.secrets.listScopeSecrets({ kind: "bot", id: "b1" });
+    expect(JSON.parse(saved!.value)).toMatchObject({ password: "secret-2" });
+  });
+
+  it("validates vault origins, secret names, keys, limits, and uncertain HTTP statuses", () => {
+    expect(validOrigin("https://example.com")).toBe(true);
+    expect(validOrigin("http://localhost:8080/")).toBe(true);
+    expect(validOrigin("https://example.com/login")).toBe(false);
+    expect(validOrigin("https://user:pass@example.com")).toBe(false);
+    expect(validOrigin("javascript:alert(1)")).toBe(false);
+
+    expect(validSecretName("API_TOKEN.v1-prod")).toBe(true);
+    expect(validSecretName("a".repeat(VAULT_LIMITS.secretName))).toBe(true);
+    expect(validSecretName("a".repeat(VAULT_LIMITS.secretName + 1))).toBe(false);
+    expect(validSecretName("bad name")).toBe(false);
+    expect(validSecretName("-leading-dash")).toBe(false);
+
+    expect(secretKey({ name: "K" })).toBe("local:bot:K");
+    expect(secretKey({ backend: "headnet", scope: "household", name: "K" })).toBe(
+      "headnet:household:K",
+    );
+
+    for (const status of [0, 409, 500, 502, 503]) {
+      expect(isUncertainVaultStatus(status), String(status)).toBe(true);
+    }
+    for (const status of [400, 401, 403, 404, 422, 429]) {
+      expect(isUncertainVaultStatus(status), String(status)).toBe(false);
+    }
   });
 });

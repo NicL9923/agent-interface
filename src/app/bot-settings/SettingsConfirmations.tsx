@@ -10,7 +10,8 @@ export type SettingsPlace = SettingsTab | "index";
 export type SettingsConfirmationState =
   | { kind: "discard" | "personal" | "main" }
   | { kind: "model"; message: string }
-  | { kind: "memory"; place: SettingsPlace };
+  | { kind: "memory"; place: SettingsPlace }
+  | { kind: "routine"; place: SettingsPlace };
 
 export function SettingsConfirmations({
   confirmation,
@@ -25,6 +26,8 @@ export function SettingsConfirmations({
   onResumeEditing,
   onCancelMemory,
   onConfirmMemory,
+  onCancelRoutine,
+  onConfirmRoutine,
   onCancelPersonal,
   onConfirmPersonal,
   onCancelMain,
@@ -45,6 +48,8 @@ export function SettingsConfirmations({
   onResumeEditing: () => void;
   onCancelMemory: () => void;
   onConfirmMemory: (place: SettingsPlace) => void;
+  onCancelRoutine: () => void;
+  onConfirmRoutine: (place: SettingsPlace) => void;
   onCancelPersonal: () => void;
   onConfirmPersonal: () => void;
   onCancelMain: () => void;
@@ -89,6 +94,20 @@ export function SettingsConfirmations({
           }
           onCancel={onCancelMemory}
           onConfirm={() => onConfirmMemory(confirmation.place)}
+        />
+      )}
+      {confirmation?.kind === "routine" && (
+        <SettingsConfirmation
+          title="Leave routines without saving?"
+          detail="Your unsaved routine edits will be lost. Save them before leaving if you want to keep them."
+          confirmLabel="Discard edits and leave"
+          danger
+          busy={false}
+          fallbackFocus={() =>
+            dialogRef.current?.querySelector<HTMLElement>("#assistant-settings-title") ?? null
+          }
+          onCancel={onCancelRoutine}
+          onConfirm={() => onConfirmRoutine(confirmation.place)}
         />
       )}
       {confirmation?.kind === "personal" && existing && (

@@ -8,6 +8,7 @@ import { SettingsConfirmation } from "../../components/SettingsConfirmation";
 import { request } from "../../client-api";
 import { interactiveReplyInstructions } from "../../shared/reply-cards";
 import { asksForNativeHarness, type NativeHarnessKind } from "../../shared/harness";
+import { BOT_LIMITS, limitMessage } from "../../shared/limits";
 import type { ProviderAccount } from "../../shared/provider-accounts";
 import { NativeSelect } from "../../components/ui/native-select";
 import type { Bootstrap, Bot, ModelCatalog } from "../../shared/types";
@@ -46,6 +47,7 @@ export function DescriptionField({
         id="assistant-description"
         aria-labelledby="assistant-description-label"
         rows={2}
+        maxLength={BOT_LIMITS.description}
         placeholder={placeholder}
         value={form.description}
         onChange={(e) => setForm({ ...form, description: e.target.value })}
@@ -206,6 +208,13 @@ export function BehaviorFields({
     chosenHarness?.available === false ||
     (!!selectedAccount && selectedAccount.state !== "connected");
 
+  const instructionsLimitNote = limitMessage(
+    "Instructions are",
+    form.instructions.length,
+    BOT_LIMITS.instructions,
+  );
+  const instructionsOver = form.instructions.length > BOT_LIMITS.instructions;
+
   return (
     <>
       <label htmlFor="assistant-instructions">
@@ -213,12 +222,23 @@ export function BehaviorFields({
         <Textarea
           id="assistant-instructions"
           aria-labelledby="assistant-instructions-label"
+          aria-invalid={instructionsOver || undefined}
+          aria-describedby={instructionsLimitNote ? "assistant-instructions-limit" : undefined}
           rows={7}
           value={form.instructions}
           onChange={(e) => setForm({ ...form, instructions: e.target.value })}
           placeholder="How should this assistant help?"
         />
       </label>
+      {instructionsLimitNote && (
+        <p
+          id="assistant-instructions-limit"
+          className={instructionsOver ? "form-error" : "muted"}
+          role={instructionsOver ? "alert" : "status"}
+        >
+          {instructionsLimitNote}
+        </p>
+      )}
       <div className="interactive-replies-setting">
         <Button
           type="button"
@@ -438,5 +458,3 @@ export function SaveProgress({ state, label }: { state?: "saving" | "saved"; lab
     <>{label}</>
   );
 }
-
-/** Lean roster rows cannot initialize a writable form. */

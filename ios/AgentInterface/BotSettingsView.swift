@@ -488,7 +488,7 @@ enum SettingsDetailMerge {
 
 extension BotInput {
   /// `loaded`, with every field that differs between `self` and `base` taken from `self`.
-  /// `SecondarySurfacesUXTests` counts BotInput's fields, so a new one cannot be left out here.
+  /// `AssistantSettingsMergeTests` counts BotInput's fields, so a new one cannot be left out here.
   func rebased(from base: BotInput, onto loaded: BotInput) -> BotInput {
     var result = loaded
     if confirmModel != base.confirmModel { result.confirmModel = confirmModel }
@@ -640,6 +640,7 @@ struct SaveProgress: Equatable {
 
 enum SettingsLimits {
   static let name = 100
+  static let description = 1_000
   static let instructions = 50_000
   /// Quiet until a field nears its limit, then a counter, then a plain instruction once it is over.
   static func message(_ subject: String, count: Int, limit: Int, action: String = "save") -> String? {
@@ -647,4 +648,11 @@ enum SettingsLimits {
     if count * 10 >= limit * 9 { return "\(count.formatted()) of \(limit.formatted()) characters" }
     return nil
   }
+}
+
+enum RoutineLimits {
+  static let name = 100
+  static let prompt = 50_000
+  static let schedule = 500
+  static let script = 2_000
 }

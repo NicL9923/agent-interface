@@ -27,6 +27,15 @@ extension ButtonStyle where Self == TactilePressButtonStyle {
   static var homeRow: TactilePressButtonStyle { TactilePressButtonStyle(scale: 0.98, pressedOpacity: 0.65) }
 }
 
+/// Observes `store.chatCovers` alone so opening a sheet pauses hidden main-window animations
+/// without invalidating `RootView.body`.
+private struct MotionPauseObserver: ViewModifier {
+  @Environment(AppStore.self) private var store
+  func body(content: Content) -> some View {
+    content.environment(\.motionPaused, store.chatCovers > 0)
+  }
+}
+
 struct RootView: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
@@ -68,6 +77,7 @@ struct RootView: View {
         household
       }
     }
+    .modifier(MotionPauseObserver())
     .background(Palette.surface(scheme))
     .background { AppBadgeSync() }
     .background {
@@ -1038,11 +1048,12 @@ private struct SyncSpinner: View {
   var spinning: Bool
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.motionPaused) private var motionPaused
   @State private var turn = false
   var body: some View {
     Circle().trim(from: 0, to: 0.75).stroke(Palette.muted, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
       .frame(width: 16, height: 16).rotationEffect(.degrees(turn ? 360 : 0))
-      .repeatingMotion(spinning && !reduceMotion && scenePhase == .active, value: $turn,
+      .repeatingMotion(spinning && !reduceMotion && scenePhase == .active && !motionPaused, value: $turn,
         animation: .linear(duration: 0.9).repeatForever(autoreverses: false))
       .accessibilityHidden(true)
   }
@@ -1086,30 +1097,6 @@ extension View {
     monitor.start(queue: DispatchQueue(label: "dev.agentinterface.reachability"))
   }
   deinit { monitor.cancel() }
-}
-/// Lays children left to right and wraps to a new line when the row is full, like a flex-wrap container.
-struct WrapLayout: Layout {
-  var spacing: CGFloat = 8
-  var lineSpacing: CGFloat = 8
-  private func arrange(_ width: CGFloat, _ subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
-    var frames: [CGRect] = []
-    var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0, widest: CGFloat = 0
-    for subview in subviews {
-      let size = subview.sizeThatFits(ProposedViewSize(width: width.isFinite ? width : nil, height: nil))
-      if x > 0 && x + size.width > width { x = 0; y += lineHeight + lineSpacing; lineHeight = 0 }
-      frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
-      x += size.width + spacing; lineHeight = max(lineHeight, size.height); widest = max(widest, x - spacing)
-    }
-    return (frames, CGSize(width: widest, height: y + lineHeight))
-  }
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    arrange(proposal.width ?? .infinity, subviews).size
-  }
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    for (subview, frame) in zip(subviews, arrange(bounds.width, subviews).frames) {
-      subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
-    }
-  }
 }
 extension View {
   /// Home has no title in the web app; the string stays as the name of the back button on pushed screens.
@@ -1189,6 +1176,7 @@ struct ActivityLabel: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.motionPaused) private var motionPaused
   @State private var dim = false
   private var color: Color {
     switch shown {
@@ -1199,7 +1187,7 @@ struct ActivityLabel: View {
     }
   }
   var body: some View {
-    let breathes = !reduceMotion && scenePhase == .active && (state == .thinking || state == .working)
+    let breathes = !reduceMotion && scenePhase == .active && !motionPaused && (state == .thinking || state == .working)
     HStack(spacing: 6) {
       // One repeating animation that Core Animation drives, not a timeline redrawn 20 times a second.
       Circle().fill(color).frame(width: 6, height: 6).opacity(dim ? 0.35 : 1)

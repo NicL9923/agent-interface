@@ -32,7 +32,22 @@ export const MAX_FRAME = 8 * 1024 * 1024;
 const SEEN_EVERY = 60_000;
 const QUICK_ACTION_MS = 60_000;
 /** The most assistants a Mac can hold grants for, so the most it is offered. */
-const MAX_OFFERED_ASSISTANTS = 200;
+export const STATE_LIMITS = {
+  maxFolders: 64,
+  maxFolderNameLength: 200,
+  maxFolderPathLength: 4096,
+  maxGrants: 200,
+  maxAssistantIdLength: 200,
+} as const;
+const MAX_OFFERED_ASSISTANTS = STATE_LIMITS.maxGrants;
+
+export const LINK_CLOSE_CODES = {
+  unsupportedProtocol: 4400,
+  unauthorized: 4401,
+  notMember: 4403,
+  unavailable: 4404,
+  replaced: 4409,
+} as const;
 
 const versionNumbers = (version: string) =>
   /^\d+(\.\d+){0,3}$/.test(version) ? version.split(".").map(Number) : undefined;
@@ -68,23 +83,32 @@ const changesMac = {
 } satisfies Record<Action, boolean>;
 
 const text = (max: number) => z.string().min(1).max(max);
-const stateSchema = z
+export const stateSchema = z
   .object({
     paused: z.boolean(),
     screenLocked: z.boolean(),
     screenPermission: z.enum(["granted", "denied", "unknown"]),
-    folders: z.array(z.object({ name: text(200), path: text(4096) }).strict()).max(64),
+    folders: z
+      .array(
+        z
+          .object({
+            name: text(STATE_LIMITS.maxFolderNameLength),
+            path: text(STATE_LIMITS.maxFolderPathLength),
+          })
+          .strict(),
+      )
+      .max(STATE_LIMITS.maxFolders),
     grants: z
       .array(
         z
           .object({
-            assistantId: text(200),
+            assistantId: text(STATE_LIMITS.maxAssistantIdLength),
             abilities: z.array(z.enum(abilities)).max(abilities.length),
             unattended: z.boolean(),
           })
           .strict(),
       )
-      .max(200),
+      .max(STATE_LIMITS.maxGrants),
   })
   .strict();
 export type MacState = z.infer<typeof stateSchema>;
@@ -188,6 +212,8 @@ export function actionTimeout(action: Action, args: Record<string, unknown>) {
 export class MacBroker {
   private readonly links = new Map<string, Link>();
   private readonly pending = new Map<string, Pending>();
+  /** Cancellations that could not be sent while the Mac was offline, keyed by device then invocation ID. */
+  private readonly undelivered = new Map<string, Map<string, number>>();
   /** Access notices already sent, one per Mac, assistant and ability until that is allowed. */
   private readonly requested = new Set<string>();
   private generation = 0;
@@ -228,7 +254,8 @@ export class MacBroker {
       seenAt: 0,
     };
     this.links.set(device.id, link);
-    if (previous) previous.socket.close(4409, "Replaced by a newer connection");
+    if (previous)
+      previous.socket.close(LINK_CLOSE_CODES.replaced, "Replaced by a newer connection");
     const current = () => this.links.get(device.id) === link;
     // The app pings on its own schedule too; either direction proves the link is alive.
     socket.on("pong", () => {
@@ -277,6 +304,7 @@ export class MacBroker {
           ? (raw as { id?: unknown }).id
           : undefined;
       if (typeof id === "string" && id.length >= 1 && id.length <= 100) {
+        this.dropUndeliveredCancel(link.device.id, id);
         this.send(link, { type: "ack", id });
         if (this.pending.get(id)?.deviceId === link.device.id)
           this.settle(
@@ -293,7 +321,7 @@ export class MacBroker {
     }
     if (message.type === "hello") {
       if (message.protocol !== PROTOCOL) {
-        link.socket.close(4400, "Unsupported protocol version");
+        link.socket.close(LINK_CLOSE_CODES.unsupportedProtocol, "Unsupported protocol version");
         return;
       }
       this.learn(link, message.state);
@@ -305,7 +333,10 @@ export class MacBroker {
         latestVersion: macVersion.MARKETING_VERSION,
         assistants,
       };
-      if (this.send(link, welcome) === "sent") link.offered = JSON.stringify(assistants);
+      if (this.send(link, welcome) === "sent") {
+        link.offered = JSON.stringify(assistants);
+        this.flushUndeliveredCancels(link);
+      }
       this.touch(link, true);
       return;
     }
@@ -319,6 +350,7 @@ export class MacBroker {
       return;
     }
     // Acknowledge every result, even one nobody waits for any more, so the Mac stops resending it.
+    this.dropUndeliveredCancel(link.device.id, message.id);
     this.send(link, { type: "ack", id: message.id });
     const pending = this.pending.get(message.id);
     if (!pending || pending.deviceId !== link.device.id) return;
@@ -397,8 +429,49 @@ export class MacBroker {
     Deferred.doneUnsafe(pending.deferred, Exit.succeed(outcome));
   }
 
+  private recordUndeliveredCancel(deviceId: string, invocationId: string, expiresAt: number) {
+    let entries = this.undelivered.get(deviceId);
+    if (!entries) {
+      entries = new Map();
+      this.undelivered.set(deviceId, entries);
+    }
+    entries.set(invocationId, expiresAt);
+  }
+
+  private dropUndeliveredCancel(deviceId: string, invocationId: string) {
+    const entries = this.undelivered.get(deviceId);
+    if (!entries) return;
+    entries.delete(invocationId);
+    if (entries.size === 0) this.undelivered.delete(deviceId);
+  }
+
+  private flushUndeliveredCancels(link: Link) {
+    const entries = this.undelivered.get(link.device.id);
+    if (!entries) return;
+    const now = this.now();
+    for (const [id, expiresAt] of [...entries]) {
+      if (expiresAt <= now) {
+        entries.delete(id);
+        continue;
+      }
+      if (this.send(link, { type: "cancel", id }) === "sent") entries.delete(id);
+    }
+    if (entries.size === 0) this.undelivered.delete(link.device.id);
+  }
+
+  private pruneUndeliveredCancels() {
+    const now = this.now();
+    for (const [deviceId, entries] of this.undelivered) {
+      for (const [id, expiresAt] of entries) {
+        if (expiresAt <= now) entries.delete(id);
+      }
+      if (entries.size === 0) this.undelivered.delete(deviceId);
+    }
+  }
+
   /** Drops links that went quiet, links whose person left the household, and pings the rest. */
   heartbeat() {
+    this.pruneUndeliveredCancels();
     for (const link of [...this.links.values()]) {
       const user = this.store.accounts.getUser(link.device.userId);
       if (
@@ -406,7 +479,11 @@ export class MacBroker {
         !allowedIdentity(this.config, user) ||
         !this.store.macs.linked(link.device.userId).some((mac) => mac.id === link.device.id)
       ) {
-        this.disconnect(link, 4403, "This Mac is no longer linked to a household member");
+        this.disconnect(
+          link,
+          LINK_CLOSE_CODES.notMember,
+          "This Mac is no longer linked to a household member",
+        );
         continue;
       }
       if (this.now() - link.heard > STALE_MS) {
@@ -429,10 +506,11 @@ export class MacBroker {
 
   /** Tells a revoked Mac to delete its credential, disconnects it and closes what waited on it. */
   revoked(deviceId: string) {
+    this.undelivered.delete(deviceId);
     const link = this.links.get(deviceId);
     if (link) {
       this.send(link, { type: "revoked" });
-      this.disconnect(link, 4401, "This Mac was unlinked");
+      this.disconnect(link, LINK_CLOSE_CODES.unauthorized, "This Mac was unlinked");
     }
     for (const [id, pending] of this.pending)
       if (pending.deviceId === deviceId)
@@ -585,7 +663,12 @@ export class MacBroker {
     const onAbort = () => {
       if (this.pending.get(request.invocationId)?.deferred !== deferred) return;
       const currentLink = this.links.get(mac.id);
-      if (currentLink) this.send(currentLink, { type: "cancel", id: request.invocationId });
+      if (
+        !currentLink?.state ||
+        this.send(currentLink, { type: "cancel", id: request.invocationId }) !== "sent"
+      ) {
+        this.recordUndeliveredCancel(mac.id, request.invocationId, this.now() + timeout + GRACE_MS);
+      }
       this.settle(
         request.invocationId,
         failure("cancelled", `The action on ${mac.name} was cancelled.`),
@@ -653,6 +736,7 @@ export class MacBroker {
 
   close() {
     this.closed = true;
+    this.undelivered.clear();
     void this.scope.close();
     const links = [...this.links.values()];
     this.links.clear();
@@ -781,18 +865,18 @@ export function installMacLink(app: FastifyInstance, config: Config, store: Stor
   };
   app.get("/api/mac/link", { websocket: true, preValidation: linkRequest }, (socket, req) => {
     if (!available()) {
-      socket.close(4404, "Mac links are not turned on");
+      socket.close(LINK_CLOSE_CODES.unavailable, "Mac links are not turned on");
       return;
     }
     const match = deviceCredential.exec(req.headers.authorization ?? "")!;
     const device = store.macs.authenticate(match[1], match[2]);
     if (!device) {
-      socket.close(4401, "This Mac is not linked");
+      socket.close(LINK_CLOSE_CODES.unauthorized, "This Mac is not linked");
       return;
     }
     const user = store.accounts.getUser(device.userId);
     if (!user || !allowedIdentity(config, user)) {
-      socket.close(4403, "This Mac's owner is not a household member");
+      socket.close(LINK_CLOSE_CODES.notMember, "This Mac's owner is not a household member");
       return;
     }
     broker.attach(device, socket);

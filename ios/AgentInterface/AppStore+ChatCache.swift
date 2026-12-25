@@ -13,9 +13,11 @@ extension AppStore {
     let allowed = Set(knownBots.map(\.id))
     let ids = Array(recentChats.filter { allowed.contains($0) }.suffix(OfflineLibrary.maximumChats))
     let chats = conversationCache.filter { ids.contains($0.key) }
+    let recent = ids.filter { chats[$0] != nil }
     let snapshot = OfflineLibrary(savedAt: Date(), bootstrap: bootstrap, conversations: chats,
       selected: selectedBotId, capturedAt: conversationCapturedAt,
-      departed: unconfirmedDepartures.isEmpty ? nil : unconfirmedDepartures)
+      departed: unconfirmedDepartures.isEmpty ? nil : unconfirmedDepartures,
+      recent: recent)
     offlineWriter.replace(snapshot, at: url, immediately: immediately)
   }
   /// A scroll view on screen began or stopped being dragged or decelerating; see `OfflineWritesWaitForScroll`.
@@ -288,18 +290,18 @@ extension AppStore {
         NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root)
         continue
       }
-      let next = latestInflight?.botId == entry.botId ? (latestInflight?.applying(to: decoded) ?? decoded) : decoded
+      let mergedInflight = latestInflight?.botId == entry.botId
+      let next = mergedInflight ? (latestInflight?.applying(to: decoded) ?? decoded) : decoded
       conversationCapturedAt[entry.botId] = entry.fetchedAt
       if conversationCache[entry.botId] != next {
         conversationCache[entry.botId] = next
-        // The cached copy is no longer the body its tag names.
-        invalidateConversationTag(entry.botId)
         changed = true
         prewarmConversation(next)
       }
       touchRecentChat(entry.botId)
+      var widenedWindow = false
       if selectedBotId == entry.botId {
-        let widenedWindow: Bool = {
+        widenedWindow = {
           guard let current = conversation, current.botId == entry.botId,
             let currentFirst = current.messages.first?.id,
             !next.messages.contains(where: { $0.id == currentFirst }),
@@ -315,6 +317,16 @@ extension AppStore {
           historyStarts[entry.botId] = next.messages.first?.id
         }
         if cachedChats.contains(entry.botId) { offlineSavedAt = entry.fetchedAt }
+      }
+      let openingPath = conversationPath(entry.botId, query: "turns=\(Self.historyPageTurns)")
+      if !mergedInflight, !widenedWindow, let etag = entry.etag, !etag.isEmpty {
+        // The stored copy matches the exact page the notification extension fetched, so the opening
+        // read can send If-None-Match and skip re-downloading and decoding on a 304.
+        appliedConversationTags[entry.botId] = etag
+        api?.seedValidated(path: "/api" + openingPath, etag: etag, data: entry.payload)
+      } else {
+        invalidateConversationTag(entry.botId)
+        api?.clearValidated(path: "/api" + openingPath)
       }
       if removeAfter {
         NotificationPrefetchStore.remove(account: account, botId: entry.botId, root: root)

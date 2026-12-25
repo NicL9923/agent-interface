@@ -80,24 +80,41 @@ export function advance(milliseconds: number) {
 }
 
 // Captured before any test installs fake timers, so waiting can always take real time.
-const realSetTimeout = globalThis.setTimeout;
+const REAL_SET_TIMEOUT_KEY = Symbol.for("agent-interface.test.realSetTimeout");
+const REAL_PERF_NOW_KEY = Symbol.for("agent-interface.test.realPerformanceNow");
+const realSetTimeout =
+  (Reflect.get(globalThis, REAL_SET_TIMEOUT_KEY) as typeof globalThis.setTimeout | undefined) ??
+  globalThis.setTimeout;
+Reflect.set(globalThis, REAL_SET_TIMEOUT_KEY, realSetTimeout);
+const realPerformanceNow =
+  (Reflect.get(globalThis, REAL_PERF_NOW_KEY) as (() => number) | undefined) ??
+  globalThis.performance.now.bind(globalThis.performance);
+Reflect.set(globalThis, REAL_PERF_NOW_KEY, realPerformanceNow);
+
+const MAX_FAKE_ADVANCE_MS = 1000;
 
 /**
  * Like vi.waitFor, for UI that settles through React updates. vi.waitFor polls outside act, so every
  * update that lands between polls is unwrapped. This waits inside act, which also flushes them. Under
- * fake timers it moves them forward each poll, as vi.waitFor does, while still waiting in real time.
+ * fake timers it advances virtual time up to 1 s and then keeps polling in real time so lazy imports
+ * can settle without firing unrelated later timers.
  */
-export async function waitForUi(check: () => unknown, timeout = 1000, interval = 10) {
-  const deadline = Date.now() + timeout;
+export async function waitForUi(check: () => unknown, timeout = 10_000, interval = 10) {
+  const deadline = realPerformanceNow() + timeout;
+  let fakeAdvanced = 0;
   for (;;) {
     try {
       await check();
       return;
     } catch (error) {
-      if (Date.now() >= deadline) throw error;
+      if (realPerformanceNow() >= deadline) throw error;
     }
     await act(async () => {
-      if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(interval);
+      if (vi.isFakeTimers()) {
+        const step = Math.min(interval, Math.max(0, MAX_FAKE_ADVANCE_MS - fakeAdvanced));
+        fakeAdvanced += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
       await new Promise((resolve) => realSetTimeout(resolve, interval));
     });
   }
@@ -170,18 +187,4 @@ export function deferredReply<T>() {
     reject = fail;
   });
   return { promise, resolve, reject };
-}
-
-export function stubNativeDialogs() {
-  for (const [name, open] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const) {
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = open;
-      },
-    });
-  }
 }

@@ -1,12 +1,22 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { MAX_MESSAGE_TEXT, type ApiBody } from "../shared/api.js";
+import type { ApiBody } from "../shared/api.js";
 import { routineRoomId } from "../shared/collaboration.js";
+import type { ExperienceRequest, ExperienceResult } from "../shared/experience.js";
+import { routinePresets } from "../shared/routine-presets.js";
+import { ROUTINE_LIMITS } from "../shared/limits.js";
 import type { RequireCapability, Routine, Runtime } from "../shared/types.js";
 import { assertScriptRoutineAllowed } from "./admin-gate.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { routineById, visibleTo, type Roster } from "./bot-access.js";
+import {
+  assistantNotFoundError,
+  notFound,
+  routineById,
+  visibleBots,
+  visibleTo,
+  type Roster,
+} from "./bot-access.js";
 import {
   assertDeliveryPrivate,
   assertMainOwnChat,
@@ -15,14 +25,90 @@ import {
   serialDelivery,
 } from "./collaboration.js";
 import { allowedIdentity, type Config } from "./config.js";
-import { assertRoutineEditable } from "./experience.js";
 import { httpError } from "./http-error.js";
 import { ianaTimezone, id, quietHoursSchema } from "./schemas.js";
 import { assertValidRoutineBody } from "./store-native-routines.js";
 import type { Store } from "./store.js";
 import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
 
-/** Listing, creating, changing and deleting routines. Running, pausing and trials live in experience.ts. */
+export async function assertRoutineEditable(
+  runtime: Runtime,
+  store: Store,
+  routineId: string,
+  botId: unknown,
+) {
+  if (!runtime.experienceRequest) return;
+  // Trials belong to one assistant's routine: another assistant's job with the same ID is a different routine.
+  for (const trial of store.routines
+    .routineTrials(routineId)
+    .filter((trial) => trial.botId === botId)) {
+    try {
+      const response = await runtime.experienceRequest({
+        operation: "run_receipt",
+        profile: trial.botId,
+        routineId,
+        requestId: trial.requestId,
+        senderId: trial.userId,
+      });
+      if ("status" in response)
+        store.routines.recordRoutineTrialStatus(
+          trial.requestId,
+          response.status === "uncertain" && response.ownerStatus === "unknown"
+            ? "settled"
+            : response.status,
+        );
+      if ("status" in response && response.status === "accepted")
+        throw httpError(
+          409,
+          "This routine is running. Wait for its result before changing or deleting it.",
+        );
+      if (
+        "status" in response &&
+        response.status === "uncertain" &&
+        "executionId" in response &&
+        (!("ownerStatus" in response) || response.ownerStatus !== "unknown")
+      )
+        throw httpError(
+          409,
+          "The run is still unconfirmed. Check its status before changing this routine.",
+        );
+    } catch (error) {
+      if ((error as { statusCode?: number }).statusCode === 404) {
+        store.routines.recordRoutineTrialStatus(trial.requestId, "settled");
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+/** Adopts legacy recipients, attaches recipients and managed kinds, and scopes room lists for one person. */
+export async function shownRoutines(
+  runtime: Runtime,
+  store: Store,
+  roster: Roster,
+  userId: string,
+  routines: Routine[],
+  filter: (routine: Routine) => boolean = (routine) => visibleTo(store, routine.botId, userId),
+) {
+  store.routines.adoptLegacyRecipients(routines);
+  return routinesFor(
+    runtime,
+    store,
+    roster,
+    userId,
+    routines.filter(filter).map((row) => {
+      const managed = managedRoutineKind(store, row);
+      return {
+        ...row,
+        recipientIds: store.routines.getRoutineRecipients(row.botId, row.id),
+        ...(managed ? { managed } : {}),
+      };
+    }),
+  );
+}
+
+/** Listing, creating, changing, pausing, stopping, running and deleting routines, plus templates, previews and trials. */
 export function installRoutineRoutes(
   app: FastifyInstance,
   collaborators: {
@@ -44,40 +130,32 @@ export function installRoutineRoutes(
   // Every assistant's routines, so the default runtime decides whether there is a list at all.
   apiRoute(app, "GET /routines", {}, async (req) => {
     await requireCapability("routines", undefined);
-    const userId = signedIn(req).id;
-    const all = await runtime.routines();
-    store.routines.adoptLegacyRecipients(all);
-    return routinesFor(
-      runtime,
-      store,
-      roster,
-      userId,
-      all
-        .filter((r) => visibleTo(store, r.botId, userId))
-        .map((r) => {
-          const managed = managedRoutineKind(store, r);
-          return {
-            ...r,
-            recipientIds: store.routines.getRoutineRecipients(r.botId, r.id),
-            ...(managed ? { managed } : {}),
-          };
-        }),
-    );
+    return shownRoutines(runtime, store, roster, signedIn(req).id, await runtime.routines());
   });
   const routineSchema = z.object({
     botId: id,
-    name: z.string().min(1).max(100),
-    prompt: z.string().max(MAX_MESSAGE_TEXT),
-    schedule: z.string().min(1).max(500),
+    name: z.string().min(1).max(ROUTINE_LIMITS.name),
+    prompt: z.string().max(ROUTINE_LIMITS.prompt),
+    schedule: z.string().min(1).max(ROUTINE_LIMITS.schedule),
     enabled: z.boolean(),
-    recipientIds: z.array(id).max(20),
-    roomIds: z.array(z.string().max(200).regex(routineRoomId)).max(10).optional(),
-    skills: z.array(z.string().trim().min(1).max(500)).max(100).optional(),
-    model: z.string().trim().max(500).nullable().optional(),
-    provider: z.string().trim().max(200).nullable().optional(),
-    script: z.string().trim().max(2000).nullable().optional(),
+    recipientIds: z.array(id).max(ROUTINE_LIMITS.recipients),
+    roomIds: z
+      .array(z.string().max(ROUTINE_LIMITS.roomId).regex(routineRoomId))
+      .max(ROUTINE_LIMITS.rooms)
+      .optional(),
+    skills: z
+      .array(z.string().trim().min(1).max(ROUTINE_LIMITS.skill))
+      .max(ROUTINE_LIMITS.skills)
+      .optional(),
+    model: z.string().trim().max(ROUTINE_LIMITS.model).nullable().optional(),
+    provider: z.string().trim().max(ROUTINE_LIMITS.provider).nullable().optional(),
+    script: z.string().trim().max(ROUTINE_LIMITS.script).nullable().optional(),
     noAgent: z.boolean().optional(),
-    contextFrom: z.array(z.string().trim().min(1).max(200)).max(100).nullable().optional(),
+    contextFrom: z
+      .array(z.string().trim().min(1).max(ROUTINE_LIMITS.contextFromItem))
+      .max(ROUTINE_LIMITS.contextFrom)
+      .nullable()
+      .optional(),
     timezone: ianaTimezone.nullable().optional(),
     quietHours: quietHoursSchema.nullable().optional(),
     missedPolicy: z.enum(["skip", "run_once"]).nullable().optional(),
@@ -112,7 +190,7 @@ export function installRoutineRoutes(
   /** How two saved values compare: a client's empty value and a missing one are the same thing. */
   const value = (field: unknown) =>
     JSON.stringify(Array.isArray(field) && !field.length ? null : field || null);
-  /** Both apps pause with a whole save. One that changes nothing else only stops the script. */
+  /** Older apps pause with a whole save. One that changes nothing else only stops the script. */
   const onlyPauses = (input: ApiBody<"POST /routines">, current: Routine | undefined) =>
     !!current &&
     !input.enabled &&
@@ -355,5 +433,152 @@ export function installRoutineRoutes(
       store.routines.routineRecipients(routine.botId, routine.id, []);
     });
     return { ok: true };
+  });
+  async function visibleBot(userId: string, botId: string) {
+    if (!(await visibleBots(runtime, store, userId)).some((row) => row.id === botId))
+      throw httpError(404, notFound.error, { code: notFound.code });
+  }
+  apiRoute(
+    app,
+    "PATCH /routines/:id/state",
+    { body: z.object({ enabled: z.boolean() }).strict() },
+    async (req, { enabled }) => {
+      const routineId = z.object({ id }).parse(req.params).id;
+      const row = routineById(await runtime.routines(), routineId, store, signedIn(req).id);
+      if (!row) throw httpError(404, "Routine not found");
+      // Check-ins run while they are on; their switch, not pausing, turns them off.
+      assertNotManaged(store, row);
+      await visibleBot(signedIn(req).id, row.botId);
+      await assertRoutineEditable(runtime, store, routineId, row.botId);
+      if (!runtime.setRoutineEnabled)
+        throw httpError(409, "This integration cannot change routine state independently.");
+      await serialDelivery(store, async () => {
+        if (enabled) {
+          const current = (await runtime.routines(row.botId)).find(
+            (other) => other.id === routineId && other.botId === row.botId,
+          );
+          if (!current) throw httpError(404, "Routine not found");
+          if (current.script?.trim()) assertScriptRoutineAllowed(config, store, req);
+          await assertDeliveryPrivate(runtime, store, current.botId, current.roomIds ?? []);
+        }
+        await runtime.setRoutineEnabled!(row.botId, routineId, enabled);
+      });
+      return { ok: true };
+    },
+  );
+  // Stopping a run is like pausing: it never sends anything anywhere, so no delivery check applies.
+  // It is allowed during a trial, which is exactly a run someone may want to stop; the trial then ends.
+  apiRoute(app, "POST /routines/:id/stop", {}, async (req) => {
+    const routineId = z.object({ id }).parse(req.params).id;
+    const row = routineById(await runtime.routines(), routineId, store, signedIn(req).id);
+    if (!row) throw httpError(404, "Routine not found");
+    await visibleBot(signedIn(req).id, row.botId);
+    if (!runtime.stopRoutineRun)
+      throw httpError(409, "This integration cannot stop a routine run.");
+    return { stopped: await runtime.stopRoutineRun(row.botId, routineId) };
+  });
+  const experienceRequest = async <R extends ExperienceRequest>(
+    input: R,
+  ): Promise<ExperienceResult<R["operation"]>> => {
+    if (!(await runtime.listBots()).some((row) => row.id === input.profile))
+      throw assistantNotFoundError();
+    if (!runtime.experienceRequest)
+      throw httpError(409, "Memory and routine preview support are unavailable on this runtime.");
+    return runtime.experienceRequest(input);
+  };
+  apiRoute(app, "GET /routines/templates", {}, async () => routinePresets);
+  apiRoute(
+    app,
+    "POST /routines/preview",
+    {
+      body: z
+        .object({
+          botId: id,
+          schedule: z.string().trim().min(1).max(500),
+          timezone: ianaTimezone.optional(),
+        })
+        .strict(),
+    },
+    async (_req, body) => {
+      return experienceRequest({
+        operation: "preview",
+        profile: body.botId,
+        schedule: body.schedule,
+        timezone: body.timezone,
+      });
+    },
+  );
+  const routine = async (routineId: string, userId: string) => {
+    const row = routineById(await runtime.routines(), routineId, store, userId);
+    if (!row) throw httpError(404, "Routine not found");
+    return row;
+  };
+  apiRoute(
+    app,
+    "POST /routines/:id/run",
+    { body: z.object({ requestId: z.string().uuid() }).strict() },
+    async (req, { requestId }) => {
+      const params = z.object({ id }).parse(req.params);
+      const userId = signedIn(req).id;
+      const previous = store.routines.routineTrial(requestId);
+      if (previous && (previous.userId !== userId || previous.routineId !== params.id))
+        throw httpError(409, "This run request ID belongs to a different routine or person");
+      const row = previous
+        ? { botId: previous.botId, id: previous.routineId }
+        : await routine(params.id, userId);
+      // A trial delivers like a scheduled run, so its rooms are checked as the runtime has them now, in turn with
+      // sharing changes and routine saves.
+      const receipt = await serialDelivery(store, async () => {
+        // The same assistant's routine the runtime runs, read again in this turn.
+        const current = (await runtime.routines(row.botId)).find(
+          (other) => other.id === row.id && other.botId === row.botId,
+        );
+        // A retried trial whose routine the runtime no longer has, such as a one-shot routine that removed itself,
+        // cannot run again and only reads its receipt. Any other routine the app cannot find is refused.
+        if (current || !previous)
+          await assertDeliveryPrivate(
+            runtime,
+            store,
+            row.botId,
+            current ? (current.roomIds ?? []) : undefined,
+          );
+        store.routines.rememberRoutineTrial(requestId, userId, row.id, row.botId);
+        // A competing request may have reserved this ID while we were checking rooms.
+        const owner = store.routines.routineTrial(requestId)!;
+        if (owner.userId !== userId || owner.botId !== row.botId || owner.routineId !== row.id)
+          throw httpError(409, "This run request ID belongs to a different routine or person");
+        return experienceRequest({
+          operation: "run",
+          profile: row.botId,
+          routineId: row.id,
+          requestId,
+          senderId: userId,
+        });
+      });
+      if ("status" in receipt) store.routines.recordRoutineTrialStatus(requestId, receipt.status);
+      return receipt;
+    },
+  );
+  apiRoute(app, "GET /routines/:id/runs/:requestId", {}, async (req) => {
+    const params = z.object({ id, requestId: z.string().uuid() }).parse(req.params);
+    const userId = signedIn(req).id;
+    const row = store.routines.routineTrial(params.requestId);
+    if (!row || row.userId !== userId || row.routineId !== params.id)
+      throw httpError(404, "Run receipt not found");
+    const receipt = await experienceRequest({
+      operation: "run_receipt",
+      profile: row.botId,
+      routineId: row.routineId,
+      requestId: params.requestId,
+      senderId: userId,
+    });
+    if ("status" in receipt)
+      store.routines.recordRoutineTrialStatus(
+        params.requestId,
+        receipt.status === "uncertain" && receipt.ownerStatus === "unknown"
+          ? "settled"
+          : receipt.status,
+      );
+    return receipt;
   });
 }

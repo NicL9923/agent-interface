@@ -83,18 +83,6 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
 });
 
 afterEach(async () => {
@@ -175,4 +163,46 @@ it("lets SkillReader open and close a learned skill's markdown body", async () =
   await click("Read skill");
   expect(container.textContent).toContain("# Ranch Plan");
   expect(container.textContent).toContain("Check fences weekly.");
+});
+
+it("shows revision history error once without getting stuck loading and retries via Try again", async () => {
+  let historyCalls = 0;
+  vi.mocked(api).mockImplementation(async (path: string) => {
+    if (path === "/bots/ranch/learning") return initialOverview() as never;
+    if (path === "/bots/ranch/learning/revisions") {
+      historyCalls++;
+      if (historyCalls === 1) throw new Error("History service unavailable");
+      return {
+        revisions: [
+          {
+            id: "rev-old",
+            target: "memory",
+            name: "Water check",
+            action: "add",
+            status: "applied",
+            reason: "Noted in chat",
+            createdAt: "2026-06-01T12:00:00Z",
+          },
+        ],
+      } as never;
+    }
+    throw new Error(`Unexpected GET ${path}`);
+  });
+
+  await act(async () => root.render(createElement(LearningPanel, { botId: "ranch" })));
+
+  const details = container.querySelector<HTMLDetailsElement>(".automation-history")!;
+  await act(async () => {
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+  });
+
+  expect(historyCalls).toBe(1);
+  expect(container.textContent).toContain("History service unavailable");
+  expect(container.textContent).not.toContain("Loading revision history");
+
+  await click("Try again");
+  expect(historyCalls).toBe(2);
+  expect(container.textContent).toContain("Water check");
+  expect(container.textContent).not.toContain("History service unavailable");
 });

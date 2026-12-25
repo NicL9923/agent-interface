@@ -245,6 +245,11 @@ async function saveDraft(
     );
   } catch (e) {
     if (e instanceof ApiError && e.status === 400) return;
+    if (e instanceof ApiError && e.code === "assistant_not_found") {
+      failures.delete(key);
+      clearRetry(key);
+      return;
+    }
     if (!(e instanceof ApiError && e.code === "draft_conflict")) {
       // A failed or timed-out save leaves the copy unsaved: check the rule again after a backoff.
       const count = (failures.get(key) ?? 0) + 1;

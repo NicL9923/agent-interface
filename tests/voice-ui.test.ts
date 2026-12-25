@@ -4,11 +4,10 @@ import type { Root } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { AnyMock } from "./helpers/mock-of";
 import { VoiceControls } from "../src/components/VoiceControls.js";
+import { createDictation } from "../src/components/dictation";
 import { STOP_SPEECH } from "../src/shared/voice.js";
 import type { VoiceState } from "../src/shared/voice.js";
-import { mountRoot, typeInto, stubNativeDialogs } from "./ui-harness";
-import { BrainDumpDialog } from "../src/components/BrainDumpDialog";
-import { hasUnsyncedContent, forgetAccountContent } from "../src/app/storage";
+import { mountRoot } from "./ui-harness";
 const requestApi = vi.hoisted(() => vi.fn());
 vi.mock("../src/client-api.js", async () =>
   (await import("./helpers/request-mock")).withRequest({ api: requestApi }),
@@ -97,50 +96,6 @@ async function click(label: string) {
   expect(button).toBeTruthy();
   await act(async () => button.click());
 }
-it("protects Brain dump notes through dictation failure, retry and the owning account's sign-out", async () => {
-  stubNativeDialogs();
-  const onClose = vi.fn();
-  await act(async () =>
-    root.render(
-      createElement(BrainDumpDialog, {
-        userId: "one",
-        main: {
-          id: "ranch",
-          name: "Sage",
-          ownerId: "one",
-          shared: false,
-          model: "m",
-          activity: "idle",
-        },
-        voiceSupported: true,
-        onClose,
-        onSubmitted: vi.fn(),
-      }),
-    ),
-  );
-  const field = container.querySelector("textarea")!;
-  await typeInto(field, "Call the vet");
-  expect(hasUnsyncedContent("one")).toBe(true);
-  expect(hasUnsyncedContent("two")).toBe(false);
-  const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  const close = container.querySelector<HTMLButtonElement>('[aria-label="Close brain dump"]')!;
-  await click("Record voice");
-  expect(close.disabled).toBe(true);
-  expect(submit.disabled).toBe(true);
-  requestApi.mockRejectedValueOnce(new Error("Offline"));
-  await click("Stop recording");
-  expect(submit.disabled).toBe(true);
-  expect(field.value).toBe("Call the vet");
-  requestApi.mockResolvedValueOnce({ text: "Check the gate" });
-  await click("Retry transcription");
-  expect(submit.disabled).toBe(false);
-  expect(close.disabled).toBe(false);
-  expect(field.value).toBe("Call the vet\n\nCheck the gate");
-  forgetAccountContent("two");
-  expect(hasUnsyncedContent("one")).toBe(true);
-  forgetAccountContent("one");
-  expect(hasUnsyncedContent("one")).toBe(false);
-});
 
 it("records only after a gesture, stops the microphone and adds a transcript for review", async () => {
   requestApi.mockResolvedValue({ text: "Pick up milk" });
@@ -226,10 +181,6 @@ it("stops any reply being read aloud when recording starts, so it never reaches 
   window.removeEventListener(STOP_SPEECH, stopSpeech);
   expect(stopSpeech).toHaveBeenCalledOnce();
 });
-it("has no listen control: replies carry their own", async () => {
-  await render();
-  expect(container.querySelector('[aria-label="Listen to reply"]')).toBeNull();
-});
 it("aborts a pending transcription when controls become unavailable and ignores its result", async () => {
   let resolve!: (value: { text: string }) => void;
   requestApi.mockImplementationOnce(
@@ -249,4 +200,45 @@ it("aborts a pending transcription when controls become unavailable and ignores 
     resolve({ text: "Late transcript" });
   });
   expect(transcript).not.toHaveBeenCalled();
+});
+
+it("keeps the elsewhere dictation status text steady across elapsed seconds and leaves the Stop button outside it", async () => {
+  vi.useFakeTimers();
+  const dictation = createDictation();
+  try {
+    await act(async () => {
+      await dictation.start("ranch", { name: "Ranch" });
+    });
+    await act(async () => {
+      root.render(
+        createElement(VoiceControls, {
+          botId: "kitchen",
+          dictation,
+        }),
+      );
+    });
+    const status = container.querySelector('[role="status"]')!;
+    expect(status).not.toBeNull();
+    expect(status.textContent).toBe("Dictating for Ranch");
+    expect(status.querySelector("button")).toBeNull();
+    const stopButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Stop dictating for Ranch"]',
+    );
+    expect(stopButton).not.toBeNull();
+    expect(status.contains(stopButton)).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(status.textContent).toBe("Dictating for Ranch");
+    expect(status.querySelector("button")).toBeNull();
+    expect(
+      container.querySelector('.voice-elsewhere [aria-hidden="true"]:not(.rounded-full)')
+        ?.textContent,
+    ).toContain("5s");
+  } finally {
+    await act(async () => {
+      dictation.dispose();
+    });
+  }
 });

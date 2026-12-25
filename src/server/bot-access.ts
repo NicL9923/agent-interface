@@ -105,8 +105,6 @@ export function fileBotId(runtime: Pick<Runtime, "fileBotId">, fileId: string) {
 }
 
 /**
- * Body and query routes still answer a hidden ID differently from a made-up one; telling
- * them apart takes deliberate probing, a documented privacy limit.
  * The last roster the runtimes reported. A route naming an assistant that is not on it answers
  * the same 404 as a hidden one, so nobody can tell a private assistant from a made-up ID.
  * An ID missing from the cached roster refreshes it first, so a new assistant is never refused.
@@ -315,6 +313,8 @@ export async function redactAgents(store: Store, roster: Roster, userId: string)
 //            visibility sweep test proves for every GET route.
 //   body     botId or profile in the request body.
 //   query    botId or profile in the query string.
+//   (Body and query routes still answer a hidden ID differently from a made-up one; telling them
+//   apart takes deliberate probing, a documented privacy limit.)
 //   routine  the :id routine's assistant; "routine and body" also checks the body.
 //   file     the assistant a signed file belongs to.
 //   group    its handler checks every member of the group or proposed group.

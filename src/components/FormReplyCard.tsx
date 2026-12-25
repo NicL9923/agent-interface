@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import { MAX_MESSAGE_TEXT } from "../shared/api";
+import { REPLY_CARD_LIMITS } from "../shared/limits";
 import { fieldEntry, formAnswerText, formProblems, formStart } from "../shared/reply-cards";
 import type { FormAnswers, FormCard, FormField, FormValue } from "../shared/reply-cards";
 import { formRequestId } from "../shared/retry-id";
@@ -543,16 +544,26 @@ export function FormReplyCard({
         }),
       );
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status < 500) {
-        setPending(null);
-        setStatus("editing");
-        setError(cause.message || refused);
-        save({ attempt: from.attempt + 1, answers: from.answers, state: "editing" });
-        setAttempt(from.attempt + 1);
+      if (cause instanceof ApiError && cause.code === "submission_conflict") {
+        // Another tab or device sent different answers under this attempt's ID. Follow that one.
+        const theirs = { ...from, elsewhere: true };
+        setElsewhere(true);
+        setPending(theirs);
+        setStatus("checking");
+        setError("");
+        save({
+          attempt: from.attempt,
+          answers: from.answers,
+          state: "checking",
+          requestId: from.id,
+          elsewhere: true,
+        });
       } else {
         setPending(from);
         setStatus("checking");
-        setError(unconfirmed);
+        setError(
+          cause instanceof ApiError && cause.status < 500 ? cause.message || refused : unconfirmed,
+        );
       }
     } finally {
       inFlight.current = false;
@@ -765,7 +776,7 @@ function FieldInput({
         <Textarea
           {...shared}
           rows={3}
-          maxLength={4000}
+          maxLength={REPLY_CARD_LIMITS.formAnswer}
           placeholder={field.placeholder}
           value={text}
           onChange={(event) => onChange(event.target.value)}
@@ -784,7 +795,7 @@ function FieldInput({
           {...shared}
           type={field.kind === "number" ? "number" : field.kind === "date" ? "date" : "text"}
           inputMode={field.kind === "number" ? "decimal" : undefined}
-          maxLength={field.kind === "text" ? 4000 : undefined}
+          maxLength={field.kind === "text" ? REPLY_CARD_LIMITS.formAnswer : undefined}
           placeholder={field.placeholder}
           value={text}
           onChange={(event) => onChange(event.target.value)}

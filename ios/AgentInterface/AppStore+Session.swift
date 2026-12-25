@@ -71,7 +71,7 @@ extension AppStore {
     for chat in snapshot.conversations.values { prewarmConversation(chat) }
     conversationCapturedAt = snapshot.capturedAt
     cachedChats = Set(snapshot.conversations.keys)
-    recentChats = Array(snapshot.conversations.keys.sorted())
+    recentChats = snapshot.orderedRecentKeys
     restoredRosterAt = snapshot.savedAt
     offlineSavedAt = snapshot.selected.flatMap { snapshot.capturedAt[$0] } ?? snapshot.savedAt
     appUnavailable = true
@@ -90,13 +90,15 @@ extension AppStore {
   /// from `BootSnapshot`, never clobbering any conversation that live refresh or prefetch updated.
   private func mergeOfflineLibraryBackfill(_ snapshot: OfflineLibrary, api expectedAPI: APIClient, generation expectedGeneration: UUID) {
     guard self.api === expectedAPI, generation == expectedGeneration, !sessionExpired else { return }
-    for (botId, cachedChat) in snapshot.conversations where knownBot(botId) != nil {
+    var added: [String] = []
+    for botId in snapshot.orderedRecentKeys where knownBot(botId) != nil {
+      guard let cachedChat = snapshot.conversations[botId] else { continue }
       let cachedAt = snapshot.capturedAt[botId] ?? snapshot.savedAt
       if conversationCache[botId] == nil {
         conversationCache[botId] = cachedChat
         conversationCapturedAt[botId] = cachedAt
         cachedChats.insert(botId)
-        if !recentChats.contains(botId) { recentChats.insert(botId, at: 0) }
+        if !recentChats.contains(botId) { added.append(botId) }
         prewarmConversation(cachedChat)
       } else if botId == selectedBotId,
         cachedChats.contains(botId),
@@ -112,9 +114,10 @@ extension AppStore {
         prewarmConversation(cachedChat)
       }
     }
+    if !added.isEmpty { recentChats.insert(contentsOf: added, at: 0) }
     while recentChats.count > OfflineLibrary.maximumChats {
       let discardIndex = recentChats.firstIndex { $0 != selectedBotId } ?? 0
-      recentChats.remove(at: discardIndex)
+      forgetEvictedChat(recentChats.remove(at: discardIndex))
     }
   }
 
@@ -200,6 +203,7 @@ extension AppStore {
     let wasBackgrounded = leftForBackground
     suspended = false
     leftForBackground = false
+    unwellBootstrapCount = 0
     if awaitingUnlock { return await restore() }
     // Chats the notification extension saved while away, read and decoded off the main actor.
     await absorbPrefetchedConversationsInBackground()
@@ -248,26 +252,34 @@ extension AppStore {
     guard !loading else { return }
     loading = true
     defer { loading = false }
+    var candidate: APIClient?
     do {
       let url = try ConnectionAddress.parse(host)
-      let candidate = APIClient(baseURL: url)
-      let config: AuthConfig = try await candidate.publicGet("/auth/config")
+      let client = makeClient(url)
+      candidate = client
+      let config: AuthConfig = try await client.publicGet("/auth/config")
       guard config.nativeAuthVersion == 1 else {
         throw APIError(
           message:
             "Update this app server to a version with native iOS sign-in support, then retry.",
           status: 409)
       }
-      api = candidate
+      let previous = api
+      api = client
+      candidate = nil
+      previous?.retire()
       authConfig = config
       host = url.absoluteString
       serverAddress.save(host)
       error = nil
-      if candidate.token != nil {
+      if client.token != nil {
         await refreshBootstrap()
         startPolling()
       }
-    } catch { report(error) }
+    } catch {
+      candidate?.retire()
+      report(error)
+    }
   }
   func signIn() async {
     guard let api, !signingIn else { return }
@@ -404,11 +416,14 @@ extension AppStore {
 
   /// Read account-scoped records once when the sign-out sheet opens, including chats off screen.
   func hasLocalSignOutWork() -> Bool {
-    guard let draftPrefix = key(.draft, ""), let formPrefix = key(.formReply, "") else { return false }
+    guard let draftPrefix = key(.draft, ""), let formPrefix = key(.formReply, ""),
+      let secondaryPrefix = key(.secondaryDraft, "") else { return false }
     for name in UserDefaults.standard.dictionaryRepresentation().keys {
       if name.hasPrefix(draftPrefix), let saved: Draft = read(name), saved.dirty == true || saved.otherDraft != nil { return true }
       if name.hasPrefix(formPrefix), let form: SavedFormReply = read(name), form.elsewhere != true,
         form.state == "editing" || form.state == "checking" { return true }
+      if name.hasPrefix(secondaryPrefix), let saved: SecondaryChatDraftState = read(name),
+        !saved.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saved.pending != nil { return true }
     }
     return false
   }
@@ -452,9 +467,12 @@ extension AppStore {
         }
       }
       guard self.api === api else { return false }
+      let leavingScope = scope
       clearOfflineLibrary()
       clearNotificationPrefetch()
+      SecondaryChatModel.clearAll(forScope: leavingScope)
       try? SecureToken.save(nil, host: api.baseURL.absoluteString)
+      HouseholdListsModel.clearSelection(for: scope)
       UserDefaults.standard.removeObject(forKey: DeviceDefaults.signedInScope)
       replaceClient(token: nil)
       replaced = true
@@ -470,7 +488,7 @@ extension AppStore {
     return true
   }
   /// Leaves the signed-in account for another member's: drops its offline copy and the conversations the
-  /// notification extension fetched for it, keeps the open draft on this device under that account's name, hands the server a new client signed in with `nextToken`,
+  /// notification extension fetched for it, keeps its drafts in both windows on this device under that account's name, hands the server a new client signed in with `nextToken`,
   /// then clears what the account owns.
   func leaveAccount(nextToken: String?) {
     clearOfflineLibrary()
@@ -546,6 +564,10 @@ extension AppStore {
     // coalescing onto the old account's read while `generation` fences any late writes.
     bootstrapRefreshTask = nil
     bootstrapRefreshStartedAt = nil
+    bootstrapNoticeRefreshAgain = nil
+    groupsNoticeRefreshAgain = nil
+    unwellBootstrapCount = 0
+    rosterStreamHeardAt = nil
     backgroundRenewalTask?.cancel()
     backgroundRenewalTask = nil
     lastRosterDigest = nil
@@ -592,15 +614,6 @@ extension AppStore {
     resetPreferenceSaves()
     listenRequest = nil
     routineResult = nil
-    searchRequest = nil
-    savedRequest = nil
-    automationsRequest = nil
-    outputsRequest = nil
-    listsRequest = nil
-    todayRequest = nil
-    homeRequest = nil
-    modelAccountsRequested = false
-    openGroupRoomId = nil
     BiometricGate.shared.lock()
     CriticalAlarmManager.shared.cancelAll()
     RoutineSnapshotStore.write(nil)
@@ -620,7 +633,9 @@ extension AppStore {
   /// then asks before repeating with `localOnly`, which still lets the person leave.
   @discardableResult func changeConnection(localOnly: Bool = false) async -> Bool {
     guard await signOut(localOnly: localOnly) else { return false }
+    let previous = api
     api = nil
+    previous?.retire()
     authConfig = nil
     return true
   }

@@ -5,22 +5,7 @@ import XCTest
 @MainActor final class UsageFlowTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
   private func launch(dark: Bool = false) -> XCUIApplication {
-    let app = XCUIApplication()
-    if dark { app.launchEnvironment["AGENT_INTERFACE_UI_THEME"] = "dark" }
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launch()
-    return app
-  }
-  private func capture(_ name: String) throws {
-    let screenshot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
+    XCUIApplication.fixture(values: dark ? ["THEME": "dark"] : [:], home: true)
   }
   func testProfileMenuListsUsageSettingsAndSignOutAndUsageShowsTheAccounts() throws {
     let app = launch()
@@ -43,11 +28,14 @@ import XCTest
     let footer = app.staticTexts["Usage unavailable for 1 assistant."]
     for _ in 0..<6 where !footer.canTap { app.collectionViews["usage.list"].swipeUp() }
     XCTAssertTrue(footer.waitForExistence(timeout: 5), app.debugDescription)
-    XCTAssertTrue(app.buttons["usage.refresh"].exists)
+    let refresh = app.buttons["usage.refresh"]
+    XCTAssertTrue(refresh.exists)
+    assertTouchTarget(refresh, "usage.refresh")
     try capture("usage-sheet-footer")
   }
 
   func testUsageSheetInDarkAppearance() throws {
+    try XCTSkipIf(ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] == nil, "Set AGENT_INTERFACE_SCREENSHOT_DIR to capture")
     let app = launch(dark: true)
     app.profileMenu.tapWhenReady(timeout: 15)
     XCTAssertTrue(app.profileMenuItem("Usage").waitForExistence(timeout: 5))

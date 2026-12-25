@@ -129,7 +129,7 @@ struct AppleDeviceConnectionsView: View {
           Button("Add to \(botName)'s draft…") { confirmShare = true }.disabled(!store.connected || !store.supports(.uploads) || botId.isEmpty)
         }
       }
-      if let error { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) } }
+      if let error { Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.danger) } }
       if let notice { Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(Palette.accent) } }
     }.householdListBackground().navigationTitle("Calendar & Reminders").navigationBarTitleDisplayMode(.inline).disabled(busy)
       .onAppear {

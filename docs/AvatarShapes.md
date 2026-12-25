@@ -56,7 +56,7 @@ shapes omit `radius` and use the blob's 42-unit sphere. Override `radius` or `ha
 ## Morphing between shapes
 
 On iOS, changing shape morphs the body over 280 ms: `AvatarGeometry.points` in
-`ios/AgentInterface/AvatarView.swift` resamples the outer contour into 72 evenly spaced points
+`ios/AgentInterface/AvatarGeometry.swift` resamples the outer contour into 72 evenly spaced points
 ordered clockwise from the top so outlines do not invert mid-morph. Holes (such as a mug's
 handle) are not sampled and appear once the morph finishes. On web, `src/components/Avatar.tsx`
 draws the shape's outline path directly.
@@ -83,5 +83,4 @@ color, eyes, accessory, and eye tuning without a data migration. A mascot become
 storage on its next write.
 
 `PUT /bots/:id/avatar` accepts only those 18 legacy families when the rest of the payload is
-valid and rejects unknown families; readers fall back to `blob`. Only the six shapes in the
-Seasonal group trigger seasonal chrome outside calendar windows.
+valid and rejects unknown families; readers fall back to `blob`.

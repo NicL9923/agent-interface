@@ -94,6 +94,11 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
   const [offline, setOffline] = useState(() => navigator.onLine === false);
   const [checkingConnection, setCheckingConnection] = useState(false);
   const bootstrapRequest = useRef<Promise<Bootstrap | null> | null>(null);
+  const followUp = useRef<{
+    epoch: number;
+    promise: Promise<Bootstrap | null>;
+    resolve: (value: Bootstrap | null) => void;
+  } | null>(null);
   const lastBootstrap = useRef<Bootstrap | null>(null);
   /** The account this generation drew, set as an answer is applied, before it renders. */
   const drawn = useRef<string | undefined>(undefined);
@@ -126,91 +131,138 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
     authRef.current = auth;
   });
 
+  const cancelFollowUp = useCallback(() => {
+    const pending = followUp.current;
+    if (!pending) return;
+    followUp.current = null;
+    pending.resolve(null);
+  }, []);
+
   const refresh = useCallback((): Promise<Bootstrap | null> => {
-    if (bootstrapRequest.current) return bootstrapRequest.current;
-    const epoch = accountEpoch.current;
-    const marked = preferencesQueue.mark();
-    const request = (async () => {
-      try {
-        const next = await apiRequest("GET /bootstrap", { query: { roster: "lean" } });
-        if (epoch !== accountEpoch.current) return null;
-        if (!accountNamed(next.user.id, drawn.current)) return null;
-        drawn.current = next.user.id;
-        settleLinkedChat(next.user.id);
-        const answered = Date.now();
-        const well = next.connection.connected && !staleRoster(next);
-        staleSince.current = staleRoster(next) ? (staleSince.current ?? answered) : undefined;
-        const carry = answered - (staleSince.current ?? answered) < ROSTER_CARRY_MS;
-        lastSuccess.current = well ? answered : 0;
-        if (!initialDestination.current) {
-          initialDestination.current = true;
-          handlers.current.onFirstBootstrap(next);
-        }
-        setCsrf(next.csrfToken ?? "");
-        if (knowsRoster(next))
-          rememberChats(
-            next.user.id,
-            next.bots.map((bot) => bot.id),
+    const run = (): Promise<Bootstrap | null> => {
+      if (bootstrapRequest.current) return bootstrapRequest.current;
+      const epoch = accountEpoch.current;
+      const marked = preferencesQueue.mark();
+      let request!: Promise<Bootstrap | null>;
+      request = (async () => {
+        let dropFollowUp = false;
+        try {
+          const next = await apiRequest("GET /bootstrap", { query: { roster: "lean" } });
+          if (epoch !== accountEpoch.current || !accountNamed(next.user.id, drawn.current)) {
+            dropFollowUp = true;
+            return null;
+          }
+          drawn.current = next.user.id;
+          settleLinkedChat(next.user.id);
+          const answered = Date.now();
+          const well = next.connection.connected && !staleRoster(next);
+          staleSince.current = staleRoster(next) ? (staleSince.current ?? answered) : undefined;
+          const carry = answered - (staleSince.current ?? answered) < ROSTER_CARRY_MS;
+          lastSuccess.current = well ? answered : 0;
+          if (!initialDestination.current) {
+            initialDestination.current = true;
+            handlers.current.onFirstBootstrap(next);
+          }
+          setCsrf(next.csrfToken ?? "");
+          if (knowsRoster(next))
+            rememberChats(
+              next.user.id,
+              next.bots.map((bot) => bot.id),
+            );
+          const stalePreferences = !preferencesQueue.fresh(marked);
+          const unchanged = lastBootstrap.current === next && carried.current === carry;
+          lastBootstrap.current = stalePreferences ? null : next;
+          carried.current = carry;
+          setBoot((previous) =>
+            unchanged && previous
+              ? previous
+              : {
+                  ...next,
+                  bots: rosterFrom(next, previous, carry),
+                  preferences:
+                    stalePreferences && previous?.user.id === next.user.id
+                      ? previous.preferences
+                      : next.preferences,
+                },
           );
-        const stalePreferences = !preferencesQueue.fresh(marked);
-        const unchanged = lastBootstrap.current === next && carried.current === carry;
-        lastBootstrap.current = stalePreferences ? null : next;
-        carried.current = carry;
-        setBoot((previous) =>
-          unchanged && previous
-            ? previous
-            : {
-                ...next,
-                bots: rosterFrom(next, previous, carry),
-                preferences:
-                  stalePreferences && previous?.user.id === next.user.id
-                    ? previous.preferences
-                    : next.preferences,
-              },
-        );
-        setAuth(false);
-        setAppUnavailable(false);
-        setDisconnected(!next.connection.connected);
-        if (next.connection.connected) setEverConnected(true);
-        if (well) {
-          misses.current = 0;
-          clearTimeout(retryTimer.current);
-        } else retryLater.current();
-        const open = botIdRef.current;
-        if (knowsRoster(next) && open && !next.bots.some((bot) => bot.id === open))
-          handlers.current.onBotGone(open);
-        setBotId((previous) => {
-          if (!knowsRoster(next)) return previous;
-          if (next.bots.some((bot) => bot.id === previous)) return previous;
-          return (
-            next.bots.find((bot) => bot.id === next.preferences.defaultBotId)?.id ||
-            next.bots[0]?.id ||
-            ""
-          );
-        });
-        return next;
-      } catch (e) {
-        if (epoch !== accountEpoch.current || e instanceof AccountChanged) return null;
-        if (e instanceof ApiError && e.status === 401) {
-          if (accountRefused(drawn.current !== undefined)) return null;
-          setAuth(true);
-          setBoot(null);
-          setCsrf("");
-        } else {
-          lastSuccess.current = 0;
-          setDisconnected(true);
-          setAppUnavailable(true);
-          retryLater.current();
+          setAuth(false);
+          setAppUnavailable(false);
+          setDisconnected(!next.connection.connected);
+          if (next.connection.connected) setEverConnected(true);
+          if (well) {
+            misses.current = 0;
+            clearTimeout(retryTimer.current);
+          } else if (!followUp.current) retryLater.current();
+          const open = botIdRef.current;
+          if (knowsRoster(next) && open && !next.bots.some((bot) => bot.id === open))
+            handlers.current.onBotGone(open);
+          setBotId((previous) => {
+            if (!knowsRoster(next)) return previous;
+            if (next.bots.some((bot) => bot.id === previous)) return previous;
+            return (
+              next.bots.find((bot) => bot.id === next.preferences.defaultBotId)?.id ||
+              next.bots[0]?.id ||
+              ""
+            );
+          });
+          return next;
+        } catch (e) {
+          if (epoch !== accountEpoch.current || e instanceof AccountChanged) {
+            dropFollowUp = true;
+            return null;
+          }
+          if (e instanceof ApiError && e.status === 401) {
+            dropFollowUp = true;
+            if (accountRefused(drawn.current !== undefined)) return null;
+            setAuth(true);
+            setBoot(null);
+            setCsrf("");
+          } else {
+            lastSuccess.current = 0;
+            setDisconnected(true);
+            setAppUnavailable(true);
+            if (!followUp.current) retryLater.current();
+          }
+          return null;
+        } finally {
+          if (bootstrapRequest.current === request) bootstrapRequest.current = null;
+          const pending = followUp.current;
+          if (pending) {
+            followUp.current = null;
+            if (
+              dropFollowUp ||
+              !mounted.current ||
+              epoch !== accountEpoch.current ||
+              pending.epoch !== accountEpoch.current
+            ) {
+              pending.resolve(null);
+            } else {
+              void run().then(pending.resolve);
+            }
+          }
         }
-        return null;
-      }
-    })();
-    bootstrapRequest.current = request;
-    void request.finally(() => {
-      if (bootstrapRequest.current === request) bootstrapRequest.current = null;
-    });
-    return request;
+      })();
+      bootstrapRequest.current = request;
+      return request;
+    };
+    return run();
   }, [preferencesQueue]);
+
+  const refreshAfterChange = useCallback((): Promise<Bootstrap | null> => {
+    if (!mounted.current) return Promise.resolve(null);
+    if (!bootstrapRequest.current) return refresh();
+    const epoch = accountEpoch.current;
+    if (followUp.current) {
+      if (followUp.current.epoch === epoch) return followUp.current.promise;
+      cancelFollowUp();
+    }
+    let resolve!: (value: Bootstrap | null) => void;
+    const promise = new Promise<Bootstrap | null>((res) => {
+      resolve = res;
+    });
+    followUp.current = { epoch, promise, resolve };
+    return promise;
+  }, [cancelFollowUp, refresh]);
 
   useInsertionEffect(() => {
     retryLater.current = () => {
@@ -271,6 +323,7 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
     document.addEventListener("visibilitychange", returned);
     return () => {
       mounted.current = false;
+      cancelFollowUp();
       clearInterval(id);
       clearTimeout(retryTimer.current);
       window.removeEventListener("online", online);
@@ -278,7 +331,7 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
       window.removeEventListener("focus", returned);
       document.removeEventListener("visibilitychange", returned);
     };
-  }, [refresh, start]);
+  }, [cancelFollowUp, refresh, start]);
 
   useEffect(() => {
     if (!boot?.user.id || auth) return;
@@ -286,7 +339,7 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
       path: "/events",
       onChange: () => {
         groupsChanged();
-        void refresh();
+        void refreshAfterChange();
       },
       named: {
         groups: () => {
@@ -305,7 +358,7 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
       },
     });
     return () => stream.close();
-  }, [boot?.user.id, auth, refresh]);
+  }, [boot?.user.id, auth, refresh, refreshAfterChange]);
 
   const applyPreferences = (value: Preferences) => preferencesQueue.confirm(value);
   const editPreferences = (
@@ -326,6 +379,7 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
     checkingConnection,
     identityEpoch: accountEpoch,
     refresh,
+    refreshAfterChange,
     reconnect,
     editPreferences,
     applyPreferences,

@@ -1099,7 +1099,7 @@ function ParsedReply({
     [streaming, props.text],
   );
   const parsed = useParsedBlocks(blocks ?? [props.text], props, streaming);
-  return <ReplyPieces parsed={parsed} keyed={!!blocks} bubbles={bubbles} />;
+  return <ReplyPieces parsed={parsed} bubbles={bubbles} />;
 }
 
 // Memoized because the composer re-renders the app on every keystroke, and
@@ -1168,7 +1168,7 @@ const fullWidthBlock = (block: Block) =>
  * A piece is prose, and reads in a bubble, when it is a paragraph, list, quote or heading. A paragraph of
  * images alone is media, and a list or quote that holds code, a table, media or a rule anywhere inside is
  * one full-width block, as Classic shows it, so code is never squeezed into a bubble.
- * docs/native-api.md#chat-style states the rule for the app.
+ * docs/native-api.md#preferences-chat-style-and-main-assistant states the rule for the app.
  */
 function pieceKind(block: Block, tag: string): PieceKind {
   if (!proseTags.has(tag)) return "block";
@@ -1217,7 +1217,9 @@ export function parseBlock(
     if (index) pieces.push({ key: `space-${index}`, tag: undefined, kind: "space", node: "\n" });
     const tag = blockTag(block);
     const key = `${tag}-${index}`;
-    pieces.push({ key, tag, kind: pieceKind(block, tag), node: blockNode(block, key, context) });
+    // ReplyPieces wraps each top-level piece in a Fragment keyed by reply-wide position, so the
+    // inner node uses a block-local key independent of how the reply was split.
+    pieces.push({ key, tag, kind: pieceKind(block, tag), node: blockNode(block, tag, context) });
   });
   return pieces;
 }
@@ -1270,23 +1272,19 @@ function useParsedBlocks(
 }
 
 /**
- * A reply's pieces in order, flat or with its prose in bubbles. Each piece is keyed by its block and
- * its own key, and a bubble by its first piece, so neither changes while the reply grows below it.
+ * A reply's pieces in order, flat or with its prose in bubbles. Each piece is keyed by its tag and
+ * reply-wide index, and a bubble by its first piece, so neither remounts when streaming switches
+ * between split blocks and a whole-reply parse.
  */
-function ReplyPieces({
-  parsed,
-  keyed,
-  bubbles,
-}: {
-  parsed: Parsed[];
-  /** Keys pieces by their block's place; false for a reply parsed whole. */
-  keyed: boolean;
-  bubbles: boolean;
-}) {
-  const pieces = parsed.flatMap(({ pieces }, block) =>
+function ReplyPieces({ parsed, bubbles }: { parsed: Parsed[]; bubbles: boolean }) {
+  let elementIndex = 0;
+  const pieces = parsed.flatMap(({ pieces }) =>
     pieces.map((piece) => ({
       ...piece,
-      key: `${keyed ? block : "whole"}/${piece.key}`,
+      key:
+        piece.kind === "space"
+          ? `space-${elementIndex}`
+          : `${piece.tag ?? "piece"}-${elementIndex++}`,
     })),
   );
   const shown = (piece: (typeof pieces)[number]) => (

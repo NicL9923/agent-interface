@@ -1006,3 +1006,75 @@ it("refuses new terminal attachments with 1013 once a member reaches the active 
   expect(terminals.children).toHaveLength(8);
   for (const item of sockets) item.ws.close();
 });
+
+it("evicts the oldest non-connected computer viewer past the per-user cap", async () => {
+  const app = Fastify();
+  const store = new Store(":memory:");
+  app.setErrorHandler(errorHandler({ production: true }));
+  const config = loadConfig({
+    NODE_ENV: "production",
+    APP_ORIGIN: origin,
+    GOOGLE_CLIENT_ID: "fixture",
+    HOUSEHOLD_EMAILS: "one@example.invalid",
+  });
+  let seq = 0;
+  const viewerId = (n: number) => `fixture-viewer-${String(n).padStart(4, "0")}`;
+  const computerRequest = vi.fn<NonNullable<Runtime["computerRequest"]>>(async (input) =>
+    input.action === "observe"
+      ? {
+          ticket: `ticket-${++seq}`,
+          path: "/api/display/ws",
+          viewerId: viewerId(seq),
+        }
+      : {
+          available: true,
+          running: true,
+          browserReady: true,
+          label: "Household computer",
+          control: { kind: "idle" },
+          terminal: { available: false, target: "" },
+        },
+  );
+  const runtime = fakeRuntime({
+    computerRequest,
+    connectComputerDisplay: () => {
+      throw new Error("unused in REST test");
+    },
+  });
+  await app.register(cookie);
+  await app.register(websocket);
+  await installAuth(app, store, config);
+  await installComputerRoutes(app, config, store, runtime);
+  cleanups.push(async () => {
+    await app.close();
+    store.close();
+  });
+
+  const headers = signIn(store, origin, "one", { csrf: "csrf-1", confirmed: true });
+  for (let i = 0; i < 65; i++) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/computer/desktop",
+      headers,
+      payload: {},
+    });
+    expect(res.statusCode).toBe(200);
+  }
+
+  // viewer-1 was evicted when viewer-65 was recorded; viewer-65 is still retained.
+  const evicted = await app.inject({
+    method: "POST",
+    url: "/api/computer/control",
+    headers,
+    payload: { action: "take", viewerId: viewerId(1) },
+  });
+  expect(evicted.statusCode).toBe(403);
+
+  const retained = await app.inject({
+    method: "POST",
+    url: "/api/computer/control",
+    headers,
+    payload: { action: "take", viewerId: viewerId(65) },
+  });
+  expect(retained.statusCode).toBe(200);
+});

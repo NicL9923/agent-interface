@@ -742,7 +742,7 @@ describe("a streamed reply once saved", () => {
     expect(await streamedThenSaved(text)).toBe(await openedFresh(text));
   });
 
-  it("shows the two inputs this round found in blocks as the whole parse does", async () => {
+  it("shows link definitions and no-break-space lines while streaming as the whole parse does", async () => {
     for (const text of reported.slice(0, 2))
       expect(await renderAs(createElement(StreamingMarkdown, { text }))).toBe(
         await openedFresh(text),
@@ -1112,21 +1112,9 @@ describe("streaming placeholders, code block upgrades, breaks, and first-party i
     );
     expect(container.querySelector(".markdown-code-toggle")).toBeNull();
     expect(container.querySelector(".markdown-code-body.is-collapsed")).toBeNull();
-    vi.useRealTimers();
   });
 
   it("renders first-party /api/files/ Markdown images as thumbnails opening an in-app lightbox", async () => {
-    for (const [name, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const) {
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value(this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
-    }
     await render(
       "![Pasture photo](/api/files/pasture-1) and ![External](https://cdn.example.test/a.png)",
     );
@@ -1276,4 +1264,49 @@ describe("a reply that is still streaming", () => {
       await html(createElement(MessageMarkdown, { text: closed })),
     );
   });
+
+  it.each([false, true])(
+    "keeps earlier paragraph and expanded code nodes across reference definitions, HTML lines, and stream end (bubbles=%s)",
+    async (bubbles) => {
+      const longCode = Array.from({ length: 28 }, (_, i) => `const line${i} = ${i};`).join("\n");
+      const base = `See [the guide][ref].\n\n\`\`\`ts\n${longCode}\n\`\`\`\n\nNext paragraph.`;
+      const show = (text: string, live: boolean) =>
+        act(async () => root.render(createElement(ReplyMarkdown, { text, live, bubbles })));
+
+      await show(base, true);
+      const firstParagraph = container.querySelector("p")!;
+      const firstPre = container.querySelector("pre")!;
+      const expandButton = container.querySelector<HTMLButtonElement>(".markdown-code-toggle")!;
+      expect(expandButton.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => expandButton.click());
+      expect(expandButton.getAttribute("aria-expanded")).toBe("true");
+
+      // A reference definition forces whole-reply parsing.
+      const withRef = `${base}\n\n[ref]: https://example.test`;
+      await show(withRef, true);
+      expect(container.querySelector("p")).toBe(firstParagraph);
+      expect(container.querySelector("pre")).toBe(firstPre);
+      expect(container.querySelector(".markdown-code-toggle")?.getAttribute("aria-expanded")).toBe(
+        "true",
+      );
+      expect(firstParagraph.querySelector("a")?.getAttribute("href")).toBe("https://example.test");
+
+      // An HTML block line also triggers whole-reply parsing.
+      const withHtml = `${base}\n\n<div>note</div>\n\nTail.`;
+      await show(withHtml, true);
+      expect(container.querySelector("p")).toBe(firstParagraph);
+      expect(container.querySelector("pre")).toBe(firstPre);
+      expect(container.querySelector(".markdown-code-toggle")?.getAttribute("aria-expanded")).toBe(
+        "true",
+      );
+
+      // Ending the stream keeps the same elements and expanded state.
+      await show(withRef, false);
+      expect(container.querySelector("p")).toBe(firstParagraph);
+      expect(container.querySelector("pre")).toBe(firstPre);
+      expect(container.querySelector(".markdown-code-toggle")?.getAttribute("aria-expanded")).toBe(
+        "true",
+      );
+    },
+  );
 });

@@ -9,7 +9,7 @@ import type { UsageWindow } from "../shared/account-usage.js";
 import { childEnv, type ChildEnv } from "./child-env.js";
 import { execFileAsync, spawn } from "./child-process.js";
 import { defaultAntigravityProfileDir } from "./harness/antigravity-driver.js";
-import { createClaudeJsonlFramer } from "./harness/claude-driver.js";
+import { createJsonlFramer } from "./harness/jsonl-framer.js";
 import { resolveLinuxCaBundlePath } from "./harness/driver.js";
 import { getAntigravityQuotaHit } from "./harness/antigravity-outcome.js";
 import { openJsonRpcStdio } from "./harness/json-rpc-stdio.js";
@@ -98,16 +98,10 @@ function isoFromEpochSeconds(value: unknown): string | null {
   return new Date(value * 1000).toISOString();
 }
 
-function isoFromString(value: unknown): string | null {
+function isoFromString(value: unknown, requirePositive = false): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
-}
-
-function isoFromAntigravityResetTime(value: unknown): string | null {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const parsed = Date.parse(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  if (!Number.isFinite(parsed) || (requirePositive && parsed <= 0)) return null;
   return new Date(parsed).toISOString();
 }
 
@@ -398,7 +392,7 @@ export function parseAntigravityUsageOutput(stdout: string): ProviderUsageProbeR
       windows.push({
         label: `${groupName} · ${windowLabel}`,
         usedPercent: clampPercent((1 - bucket.remaining_fraction) * 100),
-        resetsAt: isoFromAntigravityResetTime(bucket.reset_time),
+        resetsAt: isoFromString(bucket.reset_time, true),
         detail: null,
         scope: "account",
       });
@@ -462,7 +456,7 @@ async function probeClaudeUsage(
     const usageId = `usage-${randomUUID()}`;
     let plan: string | null = null;
     const decoder = new StringDecoder("utf8");
-    const frame = createClaudeJsonlFramer();
+    const frame = createJsonlFramer();
 
     child.stdin.on("error", () => undefined);
 

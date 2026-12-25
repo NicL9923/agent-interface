@@ -26,9 +26,8 @@ vi.mock("../src/client-api", async (original) =>
 const h = createBotSettingsHarness();
 
 describe("sections", () => {
-  beforeEach(() => h.open());
-
-  it("offers five sections and opens on Profile", () => {
+  it("offers five sections and opens on Profile", async () => {
+    await h.open({ initialTab: undefined });
     const nav = h.container.querySelector('[aria-label="Settings sections"]')!;
     expect(Array.from(nav.querySelectorAll("button")).map((item) => item.textContent)).toEqual([
       "Profile",
@@ -45,6 +44,7 @@ describe("sections", () => {
   });
 
   it("disables Save changes until something changes", async () => {
+    await h.open();
     expect(h.saveButton().disabled).toBe(true);
     await click("Save changes");
     expect(write).not.toHaveBeenCalled();
@@ -54,8 +54,6 @@ describe("sections", () => {
 });
 
 describe("skills in Behavior", () => {
-  beforeEach(() => h.open());
-
   const row = (name: string) =>
     Array.from(
       h.container.querySelectorAll<HTMLElement>(
@@ -72,7 +70,7 @@ describe("skills in Behavior", () => {
       }),
     );
     h.serveWrite("PUT /bots/shared/skills");
-    await click("Behavior");
+    await h.open();
     expect(h.container.textContent).toContain("Loading skills");
     expect(h.container.textContent).not.toContain("No skills were reported");
     await act(async () =>
@@ -86,7 +84,7 @@ describe("skills in Behavior", () => {
 
   it("explains a failed read and allows an explicit retry", async () => {
     h.serve("/bots/shared/skills", () => Promise.reject(new Error("Gateway unavailable")));
-    await click("Behavior");
+    await h.open();
     expect(h.container.textContent).toContain("Gateway unavailable");
     h.serve("/bots/shared/skills", []);
     await click("Retry loading skills");
@@ -96,7 +94,6 @@ describe("skills in Behavior", () => {
 });
 
 it("keeps required skills enabled when the server reports them disabled", async () => {
-  await h.open();
   h.serve("/bots/shared/skills", [
     {
       id: "required",
@@ -108,7 +105,7 @@ it("keeps required skills enabled when the server reports them disabled", async 
     { id: "optional", name: "optional", description: "Profile skill", enabled: false },
   ]);
   h.serveWrite("PUT /bots/shared/skills");
-  await click("Behavior");
+  await h.open();
   const required = h.checkbox("required");
   expect(required.checked).toBe(true);
   expect(required.disabled).toBe(true);
@@ -123,9 +120,8 @@ it("keeps required skills enabled when the server reports them disabled", async 
 });
 
 describe("one Save changes", () => {
-  beforeEach(() => h.open());
-
   it("saves each changed part in order and, after a failure, sends only what is still unsaved", async () => {
+    await h.open({ initialTab: "profile" });
     h.serve("/bots/shared/skills", [
       { id: "web", name: "Web search", description: "", enabled: true },
     ]);
@@ -154,29 +150,27 @@ describe("one Save changes", () => {
   });
 
   it("shows saving and saved on the button itself, then resets", async () => {
+    await h.open();
     await h.editInstructions();
     vi.useFakeTimers();
-    try {
-      let finish!: () => void;
-      vi.mocked(write).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = () => resolve({});
-          }),
-      );
-      await act(async () => h.saveButton().click());
-      expect(h.saveButton().textContent).toBe("Saving…");
-      expect(h.saveButton().disabled).toBe(true);
-      await act(async () => finish());
-      expect(h.saveButton().textContent).toBe("Saved");
-      await act(async () => vi.advanceTimersByTimeAsync(2600));
-      expect(h.saveButton().textContent).toBe("Save changes");
-    } finally {
-      vi.useRealTimers();
-    }
+    let finish!: () => void;
+    vi.mocked(write).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({});
+        }),
+    );
+    await act(async () => h.saveButton().click());
+    expect(h.saveButton().textContent).toBe("Saving…");
+    expect(h.saveButton().disabled).toBe(true);
+    await act(async () => finish());
+    expect(h.saveButton().textContent).toBe("Saved");
+    await act(async () => vi.advanceTimersByTimeAsync(2600));
+    expect(h.saveButton().textContent).toBe("Save changes");
   });
 
   it("appears on other sections only while changes are unsaved", async () => {
+    await h.open();
     await click("Automation");
     expect(h.saveButton()).toBeNull();
     await h.editInstructions();
@@ -186,7 +180,7 @@ describe("one Save changes", () => {
 });
 
 it("refuses to save an empty name from any section and takes you to it", async () => {
-  await h.open();
+  await h.open({ initialTab: "profile" });
   await typeInto(h.container.querySelector<HTMLInputElement>("#assistant-name")!, "  ");
   await h.editInstructions();
   await click("Save changes");
@@ -285,8 +279,6 @@ describe("harness", () => {
 });
 
 describe("skill reading in Behavior", () => {
-  beforeEach(() => h.open());
-
   const learningOverview = () => ({
     settings: {
       autoApply: false,
@@ -317,7 +309,7 @@ describe("skill reading in Behavior", () => {
       { id: "plain", name: "plain", description: "", enabled: true },
     ]);
     h.serve("/bots/shared/learning", learningOverview());
-    await click("Behavior");
+    await h.open();
     const rowFor = (name: string) =>
       Array.from(h.container.querySelectorAll(".capability-row")).find(
         (row) => row.querySelector("strong")?.textContent === name,
@@ -511,9 +503,6 @@ describe("routines in Automation", () => {
     await h.open();
     await click("Automation");
     vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
     vi.mocked(write).mockResolvedValueOnce({
       ...preview,
       schedule: "0 16 * * 0",
@@ -787,15 +776,13 @@ describe("routines in Automation", () => {
       { ...routine, id: "r1", name: "Morning", roomIds: ["team"] },
       { ...routine, id: "r2", name: "Evening" },
     ]);
-    h.serveWrite("PUT /routines/r1");
+    h.serveWrite("PATCH /routines/r1/state", { ok: true });
     await click("Automation");
     const [first, second] = h.container.querySelectorAll(".routine-card");
     expect(first.textContent).toContain("Posts inWeekend plans");
-    // Pausing never touches where a routine posts.
+    // Pausing patches only enabled state and never sends a stale whole routine or room list.
     await click("Pause", first);
-    expect(
-      (vi.mocked(write).mock.calls.at(-1)![1] as { roomIds?: string[] }).roomIds,
-    ).toBeUndefined();
+    expect(write).toHaveBeenLastCalledWith("/routines/r1/state", { enabled: false }, "PATCH");
     const editor = h.container.querySelector(".routine-manager > form")!;
     const rooms = () =>
       Array.from(editor.querySelectorAll("fieldset")).find(
@@ -833,5 +820,144 @@ describe("routines in Automation", () => {
     expect(
       (vi.mocked(write).mock.calls.at(-1)![1] as { roomIds?: string[] }).roomIds,
     ).toBeUndefined();
+  });
+
+  it("asks before discarding unsaved routine edits on section change and close, while clean forms and recipes never ask", async () => {
+    await h.open();
+    h.serve("/routines", [morning]);
+    h.serve("/bots/shared/memory", {
+      botId: "shared",
+      profile: "shared",
+      scope: "profile",
+      owner: "WildBots",
+      notice: "",
+      documents: [],
+    });
+    await click("Automation");
+    const editor = () => h.container.querySelector<HTMLFormElement>(".routine-manager > form")!;
+    const instructions = () => editor().querySelector<HTMLTextAreaElement>("textarea")!;
+
+    // Opening a recipe and previewing a schedule do not count as unsaved edits.
+    await act(async () => h.container.querySelector<HTMLButtonElement>(".routine-preset")!.click());
+    vi.mocked(write).mockResolvedValueOnce({ ...preview, schedule: "0 8 * * 6" });
+    await click("Preview schedule", editor());
+    await click("Profile");
+    expect(h.container.textContent).not.toContain("Leave routines without saving?");
+    expect(h.container.querySelector(".routine-manager")).toBeNull();
+
+    // Typing instructions marks the form dirty for both Close and section changes.
+    await click("Automation");
+    await typeInto(instructions(), "Check the water troughs");
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[aria-label="Close assistant settings"]')!
+        .click(),
+    );
+    expect(h.onClose).not.toHaveBeenCalled();
+    expect(h.container.textContent).toContain("Discard your unsaved changes?");
+    await click("Keep editing");
+    expect(instructions().value).toBe("Check the water troughs");
+
+    await click("Memory & learning");
+    expect(h.container.textContent).toContain("Leave routines without saving?");
+    await click("Keep editing");
+    expect(instructions().value).toBe("Check the water troughs");
+
+    await click("Memory & learning");
+    await click("Discard edits and leave");
+    expect(h.container.querySelector(".routine-manager")).toBeNull();
+    expect(h.onClose).not.toHaveBeenCalled();
+
+    // Returning to Automation starts clean, so closing no longer asks.
+    await click("Automation");
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[aria-label="Close assistant settings"]')!
+        .click(),
+    );
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks before a recipe or another Edit replaces unsaved routine edits, and clears dirty on save", async () => {
+    await h.open();
+    const evening = { ...morning, id: "r2", name: "Evening", prompt: "Lock the barn" };
+    h.serve("/routines", [morning, evening]);
+    await click("Automation");
+    const cards = () => h.container.querySelectorAll(".routine-card");
+    const editor = () => h.container.querySelector<HTMLFormElement>(".routine-manager > form")!;
+    const instructions = () => editor().querySelector<HTMLTextAreaElement>("textarea")!;
+
+    await click("Edit", cards()[0]);
+    await typeInto(instructions(), "Check the south fence");
+
+    // Recipe asks first and keeps text until confirmed.
+    await act(async () => h.container.querySelector<HTMLButtonElement>(".routine-preset")!.click());
+    expect(h.container.textContent).toContain("Discard routine edits?");
+    await click("Keep editing");
+    expect(instructions().value).toBe("Check the south fence");
+
+    // Edit on another routine asks first and keeps text until confirmed.
+    await click("Edit", cards()[1]);
+    expect(h.container.textContent).toContain("Discard routine edits?");
+    await click("Keep editing");
+    expect(instructions().value).toBe("Check the south fence");
+
+    await click("Edit", cards()[1]);
+    await click("Discard edits");
+    expect(instructions().value).toBe("Lock the barn");
+
+    // Replacing with a recipe after confirming loads the recipe cleanly.
+    await typeInto(instructions(), "Lock the barn and shed");
+    await act(async () => h.container.querySelector<HTMLButtonElement>(".routine-preset")!.click());
+    await click("Discard edits");
+    expect(editor().querySelector<HTMLInputElement>("input")!.value).toBe("Ranch upkeep check");
+
+    // Saving a dirty routine clears the dirty flag before moving focus, so closing never asks.
+    await click("Edit", cards()[0]);
+    await typeInto(instructions(), "Updated gate check");
+    vi.mocked(write).mockResolvedValueOnce(preview);
+    await click("Preview schedule", editor());
+    vi.mocked(write).mockResolvedValueOnce({});
+    await click("Save routine", editor());
+    expect(document.activeElement?.textContent).toBe("Edit");
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[aria-label="Close assistant settings"]')!
+        .click(),
+    );
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets the editor when deleting the routine being edited and keeps edits when deleting another", async () => {
+    await h.open();
+    const evening = { ...morning, id: "r2", name: "Evening", prompt: "Lock the barn" };
+    h.serve("/routines", [morning, evening]);
+    h.serveWrite("DELETE /routines/r2", { ok: true });
+    h.serveWrite("DELETE /routines/r1", { ok: true });
+    await click("Automation");
+    const cards = () => h.container.querySelectorAll(".routine-card");
+    const editor = () => h.container.querySelector<HTMLFormElement>(".routine-manager > form")!;
+    const instructions = () => editor().querySelector<HTMLTextAreaElement>("textarea")!;
+
+    await click("Edit", cards()[0]);
+    await typeInto(instructions(), "Unfinished morning edit");
+
+    // Deleting a different routine keeps the editor's unsaved work intact.
+    await click("Delete", cards()[1]);
+    await click("Confirm delete", cards()[1]);
+    expect(editor().querySelector("h3")?.textContent).toBe("Edit routine");
+    expect(instructions().value).toBe("Unfinished morning edit");
+
+    // Deleting the routine currently in the editor resets it and clears dirty state.
+    await click("Delete", cards()[0]);
+    await click("Confirm delete", cards()[0]);
+    expect(editor().querySelector("h3")?.textContent).toBe("New routine");
+    expect(instructions().value).toBe("");
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[aria-label="Close assistant settings"]')!
+        .click(),
+    );
+    expect(h.onClose).toHaveBeenCalledTimes(1);
   });
 });

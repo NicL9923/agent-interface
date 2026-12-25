@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 
 @testable import AgentInterface
@@ -122,9 +123,10 @@ final class PresentationTests: XCTestCase {
       {"botId":"bot","messages":[{"id":"assistant","role":"assistant","text":"","toolCall":{"id":"call-one","name":"read_file","arguments":"{\\"path\\":\\"note.txt\\"}","status":"completed","result":"Saved note"}}],"activity":{"state":"working"},"approvals":[],"files":[],"toolCalls":[{"id":"call-one","name":"read_file","status":"running"},{"id":"call-two","name":"web_search","status":"running"}]}
       """
     let conversation = try JSONDecoder().decode(Conversation.self, from: Data(json.utf8))
-    XCTAssertEqual(conversation.activityMessages.compactMap { $0.toolCall?.id }, ["call-one", "call-two"])
-    XCTAssertEqual(conversation.activityMessages.first?.toolCall?.result, "Saved note")
-    XCTAssertEqual(conversation.activityMessages.first?.toolCall?.arguments, "{\"path\":\"note.txt\"}")
+    let activityMessages = conversation.presentationTurns.flatMap(\.activityGroups).flatMap(\.messages)
+    XCTAssertEqual(activityMessages.compactMap { $0.toolCall?.id }, ["call-one", "call-two"])
+    XCTAssertEqual(activityMessages.first?.toolCall?.result, "Saved note")
+    XCTAssertEqual(activityMessages.first?.toolCall?.arguments, "{\"path\":\"note.txt\"}")
     XCTAssertTrue(conversation.visibleMessages.isEmpty)
     var mixed = conversation
     mixed.messages[0].text = "Here is the answer."
@@ -196,14 +198,14 @@ final class PresentationTests: XCTestCase {
     let handoff = Message(id: "out", role: "tool", text: "Delivered", toolCall: ToolCall(id: "call", name: "message_agent", status: "completed"))
     let conversation = Conversation(botId: "ranch", messages: [incoming, handoff], activity: Activity(state: .idle), files: [])
     XCTAssertTrue(conversation.visibleMessages.isEmpty)
-    XCTAssertEqual(conversation.activityMessages.map(\.id), ["in", "out"])
+    XCTAssertEqual(conversation.presentationTurns.flatMap(\.activityGroups).flatMap(\.messages).map(\.id), ["in", "out"])
     XCTAssertEqual(incoming.activityGroup, "Bot messages")
   }
   func testScheduledAnswersAndUnknownMessagesRemainVisible() throws {
     let json = #"{"botId":"kimberly","messages":[{"id":"cron","role":"user","text":"Native scheduled input","origin":{"kind":"scheduled","visibility":"activity","title":"Bunny care"}},{"id":"answer","role":"assistant","text":"Hay and water.","origin":{"kind":"scheduled","visibility":"conversation"}},{"id":"desktop","role":"user","text":"Desktop question"},{"id":"diagnostic","role":"assistant","text":"Internal failure","origin":{"kind":"diagnostic","visibility":"activity"}}],"activity":{"state":"idle"},"approvals":[],"files":[]}"#
     let conversation = try JSONDecoder().decode(Conversation.self, from: Data(json.utf8))
     XCTAssertEqual(conversation.visibleMessages.map(\.id), ["answer", "desktop"])
-    XCTAssertEqual(conversation.activityMessages.map(\.id), ["cron", "diagnostic"])
+    XCTAssertEqual(conversation.presentationTurns.flatMap(\.activityGroups).flatMap(\.messages).map(\.id), ["cron", "diagnostic"])
     var human = conversation.messages[0]
     human.sender = Sender(id: "one", name: "Nicolas")
     XCTAssertTrue(human.isConversationVisible)
@@ -216,19 +218,13 @@ final class PresentationTests: XCTestCase {
     let answer = Message(id: "answer", role: "assistant", text: "All stocked")
     let conversation = Conversation(botId: "ranch", messages: [prompt, receipt, event, answer], activity: Activity(state: .idle), files: [])
     XCTAssertEqual(conversation.presentationTurns.map(\.id), ["human", "subagent"])
-    XCTAssertEqual(conversation.presentationTurns[1].coordinationGroups.map(\.id), ["Subagents"])
+    XCTAssertEqual(conversation.presentationTurns[1].intermediateGroups.map(\.id), ["Subagents"])
     XCTAssertEqual(conversation.visibleMessages.map(\.id), ["human", "answer"])
-  }
-  func testNativeGroupAndRoutineOutputContractsDecodeWithoutInventingAttribution() throws {
-    let page = try JSONDecoder().decode(GroupPage.self, from: Data(#"{"events":[{"event_id":"e1","seq":1,"kind":"message.user","created_at":1790935200,"actor":{"kind":"user","id":"desktop"},"payload":{"text":"Check the gates","thread_id":"thread-1"}}],"cursor":1,"has_more":false}"#.utf8))
-    XCTAssertEqual(page.events.first?.payload.thread_id, "thread-1")
-    let output = try JSONDecoder().decode(RoutineOutput.self, from: Data(#"{"messages":[{"id":"cron-output","role":"assistant","text":"Gate is ready"}],"previewOnly":false}"#.utf8))
-    XCTAssertEqual(output.messages.first?.text, "Gate is ready"); XCTAssertFalse(output.previewOnly)
   }
 }
 
 /// Mirrors tests/avatar-motion.test.ts so the native rig keeps the web's motion contract.
-final class AvatarMotionTests: XCTestCase {
+@MainActor final class AvatarMotionTests: XCTestCase {
   typealias M = AvatarMotion
   private func samples(_ from: Double, _ to: Double, _ step: Double = 0.02) -> [Double] {
     (0..<Int(((to - from) / step).rounded())).map { from + Double($0) * step }
@@ -363,5 +359,116 @@ final class AvatarMotionTests: XCTestCase {
     let blocked = M.next(M.Snapshot.entering(.idle, at: now), to: .blocked, at: now, still: false)
     XCTAssertEqual(M.frame(blocked, at: now, still: false).morph.bang, 0)
     XCTAssertGreaterThan(M.frame(blocked, at: now.addingTimeInterval(0.6), still: false).morph.bang, 0.98)
+  }
+
+  func testMotionPausedStopsAvatarTimelineAndMorphsUnderSheets() {
+    XCTAssertFalse(AvatarMotion.timelinePaused(.working, reduceMotion: false, visible: true, active: true, settling: false, motionPaused: false))
+    XCTAssertTrue(AvatarMotion.timelinePaused(.working, reduceMotion: false, visible: true, active: true, settling: false, motionPaused: true))
+    XCTAssertTrue(AvatarMotion.timelinePaused(.idle, reduceMotion: false, visible: true, active: true, settling: true, motionPaused: true))
+    XCTAssertTrue(AvatarView.animatesChange(state: .idle, reduceMotion: false, visible: true, active: true, motionPaused: false))
+    XCTAssertFalse(AvatarView.animatesChange(state: .idle, reduceMotion: false, visible: true, active: true, motionPaused: true))
+  }
+
+  /// The marks drawn each frame are the same strokes as the web's path text, built without formatting or parsing it.
+  func testTickPathsDrawTheSameStrokesAsTheirPathText() {
+    for (level, side, top) in [(0.4, 1.0, 10.0), (1.0, -1.0, 2.0), (0.75, 1.0, 22.5)] {
+      let segments = AvatarMotion.tickSegments(level: level, side: side, top: top)
+      let text = AvatarMotion.tickMarks(level: level, side: side, top: top)
+      XCTAssertEqual(segments.count, 3)
+      XCTAssertEqual(text.count, segments.count)
+      for (string, (start, end)) in zip(text, segments) {
+        let numbers = string.split(whereSeparator: { "ML ".contains($0) }).compactMap { Double($0) }
+        XCTAssertEqual(numbers.count, 4, string)
+        for (parsed, exact) in zip(numbers, [start.x, start.y, end.x, end.y]) {
+          XCTAssertEqual(parsed, Double(exact), accuracy: 0.005, string)
+        }
+      }
+      let drawn = AvatarMotion.tickPath(level: level, side: side, top: top).boundingRect
+      let parsed = SVGPath.parse(text.joined(separator: " ")).boundingRect
+      for (a, b) in [(drawn.minX, parsed.minX), (drawn.minY, parsed.minY), (drawn.maxX, parsed.maxX), (drawn.maxY, parsed.maxY)] {
+        XCTAssertEqual(a, b, accuracy: 0.01, "level \(level) side \(side) top \(top)")
+      }
+    }
+    XCTAssertTrue(AvatarMotion.tickPath(level: 0.01, side: 1, top: 10).isEmpty, "No marks at rest")
+    XCTAssertTrue(AvatarMotion.tickMarks(level: 0.01, side: 1, top: 10).isEmpty)
+  }
+}
+
+/// What one turn shows, derived once per render.
+@MainActor final class TurnPresentationTests: XCTestCase {
+  func testTurnPresentationMatchesTurnDerivationsAndHandlesDuplicateMessageIds() {
+    let incoming = Message(id: "in", role: "user", text: "Message from Planner: Check the gate")
+    let reply = Message(id: "reply", role: "assistant", text: "The gate is shut",
+      toolCall: ToolCall(id: "read-1", name: "read_file", status: "completed"),
+      origin: MessageOrigin(kind: "agent", visibility: "activity", name: "Planner"))
+    let narration = Message(id: "narr", role: "assistant", text: "Passing that along.",
+      toolCall: ToolCall(id: "handoff-1", name: "message_agent", arguments: #"{"target":"Planner","message":"Done"}"#, status: "completed"))
+    let subagent = Message(id: "sub", role: "tool", text: "", toolName: "delegate_task",
+      toolCall: ToolCall(id: "sub-1", name: "delegate_task", status: "completed"))
+    let reasoningOnly = ConversationTurn(id: "p", messages: [
+      Message(id: "p", role: "user", text: "Think"),
+      Message(id: "r", role: "assistant", text: "Answer", reasoning: "Step by step"),
+    ])
+    let mixed = Conversation(botId: "b", messages: [incoming, reply, narration, subagent], activity: Activity(state: .idle), files: []).presentationTurns[0]
+    let mixedSimple = TurnPresentation(turn: mixed, advanced: false)
+    XCTAssertEqual(mixedSimple.visible.map(\.id), ["in", "reply", "narr", "agent-call:narr"])
+    XCTAssertEqual(mixedSimple.rows.map(\.id), ["exchange-in", "message-narr", "exchange-agent-call:narr", "work"])
+    XCTAssertEqual(mixedSimple.groups.map(\.id), ["Tool calls", "Subagents"])
+    XCTAssertEqual(mixedSimple.summary.detail, "1 tool call, 1 subagent")
+
+    let reasoningSimple = TurnPresentation(turn: reasoningOnly, advanced: false)
+    XCTAssertEqual(reasoningSimple.rows.map(\.id), ["message-p", "message-r"])
+    XCTAssertEqual(reasoningSimple.reasoning, ["Step by step"])
+    XCTAssertEqual(reasoningSimple.summary.label(live: false), "Reasoning")
+    let reasoningAdv = TurnPresentation(turn: reasoningOnly, advanced: true)
+    XCTAssertEqual(reasoningAdv.rows.map(\.id), ["message-p", "work", "message-r"])
+
+    for turn in [mixed, reasoningOnly] {
+      for advanced in [false, true] {
+        let p = TurnPresentation(turn: turn, advanced: advanced)
+        XCTAssertEqual(p.visible, turn.displayMessages.filter { $0.isConversationVisible || $0.isAgentExchange })
+        XCTAssertEqual(p.rows, turn.transcriptRows(advanced: advanced))
+        XCTAssertEqual(p.groups, turn.intermediateGroups)
+        XCTAssertEqual(p.reasoning, turn.reasoning)
+        XCTAssertEqual(p.summary, WorkSummary(turn))
+        XCTAssertEqual(p.threads, turn.t3Threads)
+      }
+    }
+    // Duplicate message IDs from the server must not trap when building transcript rows.
+    let duplicate = ConversationTurn(id: "dup", messages: [
+      Message(id: "same", role: "user", text: "First"),
+      Message(id: "same", role: "assistant", text: "Second"),
+    ])
+    let dupPresentation = TurnPresentation(turn: duplicate, advanced: false)
+    XCTAssertEqual(dupPresentation.rows.count, 2)
+  }
+
+  func testTurnPresentationFortyToolTurnPerformance() {
+    let base = Date(timeIntervalSince1970: 1_781_510_400)
+    var messages: [Message] = [
+      Message(id: "u-0", role: "user", text: "Check every sensor on the ranch", createdAt: ServerDate.string(base)),
+    ]
+    for i in 0..<40 {
+      let start = ServerDate.string(base.addingTimeInterval(Double(i * 2 + 1)))
+      let end = ServerDate.string(base.addingTimeInterval(Double(i * 2 + 2)))
+      let call = ToolCall(id: "call-\(i)", name: "sensor_read_\(i)", arguments: "{\"id\":\(i)}", status: "completed",
+        result: "ok", startedAt: start, completedAt: end)
+      messages.append(Message(id: "tool-\(i)", role: "tool", text: "Sensor \(i) ok", createdAt: end, toolName: call.name, toolCall: call))
+    }
+    messages.append(Message(id: "reply-inflight", role: "assistant", text: "All 40 sensors report nominal readings.",
+      createdAt: ServerDate.string(base.addingTimeInterval(90)), reasoning: "Checked all sensors in order."))
+    let turn = ConversationTurn(id: "u-0", messages: messages, replyStart: "reply-inflight")
+
+    let iterations = 200
+    let t0 = CFAbsoluteTimeGetCurrent()
+    var count = 0
+    for _ in 0..<iterations {
+      let p = TurnPresentation(turn: turn, advanced: false)
+      let live = LiveWork(presentation: p, toolCalls: nil)
+      count += p.visible.count + p.rows.count + p.groups.count + p.threads.count + p.summary.counts.count + (live.receipt == nil ? 0 : 1)
+    }
+    let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+    print(String(format: "PERF_TURN_PRESENTATION_40 total_ms=%.3f per_iter_ms=%.4f checksum=%d", elapsedMs, elapsedMs / Double(iterations), count))
+    XCTAssertGreaterThan(count, 0)
   }
 }

@@ -2,6 +2,7 @@ import type { GroupEvent, GroupLatest, GroupPage, GroupRoom } from "../shared/co
 import { cutText } from "../shared/cut-text.js";
 import { scheduledPost } from "../shared/group-activity.js";
 import { markdownPlain } from "../shared/plain-text.js";
+import { mapLimit } from "./concurrency.js";
 
 /** Events read back from a room's end to find its newest message. Driver notices in between rarely pass a handful. */
 export const LATEST_LOOKBACK = 30;
@@ -81,12 +82,7 @@ export class GroupLatestCache {
         room.latest_seq > 0 &&
         this.seen.get(room.room_id)?.seq !== room.latest_seq,
     );
-    const queue = [...stale];
-    await Promise.all(
-      Array.from({ length: Math.min(LATEST_READS_AT_ONCE, queue.length) }, async () => {
-        for (let room = queue.shift(); room; room = queue.shift()) await this.load(room);
-      }),
-    );
+    await mapLimit(stale, LATEST_READS_AT_ONCE, (room) => this.load(room));
   }
   /** The newest message known for a room, or none. */
   latest(roomId: string) {

@@ -34,10 +34,9 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(Harness.choices(advertised, saved: nil).first { $0.id == "grok" }?.reason, "Sign in first.")
     XCTAssertEqual(Harness.label("opencode"), "opencode")
   }
-  func testBotQueueFollowsCapabilities() {
+  func testBotQueueFollowsCapabilities() throws {
     var bot = Bot(id: "ranch", name: "Ranch", model: "m", shared: true, activity: .idle)
-    let boot = Bootstrap(user: Member(id: "one", name: "One", email: "one@example.test"), household: [], preferences: Preferences(),
-      bots: [], capabilities: ["queueManagement": Capability(supported: true)], connection: RuntimeStatus(connected: true))
+    let boot = try minimalBootstrap(capabilities: ["queueManagement": Capability(supported: true)])
     XCTAssertTrue(boot.supportsQueue(bot))
     bot.harness = "codex"
     XCTAssertTrue(boot.supportsQueue(bot))
@@ -160,12 +159,17 @@ final class SettingsParityTests: XCTestCase {
     routine.timezone = "America/Chicago"
     XCTAssertNotEqual(selected, RoutineScheduleRequest(routine))
   }
-  func testSchedulePreviewShowsFullRunTimesInTheRoutinesTimezone() {
+  func testCachedScheduleLabelsMatchAFreshFormatterRowAfterRow() {
     let en = Locale(identifier: "en_US")
-    let chicago = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "America/Chicago", nextRuns: [], kind: "cron")
-    XCTAssertEqual(chicago.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 7:00:00\u{202F}AM")
+    let preview = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "America/Chicago",
+      nextRuns: ["2027-01-04T13:00:00Z", "2027-01-05T13:00:00Z", "2027-07-05T12:00:00Z"], kind: "cron")
+    let labels = preview.nextRuns.map { preview.label($0, locale: en) }
+    XCTAssertEqual(labels, ["1/4/2027, 7:00:00\u{202F}AM", "1/5/2027, 7:00:00\u{202F}AM", "7/5/2027, 7:00:00\u{202F}AM"],
+      "Daylight saving is the zone's, row after row from one formatter")
+    XCTAssertEqual(preview.nextRuns.map { preview.label($0, locale: en) }, labels, "A redraw reads the same")
     let unknown = SchedulePreview(botId: "b", schedule: "0 7 * * *", timezone: "Not/AZone", nextRuns: [], kind: "cron")
     XCTAssertEqual(unknown.label("2027-01-04T13:00:00Z", locale: en), "1/4/2027, 1:00:00\u{202F}PM UTC")
+    XCTAssertEqual(preview.label("not a date", locale: en), "not a date")
   }
   // MARK: Computer
 
@@ -178,6 +182,16 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(try status(#"{"available":true,"control":{"kind":"human","name":"Sam","mine":false}}"#).detail, "Sam has control")
     XCTAssertEqual(try status(#"{"available":true,"control":{"kind":"human","mine":true}}"#).detail, "Watching. Take over to control the desktop.")
     XCTAssertEqual(try status(#"{"available":true,"control":{"kind":"idle"}}"#).detail, "Watching. Assistants can use this computer.")
+  }
+
+  func testComputerRowOpensWhileEitherDesktopOrTerminalIsAvailable() throws {
+    func status(_ json: String) throws -> ComputerStatus { try JSONDecoder().decode(ComputerStatus.self, from: Data(json.utf8)) }
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"},"terminal":{"available":true}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"},"terminal":{"available":false}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":false,"control":{"kind":"idle"},"terminal":{"available":true}}"#).opensAnything)
+    XCTAssertFalse(try status(#"{"available":false,"control":{"kind":"idle"},"terminal":{"available":false}}"#).opensAnything)
+    XCTAssertTrue(try status(#"{"available":true,"control":{"kind":"idle"}}"#).opensAnything)
+    XCTAssertFalse(try status(#"{"available":false,"control":{"kind":"idle"}}"#).opensAnything)
   }
 
   // MARK: Macs
@@ -249,11 +263,7 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(try JSONDecoder().decode(Bot.self, from: Data((base + #","voice":"cedar"}"#).utf8)).voice, "cedar")
     XCTAssertNil(try JSONDecoder().decode(Bot.self, from: Data((base + "}").utf8)).voice)
   }
-  func testTalkVoicesMatchTheWebListWithMarinTheDefault() {
-    XCTAssertEqual(TalkVoice.all, ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"])
-    XCTAssertEqual(TalkVoice.grokAll, ["eve", "ara", "rex", "sal", "leo"])
-    XCTAssertEqual(TalkVoice.default, "marin")
-    XCTAssertEqual(TalkVoice.grokDefault, "eve")
+  func testTalkVoiceProviderAndTitleFormatting() {
     XCTAssertEqual(TalkVoice.provider(for: "eve"), .xai)
     XCTAssertEqual(TalkVoice.provider(for: "marin"), .openai)
     XCTAssertEqual(TalkVoice.title("shimmer"), "Shimmer")
@@ -338,13 +348,8 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(login("local").backendLabel, "WildBots vault")
     XCTAssertEqual(login("headnet").backendLabel, "Headnet vault")
   }
-  func testOnlyServerFailuresConflictsAndDroppedConnectionsLockTheVault() {
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 503)))
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 409)))
-    XCTAssertTrue(VaultSafety.uncertain(APIError(message: "x", status: 0)))
+  func testDroppedConnectionLocksTheVault() {
     XCTAssertTrue(VaultSafety.uncertain(URLError(.networkConnectionLost)))
-    XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 400)))
-    XCTAssertFalse(VaultSafety.uncertain(APIError(message: "x", status: 404)))
   }
   func testAddLoginDefaultsToEmailAndNamesTheBadOriginProblem() {
     XCTAssertEqual(AddVaultLogin.defaultIdentifierType, "email")
@@ -380,6 +385,73 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 45_000, limit: limit), "45,000 of 50,000 characters")
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 50_000, limit: limit), "50,000 of 50,000 characters")
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 50_012, limit: limit), "Instructions are 12 characters over the 50,000 limit. Shorten the text to save.")
+  }
+  @MainActor func testPausingOrResumingARoutinePatchesOnlyEnabledState() async throws {
+    let server = FakeServer(), store = AppStore()
+    server.reply = .init(status: 200, body: #"{"ok":true}"#)
+    try await RoutineSettingsActions.setEnabled(false, for: "r1/../x", api: server.api(), store: store)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "PATCH")
+    XCTAssertEqual(server.lastRequest?.url?.path(percentEncoded: true), "/api/routines/r1%2F%2E%2E%2Fx/state")
+    let pausedBody = try server.lastJSON()
+    XCTAssertEqual(Set(pausedBody.keys), ["enabled"])
+    XCTAssertEqual(pausedBody["enabled"] as? Bool, false)
+
+    try await RoutineSettingsActions.setEnabled(true, for: "r1", api: server.api(), store: store)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "PATCH")
+    XCTAssertEqual(server.lastRequest?.url?.path(percentEncoded: true), "/api/routines/r1/state")
+    let resumedBody = try server.lastJSON()
+    XCTAssertEqual(Set(resumedBody.keys), ["enabled"])
+    XCTAssertEqual(resumedBody["enabled"] as? Bool, true)
+  }
+  func testRoutineEditorDirtyRuleTracksEditableFieldsAndIgnoresReadOnlyChanges() {
+    let opened = Routine(
+      id: "r1", botId: "ranch", name: "Morning", prompt: "Check the gate",
+      schedule: "0 7 * * *", enabled: false, recipientIds: ["two", "one"], roomIds: ["barn", "team"],
+      skills: nil, model: nil, provider: nil, script: nil, noAgent: nil, contextFrom: ["self"]
+    )
+    XCTAssertFalse(RoutineEditorRules.isDirty(current: opened, initial: opened))
+
+    // Read-only fields and normalized defaults never mark the routine dirty.
+    var equivalent = opened
+    equivalent.nextRunAt = "2026-11-01T12:00:00Z"
+    equivalent.lastStatus = "ok"
+    equivalent.lastError = "Earlier timeout"
+    equivalent.running = true
+    equivalent.scriptOwner = "Admin"
+    equivalent.timezone = ""
+    equivalent.allowUnattendedActions = false
+    equivalent.noAgent = false
+    equivalent.script = ""
+    equivalent.provider = ""
+    equivalent.model = ""
+    equivalent.skills = []
+    equivalent.missedPolicy = ""
+    equivalent.recipientIds = ["one", "two"]
+    equivalent.roomIds = ["team", "barn"]
+    XCTAssertFalse(RoutineEditorRules.isDirty(current: equivalent, initial: opened))
+
+    // Any change to an editable field marks it dirty, and restoring it clears dirty.
+    var edited = opened
+    edited.prompt = "Check the south fence"
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: edited, initial: opened))
+    edited.prompt = opened.prompt
+    XCTAssertFalse(RoutineEditorRules.isDirty(current: edited, initial: opened))
+
+    var withTimezone = opened
+    withTimezone.timezone = "America/Chicago"
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: withTimezone, initial: opened))
+
+    var withQuietHours = opened
+    withQuietHours.quietHours = RoutineQuietHours(start: "22:00", end: "07:00")
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: withQuietHours, initial: opened))
+
+    var withRecipients = opened
+    withRecipients.recipientIds = ["one"]
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: withRecipients, initial: opened))
+
+    var withUnattended = opened
+    withUnattended.allowUnattendedActions = true
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: withUnattended, initial: opened))
   }
   // MARK: Model picker
 

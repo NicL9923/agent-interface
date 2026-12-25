@@ -168,8 +168,8 @@ enum Artifacts {
     close()
     return result
   }
-  /// The chips for a loaded window, attributed exactly as the file list shows the same files, as the
-  /// web's `windowReplyArtifacts`. A window that starts after the beginning needs the file-bearing
+  /// The chips for a loaded window, attributed exactly as the file list shows the same files, matching
+  /// the web's `unknownEarlierFiles` rule. A window that starts after the beginning needs the file-bearing
   /// messages before it: until they are known it has no chips.
   static func windowReplyFiles(_ conversation: Conversation?, earlier: [EarlierFiles.Entry]?) -> [String: [Artifact]] {
     guard let conversation else { return [:] }
@@ -556,7 +556,7 @@ struct ReplyFilesView: View {
   @Environment(\.colorScheme) private var scheme
   var body: some View {
     let shown = Array(artifacts.prefix(Artifacts.replyChipLimit)), more = artifacts.count - shown.count
-    WrapLayout(spacing: 6, lineSpacing: 6) {
+    WrapLayout(spacing: 6, lineSpacing: 0) {
       ForEach(shown) { artifact in
         let kind = ArtifactKind.of(artifact.file)
         chip { open(artifact.id) } label: {
@@ -578,6 +578,7 @@ struct ReplyFilesView: View {
       // Sized to its name; a name too long for the line truncates in the middle.
       label().font(.footnote).padding(.horizontal, 11).frame(minHeight: 36)
         .background(Palette.surface(scheme), in: Capsule()).overlay(Capsule().stroke(Palette.line))
+        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain)
   }
   static func symbol(_ kind: ArtifactKind) -> String {

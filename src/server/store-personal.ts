@@ -23,6 +23,14 @@ export class PersonalRepository {
       )
       .run(id, JSON.stringify(value));
   }
+  /** Reads and saves a person's preferences in one transaction so concurrent updates keep each other's fields. */
+  updatePreferences(id: string, update: (current: Preferences) => Preferences): Preferences {
+    return this.database.transaction(() => {
+      const next = update(this.preferences(id));
+      this.savePreferences(id, next);
+      return next;
+    });
+  }
   // Drafts go through draft() and saveDraft() so every change advances the revision.
   personal(table: "read_positions", userId: string, botId: string) {
     const row = this.db
@@ -57,6 +65,20 @@ export class PersonalRepository {
         "INSERT INTO card_state VALUES(?,?,?,?,?) ON CONFLICT(user_id,bot_id,message_id,card_id) DO UPDATE SET value=excluded.value",
       )
       .run(userId, botId, messageId, cardId, JSON.stringify(value));
+  }
+  /** Reads and saves one reply card's state in a single transaction so base-diff merges stay atomic. */
+  updateCardState(
+    userId: string,
+    botId: string,
+    messageId: string,
+    cardId: string,
+    update: (current: ReplyCardState) => ReplyCardState,
+  ): ReplyCardState {
+    return this.database.transaction(() => {
+      const next = update(this.cardState(userId, botId, messageId, cardId));
+      this.saveCardState(userId, botId, messageId, cardId, next);
+      return next;
+    });
   }
   savedItems(userId: string): SavedItem[] {
     return (

@@ -1,11 +1,12 @@
+import { SECTION_LIMITS } from "../shared/limits";
 import type { Preferences } from "../shared/types";
 
 // Follow and home-section edits as pure functions over the saved preferences. Every
 // result keeps the invariant the home list relies on: a bot belongs to at most one section.
 
 export type Section = Preferences["sections"][number];
-export const sectionNameLimit = 100;
-export const sectionLimit = 30;
+export const sectionNameLimit = SECTION_LIMITS.name;
+export const sectionLimit = SECTION_LIMITS.max;
 
 /** The section a bot sits in on home, if any. */
 export function sectionOf(preferences: Preferences, botId: string): Section | undefined {
@@ -93,10 +94,10 @@ export function checkSectionName(
   return taken ? { error: `You already have a section called ${trimmed}.` } : { name: trimmed };
 }
 
-/** Adds a section at the end. With a bot, that bot moves into it. */
 /**
- * Takes the new section's ID rather than making one: an edit can run twice, once on screen and
- * once in the save queue, and both runs must name the same section.
+ * Adds a section at the end. With a bot, that bot moves into it. Takes the new section's ID rather
+ * than making one: an edit can run twice, once on screen and once in the save queue, and both runs
+ * must name the same section.
  */
 export function addSection(
   preferences: Preferences,

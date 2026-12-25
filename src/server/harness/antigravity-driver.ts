@@ -46,7 +46,7 @@ import {
   type AcpObject,
 } from "./acp-protocol.js";
 import { childEnv, type ChildEnv } from "../child-env.js";
-import { execFileAsync } from "../child-process.js";
+import { probeCliVersion } from "./cli-probe.js";
 import { createCrossUserStagingDir, otherHarnessUser } from "./process-spawn.js";
 import { runAsAccount, startPasteCodeLogin } from "./account-login.js";
 import { AcpRpcError, AcpStdio, acpRecord, deferred } from "./json-rpc-stdio.js";
@@ -103,7 +103,7 @@ const MAX_LATE_TEXT = 256 * 1024;
 /** agy keeps its own `schedule` call in progress until the wake fires. */
 const SCHEDULE_TITLES = new Set(["Run schedule", "Running schedule"]);
 const LEFT_RUNNING = "Still running in the background.";
-const MINIMUM_VERSION = [1, 5, 1] as const;
+const MINIMUM_VERSION = "1.5.1";
 const ELICITATION_METHODS = new Set([
   "elicitation/create",
   "session/elicitation",
@@ -137,6 +137,8 @@ export interface AntigravityDriverOptions {
   env?: Record<string, string>;
   probeTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** How long listing models waits for one model switch, at most 3 seconds. */
+  probeSwitchTimeoutMs?: number;
   /** Opt in to spawning sessions under another Unix user via `sudo -n -u <osUser>`. Default false. */
   allowUserSwitch?: boolean;
   promptTimeoutMs?: number;
@@ -181,22 +183,6 @@ export function extractAntigravityInlineError(text: string): string | undefined 
   if (!detail || (!INLINE_ERROR_DETAIL.test(detail) && !isQuotaOrRateLimitMessage(detail)))
     return undefined;
   return detail;
-}
-
-function parseVersion(version: string | undefined): [number, number, number] | undefined {
-  const match = /\b(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? "");
-  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
-}
-
-function compareVersions(
-  left: readonly [number, number, number],
-  right: readonly [number, number, number],
-): number {
-  for (let index = 0; index < 3; index++) {
-    const diff = left[index]! - right[index]!;
-    if (diff !== 0) return diff;
-  }
-  return 0;
 }
 
 function supportsSystemPromptAppend(initialized: AcpObject): boolean {
@@ -906,7 +892,7 @@ class AntigravitySession implements HarnessSession {
     this.state = { kind: "closed" };
     this.closedEvent = { type: "session.closed", reason, unexpected };
     this.cancelQuestions();
-    if (unexpected && this.turn) this.failTurn(this.turn, new Error(reason), false);
+    if (unexpected && this.turn) this.failTurn(this.turn, new Error(reason));
     this.emit(this.closedEvent);
     this.listeners.clear();
     const { tempDir } = this;
@@ -978,7 +964,7 @@ class AntigravitySession implements HarnessSession {
             if (this.turn !== turn || this.closing || this.closedEvent) return undefined;
             if (state.owner !== turn && this.state !== state) continue;
             // Anything before the resume request leaves the provider session as good as it was.
-            this.failTurn(turn, error, false, error instanceof Error && refusedResumes.has(error));
+            this.failTurn(turn, error, error instanceof Error && refusedResumes.has(error));
             this.finalizeClosed(acpErrorMessage(error), true);
             return undefined;
           }
@@ -1047,7 +1033,7 @@ class AntigravitySession implements HarnessSession {
         watchAntigravityPromptOutcome(this.profileDir, this.providerSessionId, this.promptOpen),
       ]);
     } catch (error) {
-      this.failTurn(turn, error, true);
+      this.failTurn(turn, error);
       return;
     }
     if (this.turn !== turn || this.closing || this.closedEvent || this.client !== client) return;
@@ -1076,7 +1062,7 @@ class AntigravitySession implements HarnessSession {
     );
     void request
       .then((response) => this.completeTurn(turn, acpRecord(response)))
-      .catch((error: unknown) => this.failTurn(turn, error, error instanceof AcpRpcError));
+      .catch((error: unknown) => this.failTurn(turn, error));
   }
 
   async answerQuestion(requestId: string, answers: Record<string, string>): Promise<void> {
@@ -1424,7 +1410,7 @@ class AntigravitySession implements HarnessSession {
         message: inlineError,
       });
     }
-    this.failTurn(turn, inlineError, true);
+    this.failTurn(turn, inlineError);
     return false;
   }
 
@@ -1436,7 +1422,7 @@ class AntigravitySession implements HarnessSession {
       });
     }
     // Resuming a broken conversation would fail every later turn too, so it must be forgotten.
-    this.failTurn(turn, outcome.message, outcome.recoverable, outcome.brokenSession);
+    this.failTurn(turn, outcome.message, outcome.brokenSession);
     // Closed before the engine can hand the next queued message to this process.
     if (outcome.brokenSession) {
       this.recycleClient();
@@ -1530,7 +1516,6 @@ class AntigravitySession implements HarnessSession {
             this.failTurn(
               turn,
               "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-              true,
             );
             return;
           }
@@ -1687,7 +1672,7 @@ class AntigravitySession implements HarnessSession {
           if (this.profileDir) {
             recordAntigravityQuotaHit(this.profileDir, { resetAt, message });
           }
-          this.failTurn(turn, message, true);
+          this.failTurn(turn, message);
           return;
         }
         if (!this.publishHeldText(turn)) return;
@@ -1712,19 +1697,17 @@ class AntigravitySession implements HarnessSession {
           turn,
           acpString(result?.message) ??
             `Antigravity stopped the turn: ${reason ?? "missing stop reason"}`,
-          true,
         );
     }
   }
 
-  private failTurn(turn: ActiveTurn, error: unknown, recoverable: boolean, resumeFailed = false) {
+  private failTurn(turn: ActiveTurn, error: unknown, resumeFailed = false) {
     if (this.turn !== turn) return;
     this.clearTurn(turn);
     this.emit({
       type: "turn.failed",
       turnId: turn.id,
       message: acpErrorMessage(error),
-      recoverable,
       ...(resumeFailed ? { resumeFailed } : {}),
     });
   }
@@ -1851,36 +1834,24 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
       supportsReasoning: true,
       supportsSpeed: false,
     },
-    async probe() {
-      try {
-        const { stdout, stderr } = await execFileAsync(command, [...prefixArgs, "--version"], {
-          env: buildEnv().env,
-          timeout: options.probeTimeoutMs ?? 10_000,
-          killSignal: "SIGKILL",
-          maxBuffer: 4096,
-          windowsHide: true,
-        });
-        const version = /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(`${stdout}\n${stderr}`)?.[0];
-        if (!version) return { available: false, reason: "Antigravity CLI returned no version" };
-        const parsed = parseVersion(version);
-        if (parsed && compareVersions(parsed, MINIMUM_VERSION) < 0) {
-          return {
-            available: false,
-            version,
-            reason: `Antigravity CLI ${version} is too old; upgrade to 1.5.1 or newer.`,
-          };
-        }
-        return { available: true, version };
-      } catch (error) {
-        const failure = error as NodeJS.ErrnoException & { killed?: boolean };
-        const reason =
-          failure.code === "ENOENT"
-            ? "Antigravity CLI (agy) is missing or not on PATH"
-            : failure.killed
-              ? "Antigravity version probe timed out"
-              : acpErrorMessage(error);
-        return { available: false, reason };
-      }
+    probe() {
+      return probeCliVersion({
+        command,
+        args: [...prefixArgs, "--version"],
+        env: buildEnv().env,
+        timeoutMs: options.probeTimeoutMs ?? 10_000,
+        maxBytes: 4096,
+        label: "Antigravity CLI",
+        streams: "both",
+        minimum: MINIMUM_VERSION,
+        parseVersion: (output) => /\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/.exec(output)?.[0],
+        messages: {
+          missing: "Antigravity CLI (agy) is missing or not on PATH",
+          timeout: "Antigravity version probe timed out",
+          noVersion: "Antigravity CLI returned no version",
+          error: (error) => acpErrorMessage(error),
+        },
+      });
     },
     listModels(ctx?: HarnessAuthContext): Promise<ModelProvider[]> {
       return modelCache.get(ctx?.cacheKey ?? "", async () => {
@@ -1945,7 +1916,10 @@ export function createAntigravityDriver(options: AntigravityDriverOptions = {}):
             reasoningByModel.set(initialModelId, reasoningFromConfigOptions(initialConfig));
           }
           let switched = false;
-          const probeSwitchTimeoutMs = Math.min(options.requestTimeoutMs ?? 30_000, 3_000);
+          const probeSwitchTimeoutMs = Math.min(
+            options.probeSwitchTimeoutMs ?? options.requestTimeoutMs ?? 30_000,
+            3_000,
+          );
           const probeBudgetMs = Math.min(options.requestTimeoutMs ?? 30_000, 10_000);
           const probeDeadline = (options.now ?? Date.now)() + probeBudgetMs;
           const switchProbeModel = async (modelId: string): Promise<"ok" | "skip" | "abort"> => {

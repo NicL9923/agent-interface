@@ -1,10 +1,11 @@
 import Fastify from "fastify";
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
+import { hash } from "../src/server/auth.js";
 import {
   assistantRoutes,
   installBotAccess,
@@ -15,7 +16,8 @@ import { loadConfig } from "../src/server/config.js";
 import { Store } from "../src/server/store.js";
 import { defaultPreferences, type Runtime } from "../src/shared/types.js";
 import { IncompleteCreationError } from "../src/shared/errors.js";
-import { localLogin } from "./helpers/server.js";
+import { botFixture } from "./helpers/runtime-fixtures.js";
+import { fakeRuntime, localLogin, signIn } from "./helpers/server.js";
 const origin = "http://127.0.0.1:3000";
 const apps: { close(): unknown }[] = [],
   directories: string[] = [];
@@ -288,6 +290,48 @@ const request = (method: string, url: string, botId: string) => {
 const scoped = (url: string) => /^\/api\/bots\/:(id|botId)(\/|$)/.test(url);
 
 describe("private assistants", () => {
+  // The sweeps below read their routes from the table they check, so a route wrongly marked "none"
+  // would drop out of them. This list is written by hand to catch that.
+  it("checks the assistant on every route that names one outside its path", () => {
+    const checked: Record<string, string[]> = {
+      body: [
+        "PUT /api/preferences/main",
+        "POST /api/tasks",
+        "PUT /api/today/reviewed",
+        "POST /api/saved",
+        "POST /api/routines",
+        "POST /api/routines/preview",
+        "POST /api/integrations/:id/check",
+        "POST /api/integrations/:id/connect",
+        "POST /api/integrations/:id/disconnect",
+        "POST /api/integrations/mcp",
+        "POST /api/integrations/flows/:flowId/callback",
+        "POST /api/push/test",
+        "POST /api/native/push/test",
+      ],
+      query: [
+        "GET /api/tasks",
+        "GET /api/deliverables",
+        "GET /api/models",
+        "GET /api/search",
+        "GET /api/integrations",
+        "GET /api/integrations/flows/:flowId",
+        "DELETE /api/integrations/flows/:flowId",
+      ],
+      file: ["GET /api/files/:id"],
+      "routine and body": ["PUT /api/routines/:id"],
+      routine: [
+        "DELETE /api/routines/:id",
+        "PATCH /api/routines/:id/state",
+        "POST /api/routines/:id/stop",
+        "POST /api/routines/:id/run",
+        "GET /api/routines/:id/runs/:requestId",
+      ],
+    };
+    for (const [scope, routes] of Object.entries(checked))
+      for (const route of routes) expect(assistantRoutes[route], route).toBe(scope);
+  });
+
   it("classifies every API route and refuses to start with an unclassified one", async () => {
     const s = await setup();
     const api = new Set(
@@ -1023,6 +1067,77 @@ describe("private assistant notification history", () => {
         .events.map((row) => row.id),
     ).toEqual(["old", "recent"]);
   });
+
+  it("advances frontier to the newest older visible event when only older events exist before initialSince, and keeps 0 when none are visible", () => {
+    const store = seeded();
+    store.presentations.savePresentation("family", { shared: true });
+    const since = Date.now() - 60_000;
+    // Old visible event, followed by old hidden event, followed by recent hidden event.
+    store.events.recordEvents([event("old-visible", "family")], "1");
+    const oldVisibleFrontier = store.events.latestEventFrontier();
+    store.events.recordEvents([event("old-hidden")], "2");
+    store.events.recordEvents([event("recent-hidden")], "3");
+    store.db
+      .prepare(
+        "UPDATE notification_events SET created_at=? WHERE id IN ('old-visible','old-hidden')",
+      )
+      .run(since - 10_000);
+    store.db
+      .prepare("UPDATE notification_events SET created_at=? WHERE id='recent-hidden'")
+      .run(since + 10_000);
+
+    // Member with an older visible event gets empty events, frontier at old-visible (not 0 and not floor).
+    const olderOnly = store.events.eventPage(
+      "local-two",
+      0,
+      store.events.latestEventFrontier(),
+      ["family", secret],
+      new Date(since).toISOString(),
+    );
+    expect(olderOnly).toEqual({
+      events: [],
+      frontier: String(oldVisibleFrontier),
+      hasMore: false,
+    });
+    // Saving that frontier means the next read without initialSince never replays the older history.
+    expect(
+      store.events.eventPage(
+        "local-two",
+        Number(olderOnly.frontier),
+        store.events.latestEventFrontier(),
+        ["family", secret],
+      ),
+    ).toEqual({
+      events: [],
+      frontier: String(oldVisibleFrontier),
+      hasMore: false,
+    });
+
+    // When no event is newer than initialSince at all, the older visible frontier is still returned.
+    const futureOnly = store.events.eventPage(
+      "local-two",
+      0,
+      store.events.latestEventFrontier(),
+      ["family", secret],
+      new Date(Date.now() + 60_000).toISOString(),
+    );
+    expect(futureOnly).toEqual({
+      events: [],
+      frontier: String(oldVisibleFrontier),
+      hasMore: false,
+    });
+
+    // A member with no visible events at all keeps frontier 0 even when hidden recent events exist.
+    store.presentations.savePresentation("other-shared", { shared: true });
+    const noneVisible = store.events.eventPage(
+      "local-two",
+      0,
+      store.events.latestEventFrontier(),
+      ["other-shared", secret],
+      new Date(since).toISOString(),
+    );
+    expect(noneVisible).toEqual({ events: [], frontier: "0", hasMore: false });
+  });
 });
 
 describe("private assistant saves and agent traffic", () => {
@@ -1443,5 +1558,74 @@ describe("private assistant redaction across tools, restarts and failed creation
         expect(redacted.result).toBeUndefined();
       }
     }
+  });
+
+  it("returns assistant_not_found 404 when a listed bot is missing from botDetail and on native push test for a missing or private bot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bot-access-apns-"));
+    directories.push(dir);
+    const keyFile = join(dir, "apns.p8");
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }));
+    const prodOrigin = "https://household.example.test";
+    const config = loadConfig({
+      NODE_ENV: "production",
+      APP_ORIGIN: prodOrigin,
+      APP_DATABASE: ":memory:",
+      GOOGLE_CLIENT_ID: "fixture-client",
+      HOUSEHOLD_EMAILS: "ada@example.invalid,sam@example.invalid",
+    });
+    config.apns = {
+      keyId: "KEY1234567",
+      teamId: "TEAM123456",
+      topic: "tech.wildflowers.wildbots",
+      privateKeyFile: keyFile,
+      environment: "sandbox",
+    };
+    const runtime = fakeRuntime({
+      close: async () => {},
+      listBots: async () => [
+        botFixture({ id: "shared", name: "Shared", shared: true }),
+        // Listed in roster (passing bot-access preHandler), but missing from botDetail so
+        // the GET /api/bots/:id handler itself answers with assistantNotFoundError().
+        botFixture({ id: "stale-ghost", name: "Stale Ghost", shared: true }),
+        botFixture({ id: "adas", name: "Ada's", shared: false }),
+      ],
+      botDetail: async (id) =>
+        id === "shared"
+          ? botFixture({ id: "shared", name: "Shared", shared: true })
+          : (undefined as never),
+    });
+    const { app, store } = await createApp(config, runtime, { background: false });
+    apps.push(app);
+    store.accounts.user({ id: "sam", name: "Sam", email: "sam@example.invalid" });
+    const nativeToken = "A".repeat(43);
+    store.accounts.nativeSession(hash(nativeToken), "sam", Date.now() + 600_000);
+    store.presentations.savePresentation("adas", { shared: false, ownerId: "ada" });
+
+    // Another member's private assistant gets the same answer as one that does not exist.
+    for (const botId of ["does-not-exist", "adas"]) {
+      const push = await app.inject({
+        method: "POST",
+        url: "/api/native/push/test",
+        headers: { authorization: `Bearer ${nativeToken}` },
+        payload: { botId },
+      });
+      expect(push.statusCode, botId).toBe(404);
+      expect(push.json(), botId).toEqual({
+        error: "Assistant not found",
+        code: "assistant_not_found",
+      });
+    }
+
+    const staleDetail = await app.inject({
+      method: "GET",
+      url: "/api/bots/stale-ghost",
+      headers: signIn(store, prodOrigin, "sam"),
+    });
+    expect(staleDetail.statusCode).toBe(404);
+    expect(staleDetail.json()).toEqual({
+      error: "Assistant not found",
+      code: "assistant_not_found",
+    });
   });
 });

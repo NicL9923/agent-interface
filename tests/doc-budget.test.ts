@@ -6,11 +6,13 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AUTHORING_GUIDANCE,
+  COMMENT_PATH_ALLOWLIST,
   checkDocBudget,
   countWords,
   extractBacktickedApiRoutes,
   extractBacktickedEnvVars,
   extractCanonicalEnvKeys,
+  extractCommentRepoPaths,
   extractDefinedApiRoutes,
   extractHeadingSlugs,
   normalizeApiRoutePath,
@@ -556,6 +558,65 @@ describe("documentation budget and Markdown link guard", () => {
         config: { budgets: { "docs/Hosting.md": 200 }, excluded: [] },
       }),
     ).toThrow(/docs\/Hosting\.md:3: unknown env var "OLD_GATEWAY_URL"/);
+  });
+
+  it("validates repo paths and Markdown anchors in source comments while honoring the allowlist", () => {
+    const config = { budgets: { "docs/Guide.md": 200 }, excluded: [] };
+    const validRepo = makeTempRepo({
+      "docs/Guide.md": ["# Guide", "", "## Chat style", "", "Body text."].join("\n"),
+      "src/helper.ts": "export const ok = true;\n",
+      "src/app.ts": [
+        "// See src/helper.ts and docs/Guide.md#chat-style.",
+        "/* Upstream apps/server/src/external.ts and bare missing.ts are ignored. */",
+        'const notAComment = "src/not-tracked.ts";',
+        "// Allowlisted upstream docs/upstream.md is skipped.",
+      ].join("\n"),
+      "scripts/run.sh": "#!/bin/sh\n# Reads src/helper.ts\necho 'src/in-string.ts'\n",
+      "src/styles.css": "/* Matches docs/Guide.md#chat-style */\n.x { color: red; }\n",
+      "ios/App.swift": '/// Matches src/helper.ts\nlet s = #"src/in-raw-string.ts"#\n',
+    });
+
+    expect(
+      extractCommentRepoPaths(
+        "// See src/helper.ts and docs/Guide.md#chat-style\nconst x = 'src/nope.ts';",
+        "src/app.ts",
+      ),
+    ).toEqual([
+      { line: 1, path: "src/helper.ts", anchor: null },
+      { line: 1, path: "docs/Guide.md", anchor: "chat-style" },
+    ]);
+
+    expect(() =>
+      checkDocBudget({
+        rootDir: validRepo,
+        config,
+        commentPathAllowlist: [
+          { file: "src/app.ts", path: "docs/upstream.md", reason: "Upstream doc." },
+        ],
+      }),
+    ).not.toThrow();
+
+    const brokenPathRepo = makeTempRepo({
+      "docs/Guide.md": "# Guide\n",
+      "src/app.ts": "// Missing src/deleted-helper.ts\n",
+    });
+    expect(() =>
+      checkDocBudget({ rootDir: brokenPathRepo, config, commentPathAllowlist: [] }),
+    ).toThrow(/src\/app\.ts:1: dead comment path "src\/deleted-helper\.ts"/);
+
+    const brokenAnchorRepo = makeTempRepo({
+      "docs/Guide.md": "# Guide\n\n## Real heading\n",
+      "src/app.ts": "/* See docs/Guide.md#wrong-heading */\n",
+    });
+    expect(() =>
+      checkDocBudget({ rootDir: brokenAnchorRepo, config, commentPathAllowlist: [] }),
+    ).toThrow(
+      /src\/app\.ts:1: broken comment heading anchor "#wrong-heading" in "docs\/Guide\.md"/,
+    );
+
+    for (const entry of COMMENT_PATH_ALLOWLIST) {
+      expect(entry.reason.trim().length).toBeGreaterThan(0);
+    }
   });
 
   it("passes on the real repository with scripts/doc-budget.json", () => {

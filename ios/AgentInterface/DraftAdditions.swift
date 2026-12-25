@@ -59,10 +59,15 @@ extension AppStore {
   /// than the one signed in. Before any sign-in has loaded, it waits to be checked.
   @discardableResult func hold(_ addition: DraftAddition) -> Bool {
     if scope == nil {
-      earlyAdditions.append(addition)
+      if !earlyAdditions.contains(where: { $0.id == addition.id }) {
+        earlyAdditions.append(addition)
+      }
     } else {
       guard addition.scope == scope else { return false }
-      storeAdditions(savedAdditions() + [addition])
+      let saved = savedAdditions()
+      if !saved.contains(where: { $0.id == addition.id }) {
+        storeAdditions(saved + [addition])
+      }
     }
     scheduleAdditions()
     return true
@@ -101,6 +106,26 @@ extension AppStore {
   private func storeAdditions(_ value: [DraftAddition]) {
     save(value.isEmpty ? nil : value, key(.draftAdditions))
     if additions != value { additions = value }
+  }
+  /// Appends a queued addition directly to the account's persisted list when no store or scope is
+  /// mounted yet, skipping duplicates by ID so retries never duplicate dictated text.
+  @discardableResult static func appendSavedAddition(
+    _ addition: DraftAddition,
+    defaults: UserDefaults = .standard
+  ) -> Bool {
+    guard !addition.scope.isEmpty else { return false }
+    let storageKey = "native.\(addition.scope).\(StorageKind.draftAdditions.rawValue)"
+    var existing: [DraftAddition] = []
+    if let data = defaults.data(forKey: storageKey),
+      let decoded = try? JSONDecoder().decode([DraftAddition].self, from: data)
+    {
+      existing = decoded
+    }
+    if existing.contains(where: { $0.id == addition.id }) { return true }
+    existing.append(addition)
+    guard let encoded = try? JSONEncoder().encode(existing) else { return false }
+    defaults.set(encoded, forKey: storageKey)
+    return true
   }
   /// Starts a drain once the current operation is over, or asks the running one to look again.
   func scheduleAdditions() {

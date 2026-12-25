@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -59,16 +60,6 @@ const draftPuts = (bot: string) =>
     .mocked(write)
     .mock.calls.filter(([path, , method]) => path === `/bots/${bot}/draft` && method === "PUT");
 beforeEach(() => {
-  for (const [name, open] of [
-    ["showModal", true],
-    ["close", false],
-  ] as const)
-    Object.defineProperty(HTMLDialogElement.prototype, name, {
-      configurable: true,
-      value(this: HTMLDialogElement) {
-        this.open = open;
-      },
-    });
   vi.useFakeTimers();
   vi.clearAllMocks();
   stubMatchMedia(reducedMotionOnly);
@@ -82,25 +73,7 @@ beforeEach(() => {
       { id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" },
       { id: "other", name: "Other", shared: true, model: "test", activity: "idle" },
     ],
-    capabilities: Object.fromEntries(
-      [
-        "chat",
-        "steering",
-        "approvals",
-        "uploads",
-        "generatedFiles",
-        "botConfiguration",
-        "tools",
-        "skills",
-        "routines",
-        "durableEvents",
-        "idempotency",
-        "imageGeneration",
-        "stop",
-        "portraitGeneration",
-        "avatarMetadata",
-      ].map((key) => [key, { supported: true }]),
-    ) as Bootstrap["capabilities"],
+    capabilities: allCapabilities(),
     connection: { connected: true },
     csrfToken: "csrf-one",
   };
@@ -691,5 +664,37 @@ describe("draft sync across devices", () => {
     ]);
     await advance(400);
     expect(draftPuts("shared")).toHaveLength(2);
+  });
+
+  it("stops retrying a draft save after assistant_not_found while keeping the local copy, and still retries 500", async () => {
+    await renderApp();
+    vi.mocked(write).mockImplementation(async (path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/draft" && method === "PUT") {
+        throw new ApiError("Assistant not found", 404, "assistant_not_found");
+      }
+      return {} as never;
+    });
+
+    await type("Keep my words");
+    await advance(500);
+    expect(draftPuts("shared")).toHaveLength(1);
+    // Advance 30 seconds in 500 ms steps so any scheduled React retry would fire.
+    for (let i = 0; i < 60; i++) await advance(500);
+    expect(draftPuts("shared")).toHaveLength(1);
+    expect(cached("shared")).toMatchObject({ text: "Keep my words", dirty: true });
+
+    // A 500 failure still retries on backoff.
+    vi.mocked(write).mockClear();
+    vi.mocked(write).mockImplementation(async (path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/draft" && method === "PUT") {
+        throw new ApiError("Server error", 500);
+      }
+      return {} as never;
+    });
+    await type("Keep my words updated");
+    await advance(500);
+    expect(draftPuts("shared")).toHaveLength(1);
+    for (let i = 0; i < 10; i++) await advance(500);
+    expect(draftPuts("shared").length).toBeGreaterThan(1);
   });
 });

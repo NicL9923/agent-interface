@@ -84,10 +84,16 @@ struct TalkPanel: View {
           .accessibilityAddTraits(.updatesFrequently)
         Button { talk.toggleMute() } label: {
           Label(talk.muted ? "Unmute" : "Mute", systemImage: talk.muted ? "mic.slash" : "mic").font(.footnote.weight(.semibold))
+            .frame(minHeight: 30)
         }.buttonStyle(.bordered).disabled(talk.status == .connecting)
           .accessibilityLabel("Mute microphone").accessibilityValue(talk.muted ? "On" : "Off")
-        Button { talk.end() } label: { Label("End", systemImage: "stop.fill").font(.footnote.weight(.semibold)) }
+          .accessibilityIdentifier("talkMute")
+        Button { talk.end() } label: {
+          Label("End", systemImage: "stop.fill").font(.footnote.weight(.semibold)).foregroundStyle(Palette.onAccent)
+            .frame(minHeight: 30)
+        }
           .buttonStyle(.borderedProminent).tint(Palette.danger).accessibilityLabel("End talk")
+          .accessibilityIdentifier("talkEnd")
       }.dynamicTypeSize(...DynamicTypeSize.accessibility2)
       if !talk.captions.you.isEmpty || !talk.captions.assistant.isEmpty {
         ScrollViewReader { proxy in

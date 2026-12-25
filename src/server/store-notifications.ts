@@ -54,12 +54,16 @@ type FollowSnapshot = { userId: string; followBots: Set<string> }[];
 
 /** Who hears about each event, the push outbox and its subscriptions, and which chats people have seen. */
 export class NotificationRepository {
+  private readOnDevicesIdle?: { mark: string; now: number };
   constructor(
     private readonly database: StoreDatabase,
     private readonly areas: NotificationCollaborators,
   ) {}
   private get db() {
     return this.database.db;
+  }
+  routineRecipients(botId: string, routineId: string): string[] {
+    return this.areas.routines.getRoutineRecipients(botId, routineId);
   }
   loadFollowers(): FollowSnapshot {
     return this.areas.accounts.users().map((user) => ({
@@ -225,6 +229,16 @@ export class NotificationRepository {
    * listed too: it showed nothing, but its badge counted the news.
    */
   readOnDevices(now = Date.now()) {
+    // Take the mark before reading. The 7-day and presence windows only shrink as time passes, so
+    // an empty pass stays empty until a write on this or another connection advances the mark.
+    const mark = this.db.isTransaction ? undefined : this.database.changeMark();
+    if (
+      mark !== undefined &&
+      this.readOnDevicesIdle &&
+      this.readOnDevicesIdle.mark === mark &&
+      now >= this.readOnDevicesIdle.now
+    )
+      return [];
     // A week covers what a lock screen plausibly still shows. Join events and presence in one query
     // instead of running N+1 seenInChat() lookups per delivered row.
     const rows = this.db
@@ -283,6 +297,7 @@ export class NotificationRepository {
         reader: row.reader,
       });
     }
+    if (!matched.length && mark !== undefined) this.readOnDevicesIdle = { mark, now };
     return matched;
   }
   markCleared(id: string, endpoint: string) {

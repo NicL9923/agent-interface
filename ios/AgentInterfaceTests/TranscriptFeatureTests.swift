@@ -434,13 +434,10 @@ import XCTest
     let value = AppStore(); value.api = server.api()
     value.retryCheckDelays = (.milliseconds(20), .milliseconds(80))
     let idempotency = box.lock.withLock { box.idempotency }
-    value.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"transcript-\#(UUID().uuidString)","name":"Tester","email":"t@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"bot","name":"Bot","model":"test","shared":true,"activity":"idle"}],
-       "capabilities":{"chat":{"supported":true},"steering":{"supported":true},"idempotency":{"supported":\#(idempotency)}},
-       "connection":{"connected":true},"csrfToken":null}
-      """#.utf8))
+    let supported = Capability(supported: true)
+    value.bootstrap = try minimalBootstrap(
+      user: "transcript-\(UUID().uuidString)", bots: [fixtureBot("bot", model: "test")],
+      capabilities: ["chat": supported, "steering": supported, "idempotency": Capability(supported: idempotency)])
     value.selectedBotId = "bot"
     await value.refreshConversation()
     value.draft = Draft(text: "Keep my words", attachments: [], dirty: false, baseRevision: 1); value.draftReady = true
@@ -739,6 +736,65 @@ import XCTest
     XCTAssertNil(RegenerateReply.target(streaming))
   }
 
+  func testRegenerateControllerReusesRequestIdAfterDroppedResponseOrUncertainAndRotatesAfterRefusal() async throws {
+    let box = Box()
+    box.state = "idle"
+    box.messages = [
+      ["id": "u1", "role": "user", "text": "Check the north gate."],
+      ["id": "a1", "role": "assistant", "text": "It is latched."],
+    ]
+    let (value, server) = try await store(box)
+    let controller = RegenerateController()
+    controller.update(botId: "bot", conversation: value.conversation, connected: true, blocked: false)
+    XCTAssertEqual(controller.targetReplyId, "a1")
+
+    // 1. Network drop -> request fails without HTTP status; next tap reuses requestId.
+    server.failing = URLError(.networkConnectionLost)
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    // A refusal of the next tap says nothing about that lost one, so the ID stays.
+    server.failing = nil
+    box.lock.withLock { box.sendStatus = 401 }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+    box.lock.withLock { box.sendStatus = 200 }
+
+    // 2. The next tap gets an uncertain receipt -> still reuses the same requestId.
+    box.lock.withLock { box.receipt = "uncertain" }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    // 3. Going offline hides the target and settles nothing. After it, a refused tap still reuses the ID.
+    controller.update(botId: "bot", conversation: value.conversation, connected: false, blocked: false)
+    XCTAssertNil(controller.targetReplyId)
+    controller.update(botId: "bot", conversation: value.conversation, connected: true, blocked: false)
+    box.lock.withLock { box.sendStatus = 409 }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    // 4. The next learns that request was rejected -> clears requestId.
+    box.lock.withLock { box.sendStatus = 200; box.receipt = "rejected" }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    // 5. Another starts over, and a plain refusal of a new request clears that one too.
+    box.lock.withLock { box.sendStatus = 400 }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+    box.lock.withLock { box.sendStatus = 200; box.receipt = "accepted" }
+    controller.run(replyId: "a1", store: value, connected: true)
+    try await until { !controller.busy }
+
+    let postedIds = try sends(server).compactMap { $0["requestId"] as? String }
+    XCTAssertEqual(postedIds.count, 7)
+    XCTAssertEqual(Set(postedIds.prefix(5)).count, 1)
+    XCTAssertEqual(Set(postedIds).count, 3)
+    XCTAssertNotEqual(postedIds[6], postedIds[5])
+    // Only a tap after an uncertain receipt asks the server to look again. Without that it repeats the receipt.
+    XCTAssertEqual(try sends(server).map { $0["reviewedUncertain"] as? Bool }, [nil, nil, nil, true, true, nil, nil])
+  }
+
   func testConversationContextSummaryCountsVisibleMessagesAndEarlierHistory() {
     let conversation = Conversation(
       botId: "bot",
@@ -771,5 +827,47 @@ import XCTest
     value.pending = PendingSubmission(requestId: "r", botId: "bot", text: value.draft.text, attachments: [], reviewedInterruption: false)
     XCTAssertFalse(value.addDraftText("Blocked while sending"))
     XCTAssertFalse(value.draft.text.contains("Blocked while sending"))
+  }
+
+  // MARK: The message Retry and recall take
+
+  func testRetryAndRecallTakeAMessageWhoseOriginIsExplicitlyHuman() throws {
+    let human = MessageOrigin(kind: "human", visibility: "conversation")
+    let older = Message(id: "older", role: "user", text: "Older prompt")
+    let explicit = Message(id: "explicit", role: "user", text: "Is the gate closed?", origin: human)
+    func conversation(_ messages: [Message]) -> Conversation {
+      Conversation(botId: "bot", messages: messages, activity: Activity(state: .failed), files: [])
+    }
+    XCTAssertTrue(explicit.isHumanMessage)
+    // A turn that failed after only saying what it would do has no reply, so it can still retry.
+    let note = Message(id: "note", role: "assistant", text: "I'll check the gate first.", interim: true)
+    XCTAssertEqual(RetryTurn.target(conversation([explicit, note]))?.id, "explicit")
+    XCTAssertNil(RetryTurn.target(conversation([explicit, Message(id: "reply", role: "assistant", text: "The gate service is down.")])))
+    XCTAssertEqual(RetryTurn.target(conversation([explicit]))?.id, "explicit", "The only prompt is explicitly human")
+    XCTAssertEqual(RetryTurn.target(conversation([older, explicit]))?.id, "explicit", "Never the older prompt before it")
+    let activity = Message(id: "a", role: "user", text: "Subagent done", origin: MessageOrigin(kind: "human", visibility: "activity"))
+    XCTAssertFalse(activity.isHumanMessage, "Activity never counts")
+    XCTAssertEqual(RetryTurn.target(conversation([explicit, activity]))?.id, "explicit")
+    XCTAssertNil(RetryTurn.target(conversation([explicit, Message(id: "live-inflight", role: "user", text: "Live")])),
+      "An unsaved live row is never retried, nor does an older message stand in for it")
+    let scheduled = Message(id: "s", role: "user", text: "Report", origin: MessageOrigin(kind: "scheduled", visibility: "conversation"))
+    XCTAssertFalse(scheduled.isHumanMessage)
+    XCTAssertEqual(PromptRecall.ownMessages([older, explicit, scheduled], userId: "me", othersCanWrite: false, ownRows: []), ["Is the gate closed?", "Older prompt"],
+      "Recall uses the same rule")
+  }
+
+  // MARK: Question answers
+
+  func testWritingYourOwnAnswerTicksLikeAChoice() {
+    let one = Question(id: "plan", prompt: "Plan", options: ["First", "Second"])
+    let several = Question(id: "extras", prompt: "Extras", options: ["Hay", "Feed"], multiple: true)
+    var answers = QuestionAnswers()
+    answers.writeOwn(one)
+    XCTAssertEqual(answers.choices, 1, "Write my own answer plays the selection haptic")
+    answers.writeOwn(several)
+    answers.writeOwn(several)
+    XCTAssertEqual(answers.choices, 3, "Turning it on and off among several ticks each time")
+    _ = answers.choose(0, in: one)
+    XCTAssertEqual(answers.choices, 4)
   }
 }

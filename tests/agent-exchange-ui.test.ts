@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Root } from "react-dom/client";
 import {
   AgentExchange,
@@ -10,6 +10,9 @@ import {
   exchangeMessage,
   exchangeRuns,
   exchangeWork,
+  findExchangeMatch,
+  OPEN_CHAT_EVENT,
+  type OpenChatDetail,
 } from "../src/components/AgentExchange";
 import { exchangePartner } from "../src/shared/main-assistant";
 import type { Bot, Message } from "../src/shared/types";
@@ -236,4 +239,84 @@ it("renders outgoing MCP-prefixed message_bot calls with botId targets and split
     },
   };
   expect(exchangePartner(ordinary, undefined, bots, "ranch")).toBeUndefined();
+});
+
+describe("AgentExchange deep-link and matching", () => {
+  it("dispatches snippet and timestamp when opening partner chat and finds the matching exchange message", async () => {
+    const received: OpenChatDetail[] = [];
+    const listener = (event: Event) => received.push((event as CustomEvent<OpenChatDetail>).detail);
+    window.addEventListener(OPEN_CHAT_EVENT, listener);
+    try {
+      const mount = mountRoot();
+      await mount.render(
+        createElement(
+          ExchangeBots.Provider,
+          { value: { bots, currentBotId: "ranch" } },
+          createElement(AgentExchange, {
+            recipient: "Ranch hand",
+            message: {
+              id: "in-1",
+              role: "user",
+              text: "Message from 🤖 Planner (@planner): Bring extra fence wire",
+              createdAt: "2026-11-10T15:05:00Z",
+            },
+          }),
+        ),
+      );
+      await act(async () =>
+        mount.container.querySelector<HTMLButtonElement>(".agent-exchange-open")!.click(),
+      );
+      expect(received).toEqual([
+        {
+          botId: "planner",
+          snippet: "Bring extra fence wire",
+          createdAt: "2026-11-10T15:05:00Z",
+        },
+      ]);
+    } finally {
+      window.removeEventListener(OPEN_CHAT_EVENT, listener);
+    }
+
+    const partnerMessages: Message[] = [
+      {
+        id: "m-old",
+        role: "tool",
+        text: "",
+        origin: { kind: "agent", visibility: "activity" },
+        toolCall: {
+          id: "c-old",
+          name: "message_agent",
+          arguments: JSON.stringify({ target: "ranch", message: "Bring extra fence wire" }),
+          status: "completed",
+        },
+        createdAt: "2026-11-10T10:00:00Z",
+      },
+      {
+        id: "m-near",
+        role: "tool",
+        text: "",
+        origin: { kind: "agent", visibility: "activity" },
+        toolCall: {
+          id: "c-near",
+          name: "message_agent",
+          arguments: JSON.stringify({ target: "ranch", message: "Bring extra fence wire" }),
+          status: "completed",
+        },
+        createdAt: "2026-11-10T15:05:02Z",
+      },
+    ];
+    expect(
+      findExchangeMatch(partnerMessages, {
+        snippet: "Bring extra fence wire",
+        createdAt: "2026-11-10T15:05:00Z",
+      })?.id,
+    ).toBe("m-near");
+    expect(
+      findExchangeMatch(partnerMessages, {
+        snippet: "nonexistent text",
+        createdAt: "2026-11-10T15:05:05Z",
+      })?.id,
+    ).toBe("m-near");
+    expect(findExchangeMatch([], { snippet: "Bring extra fence wire" })).toBeUndefined();
+  });
 });

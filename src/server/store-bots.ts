@@ -104,11 +104,6 @@ export class ManagedBotRepository {
     return this.database.db;
   }
 
-  // Read and validate against one locked snapshot, including when a caller already holds a write transaction.
-  private write<T>(operation: () => T): T {
-    return this.db.isTransaction ? operation() : this.database.transaction(operation);
-  }
-
   listManagedBots(): ManagedBotRecord[] {
     return (
       this.db
@@ -136,7 +131,7 @@ export class ManagedBotRepository {
   }
 
   upsertManagedBot(bot: RecordInput<ManagedBotRecord>): ManagedBotRecord {
-    return this.write(() => {
+    return this.database.transaction(() => {
       if (!HARNESS_KINDS.includes(bot.harness))
         throw new InvalidInput("Choose a supported harness.");
       const normalized = bot.shared && bot.ownerId ? { ...bot, ownerId: "" } : bot;
@@ -146,7 +141,7 @@ export class ManagedBotRepository {
       } else {
         const credential = this.getCredential(normalized.credentialId);
         if (!credential) throw new InvalidInput("Choose a credential that still exists.");
-        assertCredentialPolicy(normalized, credential, { kind: "configure" });
+        assertCredentialPolicy(normalized, credential);
       }
 
       // A routine's permission to act unattended was given for the people the assistant then
@@ -211,7 +206,7 @@ export class ManagedBotRepository {
     model: string,
     now = Date.now(),
   ): ManagedBotRecord {
-    return this.write(() => {
+    return this.database.transaction(() => {
       const bot = this.getManagedBot(id);
       if (!bot) throw new NotFound(assistantNotFoundMessage, "assistant_not_found");
       return this.upsertManagedBot({
@@ -255,7 +250,7 @@ export class ManagedBotRepository {
   }
 
   upsertCredential(credential: RecordInput<CredentialRecord>): CredentialRecord {
-    return this.write(() => {
+    return this.database.transaction(() => {
       assertCredentialConfiguration(credential);
       const liveBots = this.db
         .prepare(
@@ -264,9 +259,7 @@ export class ManagedBotRepository {
         )
         .all(credential.id) as Pick<BotRow, "harness" | "ownerId" | "ownerOsUser" | "shared">[];
       for (const bot of liveBots)
-        assertCredentialPolicy({ ...bot, shared: bot.shared === 1 }, credential, {
-          kind: "configure",
-        });
+        assertCredentialPolicy({ ...bot, shared: bot.shared === 1 }, credential);
 
       const now = Date.now();
       const row = this.db
@@ -354,7 +347,7 @@ export class ManagedBotRepository {
   }
 
   deleteCredential(id: string): boolean {
-    return this.write(() => {
+    return this.database.transaction(() => {
       const inUse = this.db
         .prepare("SELECT 1 FROM managed_bots WHERE credential_id=? AND archived_at IS NULL LIMIT 1")
         .get(id);

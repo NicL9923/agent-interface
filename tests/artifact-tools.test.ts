@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
+import { extractDeliverables } from "../src/server/deliverables.js";
 import { fileKeys, fileSigner } from "../src/server/file-signer.js";
 import {
   isModelImageMime,
@@ -27,13 +28,26 @@ import {
   type HarnessSessionSpec,
   type HarnessTurnInput,
 } from "../src/server/harness/driver.js";
+import { inlineUiShell } from "../src/server/inline-ui.js";
 import { createArtifactMcpTools, inferArtifactMime } from "../src/server/mcp/artifact-tools.js";
 import { createWildbotsMcpServer, type McpBotContext } from "../src/server/mcp/wildbots-mcp.js";
 import { composeServerRuntime } from "../src/server/native-harness.js";
 import { Store } from "../src/server/store.js";
-import { conversationArtifacts, replyArtifacts } from "../src/shared/artifacts.js";
-import type { Conversation, FileRef } from "../src/shared/types.js";
-import { localLogin } from "./helpers/server.js";
+import {
+  artifactLanguage,
+  AUDIO_MIME_TYPES,
+  conversationArtifacts,
+  fileKind,
+  isMarkdownArtifact,
+  replyArtifacts,
+  SAFE_INLINE_MIME_TYPES,
+} from "../src/shared/artifacts.js";
+import { inlineViewsFromText, MAX_INLINE_UI } from "../src/shared/inline-ui.js";
+import { replyCardsFromText } from "../src/shared/reply-cards.js";
+import type { Conversation, FileRef, Message } from "../src/shared/types.js";
+import { VOICE_MIMES } from "../src/shared/voice.js";
+import { botFixture, capabilitiesFixture } from "./helpers/runtime-fixtures.js";
+import { fakeRuntime, localLogin, signIn } from "./helpers/server.js";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -1078,5 +1092,303 @@ describe("end-to-end artifacts in native harness runtime and HTTP API", () => {
     // Scheduler recorded the run as succeeded (not failed by empty group text).
     const results = await composed.runtime.routineResults!(botId, routine.id);
     expect(results[0]?.status).toBe("succeeded");
+  });
+});
+
+describe("artifacts MIME, CommonMark fences, inline UI, and deliverables", () => {
+  it("aligns AUDIO_MIME_TYPES, SAFE_INLINE_MIME_TYPES, fileKind, VOICE_MIMES, and language helpers", () => {
+    for (const mime of AUDIO_MIME_TYPES) {
+      expect(SAFE_INLINE_MIME_TYPES.has(mime), mime).toBe(true);
+      expect(VOICE_MIMES.has(mime), mime).toBe(true);
+      expect(fileKind({ mime }), mime).toBe("audio");
+    }
+    expect(VOICE_MIMES.has("video/webm")).toBe(true);
+    expect(SAFE_INLINE_MIME_TYPES.has("video/quicktime")).toBe(true);
+    expect(fileKind({ mime: "video/quicktime" })).toBe("video");
+    expect(fileKind({ mime: "audio/m4a; codecs=mp4a" })).toBe("audio");
+    expect(SAFE_INLINE_MIME_TYPES.has("text/html")).toBe(false);
+    expect(SAFE_INLINE_MIME_TYPES.has("image/svg+xml")).toBe(false);
+
+    expect(artifactLanguage({ name: "script.ts", mime: "text/plain" })).toBe("typescript");
+    expect(artifactLanguage({ name: "data", mime: "application/json; charset=utf-8" })).toBe(
+      "json",
+    );
+    expect(isMarkdownArtifact({ name: "README.MD", mime: "text/plain" })).toBe(true);
+    expect(isMarkdownArtifact({ name: "doc", mime: "text/markdown; charset=utf-8" })).toBe(true);
+    expect(isMarkdownArtifact({ name: "notes.txt", mime: "text/plain" })).toBe(false);
+  });
+
+  it("parses wildbots-html and agent-ui using CommonMark fenced code block rules", () => {
+    const viewJson = JSON.stringify({ version: 1, title: "Calc", html: "<p>42</p>" });
+    const cardJson = JSON.stringify({
+      version: 1,
+      cards: [
+        {
+          id: "list1",
+          type: "checklist",
+          title: "Tasks",
+          items: [{ id: "a", text: "Feed horses" }],
+        },
+      ],
+    });
+
+    // Indented 0..3 spaces, tilde fences, longer closing fences, and CRLF are accepted.
+    const validViewMd = ["Intro", "   ~~~~wildbots-html", `   ${viewJson}`, "   ~~~~~"].join(
+      "\r\n",
+    );
+    expect(inlineViewsFromText(validViewMd)).toEqual([
+      { version: 1, title: "Calc", html: "<p>42</p>" },
+    ]);
+
+    const validCardMd = ["Here is a checklist:", "~~~agent-ui", cardJson, "~~~~"].join("\r\n");
+    expect(replyCardsFromText(validCardMd).map((c) => c.id)).toEqual(["list1"]);
+
+    // 4-space indented fence, mismatched fence char, shorter closing fence, unclosed fence,
+    // extra trailing info string, indented agent-ui inside a list, backtick in backtick info
+    // string, and nested fences inside an outer fence are rejected.
+    const nestedView = ["````markdown", "```wildbots-html", viewJson, "```", "````"].join("\n");
+    expect(inlineViewsFromText(nestedView)).toEqual([]);
+
+    const nestedCard = ["````markdown", "```agent-ui", cardJson, "```", "````"].join("\n");
+    expect(replyCardsFromText(nestedCard)).toEqual([]);
+
+    for (const invalidView of [
+      `    \`\`\`wildbots-html\n${viewJson}\n    \`\`\``,
+      `\`\`\`wildbots-html extra\n${viewJson}\n\`\`\``,
+      `\`\`\`wildbots-html\n${viewJson}\n~~~`,
+      `\`\`\`\`wildbots-html\n${viewJson}\n\`\`\``,
+      `\`\`\`wildbots-html\n${viewJson}`,
+      `\`\`\`wildbots-html\`extra\n${viewJson}\n\`\`\``,
+    ]) {
+      expect(inlineViewsFromText(invalidView), invalidView).toEqual([]);
+    }
+
+    for (const invalidCard of [
+      `  ~~~agent-ui\n  ${cardJson}\n  ~~~~`,
+      `\`\`\`agent-ui json\n${cardJson}\n\`\`\``,
+      `    \`\`\`agent-ui\n${cardJson}\n    \`\`\``,
+      `\`\`\`agent-ui\n${cardJson}\n~~~`,
+      `\`\`\`\`agent-ui\n${cardJson}\n\`\`\``,
+      `\`\`\`agent-ui\n${cardJson}`,
+      `\`\`\`agent-ui\`extra\n${cardJson}\n\`\`\``,
+    ]) {
+      expect(replyCardsFromText(invalidCard), invalidCard).toEqual([]);
+    }
+  });
+
+  it("interpolates inline UI limits into inlineUiShell", () => {
+    expect(inlineUiShell).toContain(`event.data.text.slice(0,${MAX_INLINE_UI})`);
+    expect(inlineUiShell).toContain(`event.data.html.length > ${MAX_INLINE_UI}`);
+  });
+
+  it("skips interim messages, excludes echoed user uploads, and keeps bot files re-attached by the user", () => {
+    const userUpload: FileRef = {
+      id: "u-photo",
+      name: "barn.png",
+      mime: "image/png",
+      url: "/api/files/u-photo",
+    };
+    const generatedReport: FileRef = {
+      id: "g-report",
+      name: "report.md",
+      mime: "text/markdown",
+      url: "/api/files/g-report",
+    };
+    const interimView = [
+      "```wildbots-html",
+      JSON.stringify({ version: 1, title: "Draft View", html: "<p>interim</p>" }),
+      "```",
+    ].join("\n");
+    const finalView = [
+      "~~~wildbots-html",
+      JSON.stringify({ version: 1, title: "Final View", html: "<p>done</p>" }),
+      "~~~",
+    ].join("\n");
+    const interimCard = [
+      "```agent-ui",
+      JSON.stringify({
+        version: 1,
+        cards: [{ id: "tmp", type: "checklist", title: "Temp", items: [{ id: "1", text: "x" }] }],
+      }),
+      "```",
+    ].join("\n");
+
+    const messages: Message[] = [
+      { id: "u1", role: "user", text: "Analyze this", files: [userUpload] },
+      {
+        id: "a-interim",
+        role: "assistant",
+        interim: true,
+        runId: "run-1",
+        text: `${interimView}\n${interimCard}`,
+      },
+      {
+        id: "t1",
+        role: "tool",
+        runId: "run-1",
+        text: "",
+        files: [userUpload, generatedReport],
+        createdAt: "2026-10-01T10:00:00Z",
+      },
+      {
+        id: "a1",
+        role: "assistant",
+        runId: "run-1",
+        text: finalView,
+        files: [userUpload],
+        createdAt: "2026-10-01T10:00:05Z",
+      },
+      // User later re-attaches the assistant's generated report to request edits.
+      { id: "u2", role: "user", text: "Edit this report", files: [generatedReport] },
+    ];
+
+    const items = extractDeliverables("scout", "Scout", messages);
+    expect(items.map((item) => [item.kind, item.title, item.messageId])).toEqual([
+      ["view", "Final View", "a1"],
+      ["file", "report.md", "a1"],
+    ]);
+  });
+
+  it("keeps older generated files, views, and cards after 130+ messages and still excludes echoed old user uploads", async () => {
+    const deliverableOrigin = "https://household.example.test";
+    const bots = Array.from({ length: 9 }, (_, i) =>
+      botFixture({ id: `bot-${i}`, name: `Bot ${i}` }),
+    );
+    const runtime = fakeRuntime({
+      close: async () => {},
+      listBots: async () => bots,
+      capabilities: async () => capabilitiesFixture(),
+    });
+    const built = await createApp(
+      loadConfig({
+        NODE_ENV: "production",
+        APP_ORIGIN: deliverableOrigin,
+        APP_DATABASE: ":memory:",
+        GOOGLE_CLIENT_ID: "fixture-client",
+        HOUSEHOLD_EMAILS: "ada@example.invalid,sam@example.invalid",
+      }),
+      runtime,
+    );
+    cleanups.push(() => built.app.close());
+    const headers = signIn(built.store, deliverableOrigin, "ada");
+
+    const oldUserUpload: FileRef = {
+      id: "old-user-upload",
+      name: "receipt.png",
+      mime: "image/png",
+      url: "/api/files/old-user-upload",
+    };
+    const generatedPdf: FileRef = {
+      id: "old-generated-pdf",
+      name: "plan.pdf",
+      mime: "application/pdf",
+      url: "/api/files/old-generated-pdf",
+    };
+    const viewText = [
+      "```wildbots-html",
+      JSON.stringify({ version: 1, title: "Old Calculator", html: "<p>42</p>" }),
+      "```",
+    ].join("\n");
+    const cardText = [
+      "```agent-ui",
+      JSON.stringify({
+        version: 1,
+        cards: [
+          {
+            id: "old-card",
+            type: "checklist",
+            title: "Old Checklist",
+            items: [{ id: "1", text: "Check fence" }],
+          },
+        ],
+      }),
+      "```",
+    ].join("\n");
+
+    const seed: Message[] = [
+      {
+        id: "m-user-upload",
+        role: "user",
+        text: "Please inspect this receipt",
+        files: [oldUserUpload],
+        createdAt: "2026-10-01T10:00:00Z",
+      },
+      {
+        id: "m-tool-pdf",
+        role: "tool",
+        runId: "run-pdf",
+        text: "saved",
+        files: [generatedPdf],
+        createdAt: "2026-10-01T10:01:00Z",
+      },
+      {
+        id: "m-assistant-pdf",
+        role: "assistant",
+        runId: "run-pdf",
+        text: "Here is your PDF.",
+        createdAt: "2026-10-01T10:01:05Z",
+      },
+      {
+        id: "m-view",
+        role: "assistant",
+        text: viewText,
+        createdAt: "2026-10-01T10:02:00Z",
+      },
+      {
+        id: "m-card",
+        role: "assistant",
+        text: cardText,
+        createdAt: "2026-10-01T10:03:00Z",
+      },
+      ...Array.from({ length: 135 }, (_, i) => ({
+        id: `filler-${i}`,
+        role: (i % 2 === 0 ? "tool" : "assistant") as "tool" | "assistant",
+        text: `Chatter ${i}`,
+        createdAt: new Date(Date.parse("2026-10-01T10:04:00Z") + i * 1000).toISOString(),
+      })),
+      // Tool echoes the user's old upload far past the 120-message mark: must stay excluded.
+      {
+        id: "m-echo-tool",
+        role: "tool",
+        runId: "run-echo",
+        text: "echoed",
+        files: [oldUserUpload],
+        createdAt: "2026-10-01T11:00:00Z",
+      },
+    ];
+    built.store.transcripts.appendMessages("bot-0", seed, "harness");
+
+    let statements = 0;
+    const origPrepare = built.store.db.prepare.bind(built.store.db);
+    built.store.db.prepare = ((sql: string) => {
+      statements++;
+      return origPrepare(sql);
+    }) as typeof built.store.db.prepare;
+    let res;
+    try {
+      res = await built.app.inject({ method: "GET", url: "/api/deliverables", headers });
+    } finally {
+      built.store.db.prepare = origPrepare;
+    }
+
+    expect(res.statusCode).toBe(200);
+    const items = res.json().items as { kind: string; title: string; messageId: string }[];
+    expect(items.map((item) => [item.kind, item.title, item.messageId])).toEqual([
+      ["card", "Old Checklist", "m-card"],
+      ["view", "Old Calculator", "m-view"],
+      ["file", "plan.pdf", "m-assistant-pdf"],
+    ]);
+    // Search by filename also finds the older generated PDF.
+    const searched = await built.app.inject({
+      method: "GET",
+      url: "/api/deliverables?q=plan.pdf",
+      headers,
+    });
+    expect(searched.statusCode).toBe(200);
+    expect(searched.json().items.map((item: { title: string }) => item.title)).toEqual([
+      "plan.pdf",
+    ]);
+    // Statement count across nine assistants must not rise past the previous 39-statement budget.
+    expect(statements).toBeLessThanOrEqual(39);
   });
 });

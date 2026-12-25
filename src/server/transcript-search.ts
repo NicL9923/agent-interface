@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type { SearchCursor } from "../shared/discovery.js";
 import type { Message } from "../shared/types.js";
 import { safeError, type Log } from "./logging.js";
@@ -33,9 +34,8 @@ const columns = "rowid,bot_id,text,reasoning,tool_name,file_names";
 const covered = (row: string) => `${row}.row_id >= (SELECT low FROM transcript_search_state)`;
 
 /**
- * A second index, with word stems, beside `transcript_fts`, which the previous release still
- * searches and maintains. Its triggers live in the database, so that release keeps this one
- * current too. Rows from `low` up are indexed; the server fills the rest in the background.
+ * Stemmed full-text index for saved transcripts. Its triggers live in the database so a rolled-back
+ * release keeps it current too. Rows from `low` up are indexed; older rows fill in the background.
  */
 export const transcriptSearchSchema = `
   CREATE TABLE IF NOT EXISTS transcript_search_state(id INTEGER PRIMARY KEY CHECK(id=1), low INTEGER NOT NULL);
@@ -64,6 +64,20 @@ export const transcriptSearchSchema = `
 
 const lowest = (database: StoreDatabase) =>
   (database.db.prepare("SELECT low FROM transcript_search_state").get() as { low: number }).low;
+
+/** Drops the retired unstemmed index and its triggers once the stemmed index covers all rows. */
+export function dropLegacyTranscriptFts(db: DatabaseSync) {
+  db.exec(`
+    DROP TRIGGER IF EXISTS transcript_fts_insert;
+    DROP TRIGGER IF EXISTS transcript_fts_update;
+    DROP TRIGGER IF EXISTS transcript_fts_delete;
+    DROP TABLE IF EXISTS transcript_fts;
+  `);
+}
+
+export function dropLegacyTranscriptFtsIfReady(database: StoreDatabase) {
+  if (lowest(database) <= 0) dropLegacyTranscriptFts(database.db);
+}
 
 /** Fills the stemmed index for rows that predate it, newest first, a small batch at a time. */
 export class TranscriptSearchBackfill {
@@ -113,6 +127,7 @@ export class TranscriptSearchBackfill {
          SELECT ${indexed("m")} FROM transcript_messages m WHERE m.row_id>=? AND m.row_id<?`,
       ).run(from, low);
       db.prepare("UPDATE transcript_search_state SET low=?").run(from);
+      if (from <= 0) dropLegacyTranscriptFts(db);
     });
   }
 }
@@ -149,6 +164,11 @@ const distinct = (words: readonly string[]) =>
   [...new Map(words.map((word) => [word.toLowerCase(), word])).values()].slice(0, MAX_WORDS);
 const quoted = (value: string) => `"${value.replaceAll('"', '""')}"`;
 const WORD_COLUMNS = "{text reasoning tool_name file_names}";
+/** The previous index's own columns: one from before attachments were indexed has no `file_names`. */
+const previousWordColumns = (db: DatabaseSync) => {
+  const names = db.prepare("SELECT name FROM pragma_table_info('transcript_fts')").all();
+  return `{${names.map((column) => String(column.name)).join(" ")}}`;
+};
 
 /**
  * Where a match sorts. Messages holding every word come first: what people and assistants said
@@ -189,6 +209,7 @@ export function searchTranscriptRows(
   // Until the stemmed index is filled, the complete previous one answers with exact words.
   const stemmed = lowest(database) <= 0;
   const index = stemmed ? "transcript_search" : "transcript_fts";
+  const wordColumns = stemmed ? WORD_COLUMNS : previousWordColumns(db);
   // Filtering inside the index keeps a quiet assistant from costing a walk of everyone's matches.
   const scope =
     stemmed && botIds.every((id) => /[\p{L}\p{N}]/u.test(id))
@@ -221,7 +242,7 @@ export function searchTranscriptRows(
          WHERE ${index} MATCH ? AND f.rowid BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER) AND m.bot_id IN (SELECT value FROM json_each(?))
          ORDER BY f.rowid DESC LIMIT ${MATCH_WINDOW}`,
       )
-      .all(`${scope}${WORD_COLUMNS} : (${expression})`, from, upTo, bots) as (Match & {
+      .all(`${scope}${wordColumns} : (${expression})`, from, upTo, bots) as (Match & {
       guarded: number;
     })[];
     return rows.filter(shown);
@@ -291,7 +312,7 @@ export function searchTranscriptRows(
      FROM ${index} CROSS JOIN transcript_messages m ON m.row_id=${index}.rowid
      WHERE ${index} MATCH ? AND ${index}.rowid=CAST(? AS INTEGER)`,
   );
-  const any = `${WORD_COLUMNS} : (${words.map(quoted).join(" OR ")})`;
+  const any = `${wordColumns} : (${words.map(quoted).join(" OR ")})`;
   return ranked
     .sort(compare)
     .slice(offset, offset + limit)

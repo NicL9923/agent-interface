@@ -45,7 +45,7 @@ import { AttentionList } from "./AttentionList";
 import { ActionConfirmationCard } from "../components/ActionConfirmationCard";
 import { botCapability } from "./harness";
 import { FindBar } from "./FindBar";
-import { request as apiRequest } from "../client-api";
+import { ApiError, request as apiRequest } from "../client-api";
 import { MessageMeta, QuoteSelection, TranscriptTools } from "./ReplyActions";
 import { useReplySpeech } from "./use-reply-speech";
 import { useSavedItems } from "./use-saved-items";
@@ -70,11 +70,11 @@ import {
 import {
   captureUnreadAnchor,
   planTurnDividers,
+  useLocalDay,
   type TurnDividers,
   type UnreadAnchor,
 } from "./transcript-dates";
 import { useEarlierFiles } from "./use-earlier-files";
-// The panel loads when a file chip first opens it, as it does from the assistant's details.
 import { sameFiles, sameTurn } from "./conversation/turn-equality";
 import {
   ExchangeMessages,
@@ -166,8 +166,7 @@ export const Conversation = memo(function Conversation({
   reply: ReturnType<typeof useConversation>["reply"];
   onScroll: () => void;
   onCreate: () => void;
-  /** Adds text to the draft. False while the draft is on its way, when it must not change. */
-  /** Adds to the person's draft, never replacing it. False while a send is on its way; otherwise how many files didn't fit. */
+  /** Adds to the person's draft without replacing it. Returns false while a send is on its way; otherwise how many files did not fit. */
   onDraft: (text: string, files?: FileRef[]) => number | false;
   /** Opens a routine's full results at one run. */
   onRoutineResults: (routineId: string, resultId: string) => void;
@@ -252,13 +251,14 @@ export const Conversation = memo(function Conversation({
     });
   }
   const activeAnchor = visitAnchor.botId === botId && !echo ? visitAnchor.anchor : null;
+  const today = useLocalDay();
   const dividers = useMemo(
     () =>
       planTurnDividers(
         blocks.map((block) => ({ timestamp: turnTime(block), messageIds: block.order })),
-        { unreadAnchor: activeAnchor },
+        { unreadAnchor: activeAnchor, now: today.at },
       ),
-    [blocks, activeAnchor],
+    [blocks, activeAnchor, today.at],
   );
   // The Outputs panel opened from a chip, on one file or, from "+N more", on the first.
   const [artifactFocus, setArtifactFocus] = useState<{ fileId?: string } | null>(null);
@@ -413,12 +413,23 @@ export const Conversation = memo(function Conversation({
   const [regeneratingBotId, setRegeneratingBotId] = useState<string | null>(null);
   const regenerating = regeneratingBotId === botId;
   const regenInFlight = useRef(false);
+  const regenRequest = useRef<{
+    botId: string;
+    replyId: string;
+    requestId: string;
+    uncertain?: boolean;
+  } | null>(null);
   const botRef = useRef(botId);
   useInsertionEffect(() => {
     botRef.current = botId;
   });
   useEffect(() => {
     regenInFlight.current = false;
+  }, [botId, regenTarget?.replyId]);
+  // The target also goes away while the chat is offline or working. That settles nothing about a
+  // request already sent for the reply, so only another assistant drops its ID here.
+  useEffect(() => {
+    regenRequest.current = null;
   }, [botId]);
   const regenerate = useStableCallback((replyId: string) => {
     if (
@@ -431,6 +442,14 @@ export const Conversation = memo(function Conversation({
       return;
     const forBot = botId;
     const promptMessage = regenTarget.prompt;
+    const earlier = regenRequest.current;
+    const reused = earlier?.botId === forBot && earlier.replyId === replyId ? earlier : undefined;
+    const requestId = reused?.requestId ?? crypto.randomUUID();
+    const sent = { botId: forBot, replyId, requestId, uncertain: reused?.uncertain };
+    regenRequest.current = sent;
+    const clearRequest = () => {
+      if (regenRequest.current?.requestId === requestId) regenRequest.current = null;
+    };
     regenInFlight.current = true;
     setRegeneratingBotId(forBot);
     setError("");
@@ -439,20 +458,35 @@ export const Conversation = memo(function Conversation({
         const receiptResult = await apiRequest("POST /bots/:id/messages", {
           params: { id: forBot },
           body: {
-            requestId: crypto.randomUUID(),
+            requestId,
             text: promptMessage.text,
             attachments: promptMessage.files ?? [],
             ...(reviewed ? { reviewedInterruption: true } : {}),
+            // Without this the server repeats the same uncertain receipt. With it, the server asks the
+            // assistant first and sends the prompt only if it never arrived.
+            ...(sent.uncertain ? { reviewedUncertain: true } : {}),
           },
         });
+        if (receiptResult.status === "uncertain") sent.uncertain = true;
         if (botRef.current !== forBot) return;
-        if (receiptResult.status === "rejected" || receiptResult.status === "interrupted") {
+        if (receiptResult.status === "uncertain") {
+          setError(
+            receiptResult.message ||
+              "Couldn't confirm whether WildBots started a new reply. Try again.",
+          );
+        } else if (receiptResult.status === "rejected" || receiptResult.status === "interrupted") {
+          clearRequest();
           setError(receiptResult.message || "WildBots didn't start a new reply.");
         } else {
+          clearRequest();
           announce("Asked for another reply.");
           history.refresh();
         }
       } catch (cause) {
+        // A refusal only settles a request this tap created. An earlier one with the same ID may
+        // have been admitted, so its ID is kept.
+        if (!reused && cause instanceof ApiError && cause.status >= 400 && cause.status < 500)
+          clearRequest();
         if (botRef.current === forBot) {
           setError(
             cause instanceof Error ? cause.message : "Couldn't try again. Try again in a moment.",
@@ -906,7 +940,6 @@ export const Conversation = memo(function Conversation({
     </DraftRevisions.Provider>
   );
 });
-/** The last line of reasoning in the running turn, after the person's latest message. */
 type TurnProps = {
   block: Turn;
   advanced: boolean;

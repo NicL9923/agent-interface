@@ -32,6 +32,7 @@ export interface NativeTask {
 }
 
 export interface CreateTaskInput {
+  requestId?: string;
   botId: string;
   title: string;
   notes?: string;

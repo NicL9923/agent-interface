@@ -1,5 +1,5 @@
 import { useEffect, useId, useInsertionEffect, useRef, useState, type FormEvent } from "react";
-import { request } from "../client-api";
+import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import {
   MAX_ACCOUNT_LABEL,
@@ -25,6 +25,7 @@ import { NativeSelect } from "./ui/native-select";
 import { FormMessage } from "./ui/form-message";
 import { Icon } from "./Icon";
 import { ProviderIcon } from "./ProviderIcon";
+import { safeExternalUrl } from "../lib/external-url";
 
 type MethodOption =
   | { kind: "host_cli"; source: "cli_login"; useHostHome: true; title: string; detail: string }
@@ -38,19 +39,6 @@ type MethodOption =
     }
   | { kind: "stored_key"; source: "stored_key"; title: string; detail: string }
   | { kind: "host_env"; source: "host_env"; title: string; detail: string };
-
-function safeExternalUrl(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "https:" ||
-      (url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))
-      ? url.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function defaultLabelFor(harness: NativeHarnessKind, option: MethodOption): string {
   const base = harnessLabel(harness);
@@ -196,6 +184,7 @@ export function ProviderConnectDialog({
   const [error, setError] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const [retrySignIn, setRetrySignIn] = useState(0);
+  const [holdAutoSignIn, setHoldAutoSignIn] = useState(false);
   const [pendingAccount, setPendingAccount] = useState<ProviderAccount | undefined>(
     existingAccount,
   );
@@ -218,6 +207,7 @@ export function ProviderConnectDialog({
 
   const switchHarness = (nextHarness: NativeHarnessKind) => {
     setHarness(nextHarness);
+    setHoldAutoSignIn(false);
     setFlow(readStoredFlow(providerFlowStorageKey(userId, existingAccount?.id ?? nextHarness)));
     setPendingAccount(existingAccount);
   };
@@ -228,6 +218,7 @@ export function ProviderConnectDialog({
     setPrevLoadKey(loadKey);
     setLoading(true);
     setError("");
+    setHoldAutoSignIn(false);
   }
 
   useEffect(() => {
@@ -284,7 +275,8 @@ export function ProviderConnectDialog({
   }
 
   // If re-signing into an existing cli_login account, start its sign-in flow immediately.
-  const autoSignInKey = existingAccount && !flow ? `${existingAccount.id}|${retrySignIn}` : "";
+  const autoSignInKey =
+    existingAccount && !flow && !holdAutoSignIn ? `${existingAccount.id}|${retrySignIn}` : "";
   const [prevAutoSignInKey, setPrevAutoSignInKey] = useState(autoSignInKey);
   if (autoSignInKey !== prevAutoSignInKey) {
     setPrevAutoSignInKey(autoSignInKey);
@@ -295,7 +287,7 @@ export function ProviderConnectDialog({
   }
 
   useEffect(() => {
-    if (!existingAccount || flow) return;
+    if (!existingAccount || flow || holdAutoSignIn) return;
     const controller = new AbortController();
     void request("POST /provider-accounts/:id/sign-in", {
       params: { id: existingAccount.id },
@@ -319,20 +311,31 @@ export function ProviderConnectDialog({
         if (!controller.signal.aborted) setBusy(false);
       });
     return () => controller.abort();
-  }, [existingAccount, flow, retrySignIn]);
+  }, [existingAccount, flow, holdAutoSignIn, retrySignIn]);
 
   // Poll pending login flow until settled.
   const pendingFlowId = flow?.status === "pending" ? flow.flowId : undefined;
-  useResource<ProviderLoginFlow>(
+  const flowPoll = useResource<ProviderLoginFlow>(
     pendingFlowId
       ? routeUrl("GET /provider-accounts/flows/:flowId", { flowId: pendingFlowId })
       : null,
     {
-      load: (_, signal) =>
-        request("GET /provider-accounts/flows/:flowId", {
-          params: { flowId: pendingFlowId! },
-          signal,
-        }),
+      load: async (_, signal) => {
+        try {
+          return await request("GET /provider-accounts/flows/:flowId", {
+            params: { flowId: pendingFlowId! },
+            signal,
+          });
+        } catch (cause) {
+          if (!signal.aborted && cause instanceof ApiError && cause.status === 404) {
+            persistFlow(undefined);
+            setHoldAutoSignIn(true);
+            setFlow(undefined);
+            setError("This sign-in expired. Start again.");
+          }
+          throw cause;
+        }
+      },
       pollMs: 2500,
       onData: (next) => {
         if (!next || typeof next.status !== "string") return;
@@ -483,6 +486,7 @@ export function ProviderConnectDialog({
 
   const linkUrl = safeExternalUrl(flow?.url);
   const selectableHarnesses = overview?.methods ?? [];
+  const visibleError = error || flowPoll.error;
 
   return (
     <Dialog
@@ -515,7 +519,7 @@ export function ProviderConnectDialog({
             Checking available sign-in methods…
           </p>
         )}
-        {error && <FormMessage tone="error">{error}</FormMessage>}
+        {visibleError && <FormMessage tone="error">{visibleError}</FormMessage>}
         {method && !method.cliAvailable && (
           <FormMessage tone="notice">
             {method.cliReason || `${method.displayName} CLI is not available on this host yet.`}
@@ -621,14 +625,17 @@ export function ProviderConnectDialog({
           </section>
         ) : existingAccount ? (
           <div className="provider-connect-actions flex flex-wrap justify-end gap-2 pt-1">
-            {error && (
+            {(error || holdAutoSignIn) && (
               <Button
                 type="button"
                 className="primary"
                 disabled={busy}
-                onClick={() => setRetrySignIn((n) => n + 1)}
+                onClick={() => {
+                  setHoldAutoSignIn(false);
+                  setRetrySignIn((n) => n + 1);
+                }}
               >
-                {busy ? "Retrying…" : "Try again"}
+                {busy ? "Retrying…" : holdAutoSignIn ? "Start again" : "Try again"}
               </Button>
             )}
             <Button type="button" disabled={busy} onClick={onClose}>

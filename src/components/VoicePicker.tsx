@@ -133,8 +133,8 @@ export function VoicePicker({
     if (talkProviderForVoice(chosen) !== next) void choose(defaultForProvider);
   };
   const options: readonly TalkVoice[] = provider === "xai" ? GROK_TALK_VOICES : TALK_VOICES;
-  const tabClass =
-    "min-h-[36px] cursor-pointer rounded-[9px] border-0 bg-transparent px-3.5 text-sm font-semibold text-muted-text hover:enabled:bg-transparent aria-selected:bg-accent-soft aria-selected:text-brand aria-selected:hover:enabled:bg-accent-soft";
+  const providerOptionClass =
+    "inline-flex min-h-[36px] coarse:min-h-[44px] cursor-pointer items-center rounded-[9px] px-3.5 text-sm font-semibold text-muted-text has-[:checked]:bg-accent-soft has-[:checked]:text-brand has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-55";
   return (
     <section className="voice-picker" aria-labelledby={`${group}-title`}>
       <h3 id={`${group}-title`} className="mb-1">
@@ -146,29 +146,33 @@ export function VoicePicker({
       </p>
       <div
         className="voice-providers mb-3 inline-flex gap-1 rounded-xl border border-line bg-raised p-[3px]"
-        role="tablist"
+        role="radiogroup"
         aria-label="Voice provider"
       >
-        <button
-          type="button"
-          role="tab"
-          className={tabClass}
-          aria-selected={provider === "openai"}
-          disabled={!!saving}
-          onClick={() => switchProvider("openai")}
-        >
+        <label className={providerOptionClass}>
+          <input
+            className="sr-only"
+            type="radio"
+            name={`${group}-provider`}
+            value="openai"
+            checked={provider === "openai"}
+            disabled={!!saving}
+            onChange={() => switchProvider("openai")}
+          />
           OpenAI Realtime
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={tabClass}
-          aria-selected={provider === "xai"}
-          disabled={!!saving}
-          onClick={() => switchProvider("xai")}
-        >
+        </label>
+        <label className={providerOptionClass}>
+          <input
+            className="sr-only"
+            type="radio"
+            name={`${group}-provider`}
+            value="xai"
+            checked={provider === "xai"}
+            disabled={!!saving}
+            onChange={() => switchProvider("xai")}
+          />
           Grok Voice
-        </button>
+        </label>
       </div>
       {liveVoice && !liveVoice.supported && (
         <p className="capability-note">Live Talk isn't available yet. {liveVoice.reason}</p>

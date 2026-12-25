@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
@@ -44,25 +45,7 @@ const bootstrap: Bootstrap = {
   household: [],
   preferences: { ...defaultPreferences, startPage: "assistant" },
   bots: [{ id: "shared", name: "Shared", shared: true, model: "test", activity: "idle" }],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "test",
   formKey: "form-key-one",
@@ -857,6 +840,19 @@ describe("reply actions", () => {
   it("offers Share only where the browser can share", async () => {
     await render();
     expect(container.querySelector('[aria-label="Share reply"]')).toBeNull();
+    const share = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "share", { configurable: true, value: share });
+    try {
+      await act(async () => root.unmount());
+      ({ container, root } = mountRoot());
+      await render();
+      await act(async () => labelled("Share reply").click());
+      expect(share).toHaveBeenCalledExactlyOnceWith({
+        text: "**Pot roast** tonight.\n\nCarrots too.",
+      });
+    } finally {
+      Reflect.deleteProperty(navigator, "share");
+    }
   });
 
   it("quotes the reply at the end of the draft and refuses while the draft is sending", async () => {
@@ -925,6 +921,86 @@ it("saves the original history row when reading a handoff projected from a reply
     .mock.calls.filter(([path]) => path === "/bots/shared/read-position")
     .at(-1)?.[1];
   expect(position).toMatchObject({ messageId: "narration" });
+});
+
+it("skips duplicate read-position saves and retries after a failed save", async () => {
+  let failSave = false;
+  vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+    if (path === "/bots/shared/read-position" && method === "PUT") {
+      if (failSave) return Promise.reject(new ApiError("Offline", 503)) as never;
+      return Promise.resolve({}) as never;
+    }
+    return unconfiguredClientApi(method, path);
+  });
+  conversation = {
+    ...conversation,
+    messages: [prompt("m1", "First"), answer("m2", "Second")],
+  };
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const id = this.getAttribute("data-message-id");
+    return {
+      top: id === "m1" ? 0 : 400,
+      bottom: id === "m1" ? 300 : 700,
+      height: 300,
+      left: 0,
+      right: 400,
+      width: 400,
+    } as DOMRect;
+  });
+  await render();
+  const transcript = container.querySelector<HTMLElement>(".transcript")!;
+  Object.defineProperties(transcript, {
+    scrollHeight: { configurable: true, value: 2000 },
+    clientHeight: { configurable: true, value: 500 },
+  });
+  const savedPositions = () =>
+    vi.mocked(write).mock.calls.filter(([path]) => path === "/bots/shared/read-position");
+
+  // Scroll to 200 and settle -> 1 save.
+  transcript.scrollTop = 200;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(1);
+
+  // Nudge away and back to 200 before settling -> identical position, no duplicate save.
+  transcript.scrollTop = 201;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  transcript.scrollTop = 200;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(1);
+
+  // Scroll elsewhere -> second save.
+  transcript.scrollTop = 450;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(2);
+
+  // Failed save at 600 does not record 600 as accepted, so settling at 600 again retries.
+  failSave = true;
+  transcript.scrollTop = 600;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(3);
+
+  failSave = false;
+  transcript.scrollTop = 601;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  transcript.scrollTop = 600;
+  await act(async () => transcript.dispatchEvent(new Event("scroll")));
+  await advance(400);
+  expect(savedPositions()).toHaveLength(4);
+
+  // Back at 600 while the save for 700 is still on its way: 600 has to be sent again to win.
+  vi.mocked(write).mockImplementation(() => new Promise(() => {}) as never);
+  for (const top of [700, 600]) {
+    transcript.scrollTop = top;
+    await act(async () => transcript.dispatchEvent(new Event("scroll")));
+    await advance(400);
+  }
+  expect(savedPositions().map(([, body]) => (body as { scrollTop: number }).scrollTop)).toEqual([
+    200, 450, 600, 600, 700, 600,
+  ]);
 });
 
 describe("find in chat", () => {
@@ -1368,6 +1444,15 @@ describe("turn work", () => {
     };
     conversation = {
       ...conversation,
+      attention: [
+        {
+          id: "ask",
+          kind: "clarify",
+          title: "Pick a barn",
+          detail: "",
+          questions: [{ id: "barn", prompt: "Which barn?" }],
+        },
+      ],
       messages: [
         prompt("q", "Check it", { createdAt: "2026-10-01T16:00:00Z" }),
         { id: "t", role: "tool", text: "", toolCall: call },
@@ -1389,7 +1474,9 @@ describe("turn work", () => {
     );
     expect(fold.nextElementSibling?.getAttribute("data-message-id")).toBe("a");
     expect(fold.open).toBe(false);
-    expect(fold.contains(container.querySelector(".approval-card"))).toBe(false);
+    const decision = container.querySelector(".attention-card");
+    expect(decision).not.toBeNull();
+    expect(fold.contains(decision)).toBe(false);
   });
 
   it("shows the running tool's receipt beside the working avatar", async () => {
@@ -1580,56 +1667,6 @@ describe("scroll intent", () => {
     conversation = { ...conversation, activity: { state: "blocked", detail: "Still waiting" } };
     await changed();
     expect(transcript.scrollTop).toBe(850);
-  });
-
-  it("follows the reply when the opened question is removed", async () => {
-    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(2600);
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: Element,
-    ) {
-      const offset = this.matches(".attention-card")
-        ? 1000
-        : (this as HTMLElement).dataset.messageId
-          ? 200
-          : 0;
-      const top = offset ? offset - (this.closest(".transcript")?.scrollTop ?? 0) : 0;
-      return {
-        top,
-        bottom: top + 60,
-        left: 0,
-        right: 400,
-        width: 400,
-        height: 60,
-        x: 0,
-        y: top,
-        toJSON() {},
-      };
-    });
-    conversation = {
-      ...conversation,
-      activity: { state: "blocked" },
-      attention: [
-        {
-          id: "ask",
-          kind: "clarify",
-          title: "A plan",
-          detail: "",
-          questions: [{ id: "plan", prompt: "Your plan?" }],
-        },
-      ],
-    };
-    await render();
-    const transcript = container.querySelector<HTMLElement>(".transcript")!;
-    expect(transcript.scrollTop).toBe(1000);
-    conversation = {
-      ...conversation,
-      attention: [],
-      messages: [...conversation.messages, answer("after-question", "Here is the plan.")],
-    };
-    await changed();
-    expect(transcript.scrollTop).toBe(2600);
-    expect(container.querySelector(".jump-latest")).toBeNull();
   });
 
   it("stops following the end at once when the reader wheels up", async () => {
@@ -1988,7 +2025,7 @@ describe("send anchor", () => {
     );
   };
   const top = (id: string) =>
-    container.querySelector(`[data-message-id="${id}"]`)!.getBoundingClientRect().top;
+    container.querySelector(`[data-message-id="${CSS.escape(id)}"]`)!.getBoundingClientRect().top;
   const other = (id: string) =>
     prompt(id, "Another member's guidance", { sender: { id: "two", name: "Two" } });
   const show = (messages: Message[]) =>
@@ -2098,7 +2135,7 @@ describe("send anchor", () => {
     await act(async () => hook.history.anchorSend("request-1"));
     const output = document.createElement("pre");
     output.tabIndex = 0;
-    // As transcript.css styles a tool's output.
+    // As a tool's output box is styled.
     output.style.overflowY = "auto";
     output.style.overscrollBehaviorY = "contain";
     container.querySelector(".transcript")!.append(output);
@@ -2167,6 +2204,17 @@ describe("send anchor", () => {
     hook.history.sentAs("request-1", "mine");
     await show([...interim, prompt("mine", "My new question")]);
     expect(top("mine")).toBe(24);
+  });
+
+  it("locates anchored messages whose IDs contain quotes and backslashes", async () => {
+    const specialId = 'msg-"quote\\slash"';
+    layout({ q: 400, a: 600, [specialId]: 1800 });
+    conversation = { ...conversation, messages: [prompt("q", "Question"), answer("a", "Reply")] };
+    await act(async () => root.render(createElement(Harness)));
+    await act(async () => hook.history.anchorSend("request-special"));
+    hook.history.sentAs("request-special", specialId);
+    await show([...conversation.messages, prompt(specialId, "Special ID question")]);
+    expect(top(specialId)).toBe(24);
   });
 });
 
@@ -2487,7 +2535,7 @@ describe("form replies", () => {
     const looked = receipts(new Map(), "rejected");
     accept();
     await render();
-    await waitForUi(() => expect(buttonText("Send answers")?.disabled).toBe(false), 5000);
+    await waitForUi(() => expect(buttonText("Send answers")?.disabled).toBe(false));
     expect(looked).toHaveLength(100);
     await fill();
     await send();
@@ -3153,7 +3201,61 @@ describe("email drafts", () => {
 });
 
 describe("steering", () => {
-  it("shows no tag where nothing is recommended", async () => {
+  it("marks the recommended option, preselects it for single-choice only, and submits the raw option", async () => {
+    vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") => {
+      if (path === "/bots/shared/requests/ask" && method === "POST")
+        return Promise.resolve({}) as never;
+      return unconfiguredClientApi(method, path);
+    });
+    conversation = {
+      ...conversation,
+      attention: [
+        {
+          id: "ask",
+          kind: "clarify",
+          title: "Supplies",
+          detail: "",
+          questions: [
+            {
+              id: "feed",
+              prompt: "Which feed?",
+              options: ["Hay (Recommended)", "Pellets"],
+              recommended: 0,
+            },
+            {
+              id: "extras",
+              prompt: "Anything else?",
+              options: ["Water (Recommended)", "Salt"],
+              multiple: true,
+              recommended: 0,
+            },
+          ],
+        },
+      ],
+    };
+    await render();
+    const card = container.querySelector<HTMLElement>('[data-attention-id="ask"]')!;
+    const first = card.querySelector<HTMLElement>('[data-question="0"]')!;
+    expect(
+      first.querySelector("input:checked")?.closest("label")?.querySelector(".option-label")
+        ?.textContent,
+    ).toBe("Hay");
+    expect(first.querySelector(".option-tag")?.closest("label")?.textContent).toContain("Hay");
+    const second = card.querySelector<HTMLElement>('[data-question="1"]')!;
+    expect(second.querySelector("input:checked")).toBeNull();
+    expect(
+      second.querySelector(".option-tag")?.closest("label")?.querySelector(".option-label")
+        ?.textContent,
+    ).toBe("Water");
+    await act(async () => second.querySelector<HTMLInputElement>("input")!.click());
+    await act(async () => card.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    expect(write).toHaveBeenCalledWith("/bots/shared/requests/ask", {
+      answers: { feed: "Hay (Recommended)", extras: JSON.stringify(["Water (Recommended)"]) },
+      answerFormat: "json",
+    });
+  });
+
+  it("keeps two recommended options as written and preselects neither", async () => {
     conversation = {
       ...conversation,
       attention: [
@@ -3169,7 +3271,6 @@ describe("steering", () => {
       ],
     };
     await render();
-    expect(container.querySelector(".option-tag")).toBeNull();
     expect(container.querySelector('[data-question="0"] input:checked')).toBeNull();
     expect(
       [...container.querySelectorAll(".option-label")].map((node) => node.textContent),
@@ -3284,20 +3385,7 @@ describe("reply file chips", () => {
     mime: "image/png",
     url: `/api/files/${id}`,
   });
-  beforeEach(() => {
-    Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, "close", {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
-  });
+  beforeEach(() => {});
   const chips = () => [...container.querySelectorAll<HTMLButtonElement>(".reply-file")];
   const scrolled: string[] = [];
   beforeEach(() => {

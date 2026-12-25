@@ -12,7 +12,9 @@ import { ProviderConnectDialog } from "./app/panels";
 import { asksForNativeHarness } from "./shared/harness";
 import { api, ApiError, request } from "./client-api";
 import { routeUrl, type ApiResponse } from "./shared/api";
+import { BOT_LIMITS } from "./shared/limits";
 import { useAction } from "./app/use-action";
+import { useMobile } from "./app/use-browser";
 import { useCatalogDraft } from "./app/use-catalog-draft";
 import { useResource } from "./app/use-resource";
 import { FormMessage } from "./components/ui/form-message";
@@ -65,22 +67,6 @@ function formFromBot(bot: Bot | null, boot: Bootstrap): BotForm {
   };
 }
 
-function useCompactSettings() {
-  const query = "(max-width: 620px)";
-  const [compact, setCompact] = useState(
-    () => typeof window.matchMedia === "function" && window.matchMedia(query).matches,
-  );
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const media = window.matchMedia(query);
-    const changed = () => setCompact(media.matches);
-    changed();
-    media.addEventListener("change", changed);
-    return () => media.removeEventListener("change", changed);
-  }, []);
-  return compact;
-}
-
 const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
 function LoadedBotSettings({
@@ -110,7 +96,7 @@ function LoadedBotSettings({
   personal?: boolean;
   /** Called once a new assistant exists, so the app can open its conversation. */
   onCreated?: (botId: string) => void;
-  onDeleted?: (botId: string) => void;
+  onDeleted?: (botId: string) => (() => void) | void;
   onOpenRoutine?: (botId: string, routineId: string) => void;
   onOpenDetails?: () => void;
   /** Saves this person's preferences, for "Show runs in chat". */
@@ -124,7 +110,7 @@ function LoadedBotSettings({
   const existing = created ?? (bot === "new" ? null : bot);
   const [step, setStep] = useState<"look" | "role">("look");
   const [avatarFailure, setAvatarFailure] = useState("");
-  const compactSettings = useCompactSettings();
+  const compactSettings = useMobile();
   const validInitialTab = settingsSections.some((section) => section.id === initialTab)
     ? (initialTab as SettingsTab)
     : undefined;
@@ -135,6 +121,7 @@ function LoadedBotSettings({
   const section: SettingsTab | null = existing && !showingIndex ? tab : null;
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [memorySaving, setMemorySaving] = useState(false);
+  const [routineDirty, setRoutineDirty] = useState(false);
   const [confirmation, setConfirmation] = useState<SettingsConfirmationState | null>(null);
   const advanced = bootstrap.preferences.presentation === "advanced";
 
@@ -176,18 +163,20 @@ function LoadedBotSettings({
   const formDirty = !same(form, baseline.form);
   // An avatar whose first save failed still needs saving, even when it matches the default.
   const avatarDirty = !same(avatar, baseline.avatar) || !!avatarFailure;
-  // Everything the one Save changes button sends. Memory keeps its own Save.
+  // Everything the one Save changes button sends. Memory and routines keep their own Save.
   const configDirty = formDirty || avatarDirty || skillsDraft.staged;
-  const unsaved = configDirty || memoryDirty;
+  const unsaved = configDirty || memoryDirty || routineDirty;
   const portraitIncomplete = avatar.mode === "portrait" && !avatar.src;
 
-  // Derive active confirmation so clearing dirty state dismisses stale discard/memory prompts without effects.
+  // Derive active confirmation so clearing dirty state dismisses stale discard/section prompts without effects.
   const activeConfirmation: SettingsConfirmationState | null =
     confirmation?.kind === "discard" && !unsaved
       ? null
       : confirmation?.kind === "memory" && !memoryDirty
         ? null
-        : confirmation;
+        : confirmation?.kind === "routine" && !routineDirty
+          ? null
+          : confirmation;
   const confirmDiscard = activeConfirmation?.kind === "discard";
   const setConfirmDiscard = (show: boolean) =>
     setConfirmation((current) =>
@@ -196,6 +185,10 @@ function LoadedBotSettings({
   const setPendingMemoryPlace = (place: SettingsPlace | null) =>
     setConfirmation((current) =>
       place ? { kind: "memory", place } : current?.kind === "memory" ? null : current,
+    );
+  const setPendingRoutinePlace = (place: SettingsPlace | null) =>
+    setConfirmation((current) =>
+      place ? { kind: "routine", place } : current?.kind === "routine" ? null : current,
     );
   const setConfirmModel = (message: string | null) =>
     setConfirmation((current) =>
@@ -495,11 +488,15 @@ function LoadedBotSettings({
     ) : null;
   const focusTitle = () =>
     dialog.current?.querySelector<HTMLElement>("#assistant-settings-title")?.focus();
-  const go = (place: SettingsPlace, discardMemory = false) => {
+  const go = (place: SettingsPlace, discardSection = false) => {
     if (memorySaving) return;
     const current: SettingsPlace = showingIndex ? "index" : tab;
-    if (current === "memory" && place !== current && memoryDirty && !discardMemory) {
+    if (current === "memory" && place !== current && memoryDirty && !discardSection) {
       setPendingMemoryPlace(place);
+      return;
+    }
+    if (current === "automation" && place !== current && routineDirty && !discardSection) {
+      setPendingRoutinePlace(place);
       return;
     }
     if (place === "index") setAtIndex(true);
@@ -666,6 +663,12 @@ function LoadedBotSettings({
                 setMemoryDirty(false);
                 go(place, true);
               }}
+              onCancelRoutine={() => setPendingRoutinePlace(null)}
+              onConfirmRoutine={(place) => {
+                setPendingRoutinePlace(null);
+                setRoutineDirty(false);
+                go(place, true);
+              }}
               onCancelPersonal={() => setConfirmPersonal(false)}
               onConfirmPersonal={() => {
                 setConfirmPersonal(false);
@@ -767,8 +770,13 @@ function LoadedBotSettings({
                 }}
                 onDelete={() =>
                   void run(async () => {
-                    onDeleted?.(existing.id);
-                    await request("DELETE /bots/:id", { params: { id: existing.id } });
+                    const undo = onDeleted?.(existing.id);
+                    try {
+                      await request("DELETE /bots/:id", { params: { id: existing.id } });
+                    } catch (error) {
+                      undo?.();
+                      throw error;
+                    }
                     onClose();
                   }, "Assistant deleted")
                 }
@@ -815,6 +823,7 @@ function LoadedBotSettings({
                 editPreferences={editPreferences}
                 advanced={advanced}
                 unavailableRoutines={unavailable("routines")}
+                onDirtyChange={setRoutineDirty}
                 onOpenRoutine={onOpenRoutine}
                 onOpenDetails={onOpenDetails}
               />
@@ -847,6 +856,7 @@ function LoadedBotSettings({
                     !configDirty ||
                     portraitIncomplete ||
                     !form.model ||
+                    form.instructions.length > BOT_LIMITS.instructions ||
                     !bootstrap.capabilities.botConfiguration.supported
                   }
                   onClick={() => void saveChanges()}

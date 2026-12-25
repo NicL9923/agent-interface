@@ -483,6 +483,39 @@ describe("native harness runtime", () => {
     });
   });
 
+  it("marks a single recommended question option and ignores ambiguous markers", async () => {
+    const { runtime, planner, codex } = await setup();
+    const start = await runtime.submit(submission(planner.id, "question"));
+    const session = await nextSession(codex, start.runId);
+    const turnId = start.runId!;
+    session.emit({
+      type: "question.asked",
+      turnId,
+      requestId: "provider-recommended",
+      prompt: "Pick choices",
+      questions: [
+        {
+          id: "size",
+          question: "What size?",
+          options: ["Small", "Medium (Recommended)"],
+        },
+        {
+          id: "ambiguous",
+          question: "Which color?",
+          options: ["Red (Recommended)", "Blue (Recommended)"],
+        },
+      ],
+    });
+    const waiting = await runtime.conversation(planner.id, { history: false });
+    const [question] = waiting.attention!;
+    expect(question.questions?.[0]).toMatchObject({
+      id: "size",
+      options: ["Small", "Medium (Recommended)"],
+      recommended: 1,
+    });
+    expect(question.questions?.[1]?.recommended).toBeUndefined();
+  });
+
   const askSize = (session: { emit(event: HarnessEvent): void }, turnId: string) =>
     session.emit({
       type: "question.asked",
@@ -881,7 +914,7 @@ describe("native harness runtime", () => {
         { origin: "learning", reason: "imported" },
       );
       if (proposal.status === "pending")
-        store.memory.approveSkillProposal(planner.id, proposal.revision.id, "user:test");
+        store.memory.approve(planner.id, proposal.revision.id, "user:test");
     }
     await runtime.setSkills(planner.id, ["zulu", "alpha"]);
     const prepare = vi.spyOn(store.db, "prepare");
@@ -1024,7 +1057,7 @@ describe("native harness runtime", () => {
       { origin: "learning", reason: "imported" },
     );
     if (memOut.status === "pending")
-      store.memory.approveProposal(planner.id, memOut.revision.id, "user:test");
+      store.memory.approve(planner.id, memOut.revision.id, "user:test");
     const skillOut = store.memory.proposeSkillEdit(
       planner.id,
       {
@@ -1037,7 +1070,7 @@ describe("native harness runtime", () => {
       { origin: "learning", reason: "imported" },
     );
     if (skillOut.status === "pending")
-      store.memory.approveSkillProposal(planner.id, skillOut.revision.id, "user:test");
+      store.memory.approve(planner.id, skillOut.revision.id, "user:test");
     const sent = await runtime.submit(submission(planner.id, "with-memory", "hi"));
     await nextSession(codex, sent.runId);
     expect(codex.opened.at(-1)?.spec.systemPrompt).toContain("Nicolas prefers concise updates.");
@@ -1185,7 +1218,6 @@ describe("native harness runtime", () => {
       type: "turn.failed",
       turnId: second.runId!,
       message: "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-      recoverable: true,
     });
     const fallbackSession2 = await nextSession(pi, second.runId);
     fallbackSession2.emit({
@@ -1530,7 +1562,7 @@ describe("native harness runtime", () => {
     const turnB = await runtime.submit(submission(botB.id, "active-b", "Stay alive"));
     await nextSession(codex, turnB.runId);
     clock += 100;
-    await vi.waitFor(() => expect(sessionC.closed).toBe(true), { timeout: 1_000 });
+    await vi.waitFor(() => expect(sessionC.closed).toBe(true));
     expect(sessionB.closed).toBe(false);
     sessionB.emit({ type: "turn.completed", turnId: turnB.runId! });
   });

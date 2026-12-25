@@ -480,6 +480,9 @@
     padding: 0;
   }
   @media (pointer: coarse) {
+    .markdown-code-header button,
+    .markdown-code-toggle,
+    .markdown-figure-error button,
     .markdown-table-copy > summary,
     .markdown-table-actions button {
       min-height: 44px;

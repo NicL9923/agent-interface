@@ -607,4 +607,90 @@ describe("keeping a connection", () => {
     const removed = await app.inject({ method: "DELETE", url: "/api/google/client", headers: one });
     expect(removed.json()).toMatchObject({ configured: false });
   });
+
+  it("revokes the replaced account's token when connecting another Google account, unless still in use", async () => {
+    // 1. Switching Gmail from account A to account B revokes account A's refresh token.
+    {
+      const booted = await household();
+      const first = await connect(booted, booted.one, "a@gmail.example");
+      expect(first.statusCode).toBe(200);
+      const second = await connect(booted, booted.one, "b@gmail.example");
+      expect(second.statusCode).toBe(200);
+      expect(booted.google.state.revoked).toEqual(["google-refresh-token-1"]);
+      expect(service(await status(booted, booted.one), "gmail")).toMatchObject({
+        status: "connected",
+        account: "b@gmail.example",
+      });
+    }
+
+    // 2. Switching Gmail to B while Calendar still uses A revokes nothing.
+    {
+      const booted = await household();
+      await connect(booted, booted.one, "a@gmail.example", { service: "gmail" });
+      await connect(booted, booted.one, "a@gmail.example", { service: "calendar" });
+      const switched = await connect(booted, booted.one, "b@gmail.example", { service: "gmail" });
+      expect(switched.statusCode).toBe(200);
+      expect(booted.google.state.revoked).toEqual([]);
+      expect(service(await status(booted, booted.one), "gmail").account).toBe("b@gmail.example");
+      expect(service(await status(booted, booted.one), "calendar").account).toBe("a@gmail.example");
+    }
+
+    // 3. Reconnecting the same account revokes nothing.
+    {
+      const booted = await household();
+      await connect(booted, booted.one, "a@gmail.example");
+      const reconnected = await connect(booted, booted.one, "a@gmail.example");
+      expect(reconnected.statusCode).toBe(200);
+      expect(booted.google.state.revoked).toEqual([]);
+      expect(service(await status(booted, booted.one), "gmail").account).toBe("a@gmail.example");
+    }
+
+    // 4. A failed revoke request does not fail the connect or lose the new connection.
+    {
+      const directory = await mkdtemp(join(tmpdir(), "google-revoke-fail-"));
+      cleanups.push(() => rm(directory, { recursive: true, force: true }));
+      vi.stubEnv("WILDBOTS_VAULT_KEY", undefined);
+      const config = loadConfig({
+        APP_ORIGIN: origin,
+        APP_DATABASE: join(directory, "app.sqlite"),
+        LOCAL_DEV_AUTH: "true",
+      });
+      const store = new Store(config.database);
+      const google = fakeGoogle();
+      let revokeAttempts = 0;
+      const connections = createGoogleConnections(store, {
+        fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : input.toString();
+          if (url === "https://oauth2.googleapis.com/revoke") {
+            revokeAttempts += 1;
+            throw new TypeError("revoke unreachable");
+          }
+          return google.fetchImpl(input, init);
+        }) as typeof fetch,
+      });
+      const { app } = await createApp(config, fakeRuntime({ close: async () => {} }), {
+        store,
+        background: false,
+        google: connections,
+      });
+      cleanups.push(() => app.close());
+      const booted = { app, store, google, clock: { now: Date.now() }, connections, directory };
+      const one = await localLogin(app, origin, "one");
+      await app.inject({
+        method: "PUT",
+        url: "/api/google/client",
+        headers: one,
+        payload: GOOGLE_CLIENT,
+      });
+      await connect(booted, one, "a@gmail.example");
+      const switched = await connect(booted, one, "b@gmail.example");
+      expect(switched.statusCode).toBe(200);
+      expect(switched.body).toContain("Gmail is connected as b@gmail.example");
+      expect(revokeAttempts).toBe(1);
+      expect(service(await status(booted, one), "gmail")).toMatchObject({
+        status: "connected",
+        account: "b@gmail.example",
+      });
+    }
+  });
 });

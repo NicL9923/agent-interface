@@ -15,6 +15,7 @@ export function AutomationSection({
   editPreferences,
   advanced,
   unavailableRoutines,
+  onDirtyChange,
   onOpenRoutine,
   onOpenDetails,
 }: {
@@ -26,6 +27,7 @@ export function AutomationSection({
   editPreferences?: EditPreferences;
   advanced: boolean;
   unavailableRoutines: ReactNode;
+  onDirtyChange: (dirty: boolean) => void;
   onOpenRoutine?: (botId: string, routineId: string) => void;
   onOpenDetails?: () => void;
 }) {
@@ -36,6 +38,7 @@ export function AutomationSection({
       <RoutineManager
         onOpenRoutine={onOpenRoutine}
         onOpenDetails={onOpenDetails}
+        onDirtyChange={onDirtyChange}
         botId={existing.id}
         routines={routines}
         reload={reload}

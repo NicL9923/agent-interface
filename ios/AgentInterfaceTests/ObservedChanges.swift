@@ -8,7 +8,7 @@ extension AppStore {
   /// keeps it complete, so a new property is either counted here or deliberately `@ObservationIgnored`.
   static var observedForTests: [String: PartialKeyPath<AppStore>] {
     [
-      "host": \.host, "api": \.api, "bootstrap": \.bootstrap, "scope": \.scope, "additions": \.additions,
+      "host": \.host, "api": \.api, "bootstrap": \.bootstrap, "colorScheme": \.colorScheme, "scope": \.scope, "additions": \.additions,
       "haptic": \.haptic, "keyboardCommand": \.keyboardCommand, "searchFocusPending": \.searchFocusPending,
       "conversation": \.conversation, "transcript": \.transcript, "turns": \.turns, "replyFiles": \.replyFiles, "draftRevisions": \.draftRevisions, "echoes": \.echoes, "ownRows": \.ownRows,
       "selectedBotId": \.selectedBotId, "routineResult": \.routineResult, "todayRequest": \.todayRequest, "searchRequest": \.searchRequest, "savedRequest": \.savedRequest, "automationsRequest": \.automationsRequest, "outputsRequest": \.outputsRequest, "listsRequest": \.listsRequest, "modelAccountsRequested": \.modelAccountsRequested, "openGroupRoomId": \.openGroupRoomId, "listenRequest": \.listenRequest, "focus": \.focus,
@@ -34,7 +34,11 @@ extension AppStore {
       "accountUsage": \.accountUsage,
       // Narrow reads of the open conversation, so a streamed reply re-renders only the transcript.
       "waitingPlaceholder": \.waitingPlaceholder, "pendingDecisionCount": \.pendingDecisionCount,
-      "lastVisibleMessageId": \.lastVisibleMessageId,
+      "lastVisibleMessageId": \.lastVisibleMessageId, "hasConversation": \.hasConversation,
+      "conversationBotId": \.conversationBotId, "earlierCount": \.earlierCount,
+      "conversationSessionId": \.conversationSessionId, "lastMessageId": \.lastMessageId,
+      "transcriptIsEmpty": \.transcriptIsEmpty, "transcriptMessageCount": \.transcriptMessageCount,
+      "attention": \.attention, "confirmations": \.confirmations,
       // The queue panel reads again when this rises.
       "queueNotices": \.queueNotices,
       // The launch screen waits on this until the device is first unlocked.

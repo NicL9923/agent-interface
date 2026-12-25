@@ -1,6 +1,6 @@
 /** Tests for .agents/tools/ios-validation-state.mjs and .agents/tools/validate-ios.sh. */
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const TOOLS = join(ROOT, ".agents", "tools");
@@ -23,46 +23,40 @@ function makeExecutable(path: string, content: string): void {
   chmodSync(path, 0o755);
 }
 
-describe("ios-validation-state.mjs", () => {
-  let tmp: string;
-  let repo: string;
-  let bin: string;
-  let baseEnv: NodeJS.ProcessEnv;
+function createFixture() {
+  const tmp = mkdtempSync(join(tmpdir(), "ios-val-state-"));
+  const repo = join(tmp, "repo");
+  const bin = join(tmp, "bin");
+  mkdirSync(join(repo, ".agents", "tools"), { recursive: true });
+  mkdirSync(join(repo, "ios", "AgentInterface"), { recursive: true });
+  mkdirSync(bin, { recursive: true });
 
-  beforeEach(() => {
-    tmp = mkdtempSync(join(tmpdir(), "ios-val-state-"));
-    repo = join(tmp, "repo");
-    bin = join(tmp, "bin");
-    mkdirSync(join(repo, ".agents", "tools"), { recursive: true });
-    mkdirSync(join(repo, "ios", "AgentInterface"), { recursive: true });
-    mkdirSync(bin, { recursive: true });
+  for (const file of [
+    "ios-validation-state.mjs",
+    "patch-xctestrun.mjs",
+    "source-state.mjs",
+    "validate-ios.sh",
+  ]) {
+    copyFileSync(join(TOOLS, file), join(repo, ".agents", "tools", file));
+  }
+  writeFileSync(join(repo, "ios", "AgentInterface", "App.swift"), "struct App {}\n", "utf8");
 
-    for (const file of [
-      "ios-validation-state.mjs",
-      "patch-xctestrun.mjs",
-      "source-state.mjs",
-      "validate-ios.sh",
-    ]) {
-      copyFileSync(join(TOOLS, file), join(repo, ".agents", "tools", file));
-    }
-    writeFileSync(join(repo, "ios", "AgentInterface", "App.swift"), "struct App {}\n", "utf8");
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.test",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.test",
+  };
+  execFileSync("git", ["init", "-q"], { cwd: repo, env: gitEnv });
+  execFileSync("git", ["add", "."], { cwd: repo, env: gitEnv });
+  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo, env: gitEnv });
 
-    const gitEnv = {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_AUTHOR_NAME: "Test",
-      GIT_AUTHOR_EMAIL: "test@example.test",
-      GIT_COMMITTER_NAME: "Test",
-      GIT_COMMITTER_EMAIL: "test@example.test",
-    };
-    execFileSync("git", ["init", "-q"], { cwd: repo, env: gitEnv });
-    execFileSync("git", ["add", "."], { cwd: repo, env: gitEnv });
-    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo, env: gitEnv });
-
-    makeExecutable(
-      join(bin, "xcrun"),
-      `#!/usr/bin/env bash
+  makeExecutable(
+    join(bin, "xcrun"),
+    `#!/usr/bin/env bash
 case "$1 $2 $3" in
   "simctl list devices")
     echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"SIM-1","name":"iPhone 18","state":"Shutdown","deviceTypeIdentifier":"iPhone"}]}}'
@@ -79,39 +73,37 @@ case "$1 $2 $3" in
   *) exit 1 ;;
 esac
 `,
-    );
-    makeExecutable(join(bin, "xcodebuild"), "#!/usr/bin/env bash\necho 'Xcode 27.0'\n");
-    makeExecutable(
-      join(bin, "xcode-select"),
-      "#!/usr/bin/env bash\necho '/Applications/Xcode.app'\n",
-    );
-    makeExecutable(join(bin, "sw_vers"), "#!/usr/bin/env bash\necho '26A1'\n");
+  );
+  makeExecutable(join(bin, "xcodebuild"), "#!/usr/bin/env bash\necho 'Xcode 27.0'\n");
+  makeExecutable(
+    join(bin, "xcode-select"),
+    "#!/usr/bin/env bash\necho '/Applications/Xcode.app'\n",
+  );
+  makeExecutable(join(bin, "sw_vers"), "#!/usr/bin/env bash\necho '26A1'\n");
 
-    const sanitizedEnv: NodeJS.ProcessEnv = { ...gitEnv };
-    for (const key of Object.keys(sanitizedEnv)) {
-      if (
-        ["AGENT_INTERFACE_", "TEST_RUNNER_", "SIMCTL_CHILD_", "SWIFT_", "XCODE_", "DYLD_"].some(
-          (prefix) => key.startsWith(prefix),
-        ) ||
-        [
-          "MAC_HEAVY_LOCK_OWNER",
-          "IOS_VALIDATION_FRESH",
-          "DEVELOPER_DIR",
-          "SDKROOT",
-          "CFLAGS",
-          "CXXFLAGS",
-          "LDFLAGS",
-        ].includes(key)
-      ) {
-        delete sanitizedEnv[key];
-      }
+  const sanitizedEnv: NodeJS.ProcessEnv = { ...gitEnv };
+  for (const key of Object.keys(sanitizedEnv)) {
+    if (
+      ["AGENT_INTERFACE_", "TEST_RUNNER_", "SIMCTL_CHILD_", "SWIFT_", "XCODE_", "DYLD_"].some(
+        (prefix) => key.startsWith(prefix),
+      ) ||
+      [
+        "MAC_HEAVY_LOCK_OWNER",
+        "IOS_VALIDATION_FRESH",
+        "DEVELOPER_DIR",
+        "SDKROOT",
+        "CFLAGS",
+        "CXXFLAGS",
+        "LDFLAGS",
+      ].includes(key)
+    ) {
+      delete sanitizedEnv[key];
     }
-    baseEnv = { ...sanitizedEnv, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
-  });
-
-  afterEach(() => {
-    rmSync(tmp, { recursive: true, force: true });
-  });
+  }
+  const baseEnv: NodeJS.ProcessEnv = {
+    ...sanitizedEnv,
+    PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+  };
 
   function runState(args: string[], extraEnv: NodeJS.ProcessEnv = {}) {
     return spawnSync(
@@ -125,94 +117,150 @@ esac
     );
   }
 
-  it("fingerprints iOS inputs, checks eligibility, records receipts, and returns full-run evidence", () => {
-    const src1 = runState(["source"]);
-    expect(src1.status, src1.stderr).toBe(0);
-    const sourceHash = src1.stdout.trim();
-    expect(sourceHash).toMatch(/^[0-9a-f]{64}$/);
+  return {
+    tmp,
+    repo,
+    bin,
+    baseEnv,
+    runState,
+    cleanup: () => rmSync(tmp, { recursive: true, force: true }),
+  };
+}
 
-    // Markdown changes do not alter the iOS source hash.
-    writeFileSync(join(repo, "ios", "README.md"), "# docs\n", "utf8");
-    expect(runState(["source"]).stdout.trim()).toBe(sourceHash);
+function runCommandAsync(
+  command: string,
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+) {
+  return new Promise<{ status: number | null; stdout: string; stderr: string }>(
+    (resolve, reject) => {
+      const child = spawn(command, args, {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    },
+  );
+}
 
-    // Eligibility checks.
-    expect(runState(["eligible", "test"]).status).toBe(0);
-    expect(runState(["eligible", "build"]).status).toBe(1);
-    expect(runState(["eligible", "test"], { AGENT_INTERFACE_UI_PROGRESS: "1" }).status).toBe(1);
-    expect(runState(["eligible", "test", "-only-testing:@file"]).status).toBe(1);
+describe("ios-validation-state.mjs", () => {
+  it.concurrent("fingerprints iOS inputs and ignores Markdown changes", () => {
+    const f = createFixture();
+    try {
+      const src1 = f.runState(["source"]);
+      expect(src1.status, src1.stderr).toBe(0);
+      const sourceHash = src1.stdout.trim();
+      expect(sourceHash).toMatch(/^[0-9a-f]{64}$/);
 
-    // Key generation and full-run cache lifecycle.
-    const keyRes = runState(["key", "test", "SIM-1"]);
-    expect(keyRes.status, keyRes.stderr).toBe(0);
-    const key = keyRes.stdout.trim();
-    expect(key).toMatch(/^[0-9a-f]{64}$/);
-    expect(runState(["lookup", key]).status).toBe(1);
-    expect(runState(["full-run"]).status).toBe(1);
-
-    const resultDir = join(repo, ".private", "r.xcresult");
-    const summaryFile = join(repo, ".private", "r.txt");
-    mkdirSync(resultDir, { recursive: true });
-    writeFileSync(summaryFile, "summary\n", "utf8");
-
-    // Partial run does not satisfy full-run.
-    const recPartial = runState([
-      "record",
-      key,
-      sourceHash,
-      resultDir,
-      summaryFile,
-      "-scheme",
-      "AgentInterface",
-      "build-for-testing",
-      "--test-invocation--",
-      "test-without-building",
-      "-only-testing:AgentInterfaceTests/One",
-    ]);
-    expect(recPartial.status, recPartial.stderr).toBe(0);
-    expect(runState(["lookup", key]).status).toBe(0);
-    const partialFull = runState(["full-run"]);
-    expect(partialFull.status).toBe(1);
-    expect(partialFull.stderr).toContain("Only a partial run");
-
-    // Full run satisfies full-run.
-    const recFull = runState([
-      "record",
-      key,
-      sourceHash,
-      resultDir,
-      summaryFile,
-      "-scheme",
-      "AgentInterface",
-      "build-for-testing",
-      "--test-invocation--",
-      "test-without-building",
-    ]);
-    expect(recFull.status, recFull.stderr).toBe(0);
-    const full = runState(["full-run"]);
-    expect(full.status, full.stderr).toBe(0);
-    expect(JSON.parse(full.stdout)).toMatchObject({
-      source: sourceHash,
-      key,
-      tests: { passed: 42, failed: 0, skipped: 1, expectedFailures: 0 },
-    });
-
-    // Editing Swift code invalidates full-run for the new source state.
-    writeFileSync(join(repo, "ios", "AgentInterface", "App.swift"), "struct App { let x = 1 }\n");
-    expect(runState(["full-run"]).status).toBe(1);
+      writeFileSync(join(f.repo, "ios", "README.md"), "# docs\n", "utf8");
+      expect(f.runState(["source"]).stdout.trim()).toBe(sourceHash);
+    } finally {
+      f.cleanup();
+    }
   });
 
-  it("caps default full-suite workers at 2 on <=24 GiB hosts and keeps 4 on larger hosts", () => {
-    const homeDir = join(tmp, "home");
-    mkdirSync(join(homeDir, ".agents", "tools"), { recursive: true });
-    makeExecutable(
-      join(homeDir, ".agents", "tools", "mac-heavy-lock.sh"),
-      '#!/usr/bin/env bash\nif [ "$1" = "--check-held" ]; then exit 0; fi\nshift\nexec "$@"\n',
-    );
-    const xcbLog = join(tmp, "xcodebuild.log");
-    makeExecutable(
-      join(bin, "xcodebuild"),
-      `#!/usr/bin/env bash
-echo "$*" >> "${xcbLog}"
+  it.concurrent("checks full-run cache eligibility for operations, progress env, and file selections", () => {
+    const f = createFixture();
+    try {
+      expect(f.runState(["eligible", "test"]).status).toBe(0);
+      expect(f.runState(["eligible", "build"]).status).toBe(1);
+      expect(f.runState(["eligible", "test"], { AGENT_INTERFACE_UI_PROGRESS: "1" }).status).toBe(1);
+      expect(f.runState(["eligible", "test", "-only-testing:@file"]).status).toBe(1);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it.concurrent("records partial and full receipts and invalidates full-run evidence on Swift edits", () => {
+    const f = createFixture();
+    try {
+      const src1 = f.runState(["source"]);
+      expect(src1.status, src1.stderr).toBe(0);
+      const sourceHash = src1.stdout.trim();
+
+      const keyRes = f.runState(["key", "test", "SIM-1"]);
+      expect(keyRes.status, keyRes.stderr).toBe(0);
+      const key = keyRes.stdout.trim();
+      expect(key).toMatch(/^[0-9a-f]{64}$/);
+      expect(f.runState(["lookup", key]).status).toBe(1);
+      expect(f.runState(["full-run"]).status).toBe(1);
+
+      const resultDir = join(f.repo, ".private", "r.xcresult");
+      const summaryFile = join(f.repo, ".private", "r.txt");
+      mkdirSync(resultDir, { recursive: true });
+      writeFileSync(summaryFile, "summary\n", "utf8");
+
+      const recPartial = f.runState([
+        "record",
+        key,
+        sourceHash,
+        resultDir,
+        summaryFile,
+        "-scheme",
+        "AgentInterface",
+        "build-for-testing",
+        "--test-invocation--",
+        "test-without-building",
+        "-only-testing:AgentInterfaceTests/One",
+      ]);
+      expect(recPartial.status, recPartial.stderr).toBe(0);
+      expect(f.runState(["lookup", key]).status).toBe(0);
+      const partialFull = f.runState(["full-run"]);
+      expect(partialFull.status).toBe(1);
+      expect(partialFull.stderr).toContain("Only a partial run");
+
+      const recFull = f.runState([
+        "record",
+        key,
+        sourceHash,
+        resultDir,
+        summaryFile,
+        "-scheme",
+        "AgentInterface",
+        "build-for-testing",
+        "--test-invocation--",
+        "test-without-building",
+      ]);
+      expect(recFull.status, recFull.stderr).toBe(0);
+      const full = f.runState(["full-run"]);
+      expect(full.status, full.stderr).toBe(0);
+      expect(JSON.parse(full.stdout)).toMatchObject({
+        source: sourceHash,
+        key,
+        tests: { passed: 42, failed: 0, skipped: 1, expectedFailures: 0 },
+      });
+
+      writeFileSync(
+        join(f.repo, "ios", "AgentInterface", "App.swift"),
+        "struct App { let x = 1 }\n",
+      );
+      expect(f.runState(["full-run"]).status).toBe(1);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it.concurrent("caps default full-suite workers at 2 on <=24 GiB hosts and keeps 4 on larger hosts", async () => {
+    const f = createFixture();
+    try {
+      const homeDir = join(f.tmp, "home");
+      mkdirSync(join(homeDir, ".agents", "tools"), { recursive: true });
+      makeExecutable(
+        join(homeDir, ".agents", "tools", "mac-heavy-lock.sh"),
+        '#!/usr/bin/env bash\nif [ "$1" = "--check-held" ]; then exit 0; fi\nshift\nexec "$@"\n',
+      );
+      makeExecutable(
+        join(f.bin, "xcodebuild"),
+        `#!/usr/bin/env bash
+if [ -n "\${TEST_XCB_LOG:-}" ]; then
+  echo "$*" >> "$TEST_XCB_LOG"
+fi
 if [[ "$*" == *"build-for-testing"* ]]; then
   dd=""
   for ((i=1; i<=$#; i++)); do
@@ -226,48 +274,61 @@ if [[ "$*" == *"build-for-testing"* ]]; then
 fi
 exit 0
 `,
-    );
-    // Stub patch-xctestrun.mjs so it just copies the stub plist.
-    writeFileSync(
-      join(repo, ".agents", "tools", "patch-xctestrun.mjs"),
-      'import { copyFileSync } from "node:fs"; copyFileSync(process.argv[2], process.argv[3]);\n',
-      "utf8",
-    );
+      );
+      writeFileSync(
+        join(f.repo, ".agents", "tools", "patch-xctestrun.mjs"),
+        'import { copyFileSync } from "node:fs"; copyFileSync(process.argv[2], process.argv[3]);\n',
+        "utf8",
+      );
 
-    const runValidate = (
-      extraEnv: NodeJS.ProcessEnv,
-      args: string[] = ["SIM-1", "test", "--allow-full-suite"],
-    ) => {
-      writeFileSync(xcbLog, "", "utf8");
-      const res = spawnSync("bash", [join(repo, ".agents/tools/validate-ios.sh"), ...args], {
-        cwd: repo,
-        env: { ...baseEnv, HOME: homeDir, IOS_VALIDATION_FRESH: "1", ...extraEnv },
-        encoding: "utf8",
-      });
-      return { res, log: readFileSync(xcbLog, "utf8") };
-    };
+      const runValidate = async (
+        label: string,
+        extraEnv: NodeJS.ProcessEnv,
+        args: string[] = ["SIM-1", "test", "--allow-full-suite"],
+      ) => {
+        const xcbLog = join(f.tmp, `xcodebuild-${label}.log`);
+        writeFileSync(xcbLog, "", "utf8");
+        const res = await runCommandAsync(
+          "bash",
+          [join(f.repo, ".agents/tools/validate-ios.sh"), ...args],
+          {
+            cwd: f.repo,
+            env: {
+              ...f.baseEnv,
+              HOME: homeDir,
+              IOS_VALIDATION_FRESH: "1",
+              IOS_DERIVED_DATA: join(f.tmp, `dd-${label}`),
+              TEST_XCB_LOG: xcbLog,
+              ...extraEnv,
+            },
+          },
+        );
+        return { res, log: readFileSync(xcbLog, "utf8") };
+      };
 
-    // 16 GiB host (Mac mini) -> 2 workers
-    const mini = runValidate({ IOS_HOST_MEM_BYTES: String(16 * 1024 ** 3) });
-    expect(mini.res.status, mini.res.stderr).toBe(0);
-    expect(mini.log).toContain("-parallel-testing-worker-count 2");
+      const [mini, mbp, custom, bad] = await Promise.all([
+        runValidate("mini", { IOS_HOST_MEM_BYTES: String(16 * 1024 ** 3) }),
+        runValidate("mbp", { IOS_HOST_MEM_BYTES: String(48 * 1024 ** 3) }),
+        runValidate("custom", {
+          IOS_HOST_MEM_BYTES: String(16 * 1024 ** 3),
+          IOS_FULL_SUITE_WORKERS: "3",
+        }),
+        runValidate("bad", { IOS_FULL_SUITE_WORKERS: "0" }),
+      ]);
 
-    // 48 GiB host (MacBook Pro) -> 4 workers
-    const mbp = runValidate({ IOS_HOST_MEM_BYTES: String(48 * 1024 ** 3) });
-    expect(mbp.res.status, mbp.res.stderr).toBe(0);
-    expect(mbp.log).toContain("-parallel-testing-worker-count 4");
+      expect(mini.res.status, mini.res.stderr).toBe(0);
+      expect(mini.log).toContain("-parallel-testing-worker-count 2");
 
-    // Explicit override still wins
-    const custom = runValidate({
-      IOS_HOST_MEM_BYTES: String(16 * 1024 ** 3),
-      IOS_FULL_SUITE_WORKERS: "3",
-    });
-    expect(custom.res.status, custom.res.stderr).toBe(0);
-    expect(custom.log).toContain("-parallel-testing-worker-count 3");
+      expect(mbp.res.status, mbp.res.stderr).toBe(0);
+      expect(mbp.log).toContain("-parallel-testing-worker-count 4");
 
-    // Invalid override still rejected
-    const bad = runValidate({ IOS_FULL_SUITE_WORKERS: "0" });
-    expect(bad.res.status).toBe(2);
-    expect(bad.res.stderr).toContain("IOS_FULL_SUITE_WORKERS");
+      expect(custom.res.status, custom.res.stderr).toBe(0);
+      expect(custom.log).toContain("-parallel-testing-worker-count 3");
+
+      expect(bad.res.status).toBe(2);
+      expect(bad.res.stderr).toContain("IOS_FULL_SUITE_WORKERS");
+    } finally {
+      f.cleanup();
+    }
   });
 });

@@ -25,13 +25,13 @@ import {
 import type { Store } from "./store.js";
 import {
   assistantNotFoundError,
-  notFound,
   redactAgents,
   Roster,
   seenOn,
   visible,
   visibleBots,
 } from "./bot-access.js";
+import { mapLimit } from "./concurrency.js";
 import { httpError } from "./http-error.js";
 import { id } from "./schemas.js";
 import {
@@ -40,10 +40,11 @@ import {
   type RoutineRun,
   type RoutineRunPage,
 } from "../shared/routine-runs.js";
-/** How long one read of an assistant's runs serves every viewer. */
-export const RUNS_CACHE_MS = 5_000;
 import { GroupLatestCache, previewOf } from "./group-latest.js";
 import type { CatalogRead } from "./group-catalog-watch.js";
+
+/** How long one read of an assistant's runs serves every viewer. */
+export const RUNS_CACHE_MS = 5_000;
 const uuid = z.string().uuid();
 
 export type Presentation = { shared?: boolean; ownerId?: string };
@@ -521,7 +522,7 @@ export async function installCollaborationRoutes(
   // Who this person sees, by a roster that may lack a failed runtime's assistants (see `seenOn`).
   const sees = async (userId: string) => seenOn(await runtime.listBots(), store, userId);
   async function profile(userId: string, botId: string) {
-    if (!(await sees(userId))(botId)) throw httpError(404, notFound.error, { code: notFound.code });
+    if (!(await sees(userId))(botId)) throw assistantNotFoundError();
   }
   /** Names a failed room only to someone who can open it. */
   async function failedRoomsFor<T extends { failedRooms?: FailedRoom[] }>(
@@ -563,17 +564,14 @@ export async function installCollaborationRoutes(
       const routines = (await runtime.routines(botId)).filter((routine) => routine.botId === botId);
       const runs: RoutineRun[] = [],
         unavailable: string[] = [];
-      for (let index = 0; index < routines.length; index += 4)
-        await Promise.all(
-          routines.slice(index, index + 4).map(async (routine) => {
-            try {
-              const results = await runtime.routineResults!(botId, routine.id, sinceMs);
-              for (const result of results) runs.push(routineRun(routine, result));
-            } catch {
-              unavailable.push(routine.id);
-            }
-          }),
-        );
+      await mapLimit(routines, 4, async (routine) => {
+        try {
+          const results = await runtime.routineResults!(botId, routine.id, sinceMs);
+          for (const result of results) runs.push(routineRun(routine, result));
+        } catch {
+          unavailable.push(routine.id);
+        }
+      });
       return {
         runs: runs
           .filter((run) => !Number.isNaN(runTime(run)))

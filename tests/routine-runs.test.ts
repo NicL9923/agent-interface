@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { botFixture } from "./helpers/runtime-fixtures.js";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
@@ -9,10 +11,11 @@ import { installCollaborationRoutes, RUNS_CACHE_MS } from "../src/server/collabo
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
 import type { RoutineResult } from "../src/shared/collaboration.js";
-import type { Routine } from "../src/shared/types.js";
+import type { MessageOrigin, Routine } from "../src/shared/types.js";
 import {
   deliveredRoutineName,
   deliveredRuns,
+  failedRoomsText,
   placeRuns,
   routineRun,
   runStatus,
@@ -562,5 +565,113 @@ describe("Show runs in chat preference", () => {
     expect(
       (await patch({ ...defaultPreferences, hiddenRoutineRuns: [{ botId: "ranch" }] })).statusCode,
     ).toBe(400);
+  });
+});
+
+describe("routine-runs parity vectors", () => {
+  const vectorsPath = fileURLToPath(
+    new URL("../ios/AgentInterfaceTests/Vectors/routine-runs.json", import.meta.url),
+  );
+  const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
+    outcomes: {
+      name: string;
+      status: string;
+      deliveryFailed: boolean;
+      failedRooms: { id: string; name: string }[];
+      expectedStatus: string;
+      expectedLabel: string;
+      expectedFailedRoomsText: string | null;
+    }[];
+    deliveredNames: { name: string; text: string; expected: string | null }[];
+    window: {
+      runs: {
+        id: string;
+        routineId: string;
+        routineName: string;
+        startedAt: string | null;
+        status: string;
+      }[];
+      cases: {
+        name: string;
+        oldest: string | null;
+        complete: boolean;
+        hidden: string[];
+        expectedIds: string[];
+      }[];
+    };
+    delivered: {
+      name: string;
+      runs: {
+        id: string;
+        routineId: string;
+        routineName: string;
+        startedAt: string;
+        finishedAt?: string;
+        status: string;
+        failedRooms: { id: string; name: string }[];
+      }[];
+      messages: {
+        id: string;
+        text: string;
+        createdAt?: string;
+        origin?: MessageOrigin;
+      }[];
+      expectedDeliveredIds: string[];
+    }[];
+  };
+
+  it("matches every outcome, status label, and failed-room sentence", () => {
+    for (const item of vectors.outcomes) {
+      const status = runStatus(item.status);
+      expect(status, item.name).toBe(item.expectedStatus);
+      const entry = run("id", undefined, {
+        status,
+        deliveryFailed: item.deliveryFailed || undefined,
+        failedRooms: item.failedRooms.length ? item.failedRooms : undefined,
+      });
+      expect(runStatusLabel(entry), item.name).toBe(item.expectedLabel);
+      expect(failedRoomsText(entry) ?? null, item.name).toBe(item.expectedFailedRoomsText);
+    }
+  });
+
+  it("matches delivered routine names across both prefixes and quoted names", () => {
+    for (const item of vectors.deliveredNames) {
+      expect(deliveredRoutineName({ text: item.text }) ?? null, item.name).toBe(item.expected);
+    }
+  });
+
+  it("matches window edges, completeness, and hidden routines", () => {
+    const runs = vectors.window.runs.map((item) =>
+      run(item.id, item.startedAt ?? undefined, {
+        routineId: item.routineId,
+        routineName: item.routineName,
+        status: runStatus(item.status),
+      }),
+    );
+    for (const item of vectors.window.cases) {
+      const hidden = new Set(item.hidden);
+      const actual = runsInWindow(runs, {
+        oldest: item.oldest ?? undefined,
+        complete: item.complete,
+        hidden: (id) => hidden.has(id),
+      }).map((entry) => entry.id);
+      expect(actual, item.name).toEqual(item.expectedIds);
+    }
+  });
+
+  it("matches delivered run matching across delivery window edges and canonical identities", () => {
+    for (const item of vectors.delivered) {
+      const runs = item.runs.map((entry) =>
+        run(entry.id, entry.startedAt, {
+          routineId: entry.routineId,
+          routineName: entry.routineName,
+          finishedAt: entry.finishedAt,
+          status: runStatus(entry.status),
+          failedRooms: entry.failedRooms.length ? entry.failedRooms : undefined,
+        }),
+      );
+      const actual = [...deliveredRuns(runs, item.messages)].sort();
+      expect(actual, item.name).toEqual([...item.expectedDeliveredIds].sort());
+    }
   });
 });

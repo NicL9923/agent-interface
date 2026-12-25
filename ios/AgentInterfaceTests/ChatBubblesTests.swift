@@ -139,7 +139,7 @@ final class ChatBubblesTests: XCTestCase {
     XCTAssertEqual(saved.ownBubbleChoice, .solid)
   }
   /// A value from a newer client reads as the default and stays in the copy this app keeps offline. A settings
-  /// save never sends it back; NativeContractTests covers that.
+  /// save never sends it back; PreferencesAndAuthContractTests covers that.
   func testAnUnknownChoiceReadsAsTheDefaultAndStaysInTheCachedCopy() throws {
     var newer = try decode(#","chatStyle":"compact","ownBubble":"gradient""#)
     XCTAssertEqual(newer.chatStyleChoice, .bubbles)

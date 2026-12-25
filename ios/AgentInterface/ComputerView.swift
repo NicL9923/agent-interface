@@ -616,6 +616,12 @@ struct DesktopWebView: UIViewRepresentable {
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+      loaded = false
+      loading = false
+      applied = nil
+      parent.event(.disconnected(nil))
+    }
     private func failed(_ error: Error) {
       loading = false
       parent.event(.failed(error.localizedDescription))
@@ -773,7 +779,7 @@ struct ComputerHandoffView: View {
 }
 
 /// How to use the shared desktop by touch, as the web's help shows it. `src/shared/computer-help.json`
-/// is the source; ShellFeatureTests checks these match it. `{device}` is this device's name.
+/// is the source; ComputerControlTests checks these match it. `{device}` is this device's name.
 enum ComputerHelp {
   struct Item: Equatable { var title: String; var symbol: String; var detail: String }
   struct Section: Equatable { var title: String; var items: [Item] }

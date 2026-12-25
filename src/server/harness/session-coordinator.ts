@@ -4,6 +4,7 @@ import { Cause, Effect, Exit, Fiber, Scope } from "effect";
 import { fromPromise, makeManagedScope, type ManagedScope } from "../effect-support.js";
 import type { Store } from "../store.js";
 import {
+  keepAlive,
   materializeMcpServers,
   mcpServerFingerprint,
   type HarnessDriver,
@@ -82,10 +83,14 @@ export interface HarnessSessionCoordinatorOptions {
   ) => void;
 }
 
+const EVENT_TOUCH_INTERVAL_MS = 60_000;
+
 type LiveSession<T> = {
   session: HarnessSession;
   scope: Scope.Closeable;
   touchMcp: () => void;
+  stopKeepAlive?: () => void;
+  lastEventTouchAt?: number;
   harness: HarnessDriverId;
   model: string;
   fingerprint: string;
@@ -105,6 +110,19 @@ type LiveSession<T> = {
   preRotationFlushed: boolean;
   onEvent: (turn: T | undefined, event: HarnessEvent) => void;
   idleSince?: number;
+  contextTokens?: number;
+  contextWindow?: number;
+};
+
+type OpenedSession = {
+  session: HarnessSession;
+  scope: Scope.Closeable;
+  touchMcp: () => void;
+  mode: "fresh" | "resumed";
+  syncedMemoryHash: string;
+  syncedTasksHash: string;
+  lastSeq: number;
+  seenRunIds: string[];
   contextTokens?: number;
   contextWindow?: number;
 };
@@ -310,6 +328,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (slot?.active === turn) {
       slot.active = undefined;
       if (slot.phase.kind === "live") {
+        this.stopTurnKeepAlive(slot.phase.session);
         slot.phase.session.touchMcp();
         slot.phase.session.idleSince = this.now();
         this.enforceIdleLimit();
@@ -317,6 +336,20 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       }
       this.prune(botId, slot);
     }
+  }
+
+  private startTurnKeepAlive(live: LiveSession<T>) {
+    this.stopTurnKeepAlive(live);
+    live.lastEventTouchAt = this.now();
+    live.stopKeepAlive = keepAlive(() => {
+      live.lastEventTouchAt = this.now();
+      live.touchMcp();
+    });
+  }
+
+  private stopTurnKeepAlive(live: LiveSession<T>) {
+    live.stopKeepAlive?.();
+    live.stopKeepAlive = undefined;
   }
 
   async open(
@@ -353,98 +386,42 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         live.openMode = "reused";
       }
       live.touchMcp();
+      this.startTurnKeepAlive(live);
       return live.session;
     }
 
-    const rotatingOverBudget = Boolean(live && this.isOverBudget(live));
-    const epoch = slot.epoch;
-    if (live) {
-      await this.dispose(botId, slot, epoch + 1);
-      await this.settleTransition(slot);
-    }
-    if (rotatingOverBudget && slot.epoch === epoch && !this.closed) {
-      this.sessions?.clearSession(botId);
-    }
-    if (
-      this.slots.get(botId) !== slot ||
-      slot.active !== turn ||
-      slot.epoch !== epoch ||
-      this.closed ||
-      slot.phase.kind !== "empty"
-    ) {
-      this.prune(botId, slot);
-      return;
-    }
-
-    const opening = (async () => {
-      const opened = await this.openOrResume({
-        botId,
-        driver,
-        spec,
-        fingerprint,
-        beforeSeq: turn.promptSeq,
-        allowResume: !rotatingOverBudget,
-        dynamicHashes: metadata?.dynamicHashes,
-        access,
-        turnOrigin: metadata?.turnOrigin,
-      });
-
-      if (slot.active !== turn || slot.epoch !== epoch || this.closed) {
-        await Effect.runPromise(Scope.close(opened.scope, Exit.void)).catch(() => {});
-        return;
-      }
-      const entry = this.attachSession(
-        botId,
-        slot,
-        epoch,
-        opened.session,
-        opened.scope,
-        opened.touchMcp,
-        driver.id,
-        spec,
-        fingerprint,
-        opened.mode,
-        false,
-        opened.syncedMemoryHash,
-        opened.syncedTasksHash,
-        opened.lastSeq,
-        opened.seenRunIds,
-        opened.contextTokens,
-        opened.contextWindow,
-        onEvent,
-      );
-      return this.liveOf(slot) === entry && slot.active === turn ? opened.session : undefined;
-    })();
-    slot.phase = { kind: "opening", epoch, promise: opening };
-    try {
-      return await opening;
-    } finally {
-      if (slot.phase.kind === "opening" && slot.phase.promise === opening) {
-        slot.phase = { kind: "empty" };
-      }
-      this.prune(botId, slot);
-    }
+    return this.launchSlot({
+      botId,
+      slot,
+      turn,
+      driver,
+      spec,
+      fingerprint,
+      access,
+      onEvent,
+      metadata,
+    });
   }
 
   /**
    * Speculatively opens or refreshes a warm idle session for `botId` without interfering with
    * active turns or in-flight opens/closes.
    */
-  async warm(
+  warm(
     botId: string,
     driver: HarnessDriver,
     spec: Omit<HarnessSessionSpec, "sessionKey">,
     onEvent: (turn: T | undefined, event: HarnessEvent) => void,
     metadata?: OpenSessionMetadata,
   ): Promise<HarnessSession | undefined> {
-    if (this.closed) return;
+    if (this.closed) return Promise.resolve(undefined);
     const existing = this.slots.get(botId);
     if (
       existing?.active ||
       existing?.phase.kind === "opening" ||
       existing?.phase.kind === "closing"
     ) {
-      return this.liveOf(existing)?.session;
+      return Promise.resolve(this.liveOf(existing)?.session);
     }
 
     const access = sessionAccess(metadata);
@@ -467,12 +444,46 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       existingLive.touchMcp();
       existingLive.idleSince = this.now();
       this.scheduleReaper();
-      return existingLive.session;
+      return Promise.resolve(existingLive.session);
     }
 
-    const rotatingOverBudget = Boolean(existingLive && this.isOverBudget(existingLive));
     const slot = existing ?? { epoch: 0, phase: { kind: "empty" } };
     this.slots.set(botId, slot);
+    return this.launchSlot({
+      botId,
+      slot,
+      driver,
+      spec,
+      fingerprint,
+      access,
+      onEvent,
+      metadata,
+    });
+  }
+
+  private async launchSlot({
+    botId,
+    slot,
+    turn,
+    driver,
+    spec,
+    fingerprint,
+    access,
+    onEvent,
+    metadata,
+  }: {
+    botId: string;
+    slot: Slot<T>;
+    turn?: T;
+    driver: HarnessDriver;
+    spec: Omit<HarnessSessionSpec, "sessionKey">;
+    fingerprint: string;
+    access: SessionAccess;
+    onEvent: (turn: T | undefined, event: HarnessEvent) => void;
+    metadata?: OpenSessionMetadata;
+  }): Promise<HarnessSession | undefined> {
+    const existingLive = this.liveOf(slot);
+    const rotatingOverBudget = Boolean(existingLive && this.isOverBudget(existingLive));
     const epoch = slot.epoch;
     if (existingLive) {
       await this.dispose(botId, slot, epoch + 1);
@@ -481,64 +492,56 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     if (rotatingOverBudget && slot.epoch === epoch && !this.closed) {
       this.sessions?.clearSession(botId);
     }
-    // A turn reserved the slot while the old session closed (or pruned & recreated the slot).
-    // Its prompt may already be in the transcript, so a warm handoff read now could embed it;
-    // the turn opens its own session.
     const current = this.slots.get(botId);
-    if (
-      (current && current !== slot) ||
-      slot.active ||
-      slot.epoch !== epoch ||
-      this.closed ||
-      slot.phase.kind !== "empty"
-    ) {
+    // For warm opens, a turn may have reserved the slot while the old session closed (or pruned
+    // and recreated the slot); its prompt may already be in the transcript, so the turn opens its own.
+    const stillValid = turn
+      ? current === slot && slot.active === turn
+      : (!current || current === slot) && !slot.active;
+    if (!stillValid || slot.epoch !== epoch || this.closed || slot.phase.kind !== "empty") {
       this.prune(botId, slot);
       return;
     }
-    this.slots.set(botId, slot);
+    if (!turn) this.slots.set(botId, slot);
 
     const opening = (async () => {
-      const latestSeq = this.transcripts.listPage(botId, { limit: 1 }).newestSeq ?? 0;
       const opened = await this.openOrResume({
         botId,
         driver,
         spec,
         fingerprint,
-        beforeSeq: undefined,
-        fallbackLastSeq: latestSeq,
+        beforeSeq: turn?.promptSeq,
+        ...(turn
+          ? { turnOrigin: metadata?.turnOrigin }
+          : { fallbackLastSeq: this.transcripts.listPage(botId, { limit: 1 }).newestSeq ?? 0 }),
         allowResume: !rotatingOverBudget,
         dynamicHashes: metadata?.dynamicHashes,
         access,
       });
 
-      if (slot.epoch !== epoch || this.closed) {
+      if ((turn && slot.active !== turn) || slot.epoch !== epoch || this.closed) {
         await Effect.runPromise(Scope.close(opened.scope, Exit.void)).catch(() => {});
         return;
       }
-      const entry = this.attachSession(
+      const entry = this.attachSession({
+        ...opened,
         botId,
         slot,
         epoch,
-        opened.session,
-        opened.scope,
-        opened.touchMcp,
-        driver.id,
+        harness: driver.id,
         spec,
         fingerprint,
-        opened.mode,
-        opened.mode === "resumed",
-        opened.syncedMemoryHash,
-        opened.syncedTasksHash,
-        opened.lastSeq,
-        opened.seenRunIds,
-        opened.contextTokens,
-        opened.contextWindow,
+        unverifiedResume: !turn && opened.mode === "resumed",
         onEvent,
-        // A turn that reserved the slot while this opened reuses it. Its prompt is newer than the
-        // handoff, so the session is not idle.
-        slot.active ? undefined : this.now(),
-      );
-      return this.liveOf(slot) === entry ? opened.session : undefined;
+        // A turn that reserved the slot while this opened reuses it, so the session is not idle.
+        idleSince: turn || slot.active ? undefined : this.now(),
+      });
+      if (this.liveOf(slot) !== entry) return undefined;
+      if (turn) {
+        if (slot.active !== turn) return undefined;
+        this.startTurnKeepAlive(entry);
+      }
+      return opened.session;
     })();
     slot.phase = { kind: "opening", epoch, promise: opening };
     try {
@@ -547,11 +550,13 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
       if (slot.phase.kind === "opening" && slot.phase.promise === opening) {
         slot.phase = { kind: "empty" };
       }
-      const live = this.liveOf(slot);
-      if (live && !slot.active) {
-        live.idleSince ??= this.now();
-        this.enforceIdleLimit();
-        this.scheduleReaper();
+      if (!turn) {
+        const live = this.liveOf(slot);
+        if (live && !slot.active) {
+          live.idleSince ??= this.now();
+          this.enforceIdleLimit();
+          this.scheduleReaper();
+        }
       }
       this.prune(botId, slot);
     }
@@ -672,18 +677,7 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     dynamicHashes?: { memoryHash: string; tasksHash: string };
     access: SessionAccess;
     turnOrigin?: MessageOrigin;
-  }): Promise<{
-    session: HarnessSession;
-    scope: Scope.Closeable;
-    touchMcp: () => void;
-    mode: "fresh" | "resumed";
-    syncedMemoryHash: string;
-    syncedTasksHash: string;
-    lastSeq: number;
-    seenRunIds: string[];
-    contextTokens?: number;
-    contextWindow?: number;
-  }> {
+  }): Promise<OpenedSession> {
     const acquireScopedSession = async (
       openSpec: HarnessSessionSpec,
       revokeMcp: () => void,
@@ -813,27 +807,37 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     return this.isUsageOverBudget(live.contextTokens, live.contextWindow);
   }
 
-  private attachSession(
-    botId: string,
-    slot: Slot<T>,
-    epoch: number,
-    session: HarnessSession,
-    scope: Scope.Closeable,
-    touchMcp: () => void,
-    harness: HarnessDriverId,
-    spec: Omit<HarnessSessionSpec, "sessionKey">,
-    fingerprint: string,
-    openMode: SessionOpenMode,
-    unverifiedResume: boolean,
-    syncedMemoryHash: string,
-    syncedTasksHash: string,
-    lastSeq: number,
-    seenRunIds: readonly string[],
-    contextTokens: number | undefined,
-    contextWindow: number | undefined,
-    onEvent: (turn: T | undefined, event: HarnessEvent) => void,
-    idleSince?: number,
-  ): LiveSession<T> {
+  private attachSession({
+    botId,
+    slot,
+    epoch,
+    session,
+    scope,
+    touchMcp,
+    harness,
+    spec,
+    fingerprint,
+    mode: openMode,
+    unverifiedResume,
+    syncedMemoryHash,
+    syncedTasksHash,
+    lastSeq,
+    seenRunIds,
+    contextTokens,
+    contextWindow,
+    onEvent,
+    idleSince,
+  }: OpenedSession & {
+    botId: string;
+    slot: Slot<T>;
+    epoch: number;
+    harness: HarnessDriverId;
+    spec: Omit<HarnessSessionSpec, "sessionKey">;
+    fingerprint: string;
+    unverifiedResume: boolean;
+    onEvent: (turn: T | undefined, event: HarnessEvent) => void;
+    idleSince?: number;
+  }): LiveSession<T> {
     const entry: LiveSession<T> = {
       session,
       scope,
@@ -890,6 +894,14 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
         }
         entry.onEvent(active, event);
       } else if (active && event.turnId === active.runId) {
+        const now = this.now();
+        if (
+          entry.lastEventTouchAt === undefined ||
+          now - entry.lastEventTouchAt >= EVENT_TOUCH_INTERVAL_MS
+        ) {
+          entry.lastEventTouchAt = now;
+          entry.touchMcp();
+        }
         if (event.type === "usage.reported") {
           const { contextTokens: nextTokens, contextWindow: nextWindow } = event;
           if (nextTokens !== undefined && Number.isFinite(nextTokens) && nextTokens >= 0)
@@ -922,11 +934,15 @@ export class HarnessSessionCoordinator<T extends { runId: string; promptSeq: num
     });
     if (this.liveOf(slot) !== entry) {
       unsubscribe();
+      this.stopTurnKeepAlive(entry);
     } else {
       Effect.runSync(
         Scope.addFinalizer(
           scope,
-          Effect.sync(() => unsubscribe()),
+          Effect.sync(() => {
+            this.stopTurnKeepAlive(entry);
+            unsubscribe();
+          }),
         ),
       );
     }

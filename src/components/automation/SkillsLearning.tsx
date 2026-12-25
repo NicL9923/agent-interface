@@ -1,99 +1,45 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { request } from "../../client-api";
+import { routeUrl } from "../../shared/api";
 import { useAction } from "../../app/use-action";
+import { useResource } from "../../app/use-resource";
 import type { MemoryOverview, WireRevision } from "../../shared/memory";
 import { Button } from "../ui/button";
 import { When } from "../When";
 
 /** Review learned memory and skill updates via `/api/bots/:id/learning*`. */
 export function LearningPanel({ botId }: { botId: string }) {
-  const [overview, setOverview] = useState<MemoryOverview | null>(null);
-  const [loadedBotId, setLoadedBotId] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const [revisions, setRevisions] = useState<WireRevision[] | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedProposal, setExpandedProposal] = useState<string | null>(null);
+  const [prevBotId, setPrevBotId] = useState(botId);
+  if (botId !== prevBotId) {
+    setPrevBotId(botId);
+    setHistoryOpen(false);
+    setExpandedProposal(null);
+  }
   const action = useAction();
-  const loading = loadedBotId !== botId;
 
-  const fetchOverview = useCallback(
-    async (signal?: AbortSignal) => {
-      try {
-        const result = await request("GET /bots/:id/learning", { params: { id: botId }, signal });
-        if (!signal?.aborted) {
-          if (result && typeof result === "object" && "settings" in result) {
-            setOverview(result);
-          }
-          setLoadError("");
-          setLoadedBotId(botId);
+  const overviewResource = useResource<MemoryOverview>(
+    routeUrl("GET /bots/:id/learning", { id: botId }),
+    {
+      load: (_, signal) => request("GET /bots/:id/learning", { params: { id: botId }, signal }),
+      validate: (result) => {
+        if (!result || typeof result !== "object" || !("settings" in result)) {
+          throw new Error("Unexpected learning response.");
         }
-      } catch (cause) {
-        if (!signal?.aborted) {
-          setLoadError((cause as Error).message);
-          setLoadedBotId(botId);
-        }
-      }
+      },
     },
-    [botId],
   );
-
-  const loadOverview = useCallback(
-    async (signal?: AbortSignal) => {
-      setLoadedBotId(null);
-      setLoadError("");
-      await fetchOverview(signal);
+  const historyResource = useResource<{ revisions: WireRevision[] }>(
+    historyOpen ? routeUrl("GET /bots/:id/learning/revisions", { id: botId }) : null,
+    {
+      load: (_, signal) =>
+        request("GET /bots/:id/learning/revisions", { params: { id: botId }, signal }),
     },
-    [fetchOverview],
   );
-
-  const loadRevisions = useCallback(async () => {
-    try {
-      const result = await request("GET /bots/:id/learning/revisions", { params: { id: botId } });
-      if (result && Array.isArray(result.revisions)) setRevisions(result.revisions);
-    } catch (cause) {
-      action.setError((cause as Error).message);
-    }
-  }, [botId, action]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void request("GET /bots/:id/learning", { params: { id: botId }, signal: controller.signal })
-      .then((result) => {
-        if (!controller.signal.aborted) {
-          if (result && typeof result === "object" && "settings" in result) {
-            setOverview(result);
-          }
-          setLoadError("");
-          setLoadedBotId(botId);
-        }
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) {
-          setLoadError((cause as Error).message);
-          setLoadedBotId(botId);
-        }
-      });
-    return () => controller.abort();
-  }, [botId]);
-
-  useEffect(() => {
-    if (!historyOpen || revisions !== null) return;
-    const controller = new AbortController();
-    void request("GET /bots/:id/learning/revisions", {
-      params: { id: botId },
-      signal: controller.signal,
-    })
-      .then((result) => {
-        if (!controller.signal.aborted && result && Array.isArray(result.revisions))
-          setRevisions(result.revisions);
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) action.setError((cause as Error).message);
-      });
-    return () => {
-      controller.abort();
-    };
-  }, [historyOpen, revisions, botId, action]);
+  const overview = overviewResource.data;
+  const loading = overviewResource.loading;
+  const revisions = historyResource.data?.revisions ?? null;
 
   const updateSettings = (patch: { autoApply?: boolean; sharePersonalMemory?: boolean }) => {
     if (!overview) return;
@@ -110,7 +56,7 @@ export function LearningPanel({ botId }: { botId: string }) {
                 : {}),
           },
         });
-        setOverview((prev) => (prev ? { ...prev, settings: updated } : prev));
+        overviewResource.setData((prev) => (prev ? { ...prev, settings: updated } : prev));
       },
       { success: "Learning settings saved." },
     );
@@ -128,8 +74,7 @@ export function LearningPanel({ botId }: { botId: string }) {
             params: { id: botId, revisionId },
           });
         }
-        await loadOverview();
-        if (historyOpen) await loadRevisions();
+        await Promise.all([overviewResource.reload(), historyResource.reload()]);
       },
       {
         success: decision === "approve" ? "Approved learned change." : "Rejected learned change.",
@@ -142,8 +87,7 @@ export function LearningPanel({ botId }: { botId: string }) {
         await request("POST /bots/:id/learning/revisions/:revisionId/undo", {
           params: { id: botId, revisionId },
         });
-        await loadOverview();
-        await loadRevisions();
+        await Promise.all([overviewResource.reload(), historyResource.reload()]);
       },
       { success: "Reverted revision." },
     );
@@ -165,15 +109,18 @@ export function LearningPanel({ botId }: { botId: string }) {
           className="aria-disabled:transform-none aria-disabled:cursor-not-allowed aria-disabled:bg-transparent aria-disabled:opacity-[0.42] aria-disabled:hover:bg-transparent"
           aria-disabled={loading || action.busy || undefined}
           onClick={() => {
-            if (!loading && !action.busy) void loadOverview();
+            if (!loading && !action.busy) {
+              void overviewResource.reload();
+              if (historyOpen) void historyResource.reload();
+            }
           }}
         >
           {loading ? "Refreshing..." : "Refresh status"}
         </Button>
       </div>
-      {(loadError || action.error) && (
+      {(overviewResource.error || action.error) && (
         <p className="form-error" role="alert">
-          {action.error || loadError}
+          {action.error || overviewResource.error}
         </p>
       )}
       {action.notice && (
@@ -276,45 +223,59 @@ export function LearningPanel({ botId }: { botId: string }) {
             className="automation-history"
           >
             <summary>Revision history &amp; undo</summary>
-            {historyOpen &&
-              (revisions === null ? (
-                <p className="muted" role="status">
-                  Loading revision history…
-                </p>
-              ) : revisions.length === 0 ? (
-                <p className="muted">No memory or skill revisions recorded yet.</p>
-              ) : (
-                <div className="automation-history-list">
-                  {revisions.slice(0, 20).map((rev) => (
-                    <article
-                      className="automation-item border-b border-line py-3 [overflow-wrap:anywhere] last:border-b-0 [&>p]:mt-1.5 [&>p]:mb-3 [&>p]:whitespace-pre-wrap [&>p]:text-sm [&>p]:leading-normal [&>p.muted]:mt-0"
-                      key={rev.id}
-                    >
-                      <div>
-                        <strong>
-                          {rev.target === "skill" ? "Skill" : "Memory"} · {rev.name} ({rev.action})
-                        </strong>{" "}
-                        <span className="muted">
-                          {rev.status} · <When value={rev.createdAt} inline />
-                        </span>
-                      </div>
-                      {rev.reason && <p className="muted">{rev.reason}</p>}
-                      {rev.status === "applied" && !rev.undoneBy && (
-                        <div className="actions mt-0 flex flex-wrap items-end gap-2.5">
-                          <Button
-                            type="button"
-                            disabled={action.busy}
-                            onClick={() => undoRevision(rev.id)}
-                          >
-                            Undo
-                          </Button>
+            {historyOpen && (
+              <>
+                {historyResource.error && !historyResource.loading && (
+                  <div className="my-2 flex flex-wrap items-center gap-2">
+                    <p className="form-error m-0" role="alert">
+                      {historyResource.error}
+                    </p>
+                    <Button type="button" onClick={() => void historyResource.reload()}>
+                      Try again
+                    </Button>
+                  </div>
+                )}
+                {historyResource.loading && revisions === null ? (
+                  <p className="muted" role="status">
+                    Loading revision history…
+                  </p>
+                ) : revisions === null ? null : revisions.length === 0 ? (
+                  <p className="muted">No memory or skill revisions recorded yet.</p>
+                ) : (
+                  <div className="automation-history-list">
+                    {revisions.slice(0, 20).map((rev) => (
+                      <article
+                        className="automation-item border-b border-line py-3 [overflow-wrap:anywhere] last:border-b-0 [&>p]:mt-1.5 [&>p]:mb-3 [&>p]:whitespace-pre-wrap [&>p]:text-sm [&>p]:leading-normal [&>p.muted]:mt-0"
+                        key={rev.id}
+                      >
+                        <div>
+                          <strong>
+                            {rev.target === "skill" ? "Skill" : "Memory"} · {rev.name} ({rev.action}
+                            )
+                          </strong>{" "}
+                          <span className="muted">
+                            {rev.status} · <When value={rev.createdAt} inline />
+                          </span>
                         </div>
-                      )}
-                      {rev.undoneBy && <p className="muted">Undone</p>}
-                    </article>
-                  ))}
-                </div>
-              ))}
+                        {rev.reason && <p className="muted">{rev.reason}</p>}
+                        {rev.status === "applied" && !rev.undoneBy && (
+                          <div className="actions mt-0 flex flex-wrap items-end gap-2.5">
+                            <Button
+                              type="button"
+                              disabled={action.busy}
+                              onClick={() => undoRevision(rev.id)}
+                            >
+                              Undo
+                            </Button>
+                          </div>
+                        )}
+                        {rev.undoneBy && <p className="muted">Undone</p>}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </details>
         </section>
       )}
@@ -332,24 +293,21 @@ export function SkillReader({
   botId: string;
   children: (extras: (item: { id: string }) => ReactNode, messages: ReactNode) => ReactNode;
 }) {
-  const [skills, setSkills] = useState<MemoryOverview["skills"]>([]);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    request("GET /bots/:id/learning", { params: { id: botId }, signal: controller.signal })
-      .then((result) => {
-        if (!controller.signal.aborted && result && Array.isArray(result.skills)) {
-          setSkills(result.skills);
-          setError("");
-        }
-      })
-      .catch((cause) => {
-        if (!controller.signal.aborted) setError((cause as Error).message);
-      });
-    return () => controller.abort();
-  }, [botId]);
+  const learning = useResource<MemoryOverview["skills"]>(
+    routeUrl("GET /bots/:id/learning", { id: botId }),
+    {
+      load: async (_, signal) => {
+        const result = await request("GET /bots/:id/learning", {
+          params: { id: botId },
+          signal,
+        });
+        return result && Array.isArray(result.skills) ? result.skills : [];
+      },
+    },
+  );
+  const skills = learning.data ?? [];
+  const error = learning.error;
 
   const extras = (item: { id: string }) => {
     const skill = skills.find((entry) => entry.slug === item.id && entry.status === "active");

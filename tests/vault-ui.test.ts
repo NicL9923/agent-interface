@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import type { ReactElement } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError, write } from "../src/client-api";
 import { SecureRequestCard } from "../src/components/SecureRequestCard";
 import { secretKey, VaultPanel } from "../src/components/VaultPanel";
@@ -583,9 +583,6 @@ const FIVE_MINUTES = 5 * 60_000;
 const withTimers = async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 };
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 it("disables Add login, Add secret and Reload while the view is locked, and drops half-done work", async () => {
   vi.mocked(api).mockResolvedValue(vault);
@@ -664,6 +661,105 @@ it("returns focus to the Edit button after a saved edit", async () => {
   await submit();
   expect(write).toHaveBeenCalled();
   expect(document.activeElement).toBe(button("Edit"));
+});
+
+it("moves focus into the new form across mode switches and returns to that form's own trigger on close", async () => {
+  const withSecret: ProfileVault = {
+    ...vault,
+    items: [
+      ...vault.items,
+      {
+        id: "second-login",
+        kind: "login",
+        label: "Second",
+        origin: "https://second.invalid",
+        identifier: "second",
+        identifierType: "username",
+        createdAt: "2026-10-01T12:00:00Z",
+        backend: "local",
+        hasOtp: false,
+        canRemove: true,
+      },
+    ],
+    secrets: [
+      {
+        name: "API_TOKEN",
+        scope: "bot",
+        backend: "local",
+        createdAt: "2026-10-01T12:00:00Z",
+        updatedAt: "2026-10-01T12:00:00Z",
+        canRemove: true,
+      },
+    ],
+  };
+  vi.mocked(api).mockResolvedValue(withSecret);
+  await render(createElement(VaultPanel, { botId: "ranch" }));
+
+  const firstFormInput = () => container.querySelector<HTMLInputElement>("form input")!;
+  const edits = () =>
+    Array.from(container.querySelectorAll("button")).filter((item) => item.textContent === "Edit");
+  const removers = () =>
+    Array.from(container.querySelectorAll("button")).filter(
+      (item) => item.textContent === "Remove...",
+    );
+
+  // Add login -> Edit: focus lands in Edit form, not back on Add login; Cancel returns to Edit.
+  await click("Add login");
+  expect(document.activeElement).toBe(firstFormInput());
+  await act(async () => edits()[0]!.click());
+  expect(document.activeElement).toBe(firstFormInput());
+  expect(document.activeElement).not.toBe(button("Add login"));
+  await click("Cancel");
+  expect(document.activeElement).toBe(edits()[0]);
+
+  // Add secret -> Edit: focus lands in Edit form, not back on Add secret; Cancel returns to Edit.
+  await click("Add secret");
+  expect(document.activeElement).toBe(firstFormInput());
+  await act(async () => edits()[0]!.click());
+  expect(document.activeElement).toBe(firstFormInput());
+  expect(document.activeElement).not.toBe(button("Add secret"));
+  await click("Cancel");
+  expect(document.activeElement).toBe(edits()[0]);
+
+  // Remove login 1 -> Edit login 2: focus lands in Edit form, not on Remove...; Cancel returns to Edit 2.
+  await act(async () => removers()[0]!.click());
+  expect(document.activeElement).toBe(button("Keep login"));
+  await act(async () => edits()[0]!.click());
+  expect(document.activeElement).toBe(firstFormInput());
+  await click("Cancel");
+  expect(document.activeElement).toBe(edits()[1]);
+
+  // Remove secret -> Edit: focus lands in Edit form, not on Remove...; Cancel returns to Edit.
+  await act(async () => removers()[2]!.click());
+  expect(document.activeElement).toBe(button("Keep secret"));
+  await act(async () => edits()[0]!.click());
+  expect(document.activeElement).toBe(firstFormInput());
+  await click("Cancel");
+  expect(document.activeElement).toBe(edits()[0]);
+
+  // Edit -> Add login: focus lands in Add login form; Cancel returns to Add login.
+  await act(async () => edits()[0]!.click());
+  await click("Add login");
+  expect(document.activeElement).toBe(firstFormInput());
+  await click("Cancel");
+  expect(document.activeElement).toBe(button("Add login"));
+
+  // Edit -> Add secret: focus lands in Add secret form; Cancel returns to Add secret.
+  await act(async () => edits()[0]!.click());
+  await click("Add secret");
+  expect(document.activeElement).toBe(firstFormInput());
+  await click("Cancel");
+  expect(document.activeElement).toBe(button("Add secret"));
+
+  // Field validation errors are linked via aria-describedby.
+  await click("Add login");
+  await type("Website address", "not-a-url");
+  const originInput = Array.from(container.querySelectorAll("label"))
+    .find((item) => item.textContent?.trim() === "Website address")!
+    .querySelector("input")!;
+  const describedBy = originInput.getAttribute("aria-describedby");
+  expect(describedBy).toBeTruthy();
+  expect(document.getElementById(describedBy!)?.textContent).toContain("https://example.com");
 });
 it("lets only the requesting member answer or cancel a secret", async () => {
   const secret: SecureRequest = {

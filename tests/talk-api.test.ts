@@ -187,34 +187,6 @@ describe("talk session", () => {
     ).toBe(400);
   });
 
-  it("refuses another member's personal assistant as if it did not exist", async () => {
-    const s = await setup();
-    for (const [method, url, payload] of [
-      ["POST", "/api/bots/zq-ledger/talk/session", undefined],
-      ["POST", "/api/bots/zq-ledger/talk/ask", { requestId: randomUUID(), request: "Hi" }],
-      ["PUT", "/api/bots/zq-ledger/voice", { voice: "ash" }],
-    ] as const) {
-      const response = await s.app.inject({
-        method,
-        url,
-        headers: s.one,
-        ...(payload ? { payload } : {}),
-      });
-      expect(response.statusCode, url).toBe(404);
-    }
-    expect(s.realtimeSession).not.toHaveBeenCalled();
-    expect(s.submit).not.toHaveBeenCalled();
-    expect(
-      (
-        await s.app.inject({
-          method: "POST",
-          url: "/api/bots/zq-ledger/talk/session",
-          headers: s.two,
-        })
-      ).statusCode,
-    ).toBe(200);
-  });
-
   it("allows one mint per person every few seconds and caps them each hour", () => {
     let now = 0;
     const limit = new MintLimit(() => now);

@@ -46,6 +46,32 @@ enum SSESupport {
   }
 }
 
+/// Parses SSE `event:` / `data:` lines shared by household, main-chat, and secondary-window streams.
+struct SSEFrameParser {
+  private(set) var event = ""
+
+  enum Frame: Equatable {
+    case ping(seconds: Int?)
+    case data(event: String, payload: String, rawLine: String)
+  }
+
+  mutating func feed(_ line: String) -> Frame? {
+    if line.hasPrefix("event:") {
+      event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+      return nil
+    }
+    guard line.hasPrefix("data:") else { return nil }
+    let currentEvent = event
+    event = ""
+    let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+    if currentEvent == "ping" || line == "data: ping" {
+      let seconds = Int(payload).flatMap { (1...60).contains($0) ? $0 : nil }
+      return .ping(seconds: seconds)
+    }
+    return .data(event: currentEvent, payload: payload, rawLine: line)
+  }
+}
+
 /// Cancels a hung SSE stream task when no bytes/frames arrive within the silence timeout.
 /// Updates `lastHeardAt` cheaply on every line without rescheduling the timer on busy streams.
 @MainActor final class SSESilenceWatchdog {
@@ -148,16 +174,56 @@ extension AppStore {
     guard idle else { return pollActiveDelay }
     return min(pollIdleCeiling, max(pollActiveDelay, nextDue ?? pollIdleCeiling))
   }
+  /// Whether sign-in expiry needs the next pass soon for renewal or expiration.
+  private var signInNeedsPassSoon: Bool {
+    guard let api,
+      let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(api.baseURL)),
+      let expiresAt = ServerDate.parse(expiry)
+    else { return false }
+    if expiresAt.timeIntervalSinceNow < 60 + Double(Self.pollIdleCeiling.components.seconds) { return true }
+    return SignInRenewal.due(expiresAt: expiresAt, lastAttempt: renewalAttemptedAt, now: date())
+  }
+  /// Interval before the next automatic bootstrap read, shared by `bootstrapDue` and `nextPollDue`.
+  var currentBootstrapInterval: Duration {
+    if unwellBootstrapCount > 0 {
+      let index = unwellBootstrapCount - 1
+      return index < Self.bootstrapUnwellDelays.count
+        ? Self.bootstrapUnwellDelays[index]
+        : Self.bootstrapInterval
+    }
+    if rosterStreamLive, bootstrap?.connection.connected == true, !rosterFromCache {
+      return Self.bootstrapLiveInterval
+    }
+    return Self.bootstrapInterval
+  }
+  /// Interval before the next automatic fallback read of the open chat while its stream is live.
+  func currentConversationInterval(for botId: String) -> Duration? {
+    streamingChanges(of: botId) ? Self.streamFallbackInterval : nil
+  }
   /// The wait the loop takes after the pass that just ended, from the state that pass left.
   var nextPollDelay: Duration {
-    Self.pollDelay(failures: failures, idle: pollIdle, nextDue: nextPollDue)
+    if failures > 0 { return Self.pollDelay(failures: failures, idle: false, nextDue: nil) }
+    // A connected runtime can still answer for the open chat, which nothing else follows without its stream.
+    let chatNeedsReads = bootstrap?.connection.connected == true && followedBotId.map { !streamingChanges(of: $0) } == true
+    if unwellBootstrapCount > 0, !chatNeedsReads, !appUnavailable, !deviceOffline, !sessionExpired,
+      backgroundRenewalTask == nil, pendings.isEmpty, !uploads.uploading,
+      !uploads.items.contains(where: { $0.status == .queued }),
+      !signInNeedsPassSoon,
+      let last = bootstrapRefreshedAt
+    {
+      let interval = currentBootstrapInterval
+      let remaining = interval - (now() - last)
+      return remaining > .zero ? remaining : min(Self.pollActiveDelay, interval)
+    }
+    return Self.pollDelay(failures: failures, idle: pollIdle, nextDue: nextPollDue)
   }
   /// Whether nothing needs the loop soon: the household stream and, when a chat is on screen, its
   /// stream are both connected and recently heard, the roster is connected, nothing waits to be
   /// confirmed or uploaded, and the sign-in is not about to need renewing.
   var pollIdle: Bool {
     guard failures == 0, !appUnavailable, !deviceOffline, !sessionExpired, rosterStreamLive,
-      bootstrap?.connection.connected == true, bootstrapRefreshedAt != nil, backgroundRenewalTask == nil,
+      bootstrap?.connection.connected == true, !rosterFromCache, unwellBootstrapCount == 0,
+      bootstrapRefreshedAt != nil, backgroundRenewalTask == nil,
       pendings.isEmpty, !uploads.uploading,
       !uploads.items.contains(where: { $0.status == .queued })
     else { return false }
@@ -166,14 +232,7 @@ extension AppStore {
         conversationRefreshedAt != nil, let heard = streamHeardAt, now() - heard < effectiveStreamSilence
       else { return false }
     }
-    if let api,
-      let expiry = UserDefaults.standard.string(forKey: DeviceDefaults.expiry(api.baseURL)),
-      let expiresAt = ServerDate.parse(expiry)
-    {
-      // Inside the critical window the next pass may have to renew or expire the sign-in.
-      if expiresAt.timeIntervalSinceNow < 60 + Double(Self.pollIdleCeiling.components.seconds) { return false }
-      if SignInRenewal.due(expiresAt: expiresAt, lastAttempt: renewalAttemptedAt, now: date()) { return false }
-    }
+    if signInNeedsPassSoon { return false }
     return true
   }
   /// How long until the soonest refresh a pass would make falls due: the bootstrap, the open chat's
@@ -181,9 +240,11 @@ extension AppStore {
   var nextPollDue: Duration? {
     let current = now()
     var due: [Duration] = []
-    if let last = bootstrapRefreshedAt { due.append(Self.bootstrapInterval - (current - last)) }
-    if followedBotId != nil {
-      if let refreshed = conversationRefreshedAt { due.append(Self.streamFallbackInterval - (current - refreshed)) }
+    if let last = bootstrapRefreshedAt { due.append(currentBootstrapInterval - (current - last)) }
+    if let followed = followedBotId {
+      if let interval = currentConversationInterval(for: followed), let refreshed = conversationRefreshedAt {
+        due.append(interval - (current - refreshed))
+      }
       if let heard = streamHeardAt { due.append(effectiveStreamSilence - (current - heard)) }
     }
     return due.min()
@@ -278,6 +339,7 @@ extension AppStore {
     rosterTask?.cancel()
     rosterTask = nil
     rosterStreamLive = false
+    rosterStreamHeardAt = nil
     resetTurnState()
     eventTask?.cancel()
     eventTask = nil
@@ -306,14 +368,17 @@ extension AppStore {
   }
   /// Without a live stream the conversation is polled every pass, as before streams existed.
   private var conversationDue: Bool {
-    guard let heard = streamHeardAt, let refreshed = conversationRefreshedAt,
-      eventBotId == followedBotId, now() - heard < effectiveStreamSilence
+    guard let followed = followedBotId,
+      let interval = currentConversationInterval(for: followed),
+      let refreshed = conversationRefreshedAt
     else { return true }
-    return now() - refreshed >= Self.streamFallbackInterval
+    return now() - refreshed >= interval
   }
   /// Called when `NWPathMonitor` reports a network interface change while the app is active.
   func handleNetworkPathChanged() {
-    guard !suspended, !sessionExpired, api?.token != nil, bootstrap != nil, pollTask != nil else { return }
+    guard !suspended, !sessionExpired, api?.token != nil, bootstrap != nil else { return }
+    unwellBootstrapCount = 0
+    guard pollTask != nil else { return }
     speculativeReconnectStreams()
     wakePoll()
   }
@@ -406,9 +471,9 @@ extension AppStore {
             || (self.bootstrap != nil && !self.appUnavailable && self.failures == 0
               && self.bootstrapRefreshStartedAt.map { self.now() - $0 < Self.connectRefreshDedupeWindow } == true)
           if isReconnect || !recentBootstrap {
-            await self.refreshBootstrap()
+            self.requestBootstrapRefresh()
           }
-          var event = ""
+          var parser = SSEFrameParser()
           for try await line in stream.lines {
             guard !Task.isCancelled, self.api === api else {
               stream.task.cancel()
@@ -416,39 +481,38 @@ extension AppStore {
             }
             let heardAt = self.now()
             rosterHeardAt = heardAt
+            self.rosterStreamHeardAt = heardAt
             watchdog.heard()
-            if line.hasPrefix("event:") {
-              event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
-            } else if line.hasPrefix("data:") {
-              let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-              if event == "ping" || line == "data: ping" {
-                if let seconds = Int(payload), (1...60).contains(seconds) {
-                  rosterPingInterval = .seconds(seconds)
-                  watchdog.updateTimeout(SSESupport.silenceTimeout(pingInterval: rosterPingInterval))
-                }
-              } else if event == "state" {
+            guard let frame = parser.feed(line) else { continue }
+            switch frame {
+            case .ping(let seconds):
+              if let seconds {
+                rosterPingInterval = .seconds(seconds)
+                watchdog.updateTimeout(SSESupport.silenceTimeout(pingInterval: rosterPingInterval))
+              }
+            case .data(let event, let payload, let rawLine):
+              if event == "state" {
                 if let data = payload.data(using: .utf8),
                   let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let digest = object["rosterDigest"] as? String
                 {
                   self.lastRosterDigest = digest
                 }
-              } else if line == "data: roster" {
-                await self.refreshBootstrap()
-              } else if line == "data: groups" {
+              } else if rawLine == "data: roster" {
+                self.requestBootstrapRefresh()
+              } else if rawLine == "data: groups" {
                 self.groupNoticeScope = self.scope
-                await self.refreshGroups()
+                self.requestGroupsRefresh()
               }
-              event = ""
-              self.rosterStreamLive = true
-              if !recovered, SSESupport.shouldResetFailures(
-                openedAt: openedAt,
-                now: rosterHeardAt,
-                pingInterval: rosterPingInterval
-              ) {
-                recovered = true
-                failures = 0
-              }
+            }
+            self.rosterStreamLive = true
+            if !recovered, SSESupport.shouldResetFailures(
+              openedAt: openedAt,
+              now: rosterHeardAt,
+              pingInterval: rosterPingInterval
+            ) {
+              recovered = true
+              failures = 0
             }
           }
         } catch {}
@@ -544,7 +608,7 @@ extension AppStore {
           if isReconnect || !recentChat {
             self.requestConversationRefresh()
           }
-          var event = ""
+          var parser = SSEFrameParser()
           reading: for try await line in stream.lines {
             guard !Task.isCancelled, self.api === api else {
               stream.task.cancel()
@@ -553,12 +617,18 @@ extension AppStore {
             let heardAt = self.now()
             self.streamHeardAt = heardAt
             watchdog.heard()
-            if line.hasPrefix("event:") { event = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces) }
-            if line.hasPrefix("data:") {
+            guard let frame = parser.feed(line) else { continue }
+            switch frame {
+            case .ping(let seconds):
+              if let seconds {
+                self.streamPingInterval = .seconds(seconds)
+                watchdog.updateTimeout(self.effectiveStreamSilence)
+              }
+            case .data(let event, _, let rawLine):
               if event == "turn" {
                 // The running turn whole (saved messages + live reply), decoded away from the main actor.
                 var decodedTurn: TurnEvent?
-                if let data = String(line.dropFirst(5)).data(using: .utf8),
+                if let data = String(rawLine.dropFirst(5)).data(using: .utf8),
                   let decoded: TurnEvent = try? await APIClient.decoded(data, from: "/api/bots/events")
                 {
                   decodedTurn = decoded
@@ -579,7 +649,7 @@ extension AppStore {
               } else if event == "inflight" {
                 // The whole reply so far (older `?inflight=2` / `?inflight=1` servers), decoded away from the main actor.
                 var patch: Inflight?
-                if let data = String(line.dropFirst(5)).data(using: .utf8),
+                if let data = String(rawLine.dropFirst(5)).data(using: .utf8),
                   let decoded: Inflight = try? await APIClient.decoded(data, from: "/api/bots/events") {
                   patch = decoded
                 }
@@ -592,7 +662,7 @@ extension AppStore {
                 // Decoded away from the main actor like the whole events, so a fast reply's growth
                 // never parses JSON on it. The next line waits for this one, so order holds.
                 var delta: InflightDelta?
-                if let data = String(line.dropFirst(5)).data(using: .utf8),
+                if let data = String(rawLine.dropFirst(5)).data(using: .utf8),
                   let decoded: InflightDelta = try? await APIClient.decoded(data, from: "/api/bots/events")
                 {
                   delta = decoded
@@ -621,12 +691,6 @@ extension AppStore {
                   if grown != pending.turn { self.pendingTurn = PendingTurn(turn: grown, ask: pending.ask) }
                 }
                 self.showLive(next, coalesce: true)
-              } else if event == "ping" || line == "data: ping" {
-                let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                if let seconds = Int(payload), (1...60).contains(seconds) {
-                  self.streamPingInterval = .seconds(seconds)
-                  watchdog.updateTimeout(self.effectiveStreamSilence)
-                }
               } else if event == "queue" {
                 // Only the queue changed; the conversation is as it was.
                 self.queueNotices += 1
@@ -644,15 +708,14 @@ extension AppStore {
                 if let pending = self.pendings[id] { self.submissionChecks[pending.requestId] = nil }
                 self.requestConversationRefresh()
               }
-              event = ""
-              if !recovered, SSESupport.shouldResetFailures(
-                openedAt: openedAt,
-                now: heardAt,
-                pingInterval: self.streamPingInterval
-              ) {
-                recovered = true
-                failures = 0
-              }
+            }
+            if !recovered, SSESupport.shouldResetFailures(
+              openedAt: openedAt,
+              now: heardAt,
+              pingInterval: self.streamPingInterval
+            ) {
+              recovered = true
+              failures = 0
             }
           }
         } catch {}
@@ -780,7 +843,13 @@ extension AppStore {
   /// `forBackground` is false for `.inactive`, such as Control Center or a banner over the app:
   /// the app stays on screen and its connections stay warm. See `resume()`.
   func suspend(forBackground: Bool = true) {
-    if forBackground { leftForBackground = true }
+    if !forBackground {
+      persistDraft()
+      flushDraft(inBackground: true)
+      saveOfflineLibrary()
+      return
+    }
+    leftForBackground = true
     suspended = true
     cancelPrefetch()
     stopPolling()
@@ -792,13 +861,37 @@ extension AppStore {
     flushDraft(inBackground: true)
     saveOfflineLibrary(immediately: true)
   }
+  /// One bootstrap refresh at a time for household stream notices; notices arriving while a read
+  /// is running coalesce into one follow-up checked against the session that asked for it.
+  func requestBootstrapRefresh() {
+    let session = generation
+    if bootstrapNoticeRefreshing {
+      bootstrapNoticeRefreshAgain = session
+      return
+    }
+    bootstrapNoticeRefreshing = true
+    Task {
+      if let inflight = self.bootstrapRefreshTask {
+        await inflight.value
+      }
+      var nextSession: UUID? = session
+      while let currentSession = nextSession {
+        let targetSession = self.bootstrapNoticeRefreshAgain ?? currentSession
+        self.bootstrapNoticeRefreshAgain = nil
+        if self.automaticReadAllowed(in: targetSession) {
+          await self.refreshBootstrap()
+        }
+        nextSession = self.bootstrapNoticeRefreshAgain
+      }
+      self.bootstrapNoticeRefreshing = false
+    }
+  }
   /// Bootstrap costs the server a roster read and harness probes, so the poll loop asks for it only when it
   /// is due. A failure, an outage or a missing roster is always due, because recovery needs it.
   private var bootstrapDue: Bool {
-    guard let last = bootstrapRefreshedAt, bootstrap != nil, failures == 0, !appUnavailable,
-      bootstrap?.connection.connected == true
-    else { return true }
-    return now() - last >= Self.bootstrapInterval
+    guard let last = bootstrapRefreshedAt, bootstrap != nil, failures == 0, !appUnavailable else { return true }
+    if unwellBootstrapCount == 0, bootstrap?.connection.connected != true || rosterFromCache { return true }
+    return now() - last >= currentBootstrapInterval
   }
   func refreshBootstrap(ifDue: Bool = false) async {
     guard let api, api.token != nil, !ifDue || bootstrapDue else { return }
@@ -910,6 +1003,11 @@ extension AppStore {
           submissionChecks = [:]
         }
         failures = 0
+        if cached {
+          unwellBootstrapCount += 1
+        } else {
+          unwellBootstrapCount = 0
+        }
         saveOfflineLibrary()
         loadPendings(value.bots)
         // A chat off a connected roster leaves, as its assistant did; leaving drops any read on its way. One a
@@ -970,6 +1068,7 @@ extension AppStore {
       let _: RuntimeStatus = try await api.write("/connection/retry", [String: String]())
       guard currentGeneration == generation else { return }
       submissionChecks = [:]
+      unwellBootstrapCount = 0
       await refreshBootstrap()
       if groupCatalog != nil { await refreshGroups() }
       await refreshConversation()

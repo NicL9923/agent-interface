@@ -15,14 +15,15 @@ extension AvatarMotion {
   }
 
   /// Modulates a computed pose according to the avatar's motion vibe. `still` freezes at restingPose;
-  /// `lively` (or nil) returns the pose unchanged. Full face tumbles (`pitch`) and blinks stay crisp.
+  /// `lively` (or nil) returns the pose unchanged. Full turns (`sweep` and `pitch`) and blinks stay crisp,
+  /// because a scaled turn would end facing away.
   static func applyVibePose(_ pose: Pose, vibe: AvatarVibe?) -> Pose {
     let cfg = AvatarStyle.vibeConfig(vibe)
     if cfg.still { return restingPose }
     let a = cfg.amplitude
     if a == 1 { return pose }
     var next = pose
-    next.yaw = pose.yaw * a
+    next.yaw = pose.sweep + (pose.yaw - pose.sweep) * a
     next.lift = pose.lift * a
     next.shiftX = pose.shiftX * a
     next.roll = pose.roll * a
@@ -228,17 +229,6 @@ enum AvatarWisp {
     return out
   }
 
-  /// Converts a cubic Bezier path to a compact SVG path string with 2-decimal coordinates.
-  static func cubicPathToSvgPath(_ path: WispCubicPath) -> String {
-    func fmt(_ v: Double) -> String { String(format: "%.2f", v) }
-    var out = "M\(fmt(path.start.x)) \(fmt(path.start.y))"
-    for seg in path.segments {
-      out +=
-        " C\(fmt(seg.c1.x)) \(fmt(seg.c1.y)) \(fmt(seg.c2.x)) \(fmt(seg.c2.y)) \(fmt(seg.to.x)) \(fmt(seg.to.y))"
-    }
-    return path.closed ? "\(out) Z" : out
-  }
-
   /// Generates an exact closed calligraphic polygon that keeps full confident width through the
   /// middle 76% of total arc length and tapers smoothly only on the outermost 12% at each tip,
   /// clamping inside offsets by local curvature radius so tight cursive loops never bowtie.
@@ -300,17 +290,6 @@ enum AvatarWisp {
       right.append(WispPoint(x: p.x - nx * hwRight, y: p.y - ny * hwRight))
     }
     return left + right.reversed()
-  }
-
-  /// Converts a list of points to a compact SVG path string with 2-decimal coordinates.
-  static func pointsToSvgPath(_ points: [WispPoint], closed: Bool = false) -> String {
-    guard let first = points.first else { return "" }
-    func fmt(_ v: Double) -> String { String(format: "%.2f", v) }
-    var out = "M\(fmt(first.x)) \(fmt(first.y))"
-    for p in points.dropFirst() {
-      out += " L\(fmt(p.x)) \(fmt(p.y))"
-    }
-    return closed ? "\(out) Z" : out
   }
 
   /// Gentle ±0.9u organic drift envelope tapering to zero at endpoints.

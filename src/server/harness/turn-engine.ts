@@ -3,6 +3,7 @@ import { excerpt, outcomeTitle } from "../../shared/event-copy.js";
 import type { UsageSource } from "../../shared/discovery.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type { QueueItem } from "../../shared/queue.js";
+import { recommendedOption } from "../../shared/recommended.js";
 import type {
   Activity,
   AttentionRequest,
@@ -21,6 +22,7 @@ import { LiveTools } from "../live-tools.js";
 import { queuePause } from "../queue-pause.js";
 import type { Store } from "../store.js";
 import {
+  keepAlive,
   materializeMcpServers,
   type HarnessDriver,
   type HarnessEvent,
@@ -54,7 +56,7 @@ import {
   listMissedMessages,
   type DynamicContextSnapshot,
 } from "./session-context.js";
-import type { HarnessSessionCoordinator } from "./session-coordinator.js";
+import type { HarnessSessionCoordinator, OpenSessionMetadata } from "./session-coordinator.js";
 import {
   createTurnWatchdog,
   DEFAULT_TURN_IDLE_TIMEOUT_MS,
@@ -145,10 +147,10 @@ const HANDOFF_DEPTH_RE = /^handoff:d(\d+):/;
 
 export const userMessageId = (item: { id: string }) => `harness-user-${item.id}`;
 
-/** A handoff carries, in its request ID, whether the sending work was allowed to act. */
 /** The parts of `SessionAccess` a caller of unattended work decides. */
 export type WorkAccess = Pick<SessionAccess, "mayAct" | "ownerOnly">;
 
+/** A handoff carries, in its request ID, whether the sending work was allowed to act. */
 export const handoffRequestId = (depth: number, mayAct: boolean, provenance: HandoffProvenance) =>
   `handoff:d${depth}:${mayAct ? "act:" : ""}${provenanceTag(provenance)}${randomUUID()}`;
 const ACTING_HANDOFF_RE = /^handoff:d\d+:act:/;
@@ -746,6 +748,33 @@ export function createTurnEngine({
     );
   }
 
+  function restartAttempt(turn: ActiveTurn, reason: string, target?: LaunchTarget) {
+    emitTurnUsage(turn.bot.id, sourceOf(turn), turn.runId, turn.model, turn.usage);
+    turn.rawText = "";
+    turn.rawReasoning = "";
+    turn.lastProgress = undefined;
+    turn.usage = createTurnUsage();
+    turn.reply.reasoning = undefined;
+    turn.activity.state = "thinking";
+    turn.watchdog?.restart();
+    void trackPreparation(
+      turn.bot.id,
+      coordinator
+        .retireSession(turn.bot.id)
+        .catch((error: unknown) => {
+          logStage(
+            "warn",
+            { botId: turn.bot.id, stage: "session.retire", error },
+            `Failed to retire session during ${reason}`,
+          );
+        })
+        .then(() => {
+          if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
+            return prepareTurn(turn, target);
+        }),
+    );
+  }
+
   /**
    * Retries a turn on a fresh session with history when its resumed session failed before any
    * output. `driverResumeFailed` covers a session the coordinator sees as live whose driver had
@@ -763,30 +792,7 @@ export function createTurnEngine({
     }
     turn.resumeFallbackAttempted = true;
     turn.resumedSession = false;
-    emitTurnUsage(turn.bot.id, sourceOf(turn), turn.runId, turn.model, turn.usage);
-    turn.rawText = "";
-    turn.rawReasoning = "";
-    turn.lastProgress = undefined;
-    turn.usage = createTurnUsage();
-    turn.reply.reasoning = undefined;
-    turn.activity.state = "thinking";
-    turn.watchdog?.restart();
-    void trackPreparation(
-      turn.bot.id,
-      coordinator
-        .retireSession(turn.bot.id)
-        .catch((error: unknown) => {
-          logStage(
-            "warn",
-            { botId: turn.bot.id, stage: "session.retire", error },
-            "Failed to retire session during resume fallback",
-          );
-        })
-        .then(() => {
-          if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
-            return prepareTurn(turn);
-        }),
-    );
+    restartAttempt(turn, "resume fallback");
     return true;
   }
 
@@ -799,30 +805,7 @@ export function createTurnEngine({
     );
     if (!target || !canRetry(turn)) return false;
     turn.fallbackAttempted = true;
-    emitTurnUsage(turn.bot.id, sourceOf(turn), turn.runId, turn.model, turn.usage);
-    turn.rawText = "";
-    turn.rawReasoning = "";
-    turn.lastProgress = undefined;
-    turn.usage = createTurnUsage();
-    turn.reply.reasoning = undefined;
-    turn.activity.state = "thinking";
-    turn.watchdog?.restart();
-    void trackPreparation(
-      turn.bot.id,
-      coordinator
-        .retireSession(turn.bot.id)
-        .catch((error: unknown) => {
-          logStage(
-            "warn",
-            { botId: turn.bot.id, stage: "session.retire", error },
-            "Failed to retire session during fallback",
-          );
-        })
-        .then(() => {
-          if (!isClosed() && active(turn.bot.id) === turn && !turn.stopping)
-            return prepareTurn(turn, target);
-        }),
-    );
+    restartAttempt(turn, "fallback", target);
     return true;
   }
 
@@ -1036,12 +1019,17 @@ export function createTurnEngine({
             kind: "clarify",
             title: redactText(botId, event.title ?? "Question"),
             detail: redactText(botId, event.prompt),
-            questions: event.questions.map(({ id, question, options, multiple }) => ({
-              id,
-              prompt: redactText(botId, question),
-              options: options?.map((option) => redactText(botId, option)),
-              multiple,
-            })),
+            questions: event.questions.map(({ id, question, options, multiple }) => {
+              const redactedOptions = options?.map((option) => redactText(botId, option));
+              const recommended = recommendedOption(redactedOptions);
+              return {
+                id,
+                prompt: redactText(botId, question),
+                options: redactedOptions,
+                ...(recommended !== undefined ? { recommended } : {}),
+                multiple,
+              };
+            }),
           },
         });
         turn.activity.state = "waiting";
@@ -1081,25 +1069,7 @@ export function createTurnEngine({
     if (active(turn.bot.id) !== turn || turn.stopping) return;
     const failure = failureOf(turn, "start", errorText(error) ?? "The harness could not start.");
     failures.attempt(failure);
-    if (tryResumeFallback(turn)) return;
-    const target = launchPolicy.fallbackAfterFailure(
-      turn.bot,
-      errorText(error),
-      Boolean(turn.fallbackAttempted),
-    );
-    if (target && !isClosed() && canRetry(turn)) {
-      turn.fallbackAttempted = true;
-      await coordinator.retireSession(turn.bot.id).catch((retireError: unknown) => {
-        logStage(
-          "warn",
-          { botId: turn.bot.id, stage: "session.retire", error: retireError },
-          "Failed to retire session before fallback start",
-        );
-      });
-      if (isClosed() || active(turn.bot.id) !== turn || turn.stopping) return;
-      await prepareTurn(turn, target);
-      return;
-    }
+    if (tryResumeFallback(turn) || tryFallback(turn, errorText(error))) return;
     turn.stopping = true;
     const retired = coordinator.retireSession(turn.bot.id).catch((retireError: unknown) => {
       logStage(
@@ -1111,6 +1081,46 @@ export function createTurnEngine({
     failures.turn(failure);
     finish(turn, "failed", "The harness could not start the reply.");
     await retired;
+  }
+
+  async function prepareSession(
+    bot: ManagedBotRecord,
+    target: LaunchTarget,
+    options: {
+      cwd: string;
+      mayAct: boolean;
+      scheduled: boolean;
+      ownerOnly: boolean;
+      turnOrigin?: MessageOrigin;
+      prompt?: Parameters<PromptBuilder["promptPartsFor"]>[1];
+    },
+  ) {
+    const preparedMcpServers = target.driver.capabilities.supportsMcp
+      ? await prepareMcpServersFor(bot, { mayAct: options.mayAct })
+      : undefined;
+    // The store may already be shut, and building the prompt reads it.
+    if (isClosed()) return;
+    const promptParts = promptBuilder.promptPartsFor(bot, options.prompt);
+    const spec = launchPolicy.buildSessionSpec({
+      bot,
+      target,
+      cwd: options.cwd,
+      systemPrompt: promptParts.fullPrompt,
+      mcpServers: preparedMcpServers,
+    });
+    const metadata: OpenSessionMetadata = {
+      fingerprintPrompt: promptParts.basePrompt,
+      dynamicHashes: {
+        memoryHash: promptParts.dynamic.memoryHash,
+        tasksHash: promptParts.dynamic.tasksHash,
+      },
+      ...(options.turnOrigin !== undefined ? { turnOrigin: options.turnOrigin } : {}),
+      scheduled: options.scheduled,
+      mayAct: options.mayAct,
+      ownerOnly: options.ownerOnly,
+      credentialRevision: target.credentialRevision,
+    };
+    return { spec, metadata, promptParts };
   }
 
   async function prepareTurn(turn: ActiveTurn, override?: LaunchTarget) {
@@ -1130,37 +1140,23 @@ export function createTurnEngine({
         runId,
       );
       const mayAct = !isBotHandoff || ACTING_HANDOFF_RE.test(turn.item.requestId);
-      const preparedMcpServers = target.driver.capabilities.supportsMcp
-        ? await prepareMcpServersFor(bot, { mayAct })
-        : undefined;
-      if (isClosed() || active(bot.id) !== turn || turn.stopping) return;
-      const promptParts = promptBuilder.promptPartsFor(bot, {
-        topic: isBotHandoff ? "" : turn.item.text,
+      const prepared = await prepareSession(bot, target, {
+        cwd,
+        mayAct,
+        scheduled: isBotHandoff,
+        ownerOnly: true,
+        turnOrigin: turn.handoffOrigin,
+        prompt: { topic: isBotHandoff ? "" : turn.item.text },
       });
+      if (!prepared || isClosed() || active(bot.id) !== turn || turn.stopping) return;
+      const { spec, metadata, promptParts } = prepared;
       const session = await coordinator.open(
         bot.id,
         turn,
         target.driver,
-        launchPolicy.buildSessionSpec({
-          bot,
-          target,
-          cwd,
-          systemPrompt: promptParts.fullPrompt,
-          mcpServers: preparedMcpServers,
-        }),
+        spec,
         listenFor(bot.id),
-        {
-          fingerprintPrompt: promptParts.basePrompt,
-          dynamicHashes: {
-            memoryHash: promptParts.dynamic.memoryHash,
-            tasksHash: promptParts.dynamic.tasksHash,
-          },
-          turnOrigin: turn.handoffOrigin,
-          scheduled: isBotHandoff,
-          mayAct,
-          ownerOnly: true,
-          credentialRevision: target.credentialRevision,
-        },
+        metadata,
       );
       if (!session || isClosed() || active(bot.id) !== turn || turn.stopping) return;
       const liveInfo = coordinator.liveInfo(bot.id);
@@ -1437,11 +1433,16 @@ export function createTurnEngine({
         : undefined;
     // A cancel (such as deleting the assistant) that lands before the session opens must not open one.
     signal.throwIfAborted();
-    const { mcpServers, revoke: revokeMcp } = materializeMcpServers(rawMcpServers, sessionKey, {
+    const {
+      mcpServers,
+      touch: touchMcp,
+      revoke: revokeMcp,
+    } = materializeMcpServers(rawMcpServers, sessionKey, {
       scheduled: true,
       mayAct,
       ownerOnly,
     });
+    const stopKeepAlive = keepAlive(touchMcp);
     let session;
     try {
       session = await target.driver.openSession(
@@ -1456,6 +1457,7 @@ export function createTurnEngine({
         }),
       );
     } catch (error) {
+      stopKeepAlive();
       revokeMcp();
       throw error;
     }
@@ -1477,6 +1479,7 @@ export function createTurnEngine({
       if (result.files.length) onArtifacts?.([...result.files]);
       return result.text;
     } finally {
+      stopKeepAlive();
       revokeMcp();
       await session.close().catch((error: unknown) => {
         logStage(
@@ -1551,35 +1554,24 @@ export function createTurnEngine({
     groupCoordinator.reserve(slotKey, turn);
     let retireOnExit = false;
     try {
-      const preparedMcpServers = target.driver.capabilities.supportsMcp
-        ? await prepareMcpServersFor(bot, { mayAct })
-        : undefined;
-      const promptParts = promptBuilder.promptPartsFor(bot, { includeProgress: false });
+      const prepared = await prepareSession(bot, target, {
+        cwd,
+        mayAct,
+        scheduled: true,
+        ownerOnly: false,
+        prompt: { includeProgress: false },
+      });
+      if (!prepared) throw new Error("Group harness session closed before starting the turn.");
+      const { spec, metadata, promptParts } = prepared;
       const session = await groupCoordinator.open(
         slotKey,
         turn,
         target.driver,
-        launchPolicy.buildSessionSpec({
-          bot,
-          target,
-          cwd,
-          systemPrompt: promptParts.fullPrompt,
-          mcpServers: preparedMcpServers,
-        }),
+        spec,
         (current, event) => {
           current?.onEvent?.(event);
         },
-        {
-          fingerprintPrompt: promptParts.basePrompt,
-          dynamicHashes: {
-            memoryHash: promptParts.dynamic.memoryHash,
-            tasksHash: promptParts.dynamic.tasksHash,
-          },
-          scheduled: true,
-          mayAct,
-          ownerOnly: false,
-          credentialRevision: target.credentialRevision,
-        },
+        metadata,
       );
       if (!session) throw new Error("Group harness session closed before starting the turn.");
       if (signal.aborted) {
@@ -1733,33 +1725,19 @@ export function createTurnEngine({
         try {
           const target = launchPolicy.resolvePrimary(bot);
           const cwd = await workspaceFiles.cwdFor(bot);
-          const preparedMcpServers = target.driver.capabilities.supportsMcp
-            ? await prepareMcpServersFor(bot, { mayAct: true })
-            : undefined;
-          if (isClosed() || isDeleting(botId) || active(botId)) return;
-          const promptParts = promptBuilder.promptPartsFor(bot);
+          const prepared = await prepareSession(bot, target, {
+            cwd,
+            mayAct: true,
+            scheduled: false,
+            ownerOnly: true,
+          });
+          if (!prepared || isClosed() || isDeleting(botId) || active(botId)) return;
           await coordinator.warm(
             botId,
             target.driver,
-            launchPolicy.buildSessionSpec({
-              bot,
-              target,
-              cwd,
-              systemPrompt: promptParts.fullPrompt,
-              mcpServers: preparedMcpServers,
-            }),
+            prepared.spec,
             listenFor(bot.id),
-            {
-              fingerprintPrompt: promptParts.basePrompt,
-              dynamicHashes: {
-                memoryHash: promptParts.dynamic.memoryHash,
-                tasksHash: promptParts.dynamic.tasksHash,
-              },
-              scheduled: false,
-              mayAct: true,
-              ownerOnly: true,
-              credentialRevision: target.credentialRevision,
-            },
+            prepared.metadata,
           );
         } catch (error) {
           logStage(

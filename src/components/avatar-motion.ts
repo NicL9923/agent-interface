@@ -1,8 +1,8 @@
 import type { ActivityState, AvatarVibe } from "../shared/types";
-import { vibeConfig } from "./avatar-style";
+import { contrastRatio, relativeLuminance, vibeConfig } from "./avatar-style";
 
 // Pure motion model for the avatar rig. Rendering lives in Avatar.tsx; the native
-// client mirrors these numbers in AvatarView.swift. Time is seconds since the
+// client mirrors these numbers in AvatarMotion.swift. Time is seconds since the
 // avatar entered its current state. Which named gestures play, and when, arrives
 // as a MotionPlan from the conductor (avatar-conductor.ts), which keeps any two
 // bots from playing the same one at once.
@@ -698,17 +698,6 @@ export function orbitArcs(
   return { back, front };
 }
 
-function luminance(color: string) {
-  const hex = color.replace("#", "");
-  const value = parseInt(hex.length === 3 ? hex.replace(/./g, (c) => c + c) : hex, 16);
-  if (!/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) return null;
-  const channel = (shift: number) => {
-    const c = ((value >> shift) & 255) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
-}
-const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 const lightInk = "#fff9ee";
 const darkInk = "#2b201b";
 
@@ -718,15 +707,15 @@ const darkInk = "#2b201b";
  * stronger of cream and dark ink wins.
  */
 export function faceInk(color: string) {
-  const body = luminance(color);
-  if (body === null) return lightInk;
-  const score = (ink: string) => contrast(body, luminance(ink)!);
-  return score(lightInk) >= 2 || score(lightInk) >= score(darkInk) ? lightInk : darkInk;
+  const light = contrastRatio(color, lightInk);
+  const dark = contrastRatio(color, darkInk);
+  if (light === null || dark === null) return lightInk;
+  return light >= 2 || light >= dark ? lightInk : darkInk;
 }
 
 /** Very light bodies get a soft edge so they keep their shape on the light theme's cream surface. */
 export function bodyEdge(color: string) {
-  const body = luminance(color);
+  const body = relativeLuminance(color);
   return body !== null && body > 0.7 ? tint(color, -0.16) : null;
 }
 
@@ -737,7 +726,8 @@ export function vibeTempo(tempo: number, vibe?: AvatarVibe): number {
 
 /**
  * Modulates a computed pose according to the avatar's motion vibe. `still` freezes at restingPose;
- * `lively` (or undefined) returns the pose unchanged. Full face tumbles (`pitch`) and blinks stay crisp.
+ * `lively` (or undefined) returns the pose unchanged. Full turns (`sweep` and `pitch`) and blinks stay crisp, because a
+ * scaled turn would end facing away.
  */
 export function applyVibePose(pose: Pose, vibe?: AvatarVibe): Pose {
   const cfg = vibeConfig(vibe);
@@ -746,7 +736,7 @@ export function applyVibePose(pose: Pose, vibe?: AvatarVibe): Pose {
   if (a === 1) return pose;
   return {
     ...pose,
-    yaw: pose.yaw * a,
+    yaw: pose.sweep + (pose.yaw - pose.sweep) * a,
     lift: pose.lift * a,
     shiftX: pose.shiftX * a,
     roll: pose.roll * a,

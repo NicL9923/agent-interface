@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// The web's src/shared/tasks.ts field limits.
+enum TaskLimits {
+  static let titleMax = 200
+  static let notesMax = 10_000
+  static let feedbackMax = 4_000
+}
+
 struct TodayNativeTask: Decodable, Identifiable, Equatable {
   var id: String
   var botId: String
@@ -117,6 +124,44 @@ enum TaskReminder {
   }
 }
 
+/// Keeps one request ID while the same submission is retried and mints a fresh one when inputs change or succeed.
+struct PendingRequestId<Value: Equatable>: Equatable {
+  private var last: Value?
+  private(set) var current: String?
+
+  mutating func id(for value: Value, make: () -> String = { UUID().uuidString.lowercased() }) -> String {
+    if last == value, let current { return current }
+    let next = make()
+    last = value
+    current = next
+    return next
+  }
+
+  mutating func reset() {
+    last = nil
+    current = nil
+  }
+}
+
+struct NewTaskRequest: Encodable, Equatable {
+  var requestId: String?
+  var botId: String
+  var title: String
+  var notes: String
+  let notify = true
+
+  /// Retries without `requestId` when an older strict server rejects the unknown field with 400.
+  @MainActor static func create(_ body: Self, api: APIClient) async throws -> TrackedTaskResponse {
+    do {
+      return try await api.write("/tasks", body)
+    } catch let failure as APIError where failure.status == 400 && failure.code == nil && body.requestId != nil {
+      var legacy = body
+      legacy.requestId = nil
+      return try await api.write("/tasks", legacy)
+    }
+  }
+}
+
 struct TaskForm: Identifiable {
   let id = UUID()
   var task: TodayNativeTask?
@@ -145,6 +190,7 @@ struct TaskEditor: View {
   @State private var followUp: Date
   @State private var busy = false
   @State private var error: String?
+  @State private var pendingCreate = PendingRequestId<NewTaskRequest>()
 
   init(form: TaskForm, overview: Binding<TodayOverview?>, saved: @escaping () async -> Void) {
     self.form = form
@@ -165,8 +211,8 @@ struct TaskEditor: View {
   private var valid: Bool {
     if stale { return false }
     if form.mode == .followUp { return form.task?.revision != nil }
-    if form.replying { return !trimmedNotes.isEmpty && trimmedNotes.utf16.count <= 4000 }
-    return !trimmedTitle.isEmpty && trimmedTitle.utf16.count <= 200 && trimmedNotes.utf16.count <= 10000
+    if form.replying { return !trimmedNotes.isEmpty && trimmedNotes.utf16.count <= TaskLimits.feedbackMax }
+    return !trimmedTitle.isEmpty && trimmedTitle.utf16.count <= TaskLimits.titleMax && trimmedNotes.utf16.count <= TaskLimits.notesMax
       && (form.task != nil || assigned != nil)
   }
   /// Who gets a new task: the choice while that assistant is still here, or else who a new form would name.
@@ -216,7 +262,7 @@ struct TaskEditor: View {
             }
           }
         }
-        if trimmedTitle.utf16.count > 200 || trimmedNotes.utf16.count > (form.replying ? 4000 : 10000) {
+        if trimmedTitle.utf16.count > TaskLimits.titleMax || trimmedNotes.utf16.count > (form.replying ? TaskLimits.feedbackMax : TaskLimits.notesMax) {
           Text("Use up to 200 characters for the title, 10,000 for notes and 4,000 for replies.").foregroundStyle(.secondary)
         }
       }
@@ -250,10 +296,13 @@ struct TaskEditor: View {
           : TaskChange(revision: revision, title: trimmedTitle, notes: trimmedNotes)
         return try await context.api.write(task.path, change, method: "PATCH")
       }
-      struct NewTask: Encodable { var botId: String; var title: String; var notes: String; let notify = true }
-      return try await context.api.write("/tasks", NewTask(botId: botId, title: trimmedTitle, notes: trimmedNotes))
+      let key = NewTaskRequest(requestId: nil, botId: botId, title: trimmedTitle, notes: trimmedNotes)
+      let requestId = pendingCreate.id(for: key)
+      let body = NewTaskRequest(requestId: requestId, botId: botId, title: trimmedTitle, notes: trimmedNotes)
+      return try await NewTaskRequest.create(body, api: context.api)
     }
     guard result != nil else { return }
+    pendingCreate.reset()
     dismiss()
     await saved()
   }

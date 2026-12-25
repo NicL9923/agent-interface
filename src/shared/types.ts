@@ -19,7 +19,6 @@ import type {
   ComputerAttachment,
   ComputerHandoff,
   ComputerHandoffResult,
-  DisplayBridge,
 } from "./computer.js";
 import type { SecureRequest, VaultRequest, VaultResponse } from "./vault.js";
 import type { GroupRequest, GroupResponse, RoutineOutput, RoutineResult } from "./collaboration.js";
@@ -537,6 +536,8 @@ export interface AttentionRequest {
     prompt: string;
     options?: string[];
     multiple?: boolean;
+    /** Index of the one option marked "(Recommended)". Absent when none or several are marked. */
+    recommended?: number;
   }[];
   secure?: SecureRequest;
   computer?: ComputerHandoff;
@@ -794,11 +795,26 @@ export interface Runtime {
     /** Which saved messages the person searching may read. Others never match. */
     readable: (botId: string, seq: number) => boolean,
   ) => Promise<SearchHit[]>;
+  /** One batch read of searchable routine run previews across the caller's visible assistants. */
+  searchRoutineRuns?: (
+    botIds: readonly string[],
+    query: string,
+  ) => Promise<
+    {
+      id: string;
+      routineId: string;
+      botId: string;
+      routineName: string;
+      title: string;
+      preview?: string;
+      startedAt: string;
+      finishedAt?: string;
+    }[]
+  >;
   vaultRequest?: (input: VaultRequest) => Promise<VaultResponse>;
   computerRequest?: (
     input: ComputerRequest,
   ) => Promise<ComputerStatus | ComputerAttachment | ComputerHandoffResult>;
-  connectComputerDisplay?: (attachment: ComputerAttachment, actorId: string) => DisplayBridge;
   inferenceSettings?: (
     botId: string,
     update?: InferenceSettingsUpdate,

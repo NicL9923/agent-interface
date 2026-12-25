@@ -12,6 +12,28 @@ extension AppStore {
   var groupsPollInterval: Duration {
     scope != nil && groupNoticeScope == scope ? Self.groupsFallbackInterval : Self.groupsUnnotifiedInterval
   }
+  /// One catalog refresh at a time for household stream notices; notices arriving during a read
+  /// coalesce into one follow-up checked against the session that asked for it.
+  func requestGroupsRefresh() {
+    let session = generation
+    if groupsNoticeRefreshing {
+      groupsNoticeRefreshAgain = session
+      return
+    }
+    groupsNoticeRefreshing = true
+    Task {
+      var nextSession: UUID? = session
+      while let currentSession = nextSession {
+        let targetSession = self.groupsNoticeRefreshAgain ?? currentSession
+        self.groupsNoticeRefreshAgain = nil
+        if self.automaticReadAllowed(in: targetSession) {
+          await self.refreshGroups()
+        }
+        nextSession = self.groupsNoticeRefreshAgain
+      }
+      self.groupsNoticeRefreshing = false
+    }
+  }
   /// Reads the room catalog for home. A failure keeps the rooms already shown; the next poll tries again.
   func refreshGroups() async {
     let id = UUID(); groupLoadId = id

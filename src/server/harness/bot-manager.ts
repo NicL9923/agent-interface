@@ -186,7 +186,6 @@ export function createBotManager({
             shared: input.shared,
           },
           previousCredential,
-          { kind: "configure" },
         );
         return true;
       } catch {

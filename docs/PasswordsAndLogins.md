@@ -27,7 +27,7 @@ code or secret card.
 An assistant can ask for a login by address, without a browser page, using
 `vault_request_login`. Use this for a private network device, a service the
 browser cannot reach directly, or a login with no browser form. The tool takes an
-exact origin such as `https://comet-pro-kvm.mesh.wildflowersranch.com`, a short
+exact origin such as `https://kvm.example.com`, a short
 name (`label`), and a one-sentence reason (`purpose`). Origins are `http` or
 `https` with an ASCII host or IPv4 address and an optional port, with no path,
 query or credentials. The card shows the address, name, reason, the requesting
@@ -40,23 +40,18 @@ filling still requires an exact origin match. Scheduled runs have no interactive
 prompt, so the tool refuses and tells the assistant not to ask in chat.
 
 These fields never become chat messages or drafts. They clear on submission,
-backgrounding and dismissal. While an answer is on its way, the card locks its
-fields and says **Sending securely…**. Once the server takes it, the card
-confirms, for example "Login saved. Ranch hand is continuing.", then folds to
-that one line, which stays a moment after the request clears. An uncertain
+backgrounding and dismissal. An uncertain
 result disables resubmission of the same request; **Refresh request** checks its
 current state. An answer that arrives after the request closed is not used, and
 the card says so.
 
-To correct the assistant instead of answering, send a message. The composer says
-"Or reply here instead…" while a request waits. The server admits the message
+To correct the assistant instead of answering, send a message. The server admits the message
 first, then closes that conversation's open requests, so the waiting tool
 returns and the assistant reads the message next. The tool tells the assistant
 that nothing was saved and that it may ask again with the corrected details. An
 answer already being sent wins over a message that arrives at the same moment,
 so each request has one outcome. A login asked for by address stays with the
-member whose task asked: another member's message does not close it, and their
-composer says it waits for that person. Questions from the assistant and computer
+member whose task asked: another member's message does not close it. Questions from the assistant and computer
 handoff requests close the same way; answers already chosen on a question are
 kept. Approvals keep their own decision. Management failures ask you to reload
 and review saved entries before entering anything again.
@@ -66,9 +61,3 @@ supported method. While waiting for input, the assistant releases the shared
 computer lock and reacquires it after checking control and recovery state before
 continuing. Website checks and secret redaction still apply to credential
 filling.
-
-Access checks and fixed secret-safe errors follow the
-[OWASP secrets management guidance](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html).
-The local encryption boundary is described above because protecting stored data
-also depends on key access, as explained in the
-[OWASP cryptographic storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html).

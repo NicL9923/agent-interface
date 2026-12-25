@@ -1,8 +1,6 @@
 import { apiRoute } from "./api-route.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { assertNotManaged, managedRoutineKind } from "./main-assistant.js";
-import { assertRoutineEditable } from "./experience.js";
 import { signedIn } from "./auth.js";
 import type { Bot, Routine, Runtime } from "../shared/types.js";
 import { mapLimit } from "./concurrency.js";
@@ -13,14 +11,12 @@ import {
   type UsageSummary,
 } from "../shared/discovery.js";
 import type { Store } from "./store.js";
-import { assertScriptRoutineAllowed } from "./admin-gate.js";
-import type { Config } from "./config.js";
-import { notFound, redactAgents, Roster, routineById, visibleBots } from "./bot-access.js";
+import { assistantNotFoundError, redactAgents, Roster, visibleBots } from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { snippetPlain } from "../shared/plain-text.js";
 import { id } from "./schemas.js";
 import { searchTime, wholeQueryRank } from "./transcript-search.js";
-import { assertDeliveryPrivate, routinesFor, serialDelivery } from "./collaboration.js";
+import { shownRoutines } from "./routine-routes.js";
 // A seek cursor, not a list offset: newer replies cannot displace older hits
 // between pages. A cursor never grants visibility to a bot or its results.
 const position = z.object({
@@ -68,7 +64,6 @@ function compare(a: Position, b: Position) {
 
 export async function installDiscoveryRoutes(
   app: FastifyInstance,
-  config: Config,
   runtime: Runtime,
   store: Store,
   roster = new Roster(runtime),
@@ -76,8 +71,7 @@ export async function installDiscoveryRoutes(
 ) {
   const visible = (userId: string) => visibleBots(runtime, store, userId);
   async function bot(userId: string, botId: string) {
-    if (!(await visible(userId)).some((row) => row.id === botId))
-      throw httpError(404, notFound.error, { code: notFound.code });
+    if (!(await visible(userId)).some((row) => row.id === botId)) throw assistantNotFoundError();
   }
   function experience() {
     if (!runtime.experienceRequest)
@@ -97,8 +91,7 @@ export async function installDiscoveryRoutes(
     const bots = (await visible(signedIn(req).id)).filter(
       (bot) => botId === undefined || bot.id === botId,
     );
-    if (botId !== undefined && !bots.length)
-      throw httpError(404, notFound.error, { code: notFound.code });
+    if (botId !== undefined && !bots.length) throw assistantNotFoundError();
     // Read before searching, so what this person may not read never matches.
     const redact = await redactAgents(store, roster, signedIn(req).id);
     const unavailable = new Set<string>();
@@ -147,6 +140,34 @@ export async function installDiscoveryRoutes(
     })();
     // Routine documents, including script previews, come from a separate scoped reader.
     const routineHits = (async (): Promise<SearchHit[][]> => {
+      const needle = q.toLowerCase();
+      if (runtime.searchRoutineRuns) {
+        try {
+          const runs = await runtime.searchRoutineRuns([...names.keys()], q);
+          return [
+            runs
+              .filter(
+                (run) =>
+                  names.has(run.botId) &&
+                  `${run.routineName} ${run.title} ${run.preview || ""}`
+                    .toLowerCase()
+                    .includes(needle),
+              )
+              .map((run) => ({
+                botId: run.botId,
+                botName: names.get(run.botId)!,
+                sessionId: `routine:${run.routineId}:${run.id}`,
+                title: run.title,
+                snippet: run.preview || run.routineName,
+                routineId: run.routineId,
+                resultId: run.id,
+                updatedAt: run.finishedAt ?? run.startedAt,
+              })),
+          ];
+        } catch {
+          // Retry per routine so one unavailable assistant cannot hide the rest.
+        }
+      }
       const readResults = runtime.routineResults?.bind(runtime);
       if (!readResults) {
         routinesUnavailable = true;
@@ -159,7 +180,6 @@ export async function installDiscoveryRoutes(
         routinesUnavailable = true;
         return [];
       }
-      const needle = q.toLowerCase();
 
       return mapLimit(routines, 4, async (routine) => {
         try {
@@ -312,45 +332,6 @@ export async function installDiscoveryRoutes(
     store.personalState.deleteSavedItem(signedIn(req).id, z.object({ id }).parse(req.params).id);
     return { ok: true };
   });
-  apiRoute(
-    app,
-    "PATCH /routines/:id/state",
-    { body: z.object({ enabled: z.boolean() }).strict() },
-    async (req, { enabled }) => {
-      const routineId = z.object({ id }).parse(req.params).id;
-      const row = routineById(await runtime.routines(), routineId, store, signedIn(req).id);
-      if (!row) throw httpError(404, "Routine not found");
-      // Check-ins run while they are on; their switch, not pausing, turns them off.
-      assertNotManaged(store, row);
-      await bot(signedIn(req).id, row.botId);
-      await assertRoutineEditable(runtime, store, routineId, row.botId);
-      if (!runtime.setRoutineEnabled)
-        throw httpError(409, "This integration cannot change routine state independently.");
-      await serialDelivery(store, async () => {
-        if (enabled) {
-          const current = (await runtime.routines(row.botId)).find(
-            (other) => other.id === routineId && other.botId === row.botId,
-          );
-          if (!current) throw httpError(404, "Routine not found");
-          if (current.script?.trim()) assertScriptRoutineAllowed(config, store, req);
-          await assertDeliveryPrivate(runtime, store, current.botId, current.roomIds ?? []);
-        }
-        await runtime.setRoutineEnabled!(row.botId, routineId, enabled);
-      });
-      return { ok: true };
-    },
-  );
-  // Stopping a run is like pausing: it never sends anything anywhere, so no delivery check applies.
-  // It is allowed during a trial, which is exactly a run someone may want to stop; the trial then ends.
-  apiRoute(app, "POST /routines/:id/stop", {}, async (req) => {
-    const routineId = z.object({ id }).parse(req.params).id;
-    const row = routineById(await runtime.routines(), routineId, store, signedIn(req).id);
-    if (!row) throw httpError(404, "Routine not found");
-    await bot(signedIn(req).id, row.botId);
-    if (!runtime.stopRoutineRun)
-      throw httpError(409, "This integration cannot stop a routine run.");
-    return { stopped: await runtime.stopRoutineRun(row.botId, routineId) };
-  });
   apiRoute(app, "GET /automations", {}, async (req) => {
     const { days } = z
       .object({
@@ -363,23 +344,13 @@ export async function installDiscoveryRoutes(
       .parse(req.query);
     const bots = await visible(signedIn(req).id);
     const allowed = new Set(bots.map((bot) => bot.id));
-    const all = await runtime.routines();
-    store.routines.adoptLegacyRecipients(all);
-    const routines = await routinesFor(
+    const routines = await shownRoutines(
       runtime,
       store,
       roster,
       signedIn(req).id,
-      all
-        .filter((row) => allowed.has(row.botId))
-        .map((row) => {
-          const managed = managedRoutineKind(store, row);
-          return {
-            ...row,
-            recipientIds: store.routines.getRoutineRecipients(row.botId, row.id),
-            ...(managed ? { managed } : {}),
-          };
-        }),
+      await runtime.routines(),
+      (row) => allowed.has(row.botId),
     );
     const unavailableBots: string[] = [];
     const usage: UsageSummary[] = (

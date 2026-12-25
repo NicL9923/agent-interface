@@ -1371,4 +1371,161 @@ describe("native integration credential handling", () => {
     expect(afterDeleteCatalog.connections.find((c) => c.id === "mcp:oauth-srv")).toBeUndefined();
     expect(store.secrets.listScopeSecrets({ kind: "bot", id: "alpha" }, "mcp:")).toEqual([]);
   });
+
+  it("refreshes expired OAuth servers in parallel and cools down transient failures for 60 seconds", async () => {
+    let clock = 1_790_000_000_000;
+    const started: string[] = [];
+    let releaseAll!: () => void;
+    let allStarted!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseAll = resolve;
+    });
+    const threeStarted = new Promise<void>((resolve) => {
+      allStarted = resolve;
+    });
+    let calls = 0;
+    let holdFirstBatch = true;
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      calls += 1;
+      started.push(url);
+      if (holdFirstBatch) {
+        if (started.length === 3) allStarted();
+        await gate;
+      }
+      if (url.includes("s1")) throw new Error("network unreachable");
+      return new Response(JSON.stringify({ error: "temporarily_unavailable" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const { store, handler } = setup({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      nowMs: () => clock,
+      useDefaultProbe: true,
+    });
+    for (const srvName of ["s1", "s2", "s3"]) {
+      store.secrets.setSecret(
+        { kind: "bot", id: "alpha" },
+        `mcp:${srvName}`,
+        JSON.stringify({
+          name: srvName,
+          url: `https://${srvName}.example.test/mcp`,
+          auth: "oauth",
+          recordRevision: `rev-${srvName}`,
+          oauth: {
+            authorizationEndpoint: `https://${srvName}.example.test/oauth/authorize`,
+            tokenEndpoint: `https://${srvName}.example.test/oauth/token`,
+            issuer: `https://${srvName}.example.test`,
+            resource: `https://${srvName}.example.test/mcp`,
+            clientId: "cid",
+            redirectUri: "https://wildbots.example.test/integrations/mcp/callback",
+            accessToken: "old-tok",
+            refreshToken: "old-ref",
+            expiresAt: clock - 1_000,
+          },
+          createdAt: "2026-11-25T20:00:00.000Z",
+        }),
+        "integrations",
+      );
+    }
+
+    // All three refreshes start concurrently before any settles.
+    const firstPrep = handler.prepareMcpServersForBot("alpha", ["s1", "s2", "s3"]);
+    await Promise.race([
+      threeStarted,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("OAuth refreshes did not start in parallel")), 200),
+      ),
+    ]);
+    expect(started).toHaveLength(3);
+    releaseAll();
+    expect(await firstPrep).toEqual([]);
+    expect(calls).toBe(3);
+
+    // Second prepare within 60 seconds skips failed servers without issuing requests.
+    holdFirstBatch = false;
+    clock += 59_999;
+    expect(await handler.prepareMcpServersForBot("alpha", ["s1", "s2", "s3"])).toEqual([]);
+    expect(calls).toBe(3);
+
+    // A manual check bypasses the cooldown and attempts a refresh immediately.
+    await handler.handle({ operation: "check", profile: "alpha", id: "mcp:s2" });
+    expect(calls).toBeGreaterThan(3);
+    const callsAfterManualCheck = calls;
+
+    // After 60 seconds, prepare retries failed servers again.
+    clock += 60_000;
+    expect(await handler.prepareMcpServersForBot("alpha", ["s1", "s2", "s3"])).toEqual([]);
+    expect(calls).toBe(callsAfterManualCheck + 3);
+  });
+
+  it("requires re-entering a bearer token when changing an MCP server origin, but keeps it for same-origin path updates", async () => {
+    const { handler, probeMcp } = setup();
+
+    await handler.handle({
+      operation: "add_mcp",
+      profile: "alpha",
+      mcp: {
+        name: "crm",
+        url: "https://crm.example.test/mcp",
+        auth: "bearer",
+        token: "initial-token",
+        scope: "bot",
+      },
+    });
+    expect(probeMcp).toHaveBeenCalledTimes(1);
+
+    // Changing origin without a new token is refused before probing and leaves the saved server intact.
+    await expect(
+      handler.handle({
+        operation: "connect",
+        profile: "alpha",
+        id: "mcp:crm",
+        fields: { url: "https://other.example.test/mcp", token: "" },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      message: "Enter the access token again to use a different server address.",
+    });
+    expect(probeMcp).toHaveBeenCalledTimes(1);
+    expect(handler.mcpServersForBot("alpha")).toEqual([
+      {
+        name: "crm",
+        transport: "http",
+        url: "https://crm.example.test/mcp",
+        headers: { Authorization: "Bearer initial-token" },
+      },
+    ]);
+
+    // Changing only the path on the same origin keeps the saved token.
+    await handler.handle({
+      operation: "connect",
+      profile: "alpha",
+      id: "mcp:crm",
+      fields: { url: "https://crm.example.test/v2/mcp", token: "" },
+    });
+    expect(probeMcp).toHaveBeenLastCalledWith("https://crm.example.test/v2/mcp", "initial-token");
+
+    // Changing origin with an explicit token updates both URL and token.
+    await handler.handle({
+      operation: "connect",
+      profile: "alpha",
+      id: "mcp:crm",
+      fields: { url: "https://other.example.test/mcp", token: "replacement-token" },
+    });
+    expect(probeMcp).toHaveBeenLastCalledWith(
+      "https://other.example.test/mcp",
+      "replacement-token",
+    );
+    expect(handler.mcpServersForBot("alpha")).toEqual([
+      {
+        name: "crm",
+        transport: "http",
+        url: "https://other.example.test/mcp",
+        headers: { Authorization: "Bearer replacement-token" },
+      },
+    ]);
+  });
 });

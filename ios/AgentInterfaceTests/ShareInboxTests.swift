@@ -201,18 +201,12 @@ final class ShareInboxTests:XCTestCase {
   @MainActor func testShareCaptureGatesUploadsByTargetBotAndHouseholdReachability() throws {
     let store = AppStore()
     store.widgetSnapshotURL = nil
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[
-         {"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle",
-          "capabilities":{"uploads":{"supported":false,"reason":"No uploads"}}},
-         {"id":"ranch","name":"Ranch","model":"m","shared":false,"ownerId":"one","activity":"idle",
-          "capabilities":{"uploads":{"supported":true}}}
-       ],
-       "capabilities":{"uploads":{"supported":false,"reason":"Global off"}},
-       "connection":{"connected":true}}
-      """.utf8))
+    var kitchen = fixtureBot("kitchen")
+    kitchen.capabilities = ["uploads": Capability(supported: false, reason: "No uploads")]
+    var ranch = fixtureBot("ranch", shared: false, owner: "one")
+    ranch.capabilities = ["uploads": Capability(supported: true)]
+    store.bootstrap = try minimalBootstrap(
+      bots: [kitchen, ranch], capabilities: ["uploads": Capability(supported: false, reason: "Global off")])
     store.selectedBotId = "kitchen"
 
     // Target bot capability overrides both global uploads=false and the main window's selected bot.
@@ -282,18 +276,12 @@ final class ShareInboxTests:XCTestCase {
     let store = AppStore()
     store.widgetSnapshotURL = nil
     store.api = api
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[
-         {"id":"private-bot","name":"Private","model":"m","shared":false,"ownerId":"one","activity":"idle",
-          "capabilities":{"uploads":{"supported":true}}},
-         {"id":"shared-bot","name":"Shared","model":"m","shared":true,"activity":"idle",
-          "capabilities":{"uploads":{"supported":true}}}
-       ],
-       "capabilities":{"uploads":{"supported":true}},
-       "connection":{"connected":true}}
-      """.utf8))
+    let uploads = ["uploads": Capability(supported: true)]
+    var mine = fixtureBot("private-bot", name: "Private", shared: false, owner: "one")
+    mine.capabilities = uploads
+    var shared = fixtureBot("shared-bot", name: "Shared")
+    shared.capabilities = uploads
+    store.bootstrap = try minimalBootstrap(bots: [mine, shared], capabilities: uploads)
     let expectedScope = try XCTUnwrap(store.scope)
     let fileURL = URL(fileURLWithPath: "/tmp/secret.txt")
 
@@ -412,5 +400,35 @@ final class ShareInboxTests:XCTestCase {
     try await until { value.draft.text == "Half written" }
     try await Task.sleep(for: .seconds(1))  // Absence: nothing joins a message the person is writing.
     XCTAssertEqual(value.draft.text, "Half written")
+  }
+}
+
+final class Utf16LimitTests: XCTestCase {
+  func testEmojiCountsUtf16UnitsAndClipNeverSplitsEmoji() {
+    XCTAssertTrue(Utf16Limit.fits(String(repeating: "🐴", count: 25_000), 50_000))
+    XCTAssertFalse(Utf16Limit.fits(String(repeating: "🐴", count: 25_001), 50_000))
+    let clipped = Utf16Limit.clip(String(repeating: "🐴", count: 9), to: 5)
+    XCTAssertEqual(clipped, "🐴🐴")
+    XCTAssertEqual(clipped.utf16.count, 4)
+  }
+
+  func testCrlfCountsTwoUtf16UnitsPerLineEndingAndShareInboxRefusesOverflow() {
+    // 9,000 lines of "abcd\r\n" is 45,000 Swift Characters, but 54,000 UTF-16 code units.
+    let crlfText = String(repeating: "abcd\r\n", count: 9_000)
+    XCTAssertEqual(crlfText.count, 45_000)
+    XCTAssertEqual(crlfText.utf16.count, 54_000)
+    XCTAssertFalse(Utf16Limit.fits(crlfText, 50_000))
+    let capture = SharedCapture(
+      id: UUID().uuidString,
+      scope: "test",
+      botId: nil,
+      text: crlfText,
+      files: [],
+      createdAt: Date()
+    )
+    XCTAssertFalse(ShareInbox.valid(capture))
+    // Clipping at an odd boundary before "\r\n" drops the whole CRLF grapheme instead of splitting it.
+    XCTAssertEqual(Utf16Limit.clip("a\r\nb", to: 2), "a")
+    XCTAssertEqual(Utf16Limit.clip("a\r\nb", to: 3), "a\r\n")
   }
 }

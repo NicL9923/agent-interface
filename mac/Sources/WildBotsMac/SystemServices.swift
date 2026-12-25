@@ -1,6 +1,7 @@
 import AppKit
 import AuthenticationServices
 import CoreGraphics
+import DiskArbitration
 import Foundation
 import IOKit.ps
 import IOKit.pwr_mgt
@@ -74,12 +75,20 @@ enum ScreenAccess {
   private var observers: [NSObjectProtocol] = []
   private let monitor = NWPathMonitor()
   private var timer: Timer?
-  private var sawFirstPath = false
+  private var fastPolling = false
+  private var started = false
+  private var daSession: DASession?
+  private var powerSource: CFRunLoopSource?
+  private var networkChanges = NetworkChangeDetector()
+  private var networkDebounce: Task<Void, Never>?
   var onLockChange: (Bool) -> Void = { _ in }
+  var onPowerChange: () -> Void = {}
   var onNetwork: () -> Void = {}
   var onSleep: () -> Void = {}
   var onWake: () -> Void = {}
-  var onVolumesChanged: () -> Void = {}
+  var onScreenWake: () -> Void = {}
+  var onWillUnmount: (String) -> Void = { _ in }
+  var onVolumesChanged: (String?) -> Void = { _ in }
   var onTick: () -> Void = {}
 
   nonisolated static var screenIsLocked: Bool {
@@ -96,9 +105,39 @@ enum ScreenAccess {
     return (type as String) == kIOPMACPowerKey
   }
 
-  private func networkChanged() {
-    // The first update describes the current network, not a change.
-    if sawFirstPath { onNetwork() } else { sawFirstPath = true }
+  private func handlePath(_ signature: NetworkSignature) {
+    if !signature.satisfied {
+      networkDebounce?.cancel()
+      networkDebounce = nil
+    }
+    guard networkChanges.observe(signature) else { return }
+    networkDebounce?.cancel()
+    networkDebounce = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 500_000_000)
+      guard !Task.isCancelled else { return }
+      self?.onNetwork()
+    }
+  }
+
+  private nonisolated static func signature(from path: NWPath) -> NetworkSignature {
+    let primary = path.availableInterfaces.first
+    let typeName: String? = primary.map {
+      switch $0.type {
+      case .wifi: return "wifi"
+      case .wiredEthernet: return "wiredEthernet"
+      case .cellular: return "cellular"
+      case .loopback: return "loopback"
+      case .other: return "other"
+      @unknown default: return "unknown"
+      }
+    }
+    return NetworkSignature(
+      satisfied: path.status == .satisfied,
+      interfaceName: primary?.name,
+      interfaceType: typeName,
+      supportsIPv4: path.supportsIPv4,
+      supportsIPv6: path.supportsIPv6,
+      gateways: path.gateways.map(\.debugDescription).sorted())
   }
 
   func start() {
@@ -112,30 +151,93 @@ enum ScreenAccess {
         MainActor.assumeIsolated { self?.onLockChange(false) }
       })
     let workspace = NSWorkspace.shared.notificationCenter
-    for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
-      observers.append(
-        workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-          MainActor.assumeIsolated { self?.onWake() }
-        })
-    }
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onWake() }
+      })
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onScreenWake() }
+      })
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onLockChange(true) }
+      })
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.onLockChange(SystemWatcher.screenIsLocked) }
+      })
     observers.append(
       workspace.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.onSleep() }
       })
+    observers.append(
+      workspace.addObserver(forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main) { [weak self] note in
+        let path = (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+        MainActor.assumeIsolated {
+          if let path { self?.onWillUnmount(path) }
+        }
+      })
     for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
       observers.append(
-        workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-          MainActor.assumeIsolated { self?.onVolumesChanged() }
+        workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+          let path = (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+          MainActor.assumeIsolated { self?.onVolumesChanged(path) }
         })
     }
+    if let session = DASessionCreate(kCFAllocatorDefault) {
+      daSession = session
+      DARegisterDiskUnmountApprovalCallback(
+        session, nil,
+        { disk, context -> Unmanaged<DADissenter>? in
+          guard let context else { return nil }
+          let watcher = Unmanaged<SystemWatcher>.fromOpaque(context).takeUnretainedValue()
+          if let description = DADiskCopyDescription(disk) as? [String: Any],
+            let volumeURL = description[kDADiskDescriptionVolumePathKey as String] as? URL
+          {
+            MainActor.assumeIsolated { watcher.onWillUnmount(volumeURL.path) }
+          }
+          return nil
+        },
+        Unmanaged.passUnretained(self).toOpaque())
+      DASessionSetDispatchQueue(session, DispatchQueue.main)
+    }
+    if let source = IOPSNotificationCreateRunLoopSource(
+      { context in
+        guard let context else { return }
+        let watcher = Unmanaged<SystemWatcher>.fromOpaque(context).takeUnretainedValue()
+        MainActor.assumeIsolated { watcher.onPowerChange() }
+      },
+      Unmanaged.passUnretained(self).toOpaque()
+    )?.takeRetainedValue() {
+      powerSource = source
+      CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+    }
     monitor.pathUpdateHandler = { [weak self] path in
-      guard path.status == .satisfied else { return }
-      Task { @MainActor in self?.networkChanged() }
+      let sig = Self.signature(from: path)
+      Task { @MainActor in self?.handlePath(sig) }
     }
     monitor.start(queue: .global(qos: .utility))
-    timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+    started = true
+    scheduleTimer()
+  }
+
+  /// Uses a 15 s fallback timer while a folder is unavailable (or policy needs a retry), and a
+  /// coalesced 60 s fallback timer when idle.
+  func setFastPolling(_ fast: Bool) {
+    guard fast != fastPolling else { return }
+    fastPolling = fast
+    if started { scheduleTimer() }
+  }
+
+  private func scheduleTimer() {
+    timer?.invalidate()
+    let interval: TimeInterval = fastPolling ? 15 : 60
+    let scheduled = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated { self?.onTick() }
     }
+    scheduled.tolerance = fastPolling ? 3 : 30
+    timer = scheduled
   }
 }
 
@@ -159,6 +261,7 @@ enum ScreenAccess {
 
 enum Notifier {
   static var available: Bool { Bundle.main.bundleIdentifier != nil }
+  private static let unattendedBatcher = UnattendedNotificationBatcher()
 
   static func requestPermission() {
     guard available else { return }
@@ -167,10 +270,14 @@ enum Notifier {
 
   static func unattended(_ entry: ActivityEntry) {
     guard available else { return }
+    let summary = "\(ActivityText.verb(entry.action)) \(entry.detail)" + (entry.outcome == "ok" ? "" : " (\(entry.outcome))")
+    let notice = unattendedBatcher.record(
+      assistantId: entry.assistantId, assistantName: entry.assistantName, summary: summary, at: entry.at)
     let content = UNMutableNotificationContent()
-    content.title = "\(entry.assistantName ?? entry.assistantId) acted unattended"
-    content.body = "\(ActivityText.verb(entry.action)): \(entry.detail)" + (entry.outcome == "ok" ? "" : " (\(entry.outcome))")
-    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: entry.id, content: content, trigger: nil))
+    content.title = notice.title
+    content.body = notice.body
+    content.threadIdentifier = notice.threadIdentifier
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: notice.identifier, content: content, trigger: nil))
   }
 
   static func unlinked(_ reason: String) {

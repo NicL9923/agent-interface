@@ -102,6 +102,8 @@ test("find lands on a match in a skipped turn", async ({ page }) => {
 test("scrolling up through earlier pages moves the chat only as far as the reader did", async ({
   page,
 }) => {
+  // About 100 steps of six frames each. WebKit on a CI runner needs close to the default 30 seconds for them.
+  test.slow();
   await page.goto("/?bot=ranch");
   const transcript = conversation(page);
   await expect(transcript.locator(".conversation-turn")).toHaveCount(PAGE);

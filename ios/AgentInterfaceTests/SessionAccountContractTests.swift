@@ -1,3 +1,4 @@
+import os
 import XCTest
 import UserNotifications
 import Foundation
@@ -75,8 +76,8 @@ import Foundation
         XCTAssertEqual(try JSONDecoder().decode(Draft.self, from: saved).text, "Send this")
     }
 
-    /// Review finding 1: a Calendar and Reminders snapshot started for an assistant member one does not have
-    /// open uploads nothing once member two signs in, though its draft read answers after the switch.
+    /// A Calendar and Reminders snapshot started for an assistant member one does not have open uploads
+    /// nothing once member two signs in, though its draft read answers after the switch.
     func testASnapshotStartedBeforeAnotherMemberSignsInUploadsNothing() async throws {
         let server = NativeMockServer(signIn: true); server.addFamilyBot()
         let value = try store(server); defer { clean(server, value); forgetSignIn(server) }
@@ -95,8 +96,8 @@ import Foundation
                        "Member one's calendar reaches no account")
     }
 
-    /// Review finding 2: presence reports queued for member one go nowhere once member two signs in. The server
-    /// records a presence report as a read for whoever sends it.
+    /// Presence reports queued for member one go nowhere once member two signs in. The server records a
+    /// presence report as a read for whoever sends it.
     func testPresenceQueuedForTheLastMemberIsNotSentAfterAnotherSignsIn() async throws {
         let server = NativeMockServer(signIn: true); server.addFamilyBot()
         let value = try store(server); defer { clean(server, value); forgetSignIn(server) }
@@ -115,7 +116,7 @@ import Foundation
                        "No presence goes out after the switch, under either token")
     }
 
-    /// Review finding 3: a sign-out whose answer arrives after another member signed in leaves the new session.
+    /// A sign-out whose answer arrives after another member signed in leaves the new session.
     func testASignOutAnsweredAfterAnotherMemberSignsInLeavesTheirSession() async throws {
         let server = NativeMockServer(signIn: true), value = try store(server); defer { clean(server, value); forgetSignIn(server) }
         try await expireSoon(value)
@@ -132,8 +133,7 @@ import Foundation
         XCTAssertEqual(value.bootstrap?.user.id, "two"); XCTAssertFalse(value.sessionExpired)
     }
 
-    /// Review finding 3, one member: an expiry answered to a save sent under the last token does not expire the
-    /// same member's new sign-in.
+    /// An expiry answered to a save sent under the last token does not expire the same member's new sign-in.
     func testALateExpiryFromTheLastSignInLeavesTheSameMembersNewOne() async throws {
         let server = NativeMockServer(signIn: true), value = try store(server); defer { clean(server, value); forgetSignIn(server) }
         let path = "/api/preferences"; server.hold(path)
@@ -151,8 +151,8 @@ import Foundation
         XCTAssertFalse(server.requests.contains { $0.url?.path == "/api/auth/logout" }, "The same member's session is not ended")
     }
 
-    /// Review finding 4: another member's sign-in ends the last member's session while its token still works,
-    /// before the new token sends anything. Ending the session also removes the last member's push registration.
+    /// Another member's sign-in ends the last member's session while its token still works, before the new
+    /// token sends anything. Ending the session also removes the last member's push registration.
     func testAnotherMembersSignInEndsTheLastMembersSessionFirst() async throws {
         let server = NativeMockServer(signIn: true), value = try store(server); defer { clean(server, value); forgetSignIn(server) }
         try await expireSoon(value)
@@ -209,7 +209,7 @@ import Foundation
         XCTAssertEqual(server.requestCount("/api/bots/bot/voice/transcribe"), 0)
     }
 
-    /// Review finding 5: a preferences save left over from member one never holds back member two's reads.
+    /// A preferences save left over from member one never holds back member two's reads.
     func testASaveLeftFromTheLastAccountNeverHoldsBackTheNextAccountsPreferences() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let path = "/api/preferences"; server.hold(path)
@@ -226,9 +226,9 @@ import Foundation
         XCTAssertEqual(value.bootstrap?.preferences.theme, "dark", "It settled in member one's count, not member two's")
     }
 
-    /// Review finding 6: once another member signs in, before their account loads, every stored property of the
-    /// store matches a store where only that member signed in. A property this test never sets for member one
-    /// matches whatever the switch does, so a property missing from `knownState` fails here until someone decides.
+    /// Once another member signs in, before their account loads, every stored property of the store matches a
+    /// store where only that member signed in. A property this test never sets for member one matches whatever
+    /// the switch does, so a property missing from `knownState` fails here until someone decides.
     func testAnotherMembersSignInKeepsNothingOfTheLastMember() async throws {
         let server = NativeMockServer(signIn: true), value = try await expiredWithUnsavedWork(server)
         let other = NativeMockServer(signIn: true), fresh = AppStore()
@@ -270,7 +270,9 @@ import Foundation
         value.publishedSurfaces.prefetch = NotificationPrefetchConfig(origin: server.origin.absoluteString, account: marker)
         value.leftForBackground = true
         value.lastRosterDigest = "member-one-digest"
-        value.rosterStreamLive = true
+        value.rosterStreamLive = true; value.rosterStreamHeardAt = .now
+        value.bootstrapNoticeRefreshAgain = value.generation; value.groupsNoticeRefreshAgain = value.generation
+        value.unwellBootstrapCount = 2
         value.toolCallDetails = ToolCallDetailCache(generation: value.generation, whole: [.init(botId: "bot", messageId: "m1", callId: "c1"): ToolCall(id: "c1", name: "read_file", status: "completed")])
         value.streamPingInterval = .seconds(10)
         value.unconfirmedDepartures = ["gone": Bot(id: "gone", name: "Gone", model: "m", shared: true, activity: .idle)]
@@ -303,8 +305,10 @@ import Foundation
         let kept: Set<String> = ["conversationScreens", "haptic", "hapticCount", "commandCount", "bootstrapReads", "appliedBootstrapRead",
             "conversationReadAsks", "conversationReads", "appliedConversationRead", "conversationRefreshes", "openRequests", "selections", "accountUsageGeneration", "windowGeneration",
             "computerEpoch", "announcements", "preferencesEditEpoch", "queueNotices",
+            // Whether a reader for stream notices is running; it clears these itself and checks each notice's session.
+            "bootstrapNoticeRefreshing", "groupsNoticeRefreshing",
             // The device's: where the server is and whether it has been unlocked since it restarted.
-            "awaitingUnlock", "serverAddress", "signInAccess"]
+            "awaitingUnlock", "serverAddress", "signInAccess", "draftSaveDelay"]
         let mine = Self.storedState(value), theirs = Self.storedState(fresh)
         let left = mine.keys.filter { !kept.contains($0) && mine[$0] != theirs[$0] }.sorted()
         XCTAssertEqual(left, [], left.map { "\($0): \(mine[$0] ?? "") instead of \(theirs[$0] ?? "")" }.joined(separator: "; "))
@@ -329,7 +333,7 @@ import Foundation
         conversationRefreshedAt conversationRefreshes
         conversationRefreshing conversationRequest conversationScreens date deletedBotId
         desktopCleanup desktopCleanupWait deviceNotifications deviceOffline dismissedPolls draft draftBackgroundTask
-        draftPersistTask draftReady draftRetryAt draftRevisions draftSaveFailures draftSavesInFlight draftSeqs draftTask
+        draftPersistTask draftReady draftRetryAt draftRevisions draftSaveDelay draftSaveFailures draftSavesInFlight draftSeqs draftTask
         earlierFileCache earlierFilesFailure earlyAdditions echoDeadline echoTimer echoes error eventBotId eventTask
         everConnected failures fileTask focus focusedMessage generation groupCatalog groupLoadId groupNoticeScope
         haptic hapticCount heldTurn historyStarts homeRequest host inferenceSettingsCache inferenceSettingsInflight interruptionReviewed keyboardCommand knownBots
@@ -345,7 +349,10 @@ import Foundation
         selectedBotId selectionGeneration selections senderAvatars sending sendingRequests sessionExpired signingIn
         spotlight staleRosterSince stayHome streamHeardAt streamPingInterval submissionChecks suspended todayRequest transcript turns
         draftRetryTasks preferencesEditEpoch preferencesSync submissions unconfirmedDepartures uploads viewingBotId widgetSnapshotURL windowGeneration uploads.items
-        waitingPlaceholder pendingDecisionCount lastVisibleMessageId voiceRecordingURLs conversationChangeChecked liveCoalescing liveFlush
+        waitingPlaceholder pendingDecisionCount lastVisibleMessageId hasConversation conversationBotId earlierCount
+        conversationSessionId lastMessageId transcriptIsEmpty transcriptMessageCount attention confirmations
+        voiceRecordingURLs conversationChangeChecked liveCoalescing liveFlush
+        bootstrapNoticeRefreshAgain bootstrapNoticeRefreshing colorScheme groupsNoticeRefreshAgain groupsNoticeRefreshing rosterStreamHeardAt unwellBootstrapCount
         hydratingBootSnapshot leftForBackground publishedSurfaces routineAlarmRefresh rosterStreamLive toolCallDetails
         """.split(whereSeparator: \.isWhitespace).map(String.init))
     /// Each stored property of the store as text. Tasks and closures are handles, not state. Identities, clocks
@@ -460,8 +467,8 @@ import Foundation
         XCTAssertNil(value.pollTask)
     }
 
-    /// Review finding 4: a registration refused because another member's session still holds the device asks
-    /// again, once that session can have ended.
+    /// A registration refused because another member's session still holds the device asks again, once that
+    /// session can have ended.
     func testARegistrationRefusedWhileAnotherMemberHoldsTheDeviceIsAskedAgain() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let notifications = NotificationHarness(.authorized, store: value), controller = notifications.controller
@@ -474,7 +481,7 @@ import Foundation
         XCTAssertEqual(notifications.devicePuts(server), 2)
     }
 
-    /// Review finding 5: starring a model is a preferences save, so a bootstrap read sampled before it keeps the star.
+    /// Starring a model is a preferences save, so a bootstrap read sampled before it keeps the star.
     func testStarringAModelWhileAnOlderBootstrapReadIsOutKeepsTheStar() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.hold("/api/bootstrap")
@@ -679,5 +686,65 @@ import Foundation
         _ = try? await first.value
         let image = try? await second.value
         XCTAssertNotNil(image ?? nil)
+    }
+
+    func testFailedConnectAndChangeConnectionRetireDiscardedClients() async throws {
+        let configState = OSAllocatedUnfairLock(initialState: (status: 503, version: 1))
+        let server = FakeServer { request in
+            if request.url?.path == "/api/auth/config" {
+                let current = configState.withLock { $0 }
+                if current.status != 200 { return .init(status: current.status, body: #"{"error":"unavailable"}"#) }
+                return .init(body: #"{"googleClientId":null,"localDevAuth":true,"nativeAuthVersion":\#(current.version)}"#)
+            }
+            if request.url?.path == "/api/auth/logout" { return .init(body: "{}") }
+            return .init(body: "{}")
+        }
+        defer { FakeExchange.remove(host: server.origin.host!) }
+
+        var created: [APIClient] = []
+        let suite = "connect-retire-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let value = AppStore(host: server.origin.absoluteString, makeClient: { _ in
+            let client = server.api()
+            client.token = nil
+            created.append(client)
+            return client
+        }, hydrateBootSnapshot: false)
+        value.widgetSnapshotURL = nil
+        value.serverAddress = ServerAddressStore(defaults: defaults, copy: nil)
+        defer { value.suspend() }
+
+        // Failed /auth/config retires the candidate client.
+        await value.connect()
+        XCTAssertEqual(created.count, 1)
+        XCTAssertTrue(created.first?.retired == true)
+        XCTAssertNil(value.api)
+
+        // Unsupported nativeAuthVersion retires the candidate client.
+        configState.withLock { $0 = (200, 2) }
+        await value.connect()
+        XCTAssertEqual(created.count, 2)
+        XCTAssertTrue(created.last?.retired == true)
+        XCTAssertNil(value.api)
+
+        // Valid connect succeeds, and a second connect retires the previous client.
+        configState.withLock { $0 = (200, 1) }
+        await value.connect()
+        XCTAssertEqual(created.count, 3)
+        let firstConnected = try XCTUnwrap(value.api)
+        XCTAssertFalse(firstConnected.retired)
+
+        await value.connect()
+        XCTAssertEqual(created.count, 4)
+        XCTAssertTrue(firstConnected.retired)
+        let secondConnected = try XCTUnwrap(value.api)
+        XCTAssertFalse(secondConnected.retired)
+
+        // changeConnection retires the active client before clearing api.
+        let changed = await value.changeConnection(localOnly: true)
+        XCTAssertTrue(changed)
+        XCTAssertNil(value.api)
+        XCTAssertTrue(secondConnected.retired)
     }
 }

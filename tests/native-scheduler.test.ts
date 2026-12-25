@@ -4,16 +4,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Conflict, InvalidInput } from "../src/shared/errors.js";
+import {
+  formatCronDeliveryPrefix,
+  parseCronDeliveryPrefix,
+  stripCronDeliveryPrefix,
+} from "../src/shared/routine-runs.js";
+import {
+  formatIntervalSchedule,
+  parseIntervalScheduleMs,
+  scheduleMinutes,
+} from "../src/shared/routine-schedule.js";
 import { assertRoutineGroupDeliveryAllowed } from "../src/server/credential-policy.js";
+import { createNativeRoutinesService } from "../src/server/harness/native-routines.js";
+import {
+  formatRoutineSchedule,
+  parseNativeSchedule,
+} from "../src/server/native-routine-schedule.js";
 import {
   isHeartbeatQuiet,
   isInQuietHours,
   NativeScheduler,
   nextCronTime,
 } from "../src/server/scheduler.js";
+import { Store } from "../src/server/store.js";
 import { ManagedBotRepository } from "../src/server/store-bots.js";
 import { schemaVersion, StoreDatabase } from "../src/server/store-database.js";
 import {
+  assertValidRoutineBody,
   NativeRoutineRepository,
   type CreateNativeRoutine,
 } from "../src/server/store-native-routines.js";
@@ -139,6 +156,7 @@ describe("heartbeat quiet checks", () => {
     expect(quiet("2026-11-23T13:00:00Z")).toBe(false);
     expect(isInQuietHours({ start: "12:00", end: "13:00" }, "UTC", start)).toBe(true);
     expect(isInQuietHours({ start: "12:00", end: "12:00" }, "UTC", start)).toBe(false);
+    expect(() => isInQuietHours(quietHours, "Not/AZone", start)).toThrow(InvalidInput);
   });
 });
 
@@ -585,16 +603,20 @@ describe("durable native scheduler", () => {
     await scheduler.tick();
     expect(executeRun).not.toHaveBeenCalled();
     expect(repository.listRuns(routine.id)).toMatchObject([
-      { status: "suppressed", outputText: null, delivered: false },
+      { status: "suppressed", outputHead: null, delivered: false },
     ]);
     now += 1000;
     await scheduler.tick();
-    expect(repository.listRuns(routine.id)[0]).toMatchObject({
+    const suppressedRun = repository.listRuns(routine.id)[0]!;
+    expect(suppressedRun).toMatchObject({
       status: "suppressed",
-      outputText: " **HEARTBEAT_OK!** ",
+      outputHead: " **HEARTBEAT_OK!** ",
       skipReason: "The heartbeat found nothing to report.",
       delivered: false,
     });
+    expect(repository.getRun(routine.botId, routine.id, suppressedRun.id)?.outputText).toBe(
+      " **HEARTBEAT_OK!** ",
+    );
     expect(onDeliver).not.toHaveBeenCalled();
 
     now += 1000;
@@ -1186,6 +1208,131 @@ describe("durable native scheduler", () => {
       expect(repository.get(b1.id)).toBeDefined();
       expect(metadataRow(`routine_rooms:${b1.id}`)).toBeDefined();
       expect(metadataRow(`native_routine_meta:${b1.id}`)).toBeDefined();
+    });
+  });
+
+  describe("routine intervals and noAgent rules", () => {
+    it("round-trips sub-minute and multi-unit intervals across routine-schedule and native-routine-schedule", () => {
+      expect(parseIntervalScheduleMs("every 5s")).toBe(5_000);
+      expect(parseIntervalScheduleMs("45sec")).toBe(45_000);
+      expect(parseIntervalScheduleMs("30m")).toBe(1_800_000);
+      expect(parseIntervalScheduleMs("every 2h")).toBe(7_200_000);
+      expect(parseIntervalScheduleMs("every 1d")).toBe(86_400_000);
+      expect(parseIntervalScheduleMs("0 8 * * *")).toBeUndefined();
+
+      expect(formatIntervalSchedule(5_000)).toBe("every 5s");
+      expect(formatIntervalSchedule(90_000)).toBe("every 90s");
+      expect(formatIntervalSchedule(120_000)).toBe("every 2m");
+      expect(formatIntervalSchedule(7_200_000)).toBe("every 2h");
+      expect(formatIntervalSchedule(86_400_000)).toBe("every 1d");
+
+      const formatted = formatRoutineSchedule({ kind: "interval", scheduleExpr: "5000" });
+      expect(formatted).toBe("every 5s");
+      expect(parseNativeSchedule(formatted)).toEqual({ kind: "interval", expression: "5000" });
+
+      expect(scheduleMinutes("every 30s")).toBe(0.5);
+      expect(scheduleMinutes("every 2h")).toBe(120);
+      expect(scheduleMinutes("every 1d")).toBe(1440);
+      expect(scheduleMinutes("0 8 * * *")).toBeNaN();
+    });
+
+    it("enforces noAgent => scriptCommand via assertValidRoutineBody and formats deliveries with formatCronDeliveryPrefix", async () => {
+      expect(() =>
+        assertValidRoutineBody({
+          prompt: "",
+          scriptCommand: null,
+          skills: ["plan"],
+          noAgent: true,
+        }),
+      ).toThrow(/Script-only routines require a script/);
+      expect(() =>
+        assertValidRoutineBody({ prompt: "  ", scriptCommand: "  ", skills: [], noAgent: false }),
+      ).toThrow(/Enter a routine prompt or script command/);
+      expect(() =>
+        assertValidRoutineBody({ prompt: "", scriptCommand: "run.sh", noAgent: true }),
+      ).not.toThrow();
+
+      const store = new Store(":memory:");
+      try {
+        store.managedBots.upsertCredential({
+          id: "cred-1",
+          label: "Key",
+          vendor: "openai",
+          kind: "api_key",
+          envVar: "OPENAI_API_KEY",
+          allowedHarnesses: ["codex"],
+        });
+        const bot = store.managedBots.upsertManagedBot({
+          id: "alpha",
+          name: "Alpha",
+          description: "",
+          instructions: "",
+          harness: "codex",
+          model: "gpt-5",
+          provider: "openai",
+          reasoning: "",
+          speed: "",
+          ownerId: "",
+          ownerOsUser: "",
+          shared: true,
+          credentialId: "cred-1",
+          enabledTools: [],
+          enabledSkills: [],
+          enabledMcpServers: [],
+        });
+
+        const service = createNativeRoutinesService({
+          log: quietLog,
+          store,
+          runtimeId: "harness",
+          assertOpen: () => {},
+          getBot: (id) => (id === bot.id ? bot : undefined),
+          requireBot: () => bot,
+          cwdFor: async () => tmpdir(),
+          effectiveOsUserFor: () => undefined,
+          mergedEnvFor: () => undefined,
+          redactText: (_id, text) => text,
+          runOneShotPrompt: async () => "Morning status report",
+          deliverToGroup: () => {},
+          onDelivered: () => {},
+        });
+        try {
+          await expect(
+            service.saveRoutine({
+              botId: bot.id,
+              name: "Broken script-only",
+              prompt: "",
+              schedule: "every 5s",
+              enabled: true,
+              recipientIds: [],
+              skills: ["daily-plan"],
+              noAgent: true,
+            }),
+          ).rejects.toThrow(/Script-only routines require a script/);
+
+          const saved = await service.saveRoutine({
+            botId: bot.id,
+            name: "Quick Poll",
+            prompt: "Check sensors",
+            schedule: "every 5s",
+            enabled: true,
+            recipientIds: [],
+          });
+          expect(saved.schedule).toBe("every 5s");
+
+          await service.runNow(saved.id);
+          const messages = store.transcripts.listPage(bot.id, { limit: 10 }).messages;
+          expect(messages).toHaveLength(1);
+          const expectedPrefix = formatCronDeliveryPrefix("Quick Poll");
+          expect(messages[0]!.text).toBe(`${expectedPrefix}\n\nMorning status report`);
+          expect(parseCronDeliveryPrefix(messages[0]!.text)).toBe("Quick Poll");
+          expect(stripCronDeliveryPrefix(messages[0]!.text)).toBe("Morning status report");
+        } finally {
+          await service.stop();
+        }
+      } finally {
+        store.close();
+      }
     });
   });
 });

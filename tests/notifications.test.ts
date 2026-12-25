@@ -1026,3 +1026,98 @@ it("wires runtime.watchRoster to wake the background worker on roster changes an
   expect(unwatch).toHaveBeenCalledTimes(subscribed);
   expect(rosterListeners.size).toBe(0);
 });
+
+it("delivers to other household members without waiting on a stalled endpoint", async () => {
+  const store = storeWithUsers();
+  const stuck = deferred();
+  const oneStarted = deferred();
+  const twoSent = deferred();
+  for (const id of ["one", "two"]) {
+    store.notifications.subscribe(id, {
+      endpoint: `https://push.example.test/${id}`,
+      keys: { p256dh: "key", auth: "auth" },
+    });
+    store.submissions.participate(`run-${id}`, id);
+  }
+  store.events.recordEvents(
+    [
+      { ...event, id: "e-one", runId: "run-one" },
+      { ...event, id: "e-two", runId: "run-two" },
+    ],
+    "cursor-1",
+  );
+  const runtime = fakeRuntime({
+    capabilities: async () =>
+      capabilitiesFixture({
+        idempotency: { supported: false },
+        durableEvents: { supported: false },
+      }),
+    listBots: async () => [],
+  });
+  const worker = new BackgroundWorker(store, runtime, household(), async (subscription) => {
+    if (subscription.endpoint.endsWith("/one")) {
+      oneStarted.resolve();
+      await stuck.promise;
+      return;
+    }
+    twoSent.resolve();
+  });
+  const tick = worker.tick();
+  try {
+    await oneStarted.promise;
+    await twoSent.promise;
+    await vi.waitFor(() =>
+      expect(store.notifications.outbox().map((row) => row.user_id)).toEqual(["one"]),
+    );
+  } finally {
+    stuck.resolve();
+    await tick;
+    await worker.stop();
+    store.close();
+  }
+});
+
+it("skips a timed-out endpoint for remaining groups in the same pass while still delivering healthy endpoints", async () => {
+  const store = storeWithUsers();
+  store.notifications.subscribe("one", {
+    endpoint: "https://push.example.test/timeout",
+    keys: { p256dh: "key", auth: "auth" },
+  });
+  store.notifications.subscribe("one", {
+    endpoint: "https://push.example.test/healthy",
+    keys: { p256dh: "key", auth: "auth" },
+  });
+  for (const n of [1, 2, 3]) store.submissions.participate(`run-${n}`, "one");
+  store.events.recordEvents(
+    [1, 2, 3].map((n) => ({ ...event, id: `e-${n}`, runId: `run-${n}` })),
+    "cursor-1",
+  );
+  const calls: string[] = [];
+  const runtime = fakeRuntime({
+    capabilities: async () =>
+      capabilitiesFixture({
+        idempotency: { supported: false },
+        durableEvents: { supported: false },
+      }),
+    listBots: async () => [],
+  });
+  const worker = new BackgroundWorker(store, runtime, household(), async (subscription) => {
+    calls.push(subscription.endpoint);
+    if (subscription.endpoint.endsWith("/timeout")) {
+      throw Object.assign(new Error("Request timed out"), { code: "ETIMEDOUT" });
+    }
+  });
+  await worker.tick();
+  expect(calls.filter((endpoint) => endpoint.endsWith("/timeout"))).toHaveLength(1);
+  expect(calls.filter((endpoint) => endpoint.endsWith("/healthy"))).toHaveLength(3);
+  const rows = store.db
+    .prepare("SELECT event_id, attempts, last_error FROM outbox ORDER BY event_id")
+    .all() as { event_id: string; attempts: number; last_error: string }[];
+  expect(rows).toEqual([
+    { event_id: "e-1", attempts: 1, last_error: expect.stringMatching(/timed out/i) },
+    { event_id: "e-2", attempts: 1, last_error: expect.stringMatching(/timed out/i) },
+    { event_id: "e-3", attempts: 1, last_error: expect.stringMatching(/timed out/i) },
+  ]);
+  await worker.stop();
+  store.close();
+});

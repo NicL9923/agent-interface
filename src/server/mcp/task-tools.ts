@@ -6,21 +6,13 @@ import {
   type TaskStatus,
 } from "../../shared/tasks.js";
 import type { TaskRepository } from "../store-tasks.js";
-import type {
-  McpBotContext,
-  McpToolDefinition,
-  McpToolProvider,
-  McpToolResult,
-} from "./wildbots-mcp.js";
-
-function textResult(value: unknown): McpToolResult {
-  return {
-    content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
-    ...(typeof value === "object" && value !== null && !Array.isArray(value)
-      ? { structuredContent: value as Record<string, unknown> }
-      : {}),
-  };
-}
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+  type McpToolResult,
+} from "./tool-types.js";
 
 function optionalText(args: Record<string, unknown>, key: string, max: number): string | undefined {
   const value = args[key];
@@ -150,7 +142,7 @@ export function createTaskMcpTools(
         )
           throw new InvalidInput("Choose a valid task status filter.");
         const now = Date.now();
-        return textResult({
+        return jsonResult({
           now: new Date(now).toISOString(),
           tasks: tasks.listForBots([ctx.botId], {
             now,
@@ -179,7 +171,7 @@ export function createTaskMcpTools(
             : undefined,
           createdBy: `bot:${ctx.botId}`,
         });
-        return textResult({ task });
+        return jsonResult({ task });
       }
       if (name === "task_update") {
         const taskId = optionalText(args, "taskId", 128);
@@ -205,7 +197,7 @@ export function createTaskMcpTools(
           },
           { id: `bot:${ctx.botId}`, allowComplete: false, expectedBotId: ctx.botId },
         );
-        return textResult({ task });
+        return jsonResult({ task });
       }
       return { content: [{ type: "text", text: "Unknown task tool." }], isError: true };
     },

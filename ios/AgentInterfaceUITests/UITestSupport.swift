@@ -1,5 +1,10 @@
 import XCTest
 
+/// Appearance passes for screenshot-producing flows: light only during normal runs, both when capturing.
+var screenshotThemes: [String] {
+  ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] == nil ? ["light"] : ["light", "dark"]
+}
+
 // Waits and actions that hold up on a slow CI simulator, such as GitHub's macos-26 runner. A bare
 // `tap()`, `typeText(_:)`, keyboard shortcut or `exists` check right after an action can race the
 // app there while it passes on a fast Mac, so tests use these by default.
@@ -12,6 +17,39 @@ import XCTest
     Thread.sleep(forTimeInterval: 0.1)
   }
   return true
+}
+
+extension XCTestCase {
+  /// Keeps a screenshot with the results: of `app` when given, of the whole screen otherwise.
+  @MainActor @discardableResult
+  func attach(_ name: String, of app: XCUIApplication? = nil) -> XCUIScreenshot {
+    let screenshot = app?.screenshot() ?? XCUIScreen.main.screenshot()
+    let attachment = XCTAttachment(screenshot: screenshot)
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+    return screenshot
+  }
+  /// `attach`, then writes the PNG where AGENT_INTERFACE_SCREENSHOT_DIR points, when it is set.
+  @MainActor func capture(_ name: String, of app: XCUIApplication? = nil) throws {
+    let screenshot = attach(name, of: app)
+    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
+    }
+  }
+}
+
+/// Fails when a control is under the 44-point minimum. A frame read after scrolling can come back as
+/// 43.99999999999994, so a hundredth of a point is allowed.
+@MainActor func assertTouchHeight(_ element: XCUIElement, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+  let height = element.frame.height
+  XCTAssertGreaterThanOrEqual(height, 43.99, "\(name) height \(height) is under 44 pt", file: file, line: line)
+}
+@MainActor func assertTouchTarget(_ element: XCUIElement, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
+  assertTouchHeight(element, name, file: file, line: line)
+  let width = element.frame.width
+  XCTAssertGreaterThanOrEqual(width, 43.99, "\(name) width \(width) is under 44 pt", file: file, line: line)
 }
 
 extension XCUIElement {
@@ -115,6 +153,22 @@ extension XCUIElementQuery {
 }
 
 extension XCUIApplication {
+  /// Launches on the Debug fixture with the saved server cleared and a fresh scope, so no test picks up
+  /// another's state. `switches` and `values` leave out the AGENT_INTERFACE_UI_ prefix; a switch is set
+  /// to "1". `home` stays on the home list instead of opening a chat.
+  static func fixture(_ switches: [String] = [], values: [String: String] = [:], home: Bool = false,
+                      arguments: [String] = []) -> XCUIApplication {
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
+    if home { app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1" }
+    for name in switches { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = "1" }
+    for (name, value) in values { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = value }
+    app.launchArguments += arguments
+    app.launch()
+    return app
+  }
   /// Home's profile menu button. It opens a menu of Usage, Settings and Sign out, so Settings is one more tap.
   var profileMenu: XCUIElement { buttons["openSettings"] }
   /// A profile menu item by its label. iOS gives menu items no accessibility identifier, and the

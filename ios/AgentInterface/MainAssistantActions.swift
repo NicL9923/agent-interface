@@ -35,15 +35,28 @@ extension Bootstrap {
 }
 
 struct ChannelInput: Encodable, Equatable {
+  var requestId: String?
   var topic: String
   var description: String?
 
-  init?(topic: String, focus: String) {
+  init?(topic: String, focus: String, requestId: String? = nil) {
     let name = JS.trim(String(JS.trim(topic).drop(while: { $0 == "#" })))
     let detail = JS.trim(focus)
     guard !name.isEmpty, JS.length(name) <= 60, JS.length(detail) <= 400 else { return nil }
+    self.requestId = requestId
     self.topic = name
     description = detail.isEmpty ? nil : detail
+  }
+
+  /// Retries without `requestId` when an older strict server rejects the unknown field with 400.
+  @MainActor static func create(_ body: Self, api: APIClient) async throws -> ChannelCreated {
+    do {
+      return try await api.write("/channels", body)
+    } catch let failure as APIError where failure.status == 400 && failure.code == nil && body.requestId != nil {
+      var legacy = body
+      legacy.requestId = nil
+      return try await api.write("/channels", legacy)
+    }
   }
 }
 
@@ -171,6 +184,7 @@ private struct MainActionEditor: View {
   @State private var focus = ""
   @State private var busy = false
   @State private var error: String?
+  @State private var pendingChannel = PendingRequestId<ChannelInput>()
   @FocusState private var focused: Bool
   private var channel: ChannelInput? { ChannelInput(topic: topic, focus: focus) }
   private var available: Bool { store.householdReachable && target.isCurrent(store) }
@@ -179,6 +193,10 @@ private struct MainActionEditor: View {
     return draft.checkingDelivery ? "Check delivery" : "Triage with \(main.name)"
   }
   private var voicePending: Bool { voice.state != .idle || voice.recording != nil }
+  private var unsavedChannel: Bool {
+    action == .channel && (!JS.trim(topic).isEmpty || !JS.trim(focus).isEmpty)
+  }
+  @State private var confirmDiscard = false
   private var canSubmit: Bool {
     guard available, !busy else { return false }
     if action == .channel { return channel != nil }
@@ -206,11 +224,17 @@ private struct MainActionEditor: View {
       .navigationTitle(action == .capture ? "Brain dump" : "New topic channel").navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
-          Button("Cancel") { dismiss() }.disabled(busy || voicePending).accessibilityIdentifier("cancelMainAction")
+          Button("Cancel") {
+            if unsavedChannel { confirmDiscard = true } else { dismiss() }
+          }.disabled(busy || voicePending).accessibilityIdentifier("cancelMainAction")
         }
       }
     }
-    .interactiveDismissDisabled(busy || voicePending)
+    .interactiveDismissDisabled(busy || voicePending || unsavedChannel)
+    .confirmationDialog("Discard your unsaved changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+      Button("Discard changes", role: .destructive) { dismiss() }
+      Button("Keep editing", role: .cancel) {}
+    }
     .onAppear { [store] in
       focused = true
       guard action == .capture else { return }
@@ -282,11 +306,15 @@ private struct MainActionEditor: View {
       }
       draft = BrainDumpDraft()
       completed(target.botId)
-    } else if action == .channel, let channel {
+    } else if action == .channel, var channel {
+      let requestId = pendingChannel.id(for: channel)
+      channel.requestId = requestId
+      let payload = channel
       let created: ChannelCreated? = await store.run(error: $error, household: true, current: current) {
-        try await $0.api.write("/channels", channel)
+        try await ChannelInput.create(payload, api: $0.api)
       }
       guard let created, current() else { return }
+      pendingChannel.reset()
       // Refresh the lean roster before opening. The creation response includes private bot settings.
       await store.refreshBootstrap()
       guard current() else { return }

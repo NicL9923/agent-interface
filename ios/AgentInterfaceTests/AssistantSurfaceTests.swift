@@ -1,6 +1,5 @@
 import SwiftUI
 import XCTest
-import os
 
 @testable import AgentInterface
 
@@ -90,13 +89,7 @@ import os
     UserDefaults.standard.removeObject(forKey: "native.\(scope).draftAdditions")
   }
   private func askBootstrap() throws -> Bootstrap {
-    try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"},
-               {"id":"garden","name":"Garden","model":"m","shared":false,"activity":"idle"}],
-       "capabilities":{},"connection":{"connected":true}}
-      """.utf8))
+    try minimalBootstrap(bots: [fixtureBot("kitchen"), fixtureBot("garden", shared: false)])
   }
   private func askStore(draft: String = "", bootstrap: Bool = true) throws -> AppStore {
     Self.forgetHeldText()
@@ -249,25 +242,19 @@ import os
   }
 
   func testTalkLinkNeverRecordsForAnAccountThatSignedInWhileTheChatOpened() async throws {
-    let gate = DispatchSemaphore(value: 0), holding = OSAllocatedUnfairLock(initialState: false)
-    let server = FakeServer { _ in
-      if holding.withLock({ $0 }) { _ = gate.wait(timeout: .now() + 10) }
-      return .init(body: "{}")
-    }
+    let server = FakeServer { _ in .init(body: "{}") }
     let store = AppStore()
     store.widgetSnapshotURL = nil
     store.api = server.api()
     store.bootstrap = try askBootstrap()
     let controller = NotificationController()
     controller.store = store
-    let before = server.requests.count
-    holding.withLock { $0 = true }
+    let release = server.hold(path: "/api/bots/kitchen/conversation")
     let opening = Task { await controller.open(DeepLink.bot("kitchen", listen: true)) }
-    try await until { server.requests.count > before }
+    try await until { server.requests.contains { $0.url?.path == "/api/bots/kitchen/conversation" } }
     var other = try askBootstrap(); other.user.id = "two"
     store.bootstrap = other
-    holding.withLock { $0 = false }
-    for _ in 0..<20 { gate.signal() }
+    release()
     await opening.value
     XCTAssertNil(store.listenRequest, "The request belonged to the account that asked for it")
     store.suspend()
@@ -296,17 +283,11 @@ import os
 
   // MARK: Spotlight
 
-  private final class FakeIndex: SpotlightIndexing {
-    var calls: [String] = []
-    func index(_ records: [SpotlightRecord]) { calls.append("index " + records.map { "\($0.id)=\($0.title)" }.joined(separator: ",")) }
-    func delete(ids: [String]) { calls.append("delete " + ids.joined(separator: ",")) }
-    func deleteAll() { calls.append("deleteAll") }
-  }
-  private func spotlight() -> (AssistantSpotlight, FakeIndex) {
+  private func spotlight() -> (AssistantSpotlight, RecordingSpotlight) {
     let suite = "spotlight-test-" + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-    let index = FakeIndex()
+    let index = RecordingSpotlight()
     return (AssistantSpotlight(index: index, defaults: defaults), index)
   }
   func testSpotlightIndexesRemovesLeaversAndClearsOnSignOutAndAccountChange() {
@@ -314,15 +295,15 @@ import os
     XCTAssertFalse(spotlight.sync(nil), "Nothing was indexed, so nothing to clear"); XCTAssertEqual(index.calls, [])
     XCTAssertTrue(spotlight.sync(snapshot([assistant("kitchen"), assistant("ranch")])))
     XCTAssertEqual(index.calls, ["index kitchen=Kitchen,ranch=Ranch"])
-    index.calls = []
+    index.clear()
     XCTAssertFalse(spotlight.sync(snapshot([assistant("ranch", "working"), assistant("kitchen", pinned: true)])), "State changes are not Spotlight changes")
     XCTAssertEqual(index.calls, [])
     XCTAssertTrue(spotlight.sync(snapshot([assistant("kitchen"), assistant("garden")])))
     XCTAssertEqual(index.calls, ["delete ranch", "index garden=Garden"], "A disappeared assistant leaves, and only new ones are indexed")
-    index.calls = []
+    index.clear()
     XCTAssertTrue(spotlight.sync(snapshot([assistant("kitchen"), assistant("garden")], scope: "two")))
     XCTAssertEqual(index.calls, ["deleteAll", "index garden=Garden,kitchen=Kitchen"], "Another account never sees the first account's names")
-    index.calls = []
+    index.clear()
     XCTAssertTrue(spotlight.sync(nil)); XCTAssertEqual(index.calls, ["deleteAll"])
     XCTAssertFalse(spotlight.sync(nil), "Signing out twice clears once"); XCTAssertEqual(index.calls, ["deleteAll"])
     XCTAssertTrue(spotlight.sync(snapshot([assistant("kitchen")], scope: "two")), "Signing back in indexes again")
@@ -335,7 +316,7 @@ import os
     XCTAssertEqual(index.calls, ["index garden=Garden,kitchen=Kitchen"])
     var outage = try XCTUnwrap(store.bootstrap)
     outage.connection.connected = false
-    index.calls = []
+    index.clear()
     store.bootstrap = outage
     XCTAssertEqual(index.calls, [], "An outage keeps the last good index, like the snapshot")
     await store.signOut(localOnly: true)
@@ -377,5 +358,53 @@ import os
     XCTAssertTrue(SwipeAction.shouldTrack(CGSize(width: -40, height: 10)))
     XCTAssertFalse(SwipeAction.shouldTrack(CGSize(width: -10, height: 40)), "Scrolling wins")
     XCTAssertFalse(SwipeAction.shouldTrack(CGSize(width: 60, height: 0)), "Rightward drags belong to navigation")
+  }
+
+  // MARK: Talk links
+
+  private func temporaryDirectory() -> URL {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("native-features-\(UUID().uuidString)", isDirectory: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+    return url
+  }
+
+  func testTalkLinksCarryListenIntoTheChatPath() throws {
+    XCTAssertEqual(DeepLink.relativePath(for: DeepLink.bot("kitchen", listen: true)), "/?bot=kitchen&listen=1")
+    XCTAssertEqual(DeepLink.relativePath(for: URL(string: "agentinterface://open?bot=kitchen&listen=yes")!), "/?bot=kitchen")
+    XCTAssertNil(DeepLink.relativePath(for: URL(string: "agentinterface://open?listen=1")!))
+    let origin = URL(string: "https://app.example.test")!
+    XCTAssertEqual(NotificationController.botId(from: "/?bot=kitchen&listen=1", origin: origin), "kitchen")
+    XCTAssertTrue(ListenRequest(botId: "kitchen", scope: "one", at: Date()).fresh())
+    XCTAssertFalse(ListenRequest(botId: "kitchen", scope: "one", at: Date().addingTimeInterval(-ListenRequest.patience)).fresh())
+  }
+
+  func testControlLinkWaitsForTheAppOnceWhenRunOutsideIt() async throws {
+    let location = temporaryDirectory().appendingPathComponent("pending-link.json")
+    let previous = IntentLinks.handler
+    defer { IntentLinks.handler = previous }
+    IntentLinks.handler = nil
+    let link = DeepLink.bot("kitchen", listen: true)
+    let asked = Date()
+    await IntentLinks.open(link, store: location)
+    let pending = try XCTUnwrap(IntentLinks.takePending(from: location))
+    XCTAssertEqual(pending.url, link)
+    XCTAssertEqual(pending.at.timeIntervalSince(asked), 0, accuracy: 1, "The hand-off keeps when the control was used")
+    XCTAssertNil(IntentLinks.takePending(from: location), "A waiting link opens once")
+    await IntentLinks.open(link, store: location)
+    XCTAssertNil(IntentLinks.takePending(from: location, now: Date().addingTimeInterval(IntentLinks.patience)), "A stale link is dropped")
+
+    var opened: [URL] = []
+    IntentLinks.handler = { opened.append($0) }
+    await IntentLinks.open(link, store: location)
+    XCTAssertEqual(opened, [link])
+    XCTAssertNil(IntentLinks.takePending(from: location), "In the app the link opens at once instead of waiting")
+  }
+
+  // MARK: Stop's tap
+
+  func testStoppingAResponseHasItsOwnTap() {
+    XCTAssertEqual(Haptic.stopped.feedback, .impact(flexibility: .rigid, intensity: 0.7))
+    XCTAssertNotEqual(Haptic.stopped.feedback, Haptic.sent.feedback)
+    XCTAssertNotEqual(Haptic.stopped.feedback, Haptic.failed.feedback)
   }
 }

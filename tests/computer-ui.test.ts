@@ -4,6 +4,8 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initialPanel } from "../src/app/view";
 import { ComputerPanel } from "../src/components/ComputerPanel";
+import { ComputerPeek } from "../src/components/ComputerPeek";
+import { usesComputer } from "../src/components/ComputerHandoffCard";
 import { api, ApiError, write } from "../src/client-api";
 import type { ComputerStatus } from "../src/shared/computer";
 import { button, click, mountRoot, stubMatchMedia, typeInto } from "./ui-harness";
@@ -118,18 +120,6 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", Socket);
   stubMatchMedia(false);
   localStorage.clear();
-  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = true;
-    },
-  });
-  Object.defineProperty(HTMLDialogElement.prototype, "close", {
-    configurable: true,
-    value: function (this: HTMLDialogElement) {
-      this.open = false;
-    },
-  });
   status = {
     available: true,
     running: true,
@@ -586,6 +576,9 @@ describe("shared computer", () => {
     );
     expect(document.activeElement).toBe(button("Terminal"));
     expect(button("Terminal").getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector('[aria-label="System terminal"]')?.getAttribute("role")).toBe(
+      "group",
+    );
     expect(Socket.instances).toHaveLength(1);
   });
 
@@ -931,4 +924,134 @@ describe("terminal confirmation", () => {
     expect(ticketRequests()).toBe(0);
     expect(mocks.desktops).toHaveLength(1);
   });
+
+  it("counts error followed by close as a single retry with the first failure message", async () => {
+    const client = await connectedTerminal();
+    await act(async () => {
+      client.dispatchEvent(new Event("error"));
+      client.close();
+    });
+    expect(container.textContent).toContain(
+      "Can't reach the terminal. Reconnecting to your shell.",
+    );
+    expect(Socket.instances).toHaveLength(1);
+    // A single RETRY_DELAY (2500 ms) must reconnect; double-counting would wait 5000 ms.
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(Socket.instances).toHaveLength(2);
+  });
+
+  it("keeps the desktop securityfailure message and single retry delay when disconnect follows", async () => {
+    const desktop = await connectedDesktop();
+    await act(async () => {
+      desktop.dispatchEvent(new Event("securityfailure"));
+      desktop.dispatchEvent(new Event("disconnect"));
+    });
+    expect(container.textContent).toContain(
+      "The desktop connection was rejected. Reconnecting in watch mode.",
+    );
+    expect(mocks.desktops).toHaveLength(1);
+    await act(async () => vi.advanceTimersByTimeAsync(2500));
+    expect(mocks.desktops).toHaveLength(2);
+  });
+});
+
+describe("ComputerPeek visibility", () => {
+  let visibility: DocumentVisibilityState;
+  const setVisibility = async (next: DocumentVisibilityState) => {
+    visibility = next;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  };
+  beforeEach(() => {
+    visibility = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+  });
+
+  it("disconnects on hide without showing reconnect and requests one new ticket on show", async () => {
+    await act(async () => {
+      root.render(createElement(ComputerPeek, { name: "Ranch Hand" }));
+    });
+    expect(mocks.desktops).toHaveLength(1);
+    const first = mocks.desktops[0];
+    // Simulate real noVNC firing disconnect synchronously inside disconnect().
+    first.disconnect.mockImplementation(() => first.dispatchEvent(new Event("disconnect")));
+    await act(async () => first.dispatchEvent(new Event("connect")));
+    expect(container.querySelector(".computer-peek")?.getAttribute("data-state")).toBe("live");
+
+    const desktopTickets = () =>
+      vi.mocked(write).mock.calls.filter(([path]) => path === "/computer/desktop").length;
+    expect(desktopTickets()).toBe(1);
+
+    await setVisibility("hidden");
+    expect(first.disconnect).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain("Reconnect desktop preview");
+    expect(desktopTickets()).toBe(1);
+
+    await setVisibility("visible");
+    expect(desktopTickets()).toBe(2);
+    expect(mocks.desktops).toHaveLength(2);
+    expect(container.textContent).not.toContain("Reconnect desktop preview");
+  });
+});
+
+describe("ComputerPeek restore and reconnect pill", () => {
+  it("renders a restore pill when dismissed and a reconnect pill when disconnected, and reattaches on click", async () => {
+    let ticket = 0;
+    vi.mocked(write).mockImplementation(
+      async () =>
+        ({
+          path: `/api/computer/desktop/ws?ticket=peek-${++ticket}`,
+          expiresAt: "future",
+        }) as never,
+    );
+    const mount = mountRoot();
+    await mount.render(createElement(ComputerPeek, { name: "Ranch hand" }));
+    expect(mocks.desktops).toHaveLength(1);
+    await act(async () => mocks.desktops[0]!.dispatchEvent(new Event("connect")));
+    expect(mount.container.querySelector(".computer-peek-screen")).not.toBeNull();
+
+    // Dismissing hides the live screen, disconnects VNC, and shows "Show live desktop" pill.
+    await act(async () =>
+      mount.container.querySelector<HTMLButtonElement>(".computer-peek-close")!.click(),
+    );
+    expect(mocks.desktops[0]!.disconnect).toHaveBeenCalledOnce();
+    const restorePill = mount.container.querySelector<HTMLButtonElement>(".computer-peek-restore")!;
+    expect(restorePill).not.toBeNull();
+    expect(restorePill.textContent).toContain("Show live desktop");
+
+    // Clicking the restore pill reconnects.
+    await act(async () => restorePill.click());
+    expect(mocks.desktops).toHaveLength(2);
+    await act(async () => mocks.desktops[1]!.dispatchEvent(new Event("connect")));
+    expect(mount.container.querySelector(".computer-peek-screen")).not.toBeNull();
+
+    // Disconnecting shows "Reconnect desktop preview" pill.
+    await act(async () => mocks.desktops[1]!.dispatchEvent(new Event("disconnect")));
+    const reconnectPill =
+      mount.container.querySelector<HTMLButtonElement>(".computer-peek-restore")!;
+    expect(reconnectPill).not.toBeNull();
+    expect(reconnectPill.textContent).toContain("Reconnect desktop preview");
+
+    // Clicking reconnect establishes a fresh connection.
+    await act(async () => reconnectPill.click());
+    expect(mocks.desktops).toHaveLength(3);
+  });
+});
+
+it("matches computer and browser tools with and without MCP prefixes", () => {
+  expect(usesComputer("computer_use")).toBe(true);
+  expect(usesComputer("computer_click")).toBe(true);
+  expect(usesComputer("browser_navigate")).toBe(true);
+  expect(usesComputer("mcp__computer__computer_screenshot")).toBe(true);
+  expect(usesComputer("wildbots:browser_click")).toBe(true);
+  expect(usesComputer("file_read")).toBe(false);
+  expect(usesComputer("web_search")).toBe(false);
+  expect(usesComputer(undefined)).toBe(false);
 });

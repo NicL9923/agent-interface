@@ -65,13 +65,17 @@ struct UnreadChats: Equatable {
 @MainActor @Observable final class MinuteClock {
   static let shared = MinuteClock()
   private(set) var now: Date
+  /// Local calendar day key, assigned only when the day rolls over so day-only observers skip minute ticks.
+  private(set) var dayKey: String
   @ObservationIgnored private let date: () -> Date
   @ObservationIgnored private var ticking: Task<Void, Never>?
   /// The app ticks it on returning to the foreground: a sleep stands still in the background, and a
   /// returning app should not show a stale "Just now".
   init(date: @escaping () -> Date = { Date() }, interval: TimeInterval = 60) {
     self.date = date
-    now = date()
+    let initial = date()
+    now = initial
+    dayKey = TranscriptDividers.calendarDayKey(initial)
     ticking = Task { [weak self] in
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(interval))
@@ -80,7 +84,12 @@ struct UnreadChats: Equatable {
     }
   }
   deinit { ticking?.cancel() }
-  func tick() { now = date() }
+  func tick() {
+    let current = date()
+    now = current
+    let nextDay = TranscriptDividers.calendarDayKey(current)
+    if nextDay != dayKey { dayKey = nextDay }
+  }
 }
 
 /// The first screen while a saved sign-in loads, or while the app server is out of reach, as on the web.
@@ -217,8 +226,9 @@ struct ConnectionPanel: View {
     HStack {
       Text("pnpm run setup").font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
       Spacer(minLength: 8)
-      Button(copied ? "Copied" : "Copy command") { UIPasteboard.general.string = "pnpm run setup"; copied = true }
-        .buttonStyle(.bordered).controlSize(.small)
+      Button { UIPasteboard.general.string = "pnpm run setup"; copied = true } label: {
+        Text(copied ? "Copied" : "Copy command").frame(minHeight: 30)
+      }.buttonStyle(.bordered).accessibilityIdentifier("setupCopyCommand")
     }.padding(10).background(Palette.line.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     Text("Setup keeps its settings on that computer. Restart this app after saving; everyone else can simply sign in.")
   }

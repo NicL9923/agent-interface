@@ -216,9 +216,12 @@ it("restores an uncertain group send and retries the exact same saved request af
   vi.mocked(api).mockImplementation(async (path) =>
     path === "/groups"
       ? { supported: true, canSend: true, rooms: [room] }
-      : path.includes("/log")
-        ? { events: [], cursor: 0, has_more: false }
-        : { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+      : {
+          state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+          events: [],
+          cursor: 0,
+          has_more: false,
+        },
   );
   vi.mocked(write)
     .mockRejectedValueOnce(new Error("Connection lost"))
@@ -234,11 +237,12 @@ it("restores an uncertain group send and retries the exact same saved request af
   expect(localStorage.getItem(key)).toBeNull();
 });
 it("disables creation and sending when native group coordinator is unavailable", async () => {
-  vi.mocked(api).mockImplementation(async (path) =>
-    path.includes("/log")
-      ? { events: [], cursor: 0, has_more: false }
-      : { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
-  );
+  vi.mocked(api).mockImplementation(async () => ({
+    state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+    events: [],
+    cursor: 0,
+    has_more: false,
+  }));
   await act(async () =>
     root.render(view({ canSend: false, reason: "Coordinator is unavailable." })),
   );
@@ -425,12 +429,15 @@ describe("closing the new group form with work in it", () => {
 it("leaves a group that disappears, tells home to refresh, and says that a personal assistant keeps a new group to its owner", async () => {
   let exists = true,
     reads = 0;
-  vi.mocked(api).mockImplementation(async (path) => {
+  vi.mocked(api).mockImplementation(async () => {
     reads++;
     if (!exists) throw new ApiError("Group chat not found", 404);
-    return path.includes("/log")
-      ? { events: [], cursor: 0, has_more: false }
-      : { room, driver_status: { working: false, blocked: false, pending_actions: [] } };
+    return {
+      state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+      events: [],
+      cursor: 0,
+      has_more: false,
+    };
   });
   await act(async () => root.render(view()));
   expect(container.textContent).toContain("@planner");
@@ -470,24 +477,23 @@ it("leaves a group that disappears, tells home to refresh, and says that a perso
 });
 it("clears a vanished group at once, without waiting for home to refresh", async () => {
   let gone = false;
-  vi.mocked(api).mockImplementation(async (path) => {
+  vi.mocked(api).mockImplementation(async () => {
     if (gone) throw new ApiError("Group chat not found", 404);
-    return path.includes("/log")
-      ? {
-          events: [
-            {
-              event_id: "e",
-              seq: 1,
-              kind: "message.member",
-              actor: { id: "planner" },
-              payload: { text: "The secret ledger total", member_id: "planner" },
-              created_at: 1,
-            },
-          ],
-          cursor: 1,
-          has_more: false,
-        }
-      : { room, driver_status: { working: false, blocked: false, pending_actions: [] } };
+    return {
+      state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+      events: [
+        {
+          event_id: "e",
+          seq: 1,
+          kind: "message.member",
+          actor: { id: "planner" },
+          payload: { text: "The secret ledger total", member_id: "planner" },
+          created_at: 1,
+        },
+      ],
+      cursor: 1,
+      has_more: false,
+    };
   });
   await act(async () => root.render(view()));
   expect(container.textContent).toContain("The secret ledger total");
@@ -501,11 +507,14 @@ it("clears a group that left this person's list as soon as the household stream 
   let gone = false,
     reads = 0;
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path === "/groups/room") reads++;
+    if (path.startsWith("/groups/room/log")) reads++;
     if (gone) throw new ApiError("Group chat not found", 404);
-    return path.includes("/log")
-      ? { events: [], cursor: 0, has_more: false }
-      : { room, driver_status: { working: false, blocked: false, pending_actions: [] } };
+    return {
+      state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+      events: [],
+      cursor: 0,
+      has_more: false,
+    };
   });
   await act(async () => root.render(view()));
   const before = reads;
@@ -531,13 +540,18 @@ it("shows a sent group message at once even while a background check is still ru
     held: ((value: unknown) => void) | undefined;
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === "/groups") return { supported: true, canSend: true, rooms: [room] };
-    if (path === "/groups/room")
+    if (path.startsWith("/groups/room/log"))
       return ++reads === 2
         ? new Promise((done) => {
             held = done;
           })
-        : state;
-    return { events: delivered ? [sent] : [], cursor: delivered ? 1 : 0, has_more: false };
+        : {
+            state,
+            events: delivered ? [sent] : [],
+            cursor: delivered ? 1 : 0,
+            has_more: false,
+          };
+    return state;
   });
   vi.mocked(write).mockImplementation(async () => {
     delivered = true;
@@ -571,7 +585,7 @@ it("shows a sent group message at once even while a background check is still ru
     expect.objectContaining({ text: "Plan Saturday" }),
   );
   expect(container.querySelector(".group-message")?.textContent).toContain("Plan Saturday");
-  await act(async () => held!(state));
+  await act(async () => held!({ state, events: [], cursor: 0, has_more: false }));
   expect(container.querySelectorAll(".group-message")).toHaveLength(1);
 });
 it("starts a new line on Return from a touch screen, and sends with the Send button", async () => {
@@ -581,9 +595,7 @@ it("starts a new line on Return from a touch screen, and sends with the Send but
   vi.mocked(api).mockImplementation(async (path) =>
     path === "/groups"
       ? { supported: true, canSend: true, rooms: [room] }
-      : path === "/groups/room"
-        ? state
-        : { events: [], cursor: 0, has_more: false },
+      : { state, events: [], cursor: 0, has_more: false },
   );
   vi.mocked(write).mockResolvedValue({ accepted: true });
   await act(async () => root.render(view()));
@@ -623,9 +635,7 @@ it.each([
   vi.mocked(api).mockImplementation(async (path) =>
     path === "/groups"
       ? { supported: true, canSend: true, rooms: [room] }
-      : path === "/groups/room"
-        ? state
-        : { events: [], cursor: 0, has_more: false },
+      : { state, events: [], cursor: 0, has_more: false },
   );
   vi.mocked(write).mockResolvedValue({ accepted: true });
   await act(async () => root.render(view()));
@@ -656,18 +666,17 @@ it("reads a room log from the start again after leaving and returning to it", as
     created_at: 1,
   };
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path === "/groups/other") return new Promise(() => {});
-    if (path === "/groups/room") return state;
-    return path.endsWith("since=0")
-      ? { events: [first], cursor: 1, has_more: false }
-      : { events: [], cursor: 1, has_more: false };
+    if (path.startsWith("/groups/other/log")) return new Promise(() => {});
+    return path.includes("since=0")
+      ? { state, events: [first], cursor: 1, has_more: false }
+      : { state, events: [], cursor: 1, has_more: false };
   });
   await act(async () => root.render(view()));
   expect(container.querySelector(".group-message")?.textContent).toContain("Bring water");
   await act(async () => root.render(view({ roomId: other.room_id })));
   expect(container.querySelector(".group-message")).toBeNull();
   await act(async () => root.render(view()));
-  expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/groups/room/log?since=0");
+  expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/groups/room/log?since=0&state=1");
   expect(container.querySelector(".group-message")?.textContent).toContain("Bring water");
 });
 it("keeps the newly selected room when an action from a room that left the list finishes", async () => {
@@ -684,12 +693,16 @@ it("keeps the newly selected room when an action from a room that left the list 
   let removed = false,
     finish: ((value: unknown) => void) | undefined;
   vi.mocked(api).mockImplementation(async (path) => {
-    if (path === "/groups/room") {
+    if (path.startsWith("/groups/room/log")) {
       if (removed) throw new ApiError("Not found", 404);
-      return { room, driver_status: { ...idle.driver_status, working: true } };
+      return {
+        state: { room, driver_status: { ...idle.driver_status, working: true } },
+        events: [],
+        cursor: 0,
+        has_more: false,
+      };
     }
-    if (path === "/groups/other") return { room: other, ...idle };
-    return { events: [], cursor: 0, has_more: false };
+    return { state: { room: other, ...idle }, events: [], cursor: 0, has_more: false };
   });
   vi.mocked(write).mockImplementation(
     () =>
@@ -703,12 +716,17 @@ it("keeps the newly selected room when an action from a room that left the list 
   // Another member made the room personal, so home drops it and the person moves to the next one.
   await act(async () => root.render(view({ roomId: "other" })));
   expect(container.querySelector(".group-heading p")?.textContent).toContain("Fence hand");
-  const reads = vi.mocked(api).mock.calls.filter(([path]) => path === "/groups/room").length;
+  const reads = vi
+    .mocked(api)
+    .mock.calls.filter(([path]) => String(path).startsWith("/groups/room/log")).length;
   removed = true;
   await act(async () => finish!({ ok: true }));
   expect(container.querySelector(".group-heading p")?.textContent).toContain("Fence hand");
   expect(container.textContent).not.toContain("That group chat is no longer available to you.");
-  expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/groups/room").length).toBe(reads);
+  expect(
+    vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith("/groups/room/log"))
+      .length,
+  ).toBe(reads);
 });
 
 describe("group conversation", () => {
@@ -720,7 +738,7 @@ describe("group conversation", () => {
         path === "/groups"
           ? { supported: true, canSend: true, rooms: [room] }
           : path.includes("/log")
-            ? { events, cursor: events.length, has_more: false }
+            ? { state, events, cursor: events.length, has_more: false }
             : state,
       );
   const field = () => container.querySelector<HTMLTextAreaElement>("#group-message")!;
@@ -867,7 +885,8 @@ describe("group conversation", () => {
     ]);
     await act(async () => root.render(view()));
     const reads = () =>
-      vi.mocked(api).mock.calls.filter(([path]) => path === "/groups/room").length;
+      vi.mocked(api).mock.calls.filter(([path]) => String(path).startsWith("/groups/room/log"))
+        .length;
     const stream = [...FakeEventSource.streams].find(
       (item) => item.url === "/api/events?group=room&ping=10",
     )!;
@@ -878,7 +897,7 @@ describe("group conversation", () => {
     let finish!: () => void;
     const previous = vi.mocked(api).getMockImplementation()!;
     vi.mocked(api).mockImplementation(async (path, ...rest) => {
-      if (path === "/groups/room")
+      if (String(path).startsWith("/groups/room/log"))
         await new Promise<void>((done) => {
           finish = done;
         });
@@ -1022,11 +1041,17 @@ describe("group conversation", () => {
     vi.mocked(api).mockImplementation(async (path) =>
       path === "/groups"
         ? { supported: true, canSend: true, rooms: [room, other] }
-        : path === "/groups/other"
-          ? { room: other, driver_status: { working: false, blocked: false, pending_actions: [] } }
-          : path.includes("/log")
-            ? { events: [], cursor: 0, has_more: false }
-            : state,
+        : path.startsWith("/groups/other/log")
+          ? {
+              state: {
+                room: other,
+                driver_status: { working: false, blocked: false, pending_actions: [] },
+              },
+              events: [],
+              cursor: 0,
+              has_more: false,
+            }
+          : { state, events: [], cursor: 0, has_more: false },
     );
     vi.mocked(write).mockResolvedValue({ accepted: true });
 
@@ -1112,9 +1137,12 @@ it("shows thread context, focuses the composer and sends the selected thread ID"
   vi.mocked(api).mockImplementation(async (path) =>
     path === "/groups"
       ? { supported: true, canSend: true, rooms: [room] }
-      : path.includes("/log")
-        ? { events, cursor: 3, has_more: false }
-        : { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+      : {
+          state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+          events,
+          cursor: 3,
+          has_more: false,
+        },
   );
   vi.mocked(write).mockResolvedValue({ accepted: true });
   await act(async () => root.render(view()));
@@ -1178,11 +1206,12 @@ it("explains the six-assistant selection limit and restores choices after desele
 });
 it("tells home when a room gets a message, so its preview stays current", async () => {
   let events: unknown[] = [];
-  vi.mocked(api).mockImplementation(async (path) =>
-    path.includes("/log")
-      ? { events, cursor: events.length, has_more: false }
-      : { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
-  );
+  vi.mocked(api).mockImplementation(async () => ({
+    state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+    events,
+    cursor: events.length,
+    has_more: false,
+  }));
   await act(async () => root.render(view()));
   expect(onChanged).not.toHaveBeenCalled();
   events = [
@@ -1212,9 +1241,8 @@ it("follows the conversation end without moving readers above the bottom or on u
   vi.mocked(api).mockImplementation(async (path) =>
     path === "/groups"
       ? { supported: true, canSend: true, rooms: [room] }
-      : path.includes("/log")
-        ? { events: rows, cursor: rows.length, has_more: false }
-        : {
+      : {
+          state: {
             room,
             driver_status: {
               working: false,
@@ -1229,6 +1257,10 @@ it("follows the conversation end without moving readers above the bottom or on u
               ],
             },
           },
+          events: rows,
+          cursor: rows.length,
+          has_more: false,
+        },
   );
   await act(async () => root.render(view()));
   const panel = container.querySelector<HTMLElement>(".group-transcript")!;
@@ -1266,20 +1298,19 @@ it("keeps the next oldest page at the reader position when Load more is pressed"
   vi.mocked(api).mockImplementation(async (path) =>
     path === "/groups"
       ? { supported: true, canSend: true, rooms: [room] }
-      : path.includes("/log")
-        ? {
-            events: Array.from({ length: count }, (_, i) => ({
-              event_id: "page-" + i,
-              seq: i + 1,
-              kind: "message.user",
-              actor: { id: "one" },
-              payload: { text: "History " + i },
-              created_at: i + 1,
-            })),
-            cursor: count,
-            has_more: more,
-          }
-        : { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+      : {
+          state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+          events: Array.from({ length: count }, (_, i) => ({
+            event_id: "page-" + i,
+            seq: i + 1,
+            kind: "message.user",
+            actor: { id: "one" },
+            payload: { text: "History " + i },
+            created_at: i + 1,
+          })),
+          cursor: count,
+          has_more: more,
+        },
   );
   await act(async () => root.render(view()));
   const panel = container.querySelector<HTMLElement>(".group-transcript")!;
@@ -1293,4 +1324,78 @@ it("keeps the next oldest page at the reader position when Load more is pressed"
   await click("Load more messages");
   expect(panel.scrollTop).toBe(600);
   expect(container.textContent).toContain("History 3");
+});
+
+describe("GroupRoomView stream effect live guard", () => {
+  it("does not trigger a queued retry reload after unmount", async () => {
+    FakeEventSource.reset();
+    vi.stubGlobal("EventSource", FakeEventSource);
+    let resolveReload!: (value: unknown) => void;
+    let roomReads = 0;
+    const roomState = {
+      state: {
+        room: {
+          room_id: "room-1",
+          title: "Barn Crew",
+          members: [{ id: "ranch", handle: "ranch", name: "Ranch", kind: "bot" }],
+          created_by: "one",
+        },
+        driver: { state: "idle" },
+      },
+      events: [],
+      cursor: 1,
+      has_more: false,
+    };
+
+    vi.mocked(api).mockImplementation((path) => {
+      if (String(path).startsWith("/groups/room-1/log")) {
+        roomReads++;
+        if (roomReads === 1) return Promise.resolve(roomState) as never;
+        return new Promise((resolve) => {
+          resolveReload = resolve;
+        }) as never;
+      }
+      return Promise.resolve({}) as never;
+    });
+
+    const boot = {
+      user: { id: "one", name: "One", email: "one@example.test" },
+      household: [],
+      preferences: { theme: "system", presentation: "simple", startPage: "assistant" },
+      bots: [{ id: "ranch", name: "Ranch", shared: true, model: "m", activity: "idle" }],
+      capabilities: {
+        uploads: { supported: false },
+        generatedFiles: { supported: false },
+      },
+      connection: { connected: true },
+      csrfToken: "csrf",
+    } as unknown as Bootstrap;
+
+    const ui = mountRoot();
+    await ui.render(
+      createElement(GroupRoomView, {
+        roomId: "room-1",
+        bootstrap: boot,
+        canSend: true,
+        onChanged: vi.fn(),
+      }),
+    );
+    expect(roomReads).toBe(1);
+
+    // First GROUPS_EVENT starts reload #2 (in flight); second GROUPS_EVENT sets `again = true`.
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(GROUPS_EVENT));
+      window.dispatchEvent(new CustomEvent(GROUPS_EVENT));
+    });
+    expect(roomReads).toBe(2);
+
+    // Unmount before reload #2 settles; finally MUST NOT fire reload #3.
+    await act(async () => {
+      ui.root.unmount();
+    });
+    await act(async () => {
+      resolveReload(roomState);
+    });
+    expect(roomReads).toBe(2);
+  });
 });

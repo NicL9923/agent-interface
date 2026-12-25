@@ -11,6 +11,9 @@ import { installAuth } from "../src/server/auth.js";
 import { Store } from "../src/server/store.js";
 import { loadConfig } from "../src/server/config.js";
 import { installDiscoveryRoutes } from "../src/server/discovery.js";
+import { installRoutineRoutes } from "../src/server/routine-routes.js";
+import { Roster } from "../src/server/bot-access.js";
+import { excerpt } from "../src/shared/event-copy.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
 const apps: ReturnType<typeof Fastify>[] = [];
@@ -93,7 +96,15 @@ async function setup({ admin = false } = {}) {
     saveRoutine,
   });
   const experienceRequest = vi.spyOn(runtime, "experienceRequest");
-  await installDiscoveryRoutes(app, config, runtime, store, undefined, {
+  await installDiscoveryRoutes(app, runtime, store, undefined, {
+    canManageHousehold: () => admin,
+  });
+  installRoutineRoutes(app, {
+    config,
+    runtime,
+    store,
+    roster: new Roster(runtime),
+    requireCapability: async () => {},
     canManageHousehold: () => admin,
   });
   const headers = signIn(store, origin, "one", { email: "one@example.test", csrf: "csrf" });
@@ -492,4 +503,153 @@ it("lets only a household admin set the monthly background limit", async () => {
   });
   expect((await limit(admin, null)).statusCode).toBe(200);
   expect(admin.store.usage.backgroundLimit()).toBeNull();
+});
+
+it("searches routine previews in one query with bounded statements and matches fallback for names, previews, saved runs, and non-ASCII text", async () => {
+  const s = await setup();
+  const bots = Array.from({ length: 6 }, (_, i) =>
+    botFixture({ id: `bot-${i}`, name: `Bot ${i}` }),
+  );
+  const hiddenBot = botFixture({ id: "hidden-bot", name: "Hidden", shared: false, ownerId: "two" });
+  s.store.presentations.savePresentation("hidden-bot", { shared: false, ownerId: "two" });
+  s.runtime.listBots = async () => [...bots, hiddenBot];
+  s.runtime.searchTranscripts = async () => [];
+
+  const createdRoutines: { id: string; botId: string; name: string }[] = [];
+  const base = Date.UTC(2026, 11, 1, 9, 0, 0);
+  s.store.transaction(() => {
+    for (let i = 0; i < 18; i++) {
+      const botId = bots[i % bots.length]!.id;
+      const name = i === 0 ? "Morning Café" : i === 1 ? "Naïve Check" : `Routine ${i}`;
+      const routine = s.store.nativeRoutines.create(
+        { botId, name, kind: "cron", scheduleExpr: "0 9 * * *", prompt: "Check" },
+        base,
+      );
+      createdRoutines.push({ id: routine.id, botId, name });
+      const insert = s.store.db.prepare(
+        `INSERT INTO native_routine_runs(id,routine_id,bot_id,trigger,status,started_at,finished_at,output_text,delivered)
+         VALUES(?,?,?,'scheduled','completed',?,?,?,1)`,
+      );
+      for (let r = 0; r < 110; r++) {
+        const at = base + r * 60_000 + i * 100;
+        let text = `Regular report ${i}-${r}`;
+        if (i === 2 && r === 109) text = "Fresh Über summary with details";
+        if (i === 3 && r === 109) text = `${"filler ".repeat(40)}tailonlymarker`;
+        if (i === 4 && r === 2) text = "Archived savedrunmarker preview";
+        insert.run(`r-${i}-${r}`, routine.id, botId, at, at + 500, text);
+      }
+      if (i === 4) {
+        s.store.personalState.saveItem("one", {
+          kind: "routine",
+          botId,
+          routineId: routine.id,
+          resultId: "r-4-2",
+          title: "Saved run",
+        });
+      }
+    }
+    const hiddenRoutine = s.store.nativeRoutines.create(
+      {
+        botId: "hidden-bot",
+        name: "Secret Café",
+        kind: "cron",
+        scheduleExpr: "0 9 * * *",
+        prompt: "p",
+      },
+      base,
+    );
+    s.store.db
+      .prepare(
+        `INSERT INTO native_routine_runs(id,routine_id,bot_id,trigger,status,started_at,finished_at,output_text,delivered)
+         VALUES('hidden-run',?,'hidden-bot','scheduled','completed',?,?,'Secret Café output',1)`,
+      )
+      .run(hiddenRoutine.id, base + 999_999, base + 999_999);
+  });
+
+  // Wire the fallback routineResults to the same store so we can compare both paths directly.
+  s.runtime.routines = async () =>
+    createdRoutines.map((rt) => ({
+      id: rt.id,
+      botId: rt.botId,
+      name: rt.name,
+      schedule: "0 9 * * *",
+      prompt: "Check",
+      enabled: true,
+    }));
+  s.runtime.routineResults = async (_botId, routineId) => {
+    const rt = s.store.nativeRoutines.get(routineId)!;
+    return s.store.nativeRoutines.listRuns(routineId).map((run) => ({
+      id: run.id,
+      title: rt.name,
+      startedAt: new Date(run.startedAt).toISOString(),
+      finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
+      preview: run.outputHead ? excerpt(run.outputHead) : undefined,
+      previewOnly: false,
+    }));
+  };
+
+  const search = async (q: string) =>
+    (
+      await s.app.inject({ url: `/api/search?q=${encodeURIComponent(q)}`, headers: s.headers })
+    ).json();
+
+  const queries = ["zzz", "café", "NAÏVE", "über", "tailonlymarker", "savedrunmarker", "Routine 5"];
+  const fallbackResults = new Map<string, unknown>();
+  for (const q of queries) fallbackResults.set(q, (await search(q)).hits);
+
+  // Enable the single-query batch path and verify statement count and exact hit parity.
+  s.runtime.searchRoutineRuns = async (botIds, query) =>
+    s.store.nativeRoutines.listRunHeads(botIds, query).map((run) => ({
+      id: run.id,
+      routineId: run.routineId,
+      botId: run.botId,
+      routineName: run.routineName,
+      title: run.routineName,
+      preview: run.outputHead ? excerpt(run.outputHead) : undefined,
+      startedAt: new Date(run.startedAt).toISOString(),
+      finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
+    }));
+
+  let statements = 0;
+  const origPrepare = s.store.db.prepare.bind(s.store.db);
+  s.store.db.prepare = ((sql: string) => {
+    statements++;
+    return origPrepare(sql);
+  }) as typeof s.store.db.prepare;
+  try {
+    const miss = await search("zzz");
+    expect(miss.hits).toEqual([]);
+    expect(statements).toBeLessThan(100);
+  } finally {
+    s.store.db.prepare = origPrepare;
+  }
+
+  for (const q of queries) {
+    const batched = (await search(q)).hits;
+    expect(batched, `query "${q}"`).toEqual(fallbackResults.get(q));
+  }
+  expect((await search("café")).hits.length).toBeGreaterThan(0);
+  expect((await search("café")).hits.some((h: { botId: string }) => h.botId === "hidden-bot")).toBe(
+    false,
+  );
+  expect((await search("NAÏVE")).hits.length).toBeGreaterThan(0);
+  expect((await search("über")).hits.length).toBe(1);
+  expect((await search("tailonlymarker")).hits).toEqual([]);
+  expect(
+    (await search("savedrunmarker")).hits.map((h: { resultId: string }) => h.resultId),
+  ).toEqual(["r-4-2"]);
+
+  // If the batch path fails, search falls back to per-routine reads and preserves outage reporting.
+  s.runtime.searchRoutineRuns = async () => {
+    throw Error("batch unavailable");
+  };
+  s.runtime.routineResults = async (botId) => {
+    if (botId === "bot-1") throw Error("bot-1 offline");
+    return [];
+  };
+  const degraded = await search("zzz");
+  expect(degraded).toMatchObject({
+    routinesUnavailable: true,
+    unavailableBots: ["bot-1"],
+  });
 });

@@ -1,3 +1,5 @@
+import ActivityKit
+import os
 import SwiftUI
 import WidgetKit
 import XCTest
@@ -108,14 +110,13 @@ import XCTest
     XCTAssertFalse(WidgetSnapshotStore.write(nil, to: url))
   }
   private func bootstrap(connected: Bool = true) throws -> Bootstrap {
-    try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":["garden"],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting",
-                "avatar":{"mode":"geometric","color":"#FF9800"},"lastMessage":{"text":"Milk is low","at":"2026-10-16T12:00:00Z"}},
-               {"id":"garden","name":"Garden","model":"m","shared":false,"activity":"idle","avatar":{"mode":"portrait"}}],
-       "capabilities":{},"connection":{"connected":\(connected)}}
-      """.utf8))
+    func avatar(_ json: String) throws -> AvatarConfig { try JSONDecoder().decode(AvatarConfig.self, from: Data(json.utf8)) }
+    let milk = LastMessage(text: "Milk is low", at: "2026-10-16T12:00:00Z")
+    var kitchen = fixtureBot("kitchen", activity: .waiting, lastMessage: milk)
+    kitchen.avatar = try avatar(##"{"mode":"geometric","color":"#FF9800"}"##)
+    var garden = fixtureBot("garden", shared: false)
+    garden.avatar = try avatar(#"{"mode":"portrait"}"#)
+    return try minimalBootstrap(bots: [kitchen, garden], connected: connected) { $0.preferences.favorites = ["garden"] }
   }
   func testAppWritesSnapshotForTheAccountAndRemovesItOnSignOut() async throws {
     let url = temporarySnapshotURL()
@@ -261,17 +262,10 @@ import XCTest
     XCTAssertTrue(assistant?.needsAttention == true)
   }
 
-  private final class RecordedIndex: SpotlightIndexing {
-    var calls: [String] = []
-    func index(_ records: [SpotlightRecord]) { calls.append("index " + records.map(\.id).joined(separator: ",")) }
-    func delete(ids: [String]) { calls.append("delete " + ids.joined(separator: ",")) }
-    func deleteAll() { calls.append("deleteAll") }
-  }
-  /// Round 3, findings 1 and 3: a roster from the server's cache can be stale either way, so an assistant it
-  /// leaves out stays on the widgets, in Spotlight and Siri and among the notification pictures. Round 2 pruned
-  /// them and kept the snapshot's age, so an older background read could put the assistant back. A connected
-  /// roster prunes them with a new snapshot, whose age a background read that began earlier never overwrites
-  /// (`testAReadThatFinishesAfterANewerSnapshotLeavesItAlone`).
+  /// A roster from the server's cache can be stale either way, so an assistant it leaves out stays on the
+  /// widgets, in Spotlight and Siri and among the notification pictures, and the snapshot keeps its age. A
+  /// connected roster prunes them with a new snapshot, whose age a background read that began earlier never
+  /// overwrites (`testAReadThatFinishesAfterANewerSnapshotLeavesItAlone`).
   func testACachedRosterLeavesTheSystemSurfacesWholeAndAConnectedOnePrunesThem() throws {
     let url = temporarySnapshotURL()
     let store = AppStore()
@@ -279,7 +273,7 @@ import XCTest
     let suite = "spotlight-test-" + UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
     addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
-    let index = RecordedIndex()
+    let index = RecordingSpotlight()
     store.spotlight = AssistantSpotlight(index: index, defaults: defaults)
     let root = url.deletingLastPathComponent().appendingPathComponent("senders", isDirectory: true)
     var avatars = SenderAvatars(root: root) { avatar, _ in Data((avatar.color ?? "").utf8) }
@@ -295,7 +289,7 @@ import XCTest
     var down = try bootstrap(connected: false)
     down.bots = down.bots.filter { $0.id == "garden" }
     down.bots[0].activity = .disconnected
-    index.calls = []
+    index.clear()
     store.bootstrap = down
     XCTAssertEqual(WidgetSnapshotStore.read(from: url), written.marking(unchecked: nil),
       "The widgets keep Kitchen, with the snapshot's real age, and say neither was checked")
@@ -321,6 +315,102 @@ import XCTest
     XCTAssertNotNil(UUID(uuidString: one))
     XCTAssertEqual(LiveActivityController.deviceId(for: first), one)
     XCTAssertNotEqual(LiveActivityController.deviceId(for: second), one)
+  }
+
+  @MainActor private final class FakeLiveActivity: LiveActivityHandle {
+    let id: String
+    let scope: String
+    var isLive = true
+    var pushTokenData: Data?
+    var updates: [AssistantActivityState] = []
+    var ended = false
+
+    init(id: String = "act-1", scope: String, token: Data? = Data([0xaa, 0xbb])) {
+      self.id = id
+      self.scope = scope
+      self.pushTokenData = token
+    }
+
+    func update(content: ActivityContent<AssistantActivityState>) async {
+      updates.append(content.state)
+    }
+
+    func end(content: ActivityContent<AssistantActivityState>?, dismissalPolicy: ActivityUIDismissalPolicy) async {
+      ended = true
+      isLive = false
+    }
+  }
+
+  func testLiveActivityUpdatesOnlyOnRosterActivityChangeAndDeduplicatesTokenRegistration() async throws {
+    let statusJSON = OSAllocatedUnfairLock(initialState: """
+      {"available":true,"state":{"title":"Kitchen working","activeCount":1,"attentionCount":0,"updatedAt":1760000000,
+       "rows":[{"botId":"kitchen","name":"Kitchen","phase":"working","status":"Working"}]}}
+      """)
+    let server = FakeServer { request in
+      if request.httpMethod == "PUT" { return .init(body: "{}") }
+      return .init(body: statusJSON.withLock { $0 })
+    }
+    defer { FakeExchange.remove(host: server.origin.host!) }
+
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = server.api(token: "tok")
+    let boot = try bootstrap()
+    store.bootstrap = boot
+    let scope = try XCTUnwrap(store.scope)
+    defer { store.suspend() }
+
+    let activity = FakeLiveActivity(id: "act-1", scope: scope, token: Data([0x01, 0x02]))
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
+    let controller = LiveActivityController()
+    controller.store = store
+    controller.now = { clock }
+    controller.systemAllowedOverride = true
+    controller.liveActivities = { [activity] }
+    var bgStarted = 0, bgEnded = 0
+    controller.beginBackgroundTask = { _, _ in bgStarted += 1; return UIBackgroundTaskIdentifier(rawValue: 42) }
+    controller.endBackgroundTask = { _ in bgEnded += 1 }
+
+    // Showing twice with one unchanged token registers only once.
+    let activeState = AssistantActivityState(
+      title: "Kitchen working", activeCount: 1, attentionCount: 0, updatedAt: 1_800_000_000,
+      rows: [row("kitchen", .working)]
+    )
+    await controller.show(activeState, scope: scope)
+    await controller.show(activeState, scope: scope)
+    let puts = { server.requests.filter { $0.httpMethod == "PUT" && $0.url?.path == "/api/native/live-activity" }.count }
+    let gets = { server.requests.filter { $0.httpMethod == "GET" && $0.url?.path == "/api/native/live-activity" }.count }
+    XCTAssertEqual(puts(), 1, "Unchanged activity ID and push token must not PUT twice")
+
+    // Running activity with an unchanged roster across a simulated minute sends no GET requests.
+    controller.rosterDidUpdate(boot.bots, scope: scope)
+    for _ in 0..<4 {
+      clock = clock.addingTimeInterval(15)
+      controller.rosterDidUpdate(boot.bots, scope: scope)
+    }
+    await controller.waitForScheduledUpdates()
+    XCTAssertEqual(gets(), 0, "Unchanged roster over a simulated minute must not poll /native/live-activity")
+
+    // Changing an assistant's activity triggers one status read.
+    var changed = boot
+    changed.bots[0].activity = .working
+    controller.rosterDidUpdate(changed.bots, scope: scope)
+    await controller.waitForScheduledUpdates()
+    XCTAssertEqual(gets(), 1, "An activity change must trigger one /native/live-activity read")
+
+    // Leaving for background runs one status read inside a background task and ends when activeCount hits zero.
+    statusJSON.withLock {
+      $0 = """
+      {"available":true,"state":{"title":"All done","activeCount":0,"attentionCount":0,"updatedAt":1760000100,"rows":[]}}
+      """
+    }
+    store.suspend(forBackground: true)
+    controller.background()
+    await controller.waitForScheduledUpdates()
+    XCTAssertEqual(gets(), 2)
+    XCTAssertEqual(bgStarted, 1)
+    XCTAssertEqual(bgEnded, 1)
+    XCTAssertTrue(activity.ended, "Reaching activeCount == 0 must end the activity")
   }
 
   func testUpdateOfferComparesBuildsAndRequiresHTTPS() {
@@ -350,6 +440,54 @@ import XCTest
       XCTAssertNil(DeepLink.relativePath(for: URL(string: rejected)!), rejected)
     }
   }
+
+  func testNotificationDestinationParsesAllSupportedURLFormsAndResetsPendingListenOnToday() async throws {
+    let origin = URL(string: "https://app.example.test")!
+    let table: [(String, NotificationController.Destination?)] = [
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.home)), .home),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.today)), .today),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.search)), .search),
+      ("/?view=find", .search),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.saved)), .saved),
+      ("/?view=search&tab=saved", .saved),
+      ("/?view=search&tab=automations", .automations),
+      ("/?view=outputs", .outputs),
+      ("/?view=lists", .lists),
+      ("/?view=accounts", .accounts),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.group("room-1"))), .group("room-1")),
+      ("/?view=group&room=family", .group("family")),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.bot("a b&c"))), .chat(botId: "a b&c", routineId: nil, listen: false)),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.bot("kitchen", listen: true))), .chat(botId: "kitchen", routineId: nil, listen: true)),
+      (try XCTUnwrap(DeepLink.relativePath(for: DeepLink.routine(botId: "kitchen", routineId: "morning"))), .chat(botId: "kitchen", routineId: "morning", listen: false)),
+      // Rejected forms: wrong origin, protocol-relative, non-root path, unknown view, empty IDs.
+      ("https://other.example.test/?view=today", nil),
+      ("http://app.example.test/?bot=kitchen", nil),
+      ("//other.example.test/?bot=kitchen", nil),
+      ("/api/files/1?bot=kitchen", nil),
+      ("/?view=settings", nil),
+      ("/?group=", nil),
+      ("/?view=group&room=", nil),
+      ("/?bot=", nil),
+    ]
+    for (path, expected) in table {
+      XCTAssertEqual(NotificationController.destination(for: path, origin: origin), expected, path)
+    }
+
+    // Navigating to Today resets pendingListen just like every other destination branch.
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = APIClient(baseURL: origin)
+    store.bootstrap = try bootstrap()
+    defer { store.suspend() }
+    let controller = NotificationController()
+    controller.store = store
+    controller.pendingListen = true
+    controller.pendingURL = "/?view=today"
+    await controller.openPendingConversation()
+    XCTAssertNotNil(store.todayRequest)
+    XCTAssertFalse(controller.pendingListen)
+    XCTAssertNil(controller.pendingURL)
+  }
   /// iOS ends the app when a feature asks for a device permission without a purpose string, and
   /// the simulator hides the camera, so only this check catches a missing one.
   func testEveryRequestedDevicePermissionHasAPurposeString() {
@@ -361,5 +499,15 @@ import XCTest
       let purpose = Bundle.main.object(forInfoDictionaryKey: key) as? String
       XCTAssertFalse(purpose?.isEmpty ?? true, key)
     }
+  }
+
+  func testAPushedActivityEndsBesideTheAppsOwnOrForAnotherAccount() {
+    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: [(id: "local", scope: "one")]))
+    XCTAssertFalse(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: []), "The first activity is kept")
+    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: "two", among: []), "A start that arrived after sign-out goes")
+    XCTAssertTrue(LiveActivityController.shouldEnd(scope: "one", signedIn: nil, among: []),
+      "Nobody signed in here, as after an offline sign-out")
+    XCTAssertFalse(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: [(id: "old", scope: "two")]),
+      "Another account's leftover is ended by the foreground check, not by keeping this one out")
   }
 }

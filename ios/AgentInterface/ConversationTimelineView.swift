@@ -3,13 +3,16 @@ import SwiftUI
 // Transcript scrolling, history paging, message rows, tool activity, and reply watch for `ConversationView`.
 extension ConversationView {
   var pendingCardIDs: [String] {
-    (store.conversation?.attention?.map { "attention-" + $0.id } ?? [])
-      + (store.conversation?.confirmations?.map { "confirmation-" + $0.id } ?? [])
+    store.attention.map { "attention-" + $0.id }
+      + store.confirmations.map { "confirmation-" + $0.id }
   }
 
   var transcript: some View {
-    ScrollViewReader { proxy in
-      transcriptWithNavigation(proxy)
+    let anchored = anchoredMessage
+    let openRoom = openAnchorRoom(for: anchored)
+    let room = anchorRoom(for: anchored, openRoom: openRoom)
+    return ScrollViewReader { proxy in
+      transcriptWithNavigation(proxy, anchored: anchored, anchorRoom: room)
         .onChange(of: store.outgoing?.id) { _, id in
           guard let id, scroll.attachSentAnchor(requestId: id) else { return }
           anchorTop = nil
@@ -18,10 +21,10 @@ extension ConversationView {
           sentAnchorMessage = nil
           scrollToAnchor(proxy)
         }
-        .onChange(of: openAnchorRoom) { _, room in
+        .onChange(of: openRoom) { _, room in
           if room == 0, anchorTop != nil, let message = anchoredMessage { anchorFilled = message }
         }
-        .onChange(of: anchorRoom) { old, room in
+        .onChange(of: room) { old, room in
           // The room below the sent message exists only after a layout pass, and grows again if the
           // keyboard dismisses; keep a held sent message at the top whenever room expands. Once the
           // reader drags away, the room stays but nothing scrolls back to it.
@@ -72,9 +75,9 @@ extension ConversationView {
     }
   }
 
-  func transcriptWithNavigation(_ proxy: ScrollViewProxy) -> some View {
-    transcriptScroll(proxy)
-      .onChange(of: store.conversation?.botId, initial: true) { _, id in
+  func transcriptWithNavigation(_ proxy: ScrollViewProxy, anchored: String?, anchorRoom: CGFloat) -> some View {
+    transcriptScroll(proxy, anchored: anchored, anchorRoom: anchorRoom)
+      .onChange(of: store.conversationBotId, initial: true) { _, id in
         guard let id, id != bookkeeping.openedBot else { return }
         // Like the web, a chat always opens at its latest message, unless search opened it at one.
         bookkeeping.open(id)
@@ -88,7 +91,7 @@ extension ConversationView {
         highlighted = nil
         sentAnchorText = nil; sentAnchorMessage = nil; anchorTop = nil; anchorFilled = nil
         if store.focusedMessage?.botId == id { showFocus(proxy) }
-        else if let request = store.conversation?.attention?.first, request.kind == "clarify" {
+        else if let request = store.attention.first, request.kind == "clarify" {
           scroll.beginOpeningCard(target: "attention-" + request.id)
           placeOpeningCard(proxy)
         }
@@ -99,18 +102,18 @@ extension ConversationView {
           settleAtLatest(proxy, restart: true)
         }
       }
-      // An uncached chat swaps `.id(store.conversation != nil)` from `false` to `true` when its
+      // An uncached chat swaps `.id(store.hasConversation)` from `false` to `true` when its
       // first page arrives, creating a fresh ScrollView while the outer viewport height stays unchanged.
-      .onChange(of: store.conversation != nil) { _, loaded in
+      .onChange(of: store.hasConversation) { _, loaded in
         // Either way the new ScrollView starts idle, and never says so.
         bookkeeping.scrollViewReplaced()
         guard loaded, scroll.mode.isFollowing, store.focusedMessage?.botId != bot.id,
-          store.conversation?.attention?.first?.kind != "clarify"
+          store.attention.first?.kind != "clarify"
         else { return }
         settleAtLatest(proxy, restart: false)
       }
       .onChange(of: store.focusedMessage, initial: true) { _, _ in showFocus(proxy) }
-      .onChange(of: store.transcript?.messages.count) { _, _ in if store.focusedMessage != nil { showFocus(proxy) } }
+      .onChange(of: store.transcriptMessageCount) { _, _ in if store.focusedMessage != nil { showFocus(proxy) } }
       .onChange(of: store.attentionScrollRequest) { _, request in if request != nil { showAttention(proxy) } }
       .onChange(of: store.keyboardCommand) { _, command in
         if command?.kind == .jumpLatest, store.viewingBotId == bot.id { jumpToLatest(proxy) }
@@ -122,7 +125,7 @@ extension ConversationView {
       }
   }
 
-  func transcriptScroll(_ proxy: ScrollViewProxy) -> some View {
+  func transcriptScroll(_ proxy: ScrollViewProxy, anchored: String?, anchorRoom: CGFloat) -> some View {
     sentAnchorRelay.box.onTop = { id, top in
       guard id == anchoredMessage, abs((anchorTop ?? -.infinity) - top) > 0.5 else { return }
       anchorTop = top
@@ -139,11 +142,10 @@ extension ConversationView {
       if scroll.mode.openingCardTarget != nil { scroll.startReading() }
       scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
     }
-    let runsRequest = routineRunsRequest
     return ScrollView {
       // LazyVStack virtualizes off-screen turns so tapping a cached chat only builds and measures
       // the bottom turns visible on Frame 0 and never stalls scrolling after opening.
-      transcriptRows(proxy).padding(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16)).coordinateSpace(name: OpeningCardMetrics.contentSpace)
+      transcriptRows(proxy, anchorRoom: anchorRoom).padding(EdgeInsets(top: 16, leading: 16, bottom: 6, trailing: 16)).coordinateSpace(name: OpeningCardMetrics.contentSpace)
         .frame(maxWidth: 752, alignment: .leading).frame(maxWidth: .infinity)
         .disclosureGroupStyle(TranscriptDisclosureStyle())
         .environment(\.transcriptConnected, store.connected)
@@ -151,13 +153,13 @@ extension ConversationView {
         .environment(\.transcriptUserId, store.bootstrap?.user.id)
         .environment(\.transcriptSharedChat, bot.othersCanWrite)
         .environment(\.transcriptOwnRows, store.ownRows)
-        .environment(\.transcriptHasSession, store.conversation?.sessionId != nil)
+        .environment(\.transcriptHasSession, store.conversationSessionId != nil)
         .environment(\.transcriptActionsRelay, actionsRelay)
         .environment(\.openReplyFile, actionsRelay.openReplyFile)
         .environment(\.foundMessage, findTarget ?? highlighted)
         .environment(\.chatBubbles, chatPreferences.chatStyleChoice == .bubbles)
         .environment(\.ownBubbleFill, ownBubbleFill)
-        .environment(\.sentAnchor, anchoredMessage)
+        .environment(\.sentAnchor, anchored)
         .environment(\.sentAnchorRelay, sentAnchorRelay)
         // Snapped to half points, so a settling deceleration does not call back for sub-pixel drift.
         // Place the "latest" target outside the outer padding so scrolling to it lands at remaining == 0
@@ -169,11 +171,11 @@ extension ConversationView {
     }
     // Separate the loading placeholder from the loaded transcript so an uncached chat gets a fresh
     // `.initialOffset` at the bottom the moment its first page arrives, without flashing the top.
-    .id(store.conversation != nil)
+    .id(store.hasConversation)
     .transcriptInitialBottomAnchor()
     .scrollPosition(id: $visibleMessage, anchor: .top)
     .coordinateSpace(name: "transcript")
-    .task(id: runsRequest) { await routineRuns.poll(store, request: runsRequest) }
+    .background { RoutineRunsPoller(botId: bot.id, feed: routineRuns) }
     .onGeometryChange(for: CGFloat.self) {
       // The whole frame, under the message box too: the transcript's end includes room for the box.
       $0.size.height
@@ -238,27 +240,29 @@ extension ConversationView {
     .accessibilityIdentifier("conversationTranscript")
   }
 
-  func transcriptRows(_ proxy: ScrollViewProxy) -> some View {
+  func transcriptRows(_ proxy: ScrollViewProxy, anchorRoom: CGFloat) -> some View {
     LazyVStack(alignment: .leading, spacing: 18) {
-      if (store.conversation?.earlier ?? 0) > 0 { earlierButton(proxy) }
+      if store.earlierCount > 0 { earlierButton(proxy) }
       // The transcript includes a message still on its way.
-      if store.conversation != nil && (store.conversation?.earlier ?? 0) == 0 && store.transcript?.messages.isEmpty == false {
+      if store.hasConversation && store.earlierCount == 0 && !store.transcriptIsEmpty {
         Text("This is the start of your conversation with \(bot.name).").font(.caption).foregroundStyle(Palette.muted).frame(maxWidth: .infinity)
       }
       emptyState
-      TranscriptTurns(turns: store.turns, advanced: advanced, delivery: store.outgoing,
-        liveTurn: store.activity.active ? store.turns.last?.id : nil, runSlots: runSlots, botId: bot.id,
-        replyFiles: store.replyFiles, revisions: store.draftRevisions, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor)
+      TranscriptTurnsHost(
+        botId: bot.id, advanced: advanced, inspectedToolCall: inspectedToolCall, unreadAnchor: unreadAnchor,
+        routineRuns: routineRuns, runPlacement: runPlacement)
       // The row says what the assistant is doing. A lost connection is the notice's news, not the assistant's.
-      if store.activityRowShown { liveActivity(proxy) }
+      if store.activityRowShown {
+        LiveActivityRow(bot: bot, advanced: advanced, inspect: { inspectToolCall($0, proxy: proxy) }, focusComposer: { composerFocused = true })
+      }
       // A request or confirmation this device just settled keeps its line a moment after the runtime stops listing it.
       let listedRequests = Set(
-        (store.conversation?.attention ?? []).map(\.id)
-          + (store.conversation?.confirmations ?? []).map { "confirm:\($0.id)" }
+        store.attention.map(\.id)
+          + store.confirmations.map { "confirm:\($0.id)" }
       )
       ForEach(SettledRequests.shared.lingering(botId: bot.id, listed: listedRequests)) { SettledReceiptRow(text: $0.text) }
       // Questions and secure requests come before approvals, as on the web.
-      ForEach(store.conversation?.attention ?? []) { request in
+      ForEach(store.attention) { request in
         let target = "attention-" + request.id
         AttentionView(request: request, botId: bot.id, interacted: {
           scroll.cardInteracted(atEnd: scroll.atEnd)
@@ -268,11 +272,11 @@ extension ConversationView {
         }).id(target)
           .onGeometryChange(for: OpeningCardMetrics?.self) { OpeningCardMetrics($0) } action: { openingCardMoved($0, target, proxy) }
       }
-      ForEach(store.conversation?.confirmations ?? []) { item in
+      ForEach(store.confirmations) { item in
         let target = "confirmation-" + item.id
         ActionConfirmationCardView(
           confirmation: item,
-          pending: { store.conversation?.confirmations?.contains(item) == true },
+          pending: { store.confirmations.contains(item) },
           disabled: !store.connected,
           onDone: { Task { await store.refreshConversation() } }
         )
@@ -304,13 +308,13 @@ extension ConversationView {
         scroll.earlierEdgeVisible = $0
         if !$0 && viewportHeight > 0 && bookkeeping.content.height > 0
           && bookkeeping.endPosition(viewport: viewportHeight) == .atEnd
-          && scroll.mode.isFollowing && store.conversation != nil
+          && scroll.mode.isFollowing && store.hasConversation
         {
           scroll.placed = true
         }
       }
       .onDisappear { scroll.earlierEdgeVisible = false }
-      .task(id: "\(store.conversation?.earlier ?? 0):\(scroll.earlierEdgeVisible):\(scroll.placed):\(scroll.mode.isFollowing):\(scroll.anchoringEarlier)") {
+      .task(id: "\(store.earlierCount):\(scroll.earlierEdgeVisible):\(scroll.placed):\(scroll.mode.isFollowing):\(scroll.anchoringEarlier)") {
         // A failed page waits for the button, as on the web, instead of retrying on every scroll.
         // Auto-paging runs only once the reader has scrolled away from the bottom (`!following`),
         // never while opening at the latest message or while anchoring the previous page.
@@ -320,7 +324,7 @@ extension ConversationView {
   }
 
   @ViewBuilder var emptyState: some View {
-    if store.conversation == nil {
+    if !store.hasConversation {
       if store.offlineSavedAt != nil {
         ContentUnavailableView("No saved messages", systemImage: "wifi.slash",
           description: Text(store.draftReady ? "Reconnect to load this assistant's conversation. You can keep writing a draft." : "Reconnect to load this assistant's conversation and saved draft."))
@@ -333,7 +337,7 @@ extension ConversationView {
         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 36)
           .accessibilityElement(children: .combine).accessibilityIdentifier("conversationNotLoaded")
       } else { ProgressView("Opening your conversation…").frame(maxWidth: .infinity).padding(40) }
-    } else if store.transcript?.messages.isEmpty == true && [.idle, .done].contains(store.activity) {
+    } else if store.transcriptIsEmpty && [.idle, .done].contains(store.activity) {
       let description = bot.description.flatMap { $0.isEmpty ? nil : $0 } ?? "Tap an example or type your own."
       VStack(spacing: 14) {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 112, name: bot.name, forceReducedMotion: true)
@@ -358,7 +362,7 @@ extension ConversationView {
 
   /// The pill appears once the reader has left the latest message, except over an attention card.
   var showJumpButton: Bool {
-    !scroll.mode.isFollowing && !scroll.atEnd && scroll.mode.attentionTarget == nil && store.conversation != nil
+    !scroll.mode.isFollowing && !scroll.atEnd && scroll.mode.attentionTarget == nil && store.hasConversation
   }
 
   /// Everything that floats over the transcript's end, in one stack above the message box so none
@@ -368,7 +372,7 @@ extension ConversationView {
     let jump = showJumpButton
     let toast = runUndo.current
     return VStack(alignment: .trailing, spacing: 0) {
-      computerPeek
+      ComputerPeekOverlay(botName: bot.name, dismissedTurn: $peekDismissedTurn)
       if jump { jumpButton(proxy).frame(maxWidth: .infinity) }
       if let toast {
         TranscriptUndoToast(toast: toast, queue: $runUndo) { change in
@@ -382,7 +386,6 @@ extension ConversationView {
     .padding(.bottom, composerHeight)
     .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: jump)
     .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: toast)
-    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: computerPeekPresence)
   }
 
   func jumpButton(_ proxy: ScrollViewProxy) -> some View {
@@ -898,7 +901,7 @@ struct AgentExchangeView: View {
           .font(.subheadline.weight(.semibold)).buttonStyle(.bordered).tint(Palette.accent)
           .accessibilityIdentifier("openExchangeChat.\(partner.id)")
       }
-      if let time = message.createdAt { Text(When.format(time)).font(.caption).foregroundStyle(Palette.muted) }
+      if let time = message.createdAt { WhenText(value: time).font(.caption).foregroundStyle(Palette.muted) }
     }.padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
       .overlay(alignment: .leading) { Rectangle().fill(Palette.line).frame(width: 2) }
   }
@@ -1107,16 +1110,17 @@ struct AgentHandoff {
     message.toolCall.map { isBotHandoffTool($0.name) } ?? false
   }
   /// The tool call can share a saved row with a normal reply. Its narration stays in chat.
-  static func exchangeMessage(_ message: Message) -> Message? {
+  static func exchangeMessage(_ message: Message, origin: MessageOrigin?) -> Message? {
     let narration = message.role == "assistant" && (!message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(message.files?.isEmpty ?? true))
     let handoff = isHandoffCall(message)
-    if message.isAgentExchange && !handoff {
+    let isExchange = message.isAgentExchange(origin: origin)
+    if isExchange && !handoff {
       if message.toolCall != nil && !narration { return nil }
       var reply = message
       reply.toolCall = nil
       return reply
     }
-    if message.isAgentExchange && !narration { return message }
+    if isExchange && !narration { return message }
     guard handoff else { return nil }
     var exchange = message
     exchange.id = "agent-call:" + message.id
@@ -1126,25 +1130,42 @@ struct AgentHandoff {
     exchange.origin = MessageOrigin(kind: "agent", visibility: "activity")
     return exchange
   }
-  static func displayMessages(_ messages: [Message]) -> [Message] {
-    messages.flatMap { message in
-      let exchange = exchangeMessage(message)
+  static func exchangeMessage(_ message: Message) -> Message? {
+    exchangeMessage(message, origin: message.presentationOrigin)
+  }
+  static func displayMessages(_ messages: [Message], origins: [MessageOrigin?]) -> [(message: Message, origin: MessageOrigin?)] {
+    var result: [(Message, MessageOrigin?)] = []
+    result.reserveCapacity(messages.count)
+    for (index, message) in messages.enumerated() {
+      let origin = origins[index]
+      let exchange = exchangeMessage(message, origin: origin)
       if let exchange, exchange.id != message.id {
         var narration = message
         narration.toolCall = nil
-        return [narration, exchange]
+        result.append((narration, origin))
+        result.append((exchange, exchange.origin))
+        continue
       }
-      if message.isAgentExchange, let call = message.toolCall, !isBotHandoffTool(call.name), var work = workMessage(message) {
+      if message.isAgentExchange(origin: origin), let call = message.toolCall, !isBotHandoffTool(call.name), var work = workMessage(message, origin: origin) {
         work.id = "agent-tool:" + message.id
-        return exchange.map { [$0, work] } ?? [work]
+        if let exchange { result.append((exchange, origin)) }
+        result.append((work, work.presentationOrigin))
+        continue
       }
-      if let exchange { return [exchange] }
-      return [message]
+      if let exchange {
+        result.append((exchange, exchange.origin ?? origin))
+      } else {
+        result.append((message, origin))
+      }
     }
+    return result
+  }
+  static func displayMessages(_ messages: [Message]) -> [Message] {
+    displayMessages(messages, origins: messages.map(\.presentationOrigin)).map(\.message)
   }
   /// Tools called while replying to a bot stay in the ordinary work fold.
-  static func workMessage(_ message: Message) -> Message? {
-    if message.isAgentExchange, let call = message.toolCall, !isBotHandoffTool(call.name) {
+  static func workMessage(_ message: Message, origin: MessageOrigin?) -> Message? {
+    if message.isAgentExchange(origin: origin), let call = message.toolCall, !isBotHandoffTool(call.name) {
       var work = message
       work.role = "tool"
       work.text = ""
@@ -1152,7 +1173,10 @@ struct AgentHandoff {
       work.files = nil
       return work
     }
-    return exchangeMessage(message) == nil ? message : nil
+    return exchangeMessage(message, origin: origin) == nil ? message : nil
+  }
+  static func workMessage(_ message: Message) -> Message? {
+    workMessage(message, origin: message.presentationOrigin)
   }
   var incoming: (name: String, body: String)?
   var target = "another assistant"

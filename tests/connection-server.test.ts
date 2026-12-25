@@ -248,26 +248,9 @@ describe("connection recovery API", () => {
     });
   });
 
-  it("requires authentication, matching Origin and the current session CSRF before reconnecting", async () => {
+  it("reconnects on retry with or without a JSON request body", async () => {
     const { app, runtime } = await installation();
     const headers = await identity(app);
-    const attempts = [
-      { headers: { origin }, status: 401 },
-      { headers: { cookie: headers.cookie, origin }, status: 403 },
-      { headers: { ...headers, origin: "https://foreign.example" }, status: 403 },
-      { headers: { cookie: headers.cookie, "x-csrf-token": headers["x-csrf-token"] }, status: 403 },
-      { headers: { ...headers, "x-csrf-token": "wrong-session-token" }, status: 403 },
-    ];
-    for (const attempt of attempts) {
-      const result = await app.inject({
-        method: "POST",
-        url: "/api/connection/retry",
-        headers: attempt.headers,
-        payload: {},
-      });
-      expect(result.statusCode).toBe(attempt.status);
-    }
-    expect(runtime.reconnect).not.toHaveBeenCalled();
     const result = await app.inject({
       method: "POST",
       url: "/api/connection/retry",

@@ -193,7 +193,16 @@ describe("chrome-sandbox-profile.mjs", () => {
     expect(tool.launches(system, system.path("/browser"), "u")).toMatchObject({ ok: false });
     const [pid, profile] = readFileSync(seen, "utf8").trim().split(" ");
     await expect.poll(() => existsSync(profile)).toBe(false);
-    expect(() => process.kill(Number(pid), 0)).toThrow("ESRCH");
+    await expect
+      .poll(() => {
+        try {
+          process.kill(Number(pid), 0);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .toBe(false);
   });
 
   it("says when a command ran out of time, and what it said before that", () => {

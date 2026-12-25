@@ -81,6 +81,21 @@ export interface NativeRoutinesService {
   setRoutineEnabled: (botId: string, routineId: string, enabled: boolean) => Promise<void>;
   stopRoutineRun: (botId: string, routineId: string) => Promise<boolean>;
   routineResults: (botId: string, routineId: string, sinceMs?: number) => Promise<RoutineResult[]>;
+  searchRoutineRuns: (
+    botIds: readonly string[],
+    query: string,
+  ) => Promise<
+    {
+      id: string;
+      routineId: string;
+      botId: string;
+      routineName: string;
+      title: string;
+      preview?: string;
+      startedAt: string;
+      finishedAt?: string;
+    }[]
+  >;
   routineOutput: (botId: string, routineId: string, resultId: string) => Promise<RoutineOutput>;
   runNow: (routineId: string) => Promise<NativeRoutineRun | undefined>;
   startTrial: (routineId: string, trial: NativeTrial) => void;
@@ -555,10 +570,23 @@ export function createNativeRoutinesService({
           nextRunAt:
             existing.nextRunAt !== null ? new Date(existing.nextRunAt).toISOString() : undefined,
         }),
-        preview: run.outputText ? excerpt(run.outputText) : undefined,
+        preview: run.outputHead ? excerpt(run.outputHead) : undefined,
         previewOnly: false,
         ...failedRoomsOf(run.id),
         error: run.error ?? undefined,
+      }));
+    },
+
+    async searchRoutineRuns(botIds, query) {
+      return store.nativeRoutines.listRunHeads(botIds, query).map((run) => ({
+        id: run.id,
+        routineId: run.routineId,
+        botId: run.botId,
+        routineName: run.routineName,
+        title: run.routineName,
+        preview: run.outputHead ? excerpt(run.outputHead) : undefined,
+        startedAt: new Date(run.startedAt).toISOString(),
+        finishedAt: run.finishedAt ? new Date(run.finishedAt).toISOString() : undefined,
       }));
     },
 

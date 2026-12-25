@@ -130,8 +130,8 @@ extension BotSettingsView {
           }
         }
     } header: { settingsHeader("Instructions") } footer: {
-      if let limit = SettingsLimits.message("Instructions are", count: form.instructions.count, limit: SettingsLimits.instructions) {
-        Text(limit).foregroundStyle(form.instructions.count > SettingsLimits.instructions ? Palette.danger : Palette.muted)
+      if let limit = SettingsLimits.message("Instructions are", count: form.instructions.utf16.count, limit: SettingsLimits.instructions) {
+        Text(limit).foregroundStyle(!Utf16Limit.fits(form.instructions, SettingsLimits.instructions) ? Palette.danger : Palette.muted)
           .accessibilityIdentifier("instructionsLimit")
       }
     }

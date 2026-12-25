@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   assertCredentialConfiguration,
   assertCredentialPolicy,
-  type CredentialUse,
 } from "../src/server/credential-policy.js";
 import { Store, schemaVersion } from "../src/server/store.js";
 import { Conflict, InvalidInput, NotFound } from "../src/shared/errors.js";
@@ -64,8 +63,6 @@ function expectRefusal(
 }
 
 describe("credential ownership policy", () => {
-  const configure = { kind: "configure" } as const;
-
   it("requires a supported credential kind", () => {
     expectRefusal(
       () => assertCredentialConfiguration({ ...subscription, kind: "oauth" as never }),
@@ -92,7 +89,7 @@ describe("credential ownership policy", () => {
       "Set an owner for this subscription credential.",
     );
     expectRefusal(
-      () => assertCredentialPolicy(personalBot, { ...subscription, ownerId: "  " }, configure),
+      () => assertCredentialPolicy(personalBot, { ...subscription, ownerId: "  " }),
       InvalidInput,
       "Set an owner for this subscription credential.",
     );
@@ -118,16 +115,16 @@ describe("credential ownership policy", () => {
   });
 
   it("allows a subscription on a matching personal bot, including a login without a stored Unix account", () => {
-    expect(() => assertCredentialPolicy(personalBot, subscription, configure)).not.toThrow();
+    expect(() => assertCredentialPolicy(personalBot, subscription)).not.toThrow();
     expect(() =>
-      assertCredentialPolicy(personalBot, { ...subscription, osUser: undefined }, configure),
+      assertCredentialPolicy(personalBot, { ...subscription, osUser: undefined }),
     ).not.toThrow();
   });
 
   it("refuses a harness outside the credential's allowed list for either credential kind", () => {
     for (const credential of [subscription, apiKey]) {
       expectRefusal(
-        () => assertCredentialPolicy({ ...personalBot, harness: "grok" }, credential, configure),
+        () => assertCredentialPolicy({ ...personalBot, harness: "grok" }, credential),
         InvalidInput,
         "Choose a credential that supports the grok harness.",
       );
@@ -136,20 +133,16 @@ describe("credential ownership policy", () => {
 
   it("allows attaching a household subscription to a shared bot when the Unix account matches", () => {
     expect(() =>
-      assertCredentialPolicy({ ...personalBot, shared: true }, subscription, configure),
+      assertCredentialPolicy({ ...personalBot, shared: true }, subscription),
     ).not.toThrow();
     expect(() =>
-      assertCredentialPolicy(
-        { ...personalBot, shared: true, ownerId: "" },
-        subscription,
-        configure,
-      ),
+      assertCredentialPolicy({ ...personalBot, shared: true, ownerId: "" }, subscription),
     ).not.toThrow();
   });
 
   it("refuses attaching another member's subscription to a personal bot", () => {
     expectRefusal(
-      () => assertCredentialPolicy({ ...personalBot, ownerId: "bob" }, subscription, configure),
+      () => assertCredentialPolicy({ ...personalBot, ownerId: "bob" }, subscription),
       InvalidInput,
       "Choose a subscription credential owned by this bot's owner.",
     );
@@ -157,57 +150,27 @@ describe("credential ownership policy", () => {
 
   it("refuses a subscription attached to a bot running under a different Unix account", () => {
     expectRefusal(
-      () =>
-        assertCredentialPolicy({ ...personalBot, ownerOsUser: "bob-cli" }, subscription, configure),
+      () => assertCredentialPolicy({ ...personalBot, ownerOsUser: "bob-cli" }, subscription),
       InvalidInput,
       "Run this bot under the Unix account that owns the subscription login.",
     );
   });
 
-  it("allows household subscriptions in group chats, handoffs, and group routines", () => {
-    for (const use of [
-      { kind: "group-chat", multiUser: true },
-      { kind: "group-chat", multiUser: false },
-      { kind: "handoff", sourceOwnerId: "bob" },
-      { kind: "handoff", sourceOwnerId: undefined },
-      { kind: "handoff", sourceOwnerId: "alice" },
-      { kind: "routine", destination: "group" },
-      { kind: "routine", destination: "personal" },
-    ] as CredentialUse[]) {
-      expect(() => assertCredentialPolicy(personalBot, subscription, use)).not.toThrow();
-    }
-  });
-
-  it("refuses an unknown context for a subscription", () => {
-    expectRefusal(
-      () => assertCredentialPolicy(personalBot, subscription, { kind: "unknown" } as never),
-      InvalidInput,
-      "Choose where this subscription credential will be used.",
-    );
-  });
-
-  it("allows household API keys on personal or shared bots, including the contexts restricted for subscriptions", () => {
-    expect(() => assertCredentialPolicy(personalBot, apiKey, configure)).not.toThrow();
-    const shared = { ...personalBot, shared: true };
-    const uses: CredentialUse[] = [
-      configure,
-      { kind: "group-chat", multiUser: true },
-      { kind: "handoff", sourceOwnerId: "bob" },
-      { kind: "routine", destination: "group" },
-    ];
-    for (const use of uses) expect(() => assertCredentialPolicy(shared, apiKey, use)).not.toThrow();
+  it("allows household API keys on personal or shared bots", () => {
+    expect(() => assertCredentialPolicy(personalBot, apiKey)).not.toThrow();
+    expect(() => assertCredentialPolicy({ ...personalBot, shared: true }, apiKey)).not.toThrow();
   });
 
   it("spends a personal API key only on its owner's personal assistants", () => {
     const aliceKey = { ...apiKey, ownerId: "alice" };
-    expect(() => assertCredentialPolicy(personalBot, aliceKey, configure)).not.toThrow();
+    expect(() => assertCredentialPolicy(personalBot, aliceKey)).not.toThrow();
     for (const bot of [
       { ...personalBot, ownerId: "bob" },
       { ...personalBot, shared: true },
       { ...personalBot, shared: true, ownerId: "" },
     ])
       expectRefusal(
-        () => assertCredentialPolicy(bot, aliceKey, configure),
+        () => assertCredentialPolicy(bot, aliceKey),
         InvalidInput,
         "Choose a household API key, or a personal key owned by this assistant's owner.",
       );
@@ -219,7 +182,6 @@ describe("credential ownership policy", () => {
       assertCredentialPolicy(
         { ...personalBot, shared: true, ownerId: "bob" },
         { ...subscription, source: "cli_login" },
-        configure,
       ),
     ).not.toThrow();
   });

@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/server/app.js";
 import { loadConfig, type Config } from "../src/server/config.js";
 import { checkInPrompt, morningBriefPrompt } from "../src/server/main-assistant.js";
+import { CHANNEL_TOPIC_MAX } from "../src/shared/channels.js";
+import { NotFound } from "../src/shared/errors.js";
 import {
   isSilentAnswer,
   scheduleMinutes,
@@ -273,29 +275,95 @@ describe("main assistant API", () => {
     expect(prefs.morningBrief?.enabled).toBe(false);
   });
 
-  it("clears obsolete recipients when updating a morning brief fails in-place and recreates it", async () => {
-    expect((await main("mom-main")).statusCode).toBe(200);
-    expect(
-      (await morningBrief({ enabled: true, timeOfDay: "07:30", timezone: "America/Chicago" }))
-        .statusCode,
-    ).toBe(200);
-    const oldJob = jobs[0]!;
-    expect(created.store.routines.getRoutineRecipients("mom-main", oldJob.id)).toEqual(["mom"]);
-
-    const realSave = runtime.saveRoutine;
-    runtime.saveRoutine = async (input, id) => {
-      if (id === oldJob.id) throw new Error("Routine vanished");
-      return realSave(input, id);
+  it("preserves concurrent preference updates saved while choosing a main assistant", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const atListBots = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const realListBots = runtime.listBots;
+    runtime.listBots = async () => {
+      entered();
+      await held;
+      return realListBots();
     };
 
-    expect(
-      (await morningBrief({ enabled: true, timeOfDay: "08:00", timezone: "America/Chicago" }))
-        .statusCode,
-    ).toBe(200);
-    const newJob = jobs.find((job) => job.id !== oldJob.id)!;
-    expect(created.store.routines.getRoutineRecipients("mom-main", oldJob.id)).toEqual([]);
-    expect(created.store.routines.getRoutineRecipients("mom-main", newJob.id)).toEqual(["mom"]);
+    const choosing = main("mom-main");
+    await atListBots;
+    const favorite = { provider: "openai", model: "gpt-5" };
+    const savedModels = await put("/preferences/models", { modelFavorites: [favorite] });
+    expect(savedModels.statusCode).toBe(200);
+    release();
+
+    const chosen = await choosing;
+    expect(chosen.statusCode).toBe(200);
+    expect(created.store.personalState.preferences("mom")).toMatchObject({
+      mainBotId: "mom-main",
+      modelFavorites: [favorite],
+    });
   });
+
+  const managedCases = [
+    {
+      label: "check-ins",
+      save: (enabled: boolean, update = false) =>
+        checkIns({ enabled, everyHours: update ? 4 : 2, timezone: "America/Chicago" }),
+    },
+    {
+      label: "morning brief",
+      save: (enabled: boolean, update = false) =>
+        morningBrief({
+          enabled,
+          timeOfDay: update ? "08:00" : "07:30",
+          timezone: "America/Chicago",
+        }),
+    },
+  ] as const;
+
+  it.each(managedCases)(
+    "clears obsolete recipients when updating $label hits NotFound and recreates it",
+    async ({ save }) => {
+      expect((await main("mom-main")).statusCode).toBe(200);
+      expect((await save(true)).statusCode).toBe(200);
+      const oldJob = jobs[0]!;
+      expect(created.store.routines.getRoutineRecipients("mom-main", oldJob.id)).toEqual(["mom"]);
+
+      const realSave = runtime.saveRoutine;
+      runtime.saveRoutine = async (input, id) => {
+        if (id === oldJob.id) throw new NotFound("Routine vanished");
+        return realSave(input, id);
+      };
+
+      expect((await save(true, true)).statusCode).toBe(200);
+      const newJob = jobs.find((job) => job.id !== oldJob.id)!;
+      expect(created.store.routines.getRoutineRecipients("mom-main", oldJob.id)).toEqual([]);
+      expect(created.store.routines.getRoutineRecipients("mom-main", newJob.id)).toEqual(["mom"]);
+    },
+  );
+
+  it.each(managedCases)(
+    "keeps the existing $label routine when an in-place update fails for another reason",
+    async ({ save }) => {
+      expect((await main("mom-main")).statusCode).toBe(200);
+      expect((await save(true)).statusCode).toBe(200);
+      const oldJob = jobs[0]!;
+
+      const realSave = runtime.saveRoutine;
+      runtime.saveRoutine = async (input, id) => {
+        if (id === oldJob.id)
+          throw Object.assign(new Error("Runtime unavailable"), { statusCode: 502 });
+        return realSave(input, id);
+      };
+
+      expect((await save(true, true)).statusCode).toBe(502);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]!.id).toBe(oldJob.id);
+      expect(created.store.routines.getRoutineRecipients("mom-main", oldJob.id)).toEqual(["mom"]);
+    },
+  );
 
   it("removes managed routines and clears mainBotId when the main assistant is shared or deleted", async () => {
     expect((await main("mom-main")).statusCode).toBe(200);
@@ -480,5 +548,45 @@ describe("main assistant API", () => {
         body: "The plumber confirmed for 2pm.",
       }),
     ).toBe(false);
+  });
+
+  it("trims channel topics before enforcing CHANNEL_TOPIC_MAX on POST /api/channels", async () => {
+    runtime.botDetail = async (id) => bots.find((row) => row.id === id) as Bot;
+    runtime.saveBot = async (input) =>
+      botFixture({
+        id: input.name.toLowerCase().replace(/[^a-z0-9]+/g, ""),
+        name: input.name,
+        description: input.description,
+        shared: input.shared,
+      });
+    expect((await main("mom-main")).statusCode).toBe(200);
+    expect(
+      (
+        await created.app.inject({
+          method: "POST",
+          url: "/api/channels",
+          headers: mom,
+          payload: { topic: "   " },
+        })
+      ).statusCode,
+    ).toBe(400);
+    const tooLong = await created.app.inject({
+      method: "POST",
+      url: "/api/channels",
+      headers: mom,
+      payload: { topic: "c".repeat(CHANNEL_TOPIC_MAX + 1) },
+    });
+    expect(tooLong.statusCode).toBe(400);
+    expect(tooLong.json().error).toBe("Invalid request");
+    expect(
+      (
+        await created.app.inject({
+          method: "POST",
+          url: "/api/channels",
+          headers: mom,
+          payload: { topic: `  ${"c".repeat(CHANNEL_TOPIC_MAX)}  ` },
+        })
+      ).statusCode,
+    ).toBe(200);
   });
 });

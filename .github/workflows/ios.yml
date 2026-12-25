@@ -1,9 +1,10 @@
 name: iOS
 
-# Builds the app and its tests and runs the unit tests. `Checks` calls this when a change touches
-# `ios/**` or another input of the Swift tests (scripts/ci-changes.mjs). The contract and parity
-# classes must pass (ios/tools/ci-gate-tests.mjs). The other unit tests report without failing the
-# job until their flake rate here is known. UI tests and release validation stay on the Mac mini.
+# Builds the app and its tests and runs the unit tests once. `Checks` calls this when a change
+# touches `ios/**` or another input of the Swift tests (scripts/ci-changes.mjs). After the run,
+# `ios/tools/ci-gate-tests.mjs` reads the xcresult bundle, names the tests that failed, and fails
+# the job if a contract or parity class is missing. Any failed unit test blocks. UI tests and
+# release validation stay on the Mac mini.
 #
 # `xcode-27` is a standard runner (arm64, 3 cores, 7 GB), free and unlimited for public
 # repositories. Never change it to a larger (`-large`, `-xlarge`) label: those are billed.
@@ -38,38 +39,38 @@ jobs:
         run: xcodebuild -version
       - name: Build the app and tests
         id: build
-        run: |
-          xcodebuild build-for-testing -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
-            -destination "$DESTINATION" -derivedDataPath build/ios \
-            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
-      - name: Contract and parity tests
         shell: bash
         run: |
-          selection=($(node ios/tools/ci-gate-tests.mjs only))
-          xcodebuild test-without-building -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
-            -destination "$DESTINATION" -derivedDataPath build/ios -resultBundlePath build/gate.xcresult \
-            -parallel-testing-enabled NO -test-timeouts-enabled YES -collect-test-diagnostics never \
-            "${selection[@]}"
-      - name: Other unit tests (non-blocking)
-        id: rest
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        continue-on-error: true
+          set -euo pipefail
+          # The simulator boots with the tests. Booting it during the build starved the compiler on this
+          # 7 GB runner: a 3m41s build took 14m11s.
+          # Build arm64 only so embedded Watch targets skip unused x86_64 slices on this arm64 runner.
+          xcodebuild build-for-testing -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
+            -destination "$DESTINATION" -derivedDataPath build/ios \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+      - name: Run unit tests
         timeout-minutes: 30
         shell: bash
         run: |
-          skipped=($(node ios/tools/ci-gate-tests.mjs skip))
+          # Two tests are skipped on hosted runners and still run in the full Mac mini suite:
+          # - NotificationActionTests/testLaunchRegistersTheCategories: the runner's notification service does not answer in time.
+          # - LaunchResumePerformanceTests/testConversationViewFrameZeroLayoutWithTwentyRichMarkdownTurns: the 3-core runner misses the 200 ms warm layout budget.
           xcodebuild test-without-building -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
-            -destination "$DESTINATION" -derivedDataPath build/ios -resultBundlePath build/rest.xcresult \
-            -parallel-testing-enabled NO -test-timeouts-enabled YES -collect-test-diagnostics never \
-            -only-testing:AgentInterfaceTests "${skipped[@]}"
-      - name: Flag a non-blocking failure
-        if: ${{ steps.rest.outcome == 'failure' }}
-        run: echo "::warning title=iOS unit tests::Tests outside the gate failed. This does not block yet; see the result bundle."
-      - name: Keep the result bundles
-        if: ${{ failure() || steps.rest.outcome == 'failure' }}
+            -destination "$DESTINATION" -derivedDataPath build/ios -resultBundlePath build/unit.xcresult \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 \
+            -collect-test-diagnostics never \
+            -only-testing:AgentInterfaceTests \
+            -skip-testing:AgentInterfaceTests/NotificationActionTests/testLaunchRegistersTheCategories \
+            -skip-testing:AgentInterfaceTests/LaunchResumePerformanceTests/testConversationViewFrameZeroLayoutWithTwentyRichMarkdownTurns
+      - name: Name failed tests and check that contract and parity tests ran
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node ios/tools/ci-gate-tests.mjs check build/unit.xcresult
+      - name: Keep the result bundle
+        if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-unit-xcresult
-          path: build/*.xcresult
+          path: build/unit.xcresult
           if-no-files-found: ignore
           retention-days: 7

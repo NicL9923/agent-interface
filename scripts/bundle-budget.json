@@ -1,31 +1,31 @@
 {
-  "description": "Gzipped static-closure byte ceilings for index.html and key lazy dynamic entries (~12-15% headroom above measured Vite 8 / Rolldown build).",
+  "description": "Gzipped static-closure byte ceilings for index.html and key lazy entries: the measured build plus 12%, rounded up to 1,000 bytes. The entry's CSS keeps a tighter limit.",
   "targets": {
     "index.html": {
-      "maxJsGzipBytes": 380000,
+      "maxJsGzipBytes": 348000,
       "maxCssGzipBytes": 47000,
-      "maxTotalGzipBytes": 427000
+      "maxTotalGzipBytes": 397000
     },
     "src/BotSettings.tsx": {
-      "maxTotalGzipBytes": 205000
+      "maxTotalGzipBytes": 221000
     },
     "src/components/ComputerPanel.tsx": {
-      "maxTotalGzipBytes": 111000
+      "maxTotalGzipBytes": 124000
     },
     "src/components/DiscoveryPanel.tsx": {
-      "maxTotalGzipBytes": 230000
+      "maxTotalGzipBytes": 217000
     },
     "src/components/GroupChats.tsx": {
-      "maxTotalGzipBytes": 236000
+      "maxTotalGzipBytes": 234000
     },
     "src/app/PreferencesDialog.tsx": {
-      "maxTotalGzipBytes": 149000
+      "maxTotalGzipBytes": 165000
     },
     "src/components/TodayPanel.tsx": {
-      "maxTotalGzipBytes": 220000
+      "maxTotalGzipBytes": 215000
     },
     "src/app/CommandPalette.tsx": {
-      "maxTotalGzipBytes": 138000
+      "maxTotalGzipBytes": 142000
     },
     "src/components/code-highlight.ts": {
       "maxTotalGzipBytes": 42000

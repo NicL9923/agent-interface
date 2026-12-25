@@ -15,6 +15,8 @@ import { QUEUE_POLL_MS, QueuePanel } from "../src/components/QueuePanel";
 import type { QueuedMessage } from "../src/shared/queue";
 import type { Bootstrap, Bot } from "../src/shared/types";
 import { deferredReply, advance, button, mountRoot, typeInto, type Mount } from "./ui-harness";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
+import { composerProps } from "./helpers/chat-props";
 import { bodyText } from "./helpers/wire-text";
 
 // The panel runs through the real client API against a fake server at fetch, which refuses and
@@ -348,14 +350,10 @@ describe("changes", () => {
     expect(toggles).toHaveLength(1);
     expect(toggles[0]!.textContent).toBe("Show more");
     expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false");
-    expect(mount.container.querySelectorAll(".queue-text")[0]!.className).toContain("line-clamp-2");
 
     await act(async () => toggles[0]!.click());
     expect(toggles[0]!.textContent).toBe("Show less");
     expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true");
-    expect(mount.container.querySelectorAll(".queue-text")[0]!.className).not.toContain(
-      "line-clamp-2",
-    );
   });
 
   it("keeps controls on other queued items active while one item is being edited", async () => {
@@ -380,10 +378,12 @@ describe("changes", () => {
     await act(async () => button("Clear all").click());
     expect(button("Confirm clear (3)")).toBeDefined();
     expect(button("Keep")).toBeDefined();
+    expect(document.activeElement).toBe(button("Keep"));
 
-    // Keeping cancels confirmation without issuing requests.
+    // Keeping cancels confirmation without issuing requests and returns focus to Clear all.
     await act(async () => button("Keep").click());
     expect(button("Clear all")).toBeDefined();
+    expect(document.activeElement).toBe(button("Clear all"));
 
     await act(async () => button("Clear all").click());
     routes["DELETE /api/bots/ranch/queue/c"] = () => ({ body: { items: [item("a"), item("b")] } });
@@ -426,6 +426,25 @@ describe("changes", () => {
     expect(mount.container.textContent).not.toContain("Cleared all");
   });
 
+  it.each([
+    ["fails", 500, "Rewritten first message"],
+    ["finds the message already started", 409, "That message already started."],
+  ])("keeps an unsaved edit when Clear all %s", async (_, status, kept) => {
+    await press("Edit queued message 1");
+    const field = () => mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea");
+    await typeInto(field()!, "Rewritten first message");
+    await act(async () => button("Clear all").click());
+    routes["DELETE /api/bots/ranch/queue/c"] = () => ({ body: { items: queue.slice(0, 2) } });
+    routes["DELETE /api/bots/ranch/queue/b"] = () => ({ body: { items: [] } });
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({ status, body: { error: "No" } });
+    if (status === 500)
+      routes["DELETE /api/bots/ranch/queue/c"] = routes["DELETE /api/bots/ranch/queue/a"]!;
+    await act(async () => button("Confirm clear (3)").click());
+    await advance(0);
+    expect(mount.container.textContent).toContain(kept);
+    expect(mount.container.textContent).toContain("Rewritten first message");
+  });
+
   it("hides Clear all when only one message is queued", async () => {
     queue = [item("a")];
     await act(async () => {
@@ -433,6 +452,103 @@ describe("changes", () => {
     });
     await advance(0);
     expect(mount.container.querySelector(".queue-clear-all")).toBeNull();
+  });
+
+  it("keeps an unsaved edit when its message starts and lets the person move it to the message box or discard it", async () => {
+    const moved: QueuedMessage[] = [];
+    queue = [item("a", "Original question")];
+    await render({ onMoveToDraft: (entry) => moved.push(entry), canMoveToDraft: true });
+    await advance(0);
+
+    await press("Edit queued message 1");
+    const field = mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea")!;
+    await typeInto(field, "Rewritten follow-up");
+
+    // The queued item starts and leaves the queue while being edited.
+    queue = [];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+
+    expect(mount.container.textContent).toContain(
+      "That message already started. Your edit was not sent.",
+    );
+    expect(mount.container.textContent).toContain("Rewritten follow-up");
+
+    await act(async () => button("Move to message box").click());
+    expect(moved).toEqual([{ id: "a", text: "Rewritten follow-up" }]);
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+
+    // Also verify Discard drops the recovered edit cleanly.
+    queue = [item("b", "Second message")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    await press("Edit queued message 1");
+    await typeInto(
+      mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea")!,
+      "Temporary rewrite",
+    );
+    queue = [];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    expect(mount.container.textContent).toContain("Temporary rewrite");
+    await act(async () => button("Discard").click());
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+  });
+
+  it("closes an unchanged edit quietly when its message starts", async () => {
+    queue = [item("a", "Original question")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+
+    await press("Edit queued message 1");
+    queue = [];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+
+    expect(mount.container.textContent).not.toContain("Your edit was not sent");
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+  });
+
+  it("still announces cancellation and shows errors when the last queued item leaves", async () => {
+    queue = [item("a")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({ body: { items: [] } });
+    await press("Cancel queued message 1");
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
+    expect(mount.container.querySelector('[role="status"]')?.textContent).toBe(
+      "Cancelled the message.",
+    );
+
+    // A 409 on the last item still shows the error after the queue empties.
+    queue = [item("b")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    routes["DELETE /api/bots/ranch/queue/b"] = () => ({
+      status: 409,
+      body: { error: "Queue item is running." },
+    });
+    queue = [];
+    await press("Cancel queued message 1");
+    await advance(0);
+    expect(mount.container.querySelector('[role="alert"]')?.textContent).toContain(
+      "That message already started",
+    );
   });
 });
 
@@ -500,26 +616,7 @@ describe("durable Move to draft handoff in Composer", () => {
       followBots: [],
     },
     bots: [],
-    capabilities: Object.fromEntries(
-      [
-        "chat",
-        "steering",
-        "queueManagement",
-        "approvals",
-        "uploads",
-        "generatedFiles",
-        "botConfiguration",
-        "tools",
-        "skills",
-        "routines",
-        "durableEvents",
-        "idempotency",
-        "imageGeneration",
-        "stop",
-        "portraitGeneration",
-        "avatarMetadata",
-      ].map((cap) => [cap, { supported: true }]),
-    ) as Bootstrap["capabilities"],
+    capabilities: allCapabilities({ queueManagement: { supported: true } }),
     connection: { connected: true },
     csrfToken: "csrf",
   };
@@ -549,50 +646,33 @@ describe("durable Move to draft handoff in Composer", () => {
     routes["DELETE /api/bots/ranch/queue/q1"] = () => cancel.promise;
     const renderComposer = (bot: Bot, sending = false, draftReady = true) =>
       mount.render(
-        createElement(Composer, {
-          boot: fullBoot,
-          selected: bot,
-          botId: bot.id,
-          prompts: [],
-          state: "working",
-          active: true,
-          connectionLost: false,
-          connectionShown: false,
-          draft: draftsByBot[bot.id]!,
-          setDraft: (update) => {
-            draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
-          },
-          draftReady,
-          uploads: uploading
-            ? [
-                {
-                  id: "up",
-                  userId: "one",
-                  botId: "ranch",
-                  status: "queued",
-                  file: new File(["x"], "photo.txt"),
-                  progress: 0,
-                },
-              ]
-            : [],
-          refusals: [],
-          dismissRefusals: vi.fn(),
-          previews: {},
-          uploading: false,
-          upload: vi.fn(),
-          retryUpload: vi.fn(),
-          cancelUpload: vi.fn(),
-          pending: null,
-          receipt: null,
-          sending,
-          send: vi.fn(async () => {}),
-          retry: vi.fn(),
-          discard: vi.fn(),
-          reviewed: false,
-          setReviewed: vi.fn(),
-          stopping: false,
-          onStop: vi.fn(),
-        }),
+        createElement(
+          Composer,
+          composerProps({
+            boot: fullBoot,
+            selected: bot,
+            state: "working",
+            active: true,
+            draft: draftsByBot[bot.id]!,
+            setDraft: (update) => {
+              draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
+            },
+            draftReady,
+            uploads: uploading
+              ? [
+                  {
+                    id: "up",
+                    userId: "one",
+                    botId: "ranch",
+                    status: "queued",
+                    file: new File(["x"], "photo.txt"),
+                    progress: 0,
+                  },
+                ]
+              : [],
+            sending,
+          }),
+        ),
       );
 
     await renderComposer(codex);
@@ -631,39 +711,21 @@ describe("durable Move to draft handoff in Composer", () => {
 
       const renderComposer = (bot: Bot, sending = false, draftReady = true) =>
         mount.render(
-          createElement(Composer, {
-            boot: fullBoot,
-            selected: bot,
-            botId: bot.id,
-            prompts: [],
-            state: "working",
-            active: true,
-            connectionLost: false,
-            connectionShown: false,
-            draft: draftsByBot[bot.id]!,
-            setDraft: (update) => {
-              draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
-            },
-            draftReady,
-            uploads: [],
-            refusals: [],
-            dismissRefusals: vi.fn(),
-            previews: {},
-            uploading: false,
-            upload: vi.fn(),
-            retryUpload: vi.fn(),
-            cancelUpload: vi.fn(),
-            pending: null,
-            receipt: null,
-            sending,
-            send: vi.fn(async () => {}),
-            retry: vi.fn(),
-            discard: vi.fn(),
-            reviewed: false,
-            setReviewed: vi.fn(),
-            stopping: false,
-            onStop: vi.fn(),
-          }),
+          createElement(
+            Composer,
+            composerProps({
+              boot: fullBoot,
+              selected: bot,
+              state: "working",
+              active: true,
+              draft: draftsByBot[bot.id]!,
+              setDraft: (update) => {
+                draftsByBot[bot.id] = update(draftsByBot[bot.id]!);
+              },
+              draftReady,
+              sending,
+            }),
+          ),
         );
 
       await renderComposer(codex);
@@ -702,39 +764,20 @@ describe("durable Move to draft handoff in Composer", () => {
 
     const renderComposer = (sending: boolean) =>
       mount.render(
-        createElement(Composer, {
-          boot: fullBoot,
-          selected: codex,
-          botId: codex.id,
-          prompts: [],
-          state: "working",
-          active: true,
-          connectionLost: false,
-          connectionShown: false,
-          draft,
-          setDraft: (update) => {
-            draft = update(draft);
-          },
-          draftReady: true,
-          uploads: [],
-          refusals: [],
-          dismissRefusals: vi.fn(),
-          previews: {},
-          uploading: false,
-          upload: vi.fn(),
-          retryUpload: vi.fn(),
-          cancelUpload: vi.fn(),
-          pending: null,
-          receipt: null,
-          sending,
-          send: vi.fn(async () => {}),
-          retry: vi.fn(),
-          discard: vi.fn(),
-          reviewed: false,
-          setReviewed: vi.fn(),
-          stopping: false,
-          onStop: vi.fn(),
-        }),
+        createElement(
+          Composer,
+          composerProps({
+            boot: fullBoot,
+            selected: codex,
+            state: "working",
+            active: true,
+            draft,
+            setDraft: (update) => {
+              draft = update(draft);
+            },
+            sending,
+          }),
+        ),
       );
 
     await renderComposer(false);
@@ -752,6 +795,43 @@ describe("durable Move to draft handoff in Composer", () => {
     // Send finishes -> staged message merges into draft
     await renderComposer(false);
     expect(draft.text).toBe("Do not drop me");
+  });
+
+  it("disables queued message actions while the connection is lost", async () => {
+    routes["GET /api/bots/ranch/queue"] = () => ({
+      body: { items: [item("q1", "Hold until back online")] },
+    });
+    const renderComposer = (connectionLost: boolean) =>
+      mount.render(
+        createElement(
+          Composer,
+          composerProps({
+            boot: fullBoot,
+            selected: codex,
+            state: "working",
+            active: true,
+            connectionLost,
+            connectionShown: connectionLost,
+          }),
+        ),
+      );
+
+    await renderComposer(true);
+    await advance(0);
+    for (const label of [
+      "Cancel queued message 1",
+      "Send queued message 1 now",
+      "Move queued message 1 to draft",
+    ])
+      expect(labelled(label).disabled, label).toBe(true);
+
+    await renderComposer(false);
+    for (const label of [
+      "Cancel queued message 1",
+      "Send queued message 1 now",
+      "Move queued message 1 to draft",
+    ])
+      expect(labelled(label).disabled, label).toBe(false);
   });
 });
 

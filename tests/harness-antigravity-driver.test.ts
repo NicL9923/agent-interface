@@ -291,7 +291,6 @@ describe("antigravity ACP driver", () => {
         type: "turn.failed",
         turnId: "t-quota",
         message: "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-        recoverable: true,
       });
 
       const warningEvents = await collect("t-warn", "NormalWarning");
@@ -356,7 +355,6 @@ describe("antigravity ACP driver", () => {
         type: "turn.failed",
         turnId: "t-retry",
         message: "RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).",
-        recoverable: true,
       });
     } finally {
       await session.close();
@@ -614,7 +612,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         stopReason: "end_turn",
       });
       const firstPid = Number(readFileSync(pidLog, "utf8").trim().split("\n")[0]);
-      await vi.waitFor(() => expect(isPidAlive(firstPid)).toBe(false), { timeout: 2_000 });
+      await vi.waitFor(() => expect(isPidAlive(firstPid)).toBe(false));
 
       // 2. Next turn launches a fresh process PID and succeeds; a planner step with tool calls does NOT prematurely complete.
       const toolEvents = await runTurn("t-tools-pending", "still-running-tools");
@@ -634,7 +632,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         expect.objectContaining({
           type: "turn.failed",
           turnId: "t-silent-err",
-          recoverable: true,
         }),
       );
       expect(getAntigravityQuotaHit(geminiDir)?.resetAt).toBe("2030-01-01T00:00:00.000Z");
@@ -714,7 +711,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         stopReason: "interrupted",
       });
       const pid1 = Number(readFileSync(pidLog, "utf8").trim().split("\n")[0]);
-      await vi.waitFor(() => expect(isPidAlive(pid1)).toBe(false), { timeout: 2_000 });
+      await vi.waitFor(() => expect(isPidAlive(pid1)).toBe(false));
 
       // 2. Wedged cancel: prompt ignores session/cancel; driver still interrupts cleanly and recycles.
       await session.startTurn({ turnId: "t2", text: "wedged-cancel" });
@@ -731,7 +728,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       const pids2 = readFileSync(pidLog, "utf8").trim().split("\n").map(Number);
       expect(pids2).toHaveLength(2);
       expect(pids2[1]).not.toBe(pid1);
-      await vi.waitFor(() => expect(isPidAlive(pids2[1]!)).toBe(false), { timeout: 2_000 });
+      await vi.waitFor(() => expect(isPidAlive(pids2[1]!)).toBe(false));
 
       // 3. Subsequent turn runs on a third fresh PID.
       await session.startTurn({ turnId: "t3", text: "ok" });
@@ -806,7 +803,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         expect.objectContaining({
           type: "turn.failed",
           turnId: "t-crash",
-          recoverable: false,
         }),
       );
       expect(events).toContainEqual(
@@ -1257,7 +1253,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       command: process.execPath,
       args: [script],
       geminiDir: join(dir, "profile"),
-      requestTimeoutMs: 250,
+      probeSwitchTimeoutMs: 250,
     });
 
     const providers = await driver.listModels();
@@ -1347,7 +1343,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           type: "turn.failed",
           turnId: "t2",
           message: "session not found",
-          recoverable: false,
           resumeFailed: true,
         },
         { type: "session.closed", reason: "session not found", unexpected: true },
@@ -1438,7 +1433,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           type: "turn.failed",
           turnId: "t2",
           message: "service unavailable",
-          recoverable: false,
         },
         { type: "session.closed", reason: "service unavailable", unexpected: true },
       ]);
@@ -1523,7 +1517,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await session.startTurn({ turnId: "t3", text: "third" });
       await t2;
       // Done once t3's own respawn has resumed and its prompt has reached the new process.
-      await vi.waitFor(() => expect(readFileSync(prompts, "utf8")).toBe("pp"), { timeout: 10_000 });
+      await vi.waitFor(() => expect(readFileSync(prompts, "utf8")).toBe("pp"));
       expect(events.filter((e) => e.type === "turn.failed")).toEqual([]);
       expect(events.filter((e) => e.type === "session.closed")).toEqual([]);
       // t3 waited for t2's respawn, then retried once on its own: two resumes, never overlapping.
@@ -1562,7 +1556,7 @@ process.stdin.on("end", () => {
       logFile,
       "I1127 23:05:42.162535 207 run.go:308] Run: attempt 2 failed (transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429)), retrying in 7.5s\\n",
     );
-  }, 350);
+  }, 175);
   setInterval(() => undefined, 1000);
 });
 let promptId = null;
@@ -1581,7 +1575,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       setTimeout(() => {
         send({ method: "session/update", params: { sessionId: "s-late-log", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fresh answer" } } } });
         send({ id, result: { stopReason: "end_turn" } });
-      }, 700);
+      }, 350);
     }
   } else if (method === "session/cancel") {
     if (promptId !== null) send({ id: promptId, result: { stopReason: "cancelled" } });
@@ -1734,6 +1728,95 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           stopReason: "end_turn",
         }),
       );
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("emits overwrite-mode ACP usage_update and final result.usage", async () => {
+    const dir = makeTempDir();
+    const mockScript = writeMockAcpScript(
+      dir,
+      "mock-acp-usage.mjs",
+      `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
+  } else if (msg.method === "authenticate") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-1" } });
+  } else if (msg.method === "session/set_model" || msg.method === "session/set_config_option") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "usage_update", inputTokens: 100, outputTokens: 20, used: 120, size: 500000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "usage_update", inputTokens: 150, outputTokens: 30, used: 270, size: 500000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { stopReason: "end_turn", usage: { inputTokens: 250, outputTokens: 50 } },
+    });
+  }
+});
+`,
+    );
+
+    const agy = createAntigravityDriver({
+      command: process.execPath,
+      args: [mockScript],
+      geminiDir: join(dir, "gemini"),
+      maxRateLimitRetries: 0,
+    });
+    const session = await agy.openSession({
+      botId: "b",
+      sessionKey: "s-agy",
+      cwd: dir,
+      model: "",
+      fullPermissions: true,
+    });
+    try {
+      const events: HarnessEvent[] = [];
+      session.events((e) => events.push(e));
+      await session.startTurn({ turnId: "t-agy", text: "go" });
+      await vi.waitFor(() => expect(events.some((e) => e.type === "turn.completed")).toBe(true));
+      expect(events.filter((e) => e.type === "usage.reported")).toEqual([
+        {
+          type: "usage.reported",
+          turnId: "t-agy",
+          inputTokens: 100,
+          outputTokens: 20,
+          contextTokens: 120,
+          contextWindow: 500_000,
+        },
+        {
+          type: "usage.reported",
+          turnId: "t-agy",
+          inputTokens: 150,
+          outputTokens: 30,
+          contextTokens: 270,
+          contextWindow: 500_000,
+        },
+        {
+          type: "usage.reported",
+          turnId: "t-agy",
+          inputTokens: 250,
+          outputTokens: 50,
+        },
+      ]);
     } finally {
       await session.close();
     }

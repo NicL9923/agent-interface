@@ -6,6 +6,7 @@ import type { Bootstrap, Bot } from "../shared/types";
 import { botCapability } from "../app/harness";
 import { chatStream, LIVE_POLL_MS, useStreamUp } from "../app/stream-health";
 import { useAction } from "../app/use-action";
+import { useConfirmFocus } from "../app/use-confirm-focus";
 import { useResource } from "../app/use-resource";
 import { QUEUE_EVENT } from "../app/use-conversation";
 import { Icon, type IconName } from "./Icon";
@@ -123,10 +124,21 @@ function LiveQueue({
   }, [bot.id, reloadQueue]);
   const items = queue.data?.items ?? [];
   const action = useAction();
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string; original: string } | null>(
+    null,
+  );
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const keepClearAllRef = useRef<HTMLButtonElement>(null);
+  const clearAllTriggerRef = useRef<HTMLButtonElement>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [prevBotId, setPrevBotId] = useState(bot.id);
+  if (bot.id !== prevBotId) {
+    setPrevBotId(bot.id);
+    setEditing(null);
+    setConfirmClearAll(false);
+    setAnnouncement("");
+  }
   const controls = useRef(new Map<string, HTMLElement>());
   const focusNext = useRef<Focus | null>(null);
   const latestBotId = useRef(bot.id);
@@ -134,14 +146,18 @@ function LiveQueue({
     latestBotId.current = bot.id;
   });
   const headingId = useId();
-  // An item that left the queue, because it started or another device removed it, ends its edit.
-  const activeEditing =
-    editing && (!queue.data || queue.data.items.some((item) => item.id === editing.id))
-      ? editing
-      : null;
+  // An item that left the queue ends an unchanged edit, but preserves typed work for recovery.
+  const editingItem = editing ? items.find((item) => item.id === editing.id) : undefined;
+  const activeEditing = editing && (!queue.data || editingItem) ? editing : null;
+  const unsavedEdit =
+    editing && queue.data && !editingItem && editing.text !== editing.original ? editing : null;
+  if (editing && queue.data && !editingItem && editing.text === editing.original) {
+    setEditing(null);
+  }
   // Another member's private message stays theirs to change.
   const changeable = items.filter((item) => !item.restricted);
   const showingConfirmClearAll = confirmClearAll && items.length > 1 && changeable.length > 0;
+  useConfirmFocus(showingConfirmClearAll, keepClearAllRef, clearAllTriggerRef);
   // Moving an item moves its row, which can drop focus; it lands back on the same control,
   // or the other move button once that one stops applying.
   useEffect(() => {
@@ -159,7 +175,8 @@ function LiveQueue({
         : target
     )?.focus();
   }, [queue.data, activeEditing]);
-  if (!items.length) return null;
+  const showPanel = items.length > 0 || unsavedEdit !== null || Boolean(action.error);
+  if (!showPanel && !announcement) return null;
   const paused = queue.data?.paused;
 
   const change = (
@@ -233,20 +250,23 @@ function LiveQueue({
     const ids = changeable.map((entry) => entry.id).reverse();
     const all = changeable.length === items.length;
     setConfirmClearAll(false);
+    const cancelledIds = new Set<string>();
+    // Clearing a message drops the edit of it. One that already started keeps its edit for recovery.
+    const dropEdit = () => setEditing((open) => (open && cancelledIds.has(open.id) ? null : open));
     void action.run(async ({ current }) => {
       let latest: BotQueue | null = null;
-      let cancelled = 0;
       let skippedStarted = 0;
       for (const id of ids) {
         try {
           latest = await queueApi.cancel(targetBotId, id);
-          cancelled++;
+          cancelledIds.add(id);
         } catch (cause) {
           if (cause instanceof ApiError && cause.status === 409) {
             skippedStarted++;
             continue;
           }
           if (current() && latestBotId.current === targetBotId) {
+            dropEdit();
             if (latest) {
               setWaiting(latest.items.length > 0);
               queue.setData(latest);
@@ -264,9 +284,8 @@ function LiveQueue({
       } else {
         void queue.reload();
       }
-      if (activeEditing && latest && !latest.items.some((entry) => entry.id === activeEditing.id)) {
-        setEditing(null);
-      }
+      dropEdit();
+      const cancelled = cancelledIds.size;
       setAnnouncement(
         skippedStarted > 0
           ? `Cleared ${cancelled} queued ${cancelled === 1 ? "message" : "messages"}. ${skippedStarted} already started.`
@@ -279,291 +298,351 @@ function LiveQueue({
     else controls.current.delete(key);
   };
   return (
-    <section
-      className="queue-panel m-0 mb-2.5 min-w-0 rounded-[18px] border border-line bg-raised py-2 pr-2 pl-3.5 shadow-[0_5px_18px_#1b251a05]"
-      aria-labelledby={headingId}
-    >
-      <div className="queue-header mt-0.5 mb-1 flex flex-wrap items-center justify-between gap-2">
-        <h2
-          className="queue-heading m-0 flex min-w-0 items-center gap-1.5 text-[0.8125rem] font-semibold text-ink [&_svg]:shrink-0 [&_svg]:text-brand"
-          id={headingId}
+    <>
+      {showPanel && (
+        <section
+          className="queue-panel m-0 mb-2.5 min-w-0 rounded-[18px] border border-line bg-raised py-2 pr-2 pl-3.5 shadow-[0_5px_18px_#1b251a05]"
+          aria-labelledby={items.length > 0 ? headingId : undefined}
+          aria-label={items.length > 0 ? undefined : "Queued messages"}
         >
-          <Icon name="scroll" size={15} />
-          {items.length === 1 ? "1 message queued" : `${items.length} messages queued`}
-          {!paused && (
-            <span className="queue-hint truncate font-normal text-muted-text">
-              · sends after the current reply
-            </span>
-          )}
-        </h2>
-        {items.length > 1 && changeable.length > 0 && (
-          <div className="queue-header-actions flex shrink-0 items-center gap-1">
-            {showingConfirmClearAll ? (
-              <>
-                <button
-                  type="button"
-                  className="queue-clear-confirm danger min-h-8 rounded-full px-2.5 py-1 text-xs"
-                  disabled={disabled || action.busy}
-                  onClick={clearAll}
+          {items.length > 0 && (
+            <>
+              <div className="queue-header mt-0.5 mb-1 flex flex-wrap items-center justify-between gap-2">
+                <h2
+                  className="queue-heading m-0 flex min-w-0 items-center gap-1.5 text-[0.8125rem] font-semibold text-ink [&_svg]:shrink-0 [&_svg]:text-brand"
+                  id={headingId}
                 >
-                  Confirm clear ({changeable.length})
-                </button>
-                <button
-                  type="button"
-                  className="queue-clear-keep min-h-8 rounded-full px-2.5 py-1 text-xs"
-                  disabled={action.busy}
-                  onClick={() => setConfirmClearAll(false)}
-                >
-                  Keep
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="queue-clear-all min-h-8 border-0 px-2 py-1 text-xs text-muted-text hover:enabled:text-danger"
-                disabled={disabled || action.busy}
-                onClick={() => setConfirmClearAll(true)}
-              >
-                Clear all
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-      {paused && (
-        <div className="queue-paused mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-attention">
-          <p className="m-0 min-w-0">{PAUSED[paused]}</p>
-          {changeable.length > 0 && (
-            <button
-              type="button"
-              className="queue-resume min-h-11 rounded-full px-3 py-1.5"
-              disabled={disabled || action.busy}
-              onClick={() => sendNow(changeable[0]!)}
-            >
-              Resume queue
-            </button>
-          )}
-        </div>
-      )}
-      <ol className="queue-list m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
-        {items.map((item, index) => {
-          const original = item.text;
-          const draft = activeEditing?.id === item.id ? activeEditing.text : null;
-          const attachments = [
-            ...new Map(item.attachments?.map((file) => [file.id, file])).values(),
-          ];
-          const attachmentCount = attachments.length;
-          const preview = original.trim() || (attachmentCount ? "Attachments only" : "");
-          const alreadyNext = active && index === 0 && item.priority === "send_now";
-          // Editing one item never locks move/send/cancel controls on other queued items.
-          const itemControlsDisabled = disabled || action.busy || draft !== null;
-          const expanded = expandedIds.has(item.id);
-          const longText = isLongQueuedText(preview);
-          return (
-            <li
-              className="queue-item flex min-w-0 items-start gap-2 border-t border-line py-1.5 first:border-t-0 phone:flex-wrap"
-              key={item.id}
-            >
-              {draft !== null ? (
-                <form className="queue-edit grid min-w-0 flex-1 gap-1.5" onSubmit={save}>
-                  <label className="sr-only" htmlFor={`queue-edit-${item.id}`}>
-                    Edit queued message {index + 1}
-                  </label>
-                  <textarea
-                    id={`queue-edit-${item.id}`}
-                    className="w-full resize-y [font:inherit] text-sm"
-                    rows={2}
-                    autoFocus
-                    maxLength={MAX_MESSAGE_TEXT}
-                    value={draft}
-                    disabled={disabled || action.busy}
-                    onChange={(event) => setEditing({ id: item.id, text: event.target.value })}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                        event.preventDefault();
-                        if (
-                          !disabled &&
-                          !action.busy &&
-                          draft !== original &&
-                          (draft.trim() || attachmentCount > 0)
-                        )
-                          event.currentTarget.form?.requestSubmit();
-                        return;
-                      }
-                      if (event.key !== "Escape") return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setEditing(null);
-                      focusNext.current = { id: item.id, control: "edit" };
-                    }}
-                  />
-                  <div className="queue-actions flex shrink-0 items-center justify-end gap-1.5">
-                    <button
-                      type="submit"
-                      className="primary"
-                      disabled={
-                        disabled ||
-                        action.busy ||
-                        (!draft.trim() && attachmentCount === 0) ||
-                        draft === original
-                      }
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      disabled={action.busy}
-                      onClick={() => {
-                        setEditing(null);
-                        focusNext.current = { id: item.id, control: "edit" };
-                      }}
-                    >
-                      Keep original
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <>
-                  <div className="queue-body min-w-0 flex-1">
-                    <p
-                      className={`queue-text m-0 min-w-0 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]${expanded ? "" : " line-clamp-2"}`}
-                    >
-                      {preview}
-                      {item.priority === "send_now" && (
-                        <span className="queue-hint truncate font-normal text-muted-text">
-                          {" "}
-                          · Next up
-                        </span>
-                      )}
-                    </p>
-                    {longText && (
-                      <button
-                        type="button"
-                        className="queue-expand mt-0.5 inline-flex items-center border-0 bg-transparent p-0 text-xs font-medium text-brand hover:enabled:bg-transparent hover:enabled:underline"
-                        aria-expanded={expanded}
-                        onClick={() => toggleExpanded(item.id)}
-                      >
-                        {expanded ? "Show less" : "Show more"}
-                      </button>
-                    )}
-                    {attachmentCount > 0 && (
-                      <ul
-                        className="queue-attachments m-0 mt-1 flex list-none flex-wrap gap-1 p-0"
-                        aria-label={`${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`}
-                      >
-                        {attachments.map((file) => {
-                          const kind = queuedAttachmentKind(file.mime);
-                          return (
-                            <li
-                              key={file.id}
-                              className="queue-attachment-pill inline-flex max-w-[14rem] items-center gap-1 rounded-full border border-line bg-rail px-2 py-0.5 text-xs text-muted-text"
-                              title={`${file.name} (${kind})`}
-                            >
-                              <Icon name={queuedAttachmentIcon(file.mime)} size={12} />
-                              <span className="truncate">{file.name}</span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </div>
-                  {!item.restricted && (
-                    <div className="queue-actions flex shrink-0 items-center gap-0.5 phone:w-full phone:justify-end">
-                      <button
-                        type="button"
-                        className="icon-button h-9 w-9"
-                        aria-label={`Edit queued message ${index + 1}`}
-                        title="Edit"
-                        ref={ref(`${item.id}:edit`)}
-                        disabled={itemControlsDisabled}
-                        onClick={() => setEditing({ id: item.id, text: original })}
-                      >
-                        <Icon name="pencil" size={16} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button h-9 w-9"
-                        aria-label={`Move queued message ${index + 1} up`}
-                        title="Move up"
-                        ref={ref(`${item.id}:up`)}
-                        disabled={itemControlsDisabled || index === 0}
-                        onClick={() => move(item, index, "up")}
-                      >
-                        <Icon name="chevron-up" size={16} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button h-9 w-9"
-                        aria-label={`Move queued message ${index + 1} down`}
-                        title="Move down"
-                        ref={ref(`${item.id}:down`)}
-                        disabled={itemControlsDisabled || index === items.length - 1}
-                        onClick={() => move(item, index, "down")}
-                      >
-                        <Icon name="chevron-down" size={16} />
-                      </button>
-                      <button
-                        type="button"
-                        className="queue-send flex min-h-9 items-center gap-1.5 rounded-[18px] px-3 py-1.5 text-[0.8125rem]"
-                        aria-label={`Send queued message ${index + 1} now`}
-                        disabled={itemControlsDisabled || alreadyNext}
-                        onClick={() => sendNow(item)}
-                      >
-                        <Icon name="send" size={14} />
-                        <span>{alreadyNext ? "Next up" : active ? "Send next" : "Send now"}</span>
-                      </button>
-                      {onMoveToDraft && (
+                  <Icon name="scroll" size={15} />
+                  {items.length === 1 ? "1 message queued" : `${items.length} messages queued`}
+                  {!paused && (
+                    <span className="queue-hint truncate font-normal text-muted-text">
+                      · sends after the current reply
+                    </span>
+                  )}
+                </h2>
+                {items.length > 1 && changeable.length > 0 && (
+                  <div className="queue-header-actions flex shrink-0 items-center gap-1">
+                    {showingConfirmClearAll ? (
+                      <>
                         <button
                           type="button"
-                          className="icon-button queue-to-draft h-9 w-9"
-                          aria-label={`Move queued message ${index + 1} to draft`}
-                          title="Move to draft"
-                          disabled={itemControlsDisabled || !canMoveToDraft}
-                          onClick={() => {
-                            const problem = moveProblem?.(item);
-                            if (problem) {
-                              action.setError(problem);
-                              return;
-                            }
-                            const targetBotId = bot.id;
-                            change(
-                              () => queueApi.cancel(targetBotId, item.id),
-                              "Saved the queued message for your draft.",
-                              { onDurableSuccess: () => onMoveToDraft(item, targetBotId) },
-                            );
-                          }}
+                          className="queue-clear-confirm danger min-h-8 rounded-full px-2.5 py-1 text-xs coarse:min-h-[44px]"
+                          disabled={disabled || action.busy}
+                          onClick={clearAll}
                         >
-                          <Icon name="undo" size={16} />
+                          Confirm clear ({changeable.length})
                         </button>
-                      )}
+                        <button
+                          ref={keepClearAllRef}
+                          type="button"
+                          className="queue-clear-keep min-h-8 rounded-full px-2.5 py-1 text-xs coarse:min-h-[44px]"
+                          disabled={action.busy}
+                          onClick={() => setConfirmClearAll(false)}
+                        >
+                          Keep
+                        </button>
+                      </>
+                    ) : (
                       <button
+                        ref={clearAllTriggerRef}
                         type="button"
-                        className="icon-button queue-cancel h-9 w-9 hover:enabled:text-danger"
-                        aria-label={`Cancel queued message ${index + 1}`}
-                        title="Cancel"
-                        disabled={itemControlsDisabled}
-                        onClick={() =>
-                          change(() => queueApi.cancel(bot.id, item.id), "Cancelled the message.")
-                        }
+                        className="queue-clear-all min-h-8 border-0 px-2 py-1 text-xs text-muted-text hover:enabled:text-danger coarse:min-h-[44px]"
+                        disabled={disabled || action.busy}
+                        onClick={() => setConfirmClearAll(true)}
                       >
-                        <Icon name="close" size={16} />
+                        Clear all
                       </button>
-                    </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              {paused && (
+                <div className="queue-paused mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-attention">
+                  <p className="m-0 min-w-0">{PAUSED[paused]}</p>
+                  {changeable.length > 0 && (
+                    <button
+                      type="button"
+                      className="queue-resume min-h-11 rounded-full px-3 py-1.5"
+                      disabled={disabled || action.busy}
+                      onClick={() => sendNow(changeable[0]!)}
+                    >
+                      Resume queue
+                    </button>
                   )}
-                </>
+                </div>
               )}
-            </li>
-          );
-        })}
-      </ol>
-      {action.error && (
-        <p className="queue-error mt-1.5 mb-0.5 text-[0.8125rem] text-danger" role="alert">
-          {action.error}
-        </p>
+              <ol className="queue-list m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
+                {items.map((item, index) => {
+                  const original = item.text;
+                  const draft = activeEditing?.id === item.id ? activeEditing.text : null;
+                  const attachments = [
+                    ...new Map(item.attachments?.map((file) => [file.id, file])).values(),
+                  ];
+                  const attachmentCount = attachments.length;
+                  const preview = original.trim() || (attachmentCount ? "Attachments only" : "");
+                  const alreadyNext = active && index === 0 && item.priority === "send_now";
+                  // Editing one item never locks move/send/cancel controls on other queued items.
+                  const itemControlsDisabled = disabled || action.busy || draft !== null;
+                  const expanded = expandedIds.has(item.id);
+                  const longText = isLongQueuedText(preview);
+                  return (
+                    <li
+                      className="queue-item flex min-w-0 items-start gap-2 border-t border-line py-1.5 first:border-t-0 phone:flex-wrap"
+                      key={item.id}
+                    >
+                      {draft !== null ? (
+                        <form className="queue-edit grid min-w-0 flex-1 gap-1.5" onSubmit={save}>
+                          <label className="sr-only" htmlFor={`queue-edit-${item.id}`}>
+                            Edit queued message {index + 1}
+                          </label>
+                          <textarea
+                            id={`queue-edit-${item.id}`}
+                            className="w-full resize-y [font:inherit] text-sm"
+                            rows={2}
+                            autoFocus
+                            maxLength={MAX_MESSAGE_TEXT}
+                            value={draft}
+                            disabled={disabled || action.busy}
+                            onChange={(event) =>
+                              setEditing((previous) =>
+                                previous && previous.id === item.id
+                                  ? { ...previous, text: event.target.value }
+                                  : previous,
+                              )
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                                event.preventDefault();
+                                if (
+                                  !disabled &&
+                                  !action.busy &&
+                                  draft !== original &&
+                                  (draft.trim() || attachmentCount > 0)
+                                )
+                                  event.currentTarget.form?.requestSubmit();
+                                return;
+                              }
+                              if (event.key !== "Escape") return;
+                              event.preventDefault();
+                              event.stopPropagation();
+                              setEditing(null);
+                              focusNext.current = { id: item.id, control: "edit" };
+                            }}
+                          />
+                          <div className="queue-actions flex shrink-0 items-center justify-end gap-1.5">
+                            <button
+                              type="submit"
+                              className="primary"
+                              disabled={
+                                disabled ||
+                                action.busy ||
+                                (!draft.trim() && attachmentCount === 0) ||
+                                draft === original
+                              }
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              disabled={action.busy}
+                              onClick={() => {
+                                setEditing(null);
+                                focusNext.current = { id: item.id, control: "edit" };
+                              }}
+                            >
+                              Keep original
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          <div className="queue-body min-w-0 flex-1">
+                            <p
+                              className={`queue-text m-0 min-w-0 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]${expanded ? "" : " line-clamp-2"}`}
+                            >
+                              {preview}
+                              {item.priority === "send_now" && (
+                                <span className="queue-hint truncate font-normal text-muted-text">
+                                  {" "}
+                                  · Next up
+                                </span>
+                              )}
+                            </p>
+                            {longText && (
+                              <button
+                                type="button"
+                                className="queue-expand mt-0.5 inline-flex items-center border-0 bg-transparent p-0 text-xs font-medium text-brand hover:enabled:bg-transparent hover:enabled:underline coarse:min-h-[44px]"
+                                aria-expanded={expanded}
+                                onClick={() => toggleExpanded(item.id)}
+                              >
+                                {expanded ? "Show less" : "Show more"}
+                              </button>
+                            )}
+                            {attachmentCount > 0 && (
+                              <ul
+                                className="queue-attachments m-0 mt-1 flex list-none flex-wrap gap-1 p-0"
+                                aria-label={`${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`}
+                              >
+                                {attachments.map((file) => {
+                                  const kind = queuedAttachmentKind(file.mime);
+                                  return (
+                                    <li
+                                      key={file.id}
+                                      className="queue-attachment-pill inline-flex max-w-[14rem] items-center gap-1 rounded-full border border-line bg-rail px-2 py-0.5 text-xs text-muted-text"
+                                      title={`${file.name} (${kind})`}
+                                    >
+                                      <Icon name={queuedAttachmentIcon(file.mime)} size={12} />
+                                      <span className="truncate">{file.name}</span>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </div>
+                          {!item.restricted && (
+                            <div className="queue-actions flex shrink-0 items-center gap-0.5 phone:w-full phone:justify-end">
+                              <button
+                                type="button"
+                                className="icon-button h-9 w-9 coarse:h-[44px] coarse:w-[44px]"
+                                aria-label={`Edit queued message ${index + 1}`}
+                                title="Edit"
+                                ref={ref(`${item.id}:edit`)}
+                                disabled={itemControlsDisabled}
+                                onClick={() =>
+                                  setEditing({ id: item.id, text: original, original })
+                                }
+                              >
+                                <Icon name="pencil" size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-button h-9 w-9 coarse:h-[44px] coarse:w-[44px]"
+                                aria-label={`Move queued message ${index + 1} up`}
+                                title="Move up"
+                                ref={ref(`${item.id}:up`)}
+                                disabled={itemControlsDisabled || index === 0}
+                                onClick={() => move(item, index, "up")}
+                              >
+                                <Icon name="chevron-up" size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-button h-9 w-9 coarse:h-[44px] coarse:w-[44px]"
+                                aria-label={`Move queued message ${index + 1} down`}
+                                title="Move down"
+                                ref={ref(`${item.id}:down`)}
+                                disabled={itemControlsDisabled || index === items.length - 1}
+                                onClick={() => move(item, index, "down")}
+                              >
+                                <Icon name="chevron-down" size={16} />
+                              </button>
+                              <button
+                                type="button"
+                                className="queue-send flex min-h-9 items-center gap-1.5 rounded-[18px] px-3 py-1.5 text-[0.8125rem] coarse:min-h-[44px]"
+                                aria-label={`Send queued message ${index + 1} now`}
+                                disabled={itemControlsDisabled || alreadyNext}
+                                onClick={() => sendNow(item)}
+                              >
+                                <Icon name="send" size={14} />
+                                <span>
+                                  {alreadyNext ? "Next up" : active ? "Send next" : "Send now"}
+                                </span>
+                              </button>
+                              {onMoveToDraft && (
+                                <button
+                                  type="button"
+                                  className="icon-button queue-to-draft h-9 w-9 coarse:h-[44px] coarse:w-[44px]"
+                                  aria-label={`Move queued message ${index + 1} to draft`}
+                                  title="Move to draft"
+                                  disabled={itemControlsDisabled || !canMoveToDraft}
+                                  onClick={() => {
+                                    const problem = moveProblem?.(item);
+                                    if (problem) {
+                                      action.setError(problem);
+                                      return;
+                                    }
+                                    const targetBotId = bot.id;
+                                    change(
+                                      () => queueApi.cancel(targetBotId, item.id),
+                                      "Saved the queued message for your draft.",
+                                      { onDurableSuccess: () => onMoveToDraft(item, targetBotId) },
+                                    );
+                                  }}
+                                >
+                                  <Icon name="undo" size={16} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="icon-button queue-cancel h-9 w-9 hover:enabled:text-danger coarse:h-[44px] coarse:w-[44px]"
+                                aria-label={`Cancel queued message ${index + 1}`}
+                                title="Cancel"
+                                disabled={itemControlsDisabled}
+                                onClick={() =>
+                                  change(
+                                    () => queueApi.cancel(bot.id, item.id),
+                                    "Cancelled the message.",
+                                  )
+                                }
+                              >
+                                <Icon name="close" size={16} />
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          )}
+          {unsavedEdit && (
+            <div className="queue-unsaved grid gap-2 border-t border-line pt-2 first:border-t-0 first:pt-0">
+              <p className="m-0 text-[0.8125rem] font-medium text-attention">
+                That message already started. Your edit was not sent.
+              </p>
+              <p className="queue-unsaved-text m-0 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {unsavedEdit.text}
+              </p>
+              <div className="queue-actions flex flex-wrap items-center justify-end gap-1.5">
+                {onMoveToDraft && (
+                  <button
+                    type="button"
+                    className="primary min-h-9 rounded-full px-3 py-1 text-xs coarse:min-h-[44px]"
+                    disabled={disabled || !canMoveToDraft}
+                    onClick={() => {
+                      onMoveToDraft({ id: unsavedEdit.id, text: unsavedEdit.text }, bot.id);
+                      setEditing(null);
+                      setAnnouncement("Moved your edit to the message box.");
+                    }}
+                  >
+                    Move to message box
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="min-h-9 rounded-full px-3 py-1 text-xs coarse:min-h-[44px]"
+                  onClick={() => {
+                    setEditing(null);
+                    setAnnouncement("Discarded unsaved edit.");
+                  }}
+                >
+                  Discard
+                </button>
+              </div>
+            </div>
+          )}
+          {action.error && (
+            <p className="queue-error mt-1.5 mb-0.5 text-[0.8125rem] text-danger" role="alert">
+              {action.error}
+            </p>
+          )}
+        </section>
       )}
       <p className="sr-only" role="status">
         {announcement}
       </p>
-    </section>
+    </>
   );
 }

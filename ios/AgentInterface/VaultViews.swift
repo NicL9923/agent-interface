@@ -205,6 +205,7 @@ enum VaultSafety {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"#, options: .regularExpression) != nil
   }
+  static func clearsForScenePhase(_ phase: ScenePhase) -> Bool { phase == .background }
 }
 extension APIClient {
   func vault(botId: String) async throws -> ProfileVault {
@@ -278,7 +279,7 @@ struct VaultView: View {
       }
     }
     .navigationTitle("Passwords & logins").navigationBarTitleDisplayMode(.inline)
-    .onChange(of: scenePhase) { _, phase in if phase == .background { gate.lock(); clear() } }
+    .onChange(of: scenePhase) { _, phase in if VaultSafety.clearsForScenePhase(phase) { gate.lock(); clear() } }
     .onChange(of: store.scope) { _, _ in gate.lock(); biometricError = nil; clear() }
     .onDisappear { gate.lock(); clear() }
   }
@@ -479,7 +480,7 @@ private struct AddVaultLoginView: View {
           TextField("Login name", text: $label).accessibilityIdentifier("vault.loginLabel")
           TextField("https://site.example", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.loginOrigin")
           if !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !VaultSafety.validOrigin(origin) {
-            Text(VaultSafety.invalidOriginMessage).font(.caption).foregroundStyle(.red).accessibilityIdentifier("vault.originError")
+            Text(VaultSafety.invalidOriginMessage).font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("vault.originError")
           }
           Text("Use the exact website, such as https://example.com, without a page path. WildBots checks the website before filling credentials.").font(.caption).foregroundStyle(.secondary)
           Picker("Identifier type", selection: $identifierType) { Text("Email").tag("email"); Text("Username").tag("username"); Text("Phone").tag("phone") }
@@ -492,12 +493,12 @@ private struct AddVaultLoginView: View {
             if canManageHousehold { Text("Household (all assistants)").tag("household") }
           }
         } footer: { Text("Saved in this assistant's encrypted WildBots vault. The identifier is visible metadata; passwords and authenticator secrets stay outside chat.") }
-        if let error { Section { Text(error).foregroundStyle(.red) } }
+        if let error { Section { Text(error).foregroundStyle(Palette.danger) } }
         if uncertain { Section { Text("Close this form and refresh saved logins to review the result before adding again.").font(.footnote) } }
         Button("Save login") { save() }.disabled(busy || uncertain || !store.connected || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !VaultSafety.validOrigin(origin) || identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty).accessibilityIdentifier("vault.saveLogin")
       }.accessibilityIdentifier("vaultAddForm").navigationTitle("Add login").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clear(); dismiss() } } }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { clear(); dismiss() } }
+        .onChange(of: scenePhase) { _, phase in if VaultSafety.clearsForScenePhase(phase) { clear(); dismiss() } }
         .onChange(of: store.scope) { _, _ in clear(); dismiss() }
         .onDisappear { clear() }
     }
@@ -573,7 +574,7 @@ private struct EditVaultLoginView: View {
           TextField("Login name", text: $label)
           TextField("https://site.example", text: $origin).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
           if !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !VaultSafety.validOrigin(origin) {
-            Text(VaultSafety.invalidOriginMessage).font(.caption).foregroundStyle(.red)
+            Text(VaultSafety.invalidOriginMessage).font(.caption).foregroundStyle(Palette.danger)
           }
           Picker("Identifier type", selection: $identifierType) { Text("Email").tag("email"); Text("Username").tag("username"); Text("Phone").tag("phone") }
           TextField("Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -584,12 +585,12 @@ private struct EditVaultLoginView: View {
               .onChange(of: clearOtp) { _, on in if on { otpSecret = "" } }
           }
         }
-        if let error { Section { Text(error).foregroundStyle(.red) } }
+        if let error { Section { Text(error).foregroundStyle(Palette.danger) } }
         Button("Update login") { save() }
           .disabled(busy || uncertain || !store.connected || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !VaultSafety.validOrigin(origin) || identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }.navigationTitle("Edit \(login.label)").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clear(); dismiss() } } }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { clear(); dismiss() } }
+        .onChange(of: scenePhase) { _, phase in if VaultSafety.clearsForScenePhase(phase) { clear(); dismiss() } }
         .onChange(of: store.scope) { _, _ in clear(); dismiss() }
         .onDisappear { clear() }
     }
@@ -649,7 +650,7 @@ private struct AddVaultSecretView: View {
         Section {
           TextField("Secret name (e.g. API_TOKEN)", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("vault.secretName")
           if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !VaultSafety.validSecretName(name) {
-            Text(VaultSafety.invalidSecretNameMessage).font(.caption).foregroundStyle(.red).accessibilityIdentifier("vault.secretNameError")
+            Text(VaultSafety.invalidSecretNameMessage).font(.caption).foregroundStyle(Palette.danger).accessibilityIdentifier("vault.secretNameError")
           }
           SecureField("Secret value", text: $value).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.secretValue")
           Picker("Scope", selection: $scope) {
@@ -658,12 +659,12 @@ private struct AddVaultSecretView: View {
             if canManageHousehold { Text("Household (all assistants)").tag("household") }
           }
         } footer: { Text("Encrypted in this assistant's WildBots vault and available to its tools by name. Saving an existing name replaces its value.") }
-        if let error { Section { Text(error).foregroundStyle(.red) } }
+        if let error { Section { Text(error).foregroundStyle(Palette.danger) } }
         if uncertain { Section { Text("Close this form and refresh saved secrets to review the result before adding again.").font(.footnote) } }
         Button("Save secret") { save() }.disabled(busy || uncertain || !store.connected || !VaultSafety.validSecretName(name) || value.isEmpty).accessibilityIdentifier("vault.saveSecret")
       }.accessibilityIdentifier("vaultAddSecretForm").navigationTitle("Add secret").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clear(); dismiss() } } }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { clear(); dismiss() } }
+        .onChange(of: scenePhase) { _, phase in if VaultSafety.clearsForScenePhase(phase) { clear(); dismiss() } }
         .onChange(of: store.scope) { _, _ in clear(); dismiss() }
         .onDisappear { clear() }
     }
@@ -709,7 +710,7 @@ private struct AddVaultSecretView: View {
   var accepted: String?
   @ObservationIgnored private var generation = UUID()
   func clear() { identifier = ""; value = "" }
-  func sceneChanged(to phase: ScenePhase) { if phase == .background { clear() } }
+  func sceneChanged(to phase: ScenePhase) { if VaultSafety.clearsForScenePhase(phase) { clear() } }
   func teardown() { clear(); generation = UUID(); busy = false; sendingIdentifier = nil }
   func bind(_ key: String) {
     clear(); generation = UUID(); busy = false; sendingIdentifier = nil; sendingCancel = false; accepted = nil
@@ -793,7 +794,7 @@ struct SecureAttentionView: View {
         } else if let message = input.message { Text(message).font(.footnote).accessibilityIdentifier("secure.status") }
         if input.blocked { if input.accepted == nil { Button("Refresh request") { Task { await store.refreshConversation() } }.disabled(input.busy) } }
         else {
-          HStack {
+          WrapLayout(spacing: 8, lineSpacing: 8) {
             Button { submit(cancel: false) } label: {
               if input.sendingIdentifier != nil && !input.sendingCancel { HStack(spacing: 6) { ProgressView(); Text("Sending securely…") } } else { Text("Send securely") }
             }.buttonStyle(.accentProminent).disabled(input.busy || input.value.isEmpty || (secure.method == "vault.save_login" && input.identifier.isEmpty))

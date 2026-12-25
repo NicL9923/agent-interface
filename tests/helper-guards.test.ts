@@ -42,11 +42,6 @@ describe("web data loads", () => {
       reason:
         "Merges the server copy into a draft the person may be editing, so the result is never stored as-is.",
     },
-    "src/app/use-submission.ts": {
-      count: 1,
-      reason:
-        "Reconciles a send receipt bound to the identity epoch and settles the draft it sent.",
-    },
     "src/app/use-receipt-check.ts": {
       count: 1,
       reason:
@@ -104,5 +99,15 @@ describe("web calls to mapped routes", () => {
       [...readFileSync(path, "utf8").matchAll(call)].map(([text]) => `${path}: ${text}`),
     );
     expect(found).toEqual([]);
+  });
+});
+
+describe("store repository boundary", () => {
+  it("forbids direct store.db access outside src/server/store.ts and src/server/store-*.ts", () => {
+    const allowed = /^src\/server\/(store\.ts|store-[^/]+\.ts)$/;
+    const violations = sources("src").filter(
+      (path) => !allowed.test(path) && matches(path, /\bstore\.db\b/g) > 0,
+    );
+    expect(violations).toEqual([]);
   });
 });

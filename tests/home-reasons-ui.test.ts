@@ -112,6 +112,61 @@ it("keeps the plain state when the reason can't be read", async () => {
   expect(rowText("cook")).not.toContain("Failed:");
 });
 
+it("rereads only the assistant whose state or message time changed", async () => {
+  await render();
+  expect(reads().sort()).toEqual([
+    "/bots/bank/conversation",
+    "/bots/cook/conversation",
+    "/bots/garden/conversation",
+  ]);
+  vi.mocked(api).mockClear();
+
+  props = {
+    ...props,
+    boot: {
+      ...props.boot,
+      bots: props.boot.bots.map((item) =>
+        item.id === "cook"
+          ? { ...item, lastMessage: { text: "Updated error", at: "2026-11-10T12:00:00Z" } }
+          : item,
+      ),
+    },
+  };
+  await render();
+  expect(reads()).toEqual(["/bots/cook/conversation"]);
+  expect(rowText("bank")).toContain("Sign in to your bank");
+  expect(rowText("garden")).toContain("Which beds?");
+  expect(rowText("cook")).toContain("The sign-in failed.");
+});
+
+it("retries a failed reason read on the next change without rereading succeeded ones", async () => {
+  let failCook = true;
+  vi.mocked(api).mockImplementation(async (path: string) => {
+    const id = path.split("/")[2];
+    if (id === "cook" && failCook) throw new Error("temporary failure");
+    return pages[id] as never;
+  });
+  await render();
+  expect(rowText("cook")).not.toContain("Failed:");
+  vi.mocked(api).mockClear();
+
+  failCook = false;
+  props = {
+    ...props,
+    boot: {
+      ...props.boot,
+      bots: props.boot.bots.map((item) =>
+        item.id === "garden"
+          ? { ...item, lastMessage: { text: "Updated", at: "2026-11-10T12:05:00Z" } }
+          : item,
+      ),
+    },
+  };
+  await render();
+  expect(reads().sort()).toEqual(["/bots/cook/conversation", "/bots/garden/conversation"]);
+  expect(rowText("cook")).toContain("Failed: The sign-in failed.");
+});
+
 it("keeps Today, Outputs and Automations ahead of the pins, and marks only the page on screen", async () => {
   const current = () =>
     [...container.querySelectorAll('[aria-current="page"]')].map((node) =>

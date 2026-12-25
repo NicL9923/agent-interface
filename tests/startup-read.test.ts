@@ -43,7 +43,6 @@ beforeEach(() => {
 afterEach(() => {
   unwatch?.();
   unwatch = undefined;
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   window.__wildbotsStartup = undefined;
 });

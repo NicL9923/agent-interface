@@ -75,7 +75,7 @@ import Foundation
         XCTAssertNil(value.pending); XCTAssertEqual(value.receipt?.status, "accepted")
         XCTAssertEqual(value.draft.text, ""); XCTAssertEqual(value.draft.dirty, false)
         // Absence check: outlasts the typing pause that would save the cleared draft.
-        try await Task.sleep(for: AppStore.draftSaveDelay + .milliseconds(300))
+        try await Task.sleep(for: value.draftSaveDelay + .milliseconds(300))
         XCTAssertEqual(server.requests.filter { $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/messages") == true }.count, 1)
         XCTAssertTrue(server.requests.filter { $0.httpMethod == "PUT" && $0.url?.path.hasSuffix("/draft") == true }.isEmpty)
     }

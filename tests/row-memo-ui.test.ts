@@ -164,18 +164,7 @@ describe("home rows", () => {
 });
 
 describe("palette rows", () => {
-  beforeEach(() => {
-    for (const [name, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value(this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
-  });
+  beforeEach(() => {});
   const palette = (onAsk = vi.fn(), onSearch = vi.fn()) =>
     mount.render(
       createElement(CommandPalette, {

@@ -110,7 +110,7 @@ final class ShareViewController: UIViewController {
         )
         files.append(name)
       }
-      guard text.count <= 50000 else { throw CocoaError(.fileReadTooLarge) }
+      guard Utf16Limit.fits(text, 50_000) else { throw CocoaError(.fileReadTooLarge) }
       loading = false
       save.isEnabled = true
       summarize.isHidden = !(OnDeviceIntelligence.isAvailable && text.count >= 240)
@@ -220,7 +220,7 @@ final class ShareViewController: UIViewController {
     var capture = SharedCapture(id:captureId,scope:context.scope,botId:selectedBotId,text:text,files:files,createdAt:Date())
     capture.addsToDraft = selectedBotId != nil ? true : nil
     do {
-      try JSONEncoder().encode(capture).write(to:root.appendingPathComponent(captureId + ".json"),options:.atomic)
+      try ShareInbox.save(capture, in: root)
       if let selectedBotId { choices?.set(selectedBotId, forKey: lastBotKey(context.scope)) }
       extensionContext?.completeRequest(returningItems:nil)
     }

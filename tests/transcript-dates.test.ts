@@ -12,8 +12,9 @@ import {
 import { Conversation } from "../src/app/Conversation";
 import type { SavedConversation } from "../src/app/storage";
 import type { Bootstrap, FileRef, Message } from "../src/shared/types";
-import { mountRoot, stubMatchMedia } from "./ui-harness";
+import { advance, mountRoot, stubMatchMedia } from "./ui-harness";
 import type { Mount } from "./ui-harness";
+import { conversationProps } from "./helpers/chat-props";
 
 describe("transcript-dates pure helpers", () => {
   const local = (y: number, m: number, d: number, h = 12, min = 0) =>
@@ -102,17 +103,6 @@ describe("Conversation dividers, 1:1 user Markdown, image lightbox, and Artifact
   beforeEach(() => {
     vi.useFakeTimers({ now: new Date(2026, 10, 10, 18, 0, 0).getTime() });
     stubMatchMedia(false);
-    for (const [name, open] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const) {
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value(this: HTMLDialogElement) {
-          this.open = open;
-        },
-      });
-    }
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -123,50 +113,28 @@ describe("Conversation dividers, 1:1 user Markdown, image lightbox, and Artifact
   });
 
   function renderConversation(conversation: SavedConversation, extra: Partial<Props> = {}) {
-    const scroll = createRef<HTMLDivElement>();
-    const endSpace = createRef<HTMLDivElement>();
     return mount.render(
-      createElement(Conversation, {
-        boot,
-        selected: bot,
-        botId: conversation.botId,
-        conversation,
-        canonical: conversation,
-        ownRows: new Set<string>(),
-        echo: null,
-        state: "idle",
-        showActivity: false,
-        avatarState: "idle",
-        connectionLost: false,
-        connectionShown: false,
-        offline: false,
-        appUnavailable: false,
-        checkingConnection: false,
-        reconnect: async () => {},
-        error: "",
-        setError: () => {},
-        notifications: { prompt: false } as Props["notifications"],
-        scroll,
-        endSpace,
-        content: () => {},
-        history: {
-          earlier: false,
-          complete: true,
-          atLatest: true,
-          atAttention: null,
-          unseen: 0,
-          openMessage: vi.fn(),
-        } as unknown as Props["history"],
-        reply: null,
-        onScroll: () => {},
-        onCreate: () => {},
-        onDraft: () => 0,
-        onRoutineResults: () => {},
-        onHideRoutineRuns: () => {},
-        startFormSend: () => () => {},
-        settleFormSend: () => {},
-        ...extra,
-      }),
+      createElement(
+        Conversation,
+        conversationProps({
+          boot,
+          selected: bot,
+          botId: conversation.botId,
+          conversation,
+          notifications: { prompt: false } as Props["notifications"],
+          scroll: createRef<HTMLDivElement>(),
+          endSpace: createRef<HTMLDivElement>(),
+          history: {
+            earlier: false,
+            complete: true,
+            atLatest: true,
+            atAttention: null,
+            unseen: 0,
+            openMessage: vi.fn(),
+          } as unknown as Props["history"],
+          ...extra,
+        }),
+      ),
     );
   }
 
@@ -227,6 +195,53 @@ describe("Conversation dividers, 1:1 user Markdown, image lightbox, and Artifact
       } as unknown as Props["echo"],
     });
     expect(mount.container.querySelector(".transcript-unread-divider")).toBeNull();
+  });
+
+  it("updates Today and Yesterday dividers when local midnight passes", async () => {
+    vi.setSystemTime(new Date(2026, 10, 10, 23, 59, 30));
+    const earlier = new Date(2026, 10, 10, 9, 0, 0).toISOString();
+    const convo: SavedConversation = {
+      botId: "bot",
+      messages: [
+        {
+          id: "u1",
+          role: "user",
+          text: "Morning check",
+          sender: { id: "nic", name: "Nic" },
+          createdAt: earlier,
+        },
+        { id: "a1", role: "assistant", text: "All clear.", createdAt: earlier },
+      ],
+      files: [],
+      activity: { state: "idle" },
+      draft: null,
+      readPosition: null,
+    };
+
+    await renderConversation(convo);
+    expect(
+      mount.container
+        .querySelector('[role="separator"].transcript-day-divider')
+        ?.getAttribute("aria-label"),
+    ).toBe("Today");
+
+    await advance(60_000);
+    expect(
+      mount.container
+        .querySelector('[role="separator"].transcript-day-divider')
+        ?.getAttribute("aria-label"),
+    ).toBe("Yesterday");
+
+    // Waking a tab on a later day updates dividers on visibilitychange even if timers slept.
+    vi.setSystemTime(new Date(2026, 10, 12, 8, 0, 0));
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(
+      mount.container
+        .querySelector('[role="separator"].transcript-day-divider')
+        ?.getAttribute("aria-label"),
+    ).toMatch(/Nov\s+10/);
   });
 
   it("renders Markdown inside 1:1 user bubbles and opens FileLink images in a lightbox", async () => {

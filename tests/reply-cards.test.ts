@@ -1,11 +1,9 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import {
-  conversationArtifacts,
-  replyArtifacts,
-  windowReplyArtifacts,
-} from "../src/shared/artifacts";
+import { createApp } from "../src/server/app.js";
+import { loadConfig } from "../src/server/config.js";
+import { conversationArtifacts, replyArtifacts } from "../src/shared/artifacts";
 import type { EarlierFiles } from "../src/shared/history";
 import {
   emailGmailUrl,
@@ -22,6 +20,8 @@ import {
 } from "../src/shared/reply-cards";
 import type { EmailCard, FormCard } from "../src/shared/reply-cards";
 import type { FileRef, Message } from "../src/shared/types";
+import { botFixture, conversationFixture } from "./helpers/runtime-fixtures.js";
+import { fakeRuntime, signIn } from "./helpers/server.js";
 const card = {
   id: "groceries",
   type: "checklist" as const,
@@ -529,24 +529,45 @@ describe("reply artifacts", () => {
     for (const items of chips.values()) for (const item of items) expect(listed).toContain(item);
   });
 
-  it("shows no chips for a window after the start until the history before it is known, then the panel's own", () => {
-    const photo = { id: "photo", name: "photo.png", mime: "image/png" };
-    const messages: Message[] = [
-      { id: "u1", role: "user", text: "Fix it" },
-      { id: "t1", role: "tool", text: "", files: [photo] },
-      { id: "a1", role: "assistant", text: "Fixed" },
-    ];
-    const window = { messages, files: [photo], earlier: 4 };
-    // Unknown history: the photo could be the person's, so no chip rather than a wrong one.
-    expect(windowReplyArtifacts(window).size).toBe(0);
-    // Known: it was the person's, so still none; and a window from the start needs nothing more.
-    expect(windowReplyArtifacts(window, [{ id: "e1", role: "user", files: [photo] }]).size).toBe(0);
-    expect(
-      windowReplyArtifacts(window, [])
-        .get("a1")
-        ?.map((artifact) => artifact.source),
-    ).toEqual(["Generated"]);
-    expect(windowReplyArtifacts({ ...window, earlier: 0 }).get("a1")?.length).toBe(1);
-    expect(windowReplyArtifacts({ messages, files: [photo] }).get("a1")?.length).toBe(1);
+  it("accepts message IDs up to 512 characters on PUT /api/bots/:id/messages/:messageId/cards/:cardId/state", async () => {
+    const origin = "https://household.example.test";
+    const longMsgId = "msg-" + "x".repeat(350);
+    const cardMsgText =
+      'Here is a checklist:\n```agent-ui\n{"version":1,"cards":[{"type":"checklist","id":"chk1","title":"Errands","items":[{"id":"i1","text":"Milk"}]}]}\n```';
+    const { app, store } = await createApp(
+      loadConfig({
+        NODE_ENV: "production",
+        APP_ORIGIN: origin,
+        APP_DATABASE: ":memory:",
+        GOOGLE_CLIENT_ID: "fixture-client",
+        HOUSEHOLD_EMAILS: "ada@example.invalid",
+      }),
+      fakeRuntime({
+        close: async () => {},
+        listBots: async () => [
+          botFixture({ id: "sage", name: "Sage", shared: false, ownerId: "ada" }),
+        ],
+        conversation: async () =>
+          conversationFixture({
+            botId: "sage",
+            messages: [{ id: longMsgId, role: "assistant", text: cardMsgText }],
+          }),
+      }),
+      { background: false },
+    );
+    try {
+      const ada = signIn(store, origin, "ada");
+      store.presentations.savePresentation("sage", { shared: false, ownerId: "ada" });
+      const cardPut = await app.inject({
+        method: "PUT",
+        url: `/api/bots/sage/messages/${longMsgId}/cards/chk1/state`,
+        headers: ada,
+        payload: { checkedIds: ["i1"], notes: {} },
+      });
+      expect(cardPut.statusCode).toBe(200);
+      expect(cardPut.json()).toEqual({ checkedIds: ["i1"], notes: {} });
+    } finally {
+      await app.close();
+    }
   });
 });

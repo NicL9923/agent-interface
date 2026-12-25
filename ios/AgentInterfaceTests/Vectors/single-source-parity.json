@@ -1,5 +1,5 @@
 {
-  "comment": "Shared single-source-of-truth parity vectors exercised by SingleSourceParityTests.swift (and available to Vitest) covering byte formatting, usage subtitles, vault conflict/key rules, group mentions, inline UI, reply cards, discovery helpers, home section names, and crash URL redaction.",
+  "comment": "Shared single-source-of-truth parity vectors exercised by SingleSourceParityTests.swift (and available to Vitest) covering byte formatting, usage subtitles, vault conflict/key rules, group mentions, inline UI, reply cards, discovery helpers, home section names, crash URL redaction, and talk voices.",
   "formatBytes": [
     { "name": "zero bytes", "bytes": 0, "expected": "0 B" },
     { "name": "sub-kilobyte", "bytes": 512, "expected": "512 B" },
@@ -69,7 +69,8 @@
       { "status": 409, "expected": true },
       { "status": 422, "expected": false },
       { "status": 500, "expected": true },
-      { "status": 502, "expected": true }
+      { "status": 502, "expected": true },
+      { "status": 503, "expected": true }
     ],
     "secretKeys": [
       { "backend": null, "scope": null, "name": "API_KEY", "expected": "local:bot:API_KEY" },
@@ -160,6 +161,11 @@
         "name": "preserves CRLF and strips control chars before trimming",
         "raw": "  Line 1\r\nLine 2\u0000\u0007\t  ",
         "expected": "Line 1\r\nLine 2"
+      },
+      {
+        "name": "strips NUL and DEL while preserving newline and tab",
+        "raw": "  Hello\u0000\n\tWorld\u007f  ",
+        "expected": "Hello\n\tWorld"
       },
       {
         "name": "returns null when only whitespace and control chars",
@@ -272,6 +278,41 @@
         "name": "code-only reply falls back to Saved reply",
         "markdown": "```\nonly code\n```",
         "expected": "Saved reply"
+      },
+      {
+        "name": "strips heading and bold markers",
+        "markdown": "## **Gate**",
+        "expected": "Gate"
+      },
+      {
+        "name": "keeps underscores inside identifiers",
+        "markdown": "a_b",
+        "expected": "a_b"
+      },
+      {
+        "name": "strips inline code ticks around dotted identifier",
+        "markdown": "`binary_sensor.north_gate`",
+        "expected": "binary_sensor.north_gate"
+      },
+      {
+        "name": "whitespace-only reply falls back to Saved reply",
+        "markdown": "   ",
+        "expected": "Saved reply"
+      },
+      {
+        "name": "strips bullet list marker and inline formatting on first line",
+        "markdown": "\n - **Check** `binary_sensor.north_gate`.\n- Another item",
+        "expected": "Check binary_sensor.north_gate."
+      },
+      {
+        "name": "strips numbered list marker and keeps first line only",
+        "markdown": "1. `freezer_door` is ready\nNext steps",
+        "expected": "freezer_door is ready"
+      },
+      {
+        "name": "truncates long title at word boundary with ellipsis",
+        "markdown": "A useful gate maintenance plan A useful gate maintenance plan A useful gate maintenance plan A useful gate maintenance plan A useful gate maintenance plan A useful gate maintenance plan A useful gate maintenance plan A useful gate maintenance plan ",
+        "expected": "A useful gate maintenance plan A useful gate maintenance plan A useful gate…"
       }
     ],
     "receipt": [
@@ -425,5 +466,22 @@
       "stack": false,
       "expected": "?leading=1 stays"
     }
-  ]
+  ],
+  "talkVoices": {
+    "openai": [
+      "alloy",
+      "ash",
+      "ballad",
+      "coral",
+      "echo",
+      "sage",
+      "shimmer",
+      "verse",
+      "marin",
+      "cedar"
+    ],
+    "xai": ["eve", "ara", "rex", "sal", "leo"],
+    "defaultOpenai": "marin",
+    "defaultXai": "eve"
+  }
 }

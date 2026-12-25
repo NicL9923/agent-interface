@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  formatCombo,
   matchCombo,
   shortcutCandidates,
   shortcuts,
@@ -10,6 +11,7 @@ import {
   type ShortcutHandlers,
   type ShortcutId,
 } from "../src/app/shortcuts";
+import { ShortcutsDialog } from "../src/app/ShortcutsDialog";
 import { mountRoot, type Mount } from "./ui-harness";
 
 // The app's one keydown listener runs for every key typed anywhere, including each character in the
@@ -151,5 +153,76 @@ describe("the keydown listener", () => {
     await press(field(), { ...eventFor("palette"), isComposing: true });
     expect(handlers.palette).not.toHaveBeenCalled();
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+describe("power-user keyboard shortcuts", () => {
+  const key = (init: KeyboardEventInit & { target?: EventTarget }) => {
+    const event = new KeyboardEvent("keydown", init);
+    if (init.target) Object.defineProperty(event, "target", { value: init.target });
+    return event;
+  };
+
+  it("matches focusComposer, jumpLatest, artifacts, and prevTurn/nextTurn with shift and alt support", () => {
+    const field = document.createElement("textarea");
+    expect(
+      matchCombo(key({ key: "/", target: document.body }), shortcuts.focusComposer, true),
+    ).toEqual({});
+    expect(matchCombo(key({ key: "/", target: field }), shortcuts.focusComposer, true)).toBe(false);
+
+    expect(
+      matchCombo(key({ key: "L", metaKey: true, shiftKey: true }), shortcuts.jumpLatest, true),
+    ).toEqual({});
+    expect(matchCombo(key({ key: "l", metaKey: true }), shortcuts.jumpLatest, true)).toBe(false);
+    expect(
+      matchCombo(key({ key: "l", ctrlKey: true, shiftKey: true }), shortcuts.jumpLatest, false),
+    ).toEqual({});
+
+    expect(
+      matchCombo(key({ key: "a", metaKey: true, shiftKey: true }), shortcuts.artifacts, true),
+    ).toEqual({});
+    expect(matchCombo(key({ key: "a", metaKey: true }), shortcuts.artifacts, true)).toBe(false);
+
+    expect(
+      matchCombo(
+        key({ key: "ArrowUp", altKey: true, target: document.body }),
+        shortcuts.prevTurn,
+        true,
+      ),
+    ).toEqual({});
+    expect(
+      matchCombo(key({ key: "ArrowUp", altKey: true, target: field }), shortcuts.prevTurn, true),
+    ).toBe(false);
+    expect(
+      matchCombo(
+        key({ key: "ArrowDown", altKey: true, target: document.body }),
+        shortcuts.nextTurn,
+        false,
+      ),
+    ).toEqual({});
+  });
+
+  it("formats shift and alt combos cleanly for Apple and non-Apple platforms and lists them in ShortcutsDialog", async () => {
+    expect(formatCombo(shortcuts.focusComposer, true)).toBe("/");
+    expect(formatCombo(shortcuts.jumpLatest, true)).toBe("⇧⌘L");
+    expect(formatCombo(shortcuts.jumpLatest, false)).toBe("Ctrl+Shift+L");
+    expect(formatCombo(shortcuts.artifacts, true)).toBe("⇧⌘A");
+    expect(formatCombo(shortcuts.artifacts, false)).toBe("Ctrl+Shift+A");
+    expect(formatCombo(shortcuts.prevTurn, true)).toBe("⌥↑");
+    expect(formatCombo(shortcuts.prevTurn, false)).toBe("Alt+↑");
+    expect(formatCombo(shortcuts.nextTurn, true)).toBe("⌥↓");
+    expect(formatCombo(shortcuts.nextTurn, false)).toBe("Alt+↓");
+
+    const dialogMount = mountRoot();
+    await dialogMount.render(createElement(ShortcutsDialog, { onClose: () => {} }));
+    const labels = [...document.body.querySelectorAll(".shortcuts-dialog .shortcut-row dt")].map(
+      (node) => node.textContent,
+    );
+    expect(labels).toContain("Focus the message box");
+    expect(labels).toContain("Jump to the latest message");
+    expect(labels).toContain("Open outputs for this assistant");
+    expect(labels).toContain("Scroll to the previous turn");
+    expect(labels).toContain("Scroll to the next turn");
+    await act(async () => dialogMount.root.unmount());
   });
 });

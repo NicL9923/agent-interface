@@ -385,7 +385,7 @@ export function createLaunchPolicy({
   function credentialFor(bot: ManagedBotRecord): CredentialRecord {
     const credential = bot.credentialId && store.managedBots.getCredential(bot.credentialId);
     if (!credential) throw new InvalidInput("Choose a credential for this native harness.");
-    assertCredentialPolicy(bot, credential, { kind: "configure" });
+    assertCredentialPolicy(bot, credential);
     // A legacy subscription names a Unix account's own CLI login. Provider accounts record their
     // source and run as the server user, against an isolated auth home or the host login.
     const effectiveUser = effectiveOsUserFor(bot);
@@ -461,7 +461,6 @@ export function createLaunchPolicy({
             shared: target.shared,
           },
           credential,
-          { kind: "configure" },
         );
         const account = target.shared ? sharedOsUser : memberOsUser(target.ownerId);
         return !signInRefusal(credential, account);
@@ -567,7 +566,6 @@ export function createLaunchPolicy({
             shared: bot.shared,
           },
           entry,
-          { kind: "configure" },
         );
         return true;
       } catch {
@@ -761,5 +759,3 @@ export function createLaunchPolicy({
     buildSessionSpec,
   };
 }
-
-export type HarnessLaunchPolicy = ReturnType<typeof createLaunchPolicy>;

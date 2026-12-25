@@ -15,48 +15,30 @@ Household installation: [agentui.wildflowersranch.com](https://agentui.wildflowe
   morning brief, and `message_bot` hand-offs, Today overview, Search & saved, Live Talk & voice,
   memory/skills, tracked tasks, interactive cards, and inline `wildbots-html` views. See
   [docs/HouseholdExperience.md](docs/HouseholdExperience.md).
-- **Harnesses, models & queues:** Native Antigravity (ACP), Codex, Claude Code, Grok, and Pi
-  harnesses, an optional fallback model for failed turns (on when `OPENROUTER_API_KEY` or
-  `WILDBOTS_FALLBACK_MODEL` is set, DeepSeek through Pi by default; adjust with
-  `WILDBOTS_FALLBACK_HARNESS`, `WILDBOTS_FALLBACK_PROVIDER` and `WILDBOTS_FALLBACK_CREDENTIAL`, or
-  turn off with `WILDBOTS_FALLBACK_ENABLED=false`), model/reasoning/speed controls, SQLite memory
-  and skills via the localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`), and
-  mid-turn steering or editable message queues.
-- **Group chats & routines:** 2–6 assistant group rooms with `@handle` addressing, thread
-  replies, and optional lead routing, plus cron/interval/one-shot routines via `NativeScheduler`
-  (`src/server/scheduler.ts`) with privacy-enforced group delivery.
-- **Shared computer & terminal:** Opt-in supervised `Xtigervnc` desktop and persistent Chrome/CDP
-  browser (`COMPUTER_DESKTOP_ENABLED=true`) with human **Take over** / **Hand back**, plus a
-  fresh-auth-gated host shell for terminal administrators. See
+- **Harnesses, models & queues:** Antigravity, Codex, Claude Code, Grok and Pi, with an optional
+  fallback model, SQLite memory and skills, and mid-turn steering or editable queues. Settings are in
+  [.env.example](.env.example).
+- **Group chats & routines:** rooms of 2 to 6 assistants, and cron, interval or one-time routines with
+  privacy-enforced delivery.
+- **Shared computer & terminal:** one household desktop and browser with **Take over** and
+  **Hand back**, and a host shell for terminal administrators. See
   [docs/SharedComputer.md](docs/SharedComputer.md).
-- **Encrypted login vault:** Per-assistant website logins and TOTP secrets encrypted at rest
-  (`WILDBOTS_VAULT_KEY`) and filled via origin-checked, model-blind MCP tools. See
+- **Encrypted logins:** saved website logins the model never sees. See
   [docs/PasswordsAndLogins.md](docs/PasswordsAndLogins.md).
-- **Integrations & custom MCP:** Per-assistant API keys and custom HTTP MCP servers (`none`,
-  encrypted `bearer`, or `oauth` auth) attached automatically to harness sessions. See
+- **Integrations & custom MCP:** per-assistant API keys, MCP servers and Google. See
   [docs/Integrations.md](docs/Integrations.md).
-- **Notifications & multi-account browsers:** Alerts route to active devices (within five minutes
-  of input), with silent iOS badge updates elsewhere and security alerts delivered everywhere;
-  shared browser profiles coordinate account switches via `agent-interface:auth-epoch` and Web
-  Locks. See [Device activity](docs/native-api.md#device-activity).
-- **WildBots for Mac:** Outbound-connected menu bar app (`mac/`) letting personal assistants run
-  sandboxed commands, read/write chosen folders, and take screenshots (`MAC_LINK_KEY`). See
-  [docs/MacLink.md](docs/MacLink.md) and [mac/Sandbox/README.md](mac/Sandbox/README.md).
-- **Native iOS:** SwiftUI app (`ios/`) with full API parity, Widgets, Live Activities, Siri &
-  Shortcuts, direct LAN/tailnet pinned routes (`DIRECT_ROUTES`, `DIRECT_PORT`), and TestFlight
-  update banners (`IOS_APP_LATEST_BUILD`, `IOS_APP_UPDATE_URL`). See
-  [ios/README.md](ios/README.md) and [docs/native-api.md](docs/native-api.md).
-- **Web UI, avatars & offline shell:** `src/components/ui` uses unprefixed Tailwind CSS 4
-  utilities via `src/ui.css` with shadcn tokens and lazily loaded Base UI menus; 54 flat-silhouette
-  drawn avatars are shared across web and iOS ([docs/AvatarShapes.md](docs/AvatarShapes.md));
-  `public/boot.js` and `scripts/service-worker.js` provide fast boot, offline caching, and
-  cross-deploy asset continuity; web and iOS MetricKit crashes report to `POST /api/client-errors`.
-  See [docs/Dependencies.md](docs/Dependencies.md).
+- **WildBots for Mac:** a menu bar app that lets personal assistants work on a Mac. See
+  [docs/MacLink.md](docs/MacLink.md) and [mac/README.md](mac/README.md).
+- **Native iOS:** SwiftUI app with full parity. See [ios/README.md](ios/README.md) and the
+  [API contract](docs/native-api.md), which also covers notifications.
+- **Web client:** React with Tailwind and Base UI. See [docs/Dependencies.md](docs/Dependencies.md) and
+  [docs/AvatarShapes.md](docs/AvatarShapes.md).
+- **Running it:** [docs/Hosting.md](docs/Hosting.md) and [docs/Backups.md](docs/Backups.md).
 
 ## Run locally
 
-Use Node 26.15+ and pnpm (pinned in `.node-version` and `packageManager`), or the Bun
-in `.bun-version` for the production bundle.
+Use the Node in `.node-version` and the pnpm in `packageManager`. Production uses the Bun in
+`.bun-version`.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -80,22 +62,22 @@ pnpm run smoke:bun
 
 ## Deploy
 
-Deploy any git ref to a Linux host with atomic symlink swap, `dist/previous-release.json` asset
-continuity, `/api/health/ready` verification, and automatic rollback:
+Deploy a commit with atomic symlink swap, `dist/previous-release.json` continuity,
+`/api/health/ready` checks, and rollback:
 
 ```sh
 pnpm run deploy --host hermes-prod --ref main
 ```
 
-The commit's GitHub checks must have passed, or add `--allow-unchecked`. Pass `--dry-run` to preview the commit and release name without touching the remote host. See
-[docs/Backups.md](docs/Backups.md) for backups, restore and alerts, and
-[docs/Hosting.md](docs/Hosting.md) for systemd setup, environment variables, and
-operations.
+`--ref main` deploys fetched `origin/main`; older, unmerged, or unchecked commits require
+`--allow-older`, `--allow-unmerged`, or `--allow-unchecked`. `--dry-run` previews without touching
+the host.
 
 ## Validate
 
 ```sh
 pnpm run verify:ci          # lint, format:check, typecheck, build, Vitest, and check:docs in parallel
+pnpm run test:changed       # Fast local Vitest run for changed files (does not replace verify:ci)
 pnpm run build:server:bun   # Bun server bundle
 pnpm run smoke:bun          # Bun runtime smoke test
 pnpm run test:bun           # Server tests under the pinned Bun
@@ -103,9 +85,9 @@ pnpm run test:e2e           # Playwright Chromium + WebKit smoke suite
 .agents/tools/check-all     # Full local validation gate (handles WebKit container on Fedora)
 ```
 
-- `pnpm run typecheck` uses pinned Oxc `tsrs --noEmit`.
 - Vitest runs with `isolate: false` in shared workers. Replay file order with
   `pnpm test --sequence.shuffle.files --sequence.seed=731 --maxWorkers=1`.
+- On Linux, Vitest puts temp files under `/dev/shm` when `TMPDIR` is unset and space permits.
 - Direct-route tests listen on `127.0.0.2` (built-in on Linux; on macOS add
   `sudo ifconfig lo0 alias 127.0.0.2 up`).
 - See [docs/Dependencies.md](docs/Dependencies.md) for runtime and tooling notes and

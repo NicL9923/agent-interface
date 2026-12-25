@@ -117,16 +117,20 @@ import SwiftUI
   @ObservationIgnored private var targetPrompt: Message?
   @ObservationIgnored private var botId = ""
   @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var pendingRequest: (replyId: String, requestId: String, uncertain: Bool)?
 
   func update(botId: String, conversation: Conversation?, connected: Bool, blocked: Bool) {
     if self.botId != botId {
       self.botId = botId
       generation += 1
       busy = false
+      pendingRequest = nil
     }
     guard !blocked, connected, let conversation, conversation.botId == botId,
       let target = RegenerateReply.target(conversation)
     else {
+      // The target also goes away while the chat is offline or working. That settles nothing about a
+      // request already sent for the reply, so its ID is kept. `run` uses it only for the same reply.
       if targetReplyId != nil { targetReplyId = nil }
       targetPrompt = nil
       return
@@ -141,6 +145,7 @@ import SwiftUI
     targetReplyId = nil
     targetPrompt = nil
     busy = false
+    pendingRequest = nil
   }
 
   private struct RegenerateRequest: Encodable {
@@ -148,6 +153,7 @@ import SwiftUI
     var text: String
     var attachments: [FileRef]
     var reviewedInterruption: Bool?
+    var reviewedUncertain: Bool?
   }
 
   func run(replyId: String, store: AppStore?, connected: Bool) {
@@ -156,23 +162,46 @@ import SwiftUI
       currentBotId == botId, connected, store.connected, store.supports(.chat) else { return }
     let run = generation
     let scope = store.scope
+    let earlier = pendingRequest?.replyId == replyId ? pendingRequest : nil
+    let requestId = earlier?.requestId ?? UUID().uuidString.lowercased()
+    // Without this the server answers a repeated ID with the same uncertain receipt and never looks further.
+    // With it, the server asks the assistant first and sends the prompt only if it never arrived.
+    let reviewed = earlier?.uncertain == true
+    pendingRequest = (replyId, requestId, reviewed)
+    let clearPending = { [weak self] in
+      if self?.pendingRequest?.requestId == requestId { self?.pendingRequest = nil }
+    }
     busy = true
-    let body = RegenerateRequest(requestId: UUID().uuidString.lowercased(), text: prompt.text,
-      attachments: prompt.files ?? [], reviewedInterruption: store.interruptionReviewed ? true : nil)
+    let body = RegenerateRequest(requestId: requestId, text: prompt.text,
+      attachments: prompt.files ?? [], reviewedInterruption: store.interruptionReviewed ? true : nil,
+      reviewedUncertain: reviewed ? true : nil)
     Task {
       defer { if generation == run { busy = false } }
       do {
         let receipt: Receipt = try await api.write("/bots/\(APIClient.component(currentBotId))/messages", body)
         guard generation == run, store.scope == scope else { return }
-        if receipt.status == "rejected" || receipt.status == "interrupted" {
+        if receipt.status == "uncertain" {
+          if pendingRequest?.requestId == requestId { pendingRequest?.uncertain = true }
+          store.buzz(.failed)
+          store.report(
+            APIError(
+              message: receipt.message.flatMap { $0.isEmpty ? nil : $0 }
+                ?? "Couldn't confirm whether the server started a new reply. Try again.",
+              status: 0))
+        } else if receipt.status == "rejected" || receipt.status == "interrupted" {
+          clearPending()
           store.buzz(.failed)
           store.report(APIError(message: receipt.message.flatMap { $0.isEmpty ? nil : $0 } ?? "The server didn't start a new reply.", status: 0))
         } else {
+          clearPending()
           store.buzz(.sent)
           AccessibilityNotification.Announcement("Asked for another reply.").post()
           await store.refreshConversation()
         }
       } catch {
+        // A refusal only settles a request this tap created. An earlier one with the same ID may have
+        // been admitted, so its ID is kept.
+        if earlier == nil, let apiError = error as? APIError, (400..<500).contains(apiError.status) { clearPending() }
         if generation == run, store.scope == scope {
           store.buzz(.failed)
           store.report(error)
@@ -281,7 +310,7 @@ struct SelectTextSheet: View {
   var body: some View {
     let passage = PassageQuote.passage(selection)
     NavigationStack {
-      SelectableTextView(text: SelectableText(size: typeSize).attributed(message), selection: $selection,
+      SelectableTextView(message: message, typeSize: typeSize, selection: $selection,
         quote: quotable ? { quote($0) } : nil)
         .ignoresSafeArea(.container, edges: .bottom)
         .navigationTitle("Select text").navigationBarTitleDisplayMode(.inline)
@@ -294,7 +323,7 @@ struct SelectTextSheet: View {
                   .font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
                 Spacer()
                 Button("Quote selection", systemImage: "text.quote") { if let passage { quote(passage) } }
-                  .labelStyle(.titleAndIcon).buttonStyle(.borderedProminent)
+                  .labelStyle(.titleAndIcon).buttonStyle(.accentProminent)
                   .disabled(passage == nil)
                   .accessibilityIdentifier("quoteSelection")
               }
@@ -308,17 +337,32 @@ struct SelectTextSheet: View {
     if ReplyQuote.quote(passage, store: store, added: "Passage quoted in your draft.") != .refused { dismiss() }
   }
 }
-private struct SelectableTextView: UIViewRepresentable {
-  var text: NSAttributedString
+struct SelectableTextView: UIViewRepresentable {
+  var message: Message
+  var typeSize: DynamicTypeSize
   @Binding var selection: String
   /// Offered as Quote in reply in the selection's edit menu, when the message can be quoted.
   var quote: ((String) -> Void)? = nil
   @MainActor final class Coordinator: NSObject, UITextViewDelegate {
-    var shown: NSAttributedString?
+    private struct Rendered: Equatable {
+      var message: Message
+      var typeSize: DynamicTypeSize
+    }
+    private var rendered: Rendered?
     /// Set while the text is replaced, so the selection UIKit resets meanwhile is not reported during a view update.
     var replacing = false
     var selection: (String) -> Void = { _ in }
     var quote: ((String) -> Void)?
+    var build: (Message, DynamicTypeSize) -> NSAttributedString = { SelectableText(size: $1).attributed($0) }
+    func update(_ view: UITextView, message: Message, typeSize: DynamicTypeSize) {
+      let next = Rendered(message: message, typeSize: typeSize)
+      guard rendered != next else { return }
+      rendered = next
+      let attributed = build(message, typeSize)
+      replacing = true
+      view.attributedText = attributed
+      replacing = false
+    }
     func textViewDidChangeSelection(_ textView: UITextView) {
       guard !replacing else { return }
       selection(PassageQuote.selection(in: textView.attributedText.string, range: textView.selectedRange))
@@ -343,18 +387,14 @@ private struct SelectableTextView: UIViewRepresentable {
     view.delegate = context.coordinator
     return view
   }
-  /// Compared with what was last set rather than the view's own text, which UIKit normalizes, so
-  /// a render that changes nothing keeps the reader's selection.
+  /// Rebuilds the attributed string only when the message or text size changes, so dragging a
+  /// selection handle neither re-parses the message nor resets the reader's selection.
   func updateUIView(_ view: UITextView, context: Context) {
     let coordinator = context.coordinator
     let binding = $selection
     coordinator.selection = { value in if binding.wrappedValue != value { binding.wrappedValue = value } }
     coordinator.quote = quote
-    guard coordinator.shown != text else { return }
-    coordinator.shown = text
-    coordinator.replacing = true
-    view.attributedText = text
-    coordinator.replacing = false
+    coordinator.update(view, message: message, typeSize: typeSize)
   }
 }
 /// A message as styled text for `SelectTextSheet`. A person's own message is plain, as the

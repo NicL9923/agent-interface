@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BotSettings } from "../src/BotSettings";
 import { api, write } from "../src/client-api";
 import { preparePortrait } from "../src/portrait-upload";
+import { BOT_LIMITS } from "../src/shared/limits";
 import type { Bot } from "../src/shared/types";
 import { bot, bootstrap, createBotSettingsHarness } from "./helpers/bot-settings-harness";
 import { mockOf } from "./helpers/mock-of";
@@ -97,7 +98,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("uses the saved name in the heading and confirmations after a rename", async () => {
-    await h.open();
+    await h.open({ initialTab: "profile" });
     h.serveWrite("PATCH /bots/shared");
     const heading = () => h.container.querySelector("#assistant-settings-title")!.textContent;
     await typeInto(
@@ -127,7 +128,7 @@ describe("closing with unsaved edits", () => {
   });
 
   it("treats an unsaved avatar change as an edit until it is saved", async () => {
-    await h.open();
+    await h.open({ initialTab: "profile" });
     h.serveWrite("PUT /bots/shared/avatar");
     await act(async () =>
       h.container.querySelector<HTMLInputElement>('input[name$="-shape"]:not(:checked)')!.click(),
@@ -197,10 +198,9 @@ describe("closing with unsaved edits", () => {
   });
 
   it("asks about skills toggled but not yet saved", async () => {
-    await h.open();
     h.serve("/bots/shared/skills", [{ id: "one", name: "One", description: "", enabled: true }]);
     h.serveWrite("PUT /bots/shared/skills");
-    await click("Behavior");
+    await h.open();
     await escape();
     expect(h.onClose).toHaveBeenCalledTimes(1);
     h.onClose.mockClear();
@@ -276,9 +276,8 @@ describe("closing with unsaved edits", () => {
   });
 
   it("keeps staged skill choices, and the prompt that protects them, across a visit to another section", async () => {
-    await h.open();
     h.serve("/bots/shared/skills", [{ id: "one", name: "One", description: "", enabled: true }]);
-    await click("Behavior");
+    await h.open();
     await act(async () => h.checkbox("One").click());
     await click("Access");
     vi.mocked(api).mockClear();
@@ -332,6 +331,7 @@ describe("creating an assistant", () => {
   });
   const toRole = async (name = "Ranch hand") => {
     await type(name);
+    await act(async () => button("Objects")!.click());
     await choose("Cactus");
     await act(async () => button("Next: role and model")!.click());
   };
@@ -373,6 +373,9 @@ describe("creating an assistant", () => {
       h.container.querySelector<HTMLTextAreaElement>("#assistant-description")!,
       "Plan easy dinners",
     );
+    expect(
+      h.container.querySelector<HTMLTextAreaElement>("#assistant-description")!.maxLength,
+    ).toBe(BOT_LIMITS.description);
     h.serveWrite("POST /bots", created);
     h.serveWrite("PUT /bots/ranch-hand/avatar");
     await toRole();
@@ -399,6 +402,28 @@ describe("creating an assistant", () => {
     // The new assistant's chat opens, rather than leaving the person where they were.
     expect(h.onCreated).toHaveBeenCalledWith("ranch-hand");
     expect(h.onSaved).toHaveBeenCalled();
+  });
+
+  it("shows a counter near the instructions limit and blocks creation when over without truncating", async () => {
+    await toRole();
+    const field = h.container.querySelector<HTMLTextAreaElement>("#assistant-instructions")!;
+    expect(field.getAttribute("maxlength")).toBeNull();
+    expect(h.container.querySelector("#assistant-instructions-limit")).toBeNull();
+
+    await typeInto(field, "a".repeat(45_000));
+    expect(h.container.querySelector("#assistant-instructions-limit")?.textContent).toBe(
+      "45,000 of 50,000 characters",
+    );
+    expect(button("Create assistant")!.disabled).toBe(false);
+
+    await typeInto(field, "a".repeat(BOT_LIMITS.instructions + 1));
+    expect(field.value.length).toBe(BOT_LIMITS.instructions + 1);
+    const note = h.container.querySelector("#assistant-instructions-limit")!;
+    expect(note.getAttribute("role")).toBe("alert");
+    expect(note.textContent).toBe(
+      "Instructions are 1 character over the 50,000 limit. Shorten the text to save.",
+    );
+    expect(button("Create assistant")!.disabled).toBe(true);
   });
 
   it("retries a failed default avatar instead of treating it as already saved", async () => {

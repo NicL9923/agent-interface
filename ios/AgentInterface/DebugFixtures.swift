@@ -277,6 +277,13 @@
           FixtureProtocol.preferences["presentation"] = environment["AGENT_INTERFACE_UI_WORK_PRESENTATION"] ?? "simple"
           FixtureProtocol.messages = TranscriptFixtures.work
         }
+        if environment["AGENT_INTERFACE_UI_CODE_FIGURES"] == "1" {
+          let code = (1...25).map { "let step\($0) = checkGate(\($0))" }.joined(separator: "\n")
+          FixtureProtocol.messages = [
+            ["id": "cf-ask", "role": "user", "text": "Show the gate check script and diagram."],
+            ["id": "cf-reply", "role": "assistant", "text": "```swift\n\(code)\n```\n\n```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```"],
+          ]
+        }
         // A finished turn with progress lines before and between its tool work, then a Markdown answer.
         if environment["AGENT_INTERFACE_UI_PROGRESS"] == "1" {
           FixtureProtocol.preferences["presentation"] = environment["AGENT_INTERFACE_UI_WORK_PRESENTATION"] ?? "simple"
@@ -1267,6 +1274,14 @@
           ["id": "workspace", "name": "Google Workspace", "category": "productivity", "owner": "WildBots", "profile": "ranch", "account": "test@localhost.invalid", "status": Self.integrationDisconnected ? "not_connected" : Self.integrationChecked ? "connected" : "configured", "detail": "Explicit simulator fixture. Credentials are configured; permissions are checked separately.", "permissions": [["id": "drive", "name": "Drive", "granted": NSNull()]], "actions": ["connect": true, "check": true, "disconnect": !Self.integrationDisconnected], "setup": [], "capabilities": [], "botIds": ["ranch"]],
           ["id": "github", "name": "GitHub", "category": "development", "owner": "WildBots", "profile": "ranch", "status": "expired", "detail": "This fixture account needs to sign in again.", "permissions": [], "actions": ["connect": true, "check": true, "disconnect": false], "setup": [], "capabilities": [], "botIds": ["ranch"]]
         ]]
+      } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/connect") {
+        object = ["kind": "instructions", "status": "pending", "flowId": "fixture-flow", "userCode": "WXYZ-1234", "message": "Enter this code on the sign-in page to finish connecting."]
+      } else if path.hasPrefix("/api/integrations/flows/") {
+        if method == "DELETE" {
+          object = ["kind": "instructions", "status": "cancelled", "flowId": "fixture-flow", "message": "Sign-in cancelled."]
+        } else {
+          object = ["kind": "instructions", "status": "pending", "flowId": "fixture-flow", "userCode": "WXYZ-1234", "message": "Enter this code on the sign-in page to finish connecting."]
+        }
       } else if path.hasPrefix("/api/integrations/") && path.hasSuffix("/disconnect") {
         Self.integrationDisconnected = true
         object = ["kind": "instructions", "status": "approved", "message": "Removed this profile's local Google grant."]

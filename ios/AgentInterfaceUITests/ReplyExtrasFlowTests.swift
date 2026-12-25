@@ -4,18 +4,10 @@ import XCTest
 /// changes shown and hidden, in one fixture conversation.
 @MainActor final class ReplyExtrasFlowTests: XCTestCase {
   private func launch() -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_REPLY_EXTRAS"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launch(); return app
+    XCUIApplication.fixture(["REPLY_EXTRAS"])
   }
   private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
     app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-  }
-  private func capture(_ app: XCUIApplication, name: String) {
-    let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
   }
   private func center(_ target: XCUIElement, in app: XCUIApplication) {
     let height = app.frame.height
@@ -34,16 +26,22 @@ import XCTest
     XCTAssertTrue(chip.waitForExistence(timeout: 15), app.debugDescription)
     center(chip, in: app)
     // Four of the tool's six files, then "+2 more". The reply's own attachments are never chips.
-    for id in ["fence-chart", "fence-csv", "supply-quote", "gate-audio"] { XCTAssertTrue(element(app, "replyFile-" + id).exists, id) }
+    for id in ["fence-chart", "fence-csv", "supply-quote", "gate-audio"] {
+      let button = element(app, "replyFile-" + id)
+      XCTAssertTrue(button.exists, id)
+      assertTouchTarget(button, id)
+    }
     for id in ["post-photos", "pasture-map", "repair-notes"] { XCTAssertFalse(element(app, "replyFile-" + id).exists, id) }
-    XCTAssertTrue(element(app, "replyFilesMore").exists)
-    capture(app, name: "Native reply file chips")
+    let more = element(app, "replyFilesMore")
+    XCTAssertTrue(more.exists)
+    assertTouchTarget(more, "replyFilesMore")
+    attach("Native reply file chips", of: app)
     chip.tap()
     let row = element(app, "artifact-supply-quote")
     XCTAssertTrue(row.waitForExistence(timeout: 5))
     XCTAssertEqual(row.value as? String, "From the reply")
     XCTAssertTrue(row.isSelected)
-    capture(app, name: "Native artifacts sheet focused from a chip")
+    attach("Native artifacts sheet focused from a chip", of: app)
     app.buttons["Close"].tap()
     element(app, "replyFilesMore").tap()
     XCTAssertTrue(element(app, "artifact-fence-chart").waitForExistence(timeout: 5))
@@ -62,10 +60,10 @@ import XCTest
     let flat = { body.label.replacingOccurrences(of: "\n", with: " / ") }
     XCTAssertTrue(body.label.contains("removed: Saturday"), "\(body.elementType.rawValue): " + flat())
     XCTAssertTrue(body.label.contains("added: Sunday"), flat())
-    capture(app, name: "Native revised email draft with changes")
+    attach("Native revised email draft with changes", of: app)
     toggle.tap()
     XCTAssertTrue(app.buttons["Show changes"].waitForExistence(timeout: 5))
     XCTAssertFalse(body.label.contains("removed:"), flat())
-    capture(app, name: "Native revised email draft without changes")
+    attach("Native revised email draft without changes", of: app)
   }
 }

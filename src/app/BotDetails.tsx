@@ -9,6 +9,7 @@ import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/native-select";
+import { TimeField } from "../components/TimeField";
 import { When } from "../components/When";
 import { formatCombo, shortcuts } from "./shortcuts";
 import {
@@ -16,6 +17,7 @@ import {
   checkSectionName,
   moveBotToSection,
   newSectionId,
+  sectionNameLimit,
   sectionOf,
   setFollowing,
   setPinned,
@@ -154,14 +156,18 @@ export function BotDetails({
   const [mainBusy, setMainBusy] = useState(false);
   const [mainError, setMainError] = useState("");
   const [moveNotice, setMoveNotice] = useState("");
-  const act = (work: () => Promise<unknown>) => {
+  const runMain = (work: () => Promise<unknown>): Promise<void> => {
     setMainBusy(true);
     setMainError("");
-    void work()
-      .catch((error: unknown) =>
-        setMainError(error instanceof Error ? error.message : "That didn't save. Try again."),
-      )
+    return work()
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        setMainError(error instanceof Error ? error.message : "That didn't save. Try again.");
+      })
       .finally(() => setMainBusy(false));
+  };
+  const act = (work: () => Promise<unknown>) => {
+    void runMain(work);
   };
   const working = !["idle", "done", "disconnected"].includes(avatarState);
   const create = () => {
@@ -417,14 +423,12 @@ export function BotDetails({
                   {briefing && (
                     <label className="settings-row">
                       <span className="row-label">Delivery time</span>
-                      <Input
-                        type="time"
+                      <TimeField
                         value={morningBrief?.timeOfDay ?? MORNING_BRIEF_DEFAULT_TIME}
-                        disabled={mainBusy || connectionLost}
-                        onChange={(event) => {
-                          const timeOfDay = event.target.value;
-                          if (timeOfDay) act(() => onMorningBrief({ enabled: true, timeOfDay }));
-                        }}
+                        disabled={connectionLost}
+                        onCommit={(timeOfDay) =>
+                          runMain(() => onMorningBrief({ enabled: true, timeOfDay }))
+                        }
                       />
                     </label>
                   )}
@@ -513,7 +517,7 @@ export function BotDetails({
                   ref={nameField}
                   aria-label="New section name"
                   aria-invalid={!!nameError || undefined}
-                  maxLength={100}
+                  maxLength={sectionNameLimit}
                   value={name}
                   placeholder="Section name, like Kids"
                   onChange={(event) => {

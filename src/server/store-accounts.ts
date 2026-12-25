@@ -1,6 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { User } from "../shared/types.js";
-import { httpError } from "./http-error.js";
 import type { StoreDatabase } from "./store-database.js";
 
 /** How stale a sign-in's last-used time may be before a request writes it again. */
@@ -47,6 +46,7 @@ export class AccountRepository {
       .digest("base64url");
   }
   private secret?: string;
+  private flowSecret?: string;
   /**
    * Creates the installation's form-key secret if it is missing. The store calls this once when it
    * opens, beside its other startup writes, so bootstrap only ever reads the secret and never needs
@@ -59,6 +59,16 @@ export class AccountRepository {
       .prepare("INSERT OR IGNORE INTO metadata VALUES('form_key_secret',?)")
       .run(randomBytes(32).toString("base64url"));
   }
+  /**
+   * Creates the installation's native sign-in cookie key if it is missing. Kept in metadata so a
+   * pending sign-in still completes after a restart.
+   */
+  ensureNativeFlowSecret() {
+    if (this.db.prepare("SELECT 1 FROM metadata WHERE key='native_flow_secret'").get()) return;
+    this.db
+      .prepare("INSERT OR IGNORE INTO metadata VALUES('native_flow_secret',?)")
+      .run(randomBytes(32).toString("base64url"));
+  }
   /** The secret, read once per process. A store that opened without creating it is a programming error. */
   private formSecret(): string {
     this.secret ??= (
@@ -69,6 +79,17 @@ export class AccountRepository {
     if (this.secret === undefined)
       throw new Error("The form-key secret is missing; the store creates it when it opens.");
     return this.secret;
+  }
+  /** The installation key for sealing pending native sign-in cookies, read once per process. */
+  nativeFlowSecret(): string {
+    this.flowSecret ??= (
+      this.db.prepare("SELECT value FROM metadata WHERE key='native_flow_secret'").get() as
+        | { value: string }
+        | undefined
+    )?.value;
+    if (this.flowSecret === undefined)
+      throw new Error("The native sign-in key is missing; the store creates it when it opens.");
+    return this.flowSecret;
   }
   users(): User[] {
     return this.db.prepare("SELECT * FROM users ORDER BY name").all() as unknown as User[];
@@ -254,22 +275,48 @@ export class AccountRepository {
     for (const table of ["native_flows", "native_codes", "native_sessions"])
       this.db.prepare(`DELETE FROM ${table} WHERE expires<=?`).run(now);
   }
-  nativeFlow(hash: string, state: string, challenge: string, nonce: string, expires: number) {
-    this.pruneNativeAuth();
-    const count = this.db.prepare("SELECT count(*) AS count FROM native_flows").get() as {
-      count: number;
-    };
-    if (count.count >= 1000) throw httpError(429, "Too many sign-in attempts. Try again shortly.");
-    this.db
-      .prepare("INSERT INTO native_flows VALUES(?,?,?,?,?)")
-      .run(hash, state, challenge, nonce, expires);
+  /** Whether a sealed native sign-in flow has already been completed and is still within its window. */
+  isNativeFlowSpent(spentHash: string): boolean {
+    return Boolean(
+      this.db
+        .prepare("SELECT 1 FROM native_flows WHERE hash=? AND expires>?")
+        .get(spentHash, Date.now()),
+    );
+  }
+  /** Records a completed sealed sign-in flow until its expiry and issues a one-minute code. */
+  finishSealedNativeFlow(
+    spentHash: string,
+    state: string,
+    challenge: string,
+    expires: number,
+    codeHash: string,
+    userId: string,
+    confirmedAt?: number,
+  ) {
+    return this.database.transaction(() => {
+      const now = Date.now();
+      if (expires <= now) return false;
+      this.pruneNativeAuth(now);
+      const recorded = this.db
+        .prepare("INSERT OR IGNORE INTO native_flows VALUES(?,?,?,?,?)")
+        .run(spentHash, "", "", "", expires);
+      if (!recorded.changes) return false;
+      this.db
+        .prepare("INSERT INTO native_codes VALUES(?,?,?,?,?)")
+        .run(codeHash, userId, state, challenge, now + 60000);
+      if (confirmedAt !== undefined)
+        this.db
+          .prepare("INSERT INTO native_code_confirmations VALUES(?,?)")
+          .run(codeHash, confirmedAt);
+      return true;
+    });
   }
   getNativeFlow(hash: string) {
     return this.db
       .prepare("SELECT state,challenge,nonce FROM native_flows WHERE hash=? AND expires>?")
       .get(hash, Date.now()) as { state: string; challenge: string; nonce: string } | undefined;
   }
-  /** Turns a sign-in flow into a one-minute code; `confirmedAt` is when the person proved who they are. */
+  /** Turns a stored sign-in flow into a one-minute code; `confirmedAt` is when the person proved who they are. */
   finishNativeFlow(flowHash: string, codeHash: string, userId: string, confirmedAt?: number) {
     return this.database.transaction(() => {
       const flow = this.getNativeFlow(flowHash);

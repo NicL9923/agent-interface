@@ -1,7 +1,19 @@
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { satisfiesEngine } from "../scripts/node-engine.mjs";
 import { quietConsoleErrors, takeActWarnings } from "./act-guard";
+import { setupFastTmp } from "./helpers/fast-tmp";
+import { waitForUi } from "./ui-harness";
 
 describe("act warning guard", () => {
   it("keeps act warnings from a quieted console for the guard, and nothing else", () => {
@@ -33,6 +45,21 @@ describe("act warning guard", () => {
       )
       .filter((file) => own.test(readFileSync(new URL(file, directory), "utf8")));
     expect(offenders, "use quietConsoleErrors() from tests/act-guard.ts").toEqual([]);
+  });
+
+  it("leaves fake-timer restoration in jsdom tests to setup-ui", () => {
+    const directory = new URL(".", import.meta.url);
+    // Split so Vitest's own environment scanner does not switch this node test file to jsdom.
+    const jsdomHeader = "// @" + "vitest-environment jsdom";
+    const offenders = readdirSync(directory, { recursive: true, encoding: "utf8" })
+      .filter((file) => /\.[cm]?[jt]sx?$/.test(file))
+      .filter((file) => {
+        const text = readFileSync(new URL(file, directory), "utf8");
+        return text.startsWith(jsdomHeader) && /\bvi\.useRealTimers\s*\(/.test(text);
+      });
+    expect(offenders, "tests/setup-ui.ts restores timers after it flushes the last frame").toEqual(
+      [],
+    );
   });
   it("restores or snapshots every Object.defineProperty mutation on browser globals and prototypes", () => {
     const directory = new URL(".", import.meta.url);
@@ -197,5 +224,177 @@ describe("browser suite ports", () => {
 
   it("accepts the highest port that leaves room for the control port", async () => {
     expect((await load("65534")).controlPort).toBe(65535);
+  });
+});
+
+describe("fast temp directory helper", () => {
+  const created: string[] = [];
+  afterEach(() => {
+    for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function fakeShm() {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-fake-shm-"));
+    created.push(dir);
+    return dir;
+  }
+
+  it("creates a 0755 directory on Linux when TMPDIR is unset and removes it on teardown", () => {
+    const shmDir = fakeShm();
+    const env: NodeJS.ProcessEnv = {};
+    const teardown = setupFastTmp({
+      platform: "linux",
+      env,
+      shmDir,
+      freeBytes: () => 4 * 1024 * 1024 * 1024,
+      probeExec: () => true,
+      pid: 4242,
+      isPidAlive: () => true,
+      registerExit: false,
+    });
+    expect(teardown).toBeTypeOf("function");
+    expect(env.TMPDIR).toMatch(
+      new RegExp(`^${shmDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/wildbots-tests-4242-`),
+    );
+    const createdDir = env.TMPDIR!;
+    expect(statSync(createdDir).mode & 0o777).toBe(0o755);
+    teardown!();
+    expect(env.TMPDIR).toBeUndefined();
+    expect(existsSync(createdDir)).toBe(false);
+  });
+
+  it("respects a caller TMPDIR and leaves non-Linux platforms unchanged", () => {
+    const shmDir = fakeShm();
+    const withCaller: NodeJS.ProcessEnv = { TMPDIR: "/custom/tmp" };
+    expect(
+      setupFastTmp({
+        platform: "linux",
+        env: withCaller,
+        shmDir,
+        freeBytes: () => 4 * 1024 * 1024 * 1024,
+        probeExec: () => true,
+        registerExit: false,
+      }),
+    ).toBeUndefined();
+    expect(withCaller.TMPDIR).toBe("/custom/tmp");
+
+    const macEnv: NodeJS.ProcessEnv = {};
+    expect(
+      setupFastTmp({
+        platform: "darwin",
+        env: macEnv,
+        shmDir,
+        freeBytes: () => 4 * 1024 * 1024 * 1024,
+        probeExec: () => true,
+        registerExit: false,
+      }),
+    ).toBeUndefined();
+    expect(macEnv.TMPDIR).toBeUndefined();
+  });
+
+  it("falls back when space is below 2 GB or scripts cannot execute in the mount", () => {
+    const shmDir = fakeShm();
+    const lowSpace: NodeJS.ProcessEnv = {};
+    expect(
+      setupFastTmp({
+        platform: "linux",
+        env: lowSpace,
+        shmDir,
+        freeBytes: () => 1024 * 1024 * 1024,
+        probeExec: () => true,
+        registerExit: false,
+      }),
+    ).toBeUndefined();
+    expect(lowSpace.TMPDIR).toBeUndefined();
+
+    const noExec: NodeJS.ProcessEnv = {};
+    expect(
+      setupFastTmp({
+        platform: "linux",
+        env: noExec,
+        shmDir,
+        freeBytes: () => 4 * 1024 * 1024 * 1024,
+        probeExec: () => false,
+        registerExit: false,
+      }),
+    ).toBeUndefined();
+    expect(noExec.TMPDIR).toBeUndefined();
+    expect(readdirSync(shmDir)).toEqual([]);
+  });
+
+  it("cleans up folders from dead runs while keeping live runs and unrelated folders", () => {
+    const shmDir = fakeShm();
+    const dead = join(shmDir, "wildbots-tests-1111-aaa");
+    const live = join(shmDir, "wildbots-tests-2222-bbb");
+    const other = join(shmDir, "unrelated-folder");
+    mkdirSync(dead);
+    mkdirSync(live);
+    mkdirSync(other);
+    const env: NodeJS.ProcessEnv = {};
+    const teardown = setupFastTmp({
+      platform: "linux",
+      env,
+      shmDir,
+      freeBytes: () => 4 * 1024 * 1024 * 1024,
+      probeExec: () => true,
+      pid: 3333,
+      isPidAlive: (pid) => pid === 2222,
+      registerExit: false,
+    });
+    expect(existsSync(dead)).toBe(false);
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(other)).toBe(true);
+    teardown!();
+  });
+});
+
+describe("vi.waitFor defaults", () => {
+  it("polls frequently by default while still honoring caller timeout overrides", async () => {
+    let attempts = 0;
+    await vi.waitFor(() => {
+      attempts += 1;
+      if (attempts < 3) throw new Error("not yet");
+    });
+    expect(attempts).toBe(3);
+
+    await expect(
+      vi.waitFor(() => {
+        throw new Error("numeric timeout");
+      }, 20),
+    ).rejects.toThrow("numeric timeout");
+
+    await expect(
+      vi.waitFor(
+        () => {
+          throw new Error("object timeout");
+        },
+        { timeout: 20, interval: 5 },
+      ),
+    ).rejects.toThrow("object timeout");
+  });
+});
+
+describe("waitForUi", () => {
+  it("waits past 2,500 real ms under fake timers while capping fake clock advance at 1,000 ms", async () => {
+    const realTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const prevAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    let ready = false;
+    const timer = realTimeout(() => {
+      ready = true;
+    }, 2_500);
+    try {
+      const startFake = Date.now();
+      await waitForUi(() => {
+        expect(ready).toBe(true);
+      });
+      expect(Date.now() - startFake).toBeLessThanOrEqual(1_000);
+    } finally {
+      realClearTimeout(timer);
+      vi.useRealTimers();
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevAct;
+    }
   });
 });

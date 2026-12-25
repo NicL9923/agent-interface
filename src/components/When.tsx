@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { formatFull, formatWhen } from "../time";
+import { formatFull, formatWhen, resetDateFormats } from "../time";
 import type { Instant, WhenOptions } from "../time";
 // One timer for every visible timestamp, aligned to the minute and stopped when none are mounted.
 const listeners = new Set<() => void>();
@@ -9,6 +9,7 @@ function tick() {
   timer = setTimeout(
     () => {
       tick();
+      resetDateFormats();
       listeners.forEach((listener) => listener());
     },
     60_000 - (Date.now() % 60_000),

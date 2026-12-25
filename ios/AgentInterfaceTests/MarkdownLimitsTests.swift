@@ -124,4 +124,61 @@ final class MarkdownLimitsTests: XCTestCase {
       XCTAssertLessThan(Date().timeIntervalSince(started), 2, language)
     }
   }
+
+  /// Runs `work` on a thread with a 512 KB stack (matching background prewarming threads), or less.
+  private func runOnSmallStack(kilobytes: Int = 512, _ work: @escaping @Sendable () -> Void) {
+    let done = DispatchSemaphore(value: 0)
+    let thread = Thread {
+      work()
+      done.signal()
+    }
+    thread.stackSize = kilobytes * 1024
+    thread.start()
+    XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+  }
+
+  func testDeeplyNestedMathDoesNotOverflowBackgroundStack() {
+    func matrices(_ count: Int) -> String {
+      String(repeating: "\\begin{matrix} ", count: count) + "x" + String(repeating: " \\end{matrix}", count: count)
+    }
+    let inputs = [
+      String(repeating: "{", count: 25_000),
+      String(repeating: "\\sqrt", count: 10_000),
+      String(repeating: "^{", count: 10_000),
+      String(repeating: "\\sqrt[", count: 10_000),
+      String(repeating: "\\hat", count: 10_000),
+      String(repeating: "\\begin{array}", count: 300),
+      String(repeating: "\\begin{matrix}\\\\[", count: 300),
+      matrices(200),
+    ]
+    XCTAssertEqual(TeX.unicode(matrices(9)), "x")
+    XCTAssertTrue(TeX.unicode(matrices(200)).contains("x"), "What nests too deeply is shown as its source")
+    let fractions = String(repeating: "\\cfrac{1}{1+", count: 18) + "\\alpha+\\%5" + String(repeating: "}", count: 18)
+    let shown = TeX.unicode(fractions)
+    XCTAssertTrue(shown.contains("α+%5") || shown.contains("\\alpha+\\%5"), "A command past the limit keeps its first character: \(shown)")
+    // Half the real stack, because frames differ in size between simulators, devices and compilers.
+    runOnSmallStack(kilobytes: 256) {
+      for input in inputs {
+        _ = TeX.unicode(input)
+      }
+    }
+  }
+
+  func testLongMermaidChainsAndRepeatedLinkLabelsReturnSafely() {
+    let chain = "flowchart TD\n" + (1..<5_000).map { "A\($0)-->A\($0 + 1)" }.joined(separator: "\n")
+    let links = "flowchart LR\nA" + String(repeating: " -- a ", count: 5_000) + "--> B"
+    runOnSmallStack {
+      if case .success = MermaidDiagram.parse(chain) {
+        XCTFail("Expected oversized flowchart to be rejected")
+      }
+      _ = MermaidDiagram.parse(links)
+      // Direct layout of a long chain also uses an iterative DFS without overflowing the stack.
+      let nodes = (0..<600).map { MermaidFlowchart.Node(id: "N\($0)", label: "N\($0)", shape: .rectangle) }
+      let edges = (0..<599).map { MermaidFlowchart.Edge(from: "N\($0)", to: "N\($0 + 1)") }
+      let scene = MermaidScene.layout(MermaidFlowchart(direction: .down, nodes: nodes, edges: edges)) { _ in
+        CGSize(width: 24, height: 16)
+      }
+      XCTAssertEqual(scene.boxes.count, 600)
+    }
+  }
 }

@@ -17,6 +17,19 @@ if (typeof document !== "undefined") {
     // jsdom's own value sits on the prototype.
     Reflect.deleteProperty(navigator, "platform");
   }
+  // jsdom has no native modal dialogs; writable so tests that replace them directly can still assign.
+  for (const [name, open] of [
+    ["showModal", true],
+    ["close", false],
+  ] as const) {
+    Object.defineProperty(HTMLDialogElement.prototype, name, {
+      configurable: true,
+      writable: true,
+      value(this: HTMLDialogElement) {
+        this.open = open;
+      },
+    });
+  }
   // jsdom has no canvas. Its getContext already returns null, but logs "Not implemented" each
   // time; this returns the same null quietly. Tests that need a context still stub their own.
   HTMLCanvasElement.prototype.getContext = (() =>

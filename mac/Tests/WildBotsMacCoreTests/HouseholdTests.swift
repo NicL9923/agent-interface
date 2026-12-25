@@ -60,6 +60,56 @@ final class HouseholdTests: XCTestCase {
     XCTAssertEqual(clamped.name, "Mac")
     XCTAssertEqual(clamped.model?.count, 64)
   }
+
+  func testEnrollAndSaveUnlinksWhenKeychainSaveFails() async throws {
+    final class FakeAPI: MacEnrollmentAPI, @unchecked Sendable {
+      let server = URL(string: "https://agentui.example")!
+      private let lock = NSLock()
+      private var _unlinked: [DeviceCredential] = []
+      var unlinked: [DeviceCredential] { lock.withLock { _unlinked } }
+      func enroll(_ request: EnrollmentRequest, bearer: String) async throws -> HouseholdAPI.Enrollment {
+        HouseholdAPI.Enrollment(deviceId: "mac_new", credential: "secret_token", name: request.name)
+      }
+      func unlinkSelf(_ credential: DeviceCredential) async throws {
+        lock.withLock { _unlinked.append(credential) }
+      }
+    }
+
+    final class FailingSaveStore: CredentialStore, @unchecked Sendable {
+      let shouldFail: Bool
+      private let lock = NSLock()
+      private var saved: DeviceCredential?
+      init(shouldFail: Bool) { self.shouldFail = shouldFail }
+      func load() throws -> DeviceCredential? { lock.withLock { saved } }
+      func save(_ credential: DeviceCredential) throws {
+        if shouldFail {
+          throw HouseholdError(message: "Keychain denied", status: 0)
+        }
+        lock.withLock { saved = credential }
+      }
+      func delete() { lock.withLock { saved = nil } }
+    }
+
+    let request = EnrollmentRequest(name: "Studio", model: nil, osVersion: nil, appVersion: "1.0")
+    let failingAPI = FakeAPI()
+    let failingStore = FailingSaveStore(shouldFail: true)
+    do {
+      _ = try await MacEnrollment.enrollAndSave(request: request, bearer: "tok", api: failingAPI, store: failingStore)
+      XCTFail("expected save error")
+    } catch let error as HouseholdError {
+      XCTAssertEqual(error.message, "Keychain denied")
+    }
+    XCTAssertEqual(
+      failingAPI.unlinked,
+      [DeviceCredential(server: "https://agentui.example", deviceId: "mac_new", credential: "secret_token", name: "Studio")])
+
+    let okAPI = FakeAPI()
+    let okStore = FailingSaveStore(shouldFail: false)
+    let saved = try await MacEnrollment.enrollAndSave(request: request, bearer: "tok", api: okAPI, store: okStore)
+    XCTAssertEqual(saved.deviceId, "mac_new")
+    XCTAssertEqual(try okStore.load(), saved)
+    XCTAssertTrue(okAPI.unlinked.isEmpty)
+  }
 }
 
 final class EmbeddedPolicyTests: XCTestCase {

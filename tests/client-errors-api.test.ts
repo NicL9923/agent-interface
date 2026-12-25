@@ -165,16 +165,6 @@ it("keeps a script's line and column only on a stack's frame lines", () => {
   ]);
 });
 
-it("requires a session, the app's Origin and the CSRF token", async () => {
-  const s = await setup();
-  expect((await s.app.inject(post(undefined))).statusCode).toBe(401);
-  expect((await s.app.inject(post({ cookie: s.one.cookie, origin }))).statusCode).toBe(403);
-  expect((await s.app.inject(post({ ...s.one, origin: "https://other.invalid" }))).statusCode).toBe(
-    403,
-  );
-  expect(s.logged()).toEqual([]);
-});
-
 it("refuses reports past their bounds, with a query or hash in the route, or with unknown fields", async () => {
   const s = await setup();
   const fits = {

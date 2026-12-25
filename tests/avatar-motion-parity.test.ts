@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { AvatarConductor } from "../src/components/avatar-conductor";
 import {
   avatarPose,
   expressionFor,
@@ -17,13 +18,13 @@ import {
 import type { AvatarProp, GestureKind, MotionPlan } from "../src/components/avatar-motion";
 import { activityStates, type ActivityState } from "../src/shared/types.js";
 
-// AvatarView.swift repeats the motion model and the conductor. These samples are its answer key,
+// AvatarMotion.swift repeats the motion model and AvatarConductor.swift repeats the conductor. These samples are its answer key,
 // checked by ios/AgentInterfaceTests/AvatarMotionParityTests.swift.
 const file = fileURLToPath(
   new URL("../ios/AgentInterfaceTests/Motion/avatar-motion.json", import.meta.url),
 );
 const instruction =
-  "If the motion change is intended, run `UPDATE_MOTION=1 pnpm exec vitest run tests/avatar-motion-parity.test.ts`, commit the samples, and match AvatarView.swift until AvatarMotionParityTests passes.";
+  "If the motion change is intended, run `UPDATE_MOTION=1 pnpm exec vitest run tests/avatar-motion-parity.test.ts`, commit the samples, and match AvatarMotion.swift until AvatarMotionParityTests passes.";
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 const rounded = <T extends object>(value: T): T =>
   Object.fromEntries(
@@ -70,6 +71,101 @@ const offset = (kind: GestureKind, start = 2.3): MotionPlan => ({
   gesture: { kind, side: -1, start },
   previous: { kind: "idea", side: 1, start: -1 },
 });
+
+/**
+ * A scripted household for the conductor: each avatar's owner and its timeline of
+ * [seconds, state or null when off screen, held prop]. Avatar 5 is a second view of owner A.
+ */
+const household: { owner: string; timeline: [number, ActivityState | null, boolean][] }[] = [
+  {
+    owner: "A",
+    timeline: [
+      [0, "idle", false],
+      [12, "working", false],
+      [30, "done", false],
+      [34, "idle", false],
+    ],
+  },
+  {
+    owner: "B",
+    timeline: [
+      [0, "working", false],
+      [8, "working", true],
+      [11, "working", false],
+      [26, "done", false],
+      [29, "thinking", false],
+    ],
+  },
+  {
+    owner: "C",
+    timeline: [
+      [0, "thinking", false],
+      [25, "working", false],
+      [40, "failed", false],
+      [45, "blocked", false],
+    ],
+  },
+  {
+    owner: "D",
+    timeline: [
+      [0, "idle", false],
+      [30, "done", false],
+      [50, "waiting", false],
+    ],
+  },
+  {
+    owner: "E",
+    timeline: [
+      [0, "idle", false],
+      [20, null, false],
+      [26, "idle", false],
+      [30, "done", false],
+      [33, "failed", false],
+    ],
+  },
+  {
+    owner: "A",
+    timeline: [
+      [5, "idle", false],
+      [12, "working", false],
+      [30, "done", false],
+      [34, "idle", false],
+    ],
+  },
+];
+const scenario = { step: 0.05, steps: 1200, household };
+
+/** Replays the household; Swift runs the same loop and must log the same cue changes. */
+function conduct() {
+  const conductor = new AvatarConductor();
+  const views = household.map(() => ({
+    state: null as ActivityState | null,
+    since: 0,
+    entered: false,
+    last: "",
+  }));
+  const log: object[] = [];
+  for (let step = 0; step < scenario.steps; step++) {
+    const now = step * scenario.step;
+    household.forEach(({ owner, timeline }, avatar) => {
+      const entry = timeline.filter(([at]) => at <= now).at(-1);
+      const view = views[avatar];
+      if (!entry || entry[1] === null) {
+        view.state = null;
+        return;
+      }
+      const [, state, held] = entry;
+      if (state !== view.state)
+        Object.assign(view, { entered: view.state !== null, since: now, state });
+      const cue = conductor.cue(owner, state, view.since, view.entered, held, now);
+      const out = rounded({ since: cue.since, ...cue.plan });
+      const key = JSON.stringify(out);
+      if (key !== view.last) log.push({ step, avatar, cue: out });
+      view.last = key;
+    });
+  }
+  return log;
+}
 
 function samples() {
   const poses: object[] = [];
@@ -128,6 +224,8 @@ function samples() {
       [1, -1, 12],
       [1.2, 1, 2],
     ].map(([level, side, top]) => ({ level, side, top, paths: tickMarks(level, side, top) })),
+    scenario,
+    cues: conduct(),
   };
 }
 

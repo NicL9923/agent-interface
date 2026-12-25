@@ -96,7 +96,7 @@ function InlineUiFrame({
   }, [document.html, generation, fullscreen, frameKey]);
   return (
     <iframe
-      key={generation}
+      key={frameKey}
       ref={frame}
       src="/inline-ui"
       title={document.title}
@@ -154,14 +154,14 @@ export function InlineUi({ document }: { document: InlineDocument }) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            className="shrink-0"
+            className="shrink-0 coarse:min-h-[44px]"
             onClick={() => setGeneration((value) => value + 1)}
           >
             {state === "failed" ? "Retry view" : "Reset view"}
           </button>
           <button
             type="button"
-            className="inline-flex shrink-0 items-center gap-1"
+            className="inline-flex shrink-0 items-center gap-1 coarse:min-h-[44px]"
             onClick={() => setExpanded(true)}
             aria-label={`Expand ${document.title}`}
           >
@@ -174,7 +174,7 @@ export function InlineUi({ document }: { document: InlineDocument }) {
         <div className="mt-2 flex items-center justify-end gap-2">
           <Button
             type="button"
-            className="inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1 text-xs"
+            className="inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1 text-xs coarse:min-h-[44px]"
             onClick={() => void copySource()}
           >
             <Icon name={copiedSource === "copied" ? "check" : "copy"} size={14} />
@@ -207,7 +207,7 @@ export function InlineUi({ document }: { document: InlineDocument }) {
             </h2>
             <Button
               type="button"
-              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 px-3 py-1.5"
+              className="inline-flex min-h-9 shrink-0 items-center gap-1.5 px-3 py-1.5 coarse:min-h-[44px]"
               aria-label="Close expanded view"
               onClick={() => setExpanded(false)}
             >

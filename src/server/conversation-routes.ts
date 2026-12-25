@@ -4,7 +4,6 @@ import { Readable } from "node:stream";
 import { z } from "zod";
 import { SAFE_INLINE_MIME_TYPES } from "../shared/artifacts.js";
 import {
-  assistantNotFoundMessage,
   interruptionPendingMessage,
   RuntimeRefusal,
   submissionConflictMessage,
@@ -16,6 +15,7 @@ import {
   MAX_HISTORY_TURNS,
   windowFiles,
 } from "../shared/history.js";
+import { QUESTION_LIMITS } from "../shared/limits.js";
 import { messageOrigin } from "../shared/message-origin.js";
 import { isRetryRequestId, retryRequestId } from "../shared/retry-id.js";
 import {
@@ -43,7 +43,7 @@ import {
 import { accountMarker } from "./apns.js";
 import { apiRoute, type ApiRequest } from "./api-route.js";
 import { signedIn, stillSignedIn } from "./auth.js";
-import { redactAgents, visibleTo, type Roster } from "./bot-access.js";
+import { assistantNotFoundError, redactAgents, visibleTo, type Roster } from "./bot-access.js";
 import type { Config } from "./config.js";
 import { compareVersions } from "../shared/inflight.js";
 import { eventStreamConnection, type EventStream } from "./event-stream.js";
@@ -687,7 +687,7 @@ export function installConversationRoutes(
       allowed: () => stillSignedIn(store, config, req) && visibleTo(store, botId, req.user?.id),
       onDenied: () =>
         stillSignedIn(store, config, req)
-          ? httpError(404, assistantNotFoundMessage, { code: "assistant_not_found" })
+          ? assistantNotFoundError()
           : httpError(401, "Sign in required", { code: "session_expired" }),
       teardown,
     });
@@ -901,13 +901,13 @@ export function installConversationRoutes(
       visibleTo(store, recorded.input.botId, signedIn(req).id)
         ? recorded
         : undefined;
-    if (recorded && !previous)
-      return {
-        requestId,
-        status: "uncertain",
-        message:
-          "No admission receipt was found yet. A delayed original request may still arrive. Preserve this request ID and review before retrying the same message.",
-      };
+    const noAdmissionReceipt = (): SubmissionReceipt => ({
+      requestId,
+      status: "uncertain",
+      message:
+        "No admission receipt was found yet. A delayed original request may still arrive. Preserve this request ID and review before retrying the same message.",
+    });
+    if (recorded && !previous) return noAdmissionReceipt();
     // The sender also learns what text the request carried; anyone else following a retry does not.
     const own =
       previous && previous.input.senderId === signedIn(req).id ? previous.input.text : undefined;
@@ -923,13 +923,7 @@ export function installConversationRoutes(
           // A client whose answer was lost learns the turn here.
           return told(withAdmission(receipt, previous?.receipt));
         }
-        if (!previous)
-          return {
-            requestId,
-            status: "uncertain",
-            message:
-              "No admission receipt was found yet. A delayed original request may still arrive. Preserve this request ID and review before retrying the same message.",
-          };
+        if (!previous) return noAdmissionReceipt();
       }
     } catch {
       /* Missing transport evidence stays uncertain, never replay. */
@@ -944,7 +938,7 @@ export function installConversationRoutes(
     );
   });
   const answers = z.object({
-    answers: z.record(z.string().max(200), z.string().max(10000)),
+    answers: z.record(z.string().max(QUESTION_LIMITS.id), z.string().max(QUESTION_LIMITS.answer)),
     answerFormat: z.literal("json").optional(),
   });
   apiRoute(

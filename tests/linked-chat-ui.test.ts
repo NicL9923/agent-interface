@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { allCapabilities } from "./helpers/bootstrap-fixture";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App";
+import { prefetchLinkedChat } from "../src/app/linked-chat";
 import { clearResponseCache } from "../src/client-api";
 import { authEpochKey, signInHintKey } from "../src/app/storage";
 import { SESSION_MAX_AGE_MS } from "../src/shared/session";
@@ -23,25 +25,7 @@ const bootstrap: Bootstrap = {
     { id: "home", name: "Home", shared: true, model: "test", activity: "idle" },
     { id: "ranch", name: "Ranch Hand", shared: true, model: "test", activity: "idle" },
   ],
-  capabilities: Object.fromEntries(
-    [
-      "chat",
-      "steering",
-      "approvals",
-      "uploads",
-      "generatedFiles",
-      "botConfiguration",
-      "tools",
-      "skills",
-      "routines",
-      "durableEvents",
-      "idempotency",
-      "imageGeneration",
-      "stop",
-      "portraitGeneration",
-      "avatarMetadata",
-    ].map((key) => [key, { supported: true }]),
-  ) as Bootstrap["capabilities"],
+  capabilities: allCapabilities(),
   connection: { connected: true },
   csrfToken: "csrf",
 };
@@ -117,17 +101,6 @@ beforeEach(() => {
   stubMatchMedia();
   // Browser APIs jsdom lacks, which the real Avatar uses: SVG geometry to animate its shape, and
   // visibility to pause offscreen.
-  Object.assign(SVGElement.prototype, {
-    getTotalLength: () => 100,
-    getPointAtLength: (length: number) => ({ x: length, y: 0 }),
-  });
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe() {}
-      disconnect() {}
-    },
-  );
   calls = [];
   unexpected = [];
   bootstrapReplies = [];
@@ -408,11 +381,11 @@ describe("a link that names a chat", () => {
       { until: NOW + 60_000, user: "one", bots: ["ranch"] },
       "/?bot=ranch&view=group&room=barn",
     ],
-  ])("waits for bootstrap with %s", async (_name, stored, url) => {
+  ])("reads nothing before bootstrap with %s", (_name, stored, url) => {
     if (stored !== undefined) saveHint(stored);
-    await open(url);
-    expect(calls).toContain("GET /bootstrap?roster=lean");
-    expect(conversationReads()).toEqual([]);
+    history.replaceState(null, "", url);
+    prefetchLinkedChat();
+    expect(calls).toEqual([]);
   });
 
   it("opens a message link at that message after bootstrap", async () => {
@@ -471,16 +444,6 @@ describe("what this browser remembers about its sign-in", () => {
   });
 
   it("is forgotten when the person signs out", async () => {
-    for (const [name, opened] of [
-      ["showModal", true],
-      ["close", false],
-    ] as const)
-      Object.defineProperty(HTMLDialogElement.prototype, name, {
-        configurable: true,
-        value: function (this: HTMLDialogElement) {
-          this.open = opened;
-        },
-      });
     saveHint({ until: NOW + 60_000, user: "one", bots: ["home"] });
     await open("/");
     await answerBootstrap(bootstrap);

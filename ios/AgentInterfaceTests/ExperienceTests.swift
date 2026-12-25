@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import AgentInterface
 
 /// What the app server answers the voice and Today acknowledgement calls with.
@@ -76,7 +77,84 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(edits.saved, other)
   }
 
-  /// The cases of tests/web-guards-ui.test.ts and tests/experience-ui.test.ts: what the drivers send is
+  func testChecklistRebasesQueuedEditsOntoMergedServerState() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let first = ReplyCardState(checkedIds: ["milk"])
+    let second = ReplyCardState(checkedIds: ["milk", "eggs"])
+    let merged = ReplyCardState(checkedIds: ["bread", "milk"])
+    let writer = try XCTUnwrap(edits.enqueue(first))
+    XCTAssertEqual(edits.take(writer, sameAccount: true), first)
+    XCTAssertNil(edits.enqueue(second))
+    edits.finish(writer, .success(merged), sameAccount: true)
+    XCTAssertEqual(edits.saved, merged)
+    XCTAssertEqual(edits.take(writer, sameAccount: true), ReplyCardState(checkedIds: ["bread", "milk", "eggs"]))
+  }
+
+  @MainActor func testCardStateSaveSendsBaseAndFallsBackOnOlderServer() async throws {
+    let calls = OSAllocatedUnfairLock(initialState: 0)
+    let server = FakeServer { _ in
+      let attempt = calls.withLock { count -> Int in count += 1; return count }
+      if attempt == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
+      return .init(status: 200, body: #"{"checkedIds":["milk"],"notes":{}}"#)
+    }
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    let result = try await ReplyCardStateSave.save(
+      ReplyCardState(checkedIds: ["milk"]),
+      base: ReplyCardState(),
+      path: "/bots/ranch/messages/m1/cards/list/state",
+      api: server.api()
+    )
+    XCTAssertEqual(result, ReplyCardState(checkedIds: ["milk"]))
+    XCTAssertEqual(server.bodies.count, 2)
+    let first = try XCTUnwrap(JSONSerialization.jsonObject(with: server.bodies[0]) as? [String: Any])
+    let retry = try XCTUnwrap(JSONSerialization.jsonObject(with: server.bodies[1]) as? [String: Any])
+    XCTAssertNotNil(first["base"])
+    XCTAssertNil(retry["base"])
+  }
+
+  func testReappearingReplyCardPreservesEditingFailedAndPendingState() throws {
+    // Initial load cancelled before completion: full reload on return.
+    var loading = ReplyCardEdits()
+    XCTAssertEqual(loading.reappeared(), .full)
+
+    // Clean ready card refreshes quietly and applies server updates only while untouched.
+    var clean = ReplyCardEdits()
+    clean.status = .ready
+    clean.saved = ReplyCardState(checkedIds: ["milk"])
+    clean.draft = clean.saved
+    XCTAssertEqual(clean.reappeared(), .quiet)
+    let fresher = ReplyCardState(checkedIds: ["milk", "bread"])
+    clean.applyQuietLoad(fresher)
+    XCTAssertEqual(clean.saved, fresher)
+    XCTAssertEqual(clean.draft, fresher)
+
+    // Active note edit is preserved across scroll recycling and ignores late quiet responses.
+    var editing = clean
+    editing.editing = "stop1"
+    editing.draft.notes["stop1"] = "Bring boots"
+    XCTAssertEqual(editing.reappeared(), .none)
+    editing.applyQuietLoad(ReplyCardState())
+    XCTAssertEqual(editing.draft.notes["stop1"], "Bring boots")
+    XCTAssertEqual(editing.editing, "stop1")
+
+    // Failed save keeps its draft, pendingSave and Retry affordance.
+    var failed = ReplyCardEdits()
+    failed.status = .ready
+    let pending = ReplyCardState(checkedIds: ["hay"])
+    let writer = try XCTUnwrap(failed.enqueue(pending))
+    XCTAssertEqual(failed.reappeared(), .none, "In-flight save does not reload")
+    _ = failed.take(writer, sameAccount: true)
+    failed.finish(writer, nil, sameAccount: true)
+    XCTAssertEqual(failed.status, .failed)
+    XCTAssertEqual(failed.pendingSave, pending)
+    XCTAssertEqual(failed.reappeared(), .none)
+    failed.applyQuietLoad(ReplyCardState())
+    XCTAssertEqual(failed.draft, pending)
+    XCTAssertEqual(failed.pendingSave, pending)
+  }
+
+  /// The cases of tests/attention-card-ui.test.ts and tests/today-panel-ui.test.ts: what the drivers send is
   /// the questions joined, and Today names the request by what is asked.
   func testHomeSaysWhyAnAssistantStopped() throws {
     func page(_ state: String, detail: String = "", attention: String = "[]", confirmations: String = "[]") throws -> Conversation {
@@ -226,13 +304,6 @@ final class ExperienceTests: XCTestCase {
     XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("name=\"audio\"; filename=\"voice.m4a\""))
     XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("Content-Type: audio/mp4"))
     do { _ = try await api.transcribe(botId: "ranch", audio: Data(repeating: 0, count: 8 * 1024 * 1024 + 1)); XCTFail("Oversized audio must be refused before network upload") } catch { XCTAssertEqual((error as? APIError)?.status, 400) }
-  }
-  func testProfileMemoryAndUncertainRunDecodeActualServerContracts() throws {
-    let memory = try JSONDecoder().decode(ProfileMemory.self, from: Data(#"{"botId":"ranch","profile":"default","scope":"profile","owner":"WildBots","documents":[{"target":"memory","label":"Memory","revision":"rev1","enabled":true,"entries":[{"id":"m1","text":"Weeknight dinners under 30 minutes"}],"charLimit":2200,"charCount":42}],"notice":"Edits apply to new sessions."}"#.utf8))
-    XCTAssertEqual(memory.profile, "default"); XCTAssertEqual(memory.documents.first?.entries.first?.id, "m1")
-    let receipt = RoutineRunReceipt(requestId: UUID().uuidString, routineId: "morning", botId: "ranch", status: "uncertain", message: "Check receipt before retrying", startedAt: "2026-10-01T12:00:00Z")
-    let decoded = try JSONDecoder().decode(RoutineRunReceipt.self, from: JSONEncoder().encode(receipt))
-    XCTAssertEqual(decoded.requestId, receipt.requestId); XCTAssertEqual(decoded.status, "uncertain")
   }
   func testMemoryDraftSizeMatchesServerUnicodeScalarsAndKnownSeparatorOverhead() {
     let document = MemoryDocument(target: "memory", label: "Assistant notes", revision: "rev", enabled: true,

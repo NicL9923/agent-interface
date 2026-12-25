@@ -66,4 +66,72 @@ extension OfflineLibraryTests {
     let restored = try XCTUnwrap(OfflineLibrary.read(url))
     XCTAssertNil(restored.conversations["old"]); XCTAssertNotNil(restored.conversations["fresh"])
   }
+
+  @MainActor func testWriterSkipsReencodingUnchangedSnapshotsIncludingImmediateSaves() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("offline-encode-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = OfflineLibrary.url(origin: "https://one.test", token: "session", root: root)
+    let bootstrap = try fixture("bootstrap", as: Bootstrap.self)
+    var chat = try fixture("conversation", as: Conversation.self)
+    let writer = OfflineLibraryWriter()
+    writer.delay = .milliseconds(20)
+
+    let first = OfflineLibrary(savedAt: Date(timeIntervalSince1970: 1_000), bootstrap: bootstrap,
+      conversations: [chat.botId: chat], selected: chat.botId, capturedAt: [chat.botId: Date(timeIntervalSince1970: 1_000)],
+      recent: [chat.botId])
+    writer.replace(first, at: url)
+    try await until { FileManager.default.fileExists(atPath: url.path) && writer.encodeCount == 1 }
+    let originalBytes = try Data(contentsOf: url)
+
+    // Saving an unchanged snapshot with newer timestamps neither re-encodes nor rewrites the file.
+    let sameContent = OfflineLibrary(savedAt: Date(timeIntervalSince1970: 2_000), bootstrap: bootstrap,
+      conversations: [chat.botId: chat], selected: chat.botId, capturedAt: [chat.botId: Date(timeIntervalSince1970: 2_000)],
+      recent: [chat.botId])
+    writer.replace(sameContent, at: url)
+    // Absence: no write follows, well past the writer's 20 ms delay.
+    try await Task.sleep(for: .milliseconds(120))
+    XCTAssertEqual(writer.encodeCount, 1)
+    XCTAssertEqual(try Data(contentsOf: url), originalBytes)
+
+    // An immediate save after an unchanged snapshot skips the delay without bypassing the unchanged check.
+    writer.replace(sameContent, at: url, immediately: true)
+    // Absence: no write follows, well past the writer's 20 ms delay.
+    try await Task.sleep(for: .milliseconds(120))
+    XCTAssertEqual(writer.encodeCount, 1)
+    XCTAssertEqual(try Data(contentsOf: url), originalBytes)
+
+    // A changed message encodes and writes.
+    chat.messages.append(Message(id: "new-msg", role: "assistant", text: "Updated reply"))
+    let changed = OfflineLibrary(savedAt: Date(timeIntervalSince1970: 3_000), bootstrap: bootstrap,
+      conversations: [chat.botId: chat], selected: chat.botId, capturedAt: [chat.botId: Date(timeIntervalSince1970: 3_000)],
+      recent: [chat.botId])
+    writer.replace(changed, at: url, immediately: true)
+    try await until { writer.encodeCount == 2 }
+    XCTAssertNotEqual(try Data(contentsOf: url), originalBytes)
+  }
+
+  func testLibraryWithoutRecentFieldDecodesAndOrdersByCapturedAt() throws {
+    let bootstrap = try fixture("bootstrap", as: Bootstrap.self)
+    let chat = try fixture("conversation", as: Conversation.self)
+    let now = Date()
+    let library = OfflineLibrary(
+      savedAt: now,
+      bootstrap: bootstrap,
+      conversations: ["zulu": chat, "alpha": chat, "mike": chat],
+      selected: "alpha",
+      capturedAt: [
+        "zulu": now.addingTimeInterval(-300),
+        "mike": now.addingTimeInterval(-200),
+        "alpha": now.addingTimeInterval(-100),
+      ],
+      recent: nil
+    )
+    let encoded = try XCTUnwrap(library.encoded())
+    var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    raw.removeValue(forKey: "recent")
+    let legacyData = try JSONSerialization.data(withJSONObject: raw)
+    let decoded = try JSONDecoder().decode(OfflineLibrary.self, from: legacyData)
+    XCTAssertNil(decoded.recent)
+    XCTAssertEqual(decoded.orderedRecentKeys, ["zulu", "mike", "alpha"])
+  }
 }

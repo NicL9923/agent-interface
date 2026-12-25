@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InvalidInput } from "../src/shared/errors.js";
 import type { ComputerAttachment, ComputerStatus } from "../src/shared/computer.js";
 import {
@@ -190,8 +190,10 @@ describe("native shared computer service and vault browser tools", () => {
 
     await computer.close();
 
-    // Bridge must be terminated (CLOSED = 3) and the TCP peer must observe disconnect.
-    expect(bridge.readyState).toBe(3);
+    // The bridge must stop accepting data at once (CLOSING = 2), then close (CLOSED = 3) when its
+    // socket does, and the TCP peer must observe the disconnect.
+    expect(bridge.readyState).toBeGreaterThanOrEqual(2);
+    await vi.waitFor(() => expect(bridge.readyState).toBe(3));
     await Promise.race([
       serverDisconnected,
       new Promise<never>((_, reject) =>
@@ -413,5 +415,38 @@ describe("native shared computer service and vault browser tools", () => {
       identifier: "household-ha",
       password: "household-ha-secret-pw",
     });
+  });
+
+  it("tracks native computer handoffs and resolves them on decline", async () => {
+    const desktop = await fakeDesktop();
+    try {
+      const computer = createNativeComputerService(desktop.config, {
+        externalProcesses: desktop.external,
+        botName: (id) => (id === "b1" ? "Bot One" : id),
+      });
+      const controller = new AbortController();
+      const outcomePromise = computer.requestHandoff(
+        { botId: "b1", sessionId: "s1", reason: "2FA prompt", whatToDo: "Enter the code" },
+        controller.signal,
+      );
+      const listed = computer.listHandoffs("b1");
+      expect(listed).toHaveLength(1);
+      const handoff = listed[0]!;
+      const declined = await computer.computerRequest({
+        action: "handoff",
+        profile: "b1",
+        requestId: handoff.id,
+        decision: "decline",
+        epoch: handoff.computer!.epoch,
+        sessionId: handoff.computer!.sessionId,
+        actorId: "u1",
+        actorName: "Alice",
+      });
+      expect(declined).toEqual({ status: "ok" });
+      expect(await outcomePromise).toBe("declined");
+      expect(computer.listHandoffs("b1")).toHaveLength(0);
+    } finally {
+      await desktop.close();
+    }
   });
 });

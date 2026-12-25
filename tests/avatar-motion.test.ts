@@ -9,12 +9,14 @@ import {
   WORK_SCAN,
   WORK_SPIN,
   animatesAt,
+  applyVibePose,
   approach,
   avatarPose,
   avatarProp,
   blinkAt,
   expressionFor,
   faceInk,
+  gestureLength,
   IDLE_FRAME_MS,
   idleQuietAt,
   orbitArcs,
@@ -27,7 +29,7 @@ import {
   type GestureKind,
   type MotionPlan,
 } from "../src/components/avatar-motion";
-import type { ActivityState } from "../src/shared/types";
+import { avatarVibes, type ActivityState } from "../src/shared/types";
 import { avatarColors } from "../src/components/Avatar";
 
 const samples = (from: number, to: number, step = 0.02) =>
@@ -179,6 +181,23 @@ describe("avatar motion", () => {
   ])("holds a fitting prop for %s", (tool, prop) => {
     expect(avatarProp(tool)).toBe(prop);
   });
+
+  it.each(avatarVibes.filter((vibe) => vibe !== "still"))(
+    "ends every full turn facing forward with a %s vibe",
+    (vibe) => {
+      const turns: [ActivityState, GestureKind][] = [
+        ["working", "spin"],
+        ["done", "twirl"],
+      ];
+      for (const [state, kind] of turns) {
+        const end = 1 + gestureLength[kind];
+        const yaw = (t: number) =>
+          applyVibePose(avatarPose(state, t, false, undefined, plan(kind, 1)), vibe).yaw;
+        const jump = yaw(end - 0.001) - yaw(end + 0.001);
+        expect(Math.abs(Math.sin(jump / 2)), kind).toBeLessThan(0.05);
+      }
+    },
+  );
 
   it("watches a held prop calmly instead of spinning away", () => {
     for (const prop of ["search", "computer", "read", "write"] as const) {

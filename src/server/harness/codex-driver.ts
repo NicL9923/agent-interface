@@ -26,6 +26,7 @@ import {
   type ServiceTier,
 } from "../../shared/types.js";
 import {
+  MCP_TOOL_TIMEOUT_MS,
   checkVendorKey,
   isModelImageMime,
   reasoningInfo,
@@ -51,7 +52,7 @@ import {
   type JsonRpcRespond,
 } from "./json-rpc-stdio.js";
 import { childEnv } from "../child-env.js";
-import { execFileAsync } from "../child-process.js";
+import { probeCliVersion } from "./cli-probe.js";
 import { createModelCache } from "./model-cache.js";
 import { otherHarnessUser } from "./process-spawn.js";
 
@@ -89,6 +90,8 @@ export interface CodexDriverOptions {
   versionArgs?: readonly string[];
   env?: Record<string, string>;
   requestTimeoutMs?: number;
+  /** How long a turn may take to be confirmed. Defaults to `requestTimeoutMs`. */
+  turnStartTimeoutMs?: number;
   probeTimeoutMs?: number;
   /** How long a discovered model catalog stays cached. Default 5 minutes. */
   modelCacheTtlMs?: number;
@@ -149,7 +152,8 @@ function render(value: unknown): string | undefined {
   return value == null ? undefined : typeof value === "string" ? value : JSON.stringify(value);
 }
 
-function mcpConfig(servers: HarnessMcpServerSpec[]) {
+export function codexMcpConfig(servers: readonly HarnessMcpServerSpec[]) {
+  const toolTimeoutSec = MCP_TOOL_TIMEOUT_MS / 1000;
   return Object.fromEntries(
     servers.map((server) => {
       if (!server.name || !(server.transport === "stdio" ? server.command : server.url))
@@ -157,8 +161,17 @@ function mcpConfig(servers: HarnessMcpServerSpec[]) {
       return [
         server.name,
         server.transport === "stdio"
-          ? { command: server.command, args: server.args, env: server.env }
-          : { url: server.url, http_headers: server.headers },
+          ? {
+              command: server.command,
+              args: server.args,
+              env: server.env,
+              tool_timeout_sec: toolTimeoutSec,
+            }
+          : {
+              url: server.url,
+              http_headers: server.headers,
+              tool_timeout_sec: toolTimeoutSec,
+            },
       ];
     }),
   );
@@ -363,6 +376,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       values: ctx?.env,
     });
   const requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
+  const turnStartTimeoutMs = options.turnStartTimeoutMs ?? requestTimeoutMs;
   const transportFor = (env: Record<string, string> | undefined) => ({
     command,
     args: withConfigArgs(args, [
@@ -372,6 +386,7 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       ...(usesApiKey(env) ? API_KEY_PROVIDER_ARGS : []),
     ]),
     requestTimeoutMs,
+    turnStartTimeoutMs,
   });
   const clock = options.now ?? Date.now;
   const modelCache = createModelCache<CodexModelProvider[]>({
@@ -422,29 +437,25 @@ export function createCodexDriver(options: CodexDriverOptions = {}): HarnessDriv
       supportsReasoning: true,
       supportsSpeed: true,
     },
-    async probe() {
-      try {
-        const { stdout } = await execFileAsync(command, options.versionArgs ?? ["--version"], {
-          env: environment(),
-          timeout: options.probeTimeoutMs ?? 3_000,
-          killSignal: "SIGKILL",
-          maxBuffer: 4096,
-          windowsHide: true,
-        });
-        const version = /(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)/u.exec(stdout)?.[1];
-        return version
-          ? { available: true, version }
-          : { available: false, reason: "Codex did not report a version" };
-      } catch (error) {
-        const { code, killed } = error as NodeJS.ErrnoException & { killed?: boolean };
-        const reason =
-          code === "ENOENT"
-            ? "Codex executable was not found"
-            : killed
-              ? "Codex version probe did not finish"
-              : "Codex version probe failed";
-        return { available: false, reason };
-      }
+    probe() {
+      return probeCliVersion({
+        command,
+        args: options.versionArgs ?? ["--version"],
+        env: environment(),
+        timeoutMs: options.probeTimeoutMs ?? 3_000,
+        maxBytes: 4096,
+        label: "Codex",
+        streams: "stdout",
+        parseVersion: (output) =>
+          /(?:^|\s)v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?:\s|$)/u.exec(output)?.[1],
+        messages: {
+          missing: "Codex executable was not found",
+          timeout: "Codex version probe did not finish",
+          noVersion: "Codex did not report a version",
+          nonZero: () => "Codex version probe failed",
+          error: () => "Codex version probe failed",
+        },
+      });
     },
     listModels(ctx) {
       return modelCache.get(keyOf(ctx), () =>
@@ -609,7 +620,7 @@ class CodexSession implements HarnessSession {
   readonly id: string;
   #providerSessionId?: string;
   #rpc: Rpc;
-  #requestTimeoutMs: number;
+  #turnStartTimeoutMs: number;
   #turn?: ActiveTurn;
   #usageBaseline?: { inputTokens: number; cachedInputTokens: number; outputTokens: number };
   #starting = false;
@@ -623,14 +634,14 @@ class CodexSession implements HarnessSession {
       Parameters<typeof openJsonRpcStdio>[0],
       "command" | "args" | "env" | "osUser"
     > & {
-      requestTimeoutMs: number;
+      turnStartTimeoutMs: number;
     },
     private readonly launch: { apiKey: boolean; model?: CodexModel } = {
       apiKey: false,
     },
   ) {
     this.id = spec.sessionKey;
-    this.#requestTimeoutMs = transport.requestTimeoutMs;
+    this.#turnStartTimeoutMs = transport.turnStartTimeoutMs;
     this.#rpc = openJsonRpcStdio({
       ...transport,
       cwd: spec.cwd,
@@ -656,7 +667,7 @@ class CodexSession implements HarnessSession {
       const effort = codexEffort(spec.reasoning, this.launch.model);
       const config = {
         model_reasoning_effort: effort,
-        mcp_servers: spec.mcpServers && mcpConfig(spec.mcpServers),
+        mcp_servers: spec.mcpServers && codexMcpConfig(spec.mcpServers),
         ...(spec.noTools && NO_TOOLS_CONFIG),
       };
       await initialize(this.#rpc);
@@ -729,18 +740,22 @@ class CodexSession implements HarnessSession {
     this.#starting = true;
     let readyTimer: NodeJS.Timeout | undefined;
     try {
-      const response = await this.#rpc.request("turn/start", {
-        threadId: this.#providerSessionId,
-        clientUserMessageId: input.turnId,
-        input: turnInput(input),
-        effort: codexEffort(this.spec.reasoning, this.launch.model),
-        summary: "auto",
-      });
+      const response = await this.#rpc.request(
+        "turn/start",
+        {
+          threadId: this.#providerSessionId,
+          clientUserMessageId: input.turnId,
+          input: turnInput(input),
+          effort: codexEffort(this.spec.reasoning, this.launch.model),
+          summary: "auto",
+        },
+        { timeoutMs: this.#turnStartTimeoutMs },
+      );
       const providerId = string(object(object(response).turn).id);
       if (!providerId || !this.#bindTurn(turn, providerId))
         throw new Error("Codex did not return the active turn");
       // The reply can precede the moment a steer or interrupt can reach the turn.
-      readyTimer = setTimeout(() => turn.resolveReady(false), this.#requestTimeoutMs);
+      readyTimer = setTimeout(() => turn.resolveReady(false), this.#turnStartTimeoutMs);
       readyTimer.unref?.();
       if (!(await turn.ready)) throw new Error("Codex did not report that the turn started");
     } catch (error) {

@@ -1,4 +1,5 @@
 import { routeUrl } from "../shared/api";
+import { REPLY_CARD_LIMITS } from "../shared/limits";
 import { SaveToList } from "./SaveToList";
 import { Dialog } from "./ui/dialog";
 import { Button } from "./ui/button";
@@ -13,6 +14,7 @@ import {
   eventCalendarFile,
   eventGoogleCalendarUrl,
   hasReplyCardProgress,
+  mergeReplyCardState,
   replyCardProgressText,
   savesState,
 } from "../shared/reply-cards";
@@ -28,6 +30,7 @@ import type {
 import { EmailDraftCard, useRevisedDraft } from "./EmailDraftCard";
 import { FormReplyCard } from "./FormReplyCard";
 import { When } from "./When";
+import { downloadIcs } from "../lib/ics";
 
 const REPLY_CARD_CLASS =
   "reply-card rounded-[14px] border border-line bg-raised p-[18px] phone:p-3.5 [&_h3]:mt-[7px] [&_h3]:mb-3.5 [&_h3]:text-[1.1875rem] [&_h4]:my-[5px] [&_small]:block [&_small]:leading-[1.5] [&_.actions]:my-3.5 [&_.actions]:mb-2.5 [&_.actions]:flex [&_.actions]:flex-wrap [&_.actions]:gap-2.5 [&_.actions_button]:inline-flex [&_.actions_button]:min-h-10 [&_.actions_button]:items-center [&_.actions_button]:gap-[7px] [&_.button-link]:inline-flex [&_.button-link]:min-h-10 [&_.button-link]:items-center [&_.button-link]:gap-[7px]";
@@ -37,14 +40,7 @@ function CalendarProposal({ card }: { card: EventCard }) {
   const [open, setOpen] = useState(false);
   const titleId = useId();
   function download() {
-    const url = URL.createObjectURL(
-      new Blob([eventCalendarFile(card)], { type: "text/calendar;charset=utf-8" }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${card.id}.ics`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadIcs(card.title, eventCalendarFile(card), `${card.id}.ics`);
   }
   return (
     <>
@@ -172,6 +168,7 @@ function SavedCard({
 }: CardProps<ChecklistCard | ItineraryCard>) {
   const tools = useContext(TranscriptTools);
   const [saved, setSaved] = useState<ReplyCardState>(emptyState);
+  const savedRef = useRef<ReplyCardState>(emptyState());
   const [draft, setDraft] = useState<ReplyCardState>(emptyState);
   const [editing, setEditing] = useState<string | null>(null);
   const params = { id: botId ?? "", messageId: messageId ?? "", cardId: card.id };
@@ -180,6 +177,7 @@ function SavedCard({
       ? routeUrl("GET /bots/:id/messages/:messageId/cards/:cardId/state", params)
       : undefined;
   const accept = (state: ReplyCardState) => {
+    savedRef.current = state;
     setSaved(state);
     setDraft(state);
   };
@@ -193,19 +191,24 @@ function SavedCard({
   function save(next: ReplyCardState) {
     if (!path) return;
     setDraft(next);
-    // Each edit is a full snapshot. One writer owns the action lock until it catches up.
+    // Send the last server-confirmed state as `base` so another device's untouched edits survive.
     queued.current = next;
     void saving.run(async ({ current }) => {
       while (queued.current) {
         const state = queued.current;
+        const base = savedRef.current;
         queued.current = null;
         const result = await request("PUT /bots/:id/messages/:messageId/cards/:cardId/state", {
           params,
-          body: state,
+          body: { ...state, base },
         });
         if (!current()) return;
+        savedRef.current = result;
         setSaved(result);
-        if (!queued.current) {
+        if (queued.current) {
+          queued.current = mergeReplyCardState(result, state, queued.current);
+          setDraft(queued.current);
+        } else {
           setDraft(result);
           setEditing(null);
         }
@@ -285,7 +288,7 @@ function SavedCard({
                   <label>
                     Your itinerary note
                     <Textarea
-                      maxLength={2000}
+                      maxLength={REPLY_CARD_LIMITS.note}
                       rows={3}
                       value={draft.notes[item.id] || ""}
                       onChange={(e) =>

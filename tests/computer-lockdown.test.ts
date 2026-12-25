@@ -219,19 +219,23 @@ ${body}`,
       "the install tool",
       (path: string, timeoutMs?: number) => tool.probe(path, tool.BLOCKED.source, timeoutMs),
     ],
-  ])("ends in time in %s when the browser hangs or a helper escapes", async (_label, probe) => {
-    const from = Date.now();
-    expect(await probe(binary("exec sleep 30"), 300)).toEqual({
-      state: "unknown",
-      detail: expect.stringContaining("timed out"),
-    });
-    // The usual limit: on a busy machine a short one can pass before the script has even started.
-    expect(await probe(binary("setsid sleep 20 & exit 5"))).toEqual({
-      state: "unknown",
-      detail: expect.stringContaining("exited 5"),
-    });
-    expect(Date.now() - from).toBeLessThan(15_000);
-  });
+  ])(
+    "ends in time in %s when the browser hangs or a helper escapes",
+    { timeout: 25_000 },
+    async (_label, probe) => {
+      const from = Date.now();
+      expect(await probe(binary("exec sleep 30"), 300)).toEqual({
+        state: "unknown",
+        detail: expect.stringContaining("timed out"),
+      });
+      // Give the script plenty of room to start and exit on a busy host; the escaped helper sleeps 20 s.
+      expect(await probe(binary("setsid sleep 20 & exit 5"), 10_000)).toEqual({
+        state: "unknown",
+        detail: expect.stringContaining("exited 5"),
+      });
+      expect(Date.now() - from).toBeLessThan(18_000);
+    },
+  );
 
   it("opens no port anyone on the host could use", async () => {
     const seen = join(directory(), "args");

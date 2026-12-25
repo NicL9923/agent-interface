@@ -65,4 +65,49 @@ final class FolderBookTests: XCTestCase {
     XCTAssertTrue(state.handles.isEmpty)
     XCTAssertTrue(state.errors[project]?.contains("symbolic link") == true, "\(state.errors)")
   }
+
+  func testReleaseUnderVolumeClosesDescriptorHoldsReopenAndRefusesReplacement() throws {
+    var now = Date(timeIntervalSince1970: 1_000_000)
+    let timedBook = FolderBook(now: { now })
+    let volume = box.root + "/fake-volume"
+    let folder = volume + "/work"
+    let other = box.home + "/other"
+    try make(folder)
+    try make(other)
+    let allGrants = [FolderGrant(name: "work", path: folder), FolderGrant(name: "other", path: other)]
+
+    let (releasedFd, otherFd): (Int32, Int32) = {
+      let opened = timedBook.refresh(allGrants)
+      XCTAssertEqual(opened.handles.count, 2)
+      return (opened.handles[0].fd, opened.handles[1].fd)
+    }()
+    XCTAssertNotEqual(fcntl(releasedFd, F_GETFD), -1)
+    XCTAssertNotEqual(fcntl(otherFd, F_GETFD), -1)
+
+    XCTAssertTrue(timedBook.release(under: volume))
+    XCTAssertEqual(fcntl(releasedFd, F_GETFD), -1)
+    XCTAssertEqual(errno, EBADF)
+    XCTAssertNotEqual(fcntl(otherFd, F_GETFD), -1, "folders on other volumes stay open")
+
+    // Within the 30 s eject hold window, refresh does not reopen the released folder.
+    now = now.addingTimeInterval(15)
+    let held = timedBook.refresh(allGrants)
+    XCTAssertEqual(held.handles.map(\.path), [other])
+    XCTAssertTrue(held.errors[folder]?.contains("ejected") == true)
+
+    // After the hold expires, the same folder reopens cleanly.
+    now = now.addingTimeInterval(20)
+    let reopened = timedBook.refresh(allGrants)
+    XCTAssertEqual(reopened.handles.map(\.path), [folder, other])
+    XCTAssertEqual(reopened.errors, [:])
+
+    // A volume mount/unmount clears the hold immediately, and a replacement folder is still refused.
+    XCTAssertTrue(timedBook.release(under: volume))
+    try move(folder, box.root + "/moved-away")
+    try make(folder)
+    timedBook.volumeDidChange(under: volume)
+    let replaced = timedBook.refresh(allGrants)
+    XCTAssertEqual(replaced.handles.map(\.path), [other])
+    XCTAssertTrue(replaced.errors[folder]?.contains("not the one you shared") == true, "\(replaced.errors)")
+  }
 }

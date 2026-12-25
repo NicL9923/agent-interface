@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import XCTest
 @testable import AgentInterface
 
@@ -120,6 +121,30 @@ import XCTest
       return try XCTUnwrap(rendered.attribute(.font, at: 0, effectiveRange: nil) as? UIFont).pointSize
     }
     XCTAssertGreaterThan(try bodySize(.accessibility3), try bodySize(.large) * 1.5)
+  }
+
+  @MainActor func testSelectableTextCoordinatorRebuildsOnlyWhenMessageOrSizeChanges() {
+    let coordinator = SelectableTextView.Coordinator()
+    let view = UITextView()
+    var builds = 0
+    coordinator.build = { message, size in
+      builds += 1
+      return SelectableText(size: size).attributed(message)
+    }
+    let first = Message(id: "reply", role: "assistant", text: "First reply")
+    let second = Message(id: "reply", role: "assistant", text: "Updated reply")
+
+    coordinator.update(view, message: first, typeSize: .large)
+    coordinator.update(view, message: first, typeSize: .large)
+    XCTAssertEqual(builds, 1, "Repeated updates with the same message and size skip rebuilding")
+    XCTAssertEqual(view.attributedText.string, "First reply")
+
+    coordinator.update(view, message: first, typeSize: .accessibility2)
+    XCTAssertEqual(builds, 2, "A Dynamic Type change rebuilds the attributed string")
+
+    coordinator.update(view, message: second, typeSize: .accessibility2)
+    XCTAssertEqual(builds, 3, "A message change rebuilds the attributed string")
+    XCTAssertEqual(view.attributedText.string, "Updated reply")
   }
 
   func testSelectTextShowsEveryWordACardShows() throws {
@@ -308,6 +333,42 @@ import XCTest
     XCTAssertEqual(Markdown.tableCells("| A\\|B | C |"), ["A|B", "C"])
     XCTAssertEqual(Markdown.tableCells("A | B"), ["A", "B"])
     XCTAssertEqual(MarkdownTableView.alignment(.trailing), .trailing)
+  }
+
+  func testReferenceLinksAndFootnotesResolveAcrossTheReply() {
+    XCTAssertEqual(
+      MarkdownReferences.resolve("Call [the plumber][1] or [Ann][].\n\n[1]: tel:5550100\n[ann]: <https://example.test/a b> \"Ann\""),
+      "Call [the plumber](<tel:5550100>) or [Ann](<https://example.test/a b>).\n\n\n")
+    XCTAssertEqual(
+      MarkdownReferences.resolve("Water early[^b] and often[^a].\n\n[^a]: Twice a week.\n[^b]: Before nine,\n    says [the almanac][al].\n[^unused]: Never shown.\n\n[al]: https://example.test"),
+      "Water early¹ and often².\n\n---\n\n1. Before nine,\n   says [the almanac](<https://example.test>).\n2. Twice a week.")
+    let code = "Use `[x][1]`.\n\n```\n[x][1]\n[1]: not a definition\n```"
+    XCTAssertEqual(MarkdownReferences.resolve(code), code)
+    XCTAssertEqual(MarkdownReferences.resolve("[1]: https://example.test\n[inline](https://kept.test) and [other]"),
+      "\n[inline](https://kept.test) and [other]")
+    let indented = "Uses [x][1].\n\n    let x = arr[1]\n\n    let y = arr[1]\n\n[1]: https://example.test"
+    XCTAssertEqual(MarkdownReferences.resolve(indented),
+      "Uses [x](<https://example.test>).\n\n    let x = arr[1]\n\n    let y = arr[1]\n\n", "Indented code stays as written")
+    XCTAssertEqual(MarkdownReferences.resolve("- Call\n\n    [Ann][1]\n\n[1]: tel:5550100"),
+      "- Call\n\n    [Ann](<tel:5550100>)\n\n", "Inside a list the same indent continues the item")
+    XCTAssertEqual(MarkdownReferences.resolve("See [1].\n\n## Sources\n[1]: https://example.test"),
+      "See [1](<https://example.test>).\n\n## Sources\n", "A definition may follow a heading at once")
+    // Code stays as written after a list has ended, whatever ended it, and four spaces past an item's own text.
+    let link = "[1]: https://example.test"
+    for (source, resolved) in [
+      ("- Step 1\n\n\(link)\n\n    let x = arr[1]", "- Step 1\n\n\n\n    let x = arr[1]"),
+      ("- Step 1\n\n```\nfoo\n```\n\n    let x = arr[1]\n\n\(link)", "- Step 1\n\n```\nfoo\n```\n\n    let x = arr[1]\n\n"),
+      ("See [1].\n\n- - -\n\n    let x = arr[1]\n\n\(link)", "See [1](<https://example.test>).\n\n- - -\n\n    let x = arr[1]\n\n"),
+      ("- Item\n\n        let x = arr[1]\n\n\(link)", "- Item\n\n        let x = arr[1]\n\n"),
+      ("- One\n  - Two\n\n      More on [1]\n\n\(link)", "- One\n  - Two\n\n      More on [1](<https://example.test>)\n\n"),
+      ("1. One\nstill one\n\n    More on [1]\n\n\(link)", "1. One\nstill one\n\n    More on [1](<https://example.test>)\n\n"),
+    ] { XCTAssertEqual(MarkdownReferences.resolve(source), resolved, source) }
+    let plain = "Reading [1]: no definition here."
+    XCTAssertEqual(MarkdownReferences.resolve(plain), plain)
+    guard case .paragraph(let text) = Markdown.parse("See [the guide][g].\n\n[g]: https://example.test/g").first else {
+      return XCTFail("Expected one paragraph")
+    }
+    XCTAssertEqual(Markdown.attributed(text).runs.compactMap(\.link), [URL(string: "https://example.test/g")])
   }
 }
 

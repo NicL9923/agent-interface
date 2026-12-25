@@ -1,7 +1,6 @@
 import { isolationGaps } from "./isolation.js";
 import type { GoogleService } from "../shared/google.js";
 import { createGoogleConnections, type GoogleConnections } from "./google/connections.js";
-import { createGoogleMcpTools } from "./mcp/google-tools.js";
 import { join } from "node:path";
 import { Conflict } from "../shared/errors.js";
 import type { HarnessOption, RealtimeSessionInput, Runtime } from "../shared/types.js";
@@ -26,24 +25,13 @@ import { createProviderAccounts, type ProviderAccountsService } from "./provider
 import { signOutAlert } from "./provider-sign-out.js";
 import { sharedSignInAdmin } from "./shared-sign-in.js";
 import { createProviderUpdater } from "./provider-updates.js";
-import { createArtifactMcpTools } from "./mcp/artifact-tools.js";
-import { createComputerMcpTools } from "./mcp/computer-tools.js";
-import { createConfirmationMcpTools } from "./mcp/confirmation-tools.js";
-import { createMacMcpTools, type MacLinkRelay } from "./mcp/mac-tools.js";
-import { createTaskMcpTools } from "./mcp/task-tools.js";
-import { createReminderMcpTools } from "./mcp/reminder-tools.js";
-import { createListMcpTools } from "./mcp/list-tools.js";
-import { createTranscriptMcpTools } from "./mcp/transcript-tools.js";
+import type { MacLinkRelay } from "./mcp/mac-tools.js";
+import { memoryToolProvider, wildbotsToolProviders } from "./mcp/tool-providers.js";
 import { privateOwners } from "./turn-privacy.js";
-import { createVaultMcpTools } from "./mcp/vault-tools.js";
-import {
-  assertBotSession,
-  createWildbotsMcpServer,
-  type McpToolProvider,
-} from "./mcp/wildbots-mcp.js";
-import { createMemoryMcpTools } from "./memory-learning.js";
-import type { MemorySkillsRepository } from "./store-memory.js";
+import { assertBotSession, createWildbotsMcpServer } from "./mcp/wildbots-mcp.js";
 import type { Store } from "./store.js";
+
+export { memoryToolProvider };
 
 type WildbotsMcp = Awaited<ReturnType<typeof createWildbotsMcpServer>>;
 
@@ -64,68 +52,6 @@ export interface ServerRuntime {
   google: GoogleConnections;
   /** Closes the WildBots MCP server. The runtime closes with the app. */
   close(): Promise<void>;
-}
-
-/** The memory and skill tools, as the WildBots MCP server's provider for the calling session's bot. */
-export function memoryToolProvider(
-  memory: MemorySkillsRepository,
-  ownerPersonalBots?: (ownerId: string) => string[],
-  /** Whether the calling turn holds something not everyone who reads this memory may. */
-  holdsPrivate?: (botId: string, sessionKey: string | undefined) => boolean,
-): McpToolProvider {
-  const tools = new Map(createMemoryMcpTools(memory).map((tool) => [tool.name, tool]));
-  const definitions = [...tools.values()].map(({ name, description, inputSchema }) => ({
-    name,
-    description,
-    inputSchema,
-  }));
-  const sharedReadDef = {
-    name: "shared_memory_read",
-    description:
-      "Read active personal facts shared across your owner's other personal assistants (unavailable to shared household assistants).",
-    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
-  };
-  return {
-    listTools: (ctx) =>
-      ownerPersonalBots && ctx.shared === false && ctx.ownerId
-        ? [...definitions, sharedReadDef]
-        : definitions,
-    callTool: (ctx, name, args) => {
-      if (name.endsWith("_propose") && holdsPrivate?.(ctx.botId, ctx.sessionKey))
-        return {
-          content: [
-            {
-              type: "text",
-              text: "Not recorded: this request came from another member's private assistant, and everyone who uses this assistant reads its memory.",
-            },
-          ],
-          isError: true,
-        };
-      if (name === "shared_memory_read") {
-        if (!ownerPersonalBots || ctx.shared !== false || !ctx.ownerId)
-          return {
-            content: [
-              {
-                type: "text",
-                text: "Shared personal memory is only available to personal assistants.",
-              },
-            ],
-            isError: true,
-          };
-        const { markdown: text } = memory.sharedOwnerMemory(
-          ctx.ownerId,
-          ctx.botId,
-          ownerPersonalBots(ctx.ownerId),
-          { charBudget: Number.POSITIVE_INFINITY },
-        );
-        return { content: [{ type: "text", text: text || "_No shared personal facts yet._" }] };
-      }
-      const tool = tools.get(name);
-      if (!tool)
-        return { content: [{ type: "text", text: "Unknown memory tool." }], isError: true };
-      return tool.handler(args, { botId: ctx.botId });
-    },
-  };
 }
 
 /**
@@ -294,40 +220,30 @@ export async function composeServerRuntime({
       if (!harnessRuntime.turnRunning(ctx))
         throw new Conflict("The reply that asked for this has ended.");
     };
-    const extraToolProviders: McpToolProvider[] = [
-      createArtifactMcpTools({
+    const extraToolProviders = wildbotsToolProviders({
+      store,
+      config,
+      artifacts: {
         outputDir: artifactsDir,
         files,
         resolveWorkspaceDir: (botId) => harnessRuntime.workspaceDirFor(botId),
         redactForBot: (botId, text) => store.secrets.redactForBot(botId, text),
         trackPreparation: (botId, work) => harnessRuntime.trackBotWork(botId, work),
         onArtifactCreated,
-      }),
-      memoryToolProvider(
-        store.memory,
-        (ownerId) => listOwnerPersonalBots(store, ownerId),
-        // Memory is read by everyone who sees the assistant, so it is written by the same rule.
-        (botId, sessionKey) =>
-          privateOwners(harnessRuntime.turnOrigin(botId, sessionKey), (id) =>
-            store.presentations.privateOwner(id),
-          ).some((owner) => owner !== store.presentations.privateOwner(botId)),
-      ),
-      createTranscriptMcpTools({
-        transcripts: store.transcripts,
-        redact: (botId, value) => store.secrets.redactForBot(botId, value),
-        presentations: store.presentations,
-        turnOrigin: harnessRuntime.turnOrigin,
-      }),
-      createTaskMcpTools(store.tasks, harnessRuntime.taskSourceMessageId),
-      createReminderMcpTools({ store, config, requester: harnessRuntime.turnRequester }),
-      createListMcpTools({ store, requester: harnessRuntime.turnRequester }),
-      createConfirmationMcpTools(store.confirmations, {
-        turnOrigin: harnessRuntime.turnOrigin,
-        redactForBot: (botId, text) => store.secrets.redactForBot(botId, text),
-      }),
-      createMacMcpTools({ store, relay }),
-      createGoogleMcpTools(google),
-      createVaultMcpTools({
+      },
+      ownerPersonalBots: (ownerId) => listOwnerPersonalBots(store, ownerId),
+      // Memory is read by everyone who sees the assistant, so it is written by the same rule.
+      holdsPrivate: (botId, sessionKey) =>
+        privateOwners(harnessRuntime.turnOrigin(botId, sessionKey), (id) =>
+          store.presentations.privateOwner(id),
+        ).some((owner) => owner !== store.presentations.privateOwner(botId)),
+      redactForBot: (botId, text) => store.secrets.redactForBot(botId, text),
+      turnOrigin: harnessRuntime.turnOrigin,
+      taskSourceMessageId: harnessRuntime.taskSourceMessageId,
+      requester: harnessRuntime.turnRequester,
+      macRelay: relay,
+      google,
+      vault: {
         secrets: store.secrets,
         assertSession: assertReplying,
         browserBridge: computer.enabled ? computer.browserBridge : undefined,
@@ -335,10 +251,10 @@ export async function composeServerRuntime({
           harnessRuntime.requestLogin({ botId: context.botId, origin, label, purpose }, signal),
         onRequestCode: ({ origin, description, hint, context }, signal) =>
           harnessRuntime.requestCode({ botId: context.botId, origin, description, hint }, signal),
-      }),
+      },
       ...(computer.enabled
-        ? [
-            createComputerMcpTools({
+        ? {
+            computer: {
               backend: computer.backend,
               assertSession: assertReplying,
               // A hostile email read by an unattended run must not be able to drive the browser.
@@ -358,10 +274,10 @@ export async function composeServerRuntime({
                   },
                   signal,
                 ),
-            }),
-          ]
-        : []),
-    ];
+            },
+          }
+        : {}),
+    });
     const mcp = await createWildbotsMcpServer({
       turnOrigin: harnessRuntime.turnOrigin,
       store,

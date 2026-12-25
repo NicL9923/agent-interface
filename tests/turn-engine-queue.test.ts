@@ -27,13 +27,10 @@ const sent = (driver: ScriptedDriver) => turns(driver).map(({ input }) => input.
 
 /** The `number`th turn the harness was asked to run, counting across sessions. */
 const turn = (driver: ScriptedDriver, number: number) =>
-  vi.waitFor(
-    () => {
-      expect(turns(driver).length).toBeGreaterThanOrEqual(number);
-      return turns(driver)[number - 1]!.session;
-    },
-    { interval: 5 },
-  );
+  vi.waitFor(() => {
+    expect(turns(driver).length).toBeGreaterThanOrEqual(number);
+    return turns(driver)[number - 1]!.session;
+  });
 
 async function queueApp(fixture: Awaited<ReturnType<typeof turnFixture>>) {
   const app = Fastify();
@@ -108,7 +105,7 @@ describe("messages queued behind a failed turn", () => {
     fixture.store.db.exec("DROP TRIGGER fault");
 
     // The retry carries the person's request past the pause.
-    await vi.waitFor(() => expect(turns(fixture.driver)).toHaveLength(3), { timeout: 3000 });
+    await vi.waitFor(() => expect(turns(fixture.driver)).toHaveLength(3));
     expect(sent(fixture.driver)[2]).toContain("message-3");
   });
 

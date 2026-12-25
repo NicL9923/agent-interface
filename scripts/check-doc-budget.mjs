@@ -1,4 +1,5 @@
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -238,6 +239,203 @@ const REPO_FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:ts|tsx|mts|mjs|swift|
 const BUILD_OUTPUT_PATHS = new Set(["dist/previous-release.json", "dist/server/terminal-host.js"]);
 
 const NON_CONFIG_ENV_ALLOWLIST = new Set(["APP_BASE", "SSH_CONNECTION"]);
+
+const COMMENT_SOURCE_EXT_RE = /\.(?:ts|tsx|mjs|css|sh|swift)$/;
+
+const COMMENT_REPO_PATH_RE =
+  /(?<![A-Za-z0-9_./~-])((?:src|scripts|ios|tests|docs|mac|e2e|public|\.agents|\.github)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]+)(?:#([A-Za-z0-9_-]+))?/g;
+
+/**
+ * Repo-shaped paths inside source comments that intentionally do not resolve to a tracked file.
+ * Keep this list short and state why each entry is exempt.
+ */
+export const COMMENT_PATH_ALLOWLIST = [
+  {
+    file: "mac/tools/build-app.sh",
+    path: "mac/build/WildBots.app",
+    reason: "Build output written by the packaging script, not committed to git.",
+  },
+  {
+    file: "src/server/harness/pi-driver.ts",
+    path: "docs/rpc.md",
+    reason: "Upstream Pi CLI protocol document outside this repository.",
+  },
+  {
+    file: "tests/fixtures/harness/pi-mock-rpc.mjs",
+    path: "docs/rpc.md",
+    reason: "Upstream Pi CLI protocol document outside this repository.",
+  },
+];
+
+function extractCommentSegments(source, ext) {
+  const lines = source.split(/\r?\n/);
+  const out = [];
+  if (ext === ".sh") {
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      let quote = null;
+      for (let j = 0; j < line.length; j += 1) {
+        const ch = line[j];
+        if (quote) {
+          if (ch === "\\" && quote === '"' && j + 1 < line.length) {
+            j += 1;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === "\\" && j + 1 < line.length) {
+          j += 1;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          continue;
+        }
+        if (ch === "#" && (j === 0 || /\s/.test(line[j - 1]))) {
+          out.push({ line: i + 1, text: line.slice(j + 1) });
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  const isCss = ext === ".css";
+  const allowBacktickQuote = !isCss && ext !== ".swift";
+  let inBlock = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    let j = 0;
+    let quote = null;
+    while (j < line.length) {
+      if (inBlock) {
+        const end = line.indexOf("*/", j);
+        if (end === -1) {
+          out.push({ line: i + 1, text: line.slice(j) });
+          break;
+        }
+        out.push({ line: i + 1, text: line.slice(j, end) });
+        inBlock = false;
+        j = end + 2;
+        continue;
+      }
+      const ch = line[j];
+      if (quote) {
+        if (ch === "\\" && j + 1 < line.length) {
+          j += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        j += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || (allowBacktickQuote && ch === "`")) {
+        quote = ch;
+        j += 1;
+        continue;
+      }
+      if (!isCss && ch === "/" && line[j + 1] === "/") {
+        out.push({ line: i + 1, text: line.slice(j + 2) });
+        break;
+      }
+      if (ch === "/" && line[j + 1] === "*") {
+        const end = line.indexOf("*/", j + 2);
+        if (end === -1) {
+          out.push({ line: i + 1, text: line.slice(j + 2) });
+          inBlock = true;
+          break;
+        }
+        out.push({ line: i + 1, text: line.slice(j + 2, end) });
+        j = end + 2;
+        continue;
+      }
+      j += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts repo-root file paths (and optional Markdown `#anchor` fragments) from comment lines
+ * in supported source files, ignoring bare file names and relative paths.
+ */
+export function extractCommentRepoPaths(source, file) {
+  const extMatch = file.match(COMMENT_SOURCE_EXT_RE);
+  if (!extMatch) return [];
+  const refs = [];
+  for (const { line, text } of extractCommentSegments(source, extMatch[0])) {
+    for (const match of text.matchAll(COMMENT_REPO_PATH_RE)) {
+      const refPath = match[1];
+      if (refPath.includes("..")) continue;
+      refs.push({ line, path: refPath, anchor: match[2] ?? null });
+    }
+  }
+  return refs;
+}
+
+function discoverTrackedFiles(rootDir) {
+  if (existsSync(join(rootDir, ".git"))) {
+    const raw = execFileSync("git", ["ls-files", "-z"], {
+      cwd: rootDir,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return raw.split("\0").filter(Boolean).sort(cmp);
+  }
+  const files = [];
+  const walk = (dir, relDir) => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => cmp(a.name, b.name));
+    for (const entry of entries) {
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      if (!relDir && (entry.name === "test-results" || entry.name === "playwright-report"))
+        continue;
+      const fullPath = join(dir, entry.name);
+      const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+      const stat = lstatSync(fullPath);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) walk(fullPath, relPath);
+      else if (stat.isFile()) files.push(relPath);
+    }
+  };
+  walk(rootDir, "");
+  return files.sort(cmp);
+}
+
+/**
+ * Validates repo-root paths and Markdown `#anchor` references inside comments of tracked source files.
+ */
+export function validateCommentPaths({
+  rootDir,
+  files,
+  headingsOf,
+  allowlist = COMMENT_PATH_ALLOWLIST,
+}) {
+  const trackedSet = new Set(files);
+  const allowed = new Set(allowlist.map((entry) => `${entry.file}\0${entry.path}`));
+  const failures = [];
+  for (const file of files) {
+    if (!COMMENT_SOURCE_EXT_RE.test(file)) continue;
+    const fullPath = join(rootDir, file);
+    if (!existsSync(fullPath)) continue;
+    const source = readFileSync(fullPath, "utf8");
+    for (const { line, path: refPath, anchor } of extractCommentRepoPaths(source, file)) {
+      if (allowed.has(`${file}\0${refPath}`)) continue;
+      if (!trackedSet.has(refPath)) {
+        failures.push(
+          `${file}:${line}: dead comment path "${refPath}" does not exist in tracked files.`,
+        );
+        continue;
+      }
+      if (anchor && refPath.endsWith(".md") && !headingsOf(refPath).has(anchor.toLowerCase())) {
+        failures.push(
+          `${file}:${line}: broken comment heading anchor "#${anchor}" in "${refPath}".`,
+        );
+      }
+    }
+  }
+  return failures;
+}
 
 /**
  * Extracts inline backtick code spans and 1-based line numbers outside fenced code blocks.
@@ -542,7 +740,7 @@ function repoFileNames(rootDir) {
 /**
  * Validates doc word budgets, config hygiene, symlink rejection, and relative Markdown links/anchors.
  */
-export function checkDocBudget({ rootDir, config }) {
+export function checkDocBudget({ rootDir, config, commentPathAllowlist = COMMENT_PATH_ALLOWLIST }) {
   const resolvedRoot = resolve(rootDir);
   const failures = [];
 
@@ -818,6 +1016,17 @@ export function checkDocBudget({ rootDir, config }) {
       failures.push(...validateDocEnvVars(readDoc("docs/Hosting.md"), canonicalKeys));
     }
   }
+
+  // Verify repo paths and Markdown heading anchors named in tracked source comments.
+  const trackedFiles = discoverTrackedFiles(resolvedRoot);
+  failures.push(
+    ...validateCommentPaths({
+      rootDir: resolvedRoot,
+      files: trackedFiles,
+      headingsOf,
+      allowlist: commentPathAllowlist,
+    }),
+  );
 
   if (failures.length > 0) {
     throw new Error(

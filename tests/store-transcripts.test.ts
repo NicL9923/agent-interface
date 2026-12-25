@@ -38,7 +38,9 @@ const message = (
 const ids = (messages: readonly Message[]) => messages.map(({ id }) => id);
 
 function checkIndex(store: Store) {
-  store.db.exec("INSERT INTO transcript_fts(transcript_fts,rank) VALUES('integrity-check',1)");
+  store.db.exec(
+    "INSERT INTO transcript_search(transcript_search,rank) VALUES('integrity-check',1)",
+  );
 }
 
 describe("transcript repository", () => {
@@ -535,32 +537,158 @@ it("indexes visible attachment names with message text, never signed links or fi
   expect(search("garden")).toEqual([]);
 });
 
-it("backfills filenames on upgrade and maintains the index for older writers", () => {
+it("drops the legacy transcript_fts index and triggers on startup once transcript_search is complete", () => {
   const directory = mkdtempSync(join(tmpdir(), "wildbots-file-search-"));
   directories.push(directory);
   const path = join(directory, "app.sqlite");
-  const old = open(path);
-  old.db
-    .exec(`DROP TRIGGER transcript_fts_insert; DROP TRIGGER transcript_fts_update; DROP TRIGGER transcript_fts_delete;
-    DROP TABLE transcript_fts; ALTER TABLE transcript_messages DROP COLUMN file_names;
-    CREATE VIRTUAL TABLE transcript_fts USING fts5(text, reasoning, tool_name, content='transcript_messages', content_rowid='row_id');`);
-  old.transcripts.appendMessages(
+  const initial = open(path);
+  initial.transcripts.appendMessages(
     bot,
     [message("old", { files: [{ name: "delivery.pdf", id: "id", mime: "application/pdf" }] })],
     runtime,
   );
-  old.close();
+  // Seed the retired index and triggers as an upgraded database would carry them.
+  initial.db.exec(`
+    CREATE VIRTUAL TABLE transcript_fts USING fts5(
+      text, reasoning, tool_name, file_names, content='transcript_messages', content_rowid='row_id'
+    );
+    CREATE TRIGGER transcript_fts_insert AFTER INSERT ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
+      SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
+    END;
+    CREATE TRIGGER transcript_fts_delete AFTER DELETE ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
+      VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
+    END;
+    CREATE TRIGGER transcript_fts_update AFTER UPDATE ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
+      VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
+      INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
+      SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
+    END;
+    INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');
+  `);
+  initial.close();
   stores.pop();
+
   const upgraded = open(path);
-  expect(upgraded.transcripts.search([bot], "delivery", { limit: 1 })[0].messageId).toBe("old");
-  upgraded.db
-    .prepare("UPDATE transcript_messages SET files_json=NULL WHERE message_id=?")
-    .run("old");
-  expect(upgraded.transcripts.search([bot], "delivery", { limit: 1 })).toEqual([]);
+  const legacy = upgraded.db
+    .prepare("SELECT name FROM sqlite_master WHERE name LIKE 'transcript_fts%'")
+    .all();
+  expect(legacy).toEqual([]);
+  const hits = upgraded.transcripts.search([bot], "delivery", { limit: 1 });
+  expect(hits[0]?.messageId).toBe("old");
+  expect(hits[0]?.snippet).toContain("[delivery]");
   checkIndex(upgraded);
 });
 
-it("reads a tool result stored once or twice, and writes both copies until the reader has shipped", () => {
+it("keeps transcript_fts while search backfill is unfinished and drops it when backfill finishes", () => {
+  const directory = mkdtempSync(join(tmpdir(), "wildbots-unfinished-backfill-"));
+  directories.push(directory);
+  const path = join(directory, "app.sqlite");
+  const initial = open(path);
+  initial.transcripts.appendMessages(
+    bot,
+    [
+      message("old", {
+        text: "feeding schedule",
+        files: [{ name: "hay.pdf", id: "id", mime: "application/pdf" }],
+      }),
+    ],
+    runtime,
+  );
+  // Simulate a database mid-backfill: legacy transcript_fts holds all rows, transcript_search has not indexed them yet.
+  initial.db.exec(`
+    DROP TRIGGER transcript_search_insert;
+    DROP TRIGGER transcript_search_update;
+    DROP TRIGGER transcript_search_delete;
+    DROP TABLE transcript_search;
+    DROP TABLE transcript_search_state;
+    CREATE VIRTUAL TABLE transcript_fts USING fts5(
+      text, reasoning, tool_name, file_names, content='transcript_messages', content_rowid='row_id'
+    );
+    CREATE TRIGGER transcript_fts_insert AFTER INSERT ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
+      SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
+    END;
+    CREATE TRIGGER transcript_fts_delete AFTER DELETE ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
+      VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
+    END;
+    CREATE TRIGGER transcript_fts_update AFTER UPDATE ON transcript_messages BEGIN
+      INSERT INTO transcript_fts(transcript_fts,rowid,text,reasoning,tool_name,file_names)
+      VALUES('delete',old.row_id,old.text,old.reasoning,old.tool_name,old.file_names);
+      INSERT INTO transcript_fts(rowid,text,reasoning,tool_name,file_names)
+      SELECT row_id,text,reasoning,tool_name,file_names FROM transcript_messages WHERE row_id=new.row_id;
+    END;
+    INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');
+  `);
+  initial.close();
+  stores.pop();
+
+  vi.useFakeTimers();
+  try {
+    const upgraded = open(path);
+    // Still mid-backfill: legacy index remains and serves exact-word queries.
+    const beforeDrop = upgraded.db
+      .prepare("SELECT name FROM sqlite_master WHERE name='transcript_fts'")
+      .all();
+    expect(beforeDrop).toHaveLength(1);
+    expect(upgraded.transcripts.search([bot], "feeding", { limit: 1 })[0]?.messageId).toBe("old");
+
+    vi.runAllTimers();
+    // Backfill completed: legacy index and triggers are dropped and stemmed search answers.
+    const afterDrop = upgraded.db
+      .prepare("SELECT name FROM sqlite_master WHERE name LIKE 'transcript_fts%'")
+      .all();
+    expect(afterDrop).toEqual([]);
+    expect(upgraded.transcripts.search([bot], "feed", { limit: 1 })[0]?.messageId).toBe("old");
+    expect(upgraded.transcripts.search([bot], "hay", { limit: 1 })[0]?.snippet).toContain("[hay]");
+    checkIndex(upgraded);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("searches an index from before attachments were indexed while the new one is filling", () => {
+  const directory = mkdtempSync(join(tmpdir(), "wildbots-older-index-"));
+  directories.push(directory);
+  const path = join(directory, "app.sqlite");
+  const initial = open(path);
+  initial.transcripts.appendMessages(
+    bot,
+    [message("old", { text: "feeding schedule for the barn" })],
+    runtime,
+  );
+  initial.db.exec(`
+    DROP TRIGGER transcript_search_insert;
+    DROP TRIGGER transcript_search_update;
+    DROP TRIGGER transcript_search_delete;
+    DROP TABLE transcript_search;
+    DROP TABLE transcript_search_state;
+    CREATE VIRTUAL TABLE transcript_fts USING fts5(
+      text, reasoning, tool_name, content='transcript_messages', content_rowid='row_id'
+    );
+    INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');
+  `);
+  initial.close();
+  stores.pop();
+
+  vi.useFakeTimers();
+  try {
+    const upgraded = open(path);
+    // The second word is nowhere, so this also covers the query for partial matches.
+    const [hit] = upgraded.transcripts.search([bot], "feeding saddle", { limit: 1 });
+    expect(hit?.messageId).toBe("old");
+    expect(hit?.snippet).toContain("[feeding]");
+    vi.runAllTimers();
+    expect(upgraded.transcripts.search([bot], "feed", { limit: 1 })[0]?.messageId).toBe("old");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stores matching tool results once in text and reads both stored shapes", () => {
   const store = open();
   const call = { id: "c", name: "terminal", status: "completed" as const, result: "the output" };
   const row = message("tool", { role: "tool", text: "the output", toolCall: call });
@@ -569,17 +697,22 @@ it("reads a tool result stored once or twice, and writes both copies until the r
     store.db.prepare("SELECT tool_call_json AS json FROM transcript_messages").get() as {
       json: string;
     };
-  // The previous release reads the result only from the call itself.
-  expect(JSON.parse(stored().json)).toEqual(call);
-
-  store.db
-    .prepare("UPDATE transcript_messages SET tool_call_json=?")
-    .run(toolCallColumn(row, true));
   expect(stored().json).not.toContain("the output");
+  expect(JSON.parse(stored().json)).toEqual({
+    id: "c",
+    name: "terminal",
+    status: "completed",
+    resultInText: true,
+  });
   expect(store.transcripts.listPage(bot, { limit: 1 }).messages[0]!.toolCall).toEqual(call);
   expect(store.transcripts.toolCallMessage(bot, "c")?.toolCall).toEqual(call);
+
+  // Older rows that stored the result in both columns still read cleanly.
+  store.db.prepare("UPDATE transcript_messages SET tool_call_json=?").run(JSON.stringify(call));
+  expect(store.transcripts.listPage(bot, { limit: 1 }).messages[0]!.toolCall).toEqual(call);
+
   // A result that differs from the row's text, such as a failure's, keeps its own copy.
   const failed = { ...call, result: "partial" };
-  expect(JSON.parse(toolCallColumn({ ...row, toolCall: failed }, true)!)).toEqual(failed);
-  expect(toolCallColumn(message("plain"), true)).toBeNull();
+  expect(JSON.parse(toolCallColumn({ ...row, toolCall: failed })!)).toEqual(failed);
+  expect(toolCallColumn(message("plain"))).toBeNull();
 });

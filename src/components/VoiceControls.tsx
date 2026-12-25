@@ -131,28 +131,32 @@ export function VoiceControls({
           <span
             className="voice-elsewhere inline-flex min-w-0 items-center gap-1.5 text-[0.8125rem] text-muted-text"
             data-voice-bot={elsewhere.botId}
-            role="status"
           >
             <span
               aria-hidden="true"
               className="h-2 w-2 shrink-0 rounded-full bg-danger motion-safe:animate-[voice-pulse_1.4s_ease-in-out_infinite] motion-reduce:animate-none"
             />
-            <span className="truncate">
+            <span className="truncate" role="status">
               {elsewhereVoice.state === "transcribing"
                 ? `Transcribing for ${elsewhere.name || "another chat"}…`
                 : elsewhereVoice.state === "requesting"
                   ? `Starting dictation for ${elsewhere.name || "another chat"}…`
-                  : `Dictating for ${elsewhere.name || "another chat"} · ${elsewhereVoice.elapsed}s`}
+                  : `Dictating for ${elsewhere.name || "another chat"}`}
             </span>
             {elsewhereVoice.state === "recording" && (
-              <button
-                type="button"
-                className="text-danger"
-                aria-label={`Stop dictating for ${elsewhere.name || "another chat"}`}
-                onClick={stopRecording}
-              >
-                Stop
-              </button>
+              <>
+                <span aria-hidden="true" className="shrink-0 tabular-nums">
+                  · {elsewhereVoice.elapsed}s
+                </span>
+                <button
+                  type="button"
+                  className="text-danger"
+                  aria-label={`Stop dictating for ${elsewhere.name || "another chat"}`}
+                  onClick={stopRecording}
+                >
+                  Stop
+                </button>
+              </>
             )}
           </span>
         )}

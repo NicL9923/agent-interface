@@ -13,9 +13,33 @@ struct QueuedMessage: Codable, Identifiable, Equatable {
   var restricted: Bool? = nil
 }
 
+/// Active inline edit for one queued message, tracking its original text so typed changes
+/// survive if the message starts running before Save completes.
+struct QueuedEditState: Equatable {
+  var id: String
+  var original: String
+  var draft: String
+
+  var isDirty: Bool { draft != original }
+}
+
 /// Pure formatting helpers for queued messages, mirroring `src/components/QueuePanel.tsx`.
 enum MessageQueueRules {
   static let longTextCharacters = 140
+  static let lostEditNotice = "That message already started. Your edit was not sent."
+
+  /// Reconciles an open edit against the latest queue items. If the edited item left the queue
+  /// with unsaved changes, those changes are returned as `unsaved` instead of being discarded.
+  static func reconcileEdit(
+    _ editing: QueuedEditState?,
+    items: [QueuedMessage]
+  ) -> (editing: QueuedEditState?, unsaved: QueuedEditState?) {
+    guard let editing else { return (nil, nil) }
+    if items.contains(where: { $0.id == editing.id }) {
+      return (editing, nil)
+    }
+    return editing.isDirty ? (nil, editing) : (nil, nil)
+  }
 
   /// Why the next message waits for a person, in the web's words. A reason from a newer server
   /// still reads as paused.
@@ -241,28 +265,34 @@ struct MessageQueuePanel: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @State private var control = MessageQueueController()
-  @State private var editingId: String?
-  @State private var draft = ""
+  @State private var editing: QueuedEditState?
+  @State private var unsavedEdit: QueuedEditState?
   @State private var expandedIds: Set<String> = []
   @State private var confirmClearAll = false
   @FocusState private var editorFocused: Bool
   private var supported: Bool { store.bootstrap?.supportsQueue(bot) == true }
   private var canMoveToDraft: Bool { store.draftReady && !store.sending && !store.sendingDraft }
+  private var showPanel: Bool {
+    supported && (!control.items.isEmpty || unsavedEdit != nil || control.error != nil)
+  }
   var body: some View {
     Group {
-      if supported && !control.items.isEmpty { panel }
+      if showPanel { panel }
     }
     .onChange(of: "\(store.scope ?? "")|\(bot.id)", initial: true) { _, _ in
       control.bind(scope: store.scope, botId: bot.id)
-      editingId = nil
-      draft = ""
+      editing = nil
+      unsavedEdit = nil
       expandedIds = []
       confirmClearAll = false
     }
     // A turn that starts or ends changes the queue, so the read starts over then, as it does when the stream says so.
     .task(id: "\(bot.id)|\(store.active)|\(store.scope ?? "")|\(supported)|\(store.queueNotices)") { await poll() }
-    .onChange(of: control.items.count) { _, count in
-      if count <= 1 { confirmClearAll = false }
+    .onChange(of: control.items) { _, items in
+      if items.count <= 1 { confirmClearAll = false }
+      let next = MessageQueueRules.reconcileEdit(editing, items: items)
+      editing = next.editing
+      if let lost = next.unsaved { unsavedEdit = lost }
     }
   }
   private func poll() async {
@@ -282,45 +312,64 @@ struct MessageQueuePanel: View {
   }
   private var panel: some View {
     VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 6) {
+      if !control.items.isEmpty {
         HStack(spacing: 6) {
-          Image(systemName: "text.line.first.and.arrowtriangle.forward").foregroundStyle(Palette.accent).accessibilityHidden(true)
-          Text(control.items.count == 1 ? "1 message queued" : "\(control.items.count) messages queued").font(.footnote.weight(.semibold))
-          if control.paused == nil {
-            Text("· sends after the current reply").font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
-          }
-        }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-        Spacer(minLength: 4)
-        if control.items.count > 1 && !MessageQueueRules.changeable(control.items).isEmpty {
-          Button { confirmClearAll = true } label: {
-            // A 44pt target that keeps the header's compact line.
-            Text("Clear all").padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
-          }
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(Palette.muted)
-            // Borderless keeps the system's dimmed look while a change runs or the connection is down.
-            .buttonStyle(.borderless)
-            .padding(.vertical, -12).padding(.trailing, -6)
-            .disabled(control.busy || !store.connected)
-            .accessibilityIdentifier("queue.clearAll")
-        }
-      }
-      if let reason = MessageQueueRules.pausedText(control.paused) {
-        WrapLayout(spacing: 8, lineSpacing: 2) {
-          Text(reason).font(.footnote).foregroundStyle(Palette.attention).accessibilityIdentifier("queue.paused")
-          if let first = MessageQueueRules.changeable(control.items).first {
-            Button { sendNow(first) } label: {
-              Text("Resume queue").font(.footnote.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+          HStack(spacing: 6) {
+            Image(systemName: "text.line.first.and.arrowtriangle.forward").foregroundStyle(Palette.accent).accessibilityHidden(true)
+            Text(control.items.count == 1 ? "1 message queued" : "\(control.items.count) messages queued").font(.footnote.weight(.semibold))
+            if control.paused == nil {
+              Text("· sends after the current reply").font(.footnote).foregroundStyle(Palette.muted).lineLimit(1)
             }
-            .buttonStyle(.borderless)
-            .disabled(control.busy || !store.connected)
-            .accessibilityIdentifier("queue.resume")
+          }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+          Spacer(minLength: 4)
+          if control.items.count > 1 && !MessageQueueRules.changeable(control.items).isEmpty {
+            Button { confirmClearAll = true } label: {
+              // A 44pt target that keeps the header's compact line.
+              Text("Clear all").padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+            }
+              .font(.footnote.weight(.medium))
+              .foregroundStyle(Palette.muted)
+              // Borderless keeps the system's dimmed look while a change runs or the connection is down.
+              .buttonStyle(.borderless)
+              .padding(.vertical, -12).padding(.trailing, -6)
+              .disabled(control.busy || !store.connected)
+              .accessibilityIdentifier("queue.clearAll")
           }
         }
+        if let reason = MessageQueueRules.pausedText(control.paused) {
+          WrapLayout(spacing: 8, lineSpacing: 2) {
+            Text(reason).font(.footnote).foregroundStyle(Palette.attention).accessibilityIdentifier("queue.paused")
+            if let first = MessageQueueRules.changeable(control.items).first {
+              Button { sendNow(first) } label: {
+                Text("Resume queue").font(.footnote.weight(.semibold)).frame(minHeight: 44).contentShape(Rectangle())
+              }
+              .buttonStyle(.borderless)
+              .disabled(control.busy || !store.connected)
+              .accessibilityIdentifier("queue.resume")
+            }
+          }
+        }
+        ForEach(Array(control.items.enumerated()), id: \.element.id) { index, item in
+          if index > 0 { Divider() }
+          if editing?.id == item.id { editor(item) } else { row(item, index) }
+        }
       }
-      ForEach(Array(control.items.enumerated()), id: \.element.id) { index, item in
-        if index > 0 { Divider() }
-        if editingId == item.id { editor(item) } else { row(item, index) }
+      if let lost = unsavedEdit {
+        if !control.items.isEmpty { Divider() }
+        VStack(alignment: .leading, spacing: 6) {
+          Text(MessageQueueRules.lostEditNotice).font(.footnote.weight(.medium)).foregroundStyle(Palette.attention)
+          Text(lost.draft).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+          HStack(spacing: 12) {
+            Spacer(minLength: 0)
+            Button("Discard") { unsavedEdit = nil }.buttonStyle(.borderless)
+            Button("Move to message box") {
+              let recovered = QueuedMessage(id: lost.id, text: lost.draft)
+              guard store.moveQueuedMessageToDraft(recovered, botId: bot.id, scope: store.scope) != nil else { return }
+              unsavedEdit = nil
+              onMoveToDraft?()
+            }.buttonStyle(.accentProminent).disabled(!canMoveToDraft)
+          }
+        }.accessibilityIdentifier("queue.unsavedEdit")
       }
       if let error = control.error {
         Text(error).font(.footnote).foregroundStyle(Palette.danger).accessibilityIdentifier("queueError")
@@ -336,11 +385,9 @@ struct MessageQueuePanel: View {
         Button("Clear all", role: .destructive) {
           guard let api = store.api else { return }
           let targetScope = store.scope, targetBotId = bot.id
+          editing = nil
           Task {
-            if await control.clearAll(api, botId: targetBotId, scope: targetScope),
-              let editingId, !control.items.contains(where: { $0.id == editingId }) {
-              self.editingId = nil
-            }
+            _ = await control.clearAll(api, botId: targetBotId, scope: targetScope)
           }
         }
       }
@@ -409,7 +456,10 @@ struct MessageQueuePanel: View {
           .accessibilityLabel("Send queued message \(number) now")
           .accessibilityIdentifier("queue.sendNow.\(item.id)")
         Menu {
-          Button { draft = item.text; editingId = item.id; editorFocused = true } label: { Label("Edit", systemImage: "pencil") }
+          Button {
+            editing = QueuedEditState(id: item.id, original: item.text, draft: item.text)
+            editorFocused = true
+          } label: { Label("Edit", systemImage: "pencil") }
           Button { move(index, up: true) } label: { Label("Move up", systemImage: "arrow.up.to.line") }.disabled(index == 0)
           Button { move(index, up: false) } label: { Label("Move down", systemImage: "arrow.down.to.line") }
             .disabled(index == control.items.count - 1)
@@ -427,28 +477,35 @@ struct MessageQueuePanel: View {
     }
   }
   private func editor(_ item: QueuedMessage) -> some View {
+    let draftBinding = Binding<String>(
+      get: { editing?.id == item.id ? (editing?.draft ?? item.text) : item.text },
+      set: { next in
+        if var current = editing, current.id == item.id {
+          current.draft = next
+          editing = current
+        }
+      }
+    )
+    let currentDraft = draftBinding.wrappedValue
     let hasAttachments = !(item.attachments?.isEmpty ?? true)
-    let unchanged = draft == item.text || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAttachments)
+    let unchanged = currentDraft == item.text || (currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAttachments)
     return VStack(alignment: .trailing, spacing: 6) {
-      TextField("Queued message", text: $draft, axis: .vertical).lineLimit(1...6).focused($editorFocused)
+      TextField("Queued message", text: draftBinding, axis: .vertical).lineLimit(1...6).focused($editorFocused)
         .textFieldStyle(.roundedBorder).accessibilityIdentifier("queue.editor")
       HStack(spacing: 12) {
-        Button("Keep original") { editingId = nil }.disabled(control.busy)
+        Button("Keep original") { editing = nil }.disabled(control.busy)
         Button("Save") {
-          let text = draft
+          let text = currentDraft
           let targetScope = store.scope, targetBotId = bot.id
           Task {
             let api = store.api
             guard let api else { return }
             if await control.change(api, botId: targetBotId, scope: targetScope, done: "Saved the queued message.", { try await api.editQueued(targetBotId, item.id, text: text) }) {
-              editingId = nil
+              editing = nil
             }
           }
         }.buttonStyle(.accentProminent).disabled(control.busy || !store.connected || unchanged).accessibilityIdentifier("queue.save")
       }
-    }.onChange(of: control.items) { _, items in
-      // A message that started or was removed elsewhere ends its edit.
-      if !items.contains(where: { $0.id == item.id }) { editingId = nil }
     }
   }
   private func cancel(_ item: QueuedMessage) {

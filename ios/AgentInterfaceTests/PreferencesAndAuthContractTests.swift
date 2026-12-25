@@ -240,23 +240,6 @@ import CryptoKit
         XCTAssertEqual(value.bootstrap?.preferences.theme, "light")
     }
 
-    /// Chat style choices go out with the settings save and come back as what the server saved.
-    func testSettingsSaveSendsChatStyleChoices() async throws {
-        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
-        var preferences = try XCTUnwrap(value.bootstrap?.preferences)
-        XCTAssertEqual(preferences.chatStyleChoice, .bubbles)
-        preferences.chatStyleChoice = .classic
-        preferences.ownBubbleChoice = .solid
-        value.queuePreferences(preferences)
-        try await until { !value.preferencesSaving }
-        let request = try XCTUnwrap(server.requests.last { $0.url?.path == "/api/preferences" })
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(FakeExchange.body(request))) as? [String: Any])
-        XCTAssertEqual(object["chatStyle"] as? String, "classic")
-        XCTAssertEqual(object["ownBubble"] as? String, "solid")
-        XCTAssertEqual(value.bootstrap?.preferences.chatStyleChoice, .classic)
-        XCTAssertEqual(value.bootstrap?.preferences.ownBubbleChoice, .solid)
-    }
-
     private func lastPreferencesSave(_ server: NativeMockServer) throws -> [String: Any] {
         let request = try XCTUnwrap(server.requests.last { $0.url?.path == "/api/preferences" })
         return try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(FakeExchange.body(request))) as? [String: Any])
@@ -267,6 +250,7 @@ import CryptoKit
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         value.bootstrap?.preferences.ownBubble = "tint"
         var preferences = try XCTUnwrap(value.bootstrap?.preferences)
+        XCTAssertEqual(preferences.chatStyleChoice, .bubbles)
         preferences.chatStyleChoice = .classic
         value.queuePreferences(preferences)
         try await until { !value.preferencesSaving }
@@ -281,6 +265,7 @@ import CryptoKit
         XCTAssertEqual(sent["ownBubble"] as? String, "solid")
         XCTAssertNil(sent["chatStyle"])
         XCTAssertEqual(value.bootstrap?.preferences.chatStyleChoice, .classic, "The server kept the earlier choice")
+        XCTAssertEqual(value.bootstrap?.preferences.ownBubbleChoice, .solid)
     }
     /// A person who changes a choice and changes it back while the first save is still out ends on what they
     /// chose last.

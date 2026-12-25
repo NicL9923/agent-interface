@@ -3,52 +3,18 @@ import { z } from "zod";
 import type { MacBroker } from "../mac-link.js";
 import type { Store } from "../store.js";
 import { mcpInputSchema } from "./schema.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+  type McpToolResult,
+} from "./tool-types.js";
 
-/** Identity supplied by the MCP session, never by tool arguments. */
-export interface McpToolContext {
-  botId: string;
-  ownerId?: string;
-  shared: boolean;
-  /** WildBots conversation that issued the tool call, when one is available. */
-  sessionKey?: string;
-  /** False only for an attended WildBots chat. Omitted means unattended. */
-  scheduled?: boolean;
-  /** Whether the session may fill saved logins and change things. Omitted means it may not. */
-  mayAct?: boolean;
-}
-
-export interface McpToolDefinition {
-  name: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
-}
-
-export interface McpToolResult {
-  content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
-  structuredContent?: Record<string, unknown>;
-  isError?: boolean;
-}
-
-export interface McpToolProvider {
-  listTools(ctx: McpToolContext): readonly McpToolDefinition[];
-  callTool(
-    ctx: McpToolContext,
-    name: string,
-    args: unknown,
-    signal?: AbortSignal,
-  ): Promise<McpToolResult>;
-}
-
-export function toolResult(value: Record<string, unknown>, isError = false): McpToolResult {
-  return {
-    content: [{ type: "text", text: JSON.stringify(value) }],
-    structuredContent: value,
-    ...(isError ? { isError } : {}),
-  };
-}
+export type { McpBotContext as McpToolContext, McpToolResult };
 
 export function toolFailure(code: string, message: string): McpToolResult {
-  return toolResult({ ok: false, error: { code, message } }, true);
+  return jsonResult({ ok: false, error: { code, message } }, { isError: true });
 }
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -69,7 +35,7 @@ export function screenshotResult(value: unknown): McpToolResult {
     png.toString("base64") !== pngBase64
   )
     return toolFailure("failed", "The computer did not return a valid PNG.");
-  const result = toolResult({ ok: true, value: size });
+  const result = jsonResult({ ok: true, value: size });
   result.content.push({ type: "image", mimeType: "image/png", data: pngBase64 });
   return result;
 }
@@ -90,14 +56,28 @@ type MacStore = Pick<Store, "presentations"> & {
   macs: Pick<Store["macs"], "linked">;
   managedBots?: { getManagedBot(id: string): { name?: string } | undefined };
 };
-const MAX_WRITE_BYTES = 1_048_576;
+export const ACTION_LIMITS = {
+  maxCommandLength: 16_384,
+  minTimeoutSeconds: 1,
+  maxTimeoutSeconds: 600,
+  defaultTimeoutSeconds: 120,
+  minReadLength: 1,
+  maxReadLength: 1_048_576,
+  defaultReadLength: 262_144,
+  maxWriteBytes: 1_048_576,
+  minListLimit: 1,
+  maxListLimit: 500,
+  defaultListLimit: 200,
+  maxPathLength: 4096,
+} as const;
+const MAX_WRITE_BYTES = ACTION_LIMITS.maxWriteBytes;
 const MAX_BASE64_INPUT_CHARS = 8 * 1024 * 1024;
 
 const device = z.string().min(1).max(200).describe("A Mac's name from mac_list, or its ID.");
 const path = z
   .string()
   .min(1)
-  .max(4096)
+  .max(ACTION_LIMITS.maxPathLength)
   .describe("Absolute, ~/..., or relative to the first granted folder.");
 const macTools = new Map<
   string,
@@ -117,11 +97,15 @@ macTool(
   "run",
   "Run a zsh command confined to the Mac's granted folders and a private temporary folder.",
   {
-    command: z.string().min(1).max(16_384).describe("The zsh command, at most 16384 characters."),
+    command: z
+      .string()
+      .min(1)
+      .max(ACTION_LIMITS.maxCommandLength)
+      .describe("The zsh command, at most 16384 characters."),
     cwd: z
       .string()
       .min(1)
-      .max(4096)
+      .max(ACTION_LIMITS.maxPathLength)
       .optional()
       .describe(
         "Absolute, ~/..., or relative to the first granted folder. Defaults to that folder.",
@@ -129,8 +113,8 @@ macTool(
     timeoutSeconds: z
       .number()
       .int()
-      .min(1)
-      .max(600)
+      .min(ACTION_LIMITS.minTimeoutSeconds)
+      .max(ACTION_LIMITS.maxTimeoutSeconds)
       .optional()
       .describe("Defaults to 120 seconds."),
   },
@@ -141,7 +125,13 @@ macTool(
   {
     path,
     offset: z.number().int().min(0).optional().describe("Byte to start at. Defaults to 0."),
-    length: z.number().int().min(1).max(1_048_576).optional().describe("Defaults to 262144 bytes."),
+    length: z
+      .number()
+      .int()
+      .min(ACTION_LIMITS.minReadLength)
+      .max(ACTION_LIMITS.maxReadLength)
+      .optional()
+      .describe("Defaults to 262144 bytes."),
   },
 );
 macTool("write_file", "Create or atomically replace a file in a granted folder. Up to 1 MiB.", {
@@ -157,7 +147,13 @@ macTool("write_file", "Create or atomically replace a file in a granted folder. 
 macTool("list_dir", "List a directory in a granted folder.", {
   path: path.optional().describe("Defaults to the first granted folder."),
   offset: z.number().int().min(0).optional().describe("Entries to skip. Defaults to 0."),
-  limit: z.number().int().min(1).max(500).optional().describe("Defaults to 200 entries."),
+  limit: z
+    .number()
+    .int()
+    .min(ACTION_LIMITS.minListLimit)
+    .max(ACTION_LIMITS.maxListLimit)
+    .optional()
+    .describe("Defaults to 200 entries."),
 });
 macTool(
   "screenshot",
@@ -172,22 +168,21 @@ const permissionDenied = () =>
   );
 const macNotFound = () => toolFailure("mac_not_found", "Mac not found");
 
-export function createMacMcpTools({
-  store,
-  relay,
-}: {
-  store: MacStore;
-  relay: MacLinkRelay;
-}): McpToolProvider {
-  const personalOwner = (ctx: McpToolContext) => {
+export function createMacMcpTools({ store, relay }: { store: MacStore; relay: MacLinkRelay }) {
+  const personalOwner = (ctx: McpBotContext) => {
     if (ctx.shared !== false || !ctx.ownerId) return undefined;
     const current = store.presentations.presentation(ctx.botId);
     return current.shared === false && current.ownerId === ctx.ownerId ? ctx.ownerId : undefined;
   };
 
   return {
-    listTools: (ctx) => (personalOwner(ctx) ? definitions : []),
-    async callTool(ctx, name, args, signal) {
+    listTools: (ctx: McpBotContext) => (personalOwner(ctx) ? definitions : []),
+    async callTool(
+      ctx: McpBotContext,
+      name: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ): Promise<McpToolResult> {
       const ownerId = personalOwner(ctx);
       if (!ownerId) return permissionDenied();
       const tool = macTools.get(name);
@@ -251,7 +246,7 @@ export function createMacMcpTools({
       if (!outcome.ok && target && ["choose_mac", "no_mac"].includes(outcome.error.code))
         return macNotFound();
       if (outcome.ok && action === "screenshot") return screenshotResult(outcome.value);
-      return toolResult(outcome, !outcome.ok);
+      return jsonResult(outcome, { isError: !outcome.ok });
     },
-  };
+  } satisfies McpToolProvider;
 }

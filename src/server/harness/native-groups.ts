@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { InvalidInput, NotFound } from "../../shared/errors.js";
+import { InvalidInput } from "../../shared/errors.js";
 import type {
   GroupCatalog,
   GroupContext,
@@ -19,11 +19,9 @@ import {
   GroupCoordinator,
   withRoomNotes,
   type GroupContinuation,
-  type NativeGroupMessage,
-  type GroupOpening,
   type GroupTurnInput,
-  type NativeGroupRoom,
 } from "../group-coordinator.js";
+import type { GroupOpening, NativeGroupMessage, NativeGroupRoom } from "../store-groups.js";
 import type { Store } from "../store.js";
 
 const LOG_PAGE_LIMIT = 200;
@@ -461,5 +459,3 @@ export function createNativeGroupAdapter({
     close,
   };
 }
-
-export { NotFound };

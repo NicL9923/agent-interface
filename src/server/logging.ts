@@ -37,6 +37,7 @@ export function loggerOptions(level: LogLevel, stream?: { write(line: string): v
           method: req.method,
           url: req.url.split("?")[0],
         }),
+        error: (value: unknown) => (value instanceof Error ? safeError(value) : value),
       },
     },
     logController: new LogController({ disableRequestLogging: true }),

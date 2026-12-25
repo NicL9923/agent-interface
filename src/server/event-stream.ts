@@ -39,8 +39,10 @@ export function pingFor(query: unknown): { every: number; text: string; atOpen: 
     : { every: PING_MS, text: "event: ping\ndata: ping\n\n", atOpen: false };
 }
 
-/** An open server-sent event stream. */
-/** send reports whether the text was written: false once the stream ended or the viewer lost access. */
+/**
+ * An open server-sent event stream. `send` reports whether the text was written: false once the
+ * stream ended or the viewer lost access.
+ */
 export type EventStream = {
   send: (text: string) => boolean;
   /**

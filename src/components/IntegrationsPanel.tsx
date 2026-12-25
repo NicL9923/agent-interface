@@ -6,6 +6,7 @@ import { useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useAction } from "../app/use-action";
+import { useConfirmFocus } from "../app/use-confirm-focus";
 import { useResource } from "../app/use-resource";
 import { integrationFlowKey } from "../app/storage";
 import { FormMessage } from "./ui/form-message";
@@ -19,6 +20,7 @@ import type {
 import { GoogleCard } from "./GoogleCard";
 import { Icon } from "./Icon";
 import { When } from "./When";
+import { safeExternalUrl } from "../lib/external-url";
 import { cn } from "../lib/utils";
 
 const EMPTY_MCP = {
@@ -73,18 +75,6 @@ const categoryLabels: Record<string, string> = {
   messaging: "Messaging",
   custom: "Custom connections",
 };
-function authorizationUrl(value?: string) {
-  if (!value) return undefined;
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" ||
-      (url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname))
-      ? url.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * One assistant's connections. `only` narrows it to one catalog entry, as a connection request card
@@ -134,6 +124,7 @@ function IntegrationListInner({
   const keepConnected = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const setupFormRef = useRef<HTMLFormElement>(null);
+  const setupTriggerRef = useRef<HTMLButtonElement | null>(null);
   const returnToDisconnect = useRef<string | null>(null);
   const disconnectPromptId = useId();
   const [flowService, setFlowService] = useState("");
@@ -195,8 +186,15 @@ function IntegrationListInner({
   useEffect(() => {
     if (!editing) return;
     setupFormRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-    setupFormRef.current?.querySelector<HTMLElement>("input, select")?.focus();
   }, [editing]);
+  useConfirmFocus(
+    Boolean(editing),
+    () => setupFormRef.current?.querySelector<HTMLElement>("input, select") ?? null,
+    () =>
+      setupTriggerRef.current?.isConnected && !setupTriggerRef.current.disabled
+        ? setupTriggerRef.current
+        : refreshButton.current,
+  );
   useEffect(() => {
     if (busy || loading) return;
     if (disconnect) {
@@ -262,7 +260,7 @@ function IntegrationListInner({
       } catch {
         /* Private browsing can disable storage. */
       }
-    const url = authorizationUrl(next.url);
+    const url = safeExternalUrl(next.url);
     if (url && next.status === "pending") window.open(url, "_blank", "noopener,noreferrer");
   };
   const actionError = (cause: unknown, checking = false) =>
@@ -395,8 +393,8 @@ function IntegrationListInner({
           )}
           {copyCode.notice && <FormMessage tone="notice">{copyCode.notice}</FormMessage>}
           {copyCode.error && <FormMessage tone="error">{copyCode.error}</FormMessage>}
-          {flow.status === "pending" && authorizationUrl(flow.url) && (
-            <a href={authorizationUrl(flow.url)} target="_blank" rel="noopener noreferrer">
+          {flow.status === "pending" && safeExternalUrl(flow.url) && (
+            <a href={safeExternalUrl(flow.url)} target="_blank" rel="noopener noreferrer">
               Open sign-in <Icon name="external" size={15} />
             </a>
           )}
@@ -676,8 +674,9 @@ function IntegrationListInner({
                                 (!key && !canWrite(item.scope)) ||
                                 flow?.status === "pending"
                               }
-                              onClick={() => {
+                              onClick={(event) => {
                                 if (item.setup.length) {
+                                  setupTriggerRef.current = event.currentTarget;
                                   setEditing(item);
                                   setEditingScope(
                                     item.scope === "household" && !canManageHousehold

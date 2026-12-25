@@ -1,10 +1,13 @@
 import {
+  memo,
+  useDeferredValue,
   useId,
   useInsertionEffect,
   useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   avatarEyewear,
@@ -89,6 +92,23 @@ const defaultWisp: WispAvatar = {
 };
 
 const wispColors = ["#D97757", ...avatarColors] as const;
+
+const presetColorNames: Record<string, string> = {
+  "#D97757": "Terracotta",
+  "#1084FE": "Blue",
+  "#FF6700": "Orange",
+  "#00BCA6": "Teal",
+  "#FF263C": "Red",
+  "#FF309B": "Pink",
+  "#9159FE": "Purple",
+  "#FF9800": "Amber",
+  "#97683D": "Brown",
+  "#292929": "Charcoal",
+};
+
+function avatarColorLabel(hex: string) {
+  return presetColorNames[hex.toUpperCase()] ?? `Color ${hex}`;
+}
 
 const wispInkSwatches = [
   { hex: "#141413", label: "Charcoal" },
@@ -380,41 +400,29 @@ function ColorOverrideRow({
   );
 }
 
+// A seasonal shape arrives in its own color; every other shape keeps the one already chosen.
+const shapeTint = (shape: AvatarShape) =>
+  isSeasonal(shape) ? { color: seasonalColors[shape] } : {};
+
 /**
- * Visual avatar customization. Portrait upload and generation stay with the
- * caller, which owns storage; they render as `portraitControls`.
+ * Memoized option tiles for Character and Wisp customization. Receives a deferred avatar so the
+ * large stage preview tracks continuous color drags immediately while tiles catch up, and takes no
+ * `name` prop so typing a name in parent forms skips re-rendering every tile.
  */
-export function AvatarEditor({
+const AvatarOptionTiles = memo(function AvatarOptionTiles({
+  id,
   avatar,
+  latestAvatar,
   onChange,
-  name,
-  portraitControls,
-  compactPreview = false,
 }: {
-  avatar: AvatarConfig;
+  id: string;
+  avatar: GeometricAvatar | WispAvatar;
+  latestAvatar: RefObject<AvatarConfig>;
   onChange: (avatar: AvatarConfig) => void;
-  name?: string;
-  portraitControls?: ReactNode;
-  compactPreview?: boolean;
 }) {
-  const id = useId();
   const darkSurface = useDarkSurface();
-  const [preview, setPreview] = useState<ActivityState>("idle");
-  const [previewProp, setPreviewProp] = useState<AvatarProp | undefined>(undefined);
   const geometric = avatar.mode === "geometric" ? avatar : null;
   const wisp = avatar.mode === "wisp" ? avatar : null;
-
-  // Switching styles keeps every earlier choice across Character, Wisp, and Portrait.
-  const lastGeometric = useRef<GeometricAvatar>(geometric ?? defaultAvatar);
-  const lastWisp = useRef<WispAvatar | null>(wisp);
-  const lastPortrait = useRef<PortraitAvatar | null>(
-    avatar.mode === "portrait" && avatar.src ? avatar : null,
-  );
-  useInsertionEffect(() => {
-    if (avatar.mode === "geometric") lastGeometric.current = avatar;
-    else if (avatar.mode === "wisp") lastWisp.current = avatar;
-    else if (avatar.src) lastPortrait.current = avatar;
-  });
 
   // Track the selected shape category tab and automatically sync when the shape changes externally.
   const currentShapeGroup: AvatarShapeGroup = geometric ? shapeGroupOf(geometric.shape) : "classic";
@@ -448,196 +456,52 @@ export function AvatarEditor({
     shapeTabRefs.current[nextGroup]?.focus();
   };
 
-  const switchMode = (mode: AvatarConfig["mode"]) => {
-    if (mode === avatar.mode) return;
-    if (mode === "geometric") onChange(lastGeometric.current);
-    else if (mode === "wisp") onChange(lastWisp.current ?? defaultWisp);
-    else onChange(lastPortrait.current ?? { mode: "portrait", src: "", origin: "uploaded" });
+  const updateGeometric = (patch: Partial<GeometricAvatar>) => {
+    const base = latestAvatar.current.mode === "geometric" ? latestAvatar.current : geometric;
+    if (base) onChange({ ...base, ...patch });
   };
-
-  const updateGeometric = (patch: Partial<GeometricAvatar>) =>
-    geometric && onChange({ ...geometric, ...patch });
-  const updateWisp = (patch: Partial<WispAvatar>) => wisp && onChange({ ...wisp, ...patch });
-  // A seasonal shape arrives in its own color; every other shape keeps the one already chosen.
-  const tint = (shape: AvatarShape) => (isSeasonal(shape) ? { color: seasonalColors[shape] } : {});
+  const updateWisp = (patch: Partial<WispAvatar>) => {
+    const base = latestAvatar.current.mode === "wisp" ? latestAvatar.current : wisp;
+    if (base) onChange({ ...base, ...patch });
+  };
 
   const currentHeadwear = geometric ? effectiveHeadwear(geometric) : "none";
   const currentEyewear = geometric ? effectiveEyewear(geometric) : "none";
-  const showWorkingProps = preview === "working" && avatar.mode !== "portrait";
-  const stageProp = showWorkingProps ? previewProp : undefined;
-  const previewNote =
-    avatar.mode === "portrait"
-      ? "Preview only. Real activity comes from the live assistant."
-      : "Preview only. Tap the avatar to boop. Real activity comes from the live assistant.";
 
   return (
-    <div
-      className={cn(
-        "avatar-editor relative min-w-0 [&_fieldset]:m-0 [&_fieldset]:mb-[22px] [&_fieldset]:min-w-0 [&_fieldset]:border-0 [&_fieldset]:p-0 [&_legend]:mb-2.5 [&_legend]:p-0 [&_legend]:text-[0.8125rem] [&_legend]:font-semibold [&_.avatar-portrait-group]:grid [&_.avatar-portrait-group]:gap-3 [&_.avatar-portrait-group>p]:m-0 [&_.avatar-portrait-group_label]:m-0 [&_.avatar-portrait-group>button]:min-h-[44px] [&_.avatar-portrait-group>button]:justify-self-start [&_.avatar-portrait-group_input[type='file']]:min-h-[44px] [&_.avatar-portrait-group_input[type='file']]:w-full [&_.avatar-portrait-group_input[type='file']]:p-2 [&_.avatar-portrait-group_input[type='file']]:text-sm [&_.avatar-portrait-group_fieldset]:m-0 [&_.avatar-operation]:flex [&_.avatar-operation]:items-center [&_.avatar-operation]:gap-2 [&_.avatar-operation]:text-sm [&_.avatar-operation]:text-message-meta [&_.avatar-save-actions]:z-3 [&_.avatar-save-actions]:justify-end [&_.avatar-save-actions>button]:min-h-[44px] [&_.avatar-save-actions_.avatar-operation]:m-0 [&_.avatar-save-actions_.avatar-operation]:min-w-[min(100%,10rem)] [&_.avatar-save-actions_.avatar-operation]:flex-1 [&_.portrait-prompt-limit]:text-sm [&_.portrait-prompt-limit]:leading-normal [&_.portrait-prompt-limit]:text-muted-text [&_.portrait-prompt-limit[data-invalid='true']]:text-danger",
-        compactPreview && "avatar-editor--compact",
-      )}
-    >
-      <div
-        className={cn(
-          "avatar-stage mb-[22px] flex flex-col items-center gap-[18px] rounded-[18px] bg-[radial-gradient(circle_at_50%_38%,var(--raised)_0_28%,transparent_62%),var(--rail)] px-4 pt-7 pb-3.5 [&>p]:m-0 [&>p]:text-center [&>p]:text-[0.8125rem] [&>p]:leading-normal [&>p]:text-message-meta",
-          compactPreview &&
-            "sticky top-[-26px] z-2 mx-[-26px] mt-0 mb-[22px] flex-row gap-4 rounded-none border-b border-line bg-surface bg-none px-[26px] py-3 phone:top-[-20px] phone:mx-[-20px] phone:px-5 [.settings-content>.avatar-editor--compact:first-child_&]:mt-[-26px] phone:[.settings-content>.avatar-editor--compact:first-child_&]:mt-[-20px]",
-        )}
-      >
-        {compactPreview && avatar.mode === "portrait" && !avatar.src ? (
-          <div
-            className="avatar-portrait-empty grid h-16 w-16 shrink-0 place-items-center rounded-full bg-rail text-muted-text"
-            role="img"
-            aria-label="No portrait selected"
+    <>
+      <section className="mb-[22px] min-w-0" aria-labelledby={`${id}-quick-start`}>
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <h3 id={`${id}-quick-start`} className="m-0 text-[0.8125rem] font-semibold">
+            Quick start
+          </h3>
+          <button
+            type="button"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1 text-[0.8125rem] font-medium text-ink hover:enabled:border-brand hover:enabled:bg-accent-soft phone:min-h-[44px]"
+            onClick={() => onChange(randomAvatar(avatar.mode === "wisp" ? "wisp" : "geometric"))}
           >
-            <Icon name="robot" size={36} />
-          </div>
-        ) : (
-          <Avatar
-            avatar={avatar}
-            state={preview}
-            prop={stageProp}
-            size={compactPreview ? 64 : 124}
-            name={name}
-            interactive={avatar.mode !== "portrait"}
-          />
-        )}
-        {compactPreview ? (
-          <div className="avatar-preview-controls flex min-w-0 max-w-[24rem] flex-1 flex-wrap gap-2">
-            <label className="m-0 grid min-w-[7.5rem] flex-1 gap-1 text-[0.8125rem] text-muted-text">
-              Preview state
-              <select
-                className="min-h-[44px] w-full rounded-[10px] border border-line bg-raised px-2.5 py-1.5 text-sm text-ink"
-                aria-describedby={`${id}-preview-note`}
-                disabled={avatar.mode === "portrait" && !avatar.src}
-                value={preview}
-                onChange={(event) => setPreview(event.target.value as ActivityState)}
-              >
-                {previewStates.map((state) => (
-                  <option key={state} value={state}>
-                    {stateLabels[state]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {showWorkingProps && (
-              <label className="m-0 grid min-w-[6.5rem] flex-1 gap-1 text-[0.8125rem] text-muted-text">
-                Tool prop
-                <select
-                  className="min-h-[44px] w-full rounded-[10px] border border-line bg-raised px-2.5 py-1.5 text-sm text-ink"
-                  value={previewProp ?? "none"}
-                  onChange={(event) =>
-                    setPreviewProp(
-                      event.target.value === "none"
-                        ? undefined
-                        : (event.target.value as AvatarProp),
-                    )
-                  }
-                >
-                  {toolPropOptions.map(([value, label]) => (
-                    <option key={value ?? "none"} value={value ?? "none"}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-          </div>
-        ) : (
-          <>
-            <div
-              className="avatar-stage-states flex flex-wrap justify-center gap-1.5"
-              role="group"
-              aria-label="Preview a state"
-            >
-              {previewStates.map((state) => (
-                <button
-                  type="button"
-                  key={state}
-                  className="rounded-full bg-raised px-[11px] py-1.5 text-xs hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-brand aria-pressed:text-surface aria-pressed:hover:enabled:bg-brand phone:min-h-[44px]"
-                  disabled={avatar.mode === "portrait" && !avatar.src}
-                  aria-pressed={preview === state}
-                  onClick={() => setPreview(state)}
-                >
-                  {stateLabels[state]}
-                </button>
-              ))}
-            </div>
-            {showWorkingProps && (
-              <div
-                className="avatar-stage-props flex flex-wrap items-center justify-center gap-1.5"
-                role="group"
-                aria-label="Tool prop"
-              >
-                <span className="text-xs text-muted-text">Tool</span>
-                {toolPropOptions.map(([value, label]) => (
-                  <button
-                    type="button"
-                    key={value ?? "none"}
-                    className="rounded-full bg-raised px-2.5 py-1 text-xs hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-brand aria-pressed:text-surface aria-pressed:hover:enabled:bg-brand phone:min-h-[44px]"
-                    aria-pressed={previewProp === value}
-                    onClick={() => setPreviewProp(value)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            )}
-            <p>{previewNote}</p>
-          </>
-        )}
-      </div>
-      {compactPreview && (
-        <p
-          className="avatar-preview-note m-0 mb-5 text-[0.8125rem] leading-normal text-message-meta"
-          id={`${id}-preview-note`}
+            Surprise me
+          </button>
+        </div>
+        <div
+          className="avatar-presets flex max-w-full gap-2 overflow-x-auto pb-1 [scrollbar-width:thin]"
+          role="group"
+          aria-label="Avatar presets"
         >
-          {previewNote}
-        </p>
-      )}
-
-      <SegmentedField
-        legend="Style"
-        name={`${id}-mode`}
-        value={avatar.mode}
-        options={modes}
-        onSelect={switchMode}
-      />
-
-      {avatar.mode !== "portrait" && (
-        <section className="mb-[22px] min-w-0" aria-labelledby={`${id}-quick-start`}>
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <h3 id={`${id}-quick-start`} className="m-0 text-[0.8125rem] font-semibold">
-              Quick start
-            </h3>
+          {avatarPresets.map((preset) => (
             <button
               type="button"
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1 text-[0.8125rem] font-medium text-ink hover:enabled:border-brand hover:enabled:bg-accent-soft phone:min-h-[44px]"
-              onClick={() => onChange(randomAvatar(avatar.mode === "wisp" ? "wisp" : "geometric"))}
+              key={preset.id}
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-[12px] border border-line bg-raised px-2.5 py-1.5 text-left text-xs font-medium text-ink transition-[border-color,background-color,box-shadow] duration-140 ease-out hover:enabled:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-accent-soft aria-pressed:shadow-[inset_0_0_0_1px_var(--accent)] motion-reduce:transition-none"
+              aria-pressed={sameAvatar(avatar, preset.avatar)}
+              onClick={() => onChange(preset.avatar)}
             >
-              Surprise me
+              <Avatar avatar={preset.avatar} size={32} reducedMotion />
+              <span className="whitespace-nowrap">{preset.name}</span>
             </button>
-          </div>
-          <div
-            className="avatar-presets flex max-w-full gap-2 overflow-x-auto pb-1 [scrollbar-width:thin]"
-            role="group"
-            aria-label="Avatar presets"
-          >
-            {avatarPresets.map((preset) => (
-              <button
-                type="button"
-                key={preset.id}
-                className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-[12px] border border-line bg-raised px-2.5 py-1.5 text-left text-xs font-medium text-ink transition-[border-color,background-color,box-shadow] duration-140 ease-out hover:enabled:border-[color-mix(in_srgb,var(--accent)_45%,var(--line))] hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-accent-soft aria-pressed:shadow-[inset_0_0_0_1px_var(--accent)] motion-reduce:transition-none"
-                aria-pressed={sameAvatar(avatar, preset.avatar)}
-                onClick={() => onChange(preset.avatar)}
-              >
-                <Avatar avatar={preset.avatar} size={32} reducedMotion />
-                <span className="whitespace-nowrap">{preset.name}</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+          ))}
+        </div>
+      </section>
 
       {geometric ? (
         <>
@@ -684,31 +548,33 @@ export function AvatarEditor({
                 aria-labelledby={`${id}-tab-${group.id}`}
                 hidden={activeShapeGroup !== group.id}
               >
-                <div className={CHOICE_GRID_CLASS}>
-                  {avatarShapeGroups[group.id].map((shape: AvatarShape) => (
-                    <Choice
-                      key={shape}
-                      group={`${id}-shape`}
-                      label={shapeLabel(shape)}
-                      checked={geometric.shape === shape}
-                      onSelect={() => updateGeometric({ shape, ...tint(shape) })}
-                    >
-                      <Avatar
-                        avatar={{
-                          ...geometric,
-                          shape,
-                          ...tint(shape),
-                          accessory: "none",
-                          headwear: "none",
-                          eyewear: "none",
-                          flair: "none",
-                        }}
-                        size={44}
-                        reducedMotion
-                      />
-                    </Choice>
-                  ))}
-                </div>
+                {activeShapeGroup === group.id && (
+                  <div className={CHOICE_GRID_CLASS}>
+                    {avatarShapeGroups[group.id].map((shape: AvatarShape) => (
+                      <Choice
+                        key={shape}
+                        group={`${id}-shape`}
+                        label={shapeLabel(shape)}
+                        checked={geometric.shape === shape}
+                        onSelect={() => updateGeometric({ shape, ...shapeTint(shape) })}
+                      >
+                        <Avatar
+                          avatar={{
+                            ...geometric,
+                            shape,
+                            ...shapeTint(shape),
+                            accessory: "none",
+                            headwear: "none",
+                            eyewear: "none",
+                            flair: "none",
+                          }}
+                          size={44}
+                          reducedMotion
+                        />
+                      </Choice>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </fieldset>
@@ -722,7 +588,7 @@ export function AvatarEditor({
                     className="sr-only"
                     type="radio"
                     name={`${id}-color`}
-                    aria-label={`Color ${color}`}
+                    aria-label={avatarColorLabel(color)}
                     checked={sameHex(geometric.color, color)}
                     onChange={() => updateGeometric({ color })}
                   />
@@ -1022,7 +888,7 @@ export function AvatarEditor({
                     className="sr-only"
                     type="radio"
                     name={`${id}-color`}
-                    aria-label={`Color ${color}`}
+                    aria-label={avatarColorLabel(color)}
                     checked={sameHex(wisp.color, color)}
                     onChange={() => updateWisp({ color })}
                   />
@@ -1072,7 +938,7 @@ export function AvatarEditor({
                     className="sr-only"
                     type="radio"
                     name={`${id}-wisp-ink`}
-                    aria-label={`Ink color ${label} ${hex}`}
+                    aria-label={`Ink color ${label}`}
                     checked={sameHex(wisp.inkColor, hex)}
                     onChange={() => updateWisp({ inkColor: hex })}
                   />
@@ -1197,9 +1063,207 @@ export function AvatarEditor({
             onSelect={(vibe) => updateWisp({ vibe })}
           />
         </>
-      ) : (
+      ) : null}
+    </>
+  );
+});
+
+/**
+ * Visual avatar customization. Portrait upload and generation stay with the
+ * caller, which owns storage; they render as `portraitControls`.
+ */
+export const AvatarEditor = memo(function AvatarEditor({
+  avatar,
+  onChange,
+  name,
+  portraitControls,
+  compactPreview = false,
+}: {
+  avatar: AvatarConfig;
+  onChange: (avatar: AvatarConfig) => void;
+  name?: string;
+  portraitControls?: ReactNode;
+  compactPreview?: boolean;
+}) {
+  const id = useId();
+  const [preview, setPreview] = useState<ActivityState>("idle");
+  const [previewProp, setPreviewProp] = useState<AvatarProp | undefined>(undefined);
+  const geometric = avatar.mode === "geometric" ? avatar : null;
+  const wisp = avatar.mode === "wisp" ? avatar : null;
+  const deferredAvatar = useDeferredValue(avatar);
+  const latestAvatar = useRef<AvatarConfig>(avatar);
+
+  // Switching styles keeps every earlier choice across Character, Wisp, and Portrait.
+  const lastGeometric = useRef<GeometricAvatar>(geometric ?? defaultAvatar);
+  const lastWisp = useRef<WispAvatar | null>(wisp);
+  const lastPortrait = useRef<PortraitAvatar | null>(
+    avatar.mode === "portrait" && avatar.src ? avatar : null,
+  );
+  useInsertionEffect(() => {
+    latestAvatar.current = avatar;
+    if (avatar.mode === "geometric") lastGeometric.current = avatar;
+    else if (avatar.mode === "wisp") lastWisp.current = avatar;
+    else if (avatar.src) lastPortrait.current = avatar;
+  });
+
+  const switchMode = (mode: AvatarConfig["mode"]) => {
+    if (mode === avatar.mode) return;
+    if (mode === "geometric") onChange(lastGeometric.current);
+    else if (mode === "wisp") onChange(lastWisp.current ?? defaultWisp);
+    else onChange(lastPortrait.current ?? { mode: "portrait", src: "", origin: "uploaded" });
+  };
+
+  const showWorkingProps = preview === "working" && avatar.mode !== "portrait";
+  const stageProp = showWorkingProps ? previewProp : undefined;
+  const previewNote =
+    avatar.mode === "portrait"
+      ? "Preview only. Real activity comes from the live assistant."
+      : "Preview only. Tap the avatar to boop. Real activity comes from the live assistant.";
+
+  return (
+    <div
+      className={cn(
+        "avatar-editor relative min-w-0 [&_fieldset]:m-0 [&_fieldset]:mb-[22px] [&_fieldset]:min-w-0 [&_fieldset]:border-0 [&_fieldset]:p-0 [&_legend]:mb-2.5 [&_legend]:p-0 [&_legend]:text-[0.8125rem] [&_legend]:font-semibold [&_.avatar-portrait-group]:grid [&_.avatar-portrait-group]:gap-3 [&_.avatar-portrait-group>p]:m-0 [&_.avatar-portrait-group_label]:m-0 [&_.avatar-portrait-group>button]:min-h-[44px] [&_.avatar-portrait-group>button]:justify-self-start [&_.avatar-portrait-group_input[type='file']]:min-h-[44px] [&_.avatar-portrait-group_input[type='file']]:w-full [&_.avatar-portrait-group_input[type='file']]:p-2 [&_.avatar-portrait-group_input[type='file']]:text-sm [&_.avatar-portrait-group_fieldset]:m-0 [&_.avatar-operation]:flex [&_.avatar-operation]:items-center [&_.avatar-operation]:gap-2 [&_.avatar-operation]:text-sm [&_.avatar-operation]:text-message-meta [&_.avatar-save-actions]:z-3 [&_.avatar-save-actions]:justify-end [&_.avatar-save-actions>button]:min-h-[44px] [&_.avatar-save-actions_.avatar-operation]:m-0 [&_.avatar-save-actions_.avatar-operation]:min-w-[min(100%,10rem)] [&_.avatar-save-actions_.avatar-operation]:flex-1 [&_.portrait-prompt-limit]:text-sm [&_.portrait-prompt-limit]:leading-normal [&_.portrait-prompt-limit]:text-muted-text [&_.portrait-prompt-limit[data-invalid='true']]:text-danger",
+        compactPreview && "avatar-editor--compact",
+      )}
+    >
+      <div
+        className={cn(
+          "avatar-stage mb-[22px] flex flex-col items-center gap-[18px] rounded-[18px] bg-[radial-gradient(circle_at_50%_38%,var(--raised)_0_28%,transparent_62%),var(--rail)] px-4 pt-7 pb-3.5 [&>p]:m-0 [&>p]:text-center [&>p]:text-[0.8125rem] [&>p]:leading-normal [&>p]:text-message-meta",
+          compactPreview &&
+            "sticky top-[-26px] z-2 mx-[-26px] mt-0 mb-[22px] flex-row gap-4 rounded-none border-b border-line bg-surface bg-none px-[26px] py-3 phone:top-[-20px] phone:mx-[-20px] phone:px-5 [.settings-content>.avatar-editor--compact:first-child_&]:mt-[-26px] phone:[.settings-content>.avatar-editor--compact:first-child_&]:mt-[-20px]",
+        )}
+      >
+        {compactPreview && avatar.mode === "portrait" && !avatar.src ? (
+          <div
+            className="avatar-portrait-empty grid h-16 w-16 shrink-0 place-items-center rounded-full bg-rail text-muted-text"
+            role="img"
+            aria-label="No portrait selected"
+          >
+            <Icon name="robot" size={36} />
+          </div>
+        ) : (
+          <Avatar
+            avatar={avatar}
+            state={preview}
+            prop={stageProp}
+            size={compactPreview ? 64 : 124}
+            name={name}
+            interactive={avatar.mode !== "portrait"}
+          />
+        )}
+        {compactPreview ? (
+          <div className="avatar-preview-controls flex min-w-0 max-w-[24rem] flex-1 flex-wrap gap-2">
+            <label className="m-0 grid min-w-[7.5rem] flex-1 gap-1 text-[0.8125rem] text-muted-text">
+              Preview state
+              <select
+                className="min-h-[44px] w-full rounded-[10px] border border-line bg-raised px-2.5 py-1.5 text-sm text-ink"
+                aria-describedby={`${id}-preview-note`}
+                disabled={avatar.mode === "portrait" && !avatar.src}
+                value={preview}
+                onChange={(event) => setPreview(event.target.value as ActivityState)}
+              >
+                {previewStates.map((state) => (
+                  <option key={state} value={state}>
+                    {stateLabels[state]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {showWorkingProps && (
+              <label className="m-0 grid min-w-[6.5rem] flex-1 gap-1 text-[0.8125rem] text-muted-text">
+                Tool prop
+                <select
+                  className="min-h-[44px] w-full rounded-[10px] border border-line bg-raised px-2.5 py-1.5 text-sm text-ink"
+                  value={previewProp ?? "none"}
+                  onChange={(event) =>
+                    setPreviewProp(
+                      event.target.value === "none"
+                        ? undefined
+                        : (event.target.value as AvatarProp),
+                    )
+                  }
+                >
+                  {toolPropOptions.map(([value, label]) => (
+                    <option key={value ?? "none"} value={value ?? "none"}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+        ) : (
+          <>
+            <div
+              className="avatar-stage-states flex flex-wrap justify-center gap-1.5"
+              role="group"
+              aria-label="Preview a state"
+            >
+              {previewStates.map((state) => (
+                <button
+                  type="button"
+                  key={state}
+                  className="rounded-full bg-raised px-[11px] py-1.5 text-xs hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-brand aria-pressed:text-surface aria-pressed:hover:enabled:bg-brand phone:min-h-[44px]"
+                  disabled={avatar.mode === "portrait" && !avatar.src}
+                  aria-pressed={preview === state}
+                  onClick={() => setPreview(state)}
+                >
+                  {stateLabels[state]}
+                </button>
+              ))}
+            </div>
+            {showWorkingProps && (
+              <div
+                className="avatar-stage-props flex flex-wrap items-center justify-center gap-1.5"
+                role="group"
+                aria-label="Tool prop"
+              >
+                <span className="text-xs text-muted-text">Tool</span>
+                {toolPropOptions.map(([value, label]) => (
+                  <button
+                    type="button"
+                    key={value ?? "none"}
+                    className="rounded-full bg-raised px-2.5 py-1 text-xs hover:enabled:bg-accent-soft aria-pressed:border-brand aria-pressed:bg-brand aria-pressed:text-surface aria-pressed:hover:enabled:bg-brand phone:min-h-[44px]"
+                    aria-pressed={previewProp === value}
+                    onClick={() => setPreviewProp(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <p>{previewNote}</p>
+          </>
+        )}
+      </div>
+      {compactPreview && (
+        <p
+          className="avatar-preview-note m-0 mb-5 text-[0.8125rem] leading-normal text-message-meta"
+          id={`${id}-preview-note`}
+        >
+          {previewNote}
+        </p>
+      )}
+
+      <SegmentedField
+        legend="Style"
+        name={`${id}-mode`}
+        value={avatar.mode}
+        options={modes}
+        onSelect={switchMode}
+      />
+
+      {avatar.mode === "portrait" ? (
         portraitControls
+      ) : (
+        <AvatarOptionTiles
+          id={id}
+          avatar={deferredAvatar.mode === "portrait" ? avatar : deferredAvatar}
+          latestAvatar={latestAvatar}
+          onChange={onChange}
+        />
       )}
     </div>
   );
-}
+});

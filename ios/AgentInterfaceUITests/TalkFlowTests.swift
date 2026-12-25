@@ -4,16 +4,7 @@ import XCTest
 /// answer from the fixture server is spoken back, and End releases the microphone.
 @MainActor final class TalkFlowTests: XCTestCase {
   private func launch(liveVoice: Bool = true) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    if !liveVoice { app.launchEnvironment["AGENT_INTERFACE_UI_LIVE_VOICE"] = "off" }
-    app.launch()
-    return app
-  }
-  private func capture(_ app: XCUIApplication, _ name: String) {
-    let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    XCUIApplication.fixture(values: liveVoice ? [:] : ["LIVE_VOICE": "off"])
   }
   private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
     app.descendants(matching: .any).matching(identifier: identifier).firstMatch
@@ -31,7 +22,12 @@ import XCTest
     XCTAssertTrue(element(app, "talkStatus").wait(until: "label == %@", "Listening"))
     // Talk owns the microphone: no recording while it runs.
     XCTAssertFalse(app.buttons["Record voice"].isEnabled)
-    capture(app, "talk-live")
+    for id in ["talkMute", "talkEnd"] {
+      let button = app.buttons[id]
+      XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(id)")
+      assertTouchTarget(button, id)
+    }
+    attach("talk-live", of: app)
     app.buttons["End talk"].firstMatch.tapWhenReady()
     XCTAssertTrue(element(app, "talkStatus").waitForDisappearance())
     XCTAssertTrue(app.buttons["Record voice"].wait(until: "enabled == true"))

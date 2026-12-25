@@ -30,9 +30,20 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   }
   var bootstrap: Bootstrap? {
     didSet {
-      updateScope(); appliedBootstrapTag = nil; publishWidgetSnapshot(); updateEcho(); scheduleAdditions()
+      updateScope(); updateColorScheme(); appliedBootstrapTag = nil; publishWidgetSnapshot(); updateEcho(); scheduleAdditions()
       updateActivity(); updateConversationSummary(); noteRead([followedBotId])
     }
+  }
+  /// The theme mapped to `ColorScheme`, kept apart from `bootstrap` so the app's scenes re-evaluate
+  /// only when the theme changes rather than on every roster update.
+  private(set) var colorScheme: ColorScheme?
+  private func updateColorScheme() {
+    let next: ColorScheme? = switch bootstrap?.preferences.theme {
+    case "dark": .dark
+    case "light": .light
+    default: nil
+    }
+    if next != colorScheme { colorScheme = next }
   }
   /// The signed-in account on this server, kept apart from `bootstrap` so views keyed by the
   /// account, such as every image in the transcript, render again only when it changes.
@@ -119,11 +130,21 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   }
   /// Set just before assigning `conversation` by a caller that has already checked the value differs.
   @ObservationIgnored var conversationChangeChecked = false
-  /// What the composer, the status dock and the badge read of the open conversation, so a streamed
-  /// reply growing word by word renders none of them. Each changes only when its value does.
+  /// What the composer, the status dock, the conversation shell and the badge read of the open
+  /// conversation, so a streamed reply growing word by word renders none of them. Each changes only
+  /// when its value does.
   private(set) var waitingPlaceholder: String? = nil
   private(set) var pendingDecisionCount: Int = 0
   private(set) var lastVisibleMessageId: String? = nil
+  private(set) var hasConversation: Bool = false
+  private(set) var conversationBotId: String? = nil
+  private(set) var earlierCount: Int = 0
+  private(set) var conversationSessionId: String? = nil
+  private(set) var lastMessageId: String? = nil
+  private(set) var transcriptIsEmpty: Bool = true
+  private(set) var transcriptMessageCount: Int = 0
+  private(set) var attention: [Attention] = []
+  private(set) var confirmations: [ActionConfirmation] = []
   func updateConversationSummary() {
     let placeholder = WaitingInput.placeholder(conversation, userId: bootstrap?.user.id)
     if placeholder != waitingPlaceholder { waitingPlaceholder = placeholder }
@@ -132,6 +153,20 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     // From the end, so a long transcript is not filtered whole for its last row.
     let last = conversation?.messages.last(where: { $0.isConversationVisible && !$0.isProgressLine })?.id
     if last != lastVisibleMessageId { lastVisibleMessageId = last }
+    let has = conversation != nil
+    if has != hasConversation { hasConversation = has }
+    let botId = conversation?.botId
+    if botId != conversationBotId { conversationBotId = botId }
+    let earlier = conversation?.earlier ?? 0
+    if earlier != earlierCount { earlierCount = earlier }
+    let sessionId = conversation?.sessionId
+    if sessionId != conversationSessionId { conversationSessionId = sessionId }
+    let lastId = conversation?.messages.last?.id
+    if lastId != lastMessageId { lastMessageId = lastId }
+    let nextAttention = conversation?.attention ?? []
+    if nextAttention != attention { attention = nextAttention }
+    let nextConfirmations = conversation?.confirmations ?? []
+    if nextConfirmations != confirmations { confirmations = nextConfirmations }
   }
   /// Whether `next` differs from `previous` only by the streamed reply growing: the same saved
   /// messages, files, tools, activity, requests and draft, and the same assistant `-inflight` row,
@@ -407,6 +442,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var readRetry: Task<Void, Never>?
   /// The wait before a failed conversation read is tried again. Tests substitute one they control.
   @ObservationIgnored var readRetryPause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+  /// The typing pause before the open draft saves to the server. Tests shorten it.
+  @ObservationIgnored var draftSaveDelay: Duration = AppStore.defaultDraftSaveDelay
   /// Clears this account's delivered notifications of chats whose assistants left its roster. On a shared
   /// device another member's for the same assistant stay. Tests watch it.
   @ObservationIgnored var removeDeliveredChats: (_ bots: Set<String>, _ account: String) -> Void = { ids, account in
@@ -512,6 +549,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// Whether the household change stream is connected now. With it and the open chat's stream both
   /// live, the poll loop slows to its idle pace; see `pollIdle`.
   @ObservationIgnored var rosterStreamLive = false
+  @ObservationIgnored var rosterStreamHeardAt: ContinuousClock.Instant?
   /// Latest live reply patch, retained across overlapping conversation reads. A read applied with
   /// a patch since dropped must apply again, even if the server's body is unchanged.
   /// Changing it forgets the tag of the chat it overlays, before and after: that chat's shown copy
@@ -575,6 +613,12 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var bootstrapRefreshing = false
   @ObservationIgnored var bootstrapRefreshTask: Task<Void, Never>?
   @ObservationIgnored var bootstrapRefreshStartedAt: ContinuousClock.Instant?
+  @ObservationIgnored var bootstrapNoticeRefreshing = false
+  @ObservationIgnored var bootstrapNoticeRefreshAgain: UUID?
+  @ObservationIgnored var groupsNoticeRefreshing = false
+  @ObservationIgnored var groupsNoticeRefreshAgain: UUID?
+  /// Consecutive bootstrap answers that were not well (runtime disconnected or stale roster).
+  @ObservationIgnored var unwellBootstrapCount = 0
   /// Window within which an SSE initial connect skips a redundant immediate refetch because a
   /// launch/resume refresh is already in flight or just started.
   static let connectRefreshDedupeWindow: Duration = .seconds(2)
@@ -595,8 +639,8 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// after it is checked against that session, not the running one's.
   @ObservationIgnored var conversationRefreshAgain: UUID?
   /// While the stream is live, change notices drive updates and this slow poll covers a stream
-  /// that fails unnoticed, as on the web. Server pings arrive every 25 seconds.
-  static let streamFallbackInterval: Duration = .seconds(30)
+  /// that fails unnoticed, matching the web's `LIVE_POLL_MS`.
+  static let streamFallbackInterval: Duration = .seconds(120)
   static let streamSilence: Duration = .seconds(60)
   @ObservationIgnored var draftTask: Task<Void, Never>?
   /// Set while an edit waits for its save, so leaving can send it now instead of dropping it.
@@ -624,10 +668,19 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   @ObservationIgnored var fileTask: Task<Void, Never>?
   @ObservationIgnored var failures = 0
   /// Turns of history one request covers, the same page the web client uses.
-  static let historyPageTurns = 20
-  /// How long bootstrap may go unrefreshed while the connection is healthy. Actions that change
-  /// it, a foreground return and pull to refresh all refresh it sooner.
+  static let historyPageTurns = ConversationQuery.historyPageTurns
+  /// How long bootstrap may go unrefreshed while the household stream is live and the runtime is
+  /// connected, matching the web's `BOOTSTRAP_FALLBACK_MS`.
+  static let bootstrapLiveInterval: Duration = .seconds(300)
+  /// How long bootstrap may go unrefreshed when the household stream is down or after unwell
+  /// retry backoff finishes. Actions that change it, a foreground return and pull to refresh all
+  /// refresh it sooner.
   static let bootstrapInterval: Duration = .seconds(45)
+  /// Backoff after consecutive unwell bootstrap answers (disconnected runtime or stale roster),
+  /// matching the web's `BOOTSTRAP_RETRY_MS`.
+  nonisolated static let bootstrapUnwellDelays: [Duration] = [
+    .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16),
+  ]
   /// Tests substitute a clock they advance by hand.
   @ObservationIgnored var now: () -> ContinuousClock.Instant = { .now }
   /// The wait before reconnecting after repeated refused growth notices. A production timer;
@@ -739,7 +792,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
   /// What the app keeps in UserDefaults per scope, optionally per assistant. `DeviceDefaults` holds
   /// the keys that outlive a scope.
   enum StorageKind: String {
-    case draft, draftAdditions, sharedTextReceipts, pending, recovered, selected, notifications, notificationPrompt, goalResume, formReply
+    case draft, draftAdditions, sharedTextReceipts, pending, recovered, selected, notifications, notificationPrompt, goalResume, formReply, secondaryDraft
   }
   func key(_ kind: StorageKind, _ bot: String? = nil) -> String? {
     scope.map { "native.\($0).\(kind.rawValue)\(bot.map { ".\($0)" } ?? "")" }
@@ -863,6 +916,10 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     if changed { echoes = next }
     if changed || conversationChanged {
       transcript = SentEcho.transcript(conversation, echoes)
+      let isEmpty = transcript?.messages.isEmpty ?? true
+      if isEmpty != transcriptIsEmpty { transcriptIsEmpty = isEmpty }
+      let count = transcript?.messages.count ?? 0
+      if count != transcriptMessageCount { transcriptMessageCount = count }
       if changed || !liveReplyOnly || !updateLiveReply() {
         turns = transcript?.presentationTurns ?? []
         refreshReplyFiles()
@@ -985,7 +1042,7 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
     publishWidgetSnapshot()
     CriticalAlarmManager.shared.cancelAll()
     BiometricGate.shared.lock()
-    Task { await LiveActivityController.shared.endAll(unregister: false) }
+    Task { await LiveActivityController.shared.endAll() }
   }
 }
 /// Resumes a continuation exactly once, for whichever of several racing waits finishes first.

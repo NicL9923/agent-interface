@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Version managers and other tool folders in the home folder. Commands may read and run what is in
@@ -62,31 +63,68 @@ public struct CertificateBundle: Equatable, Sendable {
     "CARGO_HTTP_CAINFO",
   ]
 
+  private static let exportLock = NSLock()
+
   public init(path: String) { self.path = path }
 
-  /// Writes the bundle afresh. On failure no file is left, and commands behave as without one.
+  /// Starts exporting the bundle off the calling thread, so app launch never blocks on `security`.
+  public func exportInBackground() {
+    DispatchQueue.global(qos: .utility).async {
+      _ = self.export()
+    }
+  }
+
+  /// Writes the bundle atomically via a temporary file. On failure, an earlier valid bundle is kept;
+  /// any corrupt or partial file is removed.
   @discardableResult
   public func export() -> Bool {
+    Self.exportLock.withLock { exportLocked() }
+  }
+
+  private func exportLocked() -> Bool {
     let url = URL(fileURLWithPath: path)
-    try? FileManager.default.removeItem(at: url)
     guard
       let output = try? CommandRunner().spawnAndWait(
         arguments: exporter, environment: [:], cwd: "/", timeout: 20, cancel: CancellationFlag(), capture: 4 << 20),
       output.exitCode == 0, !output.timedOut, !output.stdoutTruncated, Self.isBundle(output.stdout)
-    else { return false }
+    else {
+      pruneIfInvalid(url)
+      return false
+    }
+    let directory = url.deletingLastPathComponent()
+    let temp = directory.appendingPathComponent(".ca-roots-\(UUID().uuidString).pem")
     do {
       try FileManager.default.createDirectory(
-        at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      try Data(output.stdout.utf8).write(to: url, options: [.atomic])
+        at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      try Data(output.stdout.utf8).write(to: temp)
+      chmod(temp.path, 0o644)
+      guard Darwin.rename(temp.path, url.path) == 0 else {
+        try? FileManager.default.removeItem(at: temp)
+        pruneIfInvalid(url)
+        return false
+      }
       return true
     } catch {
+      try? FileManager.default.removeItem(at: temp)
+      pruneIfInvalid(url)
       return false
     }
   }
 
-  /// The path when the bundle is there, exporting it again if macOS cleared the cache.
+  private func pruneIfInvalid(_ url: URL) {
+    guard FileManager.default.fileExists(atPath: url.path) else { return }
+    if let existing = try? String(contentsOf: url, encoding: .utf8), Self.isBundle(existing) { return }
+    try? FileManager.default.removeItem(at: url)
+  }
+
+  /// The path when a valid bundle is there, waiting for any in-flight export or exporting again if missing.
   func available() -> String? {
-    FileManager.default.fileExists(atPath: path) || export() ? path : nil
+    Self.exportLock.withLock {
+      if let existing = try? String(contentsOfFile: path, encoding: .utf8), Self.isBundle(existing) {
+        return path
+      }
+      return exportLocked() ? path : nil
+    }
   }
 
   static func isBundle(_ text: String) -> Bool {

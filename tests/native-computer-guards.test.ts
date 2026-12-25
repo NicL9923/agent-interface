@@ -552,6 +552,29 @@ describe("shared computer connections and processes", () => {
     expect(codes).toEqual([1001]);
   });
 
+  it("emits RfbBridge close once with code 1006 when terminated while connecting", async () => {
+    const dir = desktopDirectory();
+    const vnc = await fakeVncServer(dir);
+    cleanups.push(async () => {
+      await vnc.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const bridge = new RfbBridge(vnc.path, () => true);
+    const codes: number[] = [];
+    bridge.on("close", (code: number) => codes.push(code));
+    const closed = once(bridge, "close");
+    bridge.terminate();
+    bridge.terminate();
+    await Promise.race([
+      closed,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("RfbBridge never emitted close")), 300),
+      ),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(codes).toEqual([1006]);
+  });
+
   function stubbornVnc(dir: string, name: string) {
     const pidFile = join(dir, `${name}.pid`);
     const script = join(dir, `${name}.sh`);

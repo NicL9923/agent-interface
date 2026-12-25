@@ -127,9 +127,13 @@ enum RoutineRunRules {
     for pattern in [#"^\[Cronjob "([^\n]+)" output [—-] scheduled job"#, #"^\[Cron delivery: ([^\n\]]+)\]"#] {
       if let match = text.range(of: pattern, options: .regularExpression) {
         let head = String(text[match])
-        let name = pattern.hasPrefix(#"^\[Cronjob"#)
-          ? head.dropFirst("[Cronjob \"".count).split(separator: "\"", maxSplits: 1).first.map(String.init) ?? ""
-          : String(head.dropFirst("[Cron delivery: ".count).dropLast())
+        let name: String
+        if pattern.hasPrefix(#"^\[Cronjob"#) {
+          let body = head.dropFirst("[Cronjob \"".count)
+          name = body.range(of: "\" output ", options: .backwards).map { String(body[..<$0.lowerBound]) } ?? ""
+        } else {
+          name = String(head.dropFirst("[Cron delivery: ".count).dropLast())
+        }
         return plain(name)
       }
     }
@@ -385,7 +389,7 @@ struct RoutineRunCard: View, Equatable {
     if let value { output = value }
   }
   private func save() async {
-    let pointer = SavedPointer(botId: botId, kind: "routine", routineId: run.routineId, resultId: run.id, title: String(run.routineName.prefix(120)))
+    let pointer = SavedPointer(botId: botId, kind: "routine", routineId: run.routineId, resultId: run.id, title: Utf16Limit.clip(run.routineName, to: 120))
     let saved: SavedItem? = await store.run(error: $error) { try await $0.api.write("/saved", pointer) }
     if saved != nil { notice = "Saved to your saved items." }
   }
@@ -434,6 +438,7 @@ struct RoutineRunsRequest: Equatable {
 @MainActor @Observable final class RoutineRunsFeed {
   private(set) var runs: [RoutineRun] = []
   private(set) var window: RoutineRunsRequest.Window?
+  @ObservationIgnored var sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
   func poll(_ store: AppStore, request: RoutineRunsRequest?) async {
     guard !Task.isCancelled else { return }
@@ -444,9 +449,9 @@ struct RoutineRunsRequest: Equatable {
       let page: RoutineRunPage? = try? await store.api?.get(request.window.path)
       guard !Task.isCancelled, window == request.window,
         request == RoutineRunsRequest(scope: store.scope, botId: request.window.botId, conversation: store.conversation) else { return }
-      if let page { runs = page.runs }
+      if let page, runs != page.runs { runs = page.runs }
       let running = runs.contains { $0.status == .running }
-      try? await Task.sleep(for: running ? RoutineRunRules.runningPoll : RoutineRunRules.poll)
+      try? await sleep(running ? RoutineRunRules.runningPoll : RoutineRunRules.poll)
     }
   }
 }

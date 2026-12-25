@@ -2,7 +2,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { applyVibePose, avatarPose, boopScale, vibeTempo } from "../src/components/avatar-motion";
+import {
+  applyVibePose,
+  avatarPose,
+  boopScale,
+  vibeTempo,
+  type MotionPlan,
+} from "../src/components/avatar-motion";
 import {
   defaultWispInk,
   deriveAccentColor,
@@ -80,11 +86,18 @@ function samples() {
     wispInkDark: defaultWispInk(hex, true),
   }));
 
+  // Partway through a spin, whose full turn no vibe may scale.
+  const spinning: MotionPlan = {
+    phase: 0,
+    tempo: 1,
+    gesture: { kind: "spin", side: 1, start: 1 },
+  };
   const vibes = avatarVibes.map((vibe: AvatarVibe) => ({
     vibe,
     config: vibeConfig(vibe),
     tempo: round(vibeTempo(1.08, vibe)),
     pose: rounded(applyVibePose(avatarPose("working", 1.25, false), vibe)),
+    spin: rounded(applyVibePose(avatarPose("working", 1.7, false, undefined, spinning), vibe)),
   }));
 
   const boops = [-0.1, 0, 0.08, 0.2, 0.45, 0.65].map((age) => ({

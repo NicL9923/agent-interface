@@ -47,10 +47,13 @@ final class DispatcherTests: XCTestCase {
     screenshots = HeldScreenshots()
   }
 
-  func dispatcher(journal: InvocationJournal? = nil, onSnapshot: @escaping @Sendable () -> Void = {}) throws -> Dispatcher {
+  func dispatcher(
+    journal: InvocationJournal? = nil, runner: CommandRunner = CommandRunner(), onSnapshot: @escaping @Sendable () -> Void = {}
+  ) throws -> Dispatcher {
     let snapshot = LiveSnapshot(policy: policy, folders: [try box.folder()], screenLocked: false, screenPermission: .granted)
     return Dispatcher(
-      journal: journal ?? self.journal, activity: activity, environment: box.environment, screenshots: screenshots,
+      journal: journal ?? self.journal, activity: activity, environment: box.environment, runner: runner,
+      screenshots: screenshots,
       snapshot: {
         onSnapshot()
         return snapshot
@@ -144,6 +147,7 @@ final class DispatcherTests: XCTestCase {
     try await Task.sleep(nanoseconds: 300_000_000)
     dispatcher.cancelAll()
     assertFailure(await task.value, .paused, containing: "stopped")
+    XCTAssertEqual(activity.entries.first { $0.id == "r1" }?.wasRefused, false)
   }
 
   func testCancelByIdStopsOnlyTheTargetedActionWithoutPausingTheMac() async throws {
@@ -153,7 +157,8 @@ final class DispatcherTests: XCTestCase {
     try await waitUntil { dispatcher.activeCount == 2 }
     dispatcher.cancel(id: "unknown")
     dispatcher.cancel(id: "r1")
-    assertFailure(await first.value, .paused, containing: "stopped")
+    assertFailure(await first.value, .cancelled, containing: "cancelled")
+    XCTAssertEqual(activity.entries.first { $0.id == "r1" }?.wasRefused, false)
     let secondOutcome = await second.value
     XCTAssertEqual(secondOutcome.value?["exitCode"], 0)
     XCTAssertEqual(secondOutcome.value?["stdout"], "still-alive\n")
@@ -185,7 +190,8 @@ final class DispatcherTests: XCTestCase {
     dispatcher.cancel(id: "r1")
     XCTAssertTrue(flag.isCancelled)
     let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]), cancel: flag)
-    assertFailure(outcome, .paused, containing: "did not start")
+    assertFailure(outcome, .cancelled, containing: "cancelled")
+    XCTAssertEqual(activity.entries.first { $0.id == "r1" }?.wasRefused, true)
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
     XCTAssertEqual(dispatcher.activeCount, 0)
     XCTAssertEqual(dispatcher.pendingCount, 0)
@@ -199,7 +205,7 @@ final class DispatcherTests: XCTestCase {
     let marker = box.granted + "/should-not-exist"
     let flag = dispatcher.prepareCancellation(id: "r1")
     let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]), cancel: flag)
-    assertFailure(outcome, .paused, containing: "did not start")
+    assertFailure(outcome, .cancelled, containing: "cancelled")
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
     XCTAssertEqual(dispatcher.activeCount, 0)
     XCTAssertEqual(dispatcher.pendingCount, 0)
@@ -211,7 +217,7 @@ final class DispatcherTests: XCTestCase {
     _ = dispatcher.prepareCancellation(id: "r1")
     dispatcher.cancel(id: "r1")
     let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]))
-    assertFailure(outcome, .paused, containing: "did not start")
+    assertFailure(outcome, .cancelled, containing: "cancelled")
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
     XCTAssertEqual(dispatcher.pendingCount, 0)
   }
@@ -240,10 +246,10 @@ final class DispatcherTests: XCTestCase {
     dispatcher.cancel(id: "dup")
     let dupMarker = box.granted + "/dup-should-not-exist"
     let dupOutcome1 = await dispatcher.handle(invoke("dup", "run", ["command": .string("touch '\(dupMarker)'")]), cancel: dup1)
-    assertFailure(dupOutcome1, .paused, containing: "did not start")
+    assertFailure(dupOutcome1, .cancelled, containing: "cancelled")
     XCTAssertEqual(dispatcher.pendingCount, 1)
     let dupOutcome2 = await dispatcher.handle(invoke("dup", "run", ["command": .string("touch '\(dupMarker)'")]), cancel: dup2)
-    assertFailure(dupOutcome2, .paused, containing: "did not start")
+    assertFailure(dupOutcome2, .cancelled, containing: "cancelled")
     XCTAssertFalse(FileManager.default.fileExists(atPath: dupMarker))
     XCTAssertEqual(dispatcher.pendingCount, 0)
 
@@ -354,6 +360,55 @@ final class DispatcherTests: XCTestCase {
     XCTAssertEqual(entries.last?.assistantName, "Patch")
     XCTAssertEqual(entries.first?.note, "exit code 0")
   }
+
+  func testStopAndWaitKillsProcessGroupThatIgnoresSIGTERM() async throws {
+    var runner = CommandRunner()
+    runner.killGrace = 10
+    let dispatcher = try dispatcher(runner: runner)
+    let pgidFile = box.granted + "/stubborn.pgid"
+    let task = Task {
+      await dispatcher.handle(
+        self.invoke("stubborn", "run", ["command": .string("trap '' TERM; echo $$ > '\(pgidFile)'; sleep 30")]))
+    }
+    try await waitUntil { self.box.read(pgidFile)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+    let pgid = try XCTUnwrap(pid_t(box.read(pgidFile)!.trimmingCharacters(in: .whitespacesAndNewlines)))
+    XCTAssertEqual(kill(-pgid, 0), 0, "process group should be alive before stopAndWait")
+
+    let started = Date()
+    await Task.detached {
+      dispatcher.stopAndWait(grace: 0.25)
+    }.value
+    let elapsed = Date().timeIntervalSince(started)
+    XCTAssertLessThan(elapsed, 2.0)
+
+    try await waitUntil(timeout: 2) {
+      kill(-pgid, 0) == -1 && errno == ESRCH
+    }
+    _ = await task.value
+  }
+
+  func testScreenshotChecksFreshPermissionBeforeCapturing() async throws {
+    final class PermissionBox: @unchecked Sendable {
+      private let lock = NSLock()
+      private var value: ScreenPermission = .denied
+      var current: ScreenPermission {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+      }
+    }
+    let snapshot = LiveSnapshot(policy: policy, folders: [try box.folder()], screenLocked: false, screenPermission: .denied)
+    let permission = PermissionBox()
+    screenshots.release()
+    let dispatcher = Dispatcher(
+      journal: journal, activity: activity, environment: box.environment, screenshots: screenshots,
+      refreshScreenPermission: { permission.current }, snapshot: { snapshot })
+
+    assertFailure(await dispatcher.handle(invoke("s-denied", "screenshot", [:])), .permissionNeeded)
+
+    permission.current = .granted
+    let allowed = await dispatcher.handle(invoke("s-granted", "screenshot", [:]))
+    XCTAssertEqual(allowed.value?["width"], 1920)
+  }
 }
 
 /// Lets a snapshot closure reach the dispatcher it is passed to.
@@ -383,6 +438,28 @@ final class ActivityLogTests: XCTestCase {
     XCTAssertTrue(entry("run", "unattended_not_allowed").wasRefused)
     XCTAssertFalse(entry("run", "ok").wasRefused)
     XCTAssertFalse(entry("write_file", "conflict").wasRefused, "a conflict happened after the action started")
+    XCTAssertTrue(entry("run", "cancelled").wasRefused)
+    XCTAssertFalse(
+      ActivityEntry(
+        id: "s", at: Date(), assistantId: "a", assistantName: nil, scheduled: true, action: "run", detail: "",
+        outcome: "cancelled", started: true
+      ).wasRefused)
+    XCTAssertFalse(
+      ActivityEntry(
+        id: "p", at: Date(), assistantId: "a", assistantName: nil, scheduled: true, action: "run", detail: "",
+        outcome: "paused", started: true
+      ).wasRefused)
+  }
+
+  func testOlderActivityLinesWithoutStartedStillDecode() throws {
+    let box = try Sandbox()
+    let url = URL(fileURLWithPath: box.appData + "/activity.jsonl")
+    let legacy = #"{"action":"run","assistantId":"patch","at":"2026-01-01T00:00:00Z","detail":"ls","id":"1","outcome":"paused","scheduled":true}"# + "\n"
+    try legacy.write(to: url, atomically: true, encoding: .utf8)
+    let log = ActivityLog(url: url)
+    XCTAssertEqual(log.entries.count, 1)
+    XCTAssertNil(log.entries.first?.started)
+    XCTAssertEqual(log.entries.first?.wasRefused, true)
   }
 
   func testKeepsTheNewestThousandAcrossRestarts() throws {

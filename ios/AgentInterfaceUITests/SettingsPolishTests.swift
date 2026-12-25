@@ -5,25 +5,11 @@ import XCTest
 @MainActor final class SettingsPolishTests: XCTestCase {
   override func setUp() async throws { continueAfterFailure = false }
   private func launch(_ switches: [String] = [], presentation: String? = nil, values: [String: String] = [:]) -> XCUIApplication {
-    let app = XCUIApplication()
-    if let presentation { app.launchEnvironment["AGENT_INTERFACE_UI_PRESENTATION"] = presentation }
-    for (name, value) in values { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = value }
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    for name in switches { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = "1" }
-    app.launch()
+    var values = values
+    if let presentation { values["PRESENTATION"] = presentation }
+    let app = XCUIApplication.fixture(switches, values: values, home: true)
     XCTAssertTrue(app.buttons["openSettings"].waitForExistence(timeout: 15))
     return app
-  }
-  private func capture(_ name: String) throws {
-    let screenshot = XCUIScreen.main.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
   }
   /// Scrolls the list until all of `element` is clear of the navigation bar and of Profile's sticky
   /// avatar preview and Save bars, with short drags in the list's leading gutter as NativeFlowTests does.
@@ -104,7 +90,9 @@ import XCTest
     app.buttons["retryMacs"].tapWhenReady()
     app.descendants(matching: .any)["macs"].tapWhenReady()
     XCTAssertTrue(app.staticTexts["Studio"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.buttons["revokeMac-mac-one"].isEnabled)
+    let revoke = app.buttons["revokeMac-mac-one"]
+    XCTAssertTrue(revoke.isEnabled)
+    assertTouchTarget(revoke, "revokeMac-mac-one")
   }
 
   func testFailedSignOutStaysInSheetAndAllowsCancel() {

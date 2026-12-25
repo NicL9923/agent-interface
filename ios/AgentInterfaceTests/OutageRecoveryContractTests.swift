@@ -156,9 +156,9 @@ import UIKit
         XCTAssertEqual(activity(), .idle)
     }
 
-    /// Review finding 6: native kept the previous roster whole while the backend was down, so an assistant
-    /// made private stayed listed. Round 3: who is listed is the server's word, but a cached roster's
-    /// omission clears nothing; see `testACachedRosterThatLeavesOutTheOpenChatKeepsItAndClearsNothing`.
+    /// Who is listed is the server's word even while the backend is down, so an assistant made private does
+    /// not stay listed. A cached roster's omission clears nothing; see
+    /// `testACachedRosterThatLeavesOutTheOpenChatKeepsItAndClearsNothing`.
     func testANotConnectedRosterTakesTheServersMembershipAndCarriesOnlyTheRowsItKeeps() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var time = ContinuousClock.now
@@ -182,8 +182,8 @@ import UIKit
         XCTAssertEqual(value.recentChats, ["bot"])
     }
 
-    /// Review finding 2: the poll read a failed chat on every 1.5-second pass, dropping its retry, and
-    /// kept reading while offline; coming back online read even while the app was away.
+    /// A failed chat is read by its retry or a wakeup, not by every poll, and coming back online reads
+    /// nothing while the app is away.
     func testWhileAChatsReadFailsOnlyItsRetryAndAWakeupReadIt() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var time = ContinuousClock.now
@@ -215,8 +215,8 @@ import UIKit
         XCTAssertEqual(conversationReads(server), reads + 1, "Returning reads once")
     }
 
-    /// Review finding 4: a changed bootstrap that answered just past the grace period, before the timer
-    /// ran, showed the loss and then said it was over.
+    /// A changed bootstrap that answers just past the grace period, before the timer runs, never shows the
+    /// loss only to say it is over.
     func testABootstrapThatAnswersPastTheGracePeriodBeforeTheTimerRunsShowsAndSaysNothing() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var time = ContinuousClock.now
@@ -237,8 +237,8 @@ import UIKit
         XCTAssertEqual(said, [])
     }
 
-    /// Review finding 4, the other half: the app answering that the backend is down is one loss going on.
-    /// Applied apart, clearing the app's flag would end it and the backend loss would wait a new grace period.
+    /// The app answering that the backend is down is one loss going on. Applied apart, clearing the app's flag
+    /// would end it and the backend loss would wait a new grace period.
     func testAnAppLossThatTurnsIntoARuntimeLossIsOneLoss() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var time = ContinuousClock.now
@@ -255,7 +255,7 @@ import UIKit
         XCTAssertEqual(value.appOutage.recoveries, 0, "Nothing came back")
     }
 
-    /// Review finding 1: a Stop confirmed in a dialog posted without rechecking the connection.
+    /// A Stop confirmed in a dialog rechecks the connection before it posts.
     func testAStopIsNotSentAfterTheChatOrTheNetworkIsLost() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
@@ -276,7 +276,7 @@ import UIKit
         XCTAssertEqual(stops(), 1)
     }
 
-    /// Review finding 1: retrying an uncertain send did not recheck the connection.
+    /// Retrying an uncertain send rechecks the connection.
     func testAnUncertainSendIsNotRetriedWhileTheChatOrTheNetworkIsDown() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
@@ -295,11 +295,10 @@ import UIKit
         XCTAssertEqual(sends(), 1, "Sent once both are back")
     }
 
-    // MARK: Second native review round
+    // MARK: Reads and writes around a loss
 
-    /// Round 2, finding 1: a healthy chat with a silent stream was read on every pass while the device was
-    /// offline, a poll the app left during its bootstrap went on to read the chat, and a refresh queued just
-    /// before a loss or a suspension still went out.
+    /// No automatic read goes out while the device is offline or the app is away, including one queued just
+    /// before, and a silent stream does not make a healthy chat read on every pass.
     func testAutomaticReadsWaitForTheNetworkTheForegroundAndTheSameSession() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var time = ContinuousClock.now
@@ -347,8 +346,8 @@ import UIKit
         XCTAssertEqual(conversationReads(server), reads + 1, "A cancelled poll reads no chat")
     }
 
-    /// Round 2, finding 2: pull to refresh drops the pending retry as it sets out. Cancelled, it left the
-    /// chat failed with no retry, and the poll leaves a failed chat to its retry, so nothing read it again.
+    /// Pull to refresh drops the pending retry as it sets out, so a cancelled one sets it again. The poll
+    /// leaves a failed chat to its retry, and nothing else would read it.
     func testACancelledReadThatDisplacedTheRetrySetsItAgain() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
@@ -388,8 +387,8 @@ import UIKit
         XCTAssertEqual(pauses.waits.count, 3, "Nothing failed, so nothing waits")
     }
 
-    /// Round 2, finding 3: a read already on its way put a removed assistant's evicted chat back. Round 3:
-    /// only a connected roster removes one; a cached roster keeps the chat open, as the web does.
+    /// Only a connected roster removes an open assistant, and a read already on its way cannot bring the chat
+    /// back. A cached roster keeps it open, as the web does.
     func testAnOpenAssistantRemovedByAConnectedRosterLeavesAndAReadOnItsWayCannotBringItBack() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.addFamilyBot(); await value.refreshBootstrap()
@@ -413,8 +412,7 @@ import UIKit
         XCTAssertEqual(kept?.text, "Feed the dogs", "The typed draft is kept")
     }
 
-    /// Round 2, finding 6: an approval confirmed after the chat's read failed, or with no network, still posted.
-    /// Every write in a chat goes through `perform`, which now checks the open chat's connection as it posts.
+    /// Every write in a chat goes through `perform`, which checks the open chat's connection as it posts.
     func testAChatWriteIsNotSentWhileTheChatOrTheNetworkIsDown() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
@@ -435,9 +433,8 @@ import UIKit
         XCTAssertEqual(posts(), 1, "Sent once both are back")
     }
 
-    /// Round 3, finding 1: the server's cached roster can be stale either way. The backend listed Family fresh
-    /// while a change overtook the read, so the cache kept only Bot; then the backend went down and bootstrap
-    /// listed Bot alone. Native took that as Family leaving and closed its chat.
+    /// The server's cached roster can be stale either way: it may hold only the assistants from before a change
+    /// that overtook a read. Its omission is not an assistant leaving.
     func testACachedRosterThatLeavesOutTheOpenChatKeepsItAndClearsNothing() async throws {
         let server = NativeMockServer(), value = try store(server)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -488,8 +485,8 @@ import UIKit
         XCTAssertEqual(WidgetSnapshotStore.read(from: widgets)?.assistants.map(\.id), ["bot"])
     }
 
-    /// Round 3, finding 1: a connected bootstrap whose rows say the roster came from the server's cache, as
-    /// after a failed roster read, is a cached roster too.
+    /// A connected bootstrap whose rows say the roster came from the server's cache, as after a failed roster
+    /// read, is a cached roster too.
     func testAStaleConnectedRosterThatLeavesOutTheOpenChatKeepsIt() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let widgets = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
@@ -507,8 +504,8 @@ import UIKit
         XCTAssertEqual(WidgetSnapshotStore.read(from: widgets)?.assistants.map(\.id), ["bot", "family"], "A stale roster rewrites no widget")
     }
 
-    /// Round 3, finding 2: on a shared iPad, member two's removal cleared member one's delivered alert for the
-    /// same assistant, because the match read only the assistant in the link. A cached roster clears none.
+    /// On a shared iPad, a removal clears only this account's delivered alerts, not another member's for the
+    /// same assistant. A cached roster clears none.
     func testARemovalClearsOnlyThisAccountsDeliveredNotificationsAndACachedRosterNone() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let one = NotificationActions.accountMarker("one"), two = NotificationActions.accountMarker("two")
@@ -541,8 +538,8 @@ import UIKit
         XCTAssertEqual(cleared, [["one-family"]], "Another account's first rosters clear nothing")
     }
 
-    /// Round 3, finding 4: with the open chat's read failing while another assistant's profile save was on its
-    /// way, the next step, its tools, was refused. An assistant's settings need the household, not the open chat.
+    /// An assistant's settings need the household, not the open chat, so a failed chat read refuses none of
+    /// another assistant's saves.
     func testAnAssistantsSettingsWaitForTheHouseholdNotTheOpenChat() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
@@ -569,8 +566,8 @@ import UIKit
         XCTAssertEqual(skills(), 1)
     }
 
-    /// Round 3, finding 5: a stream notice's refresh still running from the account before a switch took the new
-    /// account's retry, then dropped it as the old session's; the new chat was never read again.
+    /// A stream notice's refresh still running from the account before a switch cannot take and drop the
+    /// retry the new session asks for.
     func testARetryTheNewSessionAsksForWhileTheOldSessionsRefreshRunsStillReads() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
@@ -593,9 +590,8 @@ import UIKit
         XCTAssertEqual(conversationReads(server), reads + 1, "The new session's retry is read")
     }
 
-    /// Round 3, finding 6: an automatic read was checked once, before the work that sends it. A bootstrap that
-    /// answered after the network dropped opened a chat and read it, and a refresh whose first answer was
-    /// unchanged sent its second request after the network dropped.
+    /// Each request inside an automatic refresh is checked as it sets out, not once before the work, so
+    /// neither a chat opened by bootstrap nor a second request goes out after the network drops.
     func testReadsInsideAnAutomaticRefreshAreCheckedAsEachSetsOut() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         await value.select(nil)
@@ -630,8 +626,8 @@ import UIKit
         XCTAssertEqual(conversationReads(server), count + 1, "The second request stays home offline")
     }
 
-    /// Round 3, finding 7: a history page read after a pull to refresh displaced the retry counted as a newer
-    /// read, so when the pull was cancelled and the page failed, nothing waited to read the failed chat.
+    /// A history page read is not a newer read of the chat, so it never stops a cancelled pull to refresh from
+    /// setting the failed chat's retry again.
     func testAHistoryPageDoesNotKeepACancelledRefreshFromSettingItsRetryAgain() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let pauses = HeldPauses()
@@ -653,8 +649,7 @@ import UIKit
         XCTAssertEqual(pauses.waits, [.seconds(1), .seconds(1)], "The pull's retry is set again")
     }
 
-    /// Round 3, finding 8: VoiceOver heard the banner only when its message changed, so an error already
-    /// showing as the chat appeared was never said.
+    /// VoiceOver hears an error already on the banner as the chat appears, not only a changed message.
     func testAnErrorAlreadyOnTheBannerIsHeardOnceAsTheChatAppears() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         var said: [String] = []
@@ -673,8 +668,7 @@ import UIKit
         XCTAssertEqual(said.filter { $0 == "The photo could not be attached." }.count, 1, "Heard once")
     }
 
-    /// Round 3, finding 9: dropping the household check from a group room's Send or its settings Save left every
-    /// test green. These are the actions the views run.
+    /// The actions the views run for a group room's Send and its settings Save check the household first.
     func testAGroupSendAndARoomsSettingsSaveCheckTheHouseholdBeforeTheyStart() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let key = "group.send.test-\(UUID().uuidString)"
@@ -704,9 +698,8 @@ import UIKit
         XCTAssertEqual(saved?.requestId, "request")
         XCTAssertEqual(sends(), 1); XCTAssertEqual(saves(), 1)
     }
-    /// Round 4, finding 1: a cached roster that left out the open chat kept it in memory, but the next saved
-    /// library dropped it, since only listed assistants were saved; leaving the app forces that write, and an
-    /// offline relaunch found the chat, and its unsettled send, gone.
+    /// A cached roster that leaves out the open chat keeps it in the saved library too, so the chat and its
+    /// unsettled send survive an offline relaunch.
     func testACachedRosterThatLeavesOutTheOpenChatKeepsItsSavedChatAndSendThroughARelaunch() async throws {
         let server = NativeMockServer()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -750,8 +743,8 @@ import UIKit
         XCTAssertNil(launched.conversationCache["family"])
     }
 
-    /// Round 4, finding 3: the composer ends a recording, and deletes its audio, when the recording's place
-    /// changes. A cached roster that left out the open chat took that place away while the chat stayed on screen.
+    /// The composer ends a recording, and deletes its audio, when the recording's place changes. A cached
+    /// roster that leaves out the open chat does not take that place away.
     func testARecordingKeepsItsPlaceUntilAConnectedRosterSaysItsAssistantLeft() async throws {
         let server = NativeMockServer(), value = try store(server)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -769,8 +762,8 @@ import UIKit
         XCTAssertNil(value.voiceRecordingURL(botId: "family"), "A connected roster's word ends it")
     }
 
-    /// Round 4, the same omission elsewhere: a notification's reply waiting for an assistant a cached roster left
-    /// out was dropped, and so was the mark that its chat was read here.
+    /// A notification's reply waiting for an assistant a cached roster leaves out is kept, and so is the mark
+    /// that its chat was read here.
     func testHeldTextAndReadMarksWaitForAConnectedRosterToSayTheirAssistantLeft() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.addFamilyBot(); await value.refreshBootstrap()
@@ -793,8 +786,8 @@ import UIKit
         XCTAssertTrue(value.additions.isEmpty, "Once Family left, its reply goes")
     }
 
-    /// Round 4, finding 4: bootstrap opening a chat nobody tapped checked the network before its draft read, but
-    /// its conversation read, which waits for a draft with unsaved edits, went out after the network dropped.
+    /// The conversation read of a chat bootstrap opens by itself waits for a draft with unsaved edits, and
+    /// does not go out if the network drops meanwhile.
     func testABootstrapsAutomaticChatSendsNoReadAfterTheNetworkDropsDuringItsDraftWait() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         // Leaving with nothing typed sends no draft save, so the only draft request is the read below. The chat

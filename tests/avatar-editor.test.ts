@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AvatarEditor } from "../src/components/AvatarEditor";
 import { stateLabels } from "../src/components/Avatar";
 import { avatarPresets } from "../src/components/avatar-presets";
-import { mountRoot, stubMatchMedia } from "./ui-harness";
+import { CreateBotLookStep } from "../src/app/bot-settings/CreateBotSteps";
+import { ProfileSection } from "../src/app/bot-settings/ProfileSection";
+import type { BotForm } from "../src/app/harness";
+import { mountRoot, renderedProps, stubMatchMedia, typeInto } from "./ui-harness";
+import { bot, bootstrap } from "./helpers/bot-settings-harness";
 import { avatarShapeGroups, type Avatar } from "../src/shared/types";
 
 let container: HTMLDivElement;
@@ -80,6 +84,7 @@ beforeEach(async () => {
 
 describe("avatar editor", () => {
   it("brings a seasonal shape in its own color and keeps every other choice", async () => {
+    await clickButton("Seasonal");
     await choose("Pumpkin");
     expect(current).toEqual({
       mode: "geometric",
@@ -93,11 +98,12 @@ describe("avatar editor", () => {
 
   it("offers every other shape in the color already chosen", async () => {
     // The names with two words and the acronym are the ones a derived label could get wrong.
-    for (const [label, shape] of [
-      ["Watering can", "watering-can"],
-      ["TARS", "tars"],
-      ["Rocky", "rocky"],
+    for (const [tab, label, shape] of [
+      ["Objects", "Watering can", "watering-can"],
+      ["Creatures", "TARS", "tars"],
+      ["Creatures", "Rocky", "rocky"],
     ]) {
+      await clickButton(tab);
       await choose(label);
       expect(current).toMatchObject({ mode: "geometric", shape, color: "#FF309B", eyes: "visor" });
     }
@@ -278,16 +284,21 @@ describe("avatar editor", () => {
       vibe: "energetic",
     });
 
-    // Ink color swatches (Charcoal #141413, Cobalt #1084FE), custom ink, and Auto reset
+    // Ink color swatches (Charcoal, Cobalt), custom ink, and Auto reset
+    const colorField = fieldsetByLegend("Color");
+    expect(colorField.querySelector('input[aria-label="Terracotta"]')).not.toBeNull();
+    expect(colorField.querySelector('input[aria-label="Blue"]')).not.toBeNull();
+    expect(colorField.querySelector('input[aria-label*="Color #"]')).toBeNull();
+
     const inkField = fieldsetByLegend("Ink color");
     const charcoalInput = inkField.querySelector<HTMLInputElement>(
-      'input[aria-label="Ink color Charcoal #141413"]',
+      'input[aria-label="Ink color Charcoal"]',
     )!;
     await act(async () => charcoalInput.click());
     expect(current).toMatchObject({ mode: "wisp", inkColor: "#141413" });
 
     const cobaltInput = inkField.querySelector<HTMLInputElement>(
-      'input[aria-label="Ink color Cobalt #1084FE"]',
+      'input[aria-label="Ink color Cobalt"]',
     )!;
     await act(async () => cobaltInput.click());
     expect(current).toMatchObject({ mode: "wisp", inkColor: "#1084FE" });
@@ -457,5 +468,112 @@ describe("avatar editor", () => {
     await choose("Portrait");
     expect(container.querySelectorAll("select")).toHaveLength(1);
     expect(container.querySelector('.avatar-stage [data-interactive="true"]')).toBeNull();
+  });
+
+  it("renders shape tiles only in the active category panel while keeping empty panels for aria-controls", async () => {
+    const tabs = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tablist"] [role="tab"]'),
+    );
+    const panelFor = (tab: HTMLButtonElement) =>
+      container.querySelector<HTMLElement>(`#${CSS.escape(tab.getAttribute("aria-controls")!)}`)!;
+
+    expect(panelFor(tabs[0]).querySelectorAll(".avatar-wrap").length).toBe(
+      avatarShapeGroups.classic.length,
+    );
+    for (const tab of tabs.slice(1)) {
+      const panel = panelFor(tab);
+      expect(panel.hidden).toBe(true);
+      expect(panel.querySelectorAll(".avatar-wrap")).toHaveLength(0);
+    }
+
+    await act(async () => {
+      tabs[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(panelFor(tabs[0]).querySelectorAll(".avatar-wrap")).toHaveLength(0);
+    expect(panelFor(tabs[1]).querySelectorAll(".avatar-wrap").length).toBe(
+      avatarShapeGroups.objects.length,
+    );
+  });
+
+  it("skips re-rendering avatar option tiles when typing a name in Profile or Create assistant", async () => {
+    const initialForm: BotForm = {
+      name: "Ranch",
+      description: "",
+      instructions: "",
+      shared: false,
+      model: "test",
+      provider: "",
+      enabledMcpServers: [],
+    };
+
+    const optionTiles = (scope: ParentNode) =>
+      Array.from(scope.querySelectorAll(".avatar-editor .avatar-wrap")).filter(
+        (node) => !node.closest(".avatar-stage"),
+      );
+
+    function ProfileHost() {
+      const [form, setForm] = useState(initialForm);
+      const [avatar, setAvatar] = useState<Avatar>(current);
+      return createElement(ProfileSection, {
+        existing: bot,
+        savedName: bot.name,
+        form,
+        setForm,
+        avatar,
+        setAvatar,
+        busy: false,
+        bootstrap,
+        unavailableConfig: null,
+        unavailableUploads: null,
+        onSubmit: (event) => event.preventDefault(),
+        onUploadPortrait: () => {},
+        onVoiceSaved: () => {},
+        onDelete: () => {},
+      });
+    }
+
+    const profileMount = mountRoot();
+    await profileMount.render(createElement(ProfileHost));
+    const profileTiles = optionTiles(profileMount.container);
+    expect(profileTiles.length).toBeGreaterThan(50);
+    const profileBefore = profileTiles.map((tile) => renderedProps(tile));
+    await typeInto(
+      profileMount.container.querySelector<HTMLInputElement>("#assistant-name")!,
+      "Ranchh",
+    );
+    const profileChanged = profileTiles.filter(
+      (tile, index) => renderedProps(tile) !== profileBefore[index],
+    ).length;
+    expect(profileChanged).toBe(0);
+
+    function CreateHost() {
+      const [form, setForm] = useState(initialForm);
+      const [avatar, setAvatar] = useState<Avatar>(current);
+      return createElement(CreateBotLookStep, {
+        form,
+        setForm,
+        avatar,
+        setAvatar,
+        bootstrap,
+        unavailable: null,
+        setError: () => {},
+        onNext: () => {},
+        focusNameInput: () => {},
+      });
+    }
+
+    const createMount = mountRoot();
+    await createMount.render(createElement(CreateHost));
+    const createTiles = optionTiles(createMount.container);
+    expect(createTiles.length).toBeGreaterThan(50);
+    const createBefore = createTiles.map((tile) => renderedProps(tile));
+    await typeInto(
+      createMount.container.querySelector<HTMLInputElement>("#create-name")!,
+      "Ranchh",
+    );
+    const createChanged = createTiles.filter(
+      (tile, index) => renderedProps(tile) !== createBefore[index],
+    ).length;
+    expect(createChanged).toBe(0);
   });
 });

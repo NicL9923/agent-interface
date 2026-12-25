@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   reportStream,
   resetStreamHealth,
@@ -19,9 +19,6 @@ beforeEach(() => {
   vi.useFakeTimers({ now: Date.parse("2026-11-10T12:00:00Z") });
   resetStreamHealth();
   shown = [];
-});
-afterEach(() => {
-  vi.useRealTimers();
 });
 const advance = (ms: number) =>
   act(async () => {

@@ -189,6 +189,9 @@ import SwiftUI
     XCTAssertTrue(SettledRequests.shared.lingering(botId: "bot", listed: [requestId]).allSatisfy { $0.requestId != requestId })
   }
   func testTemporaryInactivityPreservesSecureEntryUntilBackground() {
+    XCTAssertFalse(VaultSafety.clearsForScenePhase(.active))
+    XCTAssertFalse(VaultSafety.clearsForScenePhase(.inactive))
+    XCTAssertTrue(VaultSafety.clearsForScenePhase(.background))
     let input = SecureRequestInput()
     input.identifier = "fixture-parent"; input.value = "fixture-password"
     for phase in [ScenePhase.inactive, .active] {

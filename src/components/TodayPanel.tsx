@@ -1,7 +1,7 @@
 import { routeUrl } from "../shared/api";
 import { questionSummary } from "../shared/questions";
-import { Fragment, useEffect, useState } from "react";
-import { pollWhileVisible, request } from "../client-api";
+import { Fragment, useRef, useState } from "react";
+import { request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { FormMessage } from "./ui/form-message";
@@ -12,22 +12,26 @@ import { When } from "./When";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { EmailDraftCard } from "./EmailDraftCard";
 import { TodayReminders } from "./TodayReminders";
+import {
+  TODAY_PILL_CLASS,
+  TODAY_SUMMARY_TEXT_CLASS,
+  TODAY_TRIAGE_CARD_CLASS,
+  TODAY_TRIAGE_TOP_CLASS,
+  TaskCard,
+  needsTaskDecision,
+  taskAudience,
+  taskPages,
+  useTaskAgenda,
+} from "./TodayTasks";
 import { AttentionCard } from "../app/AttentionCard";
 import { downloadIcs } from "../lib/ics";
-import { Dialog } from "./ui/dialog";
-import { isTimeInQuietHours } from "../shared/quiet-hours";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { NativeSelect } from "./ui/native-select";
 import { eventHeadline } from "../shared/event-copy";
 import { mainBot } from "../shared/main-assistant";
 import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards";
-import {
-  TASK_STATUS_LABELS,
-  type NativeTask,
-  type TaskListResponse,
-  type UpdateTaskInput,
-} from "../shared/tasks";
+import { TASK_LIMITS, type NativeTask, type UpdateTaskInput } from "../shared/tasks";
 import type { Bootstrap, Bot } from "../shared/types";
 import type { TodayItem, TodayLearningProposal, TodayReadyDraft } from "../shared/experience";
 
@@ -37,14 +41,6 @@ const TODAY_HEADING_CLASS =
   "today-section-heading flex flex-wrap items-center justify-between gap-x-4 gap-y-1 [&_button]:min-h-9 [&_button]:border-0 [&_button]:px-0 [&_button]:py-2 [&_button]:text-left [&_button]:text-[0.8125rem] [&_button]:text-brand phone:[&_button]:min-h-[44px]";
 const TODAY_ROW_CLASS =
   "today-row flex min-h-[72px] w-full items-center gap-3 rounded-[10px] border-0 px-3 py-3.5 text-left phone:px-2 [&>.icon]:text-muted-text [&_small]:mt-1 [&_small]:block [&_small]:text-[0.8125rem] [&_small]:leading-[1.5] [&_small]:text-muted-text [&_small]:[overflow-wrap:anywhere] [&_strong]:block [&_strong]:text-[0.9375rem] [&_strong]:leading-[1.5] [&_strong]:font-semibold [&_strong]:[overflow-wrap:anywhere]";
-const TODAY_TRIAGE_CARD_CLASS =
-  "today-triage-card grid min-w-0 grid-cols-1 gap-2 rounded-2xl border border-line bg-raised px-4 py-3.5 [overflow-wrap:anywhere] [&_button]:inline-flex [&_button]:min-h-9 [&_button]:items-center [&_button]:gap-1.5 [&_button]:px-3 [&_button]:py-2 [&_button]:text-sm phone:[&_button]:min-h-[44px]";
-const TODAY_TRIAGE_TOP_CLASS =
-  "today-triage-top flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-muted-text";
-const TODAY_PILL_CLASS =
-  "today-pill inline-flex items-center rounded-full bg-accent-soft px-[9px] py-0.5 text-xs font-semibold text-brand";
-const TODAY_SUMMARY_TEXT_CLASS =
-  "today-triage-summary m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]";
 const TODAY_PREVIEW_CLASS =
   "today-triage-preview preserve-lines m-0 rounded-[10px] bg-surface px-2.5 py-2 text-sm leading-[1.55] whitespace-pre-wrap text-muted-text [overflow-wrap:anywhere]";
 const TODAY_EMPTY_CLASS = "today-empty my-4 text-sm leading-[1.6] text-muted-text";
@@ -98,28 +94,31 @@ function LearningProposalCard({
   onOpenMemory?: () => void;
   onError: (message: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const review = useAction();
+  const busy = review.busy;
   const [expanded, setExpanded] = useState(false);
   const fullText = item.revision.next.text;
   const previousText = item.revision.previous?.text ?? "";
   const needsExpand = fullText.length > 260 || Boolean(previousText);
-  async function decide(action: "approve" | "reject") {
-    if (busy) return;
-    setBusy(true);
-    onError("");
-    try {
-      await request(
-        action === "approve"
-          ? "POST /bots/:id/learning/proposals/:revisionId/approve"
-          : "POST /bots/:id/learning/proposals/:revisionId/reject",
-        { params: { id: item.botId, revisionId: item.revision.id } },
-      );
-      onDone();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Could not review proposal.");
-    } finally {
-      setBusy(false);
-    }
+  function decide(action: "approve" | "reject") {
+    void review.run(
+      async () => {
+        onError("");
+        await request(
+          action === "approve"
+            ? "POST /bots/:id/learning/proposals/:revisionId/approve"
+            : "POST /bots/:id/learning/proposals/:revisionId/reject",
+          { params: { id: item.botId, revisionId: item.revision.id } },
+        );
+      },
+      {
+        onSuccess: onDone,
+        onError: (err) => {
+          onError(err instanceof Error ? err.message : "Could not review proposal.");
+          return null;
+        },
+      },
+    );
   }
   return (
     <article className={TODAY_TRIAGE_CARD_CLASS}>
@@ -145,10 +144,10 @@ function LearningProposalCard({
         {!expanded && fullText.length > 260 ? "…" : ""}
       </p>
       <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-        <Button className="primary" disabled={busy} onClick={() => void decide("approve")}>
+        <Button className="primary" disabled={busy} onClick={() => decide("approve")}>
           Approve
         </Button>
-        <Button disabled={busy} onClick={() => void decide("reject")}>
+        <Button disabled={busy} onClick={() => decide("reject")}>
           Reject
         </Button>
         {needsExpand && (
@@ -258,479 +257,6 @@ function ReviewCard({
   );
 }
 
-// A datetime-local input takes a wall time. Use the offset on the chosen day, including DST.
-function localTime(date: Date) {
-  if (!Number.isFinite(date.getTime())) return "";
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-}
-
-function taskAudience(bot?: Bot) {
-  if (!bot) return "Visible to everyone with access to this chat";
-  return bot.shared || !bot.ownerId ? "Shared with your household" : "Only you can open this chat";
-}
-
-function followUpHint(date: Date, preferences: Bootstrap["preferences"]) {
-  const { checkIns, notifications } = preferences;
-  const lines = [];
-  if (!checkIns?.enabled) lines.push("Check-ins are off.");
-  else if (isTimeInQuietHours("22:00", "07:00", checkIns.timezone, date))
-    lines.push("Check-ins pause during quiet hours, 10 PM to 7 AM in " + checkIns.timezone + ".");
-  else
-    lines.push(
-      "Check-ins run about every " +
-        (checkIns.everyHours === 1 ? "hour." : checkIns.everyHours + " hours."),
-    );
-  if (
-    notifications?.quietStart &&
-    notifications.quietEnd &&
-    isTimeInQuietHours(
-      notifications.quietStart,
-      notifications.quietEnd,
-      notifications.timezone,
-      date,
-    )
-  )
-    lines.push("Notifications are quiet at this time.");
-  return lines.join(" ");
-}
-
-function TaskCard({
-  task,
-  bootstrap,
-  due = false,
-  onDone,
-  onCompleted,
-  onOpen,
-}: {
-  task: NativeTask;
-  bootstrap: Bootstrap;
-  due?: boolean;
-  onDone: (saved?: NativeTask) => Promise<void>;
-  /** Mark done saved: the task as it was and as the server now has it. */
-  onCompleted?: (before: NativeTask, saved: NativeTask) => void;
-  onOpen: (botId: string, messageId?: string) => void;
-}) {
-  const { busy, error, run, setError } = useAction();
-  const [form, setForm] = useState<"edit" | "reply" | "followUp" | null>(null);
-  const [more, setMore] = useState(false);
-  const [deleting, setDeleting] = useState<NativeTask | null>(null);
-  const assistant = bootstrap.bots.find((bot) => bot.id === task.botId);
-  const [followUp, setFollowUp] = useState("");
-  const localDate = new Date(followUp);
-  const validTime = !!followUp && localTime(localDate) === followUp;
-  const [editTitle, setEditTitle] = useState(task.title);
-  const [editNotes, setEditNotes] = useState(task.notes);
-  const [feedback, setFeedback] = useState("");
-
-  // Today refreshes while the form is open. Save against the version the person started editing.
-  const [editRevision, setEditRevision] = useState(task.revision);
-  const changedWhileEditing = !!form && editRevision !== task.revision;
-  const deliveryPending = task.delivery && task.delivery !== "accepted";
-
-  function openForm(next: typeof form) {
-    setError("");
-    setEditRevision(task.revision);
-    setForm(next);
-    setMore(false);
-  }
-
-  function update(patch: Omit<UpdateTaskInput, "revision">) {
-    if (changedWhileEditing) return;
-    void run(async () => {
-      let saved: NativeTask | undefined;
-      try {
-        const result = await request("PATCH /tasks/:id", {
-          params: { id: task.id },
-          body: { ...patch, revision: form ? editRevision : task.revision },
-        });
-        saved = result.task;
-        setForm(null);
-        setFeedback("");
-        if (patch.status === "done") onCompleted?.(task, saved);
-      } finally {
-        await onDone(saved);
-      }
-    });
-  }
-
-  function remove() {
-    if (!deleting || deleting.revision !== task.revision) return;
-    void run(async () => {
-      try {
-        await request("DELETE /tasks/:id", {
-          params: { id: task.id },
-          query: { revision: deleting.revision },
-        });
-      } finally {
-        setDeleting(null);
-        await onDone();
-      }
-    });
-  }
-
-  const needsReply = task.status === "needs_input" && !deliveryPending;
-  const done = task.status === "done";
-  const complete = (
-    <Button
-      className={task.status === "ready_for_review" && !deliveryPending ? "primary" : undefined}
-      disabled={busy}
-      onClick={() => update({ status: "done" })}
-    >
-      <Icon name="check" size={15} /> Mark done
-    </Button>
-  );
-
-  return (
-    <article
-      id={`today-task-${task.id}`}
-      aria-label={task.title}
-      tabIndex={-1}
-      className={`${TODAY_TRIAGE_CARD_CLASS} today-task-card mb-2.5 scroll-mt-4 status-${task.status}${due ? " border-l-4 border-l-attention" : ""}`}
-    >
-      <div className={TODAY_TRIAGE_TOP_CLASS}>
-        <span
-          className={`${TODAY_PILL_CLASS} status-${task.status}${task.status === "needs_input" ? " bg-[color-mix(in_srgb,var(--attention)_16%,transparent)] text-attention" : ""}`}
-        >
-          {deliveryPending
-            ? task.delivery === "failed"
-              ? "Delivery failed"
-              : "Delivery unconfirmed"
-            : TASK_STATUS_LABELS[task.status]}
-        </span>
-        <small>
-          {assistant?.name || task.botName || task.botId} · <When value={task.updatedAt} inline />
-          <br />
-          {taskAudience(assistant)}
-        </small>
-      </div>
-      {error && <FormMessage tone="error">{error}</FormMessage>}
-      {changedWhileEditing && (
-        <p role="alert">
-          This task changed. Copy your edits, then cancel to see the latest version.
-        </p>
-      )}
-      {form === "edit" ? (
-        <form
-          className="today-triage-controls grid gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!editTitle.trim() || changedWhileEditing) return;
-            update({ title: editTitle.trim(), notes: editNotes });
-          }}
-        >
-          <p className={TODAY_SUMMARY_TEXT_CLASS}>
-            Edits update the task only. Send new instructions in chat.
-          </p>
-          <Input
-            aria-label="Task title"
-            value={editTitle}
-            maxLength={200}
-            disabled={busy}
-            onChange={(event) => setEditTitle(event.target.value)}
-          />
-          <Input
-            aria-label="Task notes"
-            placeholder="Notes (optional)"
-            maxLength={10000}
-            value={editNotes}
-            disabled={busy}
-            onChange={(event) => setEditNotes(event.target.value)}
-          />
-          <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-            <Button
-              type="submit"
-              className="primary"
-              disabled={busy || changedWhileEditing || !editTitle.trim()}
-            >
-              Save
-            </Button>
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setEditTitle(task.title);
-                setEditNotes(task.notes);
-                openForm(null);
-              }}
-            >
-              Cancel
-            </Button>
-          </div>
-        </form>
-      ) : (
-        <>
-          <strong>{task.title}</strong>
-          {task.followUpAt && task.status !== "done" && (
-            <p
-              className={`m-0 flex flex-wrap items-center gap-1.5 text-sm font-medium ${due ? "text-attention" : "text-muted-text"}`}
-            >
-              <Icon name="today" size={15} />
-              {due ? "Follow-up due" : "Follow up"}{" "}
-              <When value={task.followUpAt} relative={false} inline />
-            </p>
-          )}
-          {task.summary && <p className={TODAY_SUMMARY_TEXT_CLASS}>{task.summary}</p>}
-          {task.notes && (
-            <p className={`${TODAY_SUMMARY_TEXT_CLASS} muted preserve-lines`}>{task.notes}</p>
-          )}
-          {form === "followUp" && (
-            <form
-              className="grid min-w-0 gap-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (validTime) update({ followUpAt: localDate.toISOString() });
-              }}
-            >
-              <label className="grid min-w-0 gap-1 text-sm">
-                Follow-up date and time (local)
-                <Input
-                  type="datetime-local"
-                  required
-                  disabled={busy}
-                  value={followUp}
-                  onChange={(event) => setFollowUp(event.target.value)}
-                />
-              </label>
-              {validTime && (
-                <p className={TODAY_SUMMARY_TEXT_CLASS}>
-                  Appears as due in Today <When value={localDate} relative={false} inline />.{" "}
-                  {followUpHint(localDate, bootstrap.preferences)} For an alert at a specific time,
-                  add a reminder.
-                </p>
-              )}
-              {followUp && !validTime && (
-                <FormMessage tone="error">Choose a valid time in your time zone.</FormMessage>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="submit"
-                  className="primary"
-                  disabled={busy || changedWhileEditing || !validTime}
-                >
-                  Save follow-up
-                </Button>
-                {task.followUpAt && (
-                  <Button
-                    disabled={busy || changedWhileEditing}
-                    onClick={() => update({ followUpAt: null })}
-                  >
-                    Clear follow-up
-                  </Button>
-                )}
-                <Button disabled={busy} onClick={() => openForm(null)}>
-                  Cancel
-                </Button>
-              </div>
-            </form>
-          )}
-          {form === "reply" && (
-            <div className="today-triage-controls grid gap-2">
-              <Input
-                aria-label="Your reply"
-                placeholder={
-                  task.status === "needs_input" ? "Reply to continue…" : "What needs changes?"
-                }
-                maxLength={4000}
-                value={feedback}
-                disabled={busy}
-                onChange={(event) => setFeedback(event.target.value)}
-              />
-              <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-                <Button
-                  className="primary"
-                  disabled={busy || changedWhileEditing || !feedback.trim()}
-                  onClick={() =>
-                    update({
-                      status: "working",
-                      feedback: feedback.trim(),
-                      notify: true,
-                    })
-                  }
-                >
-                  {task.status === "needs_input" ? "Send reply" : "Send back"}
-                </Button>
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    openForm(null);
-                    setFeedback("");
-                  }}
-                >
-                  Cancel
-                </Button>
-              </div>
-            </div>
-          )}
-          {!form && (
-            <>
-              {done && (
-                <p className={TODAY_SUMMARY_TEXT_CLASS}>
-                  Reopen only updates the task. Ask to resume also sends the current task and notes
-                  to {assistant?.name || task.botName || task.botId}.
-                </p>
-              )}
-              <div className="today-triage-buttons flex flex-wrap items-center gap-2">
-                {deliveryPending &&
-                  (task.deliverySender === bootstrap.user.id ? (
-                    <Button
-                      className="primary"
-                      disabled={busy}
-                      onClick={() => update({ retryDelivery: true })}
-                    >
-                      Retry delivery
-                    </Button>
-                  ) : (
-                    <span>Only the sender can retry delivery.</span>
-                  ))}
-                {done ? (
-                  <>
-                    <Button disabled={busy} onClick={() => update({ reopen: true })}>
-                      Reopen
-                    </Button>
-                    <Button disabled={busy} onClick={() => update({ resume: true })}>
-                      Ask to resume
-                    </Button>
-                  </>
-                ) : needsReply ? (
-                  <Button className="primary" disabled={busy} onClick={() => openForm("reply")}>
-                    Reply
-                  </Button>
-                ) : (
-                  !deliveryPending && complete
-                )}
-                {!done && !deliveryPending && (
-                  <Button
-                    disabled={busy}
-                    onClick={() => {
-                      const date = task.followUpAt ? new Date(task.followUpAt) : new Date();
-                      if (!task.followUpAt) date.setDate(date.getDate() + 1);
-                      setFollowUp(localTime(date));
-                      openForm("followUp");
-                    }}
-                  >
-                    <Icon name="today" size={15} />{" "}
-                    {needsReply || task.status === "ready_for_review"
-                      ? "Later"
-                      : task.followUpAt
-                        ? "Reschedule"
-                        : "Follow up"}
-                  </Button>
-                )}
-                <Button
-                  disabled={busy}
-                  aria-expanded={more}
-                  onClick={() => setMore((value) => !value)}
-                >
-                  More
-                </Button>
-              </div>
-              {more && (
-                <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
-                  {task.status === "ready_for_review" && !deliveryPending && (
-                    <Button disabled={busy} onClick={() => openForm("reply")}>
-                      Request changes
-                    </Button>
-                  )}
-                  <Button
-                    disabled={busy}
-                    onClick={() => onOpen(task.botId, task.sourceMessageId ?? undefined)}
-                  >
-                    Open chat
-                  </Button>
-                  {!done && !deliveryPending && (
-                    <Button
-                      disabled={busy}
-                      onClick={() => {
-                        setEditTitle(task.title);
-                        setEditNotes(task.notes);
-                        openForm("edit");
-                      }}
-                    >
-                      Edit task
-                    </Button>
-                  )}
-                  {(needsReply || deliveryPending) && !done && complete}
-                  <Button disabled={busy} className="text-danger" onClick={() => setDeleting(task)}>
-                    Delete task
-                  </Button>
-                </div>
-              )}
-              {deleting && (
-                <Dialog
-                  initialFocus="button"
-                  aria-label={`Delete ${deleting.title}?`}
-                  className="m-auto max-h-[90dvh] w-[min(420px,90vw)] overflow-auto rounded-2xl border border-line bg-raised p-5 text-ink backdrop:bg-black/50"
-                  onClose={() => setDeleting(null)}
-                  onCancel={(event) => {
-                    if (busy) event.preventDefault();
-                  }}
-                >
-                  <strong>Delete "{deleting.title}"?</strong>
-                  <p>This permanently removes the task for everyone who can see it.</p>
-                  {deleting.revision !== task.revision && (
-                    <p role="alert">
-                      This task changed. Keep it and review the latest version of "{task.title}"
-                      before deleting.
-                    </p>
-                  )}
-                  <div className="flex flex-wrap gap-2">
-                    <Button disabled={busy} onClick={() => setDeleting(null)}>
-                      Keep task
-                    </Button>
-                    <Button
-                      className="text-danger"
-                      disabled={busy || deleting.revision !== task.revision}
-                      onClick={remove}
-                    >
-                      Delete task
-                    </Button>
-                  </div>
-                </Dialog>
-              )}
-            </>
-          )}
-        </>
-      )}
-    </article>
-  );
-}
-
-function needsTaskDecision(task: NativeTask) {
-  return (
-    task.status === "ready_for_review" ||
-    task.status === "needs_input" ||
-    (task.delivery && task.delivery !== "accepted")
-  );
-}
-
-function useTaskAgenda(tasks: NativeTask[], checkedAt: string) {
-  const [lastDeadline, setLastDeadline] = useState(0);
-  const now = Math.max(lastDeadline, checkedAt ? Date.parse(checkedAt) : 0);
-  const due: NativeTask[] = [];
-  const needsDecision: NativeTask[] = [];
-  const remaining: NativeTask[] = [];
-  let nextDeadline = Infinity;
-
-  for (const task of tasks) {
-    const deadline = task.followUpAt ? Date.parse(task.followUpAt) : Infinity;
-    if (deadline <= now) due.push(task);
-    else {
-      if (deadline < nextDeadline) nextDeadline = deadline;
-      (needsTaskDecision(task) ? needsDecision : remaining).push(task);
-    }
-  }
-  due.sort((a, b) => Date.parse(a.followUpAt!) - Date.parse(b.followUpAt!));
-  // A deadline can pass between polls, or while an unchanged overview is cached.
-  useEffect(() => {
-    if (!Number.isFinite(nextDeadline)) return;
-    const delay = nextDeadline - now;
-    if (delay > 2_147_483_647) return; // A later poll will bring it within setTimeout's range.
-    const timeout = setTimeout(() => setLastDeadline(nextDeadline), delay);
-    return () => clearTimeout(timeout);
-  }, [nextDeadline, now]);
-  return { due, needsDecision, remaining };
-}
-
 function SummaryCount({
   count,
   label,
@@ -761,23 +287,6 @@ function SummaryCount({
       <span>{label}</span>
     </Button>
   );
-}
-
-// Read the same number of pages on refresh so edits on later pages stay current.
-async function taskPages(
-  status: "open" | "done",
-  first: TaskListResponse,
-  extraPages: number,
-  signal: AbortSignal,
-) {
-  const tasks = new Map(first.tasks.map((task) => [task.id, task]));
-  let nextOffset = first.nextOffset;
-  for (let i = 0; i < extraPages && nextOffset !== undefined; i++) {
-    const page = await request("GET /tasks", { query: { status, offset: nextOffset }, signal });
-    for (const task of page.tasks) tasks.set(task.id, task);
-    nextOffset = page.nextOffset;
-  }
-  return { tasks: [...tasks.values()], nextOffset };
 }
 
 export function TodayPanel({
@@ -825,7 +334,9 @@ export function TodayPanel({
   const [taskBotId, setTaskBotId] = useState(
     () => bootstrap.preferences.mainBotId || bootstrap.bots[0]?.id || "",
   );
-  const [creatingTask, setCreatingTask] = useState(false);
+  const createTask = useAction();
+  const creatingTask = createTask.busy;
+  const [waiting, setWaiting] = useState(false);
   const openAt = (botId: string, messageId?: string) => {
     if (messageId && onOpenMessage) onOpenMessage(botId, messageId);
     else onOpen(botId);
@@ -843,8 +354,11 @@ export function TodayPanel({
       return { ...snapshot, tasks: page.tasks, nextTaskOffset: page.nextOffset };
     },
     deps: [bootstrap.user.id, openPages],
-    pollMs: 30_000,
-    onData: () => setCheckedAt(new Date().toISOString()),
+    pollMs: waiting ? TODAY_RECHECK_MS : 30_000,
+    onData: (snapshot) => {
+      setCheckedAt(new Date().toISOString());
+      setWaiting(snapshot.items.some((item) => item.pending));
+    },
   });
   const { data: overview, loading } = today;
   const seen = useAction();
@@ -934,12 +448,6 @@ export function TodayPanel({
       (id) => !items.some((item) => item.botId === id && (item.error || item.pending)),
     ) || [];
   const reload = today.reload;
-  // Until none is pending: an answer that is still pending can come back unchanged, as a 304 that keeps this overview.
-  const waiting = !!overview?.items.some((item) => item.pending);
-  useEffect(() => {
-    if (!waiting) return;
-    return pollWhileVisible(() => void reload(), TODAY_RECHECK_MS);
-  }, [waiting, reload]);
 
   function refreshTasks(saved?: NativeTask) {
     // Keep the acknowledged revision usable even if the subsequent overview fails.
@@ -1013,30 +521,45 @@ export function TodayPanel({
     void reload();
   }
 
-  async function submitNewTask(event: React.FormEvent) {
+  const pendingTaskRequest = useRef<{ key: string; requestId: string } | null>(null);
+
+  function submitNewTask(event: React.FormEvent) {
     event.preventDefault();
     const target = assigned?.id;
-    if (!target || !taskTitle.trim() || creatingTask) return;
-    setCreatingTask(true);
-    setTriageError("");
-    try {
-      await request("POST /tasks", {
-        body: {
-          botId: target,
-          title: taskTitle.trim(),
-          ...(taskNotes.trim() ? { notes: taskNotes.trim() } : {}),
-          notify: true,
-        },
-      });
-      setTaskTitle("");
-      setTaskNotes("");
-      setAddingTask(false);
-      await today.reload();
-    } catch (err) {
-      setTriageError(err instanceof Error ? err.message : "Could not create task.");
-    } finally {
-      setCreatingTask(false);
+    const title = taskTitle.trim();
+    const notes = taskNotes.trim();
+    if (!target || !title || creatingTask) return;
+    const key = JSON.stringify([target, title, notes]);
+    if (pendingTaskRequest.current?.key !== key) {
+      pendingTaskRequest.current = { key, requestId: crypto.randomUUID() };
     }
+    const { requestId } = pendingTaskRequest.current;
+    void createTask.run(
+      async ({ current }) => {
+        setTriageError("");
+        await request("POST /tasks", {
+          body: {
+            requestId,
+            botId: target,
+            title,
+            ...(notes ? { notes } : {}),
+            notify: true,
+          },
+        });
+        if (!current()) return;
+        pendingTaskRequest.current = null;
+        setTaskTitle("");
+        setTaskNotes("");
+        setAddingTask(false);
+        await today.reload();
+      },
+      {
+        onError: (err) => {
+          setTriageError(err instanceof Error ? err.message : "Could not create task.");
+          return null;
+        },
+      },
+    );
   }
 
   const attentionRow = (item: TodayItem) => {
@@ -1044,12 +567,15 @@ export function TodayPanel({
     const clarify = copy.inlineClarify
       ? item.attention.find((req) => req.kind === "clarify")
       : undefined;
-    const isExpanded = clarify && expandedQuestion === `${item.botId}:${clarify.id}`;
+    const isExpanded = Boolean(clarify && expandedQuestion === `${item.botId}:${clarify.id}`);
+    const panelId = clarify ? `today-inline-${item.botId}-${clarify.id}` : undefined;
     return (
       <div key={item.botId} className="today-attention-entry">
         <button
           className={`${TODAY_ROW_CLASS} relative rounded-none px-0 py-4 hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--raised))] focus-visible:rounded-[10px] focus-visible:outline-offset-[-3px] phone:gap-3 phone:px-0`}
           type="button"
+          aria-expanded={clarify ? isExpanded : undefined}
+          aria-controls={panelId}
           onClick={() =>
             clarify
               ? setExpandedQuestion(isExpanded ? null : `${item.botId}:${clarify.id}`)
@@ -1075,7 +601,7 @@ export function TodayPanel({
           </span>
         </button>
         {isExpanded && clarify && (
-          <div className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
+          <div id={panelId} className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
             <AttentionCard
               request={clarify}
               botId={item.botId}
@@ -1292,13 +818,13 @@ export function TodayPanel({
                   {addingTask && (
                     <form
                       className="today-task-form mb-3 grid gap-2 rounded-[14px] border border-line bg-raised px-3.5 py-3"
-                      onSubmit={(event) => void submitNewTask(event)}
+                      onSubmit={submitNewTask}
                     >
                       <Input
                         aria-label="Task title"
                         placeholder="Task title"
                         value={taskTitle}
-                        maxLength={200}
+                        maxLength={TASK_LIMITS.titleMax}
                         onChange={(event) => setTaskTitle(event.target.value)}
                       />
                       <div className="today-task-form-row grid items-center gap-2 [grid-template-columns:minmax(120px,180px)_1fr] max-[720px]:grid-cols-1">
@@ -1316,7 +842,7 @@ export function TodayPanel({
                         <Input
                           aria-label="Task notes"
                           placeholder="Notes (optional)"
-                          maxLength={10000}
+                          maxLength={TASK_LIMITS.notesMax}
                           value={taskNotes}
                           onChange={(event) => setTaskNotes(event.target.value)}
                         />
@@ -1404,7 +930,7 @@ export function TodayPanel({
                       <When value={morningBrief.createdAt} inline />
                     </small>
                   </div>
-                  <div className="today-brief-body m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  <div className="today-brief-body m-0 text-sm leading-[1.55] [overflow-wrap:anywhere]">
                     <MessageMarkdown text={morningBrief.text} hideInteractive />
                   </div>
                 </article>
