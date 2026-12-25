@@ -251,8 +251,8 @@ public struct KnownAssistant: Equatable, Sendable, Codable, Identifiable, Hashab
 }
 
 /// Paths assistants never reach, even inside a granted folder. Each entry is a run of path
-/// components matched anywhere in a path, ignoring case, because APFS volumes are usually
-/// case-insensitive and `.SSH` opens `.ssh`.
+/// components matched anywhere in a path, under every spelling the file system accepts: APFS
+/// volumes are usually case-insensitive, so `.SSH` opens `.ssh`.
 public enum ProtectedPaths {
   public static let appSupportName = "dev.agentinterface.mac"
   public static let patterns: [[String]] = [
@@ -281,15 +281,25 @@ public enum ProtectedPaths {
 
   /// The protected pattern a path falls under, or nil. `components` are the absolute path's components.
   public static func match(_ components: [String]) -> [String]? {
-    let lowered = components.map { $0.lowercased() }
+    let names = components.map(folded)
     for pattern in patterns {
-      let target = pattern.map { $0.lowercased() }
-      guard target.count <= lowered.count else { continue }
-      for start in 0...(lowered.count - target.count) where Array(lowered[start..<start + target.count]) == target {
+      let target = pattern.map(folded)
+      guard target.count <= names.count else { continue }
+      for start in 0...(names.count - target.count) where Array(names[start..<start + target.count]) == target {
         return pattern
       }
     }
     return nil
+  }
+
+  /// One spelling for every name the file system may treat as the same. APFS compares names by
+  /// full Unicode case folding, where `ſ` is `s`, `ß` is `ss` and `ﬁ` is `fi`, which lowercasing
+  /// leaves alone. Mac OS Extended also skips characters that have no appearance.
+  static func folded(_ name: String) -> String {
+    var visible = String.UnicodeScalarView()
+    visible.append(contentsOf: name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint })
+    return String(visible).decomposedStringWithCompatibilityMapping.lowercased()
+      .replacingOccurrences(of: "ß", with: "ss")
   }
 }
 

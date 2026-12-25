@@ -104,6 +104,24 @@ final class FolderValidatorTests: XCTestCase {
     XCTAssertNil(ProtectedPaths.match(["a", ".config", "git", "credentials.example"]))
   }
 
+  /// Every character outside ASCII that case-insensitive APFS treats as one or more ASCII letters.
+  func testProtectedMatchFoldsNamesTheWayTheFileSystemDoes() {
+    for name in [".\u{17F}sh", ".\u{DF}h", ".\u{1E9E}H", ".\u{17F}\u{17F}H"] {
+      XCTAssertEqual(ProtectedPaths.match(["a", name, "id"]), [".ssh"], name)
+    }
+    XCTAssertEqual(ProtectedPaths.match(["a", ".\u{212A}ube", "config"]), [".kube"])
+    XCTAssertEqual(ProtectedPaths.match(["a", ".con\u{FB01}g", "gh", "hosts.yml"]), [".config", "gh"])
+    XCTAssertEqual(ProtectedPaths.match(["a", ".pgpa\u{DF}"]), [".pgpass"])
+    let ligatures = [("\u{FB00}", "ff"), ("\u{FB01}", "fi"), ("\u{FB02}", "fl"), ("\u{FB03}", "ffi"),
+      ("\u{FB04}", "ffl"), ("\u{FB05}", "st"), ("\u{FB06}", "st")]
+    for (ligature, letters) in ligatures { XCTAssertEqual(ProtectedPaths.folded(ligature), letters) }
+    // Mac OS Extended volumes skip these characters when they compare names.
+    for ignored in ["\u{200C}", "\u{200D}", "\u{200F}", "\u{202E}", "\u{206A}", "\u{FEFF}"] {
+      XCTAssertEqual(ProtectedPaths.match(["a", ".s\(ignored)sh"]), [".ssh"])
+    }
+    XCTAssertNil(ProtectedPaths.match(["a", ".s\u{301}sh"]), "an accented letter is another name")
+  }
+
   func testPolicyDocumentToleratesMissingKeysAndKeepsGrants() throws {
     let box = try Sandbox()
     let url = URL(fileURLWithPath: box.appData + "/policy.json")
