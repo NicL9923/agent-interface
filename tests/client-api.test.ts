@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { settleAccount } from "../src/app/account-epoch.js";
 import {
   api,
+  ApiError,
   cachedResponse,
   clearResponseCache,
   request,
@@ -143,6 +145,42 @@ describe("client request recovery", () => {
       code: "INVALID_RESPONSE",
     });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("propagates an already-aborted caller signal to fetch immediately", async () => {
+    const transport = stalledBody(),
+      caller = new AbortController(),
+      reason = new Error("Already cancelled");
+    caller.abort(reason);
+    await expect(api("/bootstrap", { signal: caller.signal })).rejects.toBe(reason);
+    expect(transport.signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("sets confirmRequired on ApiError only when the server returns a boolean", async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "Confirm first", confirmRequired: true }), {
+          status: 403,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "Denied", confirmRequired: "yes" }), {
+          status: 403,
+        }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    const confirmed = await api("/terminal/attach", { method: "POST", body: "{}" }).catch(
+      (error: unknown) => error,
+    );
+    expect(confirmed).toBeInstanceOf(ApiError);
+    expect(confirmed).toMatchObject({ status: 403, confirmRequired: true });
+    const plain = await api("/terminal/attach", { method: "POST", body: "{}" }).catch(
+      (error: unknown) => error,
+    );
+    expect(plain).toBeInstanceOf(ApiError);
+    expect((plain as ApiError).confirmRequired).toBeUndefined();
   });
 });
 
@@ -318,6 +356,21 @@ describe("conditional reads", () => {
     await api("/large");
     await api("/large");
     expect(validator(fetch, 69)).toBeNull();
+  });
+
+  it("clears the response cache and CSRF token when an account ends", async () => {
+    const fetch = server(
+      json({ messages: ["one"] }, 'W/"member-one"'),
+      json({ messages: ["two"] }),
+      json({ ok: true }),
+    );
+    setCsrf("member-one-csrf");
+    await api("/bots/ranch/conversation");
+    settleAccount({ signedOut: true });
+    await api("/bots/ranch/conversation");
+    expect(validator(fetch, 1)).toBeNull();
+    await api("/bots/ranch/conversation", { method: "POST", body: "{}" });
+    expect(new Headers(fetch.mock.calls[2][1].headers).get("X-CSRF-Token")).toBe("");
   });
 });
 
