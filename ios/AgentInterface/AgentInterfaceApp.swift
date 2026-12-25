@@ -76,7 +76,7 @@ import UserNotifications
         // the new one starts from its own state.
         .onChange(of: store.scope) { old, new in
           BiometricGate.shared.lock()
-          CriticalAlarmManager.shared.cancelAll()
+          CriticalAlarmManager.shared.handleScopeChange(from: old, to: new)
           DraggableManagedFile.cleanupTemporaryFiles(maxAge: 0)
           if new == nil {
             RoutineSnapshotStore.write(nil)

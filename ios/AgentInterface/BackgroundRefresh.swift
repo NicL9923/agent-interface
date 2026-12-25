@@ -31,6 +31,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
   static var senderAvatars: SenderAvatars? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? SenderAvatars(root: NotificationSenders.root) : nil
   static var prefetchRoot: URL? = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil ? NotificationPrefetchStore.root : nil
   static var watchBridge: WatchBridge = .shared
+  static var alarmManager: CriticalAlarmManager = .shared
   /// Whether a paired Apple Watch may run the app, which a background read keeps current too. Before
   /// the session finishes activating nothing is known, so it counts as yes.
   static var watchMayListen: @MainActor () -> Bool = {
@@ -41,7 +42,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
   }
   /// Whether Critical Alarms escalate waiting assistants for the saved account, which a background read does.
   static var alarmsOn: @MainActor () -> Bool = {
-    CriticalAlarmManager.shared.isEnabled(for: UserDefaults.standard.string(forKey: DeviceDefaults.signedInScope))
+    alarmManager.isEnabled(for: UserDefaults.standard.string(forKey: DeviceDefaults.signedInScope))
   }
   /// Whether a read while the app is closed serves anyone: a widget on screen, a Watch, or Critical
   /// Alarms. Without any of them the refresh task is not asked for and a widget push is not read, so
@@ -71,7 +72,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     RoutineSnapshotStore.write(nil)
     watchBridge.sync(nil)
     QuickActions.sync(nil)
-    CriticalAlarmManager.shared.cancelAll()
+    alarmManager.cancelAll()
     BiometricGate.shared.lock()
     spotlight?.sync(nil)
     senderAvatars?.sync(account: nil, bots: [])
@@ -114,7 +115,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
     // The roster is at least this old. A snapshot written since, such as by the app opening meanwhile,
     // is newer and stays.
     let started = now()
-    let startEpoch = CriticalAlarmManager.shared.currentEpoch
+    let startEpoch = alarmManager.currentEpoch
     do {
       let bootstrap: Bootstrap = try await api.get("/bootstrap?roster=lean")
       guard !Task.isCancelled else { return false }
@@ -157,11 +158,32 @@ struct WidgetLiveMetadata: Equatable, Sendable {
       )
       if WidgetSnapshotStore.write(snapshot, to: snapshotURL) { InstalledWidgets.reloadTimelines() }
       watchBridge.sync(snapshot)
-      await CriticalAlarmManager.shared.escalateWaitingBatch(
+      await alarmManager.escalateWaitingBatch(
         snapshot.assistants,
         scope: snapshot.scope,
         expectedEpoch: startEpoch
       )
+      if alarmManager.isEnabled(for: scope),
+        bootstrap[capability: .routines]?.supported == true
+      {
+        do {
+          let routines: [Routine] = try await api.get("/routines")
+          guard !Task.isCancelled,
+            let current = client(), current.baseURL == api.baseURL, current.token == token
+          else { return true }
+          await alarmManager.reconcile(
+            routines: routines,
+            scope: scope,
+            now: started,
+            expectedEpoch: startEpoch
+          )
+        } catch let apiError as APIError where apiError.isSessionExpired {
+          handleColdSessionExpiry(apiError, client: api, token: token)
+          return false
+        } catch {
+          // Best effort: keep already-scheduled alarms when `/routines` is transiently unreachable.
+        }
+      }
       return true
     } catch {
       if let apiError = error as? APIError, apiError.isSessionExpired {

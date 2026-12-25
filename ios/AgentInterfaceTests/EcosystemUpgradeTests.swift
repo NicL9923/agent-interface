@@ -1573,6 +1573,126 @@ import os
     XCTAssertEqual(backend.liveIds.count, 1, "Re-enabling routine must reschedule the same occurrence")
   }
 
+  func testCriticalAlarmsPersistDedupAcrossRelaunchAndKeepSeparateFailureAndNextRunAlarms() async throws {
+    let defaults = isolatedDefaults()
+    let backend = FakeAlarmBackend()
+    backend.authState = .authorized
+    backend.nextAuthResult = .authorized
+    let manager1 = CriticalAlarmManager(backend: backend, defaults: defaults)
+    _ = await manager1.setEnabled(true, for: "scope-1")
+    manager1.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
+    manager1.setBotWaitingEnabled(true, botId: "kitchen", for: "scope-1")
+
+    // 1. A failed routine with a future nextRunAt schedules BOTH a failure alarm and a next-run alarm.
+    let future = Date().addingTimeInterval(600)
+    var failedRoutine = Routine.empty(botId: "kitchen").with(id: "rt-1", name: "Nightly backup")
+    failedRoutine.enabled = true
+    failedRoutine.lastStatus = "failed"
+    failedRoutine.lastRunAt = "2026-12-24T23:00:00Z"
+    failedRoutine.nextRunAt = ServerDate.string(future)
+    await manager1.reconcile(routines: [failedRoutine], scope: "scope-1")
+    XCTAssertEqual(backend.scheduled.count, 2, "Failed routine with future nextRunAt must schedule failure and next-run alarms")
+    XCTAssertEqual(backend.scheduled.filter { $0.fireDate == nil }.count, 1)
+    XCTAssertEqual(backend.scheduled.filter { $0.fireDate != nil }.count, 1)
+
+    // 2. Relaunching a second manager on the same defaults must not re-ring the same failed routine or waiting assistant.
+    let waiting = WidgetSnapshot.Assistant(
+      id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Approve",
+      lastMessageAt: nil, color: nil, pinned: true, approvalId: "cf-1"
+    )
+    await manager1.escalateWaitingBatch([waiting], scope: "scope-1")
+    let scheduledAfterFirstLaunch = backend.scheduled.count
+    let waitingId = try XCTUnwrap(backend.scheduled.last?.id)
+
+    let manager2 = CriticalAlarmManager(backend: backend, defaults: defaults)
+    await manager2.reconcile(routines: [failedRoutine], scope: "scope-1")
+    await manager2.escalateWaitingBatch([waiting], scope: "scope-1")
+    XCTAssertEqual(backend.scheduled.count, scheduledAfterFirstLaunch, "Relaunch must not re-ring already escalated events")
+
+    // 3. When the waiting assistant stops needing attention, its waiting alarm ID is cancelled.
+    let idle = WidgetSnapshot.Assistant(
+      id: "kitchen", name: "Kitchen", activity: "idle", lastMessage: "Done",
+      lastMessageAt: nil, color: nil, pinned: true, approvalId: nil
+    )
+    await manager2.escalateWaitingBatch([idle], scope: "scope-1")
+    XCTAssertTrue(backend.cancelled.contains(waitingId), "Resolved waiting assistant must cancel its alarm")
+    XCTAssertFalse(backend.liveIds.contains(waitingId))
+
+    // 4. A nil-to-scope launch change keeps scheduled alarms intact; switching away cancels them.
+    let liveBeforeLaunch = backend.liveIds
+    XCTAssertEqual(liveBeforeLaunch.count, 2)
+    manager2.handleScopeChange(from: nil, to: "scope-1")
+    XCTAssertEqual(backend.liveIds, liveBeforeLaunch, "Initial nil-to-scope transition must not cancel scheduled alarms")
+    manager2.handleScopeChange(from: "scope-1", to: "scope-2")
+    XCTAssertTrue(backend.liveIds.isEmpty, "Account switch must cancel prior account's alarms")
+
+    // 5. Legacy persisted `routine:<id>` entry is cancelled on the first reconcile after updating.
+    let legacyDefaults = isolatedDefaults()
+    let legacyBackend = FakeAlarmBackend()
+    legacyBackend.authState = .authorized
+    legacyBackend.nextAuthResult = .authorized
+    let legacyId = UUID()
+    legacyBackend.liveIds.insert(legacyId)
+    let legacyOwned = try JSONSerialization.data(withJSONObject: [
+      "routine:rt-1": ["scope": "scope-1", "id": legacyId.uuidString],
+    ])
+    legacyDefaults.set(legacyOwned, forKey: "native.criticalAlarms.owned")
+    let migrated = CriticalAlarmManager(backend: legacyBackend, defaults: legacyDefaults)
+    _ = await migrated.setEnabled(true, for: "scope-1")
+    migrated.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
+    var healthyRoutine = Routine.empty(botId: "kitchen").with(id: "rt-1", name: "Daily check")
+    healthyRoutine.enabled = true
+    healthyRoutine.nextRunAt = ServerDate.string(future)
+    await migrated.reconcile(routines: [healthyRoutine], scope: "scope-1")
+    XCTAssertTrue(legacyBackend.cancelled.contains(legacyId), "Legacy routine:<id> entry must be cancelled on first reconcile")
+    XCTAssertEqual(legacyBackend.liveIds.count, 1)
+
+    // 6. BackgroundRefresh reconciles routines and schedules next-run alarms when alarms are enabled.
+    let bgDefaults = isolatedDefaults()
+    let bgBackend = FakeAlarmBackend()
+    bgBackend.authState = .authorized
+    bgBackend.nextAuthResult = .authorized
+    let bgManager = CriticalAlarmManager(backend: bgBackend, defaults: bgDefaults)
+    let routineJSON = String(decoding: try JSONEncoder().encode([healthyRoutine]), as: UTF8.self)
+    let bgServer = FakeServer { request in
+      if request.url?.path == "/api/routines" {
+        return .init(body: routineJSON)
+      }
+      return .init(body: """
+        {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
+         "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
+         "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"}],
+         "capabilities":{"routines":{"supported":true}},"connection":{"connected":true}}
+        """)
+    }
+    defer { FakeExchange.remove(host: bgServer.origin.host!) }
+    let bgClient = bgServer.api(token: "bg-tok")
+    let bgScope = AppStore.scope(server: bgClient.baseURL, userId: "one")
+    _ = await bgManager.setEnabled(true, for: bgScope)
+    bgManager.setRoutineEnabled(true, routineId: "rt-1", for: bgScope)
+    let bgSnapURL = temporaryDirectory().appendingPathComponent("bg-alarms.json")
+    let prevClient = BackgroundRefresh.client
+    let prevSnapURL = BackgroundRefresh.snapshotURL
+    let prevWatch = BackgroundRefresh.watchBridge
+    let prevAlarm = BackgroundRefresh.alarmManager
+    BackgroundRefresh.client = { bgClient }
+    BackgroundRefresh.snapshotURL = bgSnapURL
+    BackgroundRefresh.watchBridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    BackgroundRefresh.alarmManager = bgManager
+    defer {
+      BackgroundRefresh.client = prevClient
+      BackgroundRefresh.snapshotURL = prevSnapURL
+      BackgroundRefresh.watchBridge = prevWatch
+      BackgroundRefresh.alarmManager = prevAlarm
+    }
+    let ok = await BackgroundRefresh.refreshWidgets()
+    XCTAssertTrue(ok)
+    XCTAssertTrue(bgServer.requests.contains { $0.url?.path == "/api/routines" })
+    XCTAssertEqual(bgBackend.scheduled.count, 1)
+    XCTAssertEqual(bgBackend.scheduled.first?.routineId, "rt-1")
+    XCTAssertNotNil(bgBackend.scheduled.first?.fireDate)
+  }
+
   private final class DeferredSpotlight: SpotlightIndexing, @unchecked Sendable {
     private let lock = NSLock()
     var events: [String] = []
