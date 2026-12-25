@@ -245,7 +245,7 @@ export function FindBar({
       {remoteForQuery?.failed ? (
         <button
           type="button"
-          className="h-7 min-h-0 shrink-0 rounded-lg px-2 text-xs"
+          className="inline-flex h-7 min-h-0 shrink-0 items-center rounded-lg px-2 py-0 text-xs"
           aria-label="Retry searching older messages"
           disabled={remoteForQuery.loading}
           onClick={() =>
@@ -262,7 +262,7 @@ export function FindBar({
         remoteForQuery?.cursor && (
           <button
             type="button"
-            className="h-7 min-h-0 shrink-0 rounded-lg px-2 text-xs"
+            className="inline-flex h-7 min-h-0 shrink-0 items-center rounded-lg px-2 py-0 text-xs"
             aria-label="Load older matches"
             disabled={remoteForQuery.loading}
             onClick={() => void fetchPage(remoteForQuery.query, ++latest.current, remoteForQuery)}
