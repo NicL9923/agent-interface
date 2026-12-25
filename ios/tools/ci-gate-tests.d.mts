@@ -7,13 +7,11 @@ export interface GateCheckOutcome {
   gateFailures: string[];
   missingGateClasses: string[];
   otherFailures: string[];
-  warning: boolean;
 }
 
 export declare function evaluateGateResults(
   payload: unknown,
   requiredClasses: readonly string[],
-  options?: { testExitFailed?: boolean },
 ): GateCheckOutcome;
 
 export declare function readResultBundle(
@@ -25,7 +23,6 @@ export declare function runGateCheck(
   bundlePath: string,
   options?: {
     directory?: string;
-    testExitFailed?: boolean;
     execFileSyncImpl?: (...args: unknown[]) => string;
     writeStdout?: (text: string) => void;
     writeStderr?: (text: string) => void;

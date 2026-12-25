@@ -512,7 +512,8 @@ export const Avatar = memo(function Avatar({
         const plan: MotionPlan = { ...cue.plan, tempo: vibeTempo(cue.plan.tempo, vibe) };
         const t = Math.max(0, now / 1000 - cue.since);
         const boopAge = clock.boopAt !== null ? (now - clock.boopAt) / 1000 : undefined;
-        const booping = boopAge !== undefined && boopAge >= 0 && boopAge < BOOP_DURATION;
+        // A frame can be stamped just before the tap that asked for it, so a negative age still counts.
+        const booping = boopAge !== undefined && boopAge < BOOP_DURATION;
         const nextBoopAt = booping ? clock.boopAt : null;
 
         if (avatar.mode === "wisp") {

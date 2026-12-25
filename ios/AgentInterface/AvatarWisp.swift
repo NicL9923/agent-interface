@@ -15,14 +15,15 @@ extension AvatarMotion {
   }
 
   /// Modulates a computed pose according to the avatar's motion vibe. `still` freezes at restingPose;
-  /// `lively` (or nil) returns the pose unchanged. Full face tumbles (`pitch`) and blinks stay crisp.
+  /// `lively` (or nil) returns the pose unchanged. Full turns (`sweep` and `pitch`) and blinks stay crisp,
+  /// because a scaled turn would end facing away.
   static func applyVibePose(_ pose: Pose, vibe: AvatarVibe?) -> Pose {
     let cfg = AvatarStyle.vibeConfig(vibe)
     if cfg.still { return restingPose }
     let a = cfg.amplitude
     if a == 1 { return pose }
     var next = pose
-    next.yaw = pose.yaw * a
+    next.yaw = pose.sweep + (pose.yaw - pose.sweep) * a
     next.lift = pose.lift * a
     next.shiftX = pose.shiftX * a
     next.roll = pose.roll * a

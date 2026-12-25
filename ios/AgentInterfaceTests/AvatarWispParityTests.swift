@@ -34,6 +34,8 @@ final class AvatarWispParityTests: XCTestCase {
       var config: VibeConfigSample
       var tempo: Double
       var pose: [String: Double]
+      /// The same vibe partway through a spin.
+      var spin: [String: Double]
     }
     struct BoopScaleSample: Decodable {
       var scaleX: Double
@@ -292,6 +294,9 @@ final class AvatarWispParityTests: XCTestCase {
     let all = try samples()
     XCTAssertEqual(all.vibes.count, AvatarVibe.all.count)
     let basePose = AvatarMotion.pose(.working, 1.25, reduce: false)
+    let spinPose = AvatarMotion.pose(
+      .working, 1.7, reduce: false,
+      plan: AvatarMotion.Plan(gesture: AvatarMotion.Gesture(kind: .spin, side: 1, start: 1)))
     for sample in all.vibes {
       let vibe = AvatarVibe(rawValue: sample.vibe)
       let cfg = AvatarStyle.vibeConfig(vibe)
@@ -306,6 +311,13 @@ final class AvatarWispParityTests: XCTestCase {
       for (key, value) in sample.pose {
         XCTAssertEqual(
           actualPose[key] ?? .nan, value, accuracy: Self.accuracy, "\(sample.vibe) pose.\(key)"
+        )
+      }
+      let actualSpin = poseFields(AvatarMotion.applyVibePose(spinPose, vibe: vibe))
+      XCTAssertEqual(Set(actualSpin.keys), Set(sample.spin.keys), "\(sample.vibe) spin fields")
+      for (key, value) in sample.spin {
+        XCTAssertEqual(
+          actualSpin[key] ?? .nan, value, accuracy: Self.accuracy, "\(sample.vibe) spin.\(key)"
         )
       }
     }

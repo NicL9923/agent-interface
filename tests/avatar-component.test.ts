@@ -898,6 +898,21 @@ describe("interactive tap-to-boop", () => {
     expect(frames.size).toBe(0);
   });
 
+  it("plays the boop when the next frame is stamped just before the tap", async () => {
+    await render("failed", shaped("blob"), { interactive: true });
+    await advance(1);
+    const transform = () =>
+      container.querySelector(".avatar-body")!.parentElement!.getAttribute("transform");
+    const settled = transform();
+    now += 5;
+    await act(async () => container.querySelector<HTMLElement>(".avatar-wrap")!.click());
+    now -= 5 + 1000 / 60;
+    await advance(1 / 60);
+    now += 5;
+    await advance(0.1);
+    expect(transform()).not.toBe(settled);
+  });
+
   it("renders as a plain image and skips boop motion when reduced motion, still vibe, or portrait disables interaction", async () => {
     // Portrait bots never expose a do-nothing boop button.
     await render(

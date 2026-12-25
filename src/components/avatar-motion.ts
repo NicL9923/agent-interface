@@ -726,7 +726,8 @@ export function vibeTempo(tempo: number, vibe?: AvatarVibe): number {
 
 /**
  * Modulates a computed pose according to the avatar's motion vibe. `still` freezes at restingPose;
- * `lively` (or undefined) returns the pose unchanged. Full face tumbles (`pitch`) and blinks stay crisp.
+ * `lively` (or undefined) returns the pose unchanged. Full turns (`sweep` and `pitch`) and blinks stay crisp, because a
+ * scaled turn would end facing away.
  */
 export function applyVibePose(pose: Pose, vibe?: AvatarVibe): Pose {
   const cfg = vibeConfig(vibe);
@@ -735,7 +736,7 @@ export function applyVibePose(pose: Pose, vibe?: AvatarVibe): Pose {
   if (a === 1) return pose;
   return {
     ...pose,
-    yaw: pose.yaw * a,
+    yaw: pose.sweep + (pose.yaw - pose.sweep) * a,
     lift: pose.lift * a,
     shiftX: pose.shiftX * a,
     roll: pose.roll * a,
