@@ -465,6 +465,6 @@ export function browserEgressChromeArgs(proxyPort: number): string[] {
     // subtracts those implicit rules so they reach the proxy (and its policy) too.
     "--proxy-bypass-list=<-loopback>",
     // WebRTC would otherwise send UDP straight from the host, around the proxy.
-    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
   ];
 }
