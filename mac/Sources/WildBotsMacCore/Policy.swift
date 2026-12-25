@@ -394,6 +394,8 @@ public enum FolderValidator {
   }
 }
 
+/// The names between slashes, split where the file system splits them. A combining mark after a
+/// slash joins it in one `Character`, so splitting the string itself would miss that slash.
 func pathComponents(_ path: String) -> [String] {
-  path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+  path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: true).map { String($0) }
 }

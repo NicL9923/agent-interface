@@ -68,6 +68,12 @@ final class SafeFilesTests: XCTestCase {
     XCTAssertEqual(box.read(box.granted + "/project/.ssh/id"), "key")
   }
 
+  func testALinkBeforeANameThatStartsWithAMarkIsRefused() throws {
+    box.write(box.outside + "/\u{301}secret.txt", "secret")
+    try FileManager.default.createSymbolicLink(atPath: box.granted + "/link", withDestinationPath: box.outside)
+    assertActionError(.outsideFolders, containing: "symbolic link") { try read("link/\u{301}secret.txt") }
+  }
+
   /// With overlapping folders an assistant that can write the outer one can swap a folder above
   /// the inner one for a link. Neither the handle granted earlier nor a rebuilt one may follow it.
   func testAFolderAboveAGrantedFolderSwappedForALinkIsRefused() throws {

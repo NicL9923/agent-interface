@@ -122,6 +122,15 @@ final class FolderValidatorTests: XCTestCase {
     XCTAssertNil(ProtectedPaths.match(["a", ".s\u{301}sh"]), "an accented letter is another name")
   }
 
+  /// A mark after a slash joins it in one Swift `Character`, but the file system still sees a slash.
+  func testPathComponentsSplitAtEverySlash() {
+    XCTAssertEqual(pathComponents("/a//b/"), ["a", "b"])
+    for mark in ["\u{301}", "\u{200D}", "\u{FE0F}"] {
+      XCTAssertEqual(pathComponents("/a/\(mark)b/c").map { Array($0.utf8) }, ["a", "\(mark)b", "c"].map { Array($0.utf8) })
+    }
+    XCTAssertEqual(ProtectedPaths.match(pathComponents("/a/.ssh/\u{301}x")), [".ssh"])
+  }
+
   func testPolicyDocumentToleratesMissingKeysAndKeepsGrants() throws {
     let box = try Sandbox()
     let url = URL(fileURLWithPath: box.appData + "/policy.json")
