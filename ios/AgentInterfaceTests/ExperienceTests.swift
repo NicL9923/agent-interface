@@ -76,6 +76,47 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(edits.saved, other)
   }
 
+  func testReappearingReplyCardPreservesEditingFailedAndPendingState() throws {
+    // Initial load cancelled before completion: full reload on return.
+    var loading = ReplyCardEdits()
+    XCTAssertEqual(loading.reappeared(), .full)
+
+    // Clean ready card refreshes quietly and applies server updates only while untouched.
+    var clean = ReplyCardEdits()
+    clean.status = .ready
+    clean.saved = ReplyCardState(checkedIds: ["milk"])
+    clean.draft = clean.saved
+    XCTAssertEqual(clean.reappeared(), .quiet)
+    let fresher = ReplyCardState(checkedIds: ["milk", "bread"])
+    clean.applyQuietLoad(fresher)
+    XCTAssertEqual(clean.saved, fresher)
+    XCTAssertEqual(clean.draft, fresher)
+
+    // Active note edit is preserved across scroll recycling and ignores late quiet responses.
+    var editing = clean
+    editing.editing = "stop1"
+    editing.draft.notes["stop1"] = "Bring boots"
+    XCTAssertEqual(editing.reappeared(), .none)
+    editing.applyQuietLoad(ReplyCardState())
+    XCTAssertEqual(editing.draft.notes["stop1"], "Bring boots")
+    XCTAssertEqual(editing.editing, "stop1")
+
+    // Failed save keeps its draft, pendingSave and Retry affordance.
+    var failed = ReplyCardEdits()
+    failed.status = .ready
+    let pending = ReplyCardState(checkedIds: ["hay"])
+    let writer = try XCTUnwrap(failed.enqueue(pending))
+    XCTAssertEqual(failed.reappeared(), .none, "In-flight save does not reload")
+    _ = failed.take(writer, sameAccount: true)
+    failed.finish(writer, nil, sameAccount: true)
+    XCTAssertEqual(failed.status, .failed)
+    XCTAssertEqual(failed.pendingSave, pending)
+    XCTAssertEqual(failed.reappeared(), .none)
+    failed.applyQuietLoad(ReplyCardState())
+    XCTAssertEqual(failed.draft, pending)
+    XCTAssertEqual(failed.pendingSave, pending)
+  }
+
   /// The cases of tests/web-guards-ui.test.ts and tests/experience-ui.test.ts: what the drivers send is
   /// the questions joined, and Today names the request by what is asked.
   func testHomeSaysWhyAnAssistantStopped() throws {
