@@ -55,7 +55,7 @@ import {
   listMissedMessages,
   type DynamicContextSnapshot,
 } from "./session-context.js";
-import type { HarnessSessionCoordinator } from "./session-coordinator.js";
+import type { HarnessSessionCoordinator, OpenSessionMetadata } from "./session-coordinator.js";
 import {
   createTurnWatchdog,
   DEFAULT_TURN_IDLE_TIMEOUT_MS,
@@ -1077,6 +1077,44 @@ export function createTurnEngine({
     await retired;
   }
 
+  async function prepareSession(
+    bot: ManagedBotRecord,
+    target: LaunchTarget,
+    options: {
+      cwd: string;
+      mayAct: boolean;
+      scheduled: boolean;
+      ownerOnly: boolean;
+      turnOrigin?: MessageOrigin;
+      prompt?: Parameters<PromptBuilder["promptPartsFor"]>[1];
+    },
+  ) {
+    const preparedMcpServers = target.driver.capabilities.supportsMcp
+      ? await prepareMcpServersFor(bot, { mayAct: options.mayAct })
+      : undefined;
+    const promptParts = promptBuilder.promptPartsFor(bot, options.prompt);
+    const spec = launchPolicy.buildSessionSpec({
+      bot,
+      target,
+      cwd: options.cwd,
+      systemPrompt: promptParts.fullPrompt,
+      mcpServers: preparedMcpServers,
+    });
+    const metadata: OpenSessionMetadata = {
+      fingerprintPrompt: promptParts.basePrompt,
+      dynamicHashes: {
+        memoryHash: promptParts.dynamic.memoryHash,
+        tasksHash: promptParts.dynamic.tasksHash,
+      },
+      ...(options.turnOrigin !== undefined ? { turnOrigin: options.turnOrigin } : {}),
+      scheduled: options.scheduled,
+      mayAct: options.mayAct,
+      ownerOnly: options.ownerOnly,
+      credentialRevision: target.credentialRevision,
+    };
+    return { spec, metadata, promptParts };
+  }
+
   async function prepareTurn(turn: ActiveTurn, override?: LaunchTarget) {
     const { bot, runId } = turn;
     try {
@@ -1094,37 +1132,22 @@ export function createTurnEngine({
         runId,
       );
       const mayAct = !isBotHandoff || ACTING_HANDOFF_RE.test(turn.item.requestId);
-      const preparedMcpServers = target.driver.capabilities.supportsMcp
-        ? await prepareMcpServersFor(bot, { mayAct })
-        : undefined;
-      if (isClosed() || active(bot.id) !== turn || turn.stopping) return;
-      const promptParts = promptBuilder.promptPartsFor(bot, {
-        topic: isBotHandoff ? "" : turn.item.text,
+      const { spec, metadata, promptParts } = await prepareSession(bot, target, {
+        cwd,
+        mayAct,
+        scheduled: isBotHandoff,
+        ownerOnly: true,
+        turnOrigin: turn.handoffOrigin,
+        prompt: { topic: isBotHandoff ? "" : turn.item.text },
       });
+      if (isClosed() || active(bot.id) !== turn || turn.stopping) return;
       const session = await coordinator.open(
         bot.id,
         turn,
         target.driver,
-        launchPolicy.buildSessionSpec({
-          bot,
-          target,
-          cwd,
-          systemPrompt: promptParts.fullPrompt,
-          mcpServers: preparedMcpServers,
-        }),
+        spec,
         listenFor(bot.id),
-        {
-          fingerprintPrompt: promptParts.basePrompt,
-          dynamicHashes: {
-            memoryHash: promptParts.dynamic.memoryHash,
-            tasksHash: promptParts.dynamic.tasksHash,
-          },
-          turnOrigin: turn.handoffOrigin,
-          scheduled: isBotHandoff,
-          mayAct,
-          ownerOnly: true,
-          credentialRevision: target.credentialRevision,
-        },
+        metadata,
       );
       if (!session || isClosed() || active(bot.id) !== turn || turn.stopping) return;
       const liveInfo = coordinator.liveInfo(bot.id);
@@ -1522,35 +1545,22 @@ export function createTurnEngine({
     groupCoordinator.reserve(slotKey, turn);
     let retireOnExit = false;
     try {
-      const preparedMcpServers = target.driver.capabilities.supportsMcp
-        ? await prepareMcpServersFor(bot, { mayAct })
-        : undefined;
-      const promptParts = promptBuilder.promptPartsFor(bot, { includeProgress: false });
+      const { spec, metadata, promptParts } = await prepareSession(bot, target, {
+        cwd,
+        mayAct,
+        scheduled: true,
+        ownerOnly: false,
+        prompt: { includeProgress: false },
+      });
       const session = await groupCoordinator.open(
         slotKey,
         turn,
         target.driver,
-        launchPolicy.buildSessionSpec({
-          bot,
-          target,
-          cwd,
-          systemPrompt: promptParts.fullPrompt,
-          mcpServers: preparedMcpServers,
-        }),
+        spec,
         (current, event) => {
           current?.onEvent?.(event);
         },
-        {
-          fingerprintPrompt: promptParts.basePrompt,
-          dynamicHashes: {
-            memoryHash: promptParts.dynamic.memoryHash,
-            tasksHash: promptParts.dynamic.tasksHash,
-          },
-          scheduled: true,
-          mayAct,
-          ownerOnly: false,
-          credentialRevision: target.credentialRevision,
-        },
+        metadata,
       );
       if (!session) throw new Error("Group harness session closed before starting the turn.");
       if (signal.aborted) {
@@ -1704,34 +1714,14 @@ export function createTurnEngine({
         try {
           const target = launchPolicy.resolvePrimary(bot);
           const cwd = await workspaceFiles.cwdFor(bot);
-          const preparedMcpServers = target.driver.capabilities.supportsMcp
-            ? await prepareMcpServersFor(bot, { mayAct: true })
-            : undefined;
+          const { spec, metadata } = await prepareSession(bot, target, {
+            cwd,
+            mayAct: true,
+            scheduled: false,
+            ownerOnly: true,
+          });
           if (isClosed() || isDeleting(botId) || active(botId)) return;
-          const promptParts = promptBuilder.promptPartsFor(bot);
-          await coordinator.warm(
-            botId,
-            target.driver,
-            launchPolicy.buildSessionSpec({
-              bot,
-              target,
-              cwd,
-              systemPrompt: promptParts.fullPrompt,
-              mcpServers: preparedMcpServers,
-            }),
-            listenFor(bot.id),
-            {
-              fingerprintPrompt: promptParts.basePrompt,
-              dynamicHashes: {
-                memoryHash: promptParts.dynamic.memoryHash,
-                tasksHash: promptParts.dynamic.tasksHash,
-              },
-              scheduled: false,
-              mayAct: true,
-              ownerOnly: true,
-              credentialRevision: target.credentialRevision,
-            },
-          );
+          await coordinator.warm(botId, target.driver, spec, listenFor(bot.id), metadata);
         } catch (error) {
           logStage(
             "warn",

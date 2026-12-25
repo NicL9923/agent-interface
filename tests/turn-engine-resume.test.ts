@@ -124,3 +124,36 @@ describe("a failed start that falls back to another model", () => {
     ]);
   });
 });
+
+describe("warm session reuse", () => {
+  it.each([
+    ["personal", false],
+    ["shared", true],
+  ])("reuses a warmed session on the first message for a %s assistant", async (_label, shared) => {
+    const fixture = await turnFixture();
+    const bot = await fixture.runtime.saveBot({
+      name: shared ? "SharedWarm" : "PersonalWarm",
+      instructions: "Help out.",
+      model: "model-1",
+      harness: "codex",
+      shared,
+      ownerId: "sam",
+      credentialId: "codex-sub",
+    });
+
+    await fixture.runtime.warmSession(bot.id);
+    expect(fixture.driver.opened).toHaveLength(1);
+
+    await fixture.submit("warm-turn-1", "Hello after warm", bot.id);
+    const session = await fixture.driver.session(0, 1);
+    expect(fixture.driver.opened).toHaveLength(1);
+    session.complete("Warm reply.");
+
+    await eventually(() =>
+      expect(
+        fixture.store.transcripts.listPage(bot.id, { limit: 10 }).messages.map((m) => m.text),
+      ).toContain("Warm reply."),
+    );
+    expect(fixture.driver.opened).toHaveLength(1);
+  });
+});
