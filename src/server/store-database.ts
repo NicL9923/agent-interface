@@ -69,7 +69,6 @@ const additions = `
   CREATE TABLE IF NOT EXISTS bot_visibility_periods(bot_id TEXT NOT NULL,started_at INTEGER NOT NULL,owner_id TEXT,PRIMARY KEY(bot_id,started_at));
   -- Every name each assistant has had, so a renamed private one stays hidden in old agent messages.
   CREATE TABLE IF NOT EXISTS bot_names(bot_id TEXT NOT NULL,name TEXT NOT NULL,PRIMARY KEY(bot_id,name));
-  -- Draft revisions: a draft without a row here is at revision 0.
   -- One aggregate Live Activity push token per native installation, removed with its session.
   CREATE TABLE IF NOT EXISTS live_activities(device_id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),session_hash TEXT NOT NULL REFERENCES native_sessions(hash) ON DELETE CASCADE,token TEXT NOT NULL,environment TEXT NOT NULL,armed TEXT NOT NULL,armed_at INTEGER NOT NULL,last_state TEXT,sent_state TEXT,sent_at INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,UNIQUE(token,environment));
   -- One push-to-start token per native installation and account, removed with its session.
@@ -133,6 +132,7 @@ const additions = `
   -- Each member's managed check-in routine, by assistant and routine ID. removed_at is set once the
   -- job is gone; the row stays so a run that settles later is still known as a check-in.
   CREATE TABLE IF NOT EXISTS check_in_jobs(bot_id TEXT NOT NULL,job_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),created_at INTEGER NOT NULL,removed_at INTEGER,PRIMARY KEY(bot_id,job_id));
+  -- Draft revisions: a draft without a row here is at revision 0.
   CREATE TABLE IF NOT EXISTS draft_revisions(user_id TEXT NOT NULL REFERENCES users(id),bot_id TEXT NOT NULL,revision INTEGER NOT NULL,reason TEXT NOT NULL,sent_revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,bot_id));
   -- Macs linked with WildBots for Mac. The credential is stored as its SHA-256 only. A revoked Mac
   -- keeps its row with revoked_at set, so its ID and credential can never be used again.
@@ -603,7 +603,6 @@ const additions = `
     summary_markdown TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   );
-  -- Where background review of each chat has got to: rows up to these sequences are done.
   -- The last running cost each provider session reported, to tell what one turn added.
   CREATE TABLE IF NOT EXISTS usage_cost_sessions(
     session_id TEXT PRIMARY KEY,
@@ -611,6 +610,7 @@ const additions = `
     total_usd REAL NOT NULL,
     updated_at INTEGER NOT NULL
   );
+  -- Where background review of each chat has got to: rows up to these sequences are done.
   CREATE TABLE IF NOT EXISTS bot_maintenance_cursors(
     bot_id TEXT PRIMARY KEY NOT NULL,
     learned_seq INTEGER NOT NULL,

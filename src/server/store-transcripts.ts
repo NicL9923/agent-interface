@@ -136,10 +136,10 @@ const fileRevisionSchema = `
     .join("")}
 `;
 
-/** One canonical ordering per bot. Append and snapshot inputs are oldest first. */
 /** A finished message with something in it: not a passing note between tool calls. */
 const SETTLED_TEXT = "interim IS NOT 1 AND trim(text, char(32,9,10,13))<>''";
 
+/** One canonical ordering per bot. Append and snapshot inputs are oldest first. */
 export class TranscriptRepository {
   private readonly previewCache = new Map<
     string,
