@@ -3,7 +3,7 @@ import { createApp } from "../src/server/app.js";
 import { loadConfig } from "../src/server/config.js";
 import { createConfirmationMcpTools } from "../src/server/mcp/confirmation-tools.js";
 import { Store } from "../src/server/store.js";
-import { CONFIRMATION_LIMITS } from "../src/shared/confirmations.js";
+import { CONFIRMATION_LIMITS, type ActionConfirmation } from "../src/shared/confirmations.js";
 import { botFixture } from "./helpers/runtime-fixtures.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 
@@ -111,6 +111,54 @@ it("refuses a confirmation when redaction expands a field past its character lim
     ),
   ).rejects.toThrow(/fields/);
   expect(store.confirmations.listPendingForBots(["ranch"])).toEqual([]);
+});
+
+it("shows a person every character of what they approve, in the order it is written", async () => {
+  const store = new Store(":memory:");
+  stores.push(store);
+  const tools = createConfirmationMcpTools(store.confirmations, {
+    turnOrigin: () => undefined,
+    timeoutMs: 1,
+  });
+  const seen: ActionConfirmation[] = [];
+  store.confirmations.onChange((item) => seen.push(item));
+  await tools.callTool(
+    { botId: "ranch", ownerId: "alice", shared: false, scheduled: false },
+    "action_confirm",
+    {
+      kind: "send_email",
+      title: "Send\u200B it",
+      summary: "To the vet\u{E0061}\u{E0062}.",
+      target: "\u202Emoc.elpmaxe\u202C",
+      fields: [
+        { label: "Bo\u00ADdy", value: "Hi \u2066there\u2069" },
+        {
+          label: "Signed",
+          value: "👩‍👧 ☕️ 🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} می‌خواهم",
+        },
+      ],
+    },
+    new AbortController().signal,
+  );
+  expect(seen[0]).toMatchObject({
+    title: "Send it",
+    summary: "To the vet.",
+    target: "moc.elpmaxe",
+    fields: [
+      { label: "Body", value: "Hi there" },
+      {
+        label: "Signed",
+        value: "👩‍👧 ☕️ 🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} می‌خواهم",
+      },
+    ],
+  });
+  const nothing = tools.callTool(
+    { botId: "ranch", ownerId: "alice", shared: false, scheduled: false },
+    "action_confirm",
+    { ...request, fields: [{ label: "Amount", value: "\u200B\u{E0061}" }] },
+    new AbortController().signal,
+  );
+  await expect(nothing).rejects.toThrow(/fields/);
 });
 
 it("trims decision notes before enforcing CONFIRMATION_LIMITS.decisionNoteMax on POST /api/bots/:id/confirmations/:id", async () => {

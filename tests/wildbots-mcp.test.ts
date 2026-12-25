@@ -1111,6 +1111,30 @@ describe("WildBots MCP callbacks", () => {
     expect(sent).toEqual([{ targetBotId: "target", message: "hello [REDACTED]" }]);
   });
 
+  it("sends a shared assistant exactly the text its member read", async () => {
+    const sent: string[] = [];
+    const mcp = await listen({
+      async onMessageBot({ message }) {
+        sent.push(message);
+      },
+    });
+    const shown: string[] = [];
+    store.confirmations.onChange((item) => {
+      if (item.status !== "pending") return;
+      shown.push(item.fields.map(({ value }) => value).join(""));
+      queueMicrotask(() =>
+        store.confirmations.decide(personal.botId, item.id, "approved", "alice"),
+      );
+    });
+    const session = await connect(mcp.createSessionSpec({ ...personal, scheduled: false }));
+    await call(session, "message_bot", {
+      botId: shared.botId,
+      message: "Dinner at 6.\u{E0061}\u{E0062}\u200B\u202E",
+    });
+    expect(shown).toEqual(["Dinner at 6."]);
+    expect(sent).toEqual(shown);
+  });
+
   it.each([
     ["its own assistant is archived", personal, { archivedAt: 1 }],
     ["its own assistant gets another owner", personal, { ownerId: "bob" }],
