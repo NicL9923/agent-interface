@@ -231,6 +231,91 @@ import XCTest
     XCTAssertGreaterThan(reached.resetDirty, 20, "Resets with flags left set")
     XCTAssertGreaterThan(reached.staleLoadResult, 20, "Page results from before a reset")
   }
+
+  // MARK: Scroll bookkeeping
+
+  func testBookkeepingRecordsEachMoveAndReturnsWhereTheContentWas() {
+    let bookkeeping = TranscriptScrollBookkeeping()
+    XCTAssertEqual(bookkeeping.move(to: TranscriptMetrics(top: -120, height: 900)), TranscriptMetrics())
+    XCTAssertEqual(bookkeeping.move(to: TranscriptMetrics(top: -140, height: 900)), TranscriptMetrics(top: -120, height: 900))
+    XCTAssertEqual(bookkeeping.distanceToEnd(viewport: 700), 60, "Top plus height, less the viewport")
+  }
+
+  func testOpeningAnotherChatMeasuresAfreshButKeepsTheLastPlaceToSave() {
+    let bookkeeping = TranscriptScrollBookkeeping()
+    _ = bookkeeping.move(to: TranscriptMetrics(top: -400, height: 2000))
+    bookkeeping.userInteracting = true
+    bookkeeping.scrollIdle = false
+    bookkeeping.lastReadPlace = ReadPlace(messageId: "m-9", botId: "ranch", client: FakeServer().api())
+
+    bookkeeping.open("family")
+
+    XCTAssertEqual(bookkeeping.openedBot, "family")
+    XCTAssertEqual(bookkeeping.content, TranscriptMetrics())
+    XCTAssertFalse(bookkeeping.userInteracting, "No finger is on the new chat's transcript, or every settle at its end would wait for one")
+    XCTAssertTrue(bookkeeping.scrollIdle, "The new chat's transcript starts at rest, so overshoot past its end is clamped")
+    XCTAssertEqual(bookkeeping.lastReadPlace?.messageId, "m-9", "The old chat's place is still saved as it leaves")
+  }
+
+  func testMetricsSnapToHalfPointsSoDecelerationDriftReportsNoMove() {
+    let settling = TranscriptMetrics(snapping: CGRect(x: 0, y: -100.1, width: 390, height: 1800.2))
+    let drifted = TranscriptMetrics(snapping: CGRect(x: 0, y: -100.2, width: 390, height: 1800.24))
+    XCTAssertEqual(settling, drifted, "Sub-pixel drift is the same measure, so onGeometryChange stays quiet")
+    XCTAssertEqual(settling, TranscriptMetrics(top: -100, height: 1800))
+    XCTAssertEqual(TranscriptMetrics(snapping: CGRect(x: 0, y: -100.3, width: 1, height: 10.26)),
+      TranscriptMetrics(top: -100.5, height: 10.5), "A real half-point move still reports")
+  }
+
+  func testScrollStateRestingAtTheEndNeedsNoWrite() {
+    var scroll = TranscriptScrollState()
+    XCTAssertFalse(scroll.needsReachedLatest, "Following with nothing unseen: a frame at the end writes nothing")
+    scroll.unseen = 2
+    XCTAssertTrue(scroll.needsReachedLatest)
+    scroll.reachedLatest()
+    XCTAssertFalse(scroll.needsReachedLatest)
+    scroll.beginJumpToLatest(anchorRoomOpen: false, now: Date())
+    XCTAssertTrue(scroll.needsReachedLatest, "A jump's grace window ends when the end is reached")
+    scroll.reachedLatest()
+    XCTAssertEqual(scroll.mode, .following(jumpingUntil: nil))
+  }
+
+  func testTranscriptEndDistinguishesBlankOvershootFromShortAndTallEnd() {
+    // Tall chat sitting flush at the bottom (maxOffset = 2200, top = -2200 -> remaining = 0).
+    XCTAssertEqual(TranscriptEnd.classify(top: -2200, height: 3000, viewport: 800), .atEnd)
+    XCTAssertTrue(TranscriptEnd.classify(top: -2200, height: 3000, viewport: 800).isAtLatest)
+    // Rounding jitter within 2pt stays atEnd.
+    XCTAssertEqual(TranscriptEnd.classify(top: -2201.5, height: 3000, viewport: 800), .atEnd)
+    XCTAssertEqual(TranscriptEnd.classify(top: -2198, height: 3000, viewport: 800), .atEnd)
+    // Overshoot past the real content end into blank space MUST NOT read as atLatest.
+    XCTAssertEqual(TranscriptEnd.classify(top: -2800, height: 3000, viewport: 800), .pastEnd)
+    XCTAssertFalse(TranscriptEnd.classify(top: -2800, height: 3000, viewport: 800).isAtLatest)
+    XCTAssertEqual(TranscriptEnd.classify(top: -2202.5, height: 3000, viewport: 800), .pastEnd)
+    // Short chat resting cleanly at the top (height <= viewport, top = 0 -> remaining = 0) is atEnd, never pastEnd.
+    XCTAssertEqual(TranscriptEnd.classify(top: 0, height: 250, viewport: 800), .atEnd)
+    XCTAssertTrue(TranscriptEnd.classify(top: 0, height: 250, viewport: 800).isAtLatest)
+    // Pull-to-refresh on a short chat (top > 100) stays atEnd so the jump pill never flashes.
+    XCTAssertEqual(TranscriptEnd.classify(top: 140, height: 250, viewport: 800), .atEnd)
+    XCTAssertTrue(TranscriptEnd.classify(top: 140, height: 250, viewport: 800).isAtLatest)
+    // Short chat overshot downward into blank space IS pastEnd.
+    XCTAssertEqual(TranscriptEnd.classify(top: -400, height: 250, viewport: 800), .pastEnd)
+    XCTAssertFalse(TranscriptEnd.classify(top: -400, height: 250, viewport: 800).isAtLatest)
+    // Bottom rubber-band bounce (.pastEnd) suppresses the jump pill while scrolling or on iOS 17,
+    // but reports not-at-latest when idle on iOS 18+ so blank overshoot is caught.
+    XCTAssertFalse(TranscriptEnd.pastEnd.showsAtLatest(scrollIdle: true, tracksScrollPhase: true))
+    XCTAssertTrue(TranscriptEnd.pastEnd.showsAtLatest(scrollIdle: false, tracksScrollPhase: true))
+    XCTAssertTrue(TranscriptEnd.pastEnd.showsAtLatest(scrollIdle: true, tracksScrollPhase: false))
+    // Near and away bands above the bottom.
+    XCTAssertEqual(TranscriptEnd.classify(top: -2150, height: 3000, viewport: 800), .near)
+    XCTAssertTrue(TranscriptEnd.classify(top: -2150, height: 3000, viewport: 800).isAtLatest)
+    XCTAssertEqual(TranscriptEnd.classify(top: -2100.5, height: 3000, viewport: 800), .near)
+    XCTAssertEqual(TranscriptEnd.classify(top: -2100, height: 3000, viewport: 800), .away)
+    XCTAssertFalse(TranscriptEnd.classify(top: -2100, height: 3000, viewport: 800).isAtLatest)
+
+    let bookkeeping = TranscriptScrollBookkeeping()
+    _ = bookkeeping.move(to: TranscriptMetrics(top: -2800, height: 3000))
+    XCTAssertEqual(bookkeeping.remainingToEnd(viewport: 800), -600)
+    XCTAssertEqual(bookkeeping.endPosition(viewport: 800), .pastEnd)
+  }
 }
 
 /// How often the random walk reached each rule's guarded state.

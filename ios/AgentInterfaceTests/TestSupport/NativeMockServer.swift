@@ -234,18 +234,19 @@ final class NativeMockServer: FakeHost, @unchecked Sendable {
     }
     func bootstrapData() -> Data {
         let (isConnected, hidden, extra, stale, listed, noOne) = lock.withLock { (connected, botHidden, extraBot && !familyHidden, rosterStale, listedWhileDown, noOneListed) }
-        let activity = stale || !isConnected ? "disconnected" : "idle"
-        let family: [String: Any] = ["id": "family", "name": "Family", "model": "test", "shared": true, "activity": activity]
+        let activity: ActivityState = stale || !isConnected ? .disconnected : .idle
+        let family = fixtureBot("family", model: "test", activity: activity)
         let hasRoster = isConnected || listed
         let lists = hasRoster && !noOne
-        var bots: [[String: Any]] = !lists ? [] : hidden ? [family] : [["id": "bot", "name": "Bot", "model": "test", "shared": true, "activity": activity]]
+        var bots = !lists ? [] : hidden ? [family] : [fixtureBot("bot", model: "test", activity: activity)]
         if lists && extra && !hidden { bots.append(family) }
-        let body: [String: Any] = ["user": ["id": user, "name": user, "email": "\(user)@example.test", "picture": NSNull()],
-                   "household": [], "preferences": ["presentation": "simple", "theme": theme, "favorites": [], "sections": [], "followBots": []],
-                   "bots": bots,
-                   "capabilities": ["uploads": ["supported": true], "chat": ["supported": true], "steering": ["supported": true], "idempotency": ["supported": true]],
-                   "connection": ["connected": isConnected], "csrfToken": NSNull()]
-        return Self.json(body)
+        let supported = Capability(supported: true)
+        let capabilities = ["uploads": supported, "chat": supported, "steering": supported, "idempotency": supported]
+        let account = user, look = theme
+        return Data(minimalBootstrapJSON(user: account, bots: bots, capabilities: capabilities, connected: isConnected) {
+            $0.user.name = account
+            $0.preferences.theme = look
+        }.utf8)
     }
     func conversationData(_ bot: String = "bot", query: String? = nil) -> Data {
         let state: String = lock.withLock { self.state }

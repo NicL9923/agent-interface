@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import AgentInterface
 
@@ -138,4 +139,32 @@ import XCTest
     XCTAssertNil(closed.unsaved)
   }
 
+  func testAnUnchangedQueuePollNotifiesNoObserver() async {
+    let server = FakeServer()
+    server.reply = .init(body: #"{"items":[{"id":"q1","text":"Feed the horses"}]}"#)
+    let control = MessageQueueController()
+    let api = server.api()
+    await control.load(api, botId: "ranch")
+    XCTAssertEqual(control.items.map(\.id), ["q1"])
+
+    let changes = ChangeCount()
+    withObservationTracking { _ = control.items } onChange: { changes.bump() }
+    await control.load(api, botId: "ranch")
+    XCTAssertEqual(changes.value, 0, "The same queue every three seconds must not render the composer")
+
+    server.reply = .init(body: #"{"items":[]}"#)
+    let afterChange = ChangeCount()
+    withObservationTracking { _ = control.items } onChange: { afterChange.bump() }
+    await control.load(api, botId: "ranch")
+    XCTAssertEqual(afterChange.value, 1, "A queue that did change still shows")
+    XCTAssertTrue(control.items.isEmpty)
+  }
+}
+
+/// Counts observation callbacks, which arrive off the test's actor.
+private final class ChangeCount: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  var value: Int { lock.withLock { count } }
+  func bump() { lock.withLock { count += 1 } }
 }

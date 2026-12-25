@@ -311,8 +311,7 @@ import XCTest
 
   func testAppBadgeCountsOpenChatConfirmations() throws {
     let store = AppStore()
-    let bootJson = #"{"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],"preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},"bots":[{"id":"a","name":"A","model":"m","shared":true,"activity":"idle"}],"capabilities":{},"connection":{"connected":true},"csrfToken":null}"#
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(bootJson.utf8))
+    store.bootstrap = try minimalBootstrap(bots: [fixtureBot("a")])
     store.selectedBotId = "a"
     store.conversationShown("a", true)
     let emptyConvoJson = #"{"botId":"a","messages":[],"activity":{"state":"idle"},"files":[],"confirmations":[]}"#

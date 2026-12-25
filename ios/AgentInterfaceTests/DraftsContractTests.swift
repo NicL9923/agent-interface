@@ -881,15 +881,7 @@ import CryptoKit
             }
             func answer(_ index: Int, etag: String?, userId: String) {
                 let exchange = lock.withLock { exchanges[index] }
-                let body = NativeMockServer.json([
-                    "user": ["id": userId, "name": userId, "email": "\(userId)@example.test", "picture": NSNull()],
-                    "household": [],
-                    "preferences": ["presentation": "simple", "theme": "system", "favorites": [], "sections": [], "followBots": []],
-                    "bots": [],
-                    "capabilities": [:],
-                    "connection": ["connected": true],
-                    "csrfToken": NSNull(),
-                ])
+                let body = Data(minimalBootstrapJSON(user: userId) { $0.user.name = userId }.utf8)
                 exchange.respond(status: 200, data: body, headers: etag.map { ["ETag": $0] } ?? [:])
             }
         }

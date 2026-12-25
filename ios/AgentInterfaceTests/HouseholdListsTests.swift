@@ -29,7 +29,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = HouseholdListsModel()
     await model.load(store)
     XCTAssertEqual(model.list?.items.map(\.text), ["Milk"])
@@ -64,7 +64,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = HouseholdListsModel()
     await model.load(store)
 
@@ -90,7 +90,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = HouseholdListsModel()
     await model.load(store)
     let milk = try XCTUnwrap(model.list?.items.first)
@@ -118,7 +118,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = HouseholdListsModel()
     await model.load(store)
     await model.remove(store, try XCTUnwrap(model.list?.items.first))
@@ -144,7 +144,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = HouseholdListsModel()
 
     await model.load(store)
@@ -180,12 +180,12 @@ import XCTest
     let firstStore = AppStore()
     firstStore.widgetSnapshotURL = nil
     firstStore.api = firstServer.api()
-    firstStore.bootstrap = try fixtureBootstrap()
+    firstStore.bootstrap = try contractBootstrap()
 
     let secondStore = AppStore()
     secondStore.widgetSnapshotURL = nil
     secondStore.api = secondServer.api()
-    secondStore.bootstrap = try fixtureBootstrap()
+    secondStore.bootstrap = try contractBootstrap()
     XCTAssertNotEqual(firstStore.scope, secondStore.scope)
 
     let firstModel = HouseholdListsModel(defaults: defaults)
@@ -219,7 +219,7 @@ import XCTest
     store.widgetSnapshotURL = nil
     defer { FakeExchange.remove(host: server.origin.host!) }
     store.api = server.api()
-    store.bootstrap = try fixtureBootstrap()
+    store.bootstrap = try contractBootstrap()
     let model = HouseholdListsModel()
     await model.load(store)
 
@@ -231,11 +231,5 @@ import XCTest
     payload.withLock { $0 = #"{"lists":[]}"# }
     await model.load(store)
     XCTAssertEqual(changed.withLock { $0 }, 1, "Different list poll must publish")
-  }
-
-  private func fixtureBootstrap() throws -> Bootstrap {
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
-    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-    return try JSONDecoder().decode(Bootstrap.self, from: JSONSerialization.data(withJSONObject: envelope["response"] ?? envelope))
   }
 }

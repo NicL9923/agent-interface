@@ -74,34 +74,23 @@ import XCTest
   func testAnUnconfirmedRosterMarksTheStoredSnapshotAtItsRealAge() throws {
     let url = temporaryFile("snapshot.json")
     WidgetSnapshotStore.write(snapshot([assistant("kitchen", "idle"), assistant("garden", "idle")]), to: url)
-    func roster(connected: Bool, garden: String) throws -> Bootstrap {
-      try JSONDecoder().decode(Bootstrap.self, from: Data("""
-        {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-         "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-         "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"},
-                 {"id":"garden","name":"Garden","model":"m","shared":false,"activity":"\(garden)"}],
-         "capabilities":{},"connection":{"connected":\(connected)}}
-        """.utf8))
+    func roster(connected: Bool, garden: ActivityState) throws -> Bootstrap {
+      try minimalBootstrap(bots: [fixtureBot("kitchen"), fixtureBot("garden", shared: false, activity: garden)], connected: connected)
     }
-    let one = try XCTUnwrap(WidgetSnapshotStore.markUnchecked(by: roster(connected: true, garden: "disconnected"), at: url))
+    let one = try XCTUnwrap(WidgetSnapshotStore.markUnchecked(by: roster(connected: true, garden: .disconnected), at: url))
     XCTAssertEqual(one.assistants.map(\.unchecked), [nil, true])
     XCTAssertEqual(one.generatedAt, now, "Marking is not news, so the age stays")
-    let all = try XCTUnwrap(WidgetSnapshotStore.markUnchecked(by: roster(connected: false, garden: "idle"), at: url))
+    let all = try XCTUnwrap(WidgetSnapshotStore.markUnchecked(by: roster(connected: false, garden: .idle), at: url))
     XCTAssertEqual(all.summary, "2 not checked")
     XCTAssertEqual(WidgetSnapshotStore.read(from: url), all)
-    XCTAssertNil(try WidgetSnapshotStore.markUnchecked(by: roster(connected: false, garden: "idle"), at: url),
+    XCTAssertNil(try WidgetSnapshotStore.markUnchecked(by: roster(connected: false, garden: .idle), at: url),
       "Nothing changed, so nothing reloads")
   }
 
   // MARK: The Watch declines only what it can name
 
   func testARequestWithoutATitleCannotBeDeclinedAndAnEarlierWatchSeesNoRequestID() throws {
-    let bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting"}],
-       "capabilities":{},"connection":{"connected":true}}
-      """#.utf8))
+    let bootstrap = try minimalBootstrap(bots: [fixtureBot("kitchen", activity: .waiting)])
     let unnamed = WidgetSnapshot(bootstrap: bootstrap, scope: "a", at: now, pendingApprovals: ["kitchen": "cf-1"])
     XCTAssertNil(unnamed.assistants[0].declinable)
     let named = WidgetSnapshot(bootstrap: bootstrap, scope: "a", at: now, pendingApprovals: ["kitchen": "cf-1"],
@@ -123,12 +112,7 @@ import XCTest
   }
 
   func testTheTitleTravelsWithTheApprovalFromTheServerAndSurvivesAFailedRead() async throws {
-    let bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"waiting"}],
-       "capabilities":{},"connection":{"connected":true}}
-      """#.utf8))
+    let bootstrap = try minimalBootstrap(bots: [fixtureBot("kitchen", activity: .waiting)])
     let server = FakeServer { _ in
       .init(body: #"{"confirmations":[{"id":"cf-1","botId":"kitchen","title":"Email the feed store","summary":"s","status":"pending"}]}"#)
     }
@@ -166,12 +150,8 @@ import XCTest
     }
     store.widgetSnapshotURL = nil
     store.api = server.api()
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data(#"""
-      {"user":{"id":"routines-\#(UUID().uuidString)","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"}],
-       "capabilities":{"routines":{"supported":true}},"connection":{"connected":true}}
-      """#.utf8))
+    store.bootstrap = try minimalBootstrap(
+      user: "routines-\(UUID().uuidString)", bots: [fixtureBot("kitchen")], capabilities: ["routines": Capability(supported: true)])
     func reads() -> Int { server.requests.filter { $0.url?.path == "/api/routines" }.count }
     await store.refreshSavedRoutines()
     XCTAssertEqual(reads(), 1, "Nothing saved, as after signing in again")
@@ -368,5 +348,45 @@ import XCTest
     }
     XCTAssertEqual(host4.posts, 1)
     XCTAssertEqual(host4.gets, 0)
+  }
+
+  // MARK: Widget refresh and the IDs its buttons act on
+
+  func testWidgetSnapshotDecodesWithAndWithoutApprovalAndRunIdsAndRefreshIntentCallsHandler() async throws {
+    let legacyJSON = #"{"scope":"a","generatedAt":0,"assistants":[{"id":"k","name":"Kitchen","activity":"waiting","pinned":true}]}"#
+    let legacy = try JSONDecoder().decode(WidgetSnapshot.self, from: Data(legacyJSON.utf8))
+    XCTAssertNil(legacy.assistants[0].approvalId)
+    XCTAssertNil(legacy.assistants[0].runId)
+
+    let withIds = WidgetSnapshot(scope: "a", generatedAt: Date(), assistants: [
+      .init(id: "k", name: "Kitchen", activity: "waiting", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: true, approvalId: "ap-9", runId: "run-7"),
+    ])
+    let roundTrip = try JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(withIds))
+    XCTAssertEqual(roundTrip.assistants[0].approvalId, "ap-9")
+    XCTAssertEqual(roundTrip.assistants[0].runId, "run-7")
+
+    let previous = ActivityActions.refreshHandler
+    defer { ActivityActions.refreshHandler = previous }
+    var refreshed = false
+    ActivityActions.refreshHandler = { refreshed = true }
+    _ = try await RefreshWidgetsIntent().perform()
+    XCTAssertTrue(refreshed)
+  }
+
+  // MARK: Siri's status answer
+
+  func testSiriSaysWhoNeedsYouThenWhoIsWorkingAndHowOldItIs() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    func assistant(_ name: String, _ activity: String) -> WidgetSnapshot.Assistant {
+      .init(id: name, name: name, activity: activity, lastMessage: nil, lastMessageAt: nil, color: nil, pinned: false)
+    }
+    let busy = WidgetSnapshot(scope: "a", generatedAt: now, assistants: [
+      assistant("Garden", "working"), assistant("Kitchen", "waiting"), assistant("Pantry", "blocked"), assistant("Shop", "thinking"), assistant("Barn", "idle"),
+    ])
+    XCTAssertEqual(busy.spokenSummary(at: now),
+      "Kitchen needs your approval. Pantry needs your input. Garden and Shop are working.")
+    let quiet = WidgetSnapshot(scope: "a", generatedAt: now, assistants: [assistant("Barn", "idle")])
+    XCTAssertEqual(quiet.spokenSummary(at: now), "All caught up. Nobody needs you and nothing is running.")
+    XCTAssertTrue(quiet.spokenSummary(at: now.addingTimeInterval(45 * 60)).hasPrefix("WildBots last checked"))
   }
 }

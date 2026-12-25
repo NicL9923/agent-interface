@@ -76,8 +76,8 @@ import Foundation
         XCTAssertEqual(try JSONDecoder().decode(Draft.self, from: saved).text, "Send this")
     }
 
-    /// Review finding 1: a Calendar and Reminders snapshot started for an assistant member one does not have
-    /// open uploads nothing once member two signs in, though its draft read answers after the switch.
+    /// A Calendar and Reminders snapshot started for an assistant member one does not have open uploads
+    /// nothing once member two signs in, though its draft read answers after the switch.
     func testASnapshotStartedBeforeAnotherMemberSignsInUploadsNothing() async throws {
         let server = NativeMockServer(signIn: true); server.addFamilyBot()
         let value = try store(server); defer { clean(server, value); forgetSignIn(server) }
@@ -96,8 +96,8 @@ import Foundation
                        "Member one's calendar reaches no account")
     }
 
-    /// Review finding 2: presence reports queued for member one go nowhere once member two signs in. The server
-    /// records a presence report as a read for whoever sends it.
+    /// Presence reports queued for member one go nowhere once member two signs in. The server records a
+    /// presence report as a read for whoever sends it.
     func testPresenceQueuedForTheLastMemberIsNotSentAfterAnotherSignsIn() async throws {
         let server = NativeMockServer(signIn: true); server.addFamilyBot()
         let value = try store(server); defer { clean(server, value); forgetSignIn(server) }
@@ -116,7 +116,7 @@ import Foundation
                        "No presence goes out after the switch, under either token")
     }
 
-    /// Review finding 3: a sign-out whose answer arrives after another member signed in leaves the new session.
+    /// A sign-out whose answer arrives after another member signed in leaves the new session.
     func testASignOutAnsweredAfterAnotherMemberSignsInLeavesTheirSession() async throws {
         let server = NativeMockServer(signIn: true), value = try store(server); defer { clean(server, value); forgetSignIn(server) }
         try await expireSoon(value)
@@ -133,8 +133,7 @@ import Foundation
         XCTAssertEqual(value.bootstrap?.user.id, "two"); XCTAssertFalse(value.sessionExpired)
     }
 
-    /// Review finding 3, one member: an expiry answered to a save sent under the last token does not expire the
-    /// same member's new sign-in.
+    /// An expiry answered to a save sent under the last token does not expire the same member's new sign-in.
     func testALateExpiryFromTheLastSignInLeavesTheSameMembersNewOne() async throws {
         let server = NativeMockServer(signIn: true), value = try store(server); defer { clean(server, value); forgetSignIn(server) }
         let path = "/api/preferences"; server.hold(path)
@@ -152,8 +151,8 @@ import Foundation
         XCTAssertFalse(server.requests.contains { $0.url?.path == "/api/auth/logout" }, "The same member's session is not ended")
     }
 
-    /// Review finding 4: another member's sign-in ends the last member's session while its token still works,
-    /// before the new token sends anything. Ending the session also removes the last member's push registration.
+    /// Another member's sign-in ends the last member's session while its token still works, before the new
+    /// token sends anything. Ending the session also removes the last member's push registration.
     func testAnotherMembersSignInEndsTheLastMembersSessionFirst() async throws {
         let server = NativeMockServer(signIn: true), value = try store(server); defer { clean(server, value); forgetSignIn(server) }
         try await expireSoon(value)
@@ -210,7 +209,7 @@ import Foundation
         XCTAssertEqual(server.requestCount("/api/bots/bot/voice/transcribe"), 0)
     }
 
-    /// Review finding 5: a preferences save left over from member one never holds back member two's reads.
+    /// A preferences save left over from member one never holds back member two's reads.
     func testASaveLeftFromTheLastAccountNeverHoldsBackTheNextAccountsPreferences() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let path = "/api/preferences"; server.hold(path)
@@ -227,9 +226,9 @@ import Foundation
         XCTAssertEqual(value.bootstrap?.preferences.theme, "dark", "It settled in member one's count, not member two's")
     }
 
-    /// Review finding 6: once another member signs in, before their account loads, every stored property of the
-    /// store matches a store where only that member signed in. A property this test never sets for member one
-    /// matches whatever the switch does, so a property missing from `knownState` fails here until someone decides.
+    /// Once another member signs in, before their account loads, every stored property of the store matches a
+    /// store where only that member signed in. A property this test never sets for member one matches whatever
+    /// the switch does, so a property missing from `knownState` fails here until someone decides.
     func testAnotherMembersSignInKeepsNothingOfTheLastMember() async throws {
         let server = NativeMockServer(signIn: true), value = try await expiredWithUnsavedWork(server)
         let other = NativeMockServer(signIn: true), fresh = AppStore()
@@ -468,8 +467,8 @@ import Foundation
         XCTAssertNil(value.pollTask)
     }
 
-    /// Review finding 4: a registration refused because another member's session still holds the device asks
-    /// again, once that session can have ended.
+    /// A registration refused because another member's session still holds the device asks again, once that
+    /// session can have ended.
     func testARegistrationRefusedWhileAnotherMemberHoldsTheDeviceIsAskedAgain() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         let notifications = NotificationHarness(.authorized, store: value), controller = notifications.controller
@@ -482,7 +481,7 @@ import Foundation
         XCTAssertEqual(notifications.devicePuts(server), 2)
     }
 
-    /// Review finding 5: starring a model is a preferences save, so a bootstrap read sampled before it keeps the star.
+    /// Starring a model is a preferences save, so a bootstrap read sampled before it keeps the star.
     func testStarringAModelWhileAnOlderBootstrapReadIsOutKeepsTheStar() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.hold("/api/bootstrap")

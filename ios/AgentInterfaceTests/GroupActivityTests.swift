@@ -227,4 +227,53 @@ import XCTest
       "r2"
     )
   }
+
+  // MARK: Refreshes
+
+  @MainActor private final class Gate {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    var count: Int { waiting.count }
+    func wait() async { await withCheckedContinuation { waiting.append($0) } }
+    func open() { let all = waiting; waiting = []; all.forEach { $0.resume() } }
+  }
+
+  func testOverlappingRoomRefreshesRunOneAtATimeAndFoldTogether() async throws {
+    let refresh = SerialRefresh(), gate = Gate()
+    var running = 0, peak = 0, runs = 0
+    let work: @MainActor () async -> Void = {
+      runs += 1; running += 1; peak = max(peak, running)
+      await gate.wait()
+      running -= 1
+    }
+    let first = Task { await refresh.run(work) }
+    try await until { gate.count == 1 }
+    // A notice, the fallback poll and an action all ask while the first load runs.
+    let asks = (0..<3).map { _ in Task { await refresh.run(work) } }
+    try await until { refresh.waiting == 3 }
+    XCTAssertEqual(runs, 1)
+    gate.open()
+    try await until { gate.count == 1 }
+    XCTAssertEqual(runs, 2, "The three requests become one more load")
+    gate.open()
+    await first.value
+    for ask in asks { await ask.value }
+    XCTAssertEqual(runs, 2); XCTAssertEqual(peak, 1, "Loads never overlap")
+  }
+
+  func testACancelledLoadNeverSwallowsAFreshCallersRefresh() async throws {
+    let refresh = SerialRefresh(), gate = Gate()
+    var applied: [String] = []
+    // The old room's watch is loading when the scene changes and cancels it.
+    let owner = Task { await refresh.run { await gate.wait(); applied.append("old snapshot") } }
+    try await until { gate.count == 1 }
+    owner.cancel()
+    // The reconnected watch asks for a fresh snapshot while the cancelled load still runs.
+    let live = Task { await refresh.run { applied.append(Task.isCancelled ? "skipped" : "fresh snapshot") } }
+    // The live caller is queued behind the cancelled load before it finishes.
+    try await until { refresh.waiting == 1 }
+    gate.open()
+    await owner.value
+    await live.value
+    XCTAssertEqual(applied.last, "fresh snapshot", "The live caller's own work runs, in a task that is not cancelled")
+  }
 }

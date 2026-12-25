@@ -3,8 +3,8 @@ import XCTest
 
 @testable import AgentInterface
 
-/// Notification service extension conversation prefetching (Option 2) and parallel foreground
-/// resume / notification navigation (Option 4).
+/// The notification service extension prefetching conversations, and the app resuming or opening a
+/// notification while its own reads run in parallel.
 @MainActor final class NotificationPrefetchTests: XCTestCase {
   private func temporaryDirectory() -> URL {
     let url = FileManager.default.temporaryDirectory
@@ -27,16 +27,8 @@ import XCTest
   }
 
   nonisolated private static func bootstrapJSON(user: String = "one", bots: [String] = ["bot"]) -> String {
-    json([
-      "user": ["id": user, "name": user.capitalized, "email": "\(user)@example.test"],
-      "household": [],
-      "preferences": ["presentation": "simple", "theme": "system", "favorites": [], "sections": [], "followBots": []],
-      "bots": bots.map {
-        ["id": $0, "name": $0.capitalized, "model": "test", "shared": true, "activity": "idle"] as [String: Any]
-      },
-      "capabilities": ["chat": ["supported": true]],
-      "connection": ["connected": true],
-    ])
+    let rows = bots.map { fixtureBot($0, model: "test") }
+    return minimalBootstrapJSON(user: user, bots: rows, capabilities: ["chat": Capability(supported: true)])
   }
 
   nonisolated private static func conversationJSON(
@@ -258,7 +250,7 @@ import XCTest
     XCTAssertNil(NotificationPrefetchStore.read(account: one, botId: "kitchen", root: root))
   }
 
-  // MARK: AppStore absorption and Option 4 parallel resume
+  // MARK: AppStore absorption and parallel resume
 
   func testResumeAndSelectAbsorbPrefetchWithoutClobberingNewerOrWidenedWindows() async throws {
     let root = temporaryDirectory()
@@ -510,6 +502,7 @@ import XCTest
     XCTAssertEqual(AppStore.userId(inScope: scope), "member-42")
     XCTAssertNil(AppStore.userId(inScope: "not-valid-base64!!!"))
   }
+
 }
 
 /// Minimal `FakeHost` that returns custom HTTP headers (such as `ETag`) and records the last request.
@@ -531,5 +524,38 @@ private final class HeaderHost: FakeHost, @unchecked Sendable {
   func receive(_ exchange: FakeExchange) {
     lock.withLock { recorded = exchange.request }
     exchange.respond(status: status, data: body, headers: headers)
+  }
+}
+
+/// A staged prefetch read before the roster names its assistant.
+@MainActor final class StagedPrefetchTests: NativeContractTestCase {
+  func testStagedPrefetchSkippedOffMainIsDecodedOnceBotJoinsRoster() async throws {
+    let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+    server.addFamilyBot()
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("prefetch-skip-\(UUID().uuidString)", isDirectory: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+    value.prefetchRoot = root
+    let account = NotificationActions.accountMarker(try XCTUnwrap(value.bootstrap?.user.id))
+    let expected = Conversation(
+      botId: "family",
+      messages: [Message(id: "pf-1", role: "assistant", text: "Freshly prefetched.")],
+      activity: Activity(state: .idle),
+      files: []
+    )
+    let payload = try JSONEncoder().encode(expected)
+    XCTAssertTrue(NotificationPrefetchStore.save(
+      PrefetchedConversation(botId: "family", account: account, fetchedAt: Date(), etag: nil, payload: payload),
+      root: root
+    ))
+    // Background read started before bootstrap learned about "family", so it returned `.skipped`.
+    let staged = AppStore.readStagedConversations(
+      account: account, root: root, only: nil, knownBots: ["bot"], capturedAt: [:])
+    XCTAssertEqual(staged.count, 1)
+    if case .skipped = staged[0].state {} else { XCTFail("Expected .skipped for unknown bot") }
+    // Bootstrap then learns about "family" before absorbStaged runs on the main actor.
+    await value.refreshBootstrap()
+    XCTAssertNotNil(value.knownBot("family"))
+    XCTAssertTrue(value.absorbStaged(staged, account: account, root: root))
+    XCTAssertEqual(value.conversationCache["family"]?.messages.last?.text, "Freshly prefetched.")
   }
 }

@@ -73,6 +73,28 @@ import XCTest
     XCTAssertEqual(EmailDiffText.spoken(DraftDiff.words("See you Saturday.", "See you Sunday.")), "See you removed: Saturday. added: Sunday.")
     XCTAssertEqual(EmailDiffText.spoken(DraftDiff.words("a\n\nb", "a\nb")), "a removed line break added line break b")
   }
+
+  // MARK: Revisions skip the reply still streaming
+
+  private func emailCard(id: String, body: String) -> String {
+    "Here is the draft.\n```agent-ui\n{\"version\":1,\"cards\":[{\"type\":\"email\",\"id\":\"\(id)\",\"title\":\"Reply\",\"body\":\"\(body)\"}]}\n```"
+  }
+
+  func testAReplyStillStreamingNeitherRevisesNorIsRevisedUntilItFinishes() {
+    let first = Message(id: "m1", role: "assistant", text: emailCard(id: "d1", body: "See you Saturday."))
+    let streaming = Message(id: "run-inflight", role: "assistant", text: emailCard(id: "d2__revises__d1", body: "See you Sunday."))
+    XCTAssertFalse(DraftDiff.mayHoldCards(streaming))
+    XCTAssertTrue(DraftDiff.previousDrafts([first, streaming]).isEmpty, "A live card's lineage waits for the finished reply")
+    XCTAssertTrue(DraftDiff.revisions([first, streaming]).isEmpty)
+    // The finished reply, under its own ID, revises the earlier draft as before.
+    let finished = Message(id: "m2", role: "assistant", text: streaming.text)
+    let revisions = DraftDiff.revisions([first, finished])
+    XCTAssertEqual(Array(revisions.keys), [DraftDiff.key("m2", "d2__revises__d1")])
+    XCTAssertEqual(revisions.values.first?.changes.changed, true)
+    // Only an assistant reply with a card fence is parsed at all.
+    XCTAssertFalse(DraftDiff.mayHoldCards(Message(id: "u1", role: "user", text: first.text)))
+    XCTAssertFalse(DraftDiff.mayHoldCards(Message(id: "m3", role: "assistant", text: "No cards here.")))
+  }
 }
 
 /// A server that holds each request until the test lets it through, as a slow connection does.
@@ -123,9 +145,7 @@ final class HoldingServer: FakeHost, @unchecked Sendable {
     let server = HoldingServer(), store = AppStore()
     store.widgetSnapshotURL = nil
     store.api = FakeExchange.client(for: server)
-    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
-    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: JSONSerialization.data(withJSONObject: envelope["response"] ?? envelope))
+    store.bootstrap = try contractBootstrap()
     let activity = DeviceActivity.shared
     var clock = start
     activity.now = { clock }
@@ -164,9 +184,7 @@ final class HoldingServer: FakeHost, @unchecked Sendable {
     activity.foregrounded()
     XCTAssertTrue(server.requests.isEmpty)
     store.api = server.api()
-    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Contract/bootstrap.json")
-    let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixture)) as? [String: Any])
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: JSONSerialization.data(withJSONObject: envelope["response"] ?? envelope))
+    store.bootstrap = try contractBootstrap()
     clock = start.addingTimeInterval(15); activity.update()
     try await until { server.requests.count == 1 }
     XCTAssertEqual(server.lastRequest?.url?.path, "/api/devices/activity")

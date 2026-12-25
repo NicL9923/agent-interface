@@ -201,18 +201,12 @@ final class ShareInboxTests:XCTestCase {
   @MainActor func testShareCaptureGatesUploadsByTargetBotAndHouseholdReachability() throws {
     let store = AppStore()
     store.widgetSnapshotURL = nil
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[
-         {"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle",
-          "capabilities":{"uploads":{"supported":false,"reason":"No uploads"}}},
-         {"id":"ranch","name":"Ranch","model":"m","shared":false,"ownerId":"one","activity":"idle",
-          "capabilities":{"uploads":{"supported":true}}}
-       ],
-       "capabilities":{"uploads":{"supported":false,"reason":"Global off"}},
-       "connection":{"connected":true}}
-      """.utf8))
+    var kitchen = fixtureBot("kitchen")
+    kitchen.capabilities = ["uploads": Capability(supported: false, reason: "No uploads")]
+    var ranch = fixtureBot("ranch", shared: false, owner: "one")
+    ranch.capabilities = ["uploads": Capability(supported: true)]
+    store.bootstrap = try minimalBootstrap(
+      bots: [kitchen, ranch], capabilities: ["uploads": Capability(supported: false, reason: "Global off")])
     store.selectedBotId = "kitchen"
 
     // Target bot capability overrides both global uploads=false and the main window's selected bot.
@@ -282,18 +276,12 @@ final class ShareInboxTests:XCTestCase {
     let store = AppStore()
     store.widgetSnapshotURL = nil
     store.api = api
-    store.bootstrap = try JSONDecoder().decode(Bootstrap.self, from: Data("""
-      {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
-       "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
-       "bots":[
-         {"id":"private-bot","name":"Private","model":"m","shared":false,"ownerId":"one","activity":"idle",
-          "capabilities":{"uploads":{"supported":true}}},
-         {"id":"shared-bot","name":"Shared","model":"m","shared":true,"activity":"idle",
-          "capabilities":{"uploads":{"supported":true}}}
-       ],
-       "capabilities":{"uploads":{"supported":true}},
-       "connection":{"connected":true}}
-      """.utf8))
+    let uploads = ["uploads": Capability(supported: true)]
+    var mine = fixtureBot("private-bot", name: "Private", shared: false, owner: "one")
+    mine.capabilities = uploads
+    var shared = fixtureBot("shared-bot", name: "Shared")
+    shared.capabilities = uploads
+    store.bootstrap = try minimalBootstrap(bots: [mine, shared], capabilities: uploads)
     let expectedScope = try XCTUnwrap(store.scope)
     let fileURL = URL(fileURLWithPath: "/tmp/secret.txt")
 
