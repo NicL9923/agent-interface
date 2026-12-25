@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { InvokeModel, TranscriptLine } from "../memory-learning.js";
-import { cleanSpeakerName } from "../speaker.js";
+import { messageOrigin } from "../../shared/message-origin.js";
+import { asOneEntry, cleanSpeakerName } from "../speaker.js";
 import type { SessionCheckpointSummary, SessionStateRepository } from "../store-sessions.js";
 import type {
   PromptHistory,
@@ -58,17 +59,23 @@ function singleLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** The role a transcript line shows. What another assistant sent is saved as this one's prompt. */
+const writtenBy = (message: TranscriptMessage) =>
+  message.role === "user" && messageOrigin(message)?.kind === "agent"
+    ? "another assistant"
+    : message.role;
+
 function formatHandoffLine(message: TranscriptMessage): string | undefined {
   if (message.interim) return undefined;
   const trimmed = message.text.trim();
   if (!trimmed) return undefined;
   if (message.role === "user" || message.role === "assistant") {
     const name = message.role === "user" ? cleanSpeakerName(message.sender?.name) : "";
-    const speaker = name ? `user (${name})` : message.role;
-    return `[${speaker}] ${clip(trimmed, HANDOFF_MESSAGE_CHARS)}`;
+    const speaker = name ? `user (${name})` : writtenBy(message);
+    return `[${speaker}] ${asOneEntry(clip(trimmed, HANDOFF_MESSAGE_CHARS))}`;
   }
   if (message.role === "tool") {
-    const name = message.toolName || message.toolCall?.name || "tool";
+    const name = cleanSpeakerName(message.toolName || message.toolCall?.name) || "tool";
     return `[tool:${name}] ${clip(singleLine(trimmed), HANDOFF_TOOL_CHARS)}`;
   }
   return undefined;
@@ -327,10 +334,10 @@ export const checkpointLineLength = (message: TranscriptMessage) =>
 
 /** Converts transcript messages into lines for `runLearningReview`. */
 export function toTranscriptLines(messages: readonly PromptMessage[]): TranscriptLine[] {
-  return messages.map(({ role, text, sender }) => ({
-    role,
-    text,
-    ...(role === "user" && sender?.name ? { speaker: sender.name } : {}),
+  return messages.map((message) => ({
+    role: writtenBy(message),
+    text: message.text,
+    ...(message.role === "user" && message.sender?.name ? { speaker: message.sender.name } : {}),
   }));
 }
 

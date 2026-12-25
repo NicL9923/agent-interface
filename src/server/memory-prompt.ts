@@ -1,5 +1,6 @@
 import type { MemoryKind } from "../shared/memory.js";
 import { MEMORY_LIMITS } from "./memory-guards.js";
+import { asOneEntry } from "./speaker.js";
 
 export interface PromptMemoryEntry {
   kind: MemoryKind;
@@ -15,7 +16,7 @@ export interface PromptSkill {
 
 /** The text a model sees for one entry: continuation lines indented so an entry stays one list item. */
 export const entryLine = (entry: Pick<PromptMemoryEntry, "key" | "content">) =>
-  `- [${entry.key}] ${entry.content.trim().replace(/\r?\n/g, "\n  ")}`;
+  `- [${entry.key}] ${asOneEntry(entry.content.trim())}`;
 
 export const oneLine = (text: string, max: number) => {
   const flat = text.replace(/\s+/g, " ").trim();

@@ -13,7 +13,7 @@ import {
   type TurnTimeLimits,
 } from "./harness/turn-watchdog.js";
 import { turnReference } from "./harness/turn-failure.js";
-import { cleanSpeakerName } from "./speaker.js";
+import { asOneEntry, cleanSpeakerName } from "./speaker.js";
 import type {
   GroupOpening,
   NativeGroupMessage,
@@ -132,7 +132,7 @@ export function formatGroupPrompt(
           ? `${message.text.slice(0, GROUP_HISTORY_MESSAGE_CHARS)}… [cut]`
           : message.text;
       // Indent continuation lines so a message cannot forge another bot's or [room]'s transcript line.
-      const safeText = text.replace(/\r?\n|[\r\u2028\u2029]/g, "\n  ");
+      const safeText = asOneEntry(text);
       const fileNote = message.files?.length
         ? `[Attached files: ${message.files.map((file) => file.name.replace(/\r?\n/g, " ")).join(", ")}]`
         : "";
