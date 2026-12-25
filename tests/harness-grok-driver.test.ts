@@ -471,3 +471,88 @@ it("rejects mismatched OS users and incomplete MCP settings before spawning", as
   );
   await expect(messages()).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it("emits overwrite-mode ACP usage_update and final result.usage", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wildbots-grok-usage-"));
+  disposers.push(() => rm(dir, { recursive: true, force: true }));
+  const mockScript = join(dir, "mock-acp-usage.mjs");
+  await writeFile(
+    mockScript,
+    `
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } });
+  } else if (msg.method === "authenticate") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-1" } });
+  } else if (msg.method === "session/set_model" || msg.method === "session/set_config_option") {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  } else if (msg.method === "session/prompt") {
+    const sid = msg.params.sessionId;
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "usage_update", inputTokens: 100, outputTokens: 20, used: 120, size: 500000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: sid, update: { sessionUpdate: "usage_update", inputTokens: 150, outputTokens: 30, used: 270, size: 500000 } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { stopReason: "end_turn", usage: { inputTokens: 250, outputTokens: 50 } },
+    });
+  }
+});
+`,
+  );
+
+  const grok = createGrokDriver({
+    command: process.execPath,
+    args: [mockScript],
+  });
+  const session = await grok.openSession({
+    botId: "b",
+    sessionKey: "s-grok",
+    cwd: dir,
+    model: "",
+    fullPermissions: true,
+  });
+  disposers.push(() => session.close());
+  const events: HarnessEvent[] = [];
+  session.events((e) => events.push(e));
+  await session.startTurn({ turnId: "t-grok", text: "go" });
+  await vi.waitFor(() => expect(events.some((e) => e.type === "turn.completed")).toBe(true));
+  expect(events.filter((e) => e.type === "usage.reported")).toEqual([
+    {
+      type: "usage.reported",
+      turnId: "t-grok",
+      inputTokens: 100,
+      outputTokens: 20,
+      contextTokens: 120,
+      contextWindow: 500_000,
+    },
+    {
+      type: "usage.reported",
+      turnId: "t-grok",
+      inputTokens: 150,
+      outputTokens: 30,
+      contextTokens: 270,
+      contextWindow: 500_000,
+    },
+    {
+      type: "usage.reported",
+      turnId: "t-grok",
+      inputTokens: 250,
+      outputTokens: 50,
+    },
+  ]);
+});

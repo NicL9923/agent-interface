@@ -1,17 +1,38 @@
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Fastify from "fastify";
+import cookie from "@fastify/cookie";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "../src/server/app.js";
+import { installAuth } from "../src/server/auth.js";
 import { loadConfig } from "../src/server/config.js";
-import type {
-  HarnessAuthContext,
-  HarnessAuthStatus,
-  HarnessDriver,
+import {
+  ISOLATED_HOME_SUBDIR,
+  ISOLATED_HOME_VARIABLE,
+  isolatedAuthHome,
+  resolveCredentialEnv,
+} from "../src/server/credential-env.js";
+import { defaultAntigravityProfileDir } from "../src/server/harness/antigravity-driver.js";
+import {
+  recordAntigravityQuotaHit,
+  resetAntigravityQuotaHit,
+} from "../src/server/harness/antigravity-outcome.js";
+import {
+  checkVendorKey,
+  type HarnessAuthContext,
+  type HarnessAuthStatus,
+  type HarnessDriver,
 } from "../src/server/harness/driver.js";
+import { createNativeIntegrationsHandler } from "../src/server/harness/native-integrations.js";
+import { createPiDriver } from "../src/server/harness/pi-driver.js";
+import { errorHandler } from "../src/server/http-error.js";
+import { installProviderAccountRoutes } from "../src/server/provider-account-routes.js";
 import { createProviderAccounts } from "../src/server/provider-accounts.js";
+import { inferVendorFromEnvVar } from "../src/server/provider-methods.js";
+import { probeNativeAccountUsage } from "../src/server/provider-usage.js";
 import { Store } from "../src/server/store.js";
-import type { ManagedBotRecord } from "../src/shared/harness.js";
+import type { ManagedBotRecord, NATIVE_HARNESS_KINDS } from "../src/shared/harness.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 
 const origin = "https://app.example.invalid";
@@ -20,7 +41,9 @@ const badKey = "sk-synthetic-rejected-key-0000";
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  resetAntigravityQuotaHit();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 /** A Codex stand-in: a host login, isolated logins keyed by CODEX_HOME, device codes it settles on demand. */
@@ -647,4 +670,405 @@ it("does not evict a newer in-flight probe when a superseded probe rejects late"
   expect(second.methods[0]).toMatchObject({ cliAvailable: true, cliVersion: "0.172.0" });
   expect(third.methods[0]).toMatchObject({ cliAvailable: true, cliVersion: "0.172.0" });
   expect(probes).toHaveLength(2);
+});
+
+function makeProviderDriver(
+  id: (typeof NATIVE_HARNESS_KINDS)[number],
+  overrides: Partial<HarnessDriver> = {},
+): HarnessDriver {
+  return {
+    id,
+    displayName: id,
+    capabilities: {
+      nativeSteering: false,
+      resumable: false,
+      supportsMcp: false,
+      supportsImages: true,
+      supportsReasoning: false,
+      supportsSpeed: false,
+    },
+    probe: async () => ({ available: true, version: "1.0.0" }),
+    listModels: async () => [],
+    openSession: async () => {
+      throw new Error("Not used");
+    },
+    ...overrides,
+  };
+}
+
+function makeProviderTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+it("infers Pi host_env vendor from envVar and never clobbers DEEPSEEK_API_KEY into OPENROUTER_API_KEY", async () => {
+  expect(inferVendorFromEnvVar("OPENAI_API_KEY")).toBe("openai");
+  expect(inferVendorFromEnvVar("HOUSE_CODEX_API_KEY")).toBe("openai");
+  expect(inferVendorFromEnvVar("ANTHROPIC_API_KEY")).toBe("anthropic");
+  expect(inferVendorFromEnvVar("GEMINI_API_KEY")).toBe("google");
+  expect(inferVendorFromEnvVar("GOOGLE_API_KEY")).toBe("google");
+  expect(inferVendorFromEnvVar("XAI_API_KEY")).toBe("xai");
+  expect(inferVendorFromEnvVar("OPENROUTER_API_KEY")).toBe("openrouter");
+  expect(inferVendorFromEnvVar("DEEPSEEK_API_KEY")).toBe("custom");
+  expect(inferVendorFromEnvVar("GROQ_API_KEY")).toBe("custom");
+
+  vi.stubEnv("DEEPSEEK_API_KEY", "sk-deepseek-synthetic-key-1234");
+  vi.stubEnv("OPENAI_API_KEY", "sk-openai-synthetic-key-5678");
+
+  const store = new Store(":memory:");
+  cleanups.push(() => store.close());
+  const authRoot = makeProviderTempDir("pi-host-env-");
+  const piDriver = makeProviderDriver("pi", {
+    auth: {
+      validateKey: async (_key, _signal, vendor) => ({
+        state: "connected",
+        accountLabel: `validated:${vendor}`,
+      }),
+    },
+  });
+  const service = createProviderAccounts({
+    store,
+    drivers: { pi: piDriver },
+    workspaceRoot: authRoot,
+  });
+  const admin = { userId: "admin", canManageHousehold: true };
+
+  const deepseek = await service.createAccount(admin, {
+    harness: "pi",
+    source: "host_env",
+    scope: "household",
+    envVar: "DEEPSEEK_API_KEY",
+  });
+  expect(deepseek.account.vendor).toBe("custom");
+  expect(deepseek.account.envVar).toBe("DEEPSEEK_API_KEY");
+  const deepseekCred = store.managedBots.getCredential(deepseek.account.id)!;
+  expect(resolveCredentialEnv(deepseekCred, "pi", { authRoot, secrets: store.secrets })).toEqual({
+    env: { DEEPSEEK_API_KEY: "sk-deepseek-synthetic-key-1234" },
+    unset: [],
+  });
+
+  const openai = await service.createAccount(admin, {
+    harness: "pi",
+    source: "host_env",
+    scope: "household",
+    envVar: "OPENAI_API_KEY",
+  });
+  expect(openai.account.vendor).toBe("openai");
+  expect(openai.account.accountLabel).toBe("validated:openai");
+  const openaiCred = store.managedBots.getCredential(openai.account.id)!;
+  expect(resolveCredentialEnv(openaiCred, "pi", { authRoot, secrets: store.secrets })).toEqual({
+    env: { OPENAI_API_KEY: "sk-openai-synthetic-key-5678" },
+    unset: [],
+  });
+
+  expect(
+    resolveCredentialEnv(
+      {
+        ...deepseekCred,
+        vendor: "openrouter",
+        envVar: "DEEPSEEK_API_KEY",
+      },
+      "pi",
+      { authRoot, secrets: store.secrets },
+    ),
+  ).toEqual({
+    env: { DEEPSEEK_API_KEY: "sk-deepseek-synthetic-key-1234" },
+    unset: [],
+  });
+
+  vi.stubEnv("HOUSEHOLD_OPENROUTER_API_KEY", "sk-or-prefixed-12345");
+  expect(
+    resolveCredentialEnv(
+      {
+        ...deepseekCred,
+        vendor: "openrouter",
+        envVar: "HOUSEHOLD_OPENROUTER_API_KEY",
+      },
+      "pi",
+      { authRoot, secrets: store.secrets },
+    ),
+  ).toEqual({
+    env: { OPENROUTER_API_KEY: "sk-or-prefixed-12345" },
+    unset: [],
+  });
+
+  vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-legacy-12345");
+  store.managedBots.upsertCredential({
+    id: "acct_pi_legacy_ant",
+    label: "Legacy Pi Anthropic",
+    vendor: "openrouter",
+    kind: "api_key",
+    source: "host_env",
+    envVar: "ANTHROPIC_API_KEY",
+    allowedHarnesses: ["pi"],
+  });
+  store.managedBots.upsertCredential({
+    id: "acct_pi_legacy_ds",
+    label: "Legacy Pi DeepSeek",
+    vendor: "openrouter",
+    kind: "api_key",
+    source: "host_env",
+    envVar: "DEEPSEEK_API_KEY",
+    allowedHarnesses: ["pi"],
+  });
+  const checkedAnt = await service.checkAccount(admin, "acct_pi_legacy_ant");
+  expect(checkedAnt.state).toBe("connected");
+  expect(checkedAnt.accountLabel).toBe("validated:anthropic");
+  const checkedDs = await service.checkAccount(admin, "acct_pi_legacy_ds");
+  expect(checkedDs.state).toBe("connected");
+});
+
+it("rejects isolated Antigravity CLI creation (no startLogin), isolates legacy rows under GEMINI_HOME, and shares defaultAntigravityProfileDir", async () => {
+  expect(ISOLATED_HOME_VARIABLE.antigravity).toBe("GEMINI_HOME");
+  expect(ISOLATED_HOME_SUBDIR).toEqual({
+    codex: "codex",
+    "claude-code": "claude",
+    antigravity: "antigravity",
+  });
+
+  const authRoot = makeProviderTempDir("agy-auth-root-");
+  const store = new Store(":memory:");
+  cleanups.push(() => store.close());
+
+  const agyService = createProviderAccounts({
+    store,
+    workspaceRoot: authRoot,
+    drivers: {
+      antigravity: makeProviderDriver("antigravity", { displayName: "Antigravity" }),
+    },
+  });
+  await expect(
+    agyService.createAccount(
+      { userId: "ada", canManageHousehold: false },
+      { harness: "antigravity", source: "cli_login", scope: "personal", useHostHome: false },
+    ),
+  ).rejects.toThrow(/server's own login/i);
+
+  const agyHome = isolatedAuthHome(authRoot, "acct_agy1", "antigravity");
+  expect(agyHome).toBe(join(authRoot, "acct_agy1", "antigravity"));
+  expect(() => isolatedAuthHome(authRoot, "acct_pi1", "pi")).toThrow(/not supported/);
+
+  const resolved = resolveCredentialEnv(
+    {
+      id: "acct_agy1",
+      label: "Antigravity",
+      vendor: "google",
+      kind: "subscription",
+      source: "cli_login",
+      useHostHome: false,
+      allowedHarnesses: ["antigravity"],
+      createdAt: 1,
+      updatedAt: 1,
+    },
+    "antigravity",
+    { authRoot, secrets: store.secrets },
+  );
+  expect(resolved).toEqual({
+    env: { GEMINI_HOME: agyHome },
+    unset: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_HOME"],
+  });
+
+  expect(
+    defaultAntigravityProfileDir({
+      GEMINI_HOME: "/custom/gemini-home",
+      WILDBOTS_ANTIGRAVITY_GEMINI_DIR: "/explicit/wildbots-agy",
+    }),
+  ).toBe("/explicit/wildbots-agy");
+  expect(
+    defaultAntigravityProfileDir({
+      GEMINI_HOME: "/custom/gemini-home",
+    }),
+  ).toBe("/custom/gemini-home");
+
+  vi.stubEnv("WILDBOTS_ANTIGRAVITY_GEMINI_DIR", "/tmp/shared-agy-profile");
+  const now = Date.parse("2026-12-08T12:00:00.000Z");
+  recordAntigravityQuotaHit(
+    "/tmp/shared-agy-profile",
+    { resetAt: "2026-12-08T12:30:00.000Z", message: "quota" },
+    now,
+  );
+  const usage = await probeNativeAccountUsage(
+    { harness: "antigravity", vendor: "google", source: "cli_login" },
+    { now: () => now + 1_000, agyCommand: "/nonexistent/agy" },
+  );
+  expect(usage.windows).toHaveLength(1);
+  expect(usage.windows[0]?.resetsAt).toBe("2026-12-08T12:30:00.000Z");
+});
+
+it("shares VENDOR_KEY_PROBES across pi-driver validateKey, checkVendorKey, and native-integrations", async () => {
+  const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+  const fetchStub = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    calls.push({ url, headers });
+    if (headers.Authorization === "Bearer bad-key") {
+      return new Response("Unauthorized", { status: 401 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  });
+  vi.stubGlobal("fetch", fetchStub);
+
+  const pi = createPiDriver();
+
+  await expect(pi.auth!.validateKey!("sk-or-good-key")).resolves.toEqual({
+    state: "connected",
+  });
+  await expect(pi.auth!.validateKey!("bad-key")).resolves.toMatchObject({
+    state: "invalid",
+  });
+  await expect(pi.auth!.validateKey!("sk-openai-good-key", undefined, "openai")).resolves.toEqual({
+    state: "connected",
+  });
+  await expect(pi.auth!.validateKey!("sk-custom-key", undefined, "custom")).resolves.toEqual({
+    state: "connected",
+  });
+
+  expect(calls).toEqual([
+    {
+      url: "https://openrouter.ai/api/v1/auth/key",
+      headers: { Authorization: "Bearer sk-or-good-key" },
+    },
+    {
+      url: "https://openrouter.ai/api/v1/auth/key",
+      headers: { Authorization: "Bearer bad-key" },
+    },
+    {
+      url: "https://api.openai.com/v1/models",
+      headers: { Authorization: "Bearer sk-openai-good-key" },
+    },
+  ]);
+
+  await expect(
+    checkVendorKey("anthropic", "sk-ant-key", undefined, fetchStub as unknown as typeof fetch),
+  ).resolves.toEqual({ state: "connected" });
+  expect(calls.at(-1)).toEqual({
+    url: "https://api.anthropic.com/v1/models",
+    headers: { "x-api-key": "sk-ant-key", "anthropic-version": "2023-06-01" },
+  });
+
+  const store = new Store(":memory:");
+  cleanups.push(() => store.close());
+  const bot: ManagedBotRecord = {
+    id: "alpha",
+    name: "Alpha",
+    description: "",
+    instructions: "",
+    harness: "pi",
+    model: "test",
+    provider: "openrouter",
+    reasoning: "",
+    speed: "",
+    ownerId: "ada",
+    ownerOsUser: "",
+    shared: true,
+    credentialId: null,
+    enabledTools: [],
+    enabledSkills: [],
+    enabledMcpServers: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const integrations = createNativeIntegrationsHandler({
+    store,
+    requireBot: () => bot,
+    env: { OPENROUTER_API_KEY: "sk-or-integration-key" },
+    fetchImpl: fetchStub as unknown as typeof fetch,
+  });
+  const catalog = (await integrations.handle({
+    operation: "list",
+    profile: "alpha",
+    refresh: true,
+    canManageHousehold: true,
+  })) as { connections: Array<{ id: string; status: string; detail: string }> };
+  const openrouterConn = catalog.connections.find((c) => c.id === "key:openrouter");
+  expect(openrouterConn?.status).toBe("connected");
+  expect(calls.some((c) => c.url === "https://openrouter.ai/api/v1/auth/key")).toBe(true);
+});
+
+it("aligns apiKey length/whitespace and envVar pattern validation between route schema and service", async () => {
+  const store = new Store(":memory:");
+  cleanups.push(() => store.close());
+  const workspaceRoot = makeProviderTempDir("provider-routes-validation-");
+  const routeOrigin = "https://app.example.test";
+  const service = createProviderAccounts({
+    store,
+    drivers: { codex: makeProviderDriver("codex") },
+    workspaceRoot,
+  });
+  const app = Fastify();
+  cleanups.push(() => app.close());
+  await app.register(cookie);
+  await installAuth(
+    app,
+    store,
+    loadConfig({
+      NODE_ENV: "production",
+      APP_ORIGIN: routeOrigin,
+      APP_DATABASE: ":memory:",
+      GOOGLE_CLIENT_ID: "fixture",
+      HOUSEHOLD_EMAILS: "admin@example.test",
+    }),
+  );
+  app.setErrorHandler(errorHandler({ production: true }));
+  installProviderAccountRoutes(app, {
+    service,
+    canManageHousehold: () => true,
+  });
+  const adminHeaders = signIn(store, routeOrigin, "admin", { email: "admin@example.test" });
+
+  for (const badApiKey of ["short", "sk-1234 5678", "x".repeat(4097)]) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/provider-accounts",
+      headers: adminHeaders,
+      payload: {
+        harness: "codex",
+        source: "stored_key",
+        scope: "personal",
+        apiKey: badApiKey,
+      },
+    });
+    expect(res.statusCode, `route rejects ${badApiKey.slice(0, 16)}`).toBe(400);
+    await expect(
+      service.createAccount(
+        { userId: "admin", canManageHousehold: true },
+        {
+          harness: "codex",
+          source: "stored_key",
+          scope: "personal",
+          apiKey: badApiKey,
+        },
+      ),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  }
+
+  for (const badEnvVar of ["123_OPENAI_API_KEY", "bad-name_API_KEY", "OPENAI API KEY"]) {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/provider-accounts",
+      headers: adminHeaders,
+      payload: {
+        harness: "codex",
+        source: "host_env",
+        scope: "household",
+        envVar: badEnvVar,
+      },
+    });
+    expect(res.statusCode, `route rejects envVar ${badEnvVar}`).toBe(400);
+  }
+
+  const trimmedRes = await app.inject({
+    method: "POST",
+    url: "/api/provider-accounts",
+    headers: adminHeaders,
+    payload: {
+      harness: "codex",
+      source: "stored_key",
+      scope: "personal",
+      apiKey: "  sk-valid-trimmed-key-9999  ",
+    },
+  });
+  expect(trimmedRes.statusCode).toBe(200);
+  expect(trimmedRes.json().account.keyHint).toBe("9999");
 });

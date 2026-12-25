@@ -1,7 +1,27 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify from "fastify";
+import cookie from "@fastify/cookie";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { harnessProvider, windowSubtitle } from "../src/shared/account-usage.js";
 import type { ManagedBotRecord } from "../src/shared/harness.js";
+import { installAccountUsageRoutes } from "../src/server/account-usage.js";
+import { installAuth } from "../src/server/auth.js";
+import { loadConfig } from "../src/server/config.js";
+import { fileSigner } from "../src/server/file-signer.js";
+import {
+  sanitizeUsage,
+  type HarnessDriver,
+  type HarnessEvent,
+  type HarnessSession,
+} from "../src/server/harness/driver.js";
 import { createNativeExperienceHandler } from "../src/server/harness/native-experience.js";
+import { createHarnessRuntime, type HarnessTurnUsage } from "../src/server/harness/runtime.js";
+import { errorHandler } from "../src/server/http-error.js";
 import { Store } from "../src/server/store.js";
+import { botFixture } from "./helpers/runtime-fixtures.js";
+import { fakeRuntime, signIn } from "./helpers/server.js";
 
 const DAY_MS = 86_400_000;
 const FIXED_NOW = Date.UTC(2026, 11, 8, 12, 0, 0);
@@ -583,5 +603,319 @@ describe("native experience buildUsage()", () => {
     expect(maskedSummary.partial).toBe(true);
     expect(maskedSummary.inputTokens).toBe(1_100);
     expect(maskedSummary.outputTokens).toBe(260);
+  });
+});
+
+describe("account usage turn counting and multi-step delta metering", () => {
+  const cleanups: (() => Promise<void> | void)[] = [];
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+    vi.unstubAllEnvs();
+  });
+
+  it("counts only non-interim assistant turns and exposes Pi vendor slugs via harnessProvider", async () => {
+    const store = openStore();
+    const nowMs = Date.parse("2026-12-08T12:00:00Z");
+
+    expect(store.transcripts.countAssistantTurns([], 0)).toBe(0);
+    expect(store.transcripts.countAssistantTurns(["bot-1"], Number.NaN)).toBe(0);
+
+    store.transcripts.appendMessages(
+      "bot-1",
+      [
+        { id: "u1", role: "user", text: "Hello", runId: "r1" },
+        {
+          id: "a1-interim",
+          role: "assistant",
+          text: "Working...",
+          runId: "r1-interim",
+          interim: true,
+        },
+        { id: "a1-final", role: "assistant", text: "Done", runId: "r1" },
+        { id: "a1-dup", role: "assistant", text: "Extra chunk", runId: "r1" },
+        { id: "a2-final", role: "assistant", text: "Second reply", runId: "r2" },
+      ],
+      "harness",
+    );
+    store.db
+      .prepare("UPDATE transcript_messages SET updated_at=? WHERE bot_id='bot-1'")
+      .run(nowMs - 60_000);
+    store.db
+      .prepare("UPDATE transcript_messages SET updated_at=? WHERE message_id='a2-final'")
+      .run(nowMs - 10 * 86_400_000);
+
+    expect(store.transcripts.countAssistantTurns(["bot-1"], nowMs - 7 * 86_400_000)).toBe(1);
+    expect(store.transcripts.countAssistantTurns(["bot-1"], nowMs - 30 * 86_400_000)).toBe(2);
+
+    expect(harnessProvider("codex", "openai")).toBe("openai-codex");
+    expect(harnessProvider("claude-code", "anthropic")).toBe("anthropic");
+    expect(harnessProvider("grok", "xai")).toBe("xai");
+    expect(harnessProvider("antigravity", "google")).toBe("antigravity");
+    expect(harnessProvider("pi", "openai")).toBe("openai");
+    expect(harnessProvider("pi", "openrouter")).toBe("openrouter");
+    expect(harnessProvider("pi", "anthropic")).toBe("anthropic");
+    expect(harnessProvider("pi", "custom")).toBe("pi");
+    expect(harnessProvider("pi")).toBe("pi");
+
+    const fixedDate = new Date("2026-11-08T12:00:00Z");
+    expect(windowSubtitle("2026-11-08T15:20:00Z", "$12.50 left", fixedDate)).toBe(
+      "Resets in 3 hr 20 min · $12.50 left",
+    );
+    expect(windowSubtitle("2026-11-08T15:20:00Z", undefined, fixedDate)).toBe(
+      "Resets in 3 hr 20 min",
+    );
+    expect(windowSubtitle(undefined, "$12.50 left", fixedDate)).toBe("$12.50 left");
+    expect(windowSubtitle(undefined, undefined, fixedDate)).toBeUndefined();
+    expect(windowSubtitle("invalid-date", "   ", fixedDate)).toBeUndefined();
+
+    store.managedBots.upsertCredential({
+      id: "cred-pi-openai",
+      label: "Pi OpenAI",
+      vendor: "openai",
+      kind: "api_key",
+      source: "host_env",
+      envVar: "OPENAI_API_KEY",
+      allowedHarnesses: ["pi"],
+    });
+    store.managedBots.upsertManagedBot({
+      id: "bot-1",
+      name: "Pi Bot",
+      description: "",
+      instructions: "",
+      harness: "pi",
+      model: "gpt-5",
+      provider: "openai",
+      reasoning: "",
+      speed: "",
+      ownerId: "",
+      ownerOsUser: "",
+      shared: true,
+      credentialId: "cred-pi-openai",
+      enabledTools: [],
+      enabledSkills: [],
+      enabledMcpServers: [],
+    });
+
+    const app = Fastify();
+    cleanups.push(() => app.close());
+    await app.register(cookie);
+    const origin = "https://usage.example.test";
+    await installAuth(
+      app,
+      store,
+      loadConfig({
+        NODE_ENV: "production",
+        APP_ORIGIN: origin,
+        APP_DATABASE: ":memory:",
+        GOOGLE_CLIENT_ID: "fixture",
+        HOUSEHOLD_EMAILS: "one@example.test",
+      }),
+    );
+    app.setErrorHandler(errorHandler({ production: true }));
+    const providerAccounts = {
+      listOverview: async () => ({
+        canManageHousehold: false,
+        accounts: [
+          {
+            id: "cred-pi-openai",
+            label: "Pi OpenAI",
+            vendor: "openai",
+            source: "host_env",
+            harnesses: ["pi"],
+            state: "connected",
+            scope: "household",
+          },
+        ],
+      }),
+      resolveUsageTarget: () => undefined,
+    } as never;
+    await installAccountUsageRoutes(
+      app,
+      fakeRuntime({ listBots: async () => [botFixture({ id: "bot-1", name: "Pi Bot" })] }),
+      store,
+      { now: () => nowMs, providerAccounts },
+    );
+    const headers = signIn(store, origin, "one", { email: "one@example.test" });
+    const res = await app.inject({ url: "/api/usage/accounts", headers });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { accounts: Array<{ provider: string; details: string[] }> };
+    expect(body.accounts[0]?.provider).toBe("openai");
+    expect(body.accounts[0]?.details).toContain("1 turn in 7 days · 2 in 30 days");
+  });
+
+  it("sanitizes usage consistently (contextWindow > 0) and accumulates multi-step delta usage without double-counting final cumulative usage", async () => {
+    expect(
+      sanitizeUsage({
+        inputTokens: 100.6,
+        outputTokens: -5,
+        contextTokens: 0,
+        contextWindow: 0,
+      }),
+    ).toEqual({
+      inputTokens: 101,
+      contextTokens: 0,
+    });
+    expect(sanitizeUsage({ contextWindow: 0.4 })).toEqual({});
+
+    const store = openStore();
+    store.usage.recordTurnUsage({
+      source: "chat",
+      botId: "b1",
+      inputTokens: 10,
+      outputTokens: 5,
+      contextTokens: 15,
+      contextWindow: 0,
+      recordedAt: 1000,
+    });
+    const savedRow = store.db
+      .prepare("SELECT context_window FROM turn_usage WHERE bot_id='b1'")
+      .get() as { context_window: number | null };
+    expect(savedRow.context_window).toBeNull();
+
+    const workspaceRoot = mkdtempSync(join(tmpdir(), "usage-delta-runtime-"));
+    cleanups.push(() => rmSync(workspaceRoot, { recursive: true, force: true }));
+    const listeners = new Map<string, (event: HarnessEvent) => void>();
+    const fakeDriver: HarnessDriver = {
+      id: "antigravity",
+      displayName: "antigravity",
+      capabilities: {
+        nativeSteering: false,
+        resumable: false,
+        supportsMcp: false,
+        supportsImages: true,
+        supportsReasoning: false,
+        supportsSpeed: false,
+      },
+      probe: async () => ({ available: true, version: "1.0.0" }),
+      listModels: async () => [],
+      openSession: async (spec): Promise<HarnessSession> => ({
+        id: spec.sessionKey,
+        providerSessionId: "prov-1",
+        events(fn) {
+          listeners.set(spec.sessionKey, fn);
+          return () => listeners.delete(spec.sessionKey);
+        },
+        async startTurn(input) {
+          const emit = listeners.get(spec.sessionKey);
+          queueMicrotask(() => {
+            emit?.({ type: "turn.started", turnId: input.turnId });
+            if (input.text.endsWith("delta-only")) {
+              emit?.({
+                type: "usage.reported",
+                turnId: input.turnId,
+                mode: "delta",
+                inputTokens: 100,
+                outputTokens: 20,
+                contextTokens: 120,
+                contextWindow: 1_000_000,
+              });
+              emit?.({
+                type: "usage.reported",
+                turnId: input.turnId,
+                mode: "delta",
+                inputTokens: 150,
+                outputTokens: 30,
+                contextTokens: 270,
+                contextWindow: 1_000_000,
+              });
+            } else {
+              emit?.({
+                type: "usage.reported",
+                turnId: input.turnId,
+                mode: "delta",
+                inputTokens: 100,
+                outputTokens: 20,
+                contextTokens: 120,
+                contextWindow: 1_000_000,
+              });
+              emit?.({
+                type: "usage.reported",
+                turnId: input.turnId,
+                mode: "delta",
+                inputTokens: 150,
+                outputTokens: 30,
+                contextTokens: 270,
+                contextWindow: 1_000_000,
+              });
+              emit?.({
+                type: "usage.reported",
+                turnId: input.turnId,
+                mode: "cumulative",
+                inputTokens: 260,
+                outputTokens: 55,
+              });
+            }
+            emit?.({
+              type: "turn.completed",
+              turnId: input.turnId,
+              text: "ok",
+              stopReason: "end_turn",
+            });
+          });
+        },
+        async answerQuestion() {},
+        async interrupt() {},
+        async close() {},
+      }),
+    };
+
+    const recorded: HarnessTurnUsage[] = [];
+    const runtime = createHarnessRuntime({
+      store,
+      files: fileSigner(store.files.fileKeys()),
+      workspaceRoot,
+      drivers: { antigravity: fakeDriver },
+      onTurnUsage: (entry) => recorded.push(entry),
+    });
+    cleanups.push(() => runtime.close());
+    store.accounts.user({ id: "u1", name: "User One", email: "u1@example.test" });
+    store.managedBots.upsertCredential({
+      id: "agy-key",
+      label: "Agy",
+      vendor: "google",
+      kind: "api_key",
+      source: "host_env",
+      envVar: "GEMINI_API_KEY",
+      allowedHarnesses: ["antigravity"],
+    });
+    vi.stubEnv("GEMINI_API_KEY", "sk-gemini-test-12345");
+    const bot = await runtime.saveBot({
+      name: "Agy",
+      instructions: "Help",
+      harness: "antigravity",
+      model: "gemini-4-neon",
+      shared: true,
+      credentialId: "agy-key",
+    });
+
+    await runtime.submit({
+      botId: bot.id,
+      requestId: "req-1",
+      text: "delta-only",
+      attachments: [],
+      senderId: "u1",
+    });
+    await vi.waitFor(() => expect(recorded).toHaveLength(1));
+    expect(recorded[0]).toMatchObject({
+      inputTokens: 250,
+      outputTokens: 50,
+      contextTokens: 270,
+      contextWindow: 1_000_000,
+    });
+
+    await runtime.submit({
+      botId: bot.id,
+      requestId: "req-2",
+      text: "delta-plus-cumulative",
+      attachments: [],
+      senderId: "u1",
+    });
+    await vi.waitFor(() => expect(recorded).toHaveLength(2));
+    expect(recorded[1]).toMatchObject({
+      inputTokens: 260,
+      outputTokens: 55,
+      contextTokens: 270,
+      contextWindow: 1_000_000,
+    });
   });
 });

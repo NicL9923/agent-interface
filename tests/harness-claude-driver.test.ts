@@ -4,18 +4,21 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { loadConfig } from "../src/server/config.js";
 import {
   type ClaudeDriverOptions,
   claudeMcpConfig,
   createClaudeDriver,
 } from "../src/server/harness/claude-driver.js";
 import { createJsonlFramer } from "../src/server/harness/jsonl-framer.js";
-import type {
-  HarnessEvent,
-  HarnessSession,
-  HarnessSessionSpec,
+import {
+  normalizeModelImageMime,
+  type HarnessEvent,
+  type HarnessSession,
+  type HarnessSessionSpec,
 } from "../src/server/harness/driver.js";
 import { applyUsageEvent, createTurnUsage } from "../src/server/harness/launch-policy.js";
+import { assertValidOsUsername, OS_USERNAME_PATTERN } from "../src/server/harness/process-spawn.js";
 
 const MOCK = fileURLToPath(new URL("./fixtures/harness/claude-mock-cli.mjs", import.meta.url));
 
@@ -1199,5 +1202,46 @@ describe("background tasks", () => {
     await session.startTurn({ turnId: "t2", text: "hello" });
     expect(await completion("t2")).toMatchObject({ text: "Hello world" });
     expect(events).not.toContainEqual({ type: "turn.waiting", turnId: "t2" });
+  });
+});
+
+describe("driver OS username and image MIME normalization", () => {
+  it("shares OS_USERNAME_PATTERN / assertValidOsUsername across process-spawn, config, and claude-driver", async () => {
+    expect(OS_USERNAME_PATTERN.test("wildbots-shared")).toBe(true);
+    expect(OS_USERNAME_PATTERN.test("BadUser")).toBe(false);
+    expect(OS_USERNAME_PATTERN.test("bad.user")).toBe(false);
+    expect(OS_USERNAME_PATTERN.test("bad$")).toBe(false);
+    expect(() => assertValidOsUsername("BadUser")).toThrow(
+      "Invalid Unix user for a harness process.",
+    );
+
+    expect(() =>
+      loadConfig({
+        APP_DATABASE: ":memory:",
+        WILDBOTS_WORKSPACE_ROOT: "/tmp/ws",
+        WILDBOTS_SHARED_OS_USER: "Bad.User",
+      }),
+    ).toThrow(/WILDBOTS_SHARED_OS_USER/);
+
+    const claude = createClaudeDriver({ getuid: () => 0 });
+    await expect(
+      claude.openSession({
+        botId: "b",
+        sessionKey: "s",
+        cwd: tmpdir(),
+        osUser: "Bad.User$",
+        model: "claude-opus-5-5",
+        fullPermissions: false,
+      }),
+    ).rejects.toThrow("Invalid Unix user for a harness process.");
+  });
+
+  it("normalizes image MIME types with parameters and uppercase in normalizeModelImageMime", () => {
+    expect(normalizeModelImageMime("IMAGE/PNG; charset=binary")).toBe("image/png");
+    expect(normalizeModelImageMime(" image/jpeg ; foo=bar ")).toBe("image/jpeg");
+    expect(normalizeModelImageMime("image/webp")).toBe("image/webp");
+    expect(normalizeModelImageMime("image/gif")).toBe("image/gif");
+    expect(normalizeModelImageMime("image/svg+xml")).toBeUndefined();
+    expect(normalizeModelImageMime("application/pdf")).toBeUndefined();
   });
 });
