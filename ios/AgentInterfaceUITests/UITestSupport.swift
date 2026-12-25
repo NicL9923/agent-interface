@@ -1,5 +1,10 @@
 import XCTest
 
+/// Appearance passes for screenshot-producing flows: light only during normal runs, both when capturing.
+var screenshotThemes: [String] {
+  ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] == nil ? ["light"] : ["light", "dark"]
+}
+
 // Waits and actions that hold up on a slow CI simulator, such as GitHub's macos-26 runner. A bare
 // `tap()`, `typeText(_:)`, keyboard shortcut or `exists` check right after an action can race the
 // app there while it passes on a fast Mac, so tests use these by default.
