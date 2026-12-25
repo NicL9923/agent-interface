@@ -1,7 +1,18 @@
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { satisfiesEngine } from "../scripts/node-engine.mjs";
 import { quietConsoleErrors, takeActWarnings } from "./act-guard";
+import { setupFastTmp } from "./helpers/fast-tmp";
 
 describe("act warning guard", () => {
   it("keeps act warnings from a quieted console for the guard, and nothing else", () => {
@@ -197,5 +208,126 @@ describe("browser suite ports", () => {
 
   it("accepts the highest port that leaves room for the control port", async () => {
     expect((await load("65534")).controlPort).toBe(65535);
+  });
+});
+
+describe("fast temp directory helper", () => {
+  const created: string[] = [];
+  afterEach(() => {
+    for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function fakeShm() {
+    const dir = mkdtempSync(join(tmpdir(), "wildbots-fake-shm-"));
+    created.push(dir);
+    return dir;
+  }
+
+  it("creates a 0755 directory on Linux when TMPDIR is unset and removes it on teardown", () => {
+    const shmDir = fakeShm();
+    const env: NodeJS.ProcessEnv = {};
+    const teardown = setupFastTmp({
+      platform: "linux",
+      env,
+      shmDir,
+      freeBytes: () => 4 * 1024 * 1024 * 1024,
+      probeExec: () => true,
+      pid: 4242,
+      isPidAlive: () => true,
+      registerExit: false,
+    });
+    expect(teardown).toBeTypeOf("function");
+    expect(env.TMPDIR).toMatch(
+      new RegExp(`^${shmDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/wildbots-tests-4242-`),
+    );
+    const createdDir = env.TMPDIR!;
+    expect(statSync(createdDir).mode & 0o777).toBe(0o755);
+    teardown!();
+    expect(env.TMPDIR).toBeUndefined();
+    expect(existsSync(createdDir)).toBe(false);
+  });
+
+  it("respects a caller TMPDIR and leaves non-Linux platforms unchanged", () => {
+    const shmDir = fakeShm();
+    const withCaller: NodeJS.ProcessEnv = { TMPDIR: "/custom/tmp" };
+    expect(
+      setupFastTmp({
+        platform: "linux",
+        env: withCaller,
+        shmDir,
+        freeBytes: () => 4 * 1024 * 1024 * 1024,
+        probeExec: () => true,
+        registerExit: false,
+      }),
+    ).toBeUndefined();
+    expect(withCaller.TMPDIR).toBe("/custom/tmp");
+
+    const macEnv: NodeJS.ProcessEnv = {};
+    expect(
+      setupFastTmp({
+        platform: "darwin",
+        env: macEnv,
+        shmDir,
+        freeBytes: () => 4 * 1024 * 1024 * 1024,
+        probeExec: () => true,
+        registerExit: false,
+      }),
+    ).toBeUndefined();
+    expect(macEnv.TMPDIR).toBeUndefined();
+  });
+
+  it("falls back when space is below 2 GB or scripts cannot execute in the mount", () => {
+    const shmDir = fakeShm();
+    const lowSpace: NodeJS.ProcessEnv = {};
+    expect(
+      setupFastTmp({
+        platform: "linux",
+        env: lowSpace,
+        shmDir,
+        freeBytes: () => 1024 * 1024 * 1024,
+        probeExec: () => true,
+        registerExit: false,
+      }),
+    ).toBeUndefined();
+    expect(lowSpace.TMPDIR).toBeUndefined();
+
+    const noExec: NodeJS.ProcessEnv = {};
+    expect(
+      setupFastTmp({
+        platform: "linux",
+        env: noExec,
+        shmDir,
+        freeBytes: () => 4 * 1024 * 1024 * 1024,
+        probeExec: () => false,
+        registerExit: false,
+      }),
+    ).toBeUndefined();
+    expect(noExec.TMPDIR).toBeUndefined();
+    expect(readdirSync(shmDir)).toEqual([]);
+  });
+
+  it("cleans up folders from dead runs while keeping live runs and unrelated folders", () => {
+    const shmDir = fakeShm();
+    const dead = join(shmDir, "wildbots-tests-1111-aaa");
+    const live = join(shmDir, "wildbots-tests-2222-bbb");
+    const other = join(shmDir, "unrelated-folder");
+    mkdirSync(dead);
+    mkdirSync(live);
+    mkdirSync(other);
+    const env: NodeJS.ProcessEnv = {};
+    const teardown = setupFastTmp({
+      platform: "linux",
+      env,
+      shmDir,
+      freeBytes: () => 4 * 1024 * 1024 * 1024,
+      probeExec: () => true,
+      pid: 3333,
+      isPidAlive: (pid) => pid === 2222,
+      registerExit: false,
+    });
+    expect(existsSync(dead)).toBe(false);
+    expect(existsSync(live)).toBe(true);
+    expect(existsSync(other)).toBe(true);
+    teardown!();
   });
 });

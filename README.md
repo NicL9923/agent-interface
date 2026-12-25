@@ -106,6 +106,7 @@ pnpm run test:e2e           # Playwright Chromium + WebKit smoke suite
 - `pnpm run typecheck` uses pinned Oxc `tsrs --noEmit`.
 - Vitest runs with `isolate: false` in shared workers. Replay file order with
   `pnpm test --sequence.shuffle.files --sequence.seed=731 --maxWorkers=1`.
+- On Linux, Vitest puts temp files under `/dev/shm` when `TMPDIR` is unset and space permits.
 - Direct-route tests listen on `127.0.0.2` (built-in on Linux; on macOS add
   `sudo ifconfig lo0 alias 127.0.0.2 up`).
 - See [docs/Dependencies.md](docs/Dependencies.md) for runtime and tooling notes and
