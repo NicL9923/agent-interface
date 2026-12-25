@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SafariServices
 import SwiftUI
 
@@ -126,6 +127,15 @@ struct IntegrationConnectInput: Encodable {
   var profile: String
   var fields: [String: String]
   var scope: String? = nil
+  /// The sign-in window hands the provider's answer back to this app.
+  var appReturn = true
+}
+/// What the sign-in window brought back for a tool server. The app sends the whole address on under
+/// its own session, and the server checks it against the sign-in it started.
+enum IntegrationReturn {
+  static func isAnswer(_ url: URL) -> Bool {
+    url.scheme == "agentinterface" && url.host == "integrations" && url.path == "/callback"
+  }
 }
 struct IntegrationActionInput: Encodable {
   var profile: String
@@ -158,6 +168,8 @@ struct CustomMcpRequest: Encodable {
   /// An OAuth client created in advance, for a server without dynamic registration.
   var clientId: String? = nil
   var clientSecret: String? = nil
+  /// The sign-in window hands the provider's answer back to this app.
+  var appReturn = true
 }
 private struct IntegrationBrowser: Identifiable { let id = UUID(); var url: URL }
 private struct IntegrationSafariView: UIViewControllerRepresentable {
@@ -352,7 +364,7 @@ struct IntegrationsView: View {
       }
       .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refreshFlow(); await refresh(); await loadGoogle() } } }
       .sheet(item: $browser, onDismiss: { Task { await refreshFlow(); await refresh() } }) { IntegrationSafariView(url: $0.url).ignoresSafeArea() }
-      .sheet(item: $editing, onDismiss: { if let url = safeURL(flow?.url), flow?.status == "pending" { browser = IntegrationBrowser(url: url) } }) { connection in
+      .sheet(item: $editing, onDismiss: { openSignIn() }) { connection in
         NavigationStack {
           Form {
             Section {
@@ -384,7 +396,7 @@ struct IntegrationsView: View {
           }
         }
       }
-      .sheet(isPresented: $custom, onDismiss: { mcpToken = ""; mcpClientSecret = ""; if let url = safeURL(flow?.url), flow?.status == "pending" { browser = IntegrationBrowser(url: url) } }) { customForm }
+      .sheet(isPresented: $custom, onDismiss: { mcpToken = ""; mcpClientSecret = ""; openSignIn() }) { customForm }
       .confirmationDialog(disconnecting?.removalPrompt(name: assistantName) ?? "Disconnect?", isPresented: $showDisconnect, titleVisibility: .visible) {
         Button(disconnecting?.removal ?? "Disconnect", role: .destructive) { if let connection = disconnecting { Task { await operate(connection, "disconnect") } } }
       }
@@ -532,7 +544,7 @@ struct IntegrationsView: View {
           .accessibilityIdentifier("integration.copyCode")
       }
       if value.status == "pending" {
-        if let url = safeURL(value.url) { Button("Open sign-in") { browser = IntegrationBrowser(url: url) } }
+        if safeURL(value.url) != nil { Button("Open sign-in") { openSignIn() }.disabled(model.busy) }
         if value.callbackInput == true {
           TextField("Returned browser address", text: $callback).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
           Button("Finish connection") { Task { await finishFlow(cancel: false) } }.disabled(model.busy || callback.isEmpty)
@@ -602,7 +614,7 @@ struct IntegrationsView: View {
       fields = [:]; flow = value
       if value.succeeded { focus?.approved(value.connectionId ?? connection.id) }
       if let id = value.flowId, value.status == "pending" { UserDefaults.standard.set(id, forKey: flowKey) }
-      if editing == nil, let url = safeURL(value.url) { browser = IntegrationBrowser(url: url) }
+      if editing == nil { openSignIn() }
       await refresh()
     } else if action == "disconnect" {
       let done: IntegrationDisconnectResponse? = await model.performAction(api: api, currentClient: { store.api === api }) {
@@ -614,6 +626,27 @@ struct IntegrationsView: View {
         try await api.write("/integrations/\(APIClient.component(connection.id))/\(action)", IntegrationActionInput(profile: currentProfile, scope: connection.scope))
       }
       if done != nil { await refresh() }
+    }
+  }
+  /// Opens the pending sign-in's page. A tool server's answer comes back to this window and finishes
+  /// here; any other page only shows its steps, and the poll picks up the result.
+  private func openSignIn() {
+    guard let value = flow, value.status == "pending", let url = safeURL(value.url) else { return }
+    guard value.callbackInput == true else { browser = IntegrationBrowser(url: url); return }
+    let currentProfile = profile
+    Task {
+      do {
+        let answer = try await store.browserReturn(from: url)
+        guard IntegrationReturn.isAnswer(answer), flow?.flowId == value.flowId, profile == currentProfile else { return }
+        callback = answer.absoluteString
+        await finishFlow(cancel: false)
+      } catch {
+        // Closing the window is a choice. The sign-in stays pending, to open again or cancel.
+        if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin {
+          model.recordFlowError(error, profile: currentProfile)
+        }
+        await refreshFlow()
+      }
     }
   }
   private func refreshFlow() async {

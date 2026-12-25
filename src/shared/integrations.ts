@@ -87,7 +87,16 @@ export type IntegrationOperation =
   | "flow"
   | "cancel"
   | "callback"
+  | "return"
   | "add_mcp";
+/** Where a browser sign-in's answer may finish without a signed-in request. */
+export type IntegrationSignInReturn =
+  /** Only the browser holding the key with this hash. */
+  | { to: "browser"; keyHash: string }
+  /** The app's own sign-in window, which finishes it under the app's session. */
+  | { to: "app" }
+  /** Nowhere: a signed-in person pastes the returned address. */
+  | { to: "person" };
 export interface IntegrationRequest {
   operation: IntegrationOperation;
   profile: string;
@@ -100,6 +109,10 @@ export interface IntegrationRequest {
   canManageHousehold: boolean;
   callbackUrl?: string;
   redirectUri?: string;
+  /** For an operation that may start a browser sign-in. Omitted means `person`. */
+  signInReturn?: IntegrationSignInReturn;
+  /** For `return`: the key the returning browser holds, if any. */
+  browserKey?: string;
   /** Forces fresh connection checks instead of reusing recently cached check results. */
   refresh?: boolean;
 }

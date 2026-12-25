@@ -1,4 +1,5 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import { createHash, randomBytes } from "node:crypto";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Runtime } from "../shared/types.js";
 import type {
@@ -6,19 +7,28 @@ import type {
   IntegrationConnection,
   IntegrationFlow,
   IntegrationRequest,
+  IntegrationSignInReturn,
 } from "../shared/integrations.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
 import { httpError } from "./http-error.js";
+import { INTEGRATION_FLOW_COOKIE } from "./sign-in.js";
 const profile = z.string().regex(/^[A-Za-z0-9_-]{1,200}$/);
 const scope = z.enum(["bot", "owner", "household"]);
 const fields = z.record(z.string().max(100), z.string().max(20000));
+/** The app opens sign-in where the answer can come back to it. */
+const appReturn = z.boolean().optional();
 const body = z.object({ profile, fields: fields.optional(), scope: scope.optional() }).strict();
+const connectBody = body.extend({ appReturn });
+const page = (title: string, detail: string) =>
+  `<!doctype html><title>MCP connection</title><h1>${title}</h1><p>${detail}</p>`;
 export async function installIntegrationsRoutes(
   app: FastifyInstance,
   runtime: Runtime,
   options: {
     origin: string;
+    /** Whether cookies are sent over HTTPS only. */
+    secureCookies: boolean;
     canManage: (req: FastifyRequest) => boolean;
     visible?: (botId: string, userId: string) => boolean;
     /** Returns true when the signed-in user owns this personal assistant, allowing non-household writes. */
@@ -29,6 +39,30 @@ export async function installIntegrationsRoutes(
     if (!runtime.integrationRequest)
       throw httpError(409, "Integrations are unavailable on this runtime.");
     return runtime.integrationRequest(input);
+  };
+  /** Starts what may be a browser sign-in, tied to the browser or app that asked. */
+  const starting = async <T extends { status?: string; url?: string }>(
+    req: FastifyRequest,
+    reply: FastifyReply,
+    returnsToApp: boolean | undefined,
+    start: (signInReturn: IntegrationSignInReturn) => Promise<T>,
+  ): Promise<T> => {
+    if (req.nativeSessionHash) return start({ to: returnsToApp ? "app" : "person" });
+    const key = randomBytes(32).toString("base64url");
+    const result = await start({
+      to: "browser",
+      keyHash: createHash("sha256").update(key).digest("base64url"),
+    });
+    // Lax, so it comes back with the provider's redirect. It only ever reaches the callback.
+    if (result.status === "pending" && result.url)
+      reply.setCookie(INTEGRATION_FLOW_COOKIE.name, key, {
+        httpOnly: true,
+        secure: options.secureCookies,
+        sameSite: "lax",
+        path: INTEGRATION_FLOW_COOKIE.path,
+        maxAge: 10 * 60,
+      });
+    return result;
   };
   const canManageProfile = (
     req: FastifyRequest,
@@ -102,6 +136,7 @@ export async function installIntegrationsRoutes(
     operation: "check" | "connect" | "disconnect",
     req: FastifyRequest,
     input: z.output<typeof body>,
+    signInReturn?: IntegrationSignInReturn,
   ) => {
     if (operation !== "check") manage(req, input.profile, input.scope);
     const id = idParam.parse(req.params).id;
@@ -113,6 +148,7 @@ export async function installIntegrationsRoutes(
         ...input,
         canManageHousehold: options.canManage(req),
         redirectUri,
+        ...(signInReturn ? { signInReturn } : {}),
       }),
       req,
     );
@@ -129,9 +165,17 @@ export async function installIntegrationsRoutes(
   apiRoute(
     app,
     "POST /integrations/:id/connect",
-    { body },
-    async (req, input) =>
-      integrationAction("connect", req, input) as Promise<IntegrationFlow | IntegrationConnection>,
+    { body: connectBody },
+    async (req, { appReturn: returnsToApp, ...input }, reply) =>
+      starting(
+        req,
+        reply,
+        returnsToApp,
+        (signInReturn) =>
+          integrationAction("connect", req, input, signInReturn) as Promise<
+            IntegrationFlow | IntegrationConnection
+          >,
+      ),
   );
   apiRoute(
     app,
@@ -157,22 +201,32 @@ export async function installIntegrationsRoutes(
           oauthScopes: z.string().max(1000).optional(),
           clientId: z.string().max(500).optional(),
           clientSecret: z.string().max(2000).optional(),
+          appReturn,
         })
         .strict(),
     },
-    async (req, { profile: selected, ...mcp }) => {
+    async (req, { profile: selected, appReturn: returnsToApp, ...mcp }, reply) => {
       manage(req, selected, mcp.scope);
-      return filterVisibility(
-        await request({
-          operation: "add_mcp",
-          profile: selected,
-          mcp,
-          ...(mcp.scope ? { scope: mcp.scope } : {}),
-          canManageHousehold: options.canManage(req),
-          redirectUri: `${options.origin}/integrations/mcp/callback`,
-        }),
+      const result = await starting(
         req,
-      ) as IntegrationConnection | IntegrationFlow | IntegrationCatalog | { ok: true };
+        reply,
+        returnsToApp,
+        (signInReturn) =>
+          request({
+            operation: "add_mcp",
+            profile: selected,
+            mcp,
+            ...(mcp.scope ? { scope: mcp.scope } : {}),
+            canManageHousehold: options.canManage(req),
+            redirectUri: `${options.origin}/integrations/mcp/callback`,
+            signInReturn,
+          }) as Promise<IntegrationConnection | IntegrationFlow>,
+      );
+      return filterVisibility(result, req) as
+        | IntegrationConnection
+        | IntegrationFlow
+        | IntegrationCatalog
+        | { ok: true };
     },
   );
   apiRoute(app, "GET /integrations/flows/:flowId", {}, async (req) => {
@@ -214,9 +268,10 @@ export async function installIntegrationsRoutes(
       }) as Promise<IntegrationFlow>;
     },
   );
-  // Custom MCP OAuth providers return here without app authentication. State is single-use,
-  // bound to the pending PKCE flow, and no user-supplied redirect or token is echoed.
-  app.get("/integrations/mcp/callback", async (req, reply) => {
+  // Custom MCP OAuth providers return here without app authentication. State is single-use and
+  // bound to the pending PKCE flow, and no token is echoed. Only the browser that started finishes
+  // here; the runtime says where any other answer goes.
+  app.get(INTEGRATION_FLOW_COOKIE.path, async (req, reply) => {
     const query = z
       .object({
         state: z.string().min(20).max(200),
@@ -230,21 +285,30 @@ export async function installIntegrationsRoutes(
       if (value !== undefined) params.set(key, value);
     }
     const result = (await request({
-      operation: "callback",
+      operation: "return",
       profile: "default",
-      // Nobody is signed in here: the flow's one-time state is its authority.
+      // Nobody is signed in here.
       canManageHousehold: false,
       callbackUrl: `${options.origin}/integrations/mcp/callback?${params}`,
+      browserKey: req.cookies[INTEGRATION_FLOW_COOKIE.name],
     })) as IntegrationFlow;
-    const approved = result?.status === "approved";
+    reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
+    if (result?.status === "pending" && result.url) return reply.redirect(result.url);
     return reply
-      .header("Cache-Control", "no-store")
       .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
       .type("text/html")
       .send(
-        approved
-          ? "<!doctype html><title>MCP connection</title><h1>Authorization received</h1><p>You can close this tab and return to WildBots.</p>"
-          : "<!doctype html><title>MCP connection</title><h1>Authorization could not be completed</h1><p>Return to WildBots to review the connection status and try again.</p>",
+        result?.status === "approved"
+          ? page("Authorization received", "You can close this tab and return to WildBots.")
+          : result?.status === "pending"
+            ? page(
+                "One more step",
+                "If you started this sign-in, copy this page's address and paste it into Integrations in WildBots to finish. If you did not, close this tab.",
+              )
+            : page(
+                "Authorization could not be completed",
+                "Return to WildBots to review the connection status and try again.",
+              ),
       );
   });
 }

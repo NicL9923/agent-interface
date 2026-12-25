@@ -3,7 +3,11 @@ import { isGooglePersonalMcpUrl, validateMcpServerUrl } from "./mcp-server-url.j
 import { createHash, randomBytes } from "node:crypto";
 import { Conflict, InvalidInput } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
-import type { IntegrationFlow, IntegrationStatus } from "../../shared/integrations.js";
+import type {
+  IntegrationFlow,
+  IntegrationSignInReturn,
+  IntegrationStatus,
+} from "../../shared/integrations.js";
 import { httpError } from "../http-error.js";
 import {
   canonicalResourceUrl,
@@ -30,6 +34,7 @@ export {
 export const OAUTH_FLOW_TTL_MS = 10 * 60 * 1000;
 export const OAUTH_REFRESH_SKEW_MS = 60 * 1000;
 export const OAUTH_HTTP_TIMEOUT_MS = 10_000;
+const NATIVE_RETURN = "agentinterface://integrations/callback";
 
 export interface PendingOAuthFlow {
   flowId: string;
@@ -41,6 +46,7 @@ export interface PendingOAuthFlow {
   expectedRecordRevision: string;
   oauth: StoredMcpOAuth;
   codeVerifier: string;
+  signInReturn: IntegrationSignInReturn;
   authUrl: string;
   expiresAtMs: number;
   status: IntegrationFlow["status"];
@@ -452,6 +458,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     existing,
     requestedScopes,
     staticClient,
+    signInReturn = { to: "person" },
   }: {
     bot: ManagedBotRecord;
     name: string;
@@ -461,6 +468,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     existing?: StoredMcpServer;
     requestedScopes?: string;
     staticClient?: StaticOAuthClient;
+    signInReturn?: IntegrationSignInReturn;
   }): Promise<IntegrationFlow> {
     pruneExpiredFlows();
     const validRedirect = validateHttpEndpointUrl(redirectUri, "OAuth redirect URI", {
@@ -538,6 +546,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       expectedRecordRevision,
       oauth,
       codeVerifier,
+      signInReturn,
       authUrl: authUrl.toString(),
       expiresAtMs,
       status: "pending",
@@ -558,8 +567,41 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     };
   }
 
+  /**
+   * The provider's answer arriving in a browser that nobody has signed in to. The state alone shows
+   * only that someone finished the provider's page, not that they are who asked, so it completes
+   * just in the browser that started. The app gets the answer back, and anyone else is told how to
+   * finish while signed in. The sign-in stays pending until one of those happens.
+   */
+  async function handleReturn(input: {
+    callbackUrl?: string;
+    browserKey?: string;
+  }): Promise<IntegrationFlow> {
+    const query = input.callbackUrl ? new URL(input.callbackUrl).searchParams : undefined;
+    const flow = flowsByState.get(query?.get("state") ?? "");
+    if (!flow || !query)
+      return {
+        kind: "instructions",
+        status: "expired",
+        message: "This browser sign-in link expired or was already used. Start Connect again.",
+      };
+    const { signInReturn } = flow;
+    if (
+      signInReturn.to === "browser" &&
+      input.browserKey &&
+      createHash("sha256").update(input.browserKey).digest("base64url") === signInReturn.keyHash
+    )
+      return handleCallback({ botId: flow.botId, callbackUrl: input.callbackUrl });
+    return {
+      kind: "instructions",
+      status: "pending",
+      message: "Finish this sign-in in WildBots.",
+      ...(signInReturn.to === "app" ? { url: `${NATIVE_RETURN}?${query}` } : {}),
+    };
+  }
+
   async function handleCallback(input: {
-    profile: string;
+    botId: string;
     flowId?: string;
     callbackUrl?: string;
   }): Promise<IntegrationFlow> {
@@ -585,7 +627,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
         message: "This browser sign-in link expired or was already used. Start Connect again.",
       } satisfies IntegrationFlow;
     }
-    if (input.profile !== "default" && flow.botId !== input.profile) {
+    if (flow.botId !== input.botId) {
       return {
         kind: "instructions",
         status: "expired",
@@ -900,6 +942,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     pruneExpiredFlows,
     cancelPendingFlowsFor,
     startOAuthFlow,
+    handleReturn,
     handleCallback,
     getFlow,
     cancelFlow,

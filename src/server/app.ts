@@ -28,6 +28,7 @@ import { installTalkRoutes } from "./talk.js";
 import { installDiscoveryRoutes } from "./discovery.js";
 import { installAccountUsageRoutes } from "./account-usage.js";
 import { isHouseholdAdmin, sharedSignInAdmin } from "./shared-sign-in.js";
+import { secureCookie } from "./sign-in.js";
 import { installExperienceRoutes } from "./experience.js";
 import { installTodayRoutes } from "./today.js";
 import { installComputerRoutes, type Terminals } from "./computer.js";
@@ -185,6 +186,7 @@ export async function createApp(
     isHouseholdAdmin(config, signedIn(req).email);
   await installIntegrationsRoutes(app, runtime, {
     origin: config.origin,
+    secureCookies: secureCookie(config),
     canManage: canManageIntegrations,
     visible: (botId, userId) => visibleTo(store, botId, userId),
     isPersonalOwned: (botId, userId) => {

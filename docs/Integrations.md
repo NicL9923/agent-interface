@@ -79,6 +79,10 @@ does not delete snapshots already sent.
 
 Do not put tokens in URLs.
 
+A browser sign-in finishes in the browser or app that started it. If the provider returns to another
+browser, that page asks you to copy its address into Integrations, where only someone signed in can
+finish it.
+
 A server without OAuth dynamic client registration needs a client created in advance. A household
 administrator enters its ID and secret with the custom connection, using
 `${APP_ORIGIN}/integrations/mcp/callback` as the redirect address. The secret is encrypted and never
