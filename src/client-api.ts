@@ -682,7 +682,7 @@ export function changeStream(
       if (candidate === challenger) {
         dropChallenger();
         // The stream it raced may stay half open for a while. Probes are spaced out, so this cannot repeat quickly.
-        if (turnedAway && !refused) options.onRefused?.();
+        if (turnedAway && !refused && accountStill(mark)) options.onRefused?.();
         return;
       }
       if (candidate === source) lost(turnedAway);

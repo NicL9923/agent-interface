@@ -6,6 +6,20 @@ import { describe, expect, it } from "vitest";
 const iosDir = fileURLToPath(new URL("../ios/AgentInterface", import.meta.url));
 const allowed = new Set(["RootView.swift", "PreferencesView.swift", "TalkViews.swift"]);
 
+/** What a call's parentheses hold, with up to three more pairs nested inside. */
+const inside = [1, 2, 3].reduce(
+  (nested) => String.raw`(?:[^()]|\(${nested}\))*`,
+  String.raw`[^()]*`,
+);
+/** A borderless button with its 44-point frame outside, in either order, whatever modifiers sit between. */
+const between = String.raw`(?:\s*\.\w+\(${inside}\))*?\s*`;
+const borderless = String.raw`\.buttonStyle\(\.borderless\)`;
+const frame = String.raw`\.frame\([^)]*(?:minH|h)eight: 44\b[^)]*\)`;
+const framedOutside = new RegExp(
+  `${borderless}${between}${frame}|${frame}${between}${borderless}`,
+  "g",
+);
+
 describe("iOS prominent button style guard", () => {
   it("uses .accentProminent instead of raw .borderedProminent outside approved files", () => {
     const violations: string[] = [];
@@ -47,11 +61,13 @@ describe("iOS text contrast guard", () => {
       .sort()
       .flatMap((name) => {
         const source = readFileSync(join(iosDir, name), "utf8");
-        return [...source.matchAll(/\b(?:TextField|SecureField)\((?!hint:)/g)].flatMap((match) =>
-          // The app's own prompts carry their color, on this line or the next.
-          /prompt: Text\(.*\.foreground(?:Style|Color)\(Palette\./.test(
-            source.slice(match.index).split("\n", 2).join("\n"),
-          )
+        return [
+          ...source.matchAll(
+            new RegExp(String.raw`\b(?:TextField|SecureField)\((?!hint:)${inside}\)`, "g"),
+          ),
+        ].flatMap((match) =>
+          // The app's own prompts carry their color.
+          /prompt: Text\(.*\.foreground(?:Style|Color)\(Palette\./s.test(match[0])
             ? []
             : [`ios/AgentInterface/${name}:${source.slice(0, match.index).split("\n").length}`],
         );
@@ -67,9 +83,7 @@ describe("iOS touch target guard", () => {
       .sort()
       .flatMap((name) => {
         const source = readFileSync(join(iosDir, name), "utf8");
-        return [
-          ...source.matchAll(/\.buttonStyle\(\.borderless\)\s*\.frame\([^)]*minHeight: 44/g),
-        ].map(
+        return [...source.matchAll(framedOutside)].map(
           (match) =>
             `ios/AgentInterface/${name}:${source.slice(0, match.index).split("\n").length}: use Button(touch:)`,
         );

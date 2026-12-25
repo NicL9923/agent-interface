@@ -69,7 +69,7 @@ struct ComposerView: View {
         scanDocument: $scanDocument, photos: $photos, discardConfirm: $discardConfirm))
       .onAppear { configureVoice(); configureTalk() }
       // Talk belongs to one assistant and one sign-in: another one ends it.
-      .onChange(of: bot.id) { _, _ in talk.end(); talk.dismiss(); configureTalk(); queueUndo.clear() }
+      .onChange(of: bot.id) { _, _ in talk.end(); talk.dismiss(); configureTalk(); queueUndo.clear(); returnRefused = false }
       .onChange(of: store.scope) { _, _ in talk.end(); talk.dismiss(); configureTalk() }
       // Each sign-in has its own client; the one Talk was given ends with the last sign-in.
       .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureTalk() }

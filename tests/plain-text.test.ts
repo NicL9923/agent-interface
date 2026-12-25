@@ -97,10 +97,26 @@ it("shows the words on a reply card, not its JSON, wherever the snippet cuts it"
   expect(snippetPlain(`…meet at the barn"},{"id":"b","text":"Scrub the trough"}`)).toBe(
     "…meet at the barn Scrub the trough",
   );
+  // A long value leaves room for one key, or for none that holds words.
+  expect(snippetPlain(`…Appointment","body":"Hi, can we move the checkup to next Tuesday…`)).toBe(
+    "…Appointment Hi, can we move the checkup to next Tuesday…",
+  );
+  expect(snippetPlain(`…09T10:00:00-06:00","description":"Yearly shots at the barn…`)).toBe(
+    "Yearly shots at the barn…",
+  );
+  expect(
+    snippetPlain(`…shots at the barn."},{"id":"vet","type":"event","start":"2027-01-09T…`),
+  ).toBe("…shots at the barn.");
+  expect(snippetPlain(`…","id":"vet","type":"event","start":"2027-01-09T…`)).toBe("…");
+  expect(snippetPlain(`${`\`\`\`agent-ui\n${card}\n\`\`\``}\n\nRun \`git pull\` after.`)).toBe(
+    'Vet visit · Barn · Yearly "shots". Run git pull after.',
+  );
   // JSON that is not a card, and a sentence that only quotes one key, stay as written.
   const plain = `{"port": 4310, "host": "localhost"}`;
   expect(snippetPlain(plain)).toBe(plain);
   expect(snippetPlain(`Set "title": "Barn" in the file`)).toBe(`Set "title": "Barn" in the file`);
+  const other = `{"id": 7, "type": "horse"}`;
+  expect(snippetPlain(other)).toBe(other);
 });
 
 /** The parser reads at most this many characters of any input (READ_CHARS times two in plain-text.ts). */
