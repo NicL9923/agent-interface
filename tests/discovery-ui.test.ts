@@ -1121,3 +1121,35 @@ it("says that background work is paused and does not offer members the setting",
     container.querySelector('select[aria-label="Monthly limit for background work"]'),
   ).toBeNull();
 });
+
+it("shows the empty saved items message only after a successful load", async () => {
+  let resolveSaved!: (value: unknown) => void;
+  let rejectSaved!: (error: unknown) => void;
+  vi.mocked(api)
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          resolveSaved = resolve;
+          rejectSaved = reject;
+        }),
+    )
+    .mockResolvedValueOnce([] as never);
+
+  await act(async () =>
+    root.render(createElement(DiscoveryPanel, { bootstrap: discoveryBoot, onRoutine: vi.fn() })),
+  );
+  await click("Saved items", container.querySelector(".view-tabs")!);
+  // While loading: must not claim "No saved items yet".
+  expect(container.textContent).not.toContain("No saved items yet");
+
+  // After failure: shows error, still must not claim "No saved items yet".
+  await act(async () => rejectSaved(new Error("Saved service unavailable")));
+  expect(container.textContent).toContain("Saved service unavailable");
+  expect(container.textContent).not.toContain("No saved items yet");
+
+  // Switch away and back for a successful empty load -> now shows empty text.
+  await click("Search", container.querySelector(".view-tabs")!);
+  await click("Saved items", container.querySelector(".view-tabs")!);
+  expect(resolveSaved).toBeDefined();
+  expect(container.textContent).toContain("No saved items yet");
+});

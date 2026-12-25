@@ -1,7 +1,7 @@
 import { routeUrl } from "../shared/api";
 import { questionSummary } from "../shared/questions";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { pollWhileVisible, request } from "../client-api";
+import { request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { FormMessage } from "./ui/form-message";
@@ -826,6 +826,7 @@ export function TodayPanel({
     () => bootstrap.preferences.mainBotId || bootstrap.bots[0]?.id || "",
   );
   const [creatingTask, setCreatingTask] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const openAt = (botId: string, messageId?: string) => {
     if (messageId && onOpenMessage) onOpenMessage(botId, messageId);
     else onOpen(botId);
@@ -843,8 +844,11 @@ export function TodayPanel({
       return { ...snapshot, tasks: page.tasks, nextTaskOffset: page.nextOffset };
     },
     deps: [bootstrap.user.id, openPages],
-    pollMs: 30_000,
-    onData: () => setCheckedAt(new Date().toISOString()),
+    pollMs: waiting ? TODAY_RECHECK_MS : 30_000,
+    onData: (snapshot) => {
+      setCheckedAt(new Date().toISOString());
+      setWaiting(snapshot.items.some((item) => item.pending));
+    },
   });
   const { data: overview, loading } = today;
   const seen = useAction();
@@ -934,12 +938,6 @@ export function TodayPanel({
       (id) => !items.some((item) => item.botId === id && (item.error || item.pending)),
     ) || [];
   const reload = today.reload;
-  // Until none is pending: an answer that is still pending can come back unchanged, as a 304 that keeps this overview.
-  const waiting = !!overview?.items.some((item) => item.pending);
-  useEffect(() => {
-    if (!waiting) return;
-    return pollWhileVisible(() => void reload(), TODAY_RECHECK_MS);
-  }, [waiting, reload]);
 
   function refreshTasks(saved?: NativeTask) {
     // Keep the acknowledged revision usable even if the subsequent overview fails.
@@ -1055,12 +1053,15 @@ export function TodayPanel({
     const clarify = copy.inlineClarify
       ? item.attention.find((req) => req.kind === "clarify")
       : undefined;
-    const isExpanded = clarify && expandedQuestion === `${item.botId}:${clarify.id}`;
+    const isExpanded = Boolean(clarify && expandedQuestion === `${item.botId}:${clarify.id}`);
+    const panelId = clarify ? `today-inline-${item.botId}-${clarify.id}` : undefined;
     return (
       <div key={item.botId} className="today-attention-entry">
         <button
           className={`${TODAY_ROW_CLASS} relative rounded-none px-0 py-4 hover:enabled:bg-[color-mix(in_srgb,var(--accent-soft)_45%,var(--raised))] focus-visible:rounded-[10px] focus-visible:outline-offset-[-3px] phone:gap-3 phone:px-0`}
           type="button"
+          aria-expanded={clarify ? isExpanded : undefined}
+          aria-controls={panelId}
           onClick={() =>
             clarify
               ? setExpandedQuestion(isExpanded ? null : `${item.botId}:${clarify.id}`)
@@ -1086,7 +1087,7 @@ export function TodayPanel({
           </span>
         </button>
         {isExpanded && clarify && (
-          <div className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
+          <div id={panelId} className="today-inline-question grid gap-2 px-1 pt-0 pb-3">
             <AttentionCard
               request={clarify}
               botId={item.botId}
@@ -1415,7 +1416,7 @@ export function TodayPanel({
                       <When value={morningBrief.createdAt} inline />
                     </small>
                   </div>
-                  <div className="today-brief-body m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  <div className="today-brief-body m-0 text-sm leading-[1.55] [overflow-wrap:anywhere]">
                     <MessageMarkdown text={morningBrief.text} hideInteractive />
                   </div>
                 </article>

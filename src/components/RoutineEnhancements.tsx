@@ -181,11 +181,13 @@ export function RoutineEnhancements({
     receipt?.status === "failed" ||
     receipt?.status === "skipped" ||
     (receipt?.status === "uncertain" && receipt.ownerStatus === "unknown");
-  const check = useStableCallback(async (id: string) => {
+  const check = useStableCallback(async (id: string, { quiet = false } = {}) => {
     if (checking.current) return;
     checking.current = true;
-    setBusy(true);
-    setError("");
+    if (!quiet) {
+      setBusy(true);
+      setError("");
+    }
     try {
       setReceipt(
         await request("GET /routines/:id/runs/:requestId", {
@@ -193,13 +195,14 @@ export function RoutineEnhancements({
         }),
       );
       if (once && routine.enabled) onRun?.();
+      setError("");
       setMissing(false);
     } catch (e) {
       setError((e as Error).message);
       setMissing(e instanceof ApiError && e.status === 404);
     } finally {
       checking.current = false;
-      setBusy(false);
+      if (!quiet) setBusy(false);
     }
   });
   const receiptRef = useRef(receipt);
@@ -213,7 +216,7 @@ export function RoutineEnhancements({
   }, [requestId, check]);
   useEffect(() => {
     if (receipt?.status !== "accepted" || !requestId || disabled) return;
-    return pollWhileVisible(() => void check(requestId), 5000);
+    return pollWhileVisible(() => void check(requestId, { quiet: true }), 5000);
   }, [receipt?.status, requestId, disabled, check]);
   async function start(retryId?: string) {
     const id = retryId || crypto.randomUUID();

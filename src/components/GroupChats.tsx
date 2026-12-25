@@ -49,13 +49,15 @@ import { imeKey } from "../app/ime";
 import { sendsOnKey, useEnterSends } from "../app/enter-key";
 import { cn } from "../lib/utils";
 type PendingMessage = { requestId: string; threadId: string; text: string };
-type RoomView = { state: GroupState; page: GroupPage };
+type RoomView = { roomId: string; state: GroupState; page: GroupPage; partialError?: string };
 type TranscriptEntry = { event: GroupEvent; previous?: GroupEvent };
 type GroupComposerHandle = {
   focus: () => void;
   quote: (text: string) => void;
   clearDraft: () => void;
 };
+/** Maximum log pages read in one batch while opening a long room. */
+const OPENING_PAGE_LIMIT = 5;
 /** Within this distance of the bottom, the reader counts as at the latest message. */
 const LATEST_DISTANCE = 48;
 /** How long a jumped-to or found message stays highlighted. */
@@ -197,6 +199,7 @@ function GroupRoomViewInner({
   const scrollLatest = useRef(false);
   const pendingJumpId = useRef<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [partialLoadError, setPartialLoadError] = useState("");
   // Another member made one of its assistants personal, so the group left this person's list.
   const [gone, setGone] = useState(false);
   const action = useAction();
@@ -226,18 +229,61 @@ function GroupRoomViewInner({
     {
       pollMs: GROUP_FALLBACK_POLL_MS,
       load: async (_path, signal) => {
-        const state = await request("GET /groups/:roomId", { params: { roomId }, signal });
-        // Read after the first request, once a room change has reset the cursor and the events.
+        const targetRoomId = roomId;
+        const startCursor = cursor.current;
+        const first = await request("GET /groups/:roomId/log", {
+          params: { roomId: targetRoomId },
+          query: { since: startCursor, state: "1" },
+          signal,
+        });
+        let latestState = first.state;
+        if (!latestState) throw new Error("Missing room state.");
+        let combinedEvents = first.events;
+        let latestCursor = first.cursor;
+        let latestSeq = first.latest_seq;
+        let hasMore = first.has_more;
+        let partialError = "";
+        if (startCursor === 0 && hasMore) {
+          for (let pageCount = 1; pageCount < OPENING_PAGE_LIMIT && hasMore; pageCount++) {
+            if (signal.aborted) break;
+            try {
+              const next = await request("GET /groups/:roomId/log", {
+                params: { roomId: targetRoomId },
+                query: { since: latestCursor, state: "1" },
+                signal,
+              });
+              if (signal.aborted) break;
+              if (next.state) latestState = next.state;
+              combinedEvents = [...combinedEvents, ...next.events];
+              const advanced = next.cursor > latestCursor;
+              latestCursor = next.cursor;
+              latestSeq = next.latest_seq;
+              hasMore = next.has_more;
+              if (!advanced) break;
+            } catch (cause) {
+              if (signal.aborted) throw cause;
+              partialError =
+                cause instanceof Error ? cause.message : "Could not load more messages.";
+              hasMore = true;
+              break;
+            }
+          }
+        }
         return {
-          state,
-          page: await request("GET /groups/:roomId/log", {
-            params: { roomId },
-            query: { since: cursor.current },
-            signal,
-          }),
+          roomId: targetRoomId,
+          state: latestState,
+          page: {
+            events: combinedEvents,
+            cursor: latestCursor,
+            latest_seq: latestSeq,
+            has_more: hasMore,
+          },
+          partialError,
         };
       },
-      onData: ({ page }) => {
+      onData: ({ roomId: loadedRoomId, state: loadedState, page, partialError }) => {
+        if (loadedRoomId !== roomId) return;
+        setPartialLoadError(partialError ?? "");
         // Measure before appending so a reader above the bottom stays put.
         const view = scroller.current;
         const previousCursor = cursor.current;
@@ -248,13 +294,38 @@ function GroupRoomViewInner({
         const newMessage = incomingMessages.length > 0;
         const nearEnd =
           !view || view.scrollHeight - view.clientHeight - view.scrollTop < LATEST_DISTANCE;
-        if (!more && !page.has_more && newMessage && view && (previousCursor === 0 || nearEnd)) {
+        if (newMessage && view && (previousCursor === 0 || (!more && !page.has_more && nearEnd))) {
           scrollLatest.current = true;
           setAtLatest(true);
           setUnseen(0);
         } else if (previousCursor > 0 && newMessage && view && !nearEnd) {
           setAtLatest(false);
           setUnseen((count) => count + incomingMessages.length);
+        }
+        if (previousCursor > 0 && incomingMessages.length > 0) {
+          const replies = incomingMessages.filter(
+            (event) =>
+              !(
+                event.kind === "message.user" &&
+                (event.sender?.id || event.actor.id) === bootstrap.user.id
+              ),
+          );
+          if (replies.length > 0) {
+            const names = [
+              ...new Set(
+                replies.map((event) =>
+                  eventAuthor(event, loadedState.room.members, bootstrap.user.id),
+                ),
+              ),
+            ];
+            const who =
+              names.length === 1
+                ? names[0]!
+                : names.length === 2
+                  ? `${names[0]} and ${names[1]}`
+                  : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+            announce(`${who} replied`);
+          }
         }
         cursor.current = page.cursor;
         if (newMessage) changed.current();
@@ -340,15 +411,23 @@ function GroupRoomViewInner({
     const attemptKey = key;
     return action.run(
       async () => {
-        localStorage.setItem(attemptKey, JSON.stringify(input));
+        try {
+          localStorage.setItem(attemptKey, JSON.stringify(input));
+        } catch {
+          /* Restricted or full storage must not block sending with the in-memory id. */
+        }
         setPending(input);
         const response = await request("POST /groups/:roomId/messages", {
           params: { roomId },
           body: input,
         });
         if (response.accepted !== true) throw new Error("WildBots did not confirm this message.");
-        localStorage.removeItem(attemptKey);
-        localStorage.removeItem(`${attemptKey}:draft`);
+        try {
+          localStorage.removeItem(attemptKey);
+          localStorage.removeItem(`${attemptKey}:draft`);
+        } catch {
+          /* Ignore storage errors after delivery succeeded. */
+        }
         if (scope.current === attemptKey) {
           setPending(null);
           composerRef.current?.clearDraft();
@@ -426,7 +505,11 @@ function GroupRoomViewInner({
     composerRef.current?.focus();
   });
   const handleDiscardPending = useStableCallback(() => {
-    localStorage.removeItem(key);
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* Ignore unavailable storage. */
+    }
     setPending(null);
     setError("");
   });
@@ -673,11 +756,12 @@ function GroupRoomViewInner({
     scrollLatest.current = false;
     view.scrollTop = view.scrollHeight;
   }, [events, state]);
+  const loadError = room.error || partialLoadError;
   const notes = (
     <div className="group-notes flow-root">
-      {room.error && (
+      {loadError && (
         <FormMessage tone="error">
-          {room.error} <button onClick={() => void room.reload()}>Retry</button>
+          {loadError} <button onClick={() => void room.reload()}>Retry</button>
         </FormMessage>
       )}
       {error && <FormMessage tone="error">{error}</FormMessage>}
@@ -1008,7 +1092,7 @@ const GroupTranscript = memo(function GroupTranscript({
 }: GroupTranscriptProps) {
   return (
     <>
-      {transcript.map(({ event, previous }) => {
+      {transcript.map(({ event, previous }, index) => {
         if (event.kind === "room.notice") {
           const noticeText =
             typeof event.payload.text === "string" ? event.payload.text.trim() : "";
@@ -1016,7 +1100,6 @@ const GroupTranscript = memo(function GroupTranscript({
             <p
               className="group-assignment group-notice mx-3 my-2 text-[0.8125rem] text-message-meta"
               key={event.event_id}
-              role="status"
             >
               {noticeText}
             </p>
@@ -1066,6 +1149,7 @@ const GroupTranscript = memo(function GroupTranscript({
             key={event.event_id}
             data-event-id={event.event_id}
             data-message-id={event.event_id}
+            data-settled={index < transcript.length - 10 ? "" : undefined}
             data-found={foundEventId === event.event_id ? "" : undefined}
           >
             <div

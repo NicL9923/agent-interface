@@ -339,7 +339,7 @@ describe("voice picker", () => {
     const radio = (voice: string) =>
       mount.container.querySelector<HTMLInputElement>(`input[value="${voice}"]`)!;
     expect(radio("marin").checked).toBe(true);
-    expect(mount.container.querySelectorAll('input[type="radio"]')).toHaveLength(10);
+    expect(mount.container.querySelectorAll('.voice-options input[type="radio"]')).toHaveLength(10);
     await act(async () => radio("cedar").click());
     expect(write).toHaveBeenCalledWith("/bots/ranch/voice", { voice: "cedar" }, "PUT");
     expect(saved).toHaveBeenCalledWith("cedar");
@@ -382,13 +382,18 @@ describe("voice picker", () => {
     await mount.render(
       createElement(VoicePicker, { botId: "ranch", name: "Ranch Hand", onSaved: saved }),
     );
-    const grokTab = [...mount.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
-      (button) => button.textContent === "Grok Voice",
+    const providerGroup = mount.container.querySelector(
+      '[role="radiogroup"][aria-label="Voice provider"]',
     )!;
-    await act(async () => grokTab.click());
+    expect(providerGroup).not.toBeNull();
+    expect(mount.container.querySelector('[role="tablist"]')).toBeNull();
+    const grokRadio = providerGroup.querySelector<HTMLInputElement>(
+      'input[type="radio"][value="xai"]',
+    )!;
+    await act(async () => grokRadio.click());
     expect(write).toHaveBeenCalledWith("/bots/ranch/voice", { voice: "eve" }, "PUT");
     expect(saved).toHaveBeenCalledWith("eve");
-    expect(mount.container.querySelectorAll('input[type="radio"]')).toHaveLength(5);
+    expect(mount.container.querySelectorAll('.voice-options input[type="radio"]')).toHaveLength(5);
     await act(async () =>
       mount.container.querySelector<HTMLInputElement>('input[value="rex"]')!.click(),
     );

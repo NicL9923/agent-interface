@@ -114,6 +114,7 @@ export async function groupFixture(
     const since = Number(new URL(route.request().url()).searchParams.get("since") || 0);
     return route.fulfill({
       json: {
+        state: { room },
         events: log.filter((event) => event.seq > since),
         cursor: log.length,
         latest_seq: log.length,

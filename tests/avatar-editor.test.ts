@@ -284,16 +284,21 @@ describe("avatar editor", () => {
       vibe: "energetic",
     });
 
-    // Ink color swatches (Charcoal #141413, Cobalt #1084FE), custom ink, and Auto reset
+    // Ink color swatches (Charcoal, Cobalt), custom ink, and Auto reset
+    const colorField = fieldsetByLegend("Color");
+    expect(colorField.querySelector('input[aria-label="Terracotta"]')).not.toBeNull();
+    expect(colorField.querySelector('input[aria-label="Blue"]')).not.toBeNull();
+    expect(colorField.querySelector('input[aria-label*="Color #"]')).toBeNull();
+
     const inkField = fieldsetByLegend("Ink color");
     const charcoalInput = inkField.querySelector<HTMLInputElement>(
-      'input[aria-label="Ink color Charcoal #141413"]',
+      'input[aria-label="Ink color Charcoal"]',
     )!;
     await act(async () => charcoalInput.click());
     expect(current).toMatchObject({ mode: "wisp", inkColor: "#141413" });
 
     const cobaltInput = inkField.querySelector<HTMLInputElement>(
-      'input[aria-label="Ink color Cobalt #1084FE"]',
+      'input[aria-label="Ink color Cobalt"]',
     )!;
     await act(async () => cobaltInput.click());
     expect(current).toMatchObject({ mode: "wisp", inkColor: "#1084FE" });

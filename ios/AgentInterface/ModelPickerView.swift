@@ -1028,11 +1028,24 @@ enum ConnectFlowPhase: Equatable {
     return nil
   }
 
+  static let expiredMessage = "This sign-in expired. Start again."
+
   func acceptsPollUpdate(for flowId: String) -> Bool {
     if case .polling(let current) = self {
       return current.flowId == flowId && current.status == "pending"
     }
     return false
+  }
+
+  /// Handles a failed status poll for `flowId`. A 404 ends the expired flow and returns to `.idle`;
+  /// other errors stay in `.polling` so the next tick can recover.
+  mutating func applyPollFailure(status: Int?, message: String, for flowId: String) -> String? {
+    guard acceptsPollUpdate(for: flowId) else { return nil }
+    if status == 404 {
+      self = .idle
+      return Self.expiredMessage
+    }
+    return message
   }
 }
 
@@ -1135,6 +1148,10 @@ struct ProviderConnectSheet: View {
             }
             Button("Check again") { Task { await check(accountId: flow.accountId) } }.disabled(busy)
           }
+        } else if let existing = existingAccount {
+          if !busy {
+            Button("Start again") { Task { await startExistingSignIn(existing) } }
+          }
         } else {
           if let method {
             connectionForm(method).disabled(busy)
@@ -1219,21 +1236,25 @@ struct ProviderConnectSheet: View {
   private func loadOverview() async {
     overview = await store.run(error: $error) { try await $0.api.get("/provider-accounts") }
     if let existing = existingAccount, phase == .idle {
-      phase = .submitting; error = nil
-      let started: ProviderLoginFlow? = await store.run(error: $error) {
-        try await $0.api.write("/provider-accounts/\(APIClient.component(existing.id))/sign-in", EmptyBody(), method: "POST")
-      }
-      guard phase == .submitting else { return }
-      if let started {
-        if started.status == "approved" || started.kind == "connected" {
-          phase = .done
-          onConnected(); dismiss()
-        } else {
-          phase = .polling(started)
-        }
+      await startExistingSignIn(existing)
+    }
+  }
+  private func startExistingSignIn(_ existing: ProviderAccount) async {
+    guard phase == .idle else { return }
+    phase = .submitting; error = nil
+    let started: ProviderLoginFlow? = await store.run(error: $error) {
+      try await $0.api.write("/provider-accounts/\(APIClient.component(existing.id))/sign-in", EmptyBody(), method: "POST")
+    }
+    guard phase == .submitting else { return }
+    if let started {
+      if started.status == "approved" || started.kind == "connected" {
+        phase = .done
+        onConnected(); dismiss()
       } else {
-        phase = .idle
+        phase = .polling(started)
       }
+    } else {
+      phase = .idle
     }
   }
   private func defaultLabel(for source: String) -> String {
@@ -1305,8 +1326,24 @@ struct ProviderConnectSheet: View {
       guard !Task.isCancelled, store.scope == startedScope, let api = store.api,
         phase.acceptsPollUpdate(for: flowId)
       else { return }
-      guard let next: ProviderLoginFlow = try? await api.get("/provider-accounts/flows/\(APIClient.component(flowId))") else { continue }
+      let next: ProviderLoginFlow
+      do {
+        next = try await api.get("/provider-accounts/flows/\(APIClient.component(flowId))")
+      } catch {
+        guard !Task.isCancelled, store.scope == startedScope else { return }
+        let apiError = error as? APIError
+        if let message = phase.applyPollFailure(
+          status: apiError?.status,
+          message: error.localizedDescription,
+          for: flowId
+        ) {
+          self.error = message
+        }
+        guard phase.acceptsPollUpdate(for: flowId) else { return }
+        continue
+      }
       guard !Task.isCancelled, store.scope == startedScope, phase.acceptsPollUpdate(for: flowId) else { return }
+      error = nil
       if next.status == "approved" {
         phase = .done
         onConnected(); dismiss(); return

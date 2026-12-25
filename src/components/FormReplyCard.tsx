@@ -543,16 +543,26 @@ export function FormReplyCard({
         }),
       );
     } catch (cause) {
-      if (cause instanceof ApiError && cause.status < 500) {
-        setPending(null);
-        setStatus("editing");
-        setError(cause.message || refused);
-        save({ attempt: from.attempt + 1, answers: from.answers, state: "editing" });
-        setAttempt(from.attempt + 1);
+      if (cause instanceof ApiError && cause.code === "submission_conflict") {
+        // Another tab or device sent different answers under this attempt's ID. Follow that one.
+        const theirs = { ...from, elsewhere: true };
+        setElsewhere(true);
+        setPending(theirs);
+        setStatus("checking");
+        setError("");
+        save({
+          attempt: from.attempt,
+          answers: from.answers,
+          state: "checking",
+          requestId: from.id,
+          elsewhere: true,
+        });
       } else {
         setPending(from);
         setStatus("checking");
-        setError(unconfirmed);
+        setError(
+          cause instanceof ApiError && cause.status < 500 ? cause.message || refused : unconfirmed,
+        );
       }
     } finally {
       inFlight.current = false;

@@ -277,7 +277,7 @@ describe("GroupRoomView stream effect live guard", () => {
     };
 
     vi.mocked(request).mockImplementation((route) => {
-      if (route === "GET /groups/:roomId") {
+      if (route === "GET /groups/:roomId/log") {
         roomReads++;
         if (roomReads === 1) return Promise.resolve(roomState) as never;
         return new Promise((resolve) => {

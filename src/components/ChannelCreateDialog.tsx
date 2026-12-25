@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import type { Bot } from "../shared/types";
 import { Icon } from "./Icon";
@@ -24,6 +24,19 @@ export function ChannelCreateDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const pendingRequest = useRef<{ key: string; requestId: string } | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  const unsaved = topic.trim() !== "" || description.trim() !== "";
+  const showingConfirmDiscard = confirmDiscard && unsaved;
+  useEffect(() => {
+    if (showingConfirmDiscard) keepEditing.current?.focus();
+  }, [showingConfirmDiscard]);
+  const requestClose = () => {
+    if (busy) return;
+    if (unsaved) setConfirmDiscard(true);
+    else onClose();
+  };
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -55,15 +68,33 @@ export function ChannelCreateDialog({
 
   return (
     <Dialog
+      ref={dialog}
       className="settings-sheet channel-create-dialog"
       aria-labelledby={titleId}
       initialFocus={`#${CSS.escape(topicId)}`}
-      onCancel={onClose}
-      onClose={onClose}
+      onCancel={(event) => {
+        if (busy) {
+          event.preventDefault();
+          return;
+        }
+        if (!unsaved) return onClose();
+        event.preventDefault();
+        setConfirmDiscard(true);
+      }}
+      onClose={() => {
+        if (dialog.current?.open) return;
+        if (busy) {
+          dialog.current?.showModal();
+          return;
+        }
+        if (!unsaved) return onClose();
+        dialog.current?.showModal();
+        setConfirmDiscard(true);
+      }}
     >
       <header className="sheet-header">
         <h2 id={titleId}>New topic channel</h2>
-        <Button className="sheet-close" aria-label="Close channel creator" onClick={onClose}>
+        <Button className="sheet-close" aria-label="Close channel creator" onClick={requestClose}>
           <Icon name="close" />
         </Button>
       </header>
@@ -71,6 +102,19 @@ export function ChannelCreateDialog({
         className="sheet-body brain-dump-form grid gap-3"
         onSubmit={(event) => void submit(event)}
       >
+        {showingConfirmDiscard && (
+          <div className="capability-note" role="alert">
+            <p>Discard your unsaved changes?</p>
+            <div className="actions">
+              <Button type="button" className="danger" onClick={onClose}>
+                Discard changes
+              </Button>
+              <Button type="button" ref={keepEditing} onClick={() => setConfirmDiscard(false)}>
+                Keep editing
+              </Button>
+            </div>
+          </div>
+        )}
         <p className="muted">
           Create a focused space under {main.name}. It inherits your model, integrations, and shared
           personal memory automatically.
@@ -97,7 +141,9 @@ export function ChannelCreateDialog({
         </label>
         {error && <FormMessage tone="error">{error}</FormMessage>}
         <div className="brain-dump-actions flex flex-wrap justify-end gap-2">
-          <Button onClick={onClose}>Cancel</Button>
+          <Button disabled={busy} onClick={requestClose}>
+            Cancel
+          </Button>
           <Button type="submit" className="primary" disabled={busy || !topic.trim()}>
             {busy ? "Creating…" : "Create channel"}
           </Button>

@@ -207,3 +207,62 @@ it("starts new item IDs when a card is saved to a different list after a failure
   expect(hardwareSave![0]).toBe("/lists/h/items");
   expect(hardwareSave![1]).not.toBe(groceriesSave![1]);
 });
+
+it("moves focus to the next item, previous item, or add field after removing list items", async () => {
+  const a = item("a", "Apples");
+  const b = item("b", "Bananas");
+  const c = item("c", "Carrots");
+  lists = [groceries([a, b, c])];
+  await render();
+
+  // Remove first item -> focuses next item (Bananas).
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([b, c]) } as never);
+  await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Apples"]')!);
+  expect(row("b")!.contains(document.activeElement)).toBe(true);
+
+  // Remove last item (Carrots) -> focuses previous item (Bananas).
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([b]) } as never);
+  await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Carrots"]')!);
+  expect(row("b")!.contains(document.activeElement)).toBe(true);
+
+  // Remove the only remaining item (Bananas) -> focuses the add field.
+  vi.mocked(write).mockResolvedValueOnce({ list: groceries([]) } as never);
+  await press(container.querySelector<HTMLButtonElement>('button[aria-label="Remove Bananas"]')!);
+  expect(document.activeElement).toBe(
+    container.querySelector<HTMLInputElement>('input[aria-label^="Add an item"]'),
+  );
+});
+
+it("keeps both items checked when two check PATCHes resolve in reverse order", async () => {
+  const a = item("a", "Milk");
+  const b = item("b", "Bread");
+  lists = [groceries([a, b])];
+  await render();
+
+  const patchA = deferredReply<never>();
+  const patchB = deferredReply<never>();
+  vi.mocked(write).mockReturnValueOnce(patchA.promise).mockReturnValueOnce(patchB.promise);
+
+  await press(row("a")!.querySelector("input")!);
+  await press(row("b")!.querySelector("input")!);
+
+  const checkedA = item("a", "Milk", {
+    checked: { by: { person: "One" }, at: "2026-11-07T18:00:01Z" },
+  });
+  const checkedB = item("b", "Bread", {
+    checked: { by: { person: "One" }, at: "2026-11-07T18:00:02Z" },
+  });
+
+  // Answer B first (with A still unchecked), then A (built before B, with B still unchecked).
+  await act(async () => {
+    patchB.resolve({ list: groceries([a, checkedB]) } as never);
+  });
+  await advance(10);
+  await act(async () => {
+    patchA.resolve({ list: groceries([checkedA, b]) } as never);
+  });
+  await advance(10);
+
+  expect(row("a")!.querySelector<HTMLInputElement>("input")!.checked).toBe(true);
+  expect(row("b")!.querySelector<HTMLInputElement>("input")!.checked).toBe(true);
+});

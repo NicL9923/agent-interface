@@ -75,6 +75,7 @@ export function DiscoveryPanel({
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
   const [saved, setSaved] = useState<SavedItem[]>([]);
+  const [savedLoaded, setSavedLoaded] = useState(false);
   const [overview, setOverview] = useState<AutomationOverview | null>(null);
   const [page, setPage] = useState<HistoryPage | null>(null);
   const [pageTitle, setPageTitle] = useState("Conversation history");
@@ -262,9 +263,11 @@ export function DiscoveryPanel({
   useEffect(() => {
     void run(async ({ current }) => {
       if (tab === "saved") {
+        setSavedLoaded(false);
         const items = await request("GET /saved");
         if (current()) {
           setSaved(items);
+          setSavedLoaded(true);
           setPinned(
             new Set(
               items
@@ -714,7 +717,7 @@ export function DiscoveryPanel({
                 Links to original conversations and routine outputs. Removed originals may be
                 unavailable.
               </p>
-              {!saved.length && (
+              {savedLoaded && !error && !saved.length && (
                 <p className="discovery-empty py-6 text-muted-text">
                   No saved items yet. Save a conversation from search or an output from routine
                   results.

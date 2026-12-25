@@ -6,6 +6,7 @@ import { useEffect, useId, useInsertionEffect, useRef, useState } from "react";
 import { ApiError, request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { useAction } from "../app/use-action";
+import { useConfirmFocus } from "../app/use-confirm-focus";
 import { useResource } from "../app/use-resource";
 import { integrationFlowKey } from "../app/storage";
 import { FormMessage } from "./ui/form-message";
@@ -134,6 +135,7 @@ function IntegrationListInner({
   const keepConnected = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const setupFormRef = useRef<HTMLFormElement>(null);
+  const setupTriggerRef = useRef<HTMLButtonElement | null>(null);
   const returnToDisconnect = useRef<string | null>(null);
   const disconnectPromptId = useId();
   const [flowService, setFlowService] = useState("");
@@ -195,8 +197,15 @@ function IntegrationListInner({
   useEffect(() => {
     if (!editing) return;
     setupFormRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-    setupFormRef.current?.querySelector<HTMLElement>("input, select")?.focus();
   }, [editing]);
+  useConfirmFocus(
+    Boolean(editing),
+    () => setupFormRef.current?.querySelector<HTMLElement>("input, select") ?? null,
+    () =>
+      setupTriggerRef.current?.isConnected && !setupTriggerRef.current.disabled
+        ? setupTriggerRef.current
+        : refreshButton.current,
+  );
   useEffect(() => {
     if (busy || loading) return;
     if (disconnect) {
@@ -676,8 +685,9 @@ function IntegrationListInner({
                                 (!key && !canWrite(item.scope)) ||
                                 flow?.status === "pending"
                               }
-                              onClick={() => {
+                              onClick={(event) => {
                                 if (item.setup.length) {
+                                  setupTriggerRef.current = event.currentTarget;
                                   setEditing(item);
                                   setEditingScope(
                                     item.scope === "household" && !canManageHousehold

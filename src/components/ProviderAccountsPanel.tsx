@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { request } from "../client-api";
 import { routeUrl } from "../shared/api";
 import { MAX_ACCOUNT_LABEL, type NativeHarnessKind } from "../shared/harness";
 import type { ProviderAccount, ProviderAccountsOverview } from "../shared/provider-accounts";
 import { harnessLabel } from "../app/harness";
 import { clearModelCache } from "../app/model-cache";
+import { useConfirmFocus } from "../app/use-confirm-focus";
 import { useResource } from "../app/use-resource";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -62,11 +63,16 @@ export function ProviderAccountsPanel({
   const [renamingId, setRenamingId] = useState("");
   const [newLabel, setNewLabel] = useState("");
   const [removingId, setRemovingId] = useState("");
-  const confirmRemoveRef = useRef<HTMLButtonElement>(null);
+  const lastRemovingId = useRef("");
+  const keepAccountRef = useRef<HTMLButtonElement>(null);
+  const removeTriggerRefs = useRef(new Map<string, HTMLButtonElement>());
+  const refreshButtonRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    if (removingId) confirmRemoveRef.current?.focus();
-  }, [removingId]);
+  useConfirmFocus(
+    Boolean(removingId),
+    keepAccountRef,
+    () => removeTriggerRefs.current.get(lastRemovingId.current) ?? refreshButtonRef.current,
+  );
 
   const refresh = async (force = false) => {
     clearModelCache();
@@ -93,7 +99,7 @@ export function ProviderAccountsPanel({
     kind: "sign_out" | "rotate" | "rename" | "remove" | "update",
     fn: () => Promise<void>,
     success?: string,
-  ) => {
+  ): Promise<boolean> => {
     setBusyAction({ id, kind });
     setError("");
     setNotice("");
@@ -101,8 +107,10 @@ export function ProviderAccountsPanel({
       await fn();
       if (success) setNotice(success);
       await refresh();
+      return true;
     } catch (cause) {
       setError((cause as Error).message);
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -216,7 +224,6 @@ export function ProviderAccountsPanel({
         {removingId === account.id ? (
           <div className="provider-account-actions flex flex-wrap gap-2 [&_button]:inline-flex [&_button]:items-center [&_button]:justify-center [&_button]:gap-1.5">
             <Button
-              ref={confirmRemoveRef}
               type="button"
               className="danger"
               disabled={busy}
@@ -228,15 +235,21 @@ export function ProviderAccountsPanel({
                     await request("DELETE /provider-accounts/:id", {
                       params: { id: account.id },
                     });
-                    setRemovingId("");
                   },
                   `Removed ${account.label}.`,
-                )
+                ).then((ok) => {
+                  if (ok) setRemovingId("");
+                })
               }
             >
               {busyKind === "remove" ? "Removing…" : "Confirm remove"}
             </Button>
-            <Button type="button" disabled={busy} onClick={() => setRemovingId("")}>
+            <Button
+              ref={keepAccountRef}
+              type="button"
+              disabled={busy}
+              onClick={() => setRemovingId("")}
+            >
               Keep account
             </Button>
           </div>
@@ -304,7 +317,18 @@ export function ProviderAccountsPanel({
               </Button>
             )}
             {account.canManage && (
-              <Button type="button" disabled={busy} onClick={() => setRemovingId(account.id)}>
+              <Button
+                ref={(node) => {
+                  if (node) removeTriggerRefs.current.set(account.id, node);
+                  else removeTriggerRefs.current.delete(account.id);
+                }}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  lastRemovingId.current = account.id;
+                  setRemovingId(account.id);
+                }}
+              >
                 Remove
               </Button>
             )}
@@ -368,6 +392,7 @@ export function ProviderAccountsPanel({
           keys.
         </p>
         <Button
+          ref={refreshButtonRef}
           type="button"
           disabled={loading || refreshing || busyAction !== null}
           onClick={() => void refresh(true)}

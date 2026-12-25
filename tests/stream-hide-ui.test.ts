@@ -78,7 +78,15 @@ const reads: [string, () => unknown][] = [
   ["/bots/shared/conversation?", () => conversation("shared")],
   ["/bots/other/conversation?", () => conversation("other")],
   ["/bots/shared/draft", () => ({ text: "", attachments: [] })],
-  ["/groups/room/log", () => ({ events: [], cursor: 0, has_more: false })],
+  [
+    "/groups/room/log",
+    () => ({
+      state: { room, driver_status: { working: false, blocked: false, pending_actions: [] } },
+      events: [],
+      cursor: 0,
+      has_more: false,
+    }),
+  ],
   [
     "/groups/room",
     () => ({ room, driver_status: { working: false, blocked: false, pending_actions: [] } }),

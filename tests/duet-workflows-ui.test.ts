@@ -692,14 +692,135 @@ it("renders cross-assistant deliverables in OutputsPanel", async () => {
           body: "Confirming Friday at 2pm.",
         },
       },
+      {
+        id: "card:sage:m2:c2",
+        kind: "card",
+        botId: "sage",
+        botName: "Sage",
+        messageId: "m2",
+        createdAt: "2026-11-26T13:00:00Z",
+        title: "Bank inquiry",
+        subtitle: "Wire transfer",
+        card: {
+          id: "c2",
+          type: "email",
+          title: "Bank inquiry",
+          to: ["bank@example.test"],
+          subject: "Wire transfer",
+          body: "Checking status of the transfer.",
+        },
+      },
     ],
   });
   const onOpenMessage = vi.fn();
   await render(createElement(OutputsPanel, { bootstrap, onOpenMessage }));
+  const mailtoLink = () => container.querySelector<HTMLAnchorElement>('a[href^="mailto:"]');
+  expect(
+    container.querySelector('[data-output="card:sage:m1:c1"]')?.getAttribute("aria-current"),
+  ).toBe("true");
+  expect(
+    container.querySelector('[data-output="card:sage:m2:c2"]')?.getAttribute("aria-current"),
+  ).toBeNull();
   expect(container.textContent).toContain("Follow-up with vet");
   expect(container.textContent).toContain("Confirming Friday at 2pm.");
+  expect(mailtoLink()?.getAttribute("href")).toContain("mailto:vet@example.test");
+  expect(mailtoLink()?.getAttribute("href")).toContain("Appointment");
+  expect(mailtoLink()?.getAttribute("href")).toContain("Confirming%20Friday%20at%202pm.");
+
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('[data-output="card:sage:m2:c2"]')!.click();
+  });
+  expect(
+    container.querySelector('[data-output="card:sage:m2:c2"]')?.getAttribute("aria-current"),
+  ).toBe("true");
+  expect(
+    container.querySelector('[data-output="card:sage:m1:c1"]')?.getAttribute("aria-current"),
+  ).toBeNull();
+  expect(container.textContent).toContain("Checking status of the transfer.");
+  expect(container.textContent).not.toContain("Confirming Friday at 2pm.");
+  expect(mailtoLink()?.getAttribute("href")).toContain("mailto:bank@example.test");
+  expect(mailtoLink()?.getAttribute("href")).toContain("Wire%20transfer");
+  expect(mailtoLink()?.getAttribute("href")).toContain("Checking%20status%20of%20the%20transfer.");
+
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>('[data-output="card:sage:m1:c1"]')!.click();
+  });
+  expect(container.textContent).toContain("Confirming Friday at 2pm.");
+  expect(mailtoLink()?.getAttribute("href")).toContain("mailto:vet@example.test");
+
   await click("Open in chat");
   expect(onOpenMessage).toHaveBeenCalledWith("sage", "m1");
+});
+
+it("exposes aria-expanded and aria-controls on inline Today clarification rows", async () => {
+  vi.mocked(api).mockResolvedValue({
+    generatedAt: "2026-11-26T14:00:00Z",
+    frontier: "1",
+    hasMore: false,
+    since: "2026-11-25T14:00:00Z",
+    unavailableBots: [],
+    items: [
+      {
+        botId: "sage",
+        botName: "Sage",
+        activity: { state: "waiting" },
+        approvals: [],
+        attention: [
+          {
+            id: "q1",
+            kind: "clarify",
+            title: "Which barn?",
+            detail: "North or south barn?",
+            questions: [{ id: "q1", header: "Barn", prompt: "Which barn?" }],
+          },
+        ],
+        files: [],
+      },
+    ],
+    events: [],
+  });
+  await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+  const rowButton = container.querySelector<HTMLButtonElement>(".today-attention-entry button")!;
+  expect(rowButton.getAttribute("aria-expanded")).toBe("false");
+  const panelId = rowButton.getAttribute("aria-controls");
+  expect(panelId).toBeTruthy();
+  expect(document.getElementById(panelId!)).toBeNull();
+
+  await act(async () => rowButton.click());
+  expect(rowButton.getAttribute("aria-expanded")).toBe("true");
+  expect(document.getElementById(panelId!)).not.toBeNull();
+});
+
+it("does not replay the previous Outputs search query after clearing and typing a new one", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(api).mockResolvedValue({ items: [] });
+    await render(createElement(OutputsPanel, { bootstrap, onOpenMessage: vi.fn() }));
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+
+    await typeInto(search, "abc");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/deliverables?kind=all&q=abc");
+
+    await typeInto(search, "");
+    const callsAfterClear = vi.mocked(api).mock.calls.length;
+
+    await typeInto(search, "x");
+    const callsBeforeDebounce = vi
+      .mocked(api)
+      .mock.calls.slice(callsAfterClear)
+      .map(([path]) => String(path));
+    expect(callsBeforeDebounce).not.toContain("/deliverables?kind=all&q=abc");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/deliverables?kind=all&q=x");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("sends a structured brain dump prompt from BrainDumpDialog", async () => {

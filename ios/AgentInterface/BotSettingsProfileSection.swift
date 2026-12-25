@@ -561,7 +561,7 @@ extension BotSettingsView {
                 .overlay(Circle().strokeBorder(selected ? Palette.accent : .clear, lineWidth: 2))
             }
             .buttonStyle(TactilePressButtonStyle())
-            .accessibilityLabel("Ink color \(swatch.label) \(swatch.hex)")
+            .accessibilityLabel("Ink color \(swatch.label)")
             .accessibilityAddTraits(selected ? .isSelected : [])
           }
           ColorPicker(
@@ -688,6 +688,23 @@ extension BotSettingsView {
     }
   }
 
+  private static let presetColorNames: [String: String] = [
+    "#D97757": "Terracotta",
+    "#1084FE": "Blue",
+    "#FF6700": "Orange",
+    "#00BCA6": "Teal",
+    "#FF263C": "Red",
+    "#FF309B": "Pink",
+    "#9159FE": "Purple",
+    "#FF9800": "Amber",
+    "#97683D": "Brown",
+    "#292929": "Charcoal",
+  ]
+
+  static func avatarColorLabel(_ hex: String) -> String {
+    presetColorNames[hex.uppercased()] ?? "Color \(hex)"
+  }
+
   func colorSwatchGrid(
     palette: [String],
     currentHex: String,
@@ -704,7 +721,7 @@ extension BotSettingsView {
             .overlay(Circle().strokeBorder(Palette.muted, lineWidth: 1))
             .frame(width: 36, height: 36).frame(width: 44, height: 44).contentShape(Rectangle())
             .overlay(Circle().strokeBorder(selected ? Palette.accent : .clear, lineWidth: 2))
-        }.buttonStyle(TactilePressButtonStyle()).accessibilityLabel("Color \(hex)")
+        }.buttonStyle(TactilePressButtonStyle()).accessibilityLabel(Self.avatarColorLabel(hex))
           .accessibilityAddTraits(selected ? .isSelected : [])
       }
       ColorPicker(
