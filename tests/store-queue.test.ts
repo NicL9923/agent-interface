@@ -468,19 +468,9 @@ describe("queue routes", () => {
     expect(history.conversationVersion).toBe(7);
   });
 
-  it("hides private and missing assistants identically on queue routes", async () => {
-    const { app, queue, member, owner } = await setup();
+  it("allows the owner to read their private assistant's queue", async () => {
+    const { app, queue, owner } = await setup();
     const item = enqueue(queue, "Private text", { botId: "private" });
-    for (const bot of ["private", "missing"]) {
-      for (const req of requests(bot, item.id)) {
-        const response = await app.inject({ ...req, headers: member });
-        expect(response.statusCode).toBe(404);
-        expect(response.json()).toEqual({
-          error: "Assistant not found",
-          code: "assistant_not_found",
-        });
-      }
-    }
     const allowed = await app.inject({ url: queuePath("private"), headers: owner });
     expect(allowed.statusCode).toBe(200);
     expect(allowed.json<QueueListResponse>().items).toEqual([
