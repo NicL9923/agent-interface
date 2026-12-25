@@ -1,33 +1,19 @@
 import XCTest
 
 @MainActor final class NativeFlowTests: XCTestCase {
-  private func app(fixture: Bool = true, catalogFailure: Bool = false, liveActivity: Bool = false) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    if fixture {
-      app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-      app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    }
-    if catalogFailure { app.launchEnvironment["AGENT_INTERFACE_UI_CATALOG_FAILURE"] = "1" }
-    if liveActivity { app.launchEnvironment["AGENT_INTERFACE_UI_LIVE_ACTIVITY"] = "1" }
-    app.launch()
-    return app
+  private func app(catalogFailure: Bool = false, liveActivity: Bool = false) -> XCUIApplication {
+    var switches: [String] = []
+    if catalogFailure { switches.append("CATALOG_FAILURE") }
+    if liveActivity { switches.append("LIVE_ACTIVITY") }
+    return XCUIApplication.fixture(switches)
   }
   func testCoordinationActivityKeepsScheduledAnswerVisible() {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_COORDINATION"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(["COORDINATION"])
     XCTAssertTrue(app.staticTexts["Scheduled"].waitForExistence(timeout: 10))
     let handoff = app.staticTexts["Scheduled job handoff: hay, water, and bunny check"]
     XCTAssertFalse(handoff.exists)
     XCTAssertFalse(app.staticTexts["Internal delivery retry details."].exists)
-    let collapsed = XCTAttachment(screenshot: app.screenshot())
-    collapsed.name = "Scheduled answer with coordination collapsed"
-    collapsed.lifetime = .keepAlways
-    add(collapsed)
+    attach("Scheduled answer with coordination collapsed", of: app)
     let botMessages = app.buttons["botMessages"]
     XCTAssertTrue(botMessages.waitForExistence(timeout: 5), app.debugDescription)
     XCTAssertEqual(botMessages.value as? String, "Collapsed")
@@ -37,10 +23,7 @@ import XCTest
     botMessages.revealAboveComposer()
     botMessages.tapWhenReady()
     XCTAssertTrue(app.staticTexts["Thanks, I will check the gate."].waitForExistence(timeout: 5))
-    let exchange = XCTAttachment(screenshot: app.screenshot())
-    exchange.name = "Bot exchange routes expanded"
-    exchange.lifetime = .keepAlways
-    add(exchange)
+    attach("Bot exchange routes expanded", of: app)
     botMessages.tapWhenReady()
     XCTAssertFalse(app.staticTexts["Thanks, I will check the gate."].exists)
     // Each turn folds its work into one row; opened, the groups show as before.
@@ -53,10 +36,7 @@ import XCTest
     scheduled.tap()
     app.buttons["Bunny care"].tapWhenReady()
     XCTAssertTrue(handoff.waitForExistence(timeout: 5))
-    let expanded = XCTAttachment(screenshot: app.screenshot())
-    expanded.name = "Scheduled job details expanded"
-    expanded.lifetime = .keepAlways
-    add(expanded)
+    attach("Scheduled job details expanded", of: app)
     app.openBotProfile("Ranch hand")
     app.buttons["profileFind"].tapWhenReady()
     app.textFields["findConversation"].typeWhenFocused("Thanks, I will check the gate.")
@@ -64,7 +44,10 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Thanks, I will check the gate."].waitUntilHittable(timeout: 15), "Find reveals the collapsed bot message")
   }
   func testOnboardingValidatesAddressWithoutDroppingEnteredText() {
-    let app = app(fixture: false)
+    // The sign-in screen needs a launch with no fixture behind it.
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launch()
     let address = app.textFields["serverAddress"]
     XCTAssertTrue(address.waitForExistence(timeout: 10))
     address.typeWhenFocused("http://remote.example")
@@ -103,10 +86,7 @@ import XCTest
     XCTAssertFalse(
       app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "unreadable response"))
         .firstMatch.exists)
-    let attachment = XCTAttachment(screenshot: app.screenshot())
-    attachment.name = "Native phone conversation"
-    attachment.lifetime = .keepAlways
-    add(attachment)
+    attach("Native phone conversation", of: app)
   }
   func testFailedCapabilityCatalogCannotDisableExistingSkills() {
     let app = app(catalogFailure: true)
@@ -164,7 +144,7 @@ import XCTest
       choice.tap()
       XCTAssertTrue(choice.wait(until: "selected == true"), "\(shape) is selected")
       // The preview bar stays in view above the form, so the screenshot shows the new look.
-      screenshot(app, "Shape native \(shape)")
+      attach("Shape native \(shape)", of: app)
       app.buttons["saveChanges"].tapWhenReady()
       XCTAssertTrue(app.staticTexts["settingsNotice"].wait(until: "label == %@", "Saved"))
       app.buttons["Close"].tap()
@@ -195,7 +175,7 @@ import XCTest
       row.tap()
       XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5), "\(title) opens")
       XCTAssertTrue(app.navigationBars[title].buttons["All settings"].exists, "Back returns to all settings")
-      screenshot(app, "Native settings \(title)")
+      attach("Native settings \(title)", of: app)
     }
     selectSettingsTab(app, "Profile")
     XCTAssertTrue(app.descendants(matching: .any)["avatarPreviewBar"].waitForExistence(timeout: 5))
@@ -227,7 +207,7 @@ import XCTest
       XCTAssertLessThan(abs(model.frame.midY - header.frame.midY), 24, "It shares the assistant's row")
       XCTAssertLessThanOrEqual(model.frame.width, 60, "Only the mark shows, not the model name; VoiceOver reads the model")
     }
-    screenshot(app, "Advanced chat with the model chip")
+    attach("Advanced chat with the model chip", of: app)
     model.tap()
     let fast = app.buttons["Fixture fast model"]
     XCTAssertTrue(fast.waitForExistence(timeout: 5), app.debugDescription); fast.tap()
@@ -261,13 +241,7 @@ import XCTest
     app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Tool calls")).firstMatch.tapWhenReady()
     app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "web_search")).firstMatch.tapWhenReady()
     XCTAssertTrue(app.staticTexts["{\"query\":\"Texas ranch weather forecast\"}"].waitForExistence(timeout: 5))
-    screenshot(app, "Fixture native live activity and exposed tool details")
-  }
-  private func screenshot(_ app: XCUIApplication, _ name: String) {
-    let attachment = XCTAttachment(screenshot: app.screenshot())
-    attachment.name = name
-    attachment.lifetime = .keepAlways
-    add(attachment)
+    attach("Fixture native live activity and exposed tool details", of: app)
   }
   private func selectSettingsTab(_ app: XCUIApplication, _ title: String, line: UInt = #line) {
     app.selectSettingsTab(title, line: line)

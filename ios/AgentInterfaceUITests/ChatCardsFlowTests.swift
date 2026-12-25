@@ -4,18 +4,10 @@ import XCTest
 /// form goes through the fixture's ordinary message route, which adds the answers to the chat.
 @MainActor final class ChatCardsFlowTests: XCTestCase {
   private func launch() -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_CHAT_CARDS"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launch(); return app
+    XCUIApplication.fixture(["CHAT_CARDS"])
   }
   private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
     app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-  }
-  private func capture(_ app: XCUIApplication, name: String) {
-    let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
   }
   private func reveal(_ target: XCUIElement, in app: XCUIApplication) {
     for _ in 0..<8 where !target.canTap { app.swipeUp() }
@@ -43,7 +35,7 @@ import XCTest
     XCTAssertTrue(open.waitUntilHittable())
     XCTAssertTrue(app.staticTexts["Fix the north gate sensor"].exists)
     XCTAssertTrue(app.staticTexts["Claude Opus 5.5 · New worktree on fix/north-gate-sensor"].exists)
-    capture(app, name: "Native T3 Code thread card")
+    attach("Native T3 Code thread card", of: app)
 
     let mail = element(app, "emailMail.sam")
     reveal(mail, in: app)
@@ -53,7 +45,7 @@ import XCTest
     element(app, "emailCopy.sam").revealAboveComposer()
     element(app, "emailCopy.sam").tap()
     XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 5))
-    capture(app, name: "Native email draft card")
+    attach("Native email draft card", of: app)
 
     let send = element(app, "formSend.trip")
     reveal(send, in: app)
@@ -67,7 +59,7 @@ import XCTest
     // Both required fields say so, and focusing the first does not clear its message.
     XCTAssertEqual(problems.count, 2)
     center(element(app, "form.trip.city"), in: app)
-    capture(app, name: "Native form required answer")
+    attach("Native form required answer", of: app)
     let destination = element(app, "form.trip.city").textFields.firstMatch
     destination.tap()
     XCTAssertEqual(problems.count, 2)
@@ -87,6 +79,6 @@ import XCTest
     let sent = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "My answers to \"Marfa weekend\"")).firstMatch
     XCTAssertTrue(sent.waitForExistence(timeout: 10))
     center(element(app, "formSent.trip"), in: app)
-    capture(app, name: "Native form sent")
+    attach("Native form sent", of: app)
   }
 }

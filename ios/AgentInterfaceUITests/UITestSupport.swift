@@ -19,6 +19,27 @@ var screenshotThemes: [String] {
   return true
 }
 
+extension XCTestCase {
+  /// Keeps a screenshot with the results: of `app` when given, of the whole screen otherwise.
+  @MainActor @discardableResult
+  func attach(_ name: String, of app: XCUIApplication? = nil) -> XCUIScreenshot {
+    let screenshot = app?.screenshot() ?? XCUIScreen.main.screenshot()
+    let attachment = XCTAttachment(screenshot: screenshot)
+    attachment.name = name
+    attachment.lifetime = .keepAlways
+    add(attachment)
+    return screenshot
+  }
+  /// `attach`, then writes the PNG where AGENT_INTERFACE_SCREENSHOT_DIR points, when it is set.
+  @MainActor func capture(_ name: String, of app: XCUIApplication? = nil) throws {
+    let screenshot = attach(name, of: app)
+    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
+      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
+    }
+  }
+}
+
 extension XCUIElement {
   /// The message box floats over the chat's bottom, and XCUITest still calls what it covers
   /// hittable, so a tap there lands on the box. Drags the transcript until this element clears it.
@@ -120,6 +141,22 @@ extension XCUIElementQuery {
 }
 
 extension XCUIApplication {
+  /// Launches on the Debug fixture with the saved server cleared and a fresh scope, so no test picks up
+  /// another's state. `switches` and `values` leave out the AGENT_INTERFACE_UI_ prefix; a switch is set
+  /// to "1". `home` stays on the home list instead of opening a chat.
+  static func fixture(_ switches: [String] = [], values: [String: String] = [:], home: Bool = false,
+                      arguments: [String] = []) -> XCUIApplication {
+    let app = XCUIApplication()
+    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
+    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
+    if home { app.launchEnvironment["AGENT_INTERFACE_UI_HOME"] = "1" }
+    for name in switches { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = "1" }
+    for (name, value) in values { app.launchEnvironment["AGENT_INTERFACE_UI_" + name] = value }
+    app.launchArguments += arguments
+    app.launch()
+    return app
+  }
   /// Home's profile menu button. It opens a menu of Usage, Settings and Sign out, so Settings is one more tap.
   var profileMenu: XCUIElement { buttons["openSettings"] }
   /// A profile menu item by its label. iOS gives menu items no accessibility identifier, and the

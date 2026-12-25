@@ -2,38 +2,19 @@ import XCTest
 
 @MainActor final class DailyFlowTests: XCTestCase {
   private func launch(missingTarget: Bool = false, liveVoice: Bool = true) -> XCUIApplication {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_RESET"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    if missingTarget { app.launchEnvironment["AGENT_INTERFACE_UI_MISSING_SEARCH_TARGET"] = "1" }
-    if !liveVoice { app.launchEnvironment["AGENT_INTERFACE_UI_LIVE_VOICE"] = "off" }
-    app.launch()
-    return app
-  }
-  private func capture(_ app: XCUIApplication, _ name: String) throws {
-    let screenshot = app.screenshot()
-    let attachment = XCTAttachment(screenshot: screenshot); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
-    if let directory = ProcessInfo.processInfo.environment["AGENT_INTERFACE_SCREENSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      try screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-    }
+    XCUIApplication.fixture(missingTarget ? ["MISSING_SEARCH_TARGET"] : [], values: liveVoice ? [:] : ["LIVE_VOICE": "off"])
   }
   func testQuestionAcceptsACustomAnswer() throws {
-    let app = XCUIApplication()
-    app.launchEnvironment["AGENT_INTERFACE_UI_FIXTURE"] = "1"
-    app.launchEnvironment["AGENT_INTERFACE_UI_SCOPE"] = UUID().uuidString.lowercased()
-    app.launchEnvironment["AGENT_INTERFACE_UI_QUESTION"] = "1"
-    app.launch()
+    let app = XCUIApplication.fixture(["QUESTION"])
     let send = app.buttons["Send answers"]
     XCTAssertTrue(send.waitForExistence(timeout: 10))
     XCTAssertFalse(send.isEnabled)
-    try capture(app, "question-suggestions")
+    try capture("question-suggestions", of: app)
     app.buttons["questionOwn-plan"].tapWhenReady()
     let input = app.descendants(matching: .any).matching(identifier: "questionAnswer-plan").firstMatch
     input.typeWhenFocused("Handle both tomorrow")
     XCTAssertEqual(input.label, "Your answer: Your plan")
-    try capture(app, "question-custom-answer")
+    try capture("question-custom-answer", of: app)
     send.tapWhenReady()
     XCTAssertTrue(app.staticTexts["Received plan: Handle both tomorrow"].waitForExistence(timeout: 10))
   }
@@ -57,7 +38,7 @@ import XCTest
     let shown = transcript.staticTexts.allElementsBoundByIndex.filter { $0.frame.height > 0 && $0.frame.minY > 0 }
     let last = try XCTUnwrap(shown.max { $0.frame.maxY < $1.frame.maxY })
     XCTAssertLessThanOrEqual(last.frame.maxY, card.frame.minY, "\(last.label) sits behind the message box")
-    try capture(app, "daily-transcript-under-composer")
+    try capture("daily-transcript-under-composer", of: app)
   }
   func testKeyboardHidesFromItsButtonAndFromATapOnTheTranscript() throws {
     let app = launch()
@@ -65,7 +46,7 @@ import XCTest
     XCTAssertTrue(composer.waitForExistence(timeout: 15), app.debugDescription)
     XCTAssertFalse(app.buttons["hideKeyboard"].exists, "The control shows only while typing")
     composer.typeWhenFocused("Short chat")
-    try capture(app, "daily-keyboard-control")
+    try capture("daily-keyboard-control", of: app)
     app.buttons["hideKeyboard"].tapWhenReady()
     XCTAssertTrue(composer.waitForKeyboardFocus(false))
     XCTAssertTrue(app.buttons["hideKeyboard"].waitForDisappearance())
@@ -106,7 +87,7 @@ import XCTest
     home(app)
     app.buttons["openToday"].tap()
     XCTAssertTrue(app.staticTexts["Since you were away"].waitForExistence(timeout: 5))
-    try capture(app, "daily-today")
+    try capture("daily-today", of: app)
     home(app)
     app.buttons["openDiscovery"].tap()
     XCTAssertTrue(app.textFields["Search conversations"].waitForExistence(timeout: 5))
@@ -124,13 +105,13 @@ import XCTest
     let find = app.textFields["findConversation"]
     XCTAssertTrue(find.waitForExistence(timeout: 5)); find.typeWhenFocused("household assistant")
     XCTAssertTrue(app.staticTexts["1 of 1"].waitForExistence(timeout: 5))
-    try capture(app, "daily-find")
+    try capture("daily-find", of: app)
     app.buttons["Close find"].tap()
     app.staticTexts["Your household assistant"].press(forDuration: 1)
     XCTAssertTrue(app.buttons["Copy answer"].waitForExistence(timeout: 5))
     XCTAssertTrue(app.buttons["Share answer"].exists)
     XCTAssertTrue(app.collectionViews.buttons["Save reply"].exists)
-    try capture(app, "daily-reply-actions")
+    try capture("daily-reply-actions", of: app)
     app.collectionViews.buttons["Save reply"].tapWhenReady()
     XCTAssertTrue(composer.waitForExistence(timeout: 5))
   }
@@ -159,7 +140,7 @@ import XCTest
     app.activate()
     let transcribe = app.buttons["Transcribe recording"]
     XCTAssertTrue(transcribe.waitForExistence(timeout: 10), app.debugDescription)
-    try capture(app, "daily-voice-kept")
+    try capture("daily-voice-kept", of: app)
     transcribe.tap()
     XCTAssertTrue(app.staticTexts["Added to your draft. Review it before sending."].waitForExistence(timeout: 5))
     let composer = app.textViews["messageComposer"]
@@ -189,7 +170,7 @@ import XCTest
     let reply = app.staticTexts["Fixture saved reply: brisket on Sunday."]
     expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: reply)
     waitForExpectations(timeout: 10)
-    try capture(app, "daily-search-match")
+    try capture("daily-search-match", of: app)
   }
   func testRetiredSearchTargetStillOpensItsConversation() throws {
     let app = launch(missingTarget: true)
