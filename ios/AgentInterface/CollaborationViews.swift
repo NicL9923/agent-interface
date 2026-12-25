@@ -1366,7 +1366,7 @@ private struct GroupComposerView: View {
             Text("Replying in thread").font(.subheadline.bold())
             Text(replyContext).font(.footnote).foregroundStyle(Palette.muted).lineLimit(2)
           }.frame(maxWidth: .infinity, alignment: .leading)
-          Button(touch: "New topic", action: newTopic).font(.subheadline)
+          Button(touch: "New topic") { newTopic() }.font(.subheadline)
         }
       }
       if let retry {
