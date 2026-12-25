@@ -14,20 +14,13 @@ type PolicyCredential = Pick<
   "kind" | "ownerId" | "allowedHarnesses" | "envVar" | "osUser" | "source" | "useHostHome"
 >;
 
-export type CredentialUse =
-  | { kind: "configure" }
-  | { kind: "group-chat"; multiUser: boolean }
-  | { kind: "handoff"; sourceOwnerId?: string }
-  | { kind: "routine"; destination: "personal" | "group" };
-
 export function assertBotHandoffAllowed(
   target: ManagedBotRecord,
   credential: CredentialRecord | undefined,
-  sourceOwnerId?: string,
 ): void {
   if (!credential || credential.id !== target.credentialId)
     throw new Conflict("This assistant's credential is unavailable.", "not_configured");
-  assertCredentialPolicy(target, credential, { kind: "handoff", sourceOwnerId });
+  assertCredentialPolicy(target, credential);
 }
 
 export function assertCredentialConfiguration(
@@ -88,11 +81,12 @@ export function assertCredentialSelectableBy(
   return credential;
 }
 
-/** Checks the proposed bot configuration and its use. Supply context from server-owned chat and bot records. */
+/**
+ * Checks that `credential` can serve `bot` by harness, owner and Unix account.
+ */
 export function assertCredentialPolicy(
   bot: Pick<ManagedBotRecord, "harness" | "ownerId" | "ownerOsUser" | "shared">,
   credential: PolicyCredential,
-  _use?: CredentialUse,
 ): void {
   assertCredentialConfiguration(credential);
   if (!credential.allowedHarnesses.some((harness) => harness === bot.harness))
@@ -113,9 +107,6 @@ export function assertCredentialPolicy(
     throw new InvalidInput("Choose a subscription credential owned by this bot's owner.");
   if (credential.osUser !== undefined && bot.ownerOsUser !== credential.osUser)
     throw new InvalidInput("Run this bot under the Unix account that owns the subscription login.");
-  const kind = _use?.kind;
-  if (kind !== "configure" && kind !== "group-chat" && kind !== "handoff" && kind !== "routine")
-    throw new InvalidInput("Choose where this subscription credential will be used.");
 }
 
 /**
@@ -125,11 +116,10 @@ export function assertCredentialPolicy(
 export function assertGroupChatAllowed(
   bot: Pick<ManagedBotRecord, "name" | "harness" | "ownerId" | "ownerOsUser" | "shared">,
   credential: PolicyCredential | undefined,
-  multiUser: boolean,
 ): void {
   if (!credential)
     throw new InvalidInput(`Choose a credential for ${bot.name} before adding it to a group chat.`);
-  assertCredentialPolicy(bot, credential, { kind: "group-chat", multiUser });
+  assertCredentialPolicy(bot, credential);
 }
 
 export function assertRoutineGroupDeliveryAllowed(
@@ -138,5 +128,5 @@ export function assertRoutineGroupDeliveryAllowed(
 ): void {
   if (!bot || bot.archivedAt !== undefined) throw new NotFound("Routine assistant not found.");
   if (!credential) throw new Conflict("Choose a credential for this routine assistant.");
-  assertCredentialPolicy(bot, credential, { kind: "routine", destination: "group" });
+  assertCredentialPolicy(bot, credential);
 }

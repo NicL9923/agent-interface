@@ -216,7 +216,7 @@ function builtInTools(options: WildbotsMcpOptions, assertSession: (ctx: McpBotCo
           const credential = target.credentialId
             ? store.managedBots.getCredential(target.credentialId)
             : undefined;
-          assertBotHandoffAllowed(target, credential, sourceOwner);
+          assertBotHandoffAllowed(target, credential);
           return target;
         };
         const target = reachable();

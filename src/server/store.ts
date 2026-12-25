@@ -20,7 +20,7 @@ import { ReviewRepository } from "./store-reviews.js";
 import { SecretRepository, type HeadnetVaultClient } from "./store-secrets.js";
 import { MemorySkillsRepository } from "./store-memory.js";
 import { NativeRoutineRepository } from "./store-native-routines.js";
-import { NativeGroupRepository } from "./group-coordinator.js";
+import { NativeGroupRepository } from "./store-groups.js";
 import { TaskRepository } from "./store-tasks.js";
 import { ConfirmationRepository } from "./store-confirmations.js";
 import { ChannelRepository } from "./store-channels.js";
