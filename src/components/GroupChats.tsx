@@ -49,13 +49,15 @@ import { imeKey } from "../app/ime";
 import { sendsOnKey, useEnterSends } from "../app/enter-key";
 import { cn } from "../lib/utils";
 type PendingMessage = { requestId: string; threadId: string; text: string };
-type RoomView = { state: GroupState; page: GroupPage };
+type RoomView = { roomId: string; state: GroupState; page: GroupPage; partialError?: string };
 type TranscriptEntry = { event: GroupEvent; previous?: GroupEvent };
 type GroupComposerHandle = {
   focus: () => void;
   quote: (text: string) => void;
   clearDraft: () => void;
 };
+/** Maximum log pages read in one batch while opening a long room. */
+const OPENING_PAGE_LIMIT = 5;
 /** Within this distance of the bottom, the reader counts as at the latest message. */
 const LATEST_DISTANCE = 48;
 /** How long a jumped-to or found message stays highlighted. */
@@ -197,6 +199,7 @@ function GroupRoomViewInner({
   const scrollLatest = useRef(false);
   const pendingJumpId = useRef<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [partialLoadError, setPartialLoadError] = useState("");
   // Another member made one of its assistants personal, so the group left this person's list.
   const [gone, setGone] = useState(false);
   const action = useAction();
@@ -226,18 +229,61 @@ function GroupRoomViewInner({
     {
       pollMs: GROUP_FALLBACK_POLL_MS,
       load: async (_path, signal) => {
-        const state = await request("GET /groups/:roomId", { params: { roomId }, signal });
-        // Read after the first request, once a room change has reset the cursor and the events.
+        const targetRoomId = roomId;
+        const startCursor = cursor.current;
+        const first = await request("GET /groups/:roomId/log", {
+          params: { roomId: targetRoomId },
+          query: { since: startCursor, state: "1" },
+          signal,
+        });
+        let latestState = first.state;
+        if (!latestState) throw new Error("Missing room state.");
+        let combinedEvents = first.events;
+        let latestCursor = first.cursor;
+        let latestSeq = first.latest_seq;
+        let hasMore = first.has_more;
+        let partialError = "";
+        if (startCursor === 0 && hasMore) {
+          for (let pageCount = 1; pageCount < OPENING_PAGE_LIMIT && hasMore; pageCount++) {
+            if (signal.aborted) break;
+            try {
+              const next = await request("GET /groups/:roomId/log", {
+                params: { roomId: targetRoomId },
+                query: { since: latestCursor, state: "1" },
+                signal,
+              });
+              if (signal.aborted) break;
+              if (next.state) latestState = next.state;
+              combinedEvents = [...combinedEvents, ...next.events];
+              const advanced = next.cursor > latestCursor;
+              latestCursor = next.cursor;
+              latestSeq = next.latest_seq;
+              hasMore = next.has_more;
+              if (!advanced) break;
+            } catch (cause) {
+              if (signal.aborted) throw cause;
+              partialError =
+                cause instanceof Error ? cause.message : "Could not load more messages.";
+              hasMore = true;
+              break;
+            }
+          }
+        }
         return {
-          state,
-          page: await request("GET /groups/:roomId/log", {
-            params: { roomId },
-            query: { since: cursor.current },
-            signal,
-          }),
+          roomId: targetRoomId,
+          state: latestState,
+          page: {
+            events: combinedEvents,
+            cursor: latestCursor,
+            latest_seq: latestSeq,
+            has_more: hasMore,
+          },
+          partialError,
         };
       },
-      onData: ({ page }) => {
+      onData: ({ roomId: loadedRoomId, page, partialError }) => {
+        if (loadedRoomId !== roomId) return;
+        setPartialLoadError(partialError ?? "");
         // Measure before appending so a reader above the bottom stays put.
         const view = scroller.current;
         const previousCursor = cursor.current;
@@ -248,7 +294,7 @@ function GroupRoomViewInner({
         const newMessage = incomingMessages.length > 0;
         const nearEnd =
           !view || view.scrollHeight - view.clientHeight - view.scrollTop < LATEST_DISTANCE;
-        if (!more && !page.has_more && newMessage && view && (previousCursor === 0 || nearEnd)) {
+        if (newMessage && view && (previousCursor === 0 || (!more && !page.has_more && nearEnd))) {
           scrollLatest.current = true;
           setAtLatest(true);
           setUnseen(0);
@@ -673,11 +719,12 @@ function GroupRoomViewInner({
     scrollLatest.current = false;
     view.scrollTop = view.scrollHeight;
   }, [events, state]);
+  const loadError = room.error || partialLoadError;
   const notes = (
     <div className="group-notes flow-root">
-      {room.error && (
+      {loadError && (
         <FormMessage tone="error">
-          {room.error} <button onClick={() => void room.reload()}>Retry</button>
+          {loadError} <button onClick={() => void room.reload()}>Retry</button>
         </FormMessage>
       )}
       {error && <FormMessage tone="error">{error}</FormMessage>}

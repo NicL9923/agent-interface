@@ -40,7 +40,15 @@ beforeEach(() => {
     path === "/groups"
       ? { supported: true, canSend: true, rooms: [room] }
       : path.includes("/log")
-        ? { events: [], cursor: 0, has_more: false }
+        ? {
+            state: {
+              room,
+              driver_status: { working: false, blocked: false, pending_actions: [] },
+            },
+            events: [],
+            cursor: 0,
+            has_more: false,
+          }
         : path.startsWith("/groups/")
           ? { room, driver_status: { working: false, blocked: false, pending_actions: [] } }
           : path === "/today?pending=1"
@@ -84,7 +92,7 @@ describe("background polls in a hidden tab", () => {
           canSend: true,
           onChanged: vi.fn(),
         }),
-      (path) => path === "/groups/room",
+      (path) => path.startsWith("/groups/room/log"),
       GROUP_FALLBACK_POLL_MS,
     ],
     [

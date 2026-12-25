@@ -89,7 +89,7 @@ beforeEach(() => {
     },
   };
   vi.mocked(api).mockImplementation(async (path) =>
-    path.includes("/log") ? { events, cursor: events.length, has_more: false } : state,
+    path.includes("/log") ? { state, events, cursor: events.length, has_more: false } : state,
   );
 });
 

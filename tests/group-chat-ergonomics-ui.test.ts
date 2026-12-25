@@ -92,7 +92,7 @@ beforeEach(() => {
   currentEvents = [...baseEvents];
   vi.mocked(api).mockImplementation(async (path) =>
     path.includes("/log")
-      ? { events: currentEvents, cursor: currentEvents.length, has_more: false }
+      ? { state, events: currentEvents, cursor: currentEvents.length, has_more: false }
       : state,
   );
   ({ container, root } = mountRoot());
@@ -391,5 +391,220 @@ describe("GroupChats ergonomics and thread navigation", () => {
     )!;
     expect(assistantChecklist.querySelector(".reply-card-checklist")).toBeNull();
     expect(assistantChecklist.querySelector(".markdown-code-block")).not.toBeNull();
+  });
+
+  it("opens long group chats to the latest message across pages using one combined log request per page", async () => {
+    const makeEvents = (count: number): GroupEvent[] =>
+      Array.from({ length: count }, (_, index) => ({
+        event_id: `ev-${index + 1}`,
+        seq: index + 1,
+        kind: index % 2 === 0 ? "message.user" : "message.member",
+        actor: index % 2 === 0 ? { kind: "user", id: "one" } : { kind: "member", id: "ranch" },
+        payload: {
+          ...(index % 2 === 1 ? { member_id: "ranch" } : {}),
+          text: `Message number ${index + 1}`,
+          thread_id: "t-long",
+        },
+        created_at: 1000 + index,
+      }));
+
+    const all450 = makeEvents(450);
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://test");
+      expect(url.pathname).toBe("/groups/room/log");
+      expect(url.searchParams.get("state")).toBe("1");
+      const since = Number(url.searchParams.get("since") ?? "0");
+      const slice = all450.slice(since, since + 200);
+      return {
+        state,
+        events: slice,
+        cursor: since + slice.length,
+        has_more: since + slice.length < all450.length,
+      };
+    });
+
+    await renderGroup();
+    const paths = vi.mocked(api).mock.calls.map(([path]) => String(path));
+    expect(paths).toEqual([
+      "/groups/room/log?since=0&state=1",
+      "/groups/room/log?since=200&state=1",
+      "/groups/room/log?since=400&state=1",
+    ]);
+    expect(container.textContent).toContain("Message number 450");
+    expect(container.querySelector(".group-more")).toBeNull();
+
+    // Refreshing makes a single combined log request from the latest cursor.
+    await act(async () => vi.advanceTimersByTimeAsync(GROUP_FALLBACK_POLL_MS));
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/groups/room/log?since=450&state=1");
+  });
+
+  it("caps opening pagination at five pages and keeps Load more messages for larger rooms", async () => {
+    const all1200 = Array.from({ length: 1200 }, (_, index) => ({
+      event_id: `big-${index + 1}`,
+      seq: index + 1,
+      kind: "message.member",
+      actor: { kind: "member", id: "ranch" },
+      payload: { member_id: "ranch", text: `Big message ${index + 1}`, thread_id: "t-big" },
+      created_at: 2000 + index,
+    }));
+
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://test");
+      const since = Number(url.searchParams.get("since") ?? "0");
+      const slice = all1200.slice(since, since + 200);
+      return {
+        state,
+        events: slice,
+        cursor: since + slice.length,
+        has_more: since + slice.length < all1200.length,
+      };
+    });
+
+    await renderGroup();
+    const paths = vi.mocked(api).mock.calls.map(([path]) => String(path));
+    expect(paths).toEqual([
+      "/groups/room/log?since=0&state=1",
+      "/groups/room/log?since=200&state=1",
+      "/groups/room/log?since=400&state=1",
+      "/groups/room/log?since=600&state=1",
+      "/groups/room/log?since=800&state=1",
+    ]);
+    expect(container.textContent).toContain("Big message 1000");
+    expect(container.textContent).not.toContain("Big message 1001");
+    expect(container.querySelector(".group-more")?.textContent).toContain("Load more messages");
+
+    // Clicking Load more fetches one additional page.
+    await act(async () => container.querySelector<HTMLButtonElement>(".group-more")!.click());
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/groups/room/log?since=1000&state=1");
+    expect(container.textContent).toContain("Big message 1200");
+    expect(container.querySelector(".group-more")).toBeNull();
+  });
+
+  it("keeps the first page and offers Load more messages when a later opening page fails", async () => {
+    const page1: GroupEvent[] = [
+      {
+        event_id: "p1",
+        seq: 200,
+        kind: "message.member",
+        actor: { kind: "member", id: "ranch" },
+        payload: { member_id: "ranch", text: "Page one message", thread_id: "t-p" },
+        created_at: 100,
+      },
+    ];
+    let failSecond = true;
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://test");
+      const since = Number(url.searchParams.get("since") ?? "0");
+      if (since === 0) return { state, events: page1, cursor: 200, has_more: true };
+      if (failSecond) throw new Error("Page two timed out");
+      return {
+        state,
+        events: [
+          {
+            event_id: "p2",
+            seq: 201,
+            kind: "message.member",
+            actor: { kind: "member", id: "planner" },
+            payload: { member_id: "planner", text: "Page two message", thread_id: "t-p" },
+            created_at: 101,
+          },
+        ],
+        cursor: 201,
+        has_more: false,
+      };
+    });
+
+    await renderGroup();
+    expect(container.textContent).toContain("Page one message");
+    expect(container.textContent).toContain("Page two timed out");
+    expect(container.querySelector(".group-more")).not.toBeNull();
+
+    failSecond = false;
+    await act(async () => container.querySelector<HTMLButtonElement>(".group-more")!.click());
+    expect(container.textContent).toContain("Page two message");
+    expect(container.querySelector(".group-more")).toBeNull();
+  });
+
+  it("never mixes events when switching rooms during an in-flight multi-page load", async () => {
+    const otherRoom = { ...room, room_id: "other", name: "Other room" };
+    let resolveRoomPage2!: (value: unknown) => void;
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://test");
+      const since = Number(url.searchParams.get("since") ?? "0");
+      if (url.pathname === "/groups/room/log") {
+        if (since === 0) {
+          return {
+            state,
+            events: [
+              {
+                event_id: "old-1",
+                seq: 200,
+                kind: "message.member",
+                actor: { kind: "member", id: "ranch" },
+                payload: { member_id: "ranch", text: "Old room message 1", thread_id: "t-old" },
+                created_at: 10,
+              },
+            ],
+            cursor: 200,
+            has_more: true,
+          };
+        }
+        return new Promise((resolve) => {
+          resolveRoomPage2 = resolve;
+        });
+      }
+      return {
+        state: { room: otherRoom },
+        events: [
+          {
+            event_id: "new-1",
+            seq: 1,
+            kind: "message.member",
+            actor: { kind: "member", id: "planner" },
+            payload: { member_id: "planner", text: "New room message", thread_id: "t-new" },
+            created_at: 20,
+          },
+        ],
+        cursor: 1,
+        has_more: false,
+      };
+    });
+
+    await renderGroup();
+    expect(resolveRoomPage2).toBeDefined();
+
+    await act(async () =>
+      root.render(
+        createElement(GroupRoomView, {
+          bootstrap,
+          roomId: "other",
+          canSend: true,
+          onChanged: vi.fn(),
+        }),
+      ),
+    );
+    expect(container.textContent).toContain("New room message");
+    expect(container.textContent).not.toContain("Old room message");
+
+    await act(async () =>
+      resolveRoomPage2({
+        state,
+        events: [
+          {
+            event_id: "old-2",
+            seq: 201,
+            kind: "message.member",
+            actor: { kind: "member", id: "ranch" },
+            payload: { member_id: "ranch", text: "Old room message 2", thread_id: "t-old" },
+            created_at: 11,
+          },
+        ],
+        cursor: 201,
+        has_more: false,
+      }),
+    );
+    expect(container.textContent).toContain("New room message");
+    expect(container.textContent).not.toContain("Old room message 1");
+    expect(container.textContent).not.toContain("Old room message 2");
   });
 });
