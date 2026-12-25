@@ -22,6 +22,33 @@ public struct Grant: Equatable, Sendable, Codable, Identifiable {
     self.abilities = abilities
     self.unattended = unattended
   }
+  enum CodingKeys: String, CodingKey { case assistantId, assistantName, abilities, unattended }
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    assistantId = try container.decode(String.self, forKey: .assistantId)
+    assistantName = try container.decodeIfPresent(String.self, forKey: .assistantName) ?? assistantId
+    let rawAbilities = try container.decodeIfPresent([LossyElement<String>].self, forKey: .abilities) ?? []
+    abilities = Set(rawAbilities.compactMap { $0.value.flatMap(Ability.init(rawValue:)) })
+    unattended = try container.decodeIfPresent(Bool.self, forKey: .unattended) ?? false
+  }
+}
+
+private struct LossyElement<T: Decodable>: Decodable {
+  let value: T?
+  init(from decoder: Decoder) throws {
+    value = try? T(from: decoder)
+  }
+}
+
+public enum PolicyLoadResult: Equatable, Sendable {
+  case missing
+  case loaded(PolicyDocument)
+  case unreadable(reason: String)
+
+  public var document: PolicyDocument {
+    if case .loaded(let document) = self { return document }
+    return PolicyDocument()
+  }
 }
 
 /// A folder the person chose. `path` is its canonical (symlink-free) path at the time it was added.
@@ -46,18 +73,39 @@ public struct PolicyDocument: Equatable, Sendable, Codable {
   enum CodingKeys: String, CodingKey { case folders, grants, knownAssistants, paused }
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
-    folders = try container.decodeIfPresent([FolderGrant].self, forKey: .folders) ?? []
-    grants = try container.decodeIfPresent([Grant].self, forKey: .grants) ?? []
-    knownAssistants = try container.decodeIfPresent([KnownAssistant].self, forKey: .knownAssistants) ?? []
+    folders = (try container.decodeIfPresent([LossyElement<FolderGrant>].self, forKey: .folders) ?? []).compactMap(\.value)
+    grants = (try container.decodeIfPresent([LossyElement<Grant>].self, forKey: .grants) ?? []).compactMap(\.value)
+    knownAssistants =
+      (try container.decodeIfPresent([LossyElement<KnownAssistant>].self, forKey: .knownAssistants) ?? []).compactMap(\.value)
     paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
   }
 
   public func grant(for assistantId: String) -> Grant? { grants.first { $0.assistantId == assistantId } }
 
-  public static func load(from url: URL) -> PolicyDocument {
-    guard let data = try? Data(contentsOf: url), let document = try? JSONDecoder().decode(PolicyDocument.self, from: data)
-    else { return PolicyDocument() }
-    return document
+  public static func load(from url: URL) -> PolicyLoadResult {
+    let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+    if fd < 0 {
+      let code = errno
+      if code == ENOENT { return .missing }
+      return .unreadable(reason: String(cString: strerror(code)))
+    }
+    defer { close(fd) }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 1 << 16)
+    while true {
+      let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+      if count < 0 {
+        if errno == EINTR { continue }
+        return .unreadable(reason: String(cString: strerror(errno)))
+      }
+      if count == 0 { break }
+      data.append(contentsOf: buffer[0..<count])
+    }
+    do {
+      return .loaded(try JSONDecoder().decode(PolicyDocument.self, from: data))
+    } catch {
+      return .unreadable(reason: error.localizedDescription)
+    }
   }
   public func save(to url: URL) throws {
     let encoder = JSONEncoder()
@@ -75,10 +123,35 @@ public final class PolicyStore {
   public let url: URL
   public private(set) var policy: PolicyDocument
   public private(set) var dirty = false
+  public private(set) var loadError: String?
+  public private(set) var damagedBackupURL: URL?
+  private var damagedFileUnmoved = false
+  private let now: () -> Date
 
-  public init(url: URL, initial: PolicyDocument? = nil) {
+  public init(url: URL, initial: PolicyDocument? = nil, now: @escaping () -> Date = Date.init) {
     self.url = url
-    self.policy = initial ?? PolicyDocument.load(from: url)
+    self.now = now
+    if let initial {
+      self.policy = initial
+      return
+    }
+    switch PolicyDocument.load(from: url) {
+    case .missing:
+      self.policy = PolicyDocument()
+    case .loaded(let document):
+      self.policy = document
+    case .unreadable(let reason):
+      self.policy = PolicyDocument()
+      if let backup = Self.moveAside(url, now: now()) {
+        self.damagedBackupURL = backup
+        self.loadError =
+          "Sharing settings could not be read (\(reason)), so nothing is allowed. The old file was kept at \(backup.path)."
+      } else {
+        self.damagedFileUnmoved = true
+        self.loadError =
+          "Sharing settings could not be read (\(reason)), so nothing is allowed. The old file at \(url.path) could not be moved aside."
+      }
+    }
   }
 
   @discardableResult
@@ -88,7 +161,7 @@ public final class PolicyStore {
     guard next != policy else { return (policy, nil) }
     let restrictiveOnly = Self.isRestrictiveOnly(from: policy, to: next)
     do {
-      try next.save(to: url)
+      try persist(next)
       policy = next
       dirty = false
       return (policy, nil)
@@ -106,11 +179,37 @@ public final class PolicyStore {
   public func retrySave() -> String? {
     guard dirty else { return nil }
     do {
-      try policy.save(to: url)
+      try persist(policy)
       dirty = false
       return nil
     } catch {
       return Self.unsavedRestrictionMessage
+    }
+  }
+
+  private func persist(_ next: PolicyDocument) throws {
+    if damagedFileUnmoved {
+      guard let backup = Self.moveAside(url, now: now()) else {
+        throw ActionError(.failed, "The damaged policy file at \(url.path) could not be moved aside.")
+      }
+      damagedBackupURL = backup
+      damagedFileUnmoved = false
+    }
+    try next.save(to: url)
+  }
+
+  private static func moveAside(_ url: URL, now: Date) -> URL? {
+    let dir = url.deletingLastPathComponent()
+    let stamp = Int(now.timeIntervalSince1970)
+    var candidate = dir.appendingPathComponent("policy.damaged-\(stamp).json")
+    if FileManager.default.fileExists(atPath: candidate.path) {
+      candidate = dir.appendingPathComponent("policy.damaged-\(stamp)-\(UUID().uuidString.prefix(8)).json")
+    }
+    do {
+      try FileManager.default.moveItem(at: url, to: candidate)
+      return candidate
+    } catch {
+      return nil
     }
   }
 

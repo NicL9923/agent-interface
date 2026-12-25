@@ -70,7 +70,7 @@ Create the `wildbots-notary` profile once with
 - Device credential and the server it belongs to: login Keychain, service `dev.agentinterface.mac.link`.
 - Policy (folders, grants, pause), invocation journal and activity log:
   `~/Library/Application Support/dev.agentinterface.mac/`, owner-only. Commands cannot read or
-  write it.
+  write it. An unreadable policy is moved aside as `policy.damaged-<timestamp>.json`.
 - Command temporary folders: `$TMPDIR/dev.agentinterface.mac.commands/<uuid>`, one per command,
   deleted when it ends.
 - Exported system root certificates: `~/Library/Caches/dev.agentinterface.mac/ca-roots.pem`,

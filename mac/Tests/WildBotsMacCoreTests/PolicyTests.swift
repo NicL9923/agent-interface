@@ -91,13 +91,16 @@ final class FolderValidatorTests: XCTestCase {
     let box = try Sandbox()
     let url = URL(fileURLWithPath: box.appData + "/policy.json")
     try Data(#"{"grants":[{"assistantId":"patch","assistantName":"Patch","abilities":["run"],"unattended":true}]}"#.utf8).write(to: url)
-    let loaded = PolicyDocument.load(from: url)
+    guard case .loaded(let loaded) = PolicyDocument.load(from: url) else {
+      return XCTFail("expected loaded policy")
+    }
     XCTAssertEqual(loaded.grants.first?.abilities, [.run])
     XCTAssertEqual(loaded.folders, [])
     XCTAssertFalse(loaded.paused)
     try Data("garbage".utf8).write(to: url)
-    // A corrupt file allows nothing rather than guessing.
-    XCTAssertEqual(PolicyDocument.load(from: url), PolicyDocument())
+    guard case .unreadable = PolicyDocument.load(from: url) else {
+      return XCTFail("expected unreadable policy")
+    }
   }
 }
 
@@ -148,12 +151,93 @@ final class PolicyTests: XCTestCase {
     XCTAssertNil(store.retrySave())
     XCTAssertFalse(store.dirty)
 
-    let reloaded = PolicyDocument.load(from: url)
+    let reloaded = PolicyDocument.load(from: url).document
     XCTAssertTrue(reloaded.paused)
     XCTAssertTrue(reloaded.folders.isEmpty)
     XCTAssertEqual(reloaded.grants.count, 1)
     XCTAssertEqual(reloaded.grant(for: "patch")?.abilities, [.filesRead])
     XCTAssertEqual(reloaded.grant(for: "patch")?.unattended, false)
+  }
+
+  func testMissingPolicyReportsNoProblem() throws {
+    let box = try Sandbox()
+    let url = URL(fileURLWithPath: box.appData + "/missing-policy.json")
+    XCTAssertEqual(PolicyDocument.load(from: url), .missing)
+    let store = PolicyStore(url: url)
+    XCTAssertEqual(store.policy, PolicyDocument())
+    XCTAssertNil(store.loadError)
+    XCTAssertNil(store.damagedBackupURL)
+  }
+
+  func testUnreadablePolicyIsMovedAsideAndSurvivesLaterSave() throws {
+    let box = try Sandbox()
+    let url = URL(fileURLWithPath: box.appData + "/policy.json")
+    try Data("garbage".utf8).write(to: url)
+
+    let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+    let store = PolicyStore(url: url, now: { stamp })
+    XCTAssertEqual(store.policy, PolicyDocument())
+    let backup = try XCTUnwrap(store.damagedBackupURL)
+    XCTAssertEqual(backup.lastPathComponent, "policy.damaged-1700000000.json")
+    XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "garbage")
+    let loadError = try XCTUnwrap(store.loadError)
+    XCTAssertTrue(loadError.contains("could not be read"))
+    XCTAssertTrue(loadError.contains("nothing is allowed"))
+    XCTAssertTrue(loadError.contains(backup.path))
+
+    let save = store.apply { $0.knownAssistants = [KnownAssistant(id: "patch", name: "Patch")] }
+    XCTAssertNil(save.saveError)
+    XCTAssertEqual(try String(contentsOf: backup, encoding: .utf8), "garbage")
+    XCTAssertEqual(PolicyDocument.load(from: url).document.knownAssistants, [KnownAssistant(id: "patch", name: "Patch")])
+  }
+
+  func testUnreadablePolicyIsNotOverwrittenWhenMoveAsideFails() throws {
+    let box = try Sandbox()
+    let dir = URL(fileURLWithPath: box.root + "/locked-corrupt")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { chmod(dir.path, 0o700) }
+    let url = dir.appendingPathComponent("policy.json")
+    try Data("corrupt-bytes".utf8).write(to: url)
+    XCTAssertEqual(chmod(dir.path, 0o500), 0)
+
+    let store = PolicyStore(url: url)
+    XCTAssertEqual(store.policy, PolicyDocument())
+    XCTAssertNil(store.damagedBackupURL)
+    let loadError = try XCTUnwrap(store.loadError)
+    XCTAssertTrue(loadError.contains(url.path))
+
+    let save = store.apply { $0.knownAssistants = [KnownAssistant(id: "patch", name: "Patch")] }
+    XCTAssertNotNil(save.saveError)
+    XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "corrupt-bytes")
+  }
+
+  func testUnknownAbilitiesAndMalformedEntriesAreDroppedWithoutLosingValidEntries() throws {
+    let box = try Sandbox()
+    let url = URL(fileURLWithPath: box.appData + "/policy.json")
+    let json = """
+      {
+        "folders": [
+          {"name": "dev", "path": "\(box.granted)"},
+          {"broken": true}
+        ],
+        "grants": [
+          {"assistantId": "patch", "assistantName": "Patch", "abilities": ["run", "teleport"], "unattended": true},
+          {"assistantName": "MissingId"},
+          {"assistantId": "sage", "assistantName": "Sage", "abilities": ["files_read"], "unattended": false}
+        ],
+        "paused": true
+      }
+      """
+    try Data(json.utf8).write(to: url)
+    guard case .loaded(let loaded) = PolicyDocument.load(from: url) else {
+      return XCTFail("expected loaded policy")
+    }
+    XCTAssertEqual(loaded.folders, [FolderGrant(name: "dev", path: box.granted)])
+    XCTAssertEqual(loaded.grants.count, 2)
+    XCTAssertEqual(loaded.grant(for: "patch")?.abilities, [.run])
+    XCTAssertEqual(loaded.grant(for: "patch")?.unattended, true)
+    XCTAssertEqual(loaded.grant(for: "sage")?.abilities, [.filesRead])
+    XCTAssertTrue(loaded.paused)
   }
 
   func testAddingOrMixedChangesAreRefusedWhenUnwritable() throws {

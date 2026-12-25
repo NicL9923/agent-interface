@@ -80,6 +80,7 @@ enum Defaults {
     self.policyStore = policyStore
     let loaded = policyStore.policy
     policy = loaded
+    error = policyStore.loadError
     UserDefaults.standard.register(defaults: [Defaults.notifyUnattended: true, Defaults.keepAwake: false])
     notifyUnattended = UserDefaults.standard.bool(forKey: Defaults.notifyUnattended)
     keepAwake = UserDefaults.standard.bool(forKey: Defaults.keepAwake)
