@@ -447,4 +447,16 @@ describe("the iOS classes that block a pull request", () => {
     expect(ios).toContain("-maximum-test-execution-time-allowance 60");
     expect(ios).toContain("node ios/tools/ci-gate-tests.mjs check build/unit.xcresult");
   });
+
+  it("aligns ui-tests.yml with ios.yml Xcode and simulator settings and drops stale skips", () => {
+    const ios = workflow("ios.yml");
+    const ui = workflow("ui-tests.yml");
+    const extract = (text: string, key: string) =>
+      new RegExp(`^\\s+${key}:\\s*(.+)$`, "m").exec(text)?.[1]?.trim();
+    expect(extract(ui, "runs-on")).toBe(extract(ios, "runs-on"));
+    expect(extract(ui, "DEVELOPER_DIR")).toBe(extract(ios, "DEVELOPER_DIR"));
+    expect(extract(ui, "DESTINATION")).toBe(extract(ios, "DESTINATION"));
+    expect(ui).not.toContain("ScreenshotTourTests");
+    expect(ui).toContain('-destination "$DESTINATION"');
+  });
 });
