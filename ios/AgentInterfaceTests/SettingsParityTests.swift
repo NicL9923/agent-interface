@@ -381,6 +381,73 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 50_000, limit: limit), "50,000 of 50,000 characters")
     XCTAssertEqual(SettingsLimits.message("Instructions are", count: 50_012, limit: limit), "Instructions are 12 characters over the 50,000 limit. Shorten the text to save.")
   }
+  @MainActor func testPausingOrResumingARoutinePatchesOnlyEnabledState() async throws {
+    let server = FakeServer(), store = AppStore()
+    server.reply = .init(status: 200, body: #"{"ok":true}"#)
+    try await RoutineSettingsActions.setEnabled(false, for: "r1/../x", api: server.api(), store: store)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "PATCH")
+    XCTAssertEqual(server.lastRequest?.url?.path(percentEncoded: true), "/api/routines/r1%2F%2E%2E%2Fx/state")
+    let pausedBody = try server.lastJSON()
+    XCTAssertEqual(Set(pausedBody.keys), ["enabled"])
+    XCTAssertEqual(pausedBody["enabled"] as? Bool, false)
+
+    try await RoutineSettingsActions.setEnabled(true, for: "r1", api: server.api(), store: store)
+    XCTAssertEqual(server.lastRequest?.httpMethod, "PATCH")
+    XCTAssertEqual(server.lastRequest?.url?.path(percentEncoded: true), "/api/routines/r1/state")
+    let resumedBody = try server.lastJSON()
+    XCTAssertEqual(Set(resumedBody.keys), ["enabled"])
+    XCTAssertEqual(resumedBody["enabled"] as? Bool, true)
+  }
+  func testRoutineEditorDirtyRuleTracksEditableFieldsAndIgnoresReadOnlyChanges() {
+    let opened = Routine(
+      id: "r1", botId: "ranch", name: "Morning", prompt: "Check the gate",
+      schedule: "0 7 * * *", enabled: false, recipientIds: ["two", "one"], roomIds: ["barn", "team"],
+      skills: nil, model: nil, provider: nil, script: nil, noAgent: nil, contextFrom: ["self"]
+    )
+    XCTAssertFalse(RoutineEditorRules.isDirty(current: opened, initial: opened))
+
+    // Read-only fields and normalized defaults never mark the routine dirty.
+    var equivalent = opened
+    equivalent.nextRunAt = "2026-11-01T12:00:00Z"
+    equivalent.lastStatus = "ok"
+    equivalent.lastError = "Earlier timeout"
+    equivalent.running = true
+    equivalent.scriptOwner = "Admin"
+    equivalent.timezone = ""
+    equivalent.allowUnattendedActions = false
+    equivalent.noAgent = false
+    equivalent.script = ""
+    equivalent.provider = ""
+    equivalent.model = ""
+    equivalent.skills = []
+    equivalent.missedPolicy = ""
+    equivalent.recipientIds = ["one", "two"]
+    equivalent.roomIds = ["team", "barn"]
+    XCTAssertFalse(RoutineEditorRules.isDirty(current: equivalent, initial: opened))
+
+    // Any change to an editable field marks it dirty, and restoring it clears dirty.
+    var edited = opened
+    edited.prompt = "Check the south fence"
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: edited, initial: opened))
+    edited.prompt = opened.prompt
+    XCTAssertFalse(RoutineEditorRules.isDirty(current: edited, initial: opened))
+
+    var withTimezone = opened
+    withTimezone.timezone = "America/Chicago"
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: withTimezone, initial: opened))
+
+    var withQuietHours = opened
+    withQuietHours.quietHours = RoutineQuietHours(start: "22:00", end: "07:00")
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: withQuietHours, initial: opened))
+
+    var withRecipients = opened
+    withRecipients.recipientIds = ["one"]
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: withRecipients, initial: opened))
+
+    var withUnattended = opened
+    withUnattended.allowUnattendedActions = true
+    XCTAssertTrue(RoutineEditorRules.isDirty(current: withUnattended, initial: opened))
+  }
   // MARK: Model picker
 
   func testModelPickerRefreshAndStarFollowTheWebRules() {

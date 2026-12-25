@@ -43,7 +43,10 @@ beforeEach(async () => {
   }));
   const runtime = {
     status: async () => ({ connected: true }),
-    capabilities: async () => ({ routines: { supported: true } }),
+    capabilities: async () => ({
+      routines: { supported: true },
+      botConfiguration: { supported: true },
+    }),
     listBots: async () => [{ id: "shared", name: "Shared", shared: true, activity: "idle" }],
     routines: async () => rows,
     saveRoutine: save,
@@ -148,4 +151,70 @@ it("keeps dependencies in this profile", async () => {
   expect((await write({ ...base, contextFrom: ["def456"] })).statusCode).toBe(400);
   expect((await write({ ...base, contextFrom: ["missing"] })).statusCode).toBe(400);
   expect((await write({ ...base, botId: "private" }, "abc123")).statusCode).toBe(404);
+});
+it("explains string length limits for mapped fields and keeps Invalid request otherwise", async () => {
+  const promptTooLong = await write({ ...base, prompt: "a".repeat(50_001) });
+  expect(promptTooLong.statusCode).toBe(400);
+  expect(promptTooLong.json().error).toBe("The prompt must be 50,000 characters or fewer.");
+  expect(promptTooLong.json().details[0]?.path).toEqual(["prompt"]);
+
+  const scriptTooLong = await write({ ...base, script: "a".repeat(2_001) });
+  expect(scriptTooLong.statusCode).toBe(400);
+  expect(scriptTooLong.json().error).toBe("The script must be 2,000 characters or fewer.");
+  expect(scriptTooLong.json().details[0]?.path).toEqual(["script"]);
+
+  const scheduleTooLong = await write({ ...base, schedule: "a".repeat(501) });
+  expect(scheduleTooLong.statusCode).toBe(400);
+  expect(scheduleTooLong.json().error).toBe("The schedule must be 500 characters or fewer.");
+  expect(scheduleTooLong.json().details[0]?.path).toEqual(["schedule"]);
+
+  const botBase = {
+    name: "Shared",
+    instructions: "Help out.",
+    model: "selected",
+    shared: true,
+  };
+  const descriptionTooLong = await app.inject({
+    method: "PATCH",
+    url: "/api/bots/shared",
+    headers,
+    payload: { ...botBase, description: "a".repeat(1_001) },
+  });
+  expect(descriptionTooLong.statusCode).toBe(400);
+  expect(descriptionTooLong.json().error).toBe(
+    "The description must be 1,000 characters or fewer.",
+  );
+  expect(descriptionTooLong.json().details[0]?.path).toEqual(["description"]);
+
+  const instructionsTooLong = await app.inject({
+    method: "PATCH",
+    url: "/api/bots/shared",
+    headers,
+    payload: { ...botBase, instructions: "a".repeat(50_001) },
+  });
+  expect(instructionsTooLong.statusCode).toBe(400);
+  expect(instructionsTooLong.json().error).toBe("Instructions must be 50,000 characters or fewer.");
+  expect(instructionsTooLong.json().details[0]?.path).toEqual(["instructions"]);
+
+  // Unmapped fields over limit keep the generic message so internal names never leak.
+  const unmappedTooLong = await write({ ...base, provider: "a".repeat(201) });
+  expect(unmappedTooLong.statusCode).toBe(400);
+  expect(unmappedTooLong.json().error).toBe("Invalid request");
+  expect(unmappedTooLong.json().details[0]?.path).toEqual(["provider"]);
+
+  // Non-length failures (too_small, invalid_type, array too_big) keep the generic message.
+  const emptySchedule = await write({ ...base, schedule: "" });
+  expect(emptySchedule.statusCode).toBe(400);
+  expect(emptySchedule.json().error).toBe("Invalid request");
+
+  const badType = await write({ ...base, prompt: 42 });
+  expect(badType.statusCode).toBe(400);
+  expect(badType.json().error).toBe("Invalid request");
+
+  const tooManyRecipients = await write({
+    ...base,
+    recipientIds: Array.from({ length: 21 }, (_, i) => `u${i}`),
+  });
+  expect(tooManyRecipients.statusCode).toBe(400);
+  expect(tooManyRecipients.json().error).toBe("Invalid request");
 });

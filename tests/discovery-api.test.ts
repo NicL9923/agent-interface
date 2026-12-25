@@ -11,6 +11,8 @@ import { installAuth } from "../src/server/auth.js";
 import { Store } from "../src/server/store.js";
 import { loadConfig } from "../src/server/config.js";
 import { installDiscoveryRoutes } from "../src/server/discovery.js";
+import { installRoutineRoutes } from "../src/server/routine-routes.js";
+import { Roster } from "../src/server/bot-access.js";
 import { excerpt } from "../src/shared/event-copy.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 import { errorHandler } from "../src/server/http-error.js";
@@ -95,6 +97,14 @@ async function setup({ admin = false } = {}) {
   });
   const experienceRequest = vi.spyOn(runtime, "experienceRequest");
   await installDiscoveryRoutes(app, config, runtime, store, undefined, {
+    canManageHousehold: () => admin,
+  });
+  installRoutineRoutes(app, {
+    config,
+    runtime,
+    store,
+    roster: new Roster(runtime),
+    requireCapability: async () => {},
     canManageHousehold: () => admin,
   });
   const headers = signIn(store, origin, "one", { email: "one@example.test", csrf: "csrf" });

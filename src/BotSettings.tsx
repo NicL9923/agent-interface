@@ -120,6 +120,7 @@ function LoadedBotSettings({
   const section: SettingsTab | null = existing && !showingIndex ? tab : null;
   const [memoryDirty, setMemoryDirty] = useState(false);
   const [memorySaving, setMemorySaving] = useState(false);
+  const [routineDirty, setRoutineDirty] = useState(false);
   const [confirmation, setConfirmation] = useState<SettingsConfirmationState | null>(null);
   const advanced = bootstrap.preferences.presentation === "advanced";
 
@@ -161,18 +162,20 @@ function LoadedBotSettings({
   const formDirty = !same(form, baseline.form);
   // An avatar whose first save failed still needs saving, even when it matches the default.
   const avatarDirty = !same(avatar, baseline.avatar) || !!avatarFailure;
-  // Everything the one Save changes button sends. Memory keeps its own Save.
+  // Everything the one Save changes button sends. Memory and routines keep their own Save.
   const configDirty = formDirty || avatarDirty || skillsDraft.staged;
-  const unsaved = configDirty || memoryDirty;
+  const unsaved = configDirty || memoryDirty || routineDirty;
   const portraitIncomplete = avatar.mode === "portrait" && !avatar.src;
 
-  // Derive active confirmation so clearing dirty state dismisses stale discard/memory prompts without effects.
+  // Derive active confirmation so clearing dirty state dismisses stale discard/section prompts without effects.
   const activeConfirmation: SettingsConfirmationState | null =
     confirmation?.kind === "discard" && !unsaved
       ? null
       : confirmation?.kind === "memory" && !memoryDirty
         ? null
-        : confirmation;
+        : confirmation?.kind === "routine" && !routineDirty
+          ? null
+          : confirmation;
   const confirmDiscard = activeConfirmation?.kind === "discard";
   const setConfirmDiscard = (show: boolean) =>
     setConfirmation((current) =>
@@ -181,6 +184,10 @@ function LoadedBotSettings({
   const setPendingMemoryPlace = (place: SettingsPlace | null) =>
     setConfirmation((current) =>
       place ? { kind: "memory", place } : current?.kind === "memory" ? null : current,
+    );
+  const setPendingRoutinePlace = (place: SettingsPlace | null) =>
+    setConfirmation((current) =>
+      place ? { kind: "routine", place } : current?.kind === "routine" ? null : current,
     );
   const setConfirmModel = (message: string | null) =>
     setConfirmation((current) =>
@@ -480,11 +487,15 @@ function LoadedBotSettings({
     ) : null;
   const focusTitle = () =>
     dialog.current?.querySelector<HTMLElement>("#assistant-settings-title")?.focus();
-  const go = (place: SettingsPlace, discardMemory = false) => {
+  const go = (place: SettingsPlace, discardSection = false) => {
     if (memorySaving) return;
     const current: SettingsPlace = showingIndex ? "index" : tab;
-    if (current === "memory" && place !== current && memoryDirty && !discardMemory) {
+    if (current === "memory" && place !== current && memoryDirty && !discardSection) {
       setPendingMemoryPlace(place);
+      return;
+    }
+    if (current === "automation" && place !== current && routineDirty && !discardSection) {
+      setPendingRoutinePlace(place);
       return;
     }
     if (place === "index") setAtIndex(true);
@@ -651,6 +662,12 @@ function LoadedBotSettings({
                 setMemoryDirty(false);
                 go(place, true);
               }}
+              onCancelRoutine={() => setPendingRoutinePlace(null)}
+              onConfirmRoutine={(place) => {
+                setPendingRoutinePlace(null);
+                setRoutineDirty(false);
+                go(place, true);
+              }}
               onCancelPersonal={() => setConfirmPersonal(false)}
               onConfirmPersonal={() => {
                 setConfirmPersonal(false);
@@ -805,6 +822,7 @@ function LoadedBotSettings({
                 editPreferences={editPreferences}
                 advanced={advanced}
                 unavailableRoutines={unavailable("routines")}
+                onDirtyChange={setRoutineDirty}
                 onOpenRoutine={onOpenRoutine}
                 onOpenDetails={onOpenDetails}
               />
