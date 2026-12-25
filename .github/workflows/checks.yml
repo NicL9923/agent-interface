@@ -56,8 +56,28 @@ jobs:
       # sources to the web client.
       - name: Check Xcode project sync
         run: node ios/tools/generate-project.mjs --check
-      - name: Lint, format, typecheck, build, tests and docs in parallel
-        run: pnpm run verify:ci
+      - name: Lint, format, typecheck, build and docs in parallel
+        run: node scripts/check-parallel.mjs --skip test
+
+  tests:
+    name: Unit tests (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - uses: ./.github/actions/setup-node-pnpm
+      - name: Run unit tests (shard ${{ matrix.shard }}/3)
+        run: pnpm exec vitest run --shard=${{ matrix.shard }}/3 --reporter=default --reporter=json --outputFile="${RUNNER_TEMP}/vitest-report.json"
+      - name: Summarize slowest test files
+        if: ${{ always() }}
+        run: node scripts/vitest-slow-summary.mjs "${RUNNER_TEMP}/vitest-report.json" "${{ matrix.shard }}/3"
 
   bun:
     # Production runs the Bun in .bun-version. Verify the server bundle, the systemd preflight, the smoke check, the Bun server build test and the server tests on it.
@@ -99,7 +119,7 @@ jobs:
   browser:
     # A real browser against the built client and the real server, over a scripted assistant runtime.
     # Chromium and WebKit side by side: Safari is what the household's Apple devices run.
-    name: Browser smoke (${{ matrix.project }})
+    name: Browser smoke (${{ matrix.project }} ${{ matrix.shard }}/2)
     needs: changes
     if: ${{ needs.changes.outputs.app == 'true' }}
     runs-on: ubuntu-latest
@@ -114,6 +134,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [chromium, webkit]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,12 +143,12 @@ jobs:
       # The image ships its own Node. This puts the repository's pinned one first on PATH for pnpm install and the tests.
       - uses: ./.github/actions/setup-node-pnpm
       - run: pnpm run build:client
-      - run: pnpm exec playwright test --project=${{ matrix.project }}
+      - run: pnpm exec playwright test --project=${{ matrix.project }} --shard=${{ matrix.shard }}/2
       - name: Upload the report and traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report-${{ matrix.project }}
+          name: playwright-report-${{ matrix.project }}-${{ matrix.shard }}
           path: |
             playwright-report/
             test-results/
@@ -148,7 +169,7 @@ jobs:
   required:
     name: Required checks
     # Every other job, or its failure would not block. tests/ci-workflows.test.ts holds this list.
-    needs: [changes, application, bun, browser, ios, mac]
+    needs: [changes, application, tests, bun, browser, ios, mac]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -168,6 +189,7 @@ jobs:
           }
           check changes "${{ needs.changes.result }}" true
           check application "${{ needs.application.result }}" true
+          check tests "${{ needs.tests.result }}" true
           check bun "${{ needs.bun.result }}" "$APP"
           check browser "${{ needs.browser.result }}" "$APP"
           check ios "${{ needs.ios.result }}" "$IOS"

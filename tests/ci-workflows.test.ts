@@ -87,7 +87,7 @@ describe("workflows", () => {
     it.each(["failure", "cancelled", "skipped", ""])(
       "fails when a needed job ends as %j",
       (result) => {
-        for (const job of ["changes", "application", "bun", "browser", "ios", "mac"])
+        for (const job of ["changes", "application", "tests", "bun", "browser", "ios", "mac"])
           expect(passes(all, { [job]: result }), job).toBe(false);
       },
     );
@@ -110,6 +110,14 @@ describe("workflows", () => {
     );
     expect(labels.length).toBeGreaterThan(0);
     for (const label of labels) expect(["ubuntu-latest", "macos-26", "xcode-27"]).toContain(label);
+  });
+
+  it("shards Vitest and browser smoke tests with distinct artifact names", () => {
+    const checks = workflow("checks.yml");
+    expect(checks).toContain("node scripts/check-parallel.mjs --skip test");
+    expect(checks).toContain("--shard=${{ matrix.shard }}/3");
+    expect(checks).toContain("--shard=${{ matrix.shard }}/2");
+    expect(checks).toContain("name: playwright-report-${{ matrix.project }}-${{ matrix.shard }}");
   });
 });
 
