@@ -1556,7 +1556,7 @@ process.stdin.on("end", () => {
       logFile,
       "I1127 23:05:42.162535 207 run.go:308] Run: attempt 2 failed (transport error (ResourceExhausted, HTTP 429): RESOURCE_EXHAUSTED (code 429)), retrying in 7.5s\\n",
     );
-  }, 350);
+  }, 175);
   setInterval(() => undefined, 1000);
 });
 let promptId = null;
@@ -1575,7 +1575,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       setTimeout(() => {
         send({ method: "session/update", params: { sessionId: "s-late-log", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fresh answer" } } } });
         send({ id, result: { stopReason: "end_turn" } });
-      }, 700);
+      }, 350);
     }
   } else if (method === "session/cancel") {
     if (promptId !== null) send({ id: promptId, result: { stopReason: "cancelled" } });

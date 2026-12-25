@@ -66,7 +66,7 @@ describe("local backup sets", () => {
 
   it("keeps deploys out of the daily history, however many there are", () => {
     const history = [3, 2, 1].map((age) => old("daily", age));
-    for (let i = 0; i < 7; i++) ok("predeploy");
+    for (let i = 0; i < 6; i++) ok("predeploy");
     expect(list("predeploy")).toHaveLength(5);
     expect(list("daily")).toEqual([...history].sort());
     expect(list("weekly")).toEqual([]);

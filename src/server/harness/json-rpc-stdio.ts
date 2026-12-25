@@ -46,6 +46,8 @@ interface StdioOptions {
   osUser?: string;
   headlessFileStorage?: boolean;
   requestTimeoutMs?: number;
+  exitGraceMs?: number;
+  closeProcessTimeoutMs?: number;
   /** Require `"jsonrpc": "2.0"` on every incoming frame (Codex app-server elides it). */
   strictJsonRpc?: boolean;
   /** Surface peer RPC error messages and bounded stderr tail (used by ACP drivers). */
@@ -175,6 +177,8 @@ function isId(value: unknown): value is JsonRpcId {
 }
 
 export function openJsonRpcStdio(options: StdioOptions) {
+  const exitGraceMs = options.exitGraceMs ?? EXIT_GRACE_MS;
+  const closeProcessTimeoutMs = options.closeProcessTimeoutMs ?? CLOSE_PROCESS_TIMEOUT_MS;
   const otherUser = otherHarnessUser(options.osUser);
   const ownProcessGroup = !otherUser && process.platform !== "win32";
   let closeProcess: (() => Promise<void>) | undefined;
@@ -259,17 +263,17 @@ export function openJsonRpcStdio(options: StdioOptions) {
         void close()
           .catch(() => undefined)
           .finally(() => finish());
-      }, EXIT_GRACE_MS);
+      }, exitGraceMs);
       terminateTimer.unref?.();
-      finishTimer = setTimeout(finish, CLOSE_PROCESS_TIMEOUT_MS);
+      finishTimer = setTimeout(finish, closeProcessTimeoutMs);
       finishTimer.unref?.();
       return;
     }
-    terminateTimer = setTimeout(() => signalProcess("SIGTERM"), EXIT_GRACE_MS);
+    terminateTimer = setTimeout(() => signalProcess("SIGTERM"), exitGraceMs);
     terminateTimer.unref?.();
-    killTimer = setTimeout(() => signalProcess("SIGKILL"), 2 * EXIT_GRACE_MS);
+    killTimer = setTimeout(() => signalProcess("SIGKILL"), 2 * exitGraceMs);
     killTimer.unref?.();
-    finishTimer = setTimeout(finish, 3 * EXIT_GRACE_MS);
+    finishTimer = setTimeout(finish, 3 * exitGraceMs);
     finishTimer.unref?.();
   }
 
@@ -307,7 +311,7 @@ export function openJsonRpcStdio(options: StdioOptions) {
           stopping ??
             (child.exitCode !== null || child.signalCode !== null ? exitReason() : fallback()),
         );
-      }, EXIT_GRACE_MS);
+      }, exitGraceMs);
       timer.unref?.();
       stopListeners.add(onStop);
       child.once("close", onClose);
@@ -611,6 +615,8 @@ interface AcpStdioOptions {
   osUser?: string;
   headlessFileStorage?: boolean;
   requestTimeoutMs?: number;
+  exitGraceMs?: number;
+  closeProcessTimeoutMs?: number;
   onNotification?: (method: string, params: unknown) => unknown;
   onRequest?: (method: string, params: unknown) => unknown;
 }
@@ -631,6 +637,8 @@ export class AcpStdio {
       osUser: options.osUser,
       headlessFileStorage: options.headlessFileStorage,
       requestTimeoutMs: options.requestTimeoutMs ?? 20_000,
+      exitGraceMs: options.exitGraceMs,
+      closeProcessTimeoutMs: options.closeProcessTimeoutMs,
       strictJsonRpc: true,
       exposeDiagnostics: true,
       stopOnTimeout: true,
