@@ -1,6 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -336,7 +336,14 @@ describe("session launch", () => {
     expect(flag("--permission-prompt-tool")).toBe("stdio");
     expect(flag("--model")).toBe("claude-opus-5-5");
     expect(flag("--effort")).toBe("max");
-    expect(flag("--append-system-prompt")).toBe("You are Ranger.");
+    expect(argv).not.toContain("--append-system-prompt");
+    expect(argv!.some((entry) => entry.includes("You are Ranger."))).toBe(false);
+    const promptFile = flag("--append-system-prompt-file")!;
+    expect(readFileSync(promptFile, "utf8")).toBe("You are Ranger.");
+    if (process.platform !== "win32") {
+      expect(statSync(promptFile).mode & 0o777).toBe(0o600);
+      expect(statSync(dirname(promptFile)).mode & 0o777).toBe(0o700);
+    }
     expect(JSON.parse(flag("--settings"))).toEqual({ fastMode: true });
     expect(argv).not.toContain("--resume");
     expect(argv).not.toContain("--permission-mode");
@@ -351,6 +358,9 @@ describe("session launch", () => {
       type: "session.ready",
       providerSessionId: session.providerSessionId,
     });
+    await session.close();
+    expect(existsSync(promptFile)).toBe(false);
+    expect(existsSync(dirname(promptFile))).toBe(false);
   });
 
   it("drops fast mode for a model that lacks it and strips ambient keys a sign-in must not inherit", async () => {
@@ -384,20 +394,25 @@ describe("session launch", () => {
     ]);
   });
 
-  it("passes a long system prompt through a private file", async () => {
-    const prompt = "x".repeat(70 * 1024);
-    await start({}, { systemPrompt: prompt });
-    const { argv } = launch();
-    expect(argv).not.toContain("--append-system-prompt");
-    const file = argv![argv!.indexOf("--append-system-prompt-file") + 1]!;
-    expect(readFileSync(file, "utf8")).toBe(prompt);
-  });
-
-  it("fails to open when the CLI exits before the initialize handshake", async () => {
+  it("fails to open when the CLI exits before the initialize handshake and removes the prompt file", async () => {
+    const argvPath = join(dir, "failed-argv.json");
     const script = join(dir, "exit.mjs");
-    writeFileSync(script, "console.error('bad flag'); process.exit(2);\n");
+    writeFileSync(
+      script,
+      `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)));
+console.error("bad flag");
+process.exit(2);\n`,
+    );
     const failing = createClaudeDriver({ command: process.execPath, args: [script] });
-    await expect(failing.openSession(spec())).rejects.toThrow(/failed to start.*bad flag/);
+    await expect(
+      failing.openSession(spec({ systemPrompt: "Session startup prompt." })),
+    ).rejects.toThrow(/failed to start.*bad flag/);
+    const failedArgv = JSON.parse(readFileSync(argvPath, "utf8")) as string[];
+    const promptFile = failedArgv[failedArgv.indexOf("--append-system-prompt-file") + 1]!;
+    expect(promptFile).toBeDefined();
+    expect(existsSync(promptFile)).toBe(false);
+    expect(existsSync(dirname(promptFile))).toBe(false);
   });
 
   it("fails to open when the executable is missing", async () => {

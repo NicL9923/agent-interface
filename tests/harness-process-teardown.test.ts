@@ -293,6 +293,8 @@ if (args[0] === "auth" && args[1] === "status") {
     const dir = makeTempDir("wildbots-claude-sudo-");
     let closeSudoCalled = 0;
     let stagingDir: string | undefined;
+    const aclGrants: Array<{ file: string; user: string }> = [];
+    let spawnedArgs: readonly string[] = [];
     const spawned: ReturnType<typeof spawn>[] = [];
 
     vi.doMock("../src/server/harness/process-spawn.js", async () => {
@@ -306,8 +308,11 @@ if (args[0] === "auth" && args[1] === "status") {
           stagingDir = mkdtempSync(join(tmpdir(), "wildbots-claude-acl-"));
           return stagingDir;
         },
-        grantStagingFileReadAcl: async () => {},
+        grantStagingFileReadAcl: async (file: string, user: string) => {
+          aclGrants.push({ file, user });
+        },
         spawnHarnessProcess: (command: string, args: readonly string[], opts: { cwd: string }) => {
+          spawnedArgs = args;
           // Spawn a child that responds to initialize, then stays alive ignoring stdin EOF so terminate() escalates!
           const child = spawn(
             command,
@@ -367,6 +372,7 @@ if (args[0] === "auth" && args[1] === "status") {
       sessionKey: "s-sudo",
       cwd: dir,
       model: "claude-sonnet-5-5",
+      systemPrompt: "Cross-user instructions.",
       fullPermissions: false,
       osUser: "bob",
       mcpServers: [{ name: "test-mcp", transport: "http", url: "https://mcp.example.test" }],
@@ -374,6 +380,10 @@ if (args[0] === "auth" && args[1] === "status") {
 
     expect(stagingDir).toBeDefined();
     expect(existsSync(stagingDir!)).toBe(true);
+    expect(spawnedArgs).not.toContain("--append-system-prompt");
+    const promptPath = spawnedArgs[spawnedArgs.indexOf("--append-system-prompt-file") + 1]!;
+    expect(promptPath).toBe(join(stagingDir!, "system-prompt.md"));
+    expect(aclGrants).toContainEqual({ file: promptPath, user: "bob" });
 
     const child = spawned[0]!;
     const directKillSpy = vi.spyOn(child, "kill");

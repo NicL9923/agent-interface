@@ -155,8 +155,6 @@ const STREAM_ARGS = [
 const DEFAULT_WAKE_GRACE_MS = 3_000;
 const DEFAULT_WAIT_REPORT_MS = 30_000;
 
-/** Linux caps one argv string at 128 KiB; longer prompts go through a file. */
-const INLINE_SYSTEM_PROMPT_LIMIT = 64 * 1024;
 const STDERR_TAIL_LIMIT = 4096;
 /** Longest text to keep from a reply being written while no turn runs. */
 const MAX_LATE_TEXT = 256 * 1024;
@@ -540,14 +538,10 @@ async function openClaudeSession(
   try {
     const privateFiles: string[] = [];
     if (spec.systemPrompt) {
-      if (Buffer.byteLength(spec.systemPrompt) <= INLINE_SYSTEM_PROMPT_LIMIT) {
-        args.push("--append-system-prompt", spec.systemPrompt);
-      } else {
-        const file = join(await ensureTempDir(), "system-prompt.md");
-        await writeFile(file, spec.systemPrompt, { mode: fileMode });
-        privateFiles.push(file);
-        args.push("--append-system-prompt-file", file);
-      }
+      const file = join(await ensureTempDir(), "system-prompt.md");
+      await writeFile(file, spec.systemPrompt, { mode: fileMode });
+      privateFiles.push(file);
+      args.push("--append-system-prompt-file", file);
     }
     if (spec.mcpServers && spec.mcpServers.length > 0) {
       const file = join(await ensureTempDir(), "mcp.json");
