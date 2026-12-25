@@ -311,6 +311,7 @@ Key log messages:
   link-local IPv6 interface; requires refusal (`ECONNREFUSED`, `EACCES`, `EPERM`, `EHOSTUNREACH`)
   within 1 s (link-local interfaces with no route pass). Cached 50 s; dev/test report
   `unconfigured`.
+- `isolation`: [separate assistant accounts](#separate-assistant-accounts) are on but broken.
 
 Warning-only checks (never fail readiness):
 
