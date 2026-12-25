@@ -3,10 +3,9 @@ import { contrastRatio, relativeLuminance, vibeConfig } from "./avatar-style";
 
 // Pure motion model for the avatar rig. Rendering lives in Avatar.tsx; the native
 // client mirrors these numbers in AvatarMotion.swift. Time is seconds since the
-// avatar entered its current state. On web, avatars run continuous loops (plus
-// tap-to-boop) without named gestures; the named gesture model stays here because
-// tests/avatar-motion-parity.test.ts generates the iOS AvatarMotionParityTests
-// samples, and iOS schedules gestures through AvatarConductor.swift.
+// avatar entered its current state. Which named gestures play, and when, arrives
+// as a MotionPlan from the conductor (avatar-conductor.ts), which keeps any two
+// bots from playing the same one at once.
 
 export const TAU = Math.PI * 2;
 export const CELEBRATION = 1.8;
@@ -57,6 +56,25 @@ export const gestureLength: Record<GestureKind, number> = {
   shake: 0.45,
   nudge: 0.5,
   boop: 0.45,
+};
+/**
+ * Gestures that read alike share a look: a working spin and a completion twirl both spin with
+ * trails, a cheer is two hops, and a double take and an idea both pop wide eyes and marks.
+ * Only one bot at a time may show a look.
+ */
+export const gestureLook: Record<GestureKind, string> = {
+  tilt: "tilt",
+  peek: "peek",
+  hop: "hop",
+  cheer: "hop",
+  doubleTake: "marks",
+  idea: "marks",
+  spin: "spin",
+  twirl: "spin",
+  tumble: "tumble",
+  shake: "shake",
+  nudge: "nudge",
+  boop: "boop",
 };
 /** A granted gesture: what, toward which side (-1 left, 1 right), and when, in seconds since state entry. */
 export interface Gesture {
@@ -273,7 +291,9 @@ function thinkPose(pose: Pose, t: number, c: number, beat?: Gesture) {
   return pose;
 }
 
-/** A stable number per name, used to stagger per-bot motion phase, tempo, and portrait rings. */
+/** Seconds between idle gestures, on average. */
+export const IDLE_GESTURE = 9;
+/** A stable number per name, for motion that cannot go through the conductor, such as a portrait's ring. */
 export function motionSeed(name: string) {
   let seed = 0;
   for (let i = 0; i < name.length; i++) seed = (seed * 31 + name.charCodeAt(i)) % 997;

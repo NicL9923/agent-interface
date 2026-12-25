@@ -170,7 +170,8 @@ const eyesOffBody = (shape: AvatarShape, halfWidth?: number, halfHeight?: number
   );
 
 beforeEach(() => {
-  now = 0;
+  // The page's conductor outlives each test, so its clock only moves forward, past any lease.
+  now += 60_000;
   frames = new Map();
   reduceMotion = false;
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -321,6 +322,48 @@ describe("avatar animation loop", () => {
     expect(frames.size).toBe(0);
   });
 
+  // The widest lean the idle loops reach by themselves is about 4 degrees; a tilt reaches 13.
+  const lean = () =>
+    Math.abs(
+      Number(
+        /rotate\((-?[\d.]+)/.exec(
+          container.querySelector(".avatar-body")!.parentElement!.getAttribute("transform")!,
+        )?.[1] ?? 0,
+      ),
+    );
+
+  it("plays an idle gesture now and then", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await render("idle");
+    let widest = 0;
+    for (let step = 0; step < 60 * 40; step++) {
+      // An idle avatar sleeps on a timer between frames.
+      vi.advanceTimersByTime(1000 / 60);
+      await advance(1 / 60);
+      widest = Math.max(widest, lean());
+    }
+    expect(widest).toBeGreaterThan(8);
+  });
+
+  it("celebrates a completion once, and not again when it scrolls back into view", async () => {
+    const marks = async () => {
+      let most = 0;
+      for (let step = 0; step < 60 * 3; step++) {
+        await advance(1 / 60);
+        most = Math.max(most, container.querySelectorAll(".avatar-ticks path").length);
+      }
+      return most;
+    };
+    await render("working");
+    await advance(1);
+    await render("done");
+    expect(await marks()).toBeGreaterThan(0);
+    await act(async () => reportVisibility(false));
+    await advance(1);
+    await act(async () => reportVisibility(true));
+    expect(await marks()).toBe(0);
+  });
+
   it("pauses offscreen and resumes when visible", async () => {
     await render("working");
     await act(async () => reportVisibility(false));
@@ -348,7 +391,7 @@ describe("avatar animation loop", () => {
   });
 });
 
-it("keeps two bots that share a name apart in motion timing", () => {
+it("keeps two bots that share a name apart in the motion conductor", () => {
   expect(motionOwner("ranch", "Helper", "a")).not.toBe(motionOwner("kitchen", "Helper", "b"));
   expect(motionOwner("ranch", "Helper", "a")).toBe(motionOwner("ranch", "Renamed", "b"));
   expect(motionOwner(undefined, "Welcome 1", "a")).toBe(motionOwner(undefined, "Welcome 1", "b"));

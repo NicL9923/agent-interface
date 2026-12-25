@@ -22,8 +22,7 @@ The 23 Open Bot Avatar definitions come from
 `5e64c081971eb296f562544641bad37d40fb36b6`, MIT licensed (see
 [.agents/tools/avatar-shapes/LICENSE-open-bot-avatar](../.agents/tools/avatar-shapes/LICENSE-open-bot-avatar)).
 WildBots uses their outlines and eye placement with its own rig so states, hats, glasses, eye
-styles, and motion work across every shape (continuous loops and tap-to-boop on web, plus
-conductor-scheduled gestures on iOS).
+styles, and conductor work across every shape.
 
 The 31 shapes drawn for this app include the 18 Classic outlines in
 `src/components/avatar-shapes.ts` and 13 object, creature, and seasonal definitions that use the
