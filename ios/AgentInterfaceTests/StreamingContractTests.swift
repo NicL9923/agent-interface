@@ -1262,6 +1262,39 @@ import UIKit
         XCTAssertEqual(counter.count, paused, "Inactive, it waits")
     }
 
+    /// At launch home appears before its scene is active: reading on both sent every home read twice.
+    func testAPollThatReadsOnAppearingReadsOnceWhenLaunchTurnsActive() async throws {
+        final class Counter { var count = 0 }
+        struct Probe: View {
+            var phase: ScenePhase; var counter: Counter
+            var body: some View {
+                Color.clear.readAndPollWhileActive(id: "probe", every: .seconds(60)) { counter.count += 1 }
+                    .environment(\.scenePhase, phase)
+            }
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        func shown(_ phase: ScenePhase, _ counter: Counter) -> (UIWindow, UIHostingController<Probe>) {
+            let window = UIWindow(windowScene: scene), host = UIHostingController(rootView: Probe(phase: phase, counter: counter))
+            window.rootViewController = host; window.isHidden = false
+            return (window, host)
+        }
+        let launch = Counter(), (launching, host) = shown(.inactive, launch)
+        defer { launching.isHidden = true }
+        // Absence check: the view has appeared, and reads nothing before the app is active.
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(launch.count, 0)
+        host.rootView = Probe(phase: .active, counter: launch)
+        try await until { launch.count >= 1 }
+        // Absence check: no second read follows.
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(launch.count, 1, "One read, not one for appearing and one for becoming active")
+
+        let returning = Counter(), (window, _) = shown(.active, returning)
+        defer { window.isHidden = true }
+        try await until { returning.count >= 1 }
+        XCTAssertEqual(returning.count, 1, "Coming back to home while the app is active reads at once")
+    }
+
     func testConcurrentLoadsOfOneImageDownloadOnce() async throws {
         let loads = AuthenticatedImage.ImageLoads()
         let png = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }

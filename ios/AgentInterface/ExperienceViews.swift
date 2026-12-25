@@ -93,6 +93,9 @@ struct TodayOverview: Decodable {
 struct ActivePoll: ViewModifier {
   var id: String
   var interval: Duration
+  /// Also reads as the view appears. A view that appears before the app is active, as at launch, reads
+  /// once on becoming active instead of twice within a few milliseconds.
+  var onAppearing = false
   var action: () async -> Void
   @Environment(\.scenePhase) private var scenePhase
   func body(content: Content) -> some View {
@@ -105,11 +108,17 @@ struct ActivePoll: ViewModifier {
         }
       }
       .onChange(of: scenePhase) { old, new in if new == .active && old != .active { Task { await action() } } }
+      // Its own task: split-view reparenting can cancel the view's during a phone push.
+      .onAppear { if onAppearing && scenePhase == .active { Task { await action() } } }
   }
 }
 extension View {
   func pollWhileActive(id: String, every interval: Duration, _ action: @escaping () async -> Void) -> some View {
     modifier(ActivePoll(id: id, interval: interval, action: action))
+  }
+  /// Also makes the view's first read, as it appears.
+  func readAndPollWhileActive(id: String, every interval: Duration, _ action: @escaping () async -> Void) -> some View {
+    modifier(ActivePoll(id: id, interval: interval, onAppearing: true, action: action))
   }
 }
 struct TodayView: View {
