@@ -62,14 +62,16 @@ pnpm run smoke:bun
 
 ## Deploy
 
-Deploy any git ref to a Linux host with atomic symlink swap, `dist/previous-release.json` asset
-continuity, `/api/health/ready` verification, and automatic rollback:
+Deploy a commit with atomic symlink swap, `dist/previous-release.json` continuity,
+`/api/health/ready` checks, and rollback:
 
 ```sh
 pnpm run deploy --host hermes-prod --ref main
 ```
 
-The commit's GitHub checks must have passed, or add `--allow-unchecked`. Pass `--dry-run` to preview the commit and release name without touching the remote host.
+`--ref main` deploys fetched `origin/main`; older, unmerged, or unchecked commits require
+`--allow-older`, `--allow-unmerged`, or `--allow-unchecked`. `--dry-run` previews without touching
+the host.
 
 ## Validate
 

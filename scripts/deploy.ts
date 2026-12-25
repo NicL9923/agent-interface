@@ -1,4 +1,4 @@
-#!/usr/bin/env tsx
+#!/usr/bin/env node
 /** Deploy WildBots to a Linux host with atomic release swap and automatic rollback. */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -30,12 +30,92 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-export function resolveCommit(ref: string, repo: string): { sha: string; short: string } {
-  const sha = execFileSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], {
+export type ResolvedCommit = {
+  sha: string;
+  short: string;
+  date: string;
+  subject: string;
+};
+
+export function resolveCommit(ref: string, repo: string): ResolvedCommit {
+  const output = execFileSync(
+    "git",
+    ["show", "-s", "--format=%H%x00%cI%x00%s", "--end-of-options", `${ref}^{commit}`],
+    { cwd: repo, encoding: "utf8" },
+  ).trimEnd();
+  const [sha, date, subject] = output.split("\0");
+  return { sha, short: sha.slice(0, 8), date, subject };
+}
+
+export function fetchOriginMain(repo: string): string | null {
+  try {
+    execFileSync(
+      "git",
+      ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+      {
+        cwd: repo,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 30_000,
+      },
+    );
+    return null;
+  } catch (error) {
+    const { stderr, message } = error as Error & { stderr?: string };
+    return stderr?.trim() || message;
+  }
+}
+
+export function checkOriginMain(
+  sha: string,
+  short: string,
+  repo: string,
+  allowOlder: boolean,
+): { problem: string | null; warning: string | null } {
+  const ancestor = spawnSync("git", ["merge-base", "--is-ancestor", sha, "origin/main"], {
     cwd: repo,
     encoding: "utf8",
-  }).trim();
-  return { sha, short: sha.slice(0, 8) };
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (ancestor.status !== 0) {
+    if (ancestor.status === 1) {
+      return {
+        problem:
+          `Commit ${short} is not on origin/main.\n` +
+          "Nothing was changed. Merge it into main (or pass --ref main), or pass --allow-unmerged to deploy it anyway.",
+        warning: null,
+      };
+    }
+    const reason = ancestor.stderr?.trim() || ancestor.error?.message || "git merge-base failed";
+    return {
+      problem:
+        `Could not compare ${short} with origin/main: ${reason}\n` +
+        "Nothing was changed. Pass --allow-unmerged to skip the origin/main check.",
+      warning: null,
+    };
+  }
+  const behind = Number(
+    execFileSync("git", ["rev-list", "--count", `${sha}..origin/main`], {
+      cwd: repo,
+      encoding: "utf8",
+    }).trim(),
+  );
+  if (behind > 0) {
+    const label = `${behind} ${behind === 1 ? "commit" : "commits"}`;
+    if (allowOlder) {
+      return {
+        problem: null,
+        warning: `Warning: deploying ${short}, ${label} behind origin/main (--allow-older).`,
+      };
+    }
+    return {
+      problem:
+        `Commit ${short} is ${label} behind origin/main.\n` +
+        "Nothing was changed. Pass --ref main to deploy the latest origin/main, or --allow-older to deploy an earlier release.",
+      warning: null,
+    };
+  }
+  return { problem: null, warning: null };
 }
 
 type CheckRun = {
@@ -240,12 +320,17 @@ if [ -n "$PREV" ] && [ -f "$ROOT/shared/app.env" ]; then
       echo "Warning: the restart will interrupt $RUNNING reply or routine run(s) in progress." >&2
       break
     fi
-    if [ "$SECONDS" -ge "$WAIT_UNTIL" ]; then
+    REMAINING=$((WAIT_UNTIL - SECONDS))
+    if [ "$REMAINING" -le 0 ]; then
       echo "Still $RUNNING reply or routine run(s) in progress after \${WAIT}s; nothing was changed." >&2
       exit 1
     fi
     echo "Waiting for $RUNNING reply or routine run(s) to finish..."
-    sleep 5
+    if [ "$REMAINING" -gt 5 ]; then
+      sleep 5
+    else
+      sleep "$REMAINING"
+    fi
   done
 fi
 
@@ -373,6 +458,8 @@ export function main(argv = process.argv.slice(2)): number {
       "wait-for-replies": { type: "string", default: "0" },
       "dry-run": { type: "boolean", default: false },
       "allow-unchecked": { type: "boolean", default: false },
+      "allow-unmerged": { type: "boolean", default: false },
+      "allow-older": { type: "boolean", default: false },
       repo: { type: "string", default: "." },
     },
   });
@@ -409,7 +496,50 @@ export function main(argv = process.argv.slice(2)): number {
   }
 
   const repo = resolve(values.repo);
-  const { sha, short } = resolveCommit(values.ref, repo);
+  const dryRun = Boolean(values["dry-run"]);
+  const allowUnmerged = Boolean(values["allow-unmerged"]);
+  const allowOlder = Boolean(values["allow-older"]);
+
+  let originProblem: string | null = null;
+  let originWarning: string | null = null;
+  let refToResolve = values.ref;
+
+  if (!allowUnmerged) {
+    const fetchError = fetchOriginMain(repo);
+    if (fetchError) {
+      originProblem =
+        `Could not fetch origin main: ${fetchError}\n` +
+        "Nothing was changed. Check the origin remote and network, or pass --allow-unmerged to skip the origin/main check.";
+      if (!dryRun) {
+        console.error(originProblem);
+        return 1;
+      }
+    } else if (values.ref === "main") {
+      refToResolve = "origin/main";
+    }
+  }
+
+  const { sha, short, date, subject } = resolveCommit(refToResolve, repo);
+  if (refToResolve === "origin/main" && values.ref === "main") {
+    console.log(`Resolved --ref main to origin/main: ${short} (${date}) ${subject}`);
+  } else {
+    console.log(`Commit ${short} (${date}) ${subject}`);
+  }
+
+  if (allowUnmerged) {
+    console.warn(`Warning: deploying ${short} without checking origin/main (--allow-unmerged).`);
+  } else if (!originProblem) {
+    const checked = checkOriginMain(sha, short, repo, allowOlder);
+    originProblem = checked.problem;
+    originWarning = checked.warning;
+  }
+
+  if (originWarning) console.warn(originWarning);
+  if (originProblem) {
+    console.error(originProblem);
+    if (!dryRun) return 1;
+  }
+
   const stamp = new Date()
     .toISOString()
     .replace(/[-:]/g, "")
@@ -420,7 +550,7 @@ export function main(argv = process.argv.slice(2)): number {
   const stagingRemote = `${remoteRoot}/staging`;
   const tarballRemote = `${stagingRemote}/wildbots-${releaseName}.tar.gz`;
 
-  if (values["dry-run"]) {
+  if (dryRun) {
     console.log(`Dry run: would deploy ${sha} as ${releaseName} to ${values.host}:${remoteRoot}`);
     return 0;
   }
