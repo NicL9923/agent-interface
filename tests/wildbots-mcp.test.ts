@@ -1278,6 +1278,63 @@ describe("WildBots MCP callbacks", () => {
     }
   });
 
+  it("maps image service HTTP statuses and timeouts to distinct messages without leaking provider text or keys", async () => {
+    const apiKey = "sk-synthetic-secret-image-key";
+    let mode: number | "timeout" = 500;
+    const provider = createServer((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        if (mode === "timeout") return;
+        res.statusCode = mode;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            error: {
+              message: `raw provider detail leaking ${apiKey} at http://127.0.0.1/internal`,
+            },
+          }),
+        );
+      });
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    try {
+      const address = provider.address();
+      if (!address || typeof address === "string") throw new Error("No provider address");
+      const mcp = await listen({
+        imageGeneration: {
+          files: fileSigner(store.files.fileKeys()),
+          outputDir: join(directory, "generated-errors"),
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          apiKey,
+          timeoutMs: 60,
+        },
+      });
+      const session = await connect(mcp.createSessionSpec(personal));
+      const cases: Array<[number | "timeout", string]> = [
+        [401, "The image service refused the server's key. Ask whoever runs WildBots to check it."],
+        [403, "The image service refused the server's key. Ask whoever runs WildBots to check it."],
+        [429, "The image service is over its limit. Try again later."],
+        [400, "The image service refused this request. Try a different description."],
+        ["timeout", "The image took too long. Try again or ask for lower quality."],
+        [502, "The image provider did not return a usable image."],
+      ];
+      for (const [scenario, expectedMessage] of cases) {
+        mode = scenario;
+        const { result } = await call(session, "image_generate", { prompt: "a barn at sunrise" });
+        expect(result.isError, String(scenario)).toBe(true);
+        const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+        expect(text, String(scenario)).toBe(expectedMessage);
+        expect(text).not.toContain(apiKey);
+        expect(text).not.toContain("raw provider detail");
+        expect(text).not.toContain("127.0.0.1");
+      }
+    } finally {
+      provider.closeAllConnections();
+      await new Promise<void>((resolve) => provider.close(() => resolve()));
+    }
+  });
+
   it("refuses secret_request immediately on scheduled runs without invoking onSecretRequest", async () => {
     const onSecretRequest = vi.fn(async (): Promise<SecretInputOutcome> => ({
       status: "submitted",
