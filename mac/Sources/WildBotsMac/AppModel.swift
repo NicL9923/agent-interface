@@ -362,6 +362,7 @@ enum Defaults {
     guard result.policy != previous else { return }
     policy = result.policy
     rebuildSnapshot()
+    dispatcher.policyChanged()
     Task { await link.sendState() }
     updateAwake()
   }

@@ -129,7 +129,8 @@ extension ActivityEntry {
 
   /// An assistant the person has not allowed asked for something: the Activity list offers to allow it.
   public var allowSuggestion: Ability? {
-    guard outcome == ErrorCode.notAllowed.rawValue else { return nil }
+    // One that ran and was stopped by a settings change was the person's own decision.
+    guard outcome == ErrorCode.notAllowed.rawValue, started != true else { return nil }
     return requestedAbility ?? ActionRequest.ability(for: action)
   }
 }

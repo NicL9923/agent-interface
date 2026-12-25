@@ -151,8 +151,15 @@ public enum SafeFiles {
   static let stopped = ActionError(.paused, "The action was stopped because assistants were paused or this Mac was unlinked.")
   static let cancelled = ActionError(.cancelled, "The action was cancelled.")
 
+  static let noLongerAllowed = ActionError(
+    .notAllowed, "The action was stopped because this Mac's settings no longer allow it.")
+
   static func stoppedError(for cancel: CancellationFlag?) -> ActionError {
-    cancel?.reason == .cancelled ? cancelled : stopped
+    switch cancel?.reason {
+    case .cancelled: return cancelled
+    case .notAllowed: return noLongerAllowed
+    case .paused, nil: return stopped
+    }
   }
 
   // MARK: Actions

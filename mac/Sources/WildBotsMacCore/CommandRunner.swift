@@ -28,11 +28,13 @@ public struct CommandOutput: Equatable, Sendable {
   public var durationMs: Int
 }
 
-/// Stops a running command from another task, for Pause, Unlink, or single-action cancel.
+/// Stops a running command from another task, for Pause, Unlink, a narrowed grant or single-action cancel.
 public final class CancellationFlag: @unchecked Sendable {
   public enum Reason: Equatable, Sendable {
     case paused
     case cancelled
+    /// The person changed what this Mac allows, and the action is no longer part of it.
+    case notAllowed
   }
 
   private let lock = NSLock()

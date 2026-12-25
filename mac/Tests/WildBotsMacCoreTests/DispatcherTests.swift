@@ -30,6 +30,24 @@ final class HeldScreenshots: ScreenshotProvider, @unchecked Sendable {
   }
 }
 
+final class LivePolicy: @unchecked Sendable {
+  private let lock = NSLock()
+  private var policy: PolicyDocument
+  /// Applied once, right after the next read.
+  var afterRead: ((inout PolicyDocument) -> Void)?
+  init(_ policy: PolicyDocument) { self.policy = policy }
+  func read() -> PolicyDocument {
+    lock.withLock {
+      defer {
+        afterRead?(&policy)
+        afterRead = nil
+      }
+      return policy
+    }
+  }
+  func change(_ body: (inout PolicyDocument) -> Void) { lock.withLock { body(&policy) } }
+}
+
 final class DispatcherTests: XCTestCase {
   var box: Sandbox!
   var journal: InvocationJournal!
@@ -177,6 +195,61 @@ final class DispatcherTests: XCTestCase {
     assertFailure(outcome, .paused, containing: "did not start")
     XCTAssertNil(box.read(box.granted + "/a.txt"))
     XCTAssertEqual(journal.unacknowledged().first?.outcome, outcome)
+  }
+
+  /// A dispatcher whose policy the test changes while it works, as the app does.
+  private func changing(_ live: LivePolicy) throws -> Dispatcher {
+    let folder = try box.folder()
+    return Dispatcher(
+      journal: journal, activity: activity, environment: box.environment, screenshots: screenshots,
+      snapshot: { LiveSnapshot(policy: live.read(), folders: [folder], screenPermission: .granted) })
+  }
+
+  func testTurningAnAbilityOffStopsOnlyWhatItAllowed() async throws {
+    policy.grants.append(Grant(assistantId: "helper", assistantName: "Helper", abilities: [.run]))
+    let live = LivePolicy(policy)
+    let dispatcher = try changing(live)
+    let stopped = Task { await dispatcher.handle(self.invoke("r1", "run", ["command": "sleep 5"])) }
+    let kept = Task {
+      await dispatcher.handle(
+        Invocation(
+          id: "r2", assistantId: "helper", assistantName: "Helper", scheduled: false, action: "run",
+          args: ["command": "sleep 0.6 && echo still-alive"]))
+    }
+    try await waitUntil { dispatcher.activeCount == 2 }
+    live.change { $0.grants[0].abilities.remove(.run) }
+    dispatcher.policyChanged()
+    assertFailure(await stopped.value, .notAllowed, containing: "stopped")
+    XCTAssertNil(activity.entries.first { $0.id == "r1" }?.allowSuggestion, "the person just turned it off")
+    let keptOutcome = await kept.value
+    XCTAssertEqual(keptOutcome.value?["stdout"], "still-alive\n")
+  }
+
+  func testNarrowingAGrantStopsTheCommandThatReliedOnIt() async throws {
+    let changes: [(String, (inout PolicyDocument) -> Void)] = [
+      ("folder removed", { $0.folders = [] }), ("assistant removed", { $0.grants = [] }),
+      ("unattended off", { $0.grants[0].unattended = false }),
+    ]
+    for (name, change) in changes {
+      let live = LivePolicy(policy)
+      let dispatcher = try changing(live)
+      let task = Task { await dispatcher.handle(self.invoke(name, "run", ["command": "sleep 5"], scheduled: true)) }
+      try await waitUntil { dispatcher.activeCount == 1 }
+      live.change(change)
+      dispatcher.policyChanged()
+      assertFailure(await task.value, .notAllowed, containing: "stopped")
+    }
+  }
+
+  /// The change lands after the invocation was authorized and before it is running.
+  func testAnInvocationAuthorizedJustBeforeAGrantChangeDoesNotStart() async throws {
+    let live = LivePolicy(policy)
+    live.afterRead = { $0.grants[0].abilities = [] }
+    let dispatcher = try changing(live)
+    assertFailure(
+      await dispatcher.handle(invoke("w1", "write_file", ["path": "a.txt", "content": "x"])), .notAllowed)
+    XCTAssertNil(box.read(box.granted + "/a.txt"))
+    XCTAssertEqual(dispatcher.activeCount, 0)
   }
 
   /// A cancel arriving after `prepareCancellation` and before `handle` enters admission
