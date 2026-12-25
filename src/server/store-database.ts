@@ -104,6 +104,7 @@ const additions = `
   CREATE TABLE IF NOT EXISTS approval_resolutions(approval_id TEXT PRIMARY KEY,bot_id TEXT NOT NULL,resolved_at INTEGER NOT NULL);
   -- Each run's finishes, failures and interruptions by ingestion order, which settle that run's approvals.
   CREATE TABLE IF NOT EXISTS run_settlements(bot_id TEXT NOT NULL,run_id TEXT NOT NULL,ingestion_id INTEGER NOT NULL REFERENCES notification_ingestion(id) ON DELETE CASCADE,PRIMARY KEY(bot_id,run_id,ingestion_id));
+  CREATE INDEX IF NOT EXISTS run_settlements_ingestion ON run_settlements(ingestion_id);
   -- The first request that retried each failed turn, by assistant, retried message and failed run
   -- ('' without one). Every later retry of that turn follows this request instead of running again.
   CREATE TABLE IF NOT EXISTS retry_claims(bot_id TEXT NOT NULL,retry_of TEXT NOT NULL,run_id TEXT NOT NULL,request_id TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(bot_id,retry_of,run_id));

@@ -210,6 +210,75 @@ describe("store migrations", () => {
     expect(unmeteredPlan).toContain("turn_usage_bot_run");
   });
 
+  it("indexes every foreign key child column that can grow with traffic", () => {
+    const store = open(legacyDatabase());
+    // One row per signed-in device, so session cascades touch a tiny table.
+    const smallDeviceTables = new Set([
+      "native_devices.session_hash",
+      "live_activities.session_hash",
+      "live_activity_starts.session_hash",
+    ]);
+    const tables = (
+      store.db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        .all() as { name: string }[]
+    ).map((row) => row.name);
+    const unindexed: string[] = [];
+    for (const table of tables) {
+      const fkRows = store.db.prepare(`PRAGMA foreign_key_list("${table}")`).all() as {
+        id: number;
+        seq: number;
+        table: string;
+        from: string;
+      }[];
+      if (!fkRows.length) continue;
+      const fks = new Map<number, { seq: number; table: string; from: string }[]>();
+      for (const row of fkRows) {
+        // Users are never deleted, so references to users(id) never trigger parent-delete scans.
+        if (row.table === "users") continue;
+        const list = fks.get(row.id) ?? [];
+        list.push(row);
+        fks.set(row.id, list);
+      }
+      const pkCols = (
+        store.db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string; pk: number }[]
+      )
+        .filter((col) => col.pk > 0)
+        .sort((a, b) => a.pk - b.pk)
+        .map((col) => col.name);
+      const indexes = (
+        store.db.prepare(`PRAGMA index_list("${table}")`).all() as {
+          name: string;
+          partial: number;
+        }[]
+      )
+        .filter((idx) => idx.partial === 0)
+        .map((idx) =>
+          (
+            store.db.prepare(`PRAGMA index_info("${idx.name}")`).all() as {
+              seqno: number;
+              name: string | null;
+            }[]
+          )
+            .sort((a, b) => a.seqno - b.seqno)
+            .map((col) => col.name),
+        );
+      const candidates = [...(pkCols.length ? [pkCols] : []), ...indexes];
+      for (const cols of fks.values()) {
+        const childCols = cols.sort((a, b) => a.seq - b.seq).map((col) => col.from);
+        const key = `${table}.${childCols.join(",")}`;
+        if (smallDeviceTables.has(key)) continue;
+        const covered = candidates.some(
+          (candidate) =>
+            candidate.length >= childCols.length &&
+            childCols.every((col, index) => candidate[index] === col),
+        );
+        if (!covered) unindexed.push(key);
+      }
+    }
+    expect(unindexed).toEqual([]);
+  });
+
   it("reopens a migrated database without changes", () => {
     const path = legacyDatabase();
     open(path).close();
