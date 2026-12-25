@@ -34,9 +34,17 @@ import XCTest
     XCTAssertTrue(chip.waitForExistence(timeout: 15), app.debugDescription)
     center(chip, in: app)
     // Four of the tool's six files, then "+2 more". The reply's own attachments are never chips.
-    for id in ["fence-chart", "fence-csv", "supply-quote", "gate-audio"] { XCTAssertTrue(element(app, "replyFile-" + id).exists, id) }
+    for id in ["fence-chart", "fence-csv", "supply-quote", "gate-audio"] {
+      let button = element(app, "replyFile-" + id)
+      XCTAssertTrue(button.exists, id)
+      XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
+      XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(id) width \(button.frame.width) is under 44 pt")
+    }
     for id in ["post-photos", "pasture-map", "repair-notes"] { XCTAssertFalse(element(app, "replyFile-" + id).exists, id) }
-    XCTAssertTrue(element(app, "replyFilesMore").exists)
+    let more = element(app, "replyFilesMore")
+    XCTAssertTrue(more.exists)
+    XCTAssertGreaterThanOrEqual(more.frame.height, 44, "replyFilesMore height \(more.frame.height) is under 44 pt")
+    XCTAssertGreaterThanOrEqual(more.frame.width, 44, "replyFilesMore width \(more.frame.width) is under 44 pt")
     capture(app, name: "Native reply file chips")
     chip.tap()
     let row = element(app, "artifact-supply-quote")

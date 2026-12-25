@@ -43,7 +43,10 @@ import XCTest
     let footer = app.staticTexts["Usage unavailable for 1 assistant."]
     for _ in 0..<6 where !footer.canTap { app.collectionViews["usage.list"].swipeUp() }
     XCTAssertTrue(footer.waitForExistence(timeout: 5), app.debugDescription)
-    XCTAssertTrue(app.buttons["usage.refresh"].exists)
+    let refresh = app.buttons["usage.refresh"]
+    XCTAssertTrue(refresh.exists)
+    XCTAssertGreaterThanOrEqual(refresh.frame.height, 44, "usage.refresh height \(refresh.frame.height) is under 44 pt")
+    XCTAssertGreaterThanOrEqual(refresh.frame.width, 44, "usage.refresh width \(refresh.frame.width) is under 44 pt")
     try capture("usage-sheet-footer")
   }
 

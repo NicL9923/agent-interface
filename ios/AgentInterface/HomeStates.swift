@@ -226,8 +226,9 @@ struct ConnectionPanel: View {
     HStack {
       Text("pnpm run setup").font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
       Spacer(minLength: 8)
-      Button(copied ? "Copied" : "Copy command") { UIPasteboard.general.string = "pnpm run setup"; copied = true }
-        .buttonStyle(.bordered).controlSize(.small)
+      Button { UIPasteboard.general.string = "pnpm run setup"; copied = true } label: {
+        Text(copied ? "Copied" : "Copy command").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+      }.buttonStyle(.bordered).accessibilityIdentifier("setupCopyCommand")
     }.padding(10).background(Palette.line.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     Text("Setup keeps its settings on that computer. Restart this app after saving; everyone else can simply sign in.")
   }

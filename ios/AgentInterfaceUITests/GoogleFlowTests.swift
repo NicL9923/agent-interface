@@ -51,11 +51,24 @@ import XCTest
     app.revealInSettings("integrations").tapWhenReady()
     XCTAssertTrue(app.staticTexts["0 connected"].waitForExistence(timeout: 10), app.debugDescription)
 
+    for id in ["integration.connect.workspace", "integration.disconnect.workspace"] {
+      let button = app.buttons[id]
+      for _ in 0..<8 {
+        if button.canTap { break }
+        app.swipeUp()
+      }
+      XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(id)")
+      XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
+      XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(id) width \(button.frame.width) is under 44 pt")
+    }
+
     let reconnect = app.buttons["integration.connect.github"]
     for _ in 0..<8 {
       if reconnect.canTap { break }
       app.swipeUp()
     }
+    XCTAssertGreaterThanOrEqual(reconnect.frame.height, 44, "integration.connect.github height \(reconnect.frame.height) is under 44 pt")
+    XCTAssertGreaterThanOrEqual(reconnect.frame.width, 44, "integration.connect.github width \(reconnect.frame.width) is under 44 pt")
     reconnect.tapWhenReady()
     XCTAssertTrue(reconnect.wait(until: "isEnabled == false", timeout: 10), app.debugDescription)
 

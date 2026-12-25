@@ -31,6 +31,12 @@ import XCTest
     XCTAssertTrue(element(app, "talkStatus").wait(until: "label == %@", "Listening"))
     // Talk owns the microphone: no recording while it runs.
     XCTAssertFalse(app.buttons["Record voice"].isEnabled)
+    for id in ["talkMute", "talkEnd"] {
+      let button = app.buttons[id]
+      XCTAssertTrue(button.waitForExistence(timeout: 5), "Missing \(id)")
+      XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(id) height \(button.frame.height) is under 44 pt")
+      XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(id) width \(button.frame.width) is under 44 pt")
+    }
     capture(app, "talk-live")
     app.buttons["End talk"].firstMatch.tapWhenReady()
     XCTAssertTrue(element(app, "talkStatus").waitForDisappearance())

@@ -104,7 +104,10 @@ import XCTest
     app.buttons["retryMacs"].tapWhenReady()
     app.descendants(matching: .any)["macs"].tapWhenReady()
     XCTAssertTrue(app.staticTexts["Studio"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.buttons["revokeMac-mac-one"].isEnabled)
+    let revoke = app.buttons["revokeMac-mac-one"]
+    XCTAssertTrue(revoke.isEnabled)
+    XCTAssertGreaterThanOrEqual(revoke.frame.height, 44, "revokeMac-mac-one height \(revoke.frame.height) is under 44 pt")
+    XCTAssertGreaterThanOrEqual(revoke.frame.width, 44, "revokeMac-mac-one width \(revoke.frame.width) is under 44 pt")
   }
 
   func testFailedSignOutStaysInSheetAndAllowsCancel() {

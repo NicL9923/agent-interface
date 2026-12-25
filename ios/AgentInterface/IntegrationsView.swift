@@ -495,18 +495,25 @@ struct IntegrationsView: View {
         }.font(.footnote)
       }
       if connection.actions.connect {
-        let connectButton = Button(["not_connected", "unsupported"].contains(connection.status) ? "Connect" : "Reconnect") {
+        let connectTitle = ["not_connected", "unsupported"].contains(connection.status) ? "Connect" : "Reconnect"
+        let connectButton = Button {
           fields = Dictionary(uniqueKeysWithValues: connection.setup.compactMap { field in field.defaultValue.map { (field.key, $0) } })
           editingScope = (connection.scope == "household" && catalog?.allowsHousehold != true) ? "bot" : (connection.scope ?? "bot")
           if connection.setup.isEmpty { Task { await operate(connection, "connect") } } else { editing = connection }
+        } label: {
+          Text(connectTitle)
+            .frame(minWidth: 44, minHeight: 44, alignment: connection.recommendsConnect ? .center : .leading)
+            .contentShape(Rectangle())
         }.disabled(model.busy || !canManage || (!connection.id.hasPrefix("key:") && !canWrite(connection.scope)) || flow?.status == "pending")
           .accessibilityIdentifier("integration.connect.\(connection.id)")
         if connection.recommendsConnect { connectButton.buttonStyle(.accentProminent) }
         else { connectButton }
       }
       if connection.actions.disconnect {
-        Button(connection.removal, role: .destructive) { disconnecting = connection; showDisconnect = true }
-          .disabled(model.busy || !canManage || !canWrite(connection.scope))
+        Button(role: .destructive) { disconnecting = connection; showDisconnect = true } label: {
+          Text(connection.removal).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }.disabled(model.busy || !canManage || !canWrite(connection.scope))
+          .accessibilityIdentifier("integration.disconnect.\(connection.id)")
       }
     }.padding(.vertical, 8).buttonStyle(.borderless)
     }
