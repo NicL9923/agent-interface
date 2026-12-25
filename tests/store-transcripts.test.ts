@@ -650,7 +650,7 @@ it("keeps transcript_fts while search backfill is unfinished and drops it when b
   }
 });
 
-it("reads a tool result stored once or twice, and writes both copies until the reader has shipped", () => {
+it("stores matching tool results once in text and reads both stored shapes", () => {
   const store = open();
   const call = { id: "c", name: "terminal", status: "completed" as const, result: "the output" };
   const row = message("tool", { role: "tool", text: "the output", toolCall: call });
@@ -659,17 +659,22 @@ it("reads a tool result stored once or twice, and writes both copies until the r
     store.db.prepare("SELECT tool_call_json AS json FROM transcript_messages").get() as {
       json: string;
     };
-  // The previous release reads the result only from the call itself.
-  expect(JSON.parse(stored().json)).toEqual(call);
-
-  store.db
-    .prepare("UPDATE transcript_messages SET tool_call_json=?")
-    .run(toolCallColumn(row, true));
   expect(stored().json).not.toContain("the output");
+  expect(JSON.parse(stored().json)).toEqual({
+    id: "c",
+    name: "terminal",
+    status: "completed",
+    resultInText: true,
+  });
   expect(store.transcripts.listPage(bot, { limit: 1 }).messages[0]!.toolCall).toEqual(call);
   expect(store.transcripts.toolCallMessage(bot, "c")?.toolCall).toEqual(call);
+
+  // Older rows that stored the result in both columns still read cleanly.
+  store.db.prepare("UPDATE transcript_messages SET tool_call_json=?").run(JSON.stringify(call));
+  expect(store.transcripts.listPage(bot, { limit: 1 }).messages[0]!.toolCall).toEqual(call);
+
   // A result that differs from the row's text, such as a failure's, keeps its own copy.
   const failed = { ...call, result: "partial" };
-  expect(JSON.parse(toolCallColumn({ ...row, toolCall: failed }, true)!)).toEqual(failed);
-  expect(toolCallColumn(message("plain"), true)).toBeNull();
+  expect(JSON.parse(toolCallColumn({ ...row, toolCall: failed })!)).toEqual(failed);
+  expect(toolCallColumn(message("plain"))).toBeNull();
 });

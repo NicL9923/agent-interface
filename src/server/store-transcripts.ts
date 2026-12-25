@@ -58,18 +58,16 @@ type MessageRow = {
   source_row_id: string | null;
 };
 
-// A tool row's `text` is its call's result, so `tool_call_json` need not repeat it. The release
-// before this reader cannot restore it, so rows keep both copies until no rollback reaches that
-// release. 2026-12-22: turn on once the release that added this reader is the previous one.
-const STORE_RESULT_ONCE = false;
+// A tool row's `text` is its call's result, so `tool_call_json` omits a matching result and sets
+// `resultInText: true`. `toolCallFromRow` keeps reading both shapes for older rows.
 
-/** `tool_call_json` for a message. With `once`, a result that repeats the text is left to `text`. */
-export function toolCallColumn(
-  { toolCall, text }: Pick<Message, "toolCall" | "text">,
-  once: boolean = STORE_RESULT_ONCE,
-): string | null {
+/** `tool_call_json` for a message, leaving a result that repeats `text` in `text`. */
+export function toolCallColumn({
+  toolCall,
+  text,
+}: Pick<Message, "toolCall" | "text">): string | null {
   if (!toolCall) return null;
-  if (!once || !text || toolCall.result !== text) return JSON.stringify(toolCall);
+  if (!text || toolCall.result !== text) return JSON.stringify(toolCall);
   const { result: _result, ...call } = toolCall;
   return JSON.stringify({ ...call, resultInText: true });
 }
