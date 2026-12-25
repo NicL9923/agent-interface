@@ -42,17 +42,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Start booting the target simulator in the background so boot overlaps compilation.
-          sim_udid=$(xcrun simctl list devices available --json | node -e '
-            const fs = require("node:fs");
-            const devices = JSON.parse(fs.readFileSync(0, "utf8")).devices;
-            const entry = Object.entries(devices).find(([key]) => key.endsWith(".iOS-27-2"));
-            const match = entry?.[1].find((d) => d.name === "iPhone 18 Pro");
-            if (match) console.log(match.udid);
-          ' || true)
-          if [ -n "$sim_udid" ]; then
-            xcrun simctl boot "$sim_udid" </dev/null >/dev/null 2>&1 &
-          fi
+          # The simulator boots with the tests. Booting it during the build starved the compiler on this
+          # 7 GB runner: a 3m41s build took 14m11s.
           # Build arm64 only so embedded Watch targets skip unused x86_64 slices on this arm64 runner.
           xcodebuild build-for-testing -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
             -destination "$DESTINATION" -derivedDataPath build/ios \
