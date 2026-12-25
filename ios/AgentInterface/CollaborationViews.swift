@@ -1496,15 +1496,15 @@ enum GroupRows {
   /// never jump while a reply arrives, so rooms do the same inside their run: a room with no message
   /// yet keeps the catalog's order after those that have one.
   static func ordered(_ rooms: [GroupRoom]) -> [GroupRoom] {
-    rooms.enumerated().sorted { a, b in
-      let left = a.element.latest.flatMap { ServerDate.parse($0.at) }, right = b.element.latest.flatMap { ServerDate.parse($0.at) }
-      switch (left, right) {
-      case let (l?, r?): return l != r ? l > r : a.offset < b.offset
-      case (_?, nil): return true
-      case (nil, _?): return false
-      case (nil, nil): return a.offset < b.offset
-      }
-    }.map(\.element)
+    rooms.enumerated().map { (offset: $0.offset, room: $0.element, date: $0.element.latest.flatMap { ServerDate.parse($0.at) }) }
+      .sorted { a, b in
+        switch (a.date, b.date) {
+        case let (l?, r?): return l != r ? l > r : a.offset < b.offset
+        case (_?, nil): return true
+        case (nil, _?): return false
+        case (nil, nil): return a.offset < b.offset
+        }
+      }.map(\.room)
   }
   /// The row's second line: who spoke last and what they said, or a plain note.
   static func preview(_ room: GroupRoom) -> String {

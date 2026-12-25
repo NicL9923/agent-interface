@@ -313,7 +313,7 @@ import XCTest
       count += p.visible.count + p.rows.count + p.groups.count + p.threads.count + p.summary.counts.count + (live.receipt == nil ? 0 : 1)
     }
     let elapsedMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-    print(String(format: "PERF_AFTER_IV01 total_ms=%.3f per_iter_ms=%.4f checksum=%d", elapsedMs, elapsedMs / Double(iterations), count))
+    print(String(format: "PERF_TURN_PRESENTATION_40 total_ms=%.3f per_iter_ms=%.4f checksum=%d", elapsedMs, elapsedMs / Double(iterations), count))
     XCTAssertGreaterThan(count, 0)
   }
 }
