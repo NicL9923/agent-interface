@@ -20,18 +20,55 @@ struct LiveActivityStartRegistration: Encodable {
   var scope: String
 }
 
+/// Injectable handle over `ActivityKit.Activity` so unit tests exercise Live Activity updates,
+/// token deduplication, and background refreshes without system ActivityKit entitlements.
+@MainActor protocol LiveActivityHandle: AnyObject {
+  var id: String { get }
+  var scope: String { get }
+  var isLive: Bool { get }
+  var pushTokenData: Data? { get }
+  func update(content: ActivityContent<AssistantActivityState>) async
+  func end(content: ActivityContent<AssistantActivityState>?, dismissalPolicy: ActivityUIDismissalPolicy) async
+}
+
+@MainActor private final class SystemLiveActivityHandle: LiveActivityHandle {
+  let activity: ActivityKit.Activity<AssistantsActivityAttributes>
+  init(_ activity: ActivityKit.Activity<AssistantsActivityAttributes>) { self.activity = activity }
+  var id: String { activity.id }
+  var scope: String { activity.attributes.scope }
+  var isLive: Bool { activity.activityState == .active || activity.activityState == .stale }
+  var pushTokenData: Data? { activity.pushToken }
+  func update(content: ActivityContent<AssistantActivityState>) async {
+    await activity.update(content)
+  }
+  func end(content: ActivityContent<AssistantActivityState>?, dismissalPolicy: ActivityUIDismissalPolicy) async {
+    await activity.end(content, dismissalPolicy: dismissalPolicy)
+  }
+}
+
 /// Starts, feeds and ends the one aggregate Live Activity. Everything here is best effort: a
 /// failure never interrupts the conversation, it only leaves the activity to its stale date.
 @MainActor final class LiveActivityController {
   static let shared = LiveActivityController()
   typealias Live = ActivityKit.Activity<AssistantsActivityAttributes>
   weak var store: AppStore?
+  var now: @MainActor () -> Date = Date.init
+  var liveActivities: @MainActor () -> [LiveActivityHandle] = { Live.activities.map(SystemLiveActivityHandle.init) }
+  var systemAllowedOverride: Bool?
+  var beginBackgroundTask: @MainActor (String, @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier = { name, onExpire in
+    UIApplication.shared.beginBackgroundTask(withName: name) {
+      Task { @MainActor in onExpire() }
+    }
+  }
+  var endBackgroundTask: @MainActor (UIBackgroundTaskIdentifier) -> Void = {
+    UIApplication.shared.endBackgroundTask($0)
+  }
   /// Assistants just sent to, and when, whose `starting` grace the server has not been asked
   /// for yet, because the push token can arrive after the send. Like the server's grace, a
   /// send counts for two minutes.
   private var unregisteredSends: [String: Date] = [:]
   private var unregisteredBotIds: [String] {
-    unregisteredSends.filter { Date().timeIntervalSince($0.value) < 120 }.sorted { $0.value < $1.value }.suffix(10).map(\.key)
+    unregisteredSends.filter { now().timeIntervalSince($0.value) < 120 }.sorted { $0.value < $1.value }.suffix(10).map(\.key)
   }
   /// The server's state plus local `starting` rows for sends it has not heard about yet.
   private func seeded(_ state: AssistantActivityState) -> AssistantActivityState {
@@ -39,21 +76,24 @@ struct LiveActivityStartRegistration: Encodable {
       let bot = store?.bootstrap?.bots.first { $0.id == botId }
       return state.seeded(
         botId: botId, name: bot?.name ?? botId, color: bot?.avatar?.mode == .portrait ? nil : bot?.avatar?.color,
-        at: unregisteredSends[botId] ?? Date())
+        at: unregisteredSends[botId] ?? now())
     }
   }
   /// The activity whose token the server holds, so ending an extra one does not unregister it.
   private var registeredActivityId: String?
   private var registeredToken: String?
   private var observed: Set<String> = []
-  private var foregroundTask: Task<Void, Never>?
+  private var lastRosterActivities: (scope: String, activities: [String: ActivityState])?
+  private var lastStatusReadAt: Date?
+  private var scheduledStatusRead: Task<Void, Never>?
+  private var backgroundReadTask: Task<Void, Never>?
   private var watchingSystem = false
   /// The device's push-to-start token, which lets the server start the activity when work begins
   /// somewhere else, and the account it was last registered for.
   private var startToken: String?
   private var registeredStart: (scope: String, token: String)?
-  /// How often a foreground app refreshes its own activity instead of waiting for a push.
-  static let foregroundInterval: Duration = .seconds(15)
+  /// Minimum interval between event-driven status reads while the app stays in the foreground.
+  static let statusReadThrottle: TimeInterval = 15
   static let staleAfter: TimeInterval = 15 * 60
 
   /// An offline sign-out cannot revoke the old server session. A separate installation ID
@@ -65,10 +105,11 @@ struct LiveActivityStartRegistration: Encodable {
 
   /// The operating system owns the device preference, as it does notification permission.
   var enabled: Bool { store?.scope != nil }
-  var systemAllowed: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+  var systemAllowed: Bool { systemAllowedOverride ?? ActivityAuthorizationInfo().areActivitiesEnabled }
   private var running: [Live] { Live.activities.filter { $0.activityState == .active || $0.activityState == .stale } }
+  private var runningHandles: [LiveActivityHandle] { liveActivities().filter(\.isLive) }
   private func content(_ state: AssistantActivityState) -> ActivityContent<AssistantActivityState> {
-    ActivityContent(state: state, staleDate: Date().addingTimeInterval(Self.staleAfter))
+    ActivityContent(state: state, staleDate: now().addingTimeInterval(Self.staleAfter))
   }
 
   /// From launch, including a background launch for an activity the server started: adopts every
@@ -122,7 +163,7 @@ struct LiveActivityStartRegistration: Encodable {
       return false
     }
     observe(activity)
-    await register(activity)
+    await register(SystemLiveActivityHandle(activity))
     return true
   }
   private func settle() async {
@@ -149,29 +190,39 @@ struct LiveActivityStartRegistration: Encodable {
   /// After a send the server accepted: show the assistant as starting right away.
   func sent(to botId: String) async {
     guard let store, !store.sessionExpired, let api = store.api, api.token != nil, let scope = store.scope, enabled, systemAllowed else { return }
-    unregisteredSends[botId] = Date()
+    unregisteredSends[botId] = now()
+    if let bots = store.bootstrap?.bots {
+      lastRosterActivities = (scope, Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0.activity) }))
+    }
     let token = api.token
     // A server that can start activities by push holds off while this app starts its own.
     let path = statePath(scope: scope) + (registeredStart?.scope == scope ? "&local=1" : "")
+    lastStatusReadAt = now()
     guard let status: LiveActivityStatus = try? await api.get(path),
       token == api.token, scope == store.scope, !store.suspended, status.available
     else { return }
     await show(seeded(status.state), scope: scope)
-    startForegroundUpdates()
   }
   /// On every foreground: end what no longer belongs, refresh or start from the server's
-  /// state, re-register the token, and keep refreshing while the app stays open.
+  /// state, and re-register the push-to-start token. Subsequent updates are driven by roster
+  /// activity changes instead of a background timer.
   func foreground() async {
+    backgroundReadTask?.cancel()
+    backgroundReadTask = nil
     guard let store, let api = store.api, let scope = store.scope else { return }
     // Before any request, which can fail: another account's activity never stays on this Lock Screen.
-    for activity in running where activity.attributes.scope != scope {
-      Task { await activity.end(nil, dismissalPolicy: .immediate) }
+    for activity in runningHandles where activity.scope != scope {
+      Task { await activity.end(content: nil, dismissalPolicy: .immediate) }
     }
     guard enabled, systemAllowed else {
       if !enabled { await endAll(unregister: false) } else { await unregisterStartToken() }
       return
     }
+    if let bots = store.bootstrap?.bots {
+      lastRosterActivities = (scope, Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0.activity) }))
+    }
     let token = api.token
+    lastStatusReadAt = now()
     guard let status: LiveActivityStatus = try? await api.get(statePath(scope: scope)),
       token == api.token, scope == store.scope, !store.suspended
     else { return }
@@ -179,25 +230,79 @@ struct LiveActivityStartRegistration: Encodable {
     let state = seeded(status.state)
     if state.activeCount > 0 {
       await show(state, scope: scope)
-      startForegroundUpdates()
     } else if let activity = keepOne(scope: scope) {
       // Finished while the app was away and the end push did not arrive.
-      await activity.end(ActivityContent(state: status.state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(5 * 60)))
+      await activity.end(
+        content: ActivityContent(state: status.state, staleDate: nil),
+        dismissalPolicy: .after(now().addingTimeInterval(5 * 60))
+      )
     }
     // Last, so its request never sits between checking the account and using its state.
     await registerStartToken()
   }
+  /// Refreshes a running activity once before leaving the foreground so the Lock Screen is current
+  /// when the activity becomes visible.
   func background() {
-    foregroundTask?.cancel()
-    foregroundTask = nil
+    scheduledStatusRead?.cancel()
+    scheduledStatusRead = nil
+    backgroundReadTask?.cancel()
+    backgroundReadTask = nil
+    guard let store, !store.sessionExpired, let scope = store.scope,
+      store.api?.token != nil,
+      runningHandles.contains(where: { $0.scope == scope })
+    else { return }
+    @MainActor final class TaskBox {
+      var id: UIBackgroundTaskIdentifier = .invalid
+    }
+    let box = TaskBox()
+    let work = Task { [weak self] in
+      defer {
+        if box.id != .invalid {
+          self?.endBackgroundTask(box.id)
+          box.id = .invalid
+        }
+      }
+      await self?.refreshRunningActivity(scope: scope, allowBackground: true)
+    }
+    backgroundReadTask = work
+    box.id = beginBackgroundTask("Live Activity refresh") { [weak self] in
+      work.cancel()
+      if box.id != .invalid {
+        self?.endBackgroundTask(box.id)
+        box.id = .invalid
+      }
+    }
+  }
+  /// Runs one throttled status read when an applied bootstrap changes any assistant's activity.
+  func rosterDidUpdate(_ bots: [Bot], scope: String) {
+    let activities = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0.activity) })
+    guard let previous = lastRosterActivities, previous.scope == scope else {
+      lastRosterActivities = (scope, activities)
+      return
+    }
+    guard previous.activities != activities else { return }
+    lastRosterActivities = (scope, activities)
+    scheduleStatusRead(for: scope)
+  }
+  func clearRosterActivities() {
+    lastRosterActivities = nil
+  }
+  func waitForScheduledUpdates() async {
+    await scheduledStatusRead?.value
+    await backgroundReadTask?.value
   }
   /// Sign-out and account changes. The server already drops the registration with the session.
   func endAll(unregister: Bool) async {
-    background()
+    scheduledStatusRead?.cancel()
+    scheduledStatusRead = nil
+    backgroundReadTask?.cancel()
+    backgroundReadTask = nil
+    lastRosterActivities = nil
+    lastStatusReadAt = nil
     unregisteredSends = [:]
     // The server drops the old account's start token with its session, or when the next account registers it.
     registeredStart = nil
-    let activities = Live.activities
+    let activities = liveActivities()
     let token = registeredToken
     registeredActivityId = nil
     registeredToken = nil
@@ -205,47 +310,68 @@ struct LiveActivityStartRegistration: Encodable {
       let _: EmptyResponse? = try? await api.write(
         "/native/live-activity", ["deviceId": Self.deviceId(for: scope), "token": token], method: "DELETE")
     }
-    for activity in activities { await activity.end(nil, dismissalPolicy: .immediate) }
+    for activity in activities { await activity.end(content: nil, dismissalPolicy: .immediate) }
   }
-  private func startForegroundUpdates() {
-    guard store?.suspended == false, store?.sessionExpired == false else { return }
-    foregroundTask?.cancel()
-    foregroundTask = Task { [weak self] in
-      while !Task.isCancelled {
-        try? await Task.sleep(for: Self.foregroundInterval)
-        guard let self, !Task.isCancelled, let store = self.store, !store.sessionExpired,
-          let api = store.api, let token = api.token, let scope = store.scope,
-          let activity = self.running.first(where: { $0.attributes.scope == scope })
-        else { return }
-        guard let status: LiveActivityStatus = try? await api.get(self.statePath(scope: scope)),
-          !store.sessionExpired, token == api.token, scope == store.scope, !store.suspended, status.available, activity.activityState == .active || activity.activityState == .stale
-        else { continue }
-        let state = self.seeded(status.state)
-        if state.activeCount > 0 {
-          await activity.update(self.content(state))
-        } else {
-          // Ends the same way the server's end push does, in case that push never arrives.
-          await activity.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(Date().addingTimeInterval(5 * 60)))
-          return
-        }
+  private func scheduleStatusRead(for scope: String) {
+    guard let store, !store.suspended, !store.sessionExpired, store.scope == scope,
+      let api = store.api, api.token != nil,
+      runningHandles.contains(where: { $0.scope == scope })
+    else { return }
+    let elapsed = lastStatusReadAt.map { now().timeIntervalSince($0) } ?? Self.statusReadThrottle
+    if elapsed >= Self.statusReadThrottle {
+      scheduledStatusRead?.cancel()
+      scheduledStatusRead = Task { [weak self] in
+        await self?.refreshRunningActivity(scope: scope, allowBackground: false)
+        self?.scheduledStatusRead = nil
+      }
+    } else if scheduledStatusRead == nil {
+      let remaining = Self.statusReadThrottle - elapsed
+      scheduledStatusRead = Task { [weak self] in
+        try? await Task.sleep(for: .seconds(remaining))
+        guard let self, !Task.isCancelled else { return }
+        await self.refreshRunningActivity(scope: scope, allowBackground: false)
+        self.scheduledStatusRead = nil
       }
     }
   }
-  /// One activity per device, for the signed-in account. Others end now.
-  private func keepOne(scope: String) -> Live? {
-    let candidates = running
-    let kept = candidates.first { $0.attributes.scope == scope }
-    for activity in candidates where activity.id != kept?.id {
-      Task { await activity.end(nil, dismissalPolicy: .immediate) }
+  private func refreshRunningActivity(scope: String, allowBackground: Bool) async {
+    guard let store, !store.sessionExpired,
+      allowBackground || !store.suspended,
+      let api = store.api, let token = api.token, store.scope == scope,
+      let activity = runningHandles.first(where: { $0.scope == scope })
+    else { return }
+    lastStatusReadAt = now()
+    guard let status: LiveActivityStatus = try? await api.get(statePath(scope: scope)),
+      !store.sessionExpired, token == api.token, scope == store.scope,
+      allowBackground || !store.suspended,
+      status.available, activity.isLive
+    else { return }
+    let state = seeded(status.state)
+    if state.activeCount > 0 {
+      await activity.update(content: content(state))
+    } else {
+      // Ends the same way the server's end push does, in case that push never arrives.
+      await activity.end(
+        content: ActivityContent(state: state, staleDate: nil),
+        dismissalPolicy: .after(now().addingTimeInterval(5 * 60))
+      )
     }
-    if let kept { observe(kept) }
+  }
+  /// One activity per device, for the signed-in account. Others end now.
+  private func keepOne(scope: String) -> LiveActivityHandle? {
+    let candidates = runningHandles
+    let kept = candidates.first { $0.scope == scope }
+    for activity in candidates where activity.id != kept?.id {
+      Task { await activity.end(content: nil, dismissalPolicy: .immediate) }
+    }
+    if let system = kept as? SystemLiveActivityHandle { observe(system.activity) }
     return kept
   }
   /// Updates the account's activity, or starts one. The check and the request run without a
   /// suspension point between them, so overlapping calls cannot start two.
-  private func show(_ state: AssistantActivityState, scope: String) async {
+  func show(_ state: AssistantActivityState, scope: String) async {
     if let activity = keepOne(scope: scope) {
-      await activity.update(content(state))
+      await activity.update(content: content(state))
       await register(activity)
     } else {
       start(state, scope: scope)
@@ -270,7 +396,7 @@ struct LiveActivityStartRegistration: Encodable {
     Task { [weak self] in
       for await data in activity.pushTokenUpdates {
         guard let self else { return }
-        await self.register(activity, token: data)
+        await self.register(SystemLiveActivityHandle(activity), token: data)
       }
     }
     Task { [weak self] in
@@ -303,21 +429,23 @@ struct LiveActivityStartRegistration: Encodable {
   }
   /// The same saved sign-in a notification action uses after a background launch.
   var backgroundClient: @MainActor () -> APIClient? = { NotificationController.shared.actionClient() }
-  private func register(_ activity: Live, token: Data? = nil) async {
-    let scope = activity.attributes.scope
-    guard let data = token ?? activity.pushToken, let client = client(for: scope),
-      activity.activityState == .active || activity.activityState == .stale
+  private func register(_ activity: LiveActivityHandle, token: Data? = nil) async {
+    let scope = activity.scope
+    guard let data = token ?? activity.pushTokenData, let client = client(for: scope),
+      activity.isLive
     else { return }
     let (api, background) = client
     let botIds = background ? [] : unregisteredBotIds
+    let hexToken = data.map { String(format: "%02x", $0) }.joined()
+    if registeredActivityId == activity.id, registeredToken == hexToken, botIds.isEmpty {
+      return
+    }
     let body = LiveActivityRegistration(
-      deviceId: Self.deviceId(for: scope), token: data.map { String(format: "%02x", $0) }.joined(), botIds: botIds,
+      deviceId: Self.deviceId(for: scope), token: hexToken, botIds: botIds,
       scope: background ? scope : nil)
     do {
       let _: EmptyResponse = try await api.write("/native/live-activity", body, method: "PUT")
-      guard store?.scope == nil || store?.scope == scope,
-        activity.activityState == .active || activity.activityState == .stale
-      else {
+      guard store?.scope == nil || store?.scope == scope, activity.isLive else {
         let _: EmptyResponse? = try? await api.write(
           "/native/live-activity", ["deviceId": body.deviceId, "token": body.token], method: "DELETE")
         return
@@ -327,7 +455,7 @@ struct LiveActivityStartRegistration: Encodable {
       for botId in botIds { unregisteredSends[botId] = nil }
     } catch let error as APIError where background && error.status == 400 {
       // The server started this activity for an account other than the one signed in here now.
-      await activity.end(nil, dismissalPolicy: .immediate)
+      await activity.end(content: nil, dismissalPolicy: .immediate)
     } catch {}
   }
   /// Lets the server start this device's activity. Sent once per launch, account and token, so a

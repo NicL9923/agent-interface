@@ -1,3 +1,5 @@
+import ActivityKit
+import os
 import SwiftUI
 import WidgetKit
 import XCTest
@@ -321,6 +323,102 @@ import XCTest
     XCTAssertNotNil(UUID(uuidString: one))
     XCTAssertEqual(LiveActivityController.deviceId(for: first), one)
     XCTAssertNotEqual(LiveActivityController.deviceId(for: second), one)
+  }
+
+  @MainActor private final class FakeLiveActivity: LiveActivityHandle {
+    let id: String
+    let scope: String
+    var isLive = true
+    var pushTokenData: Data?
+    var updates: [AssistantActivityState] = []
+    var ended = false
+
+    init(id: String = "act-1", scope: String, token: Data? = Data([0xaa, 0xbb])) {
+      self.id = id
+      self.scope = scope
+      self.pushTokenData = token
+    }
+
+    func update(content: ActivityContent<AssistantActivityState>) async {
+      updates.append(content.state)
+    }
+
+    func end(content: ActivityContent<AssistantActivityState>?, dismissalPolicy: ActivityUIDismissalPolicy) async {
+      ended = true
+      isLive = false
+    }
+  }
+
+  func testLiveActivityUpdatesOnlyOnRosterActivityChangeAndDeduplicatesTokenRegistration() async throws {
+    let statusJSON = OSAllocatedUnfairLock(initialState: """
+      {"available":true,"state":{"title":"Kitchen working","activeCount":1,"attentionCount":0,"updatedAt":1760000000,
+       "rows":[{"botId":"kitchen","name":"Kitchen","phase":"working","status":"Working"}]}}
+      """)
+    let server = FakeServer { request in
+      if request.httpMethod == "PUT" { return .init(body: "{}") }
+      return .init(body: statusJSON.withLock { $0 })
+    }
+    defer { FakeExchange.remove(host: server.origin.host!) }
+
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = server.api(token: "tok")
+    let boot = try bootstrap()
+    store.bootstrap = boot
+    let scope = try XCTUnwrap(store.scope)
+    defer { store.suspend() }
+
+    let activity = FakeLiveActivity(id: "act-1", scope: scope, token: Data([0x01, 0x02]))
+    var clock = Date(timeIntervalSince1970: 1_800_000_000)
+    let controller = LiveActivityController()
+    controller.store = store
+    controller.now = { clock }
+    controller.systemAllowedOverride = true
+    controller.liveActivities = { [activity] }
+    var bgStarted = 0, bgEnded = 0
+    controller.beginBackgroundTask = { _, _ in bgStarted += 1; return UIBackgroundTaskIdentifier(rawValue: 42) }
+    controller.endBackgroundTask = { _ in bgEnded += 1 }
+
+    // Showing twice with one unchanged token registers only once.
+    let activeState = AssistantActivityState(
+      title: "Kitchen working", activeCount: 1, attentionCount: 0, updatedAt: 1_800_000_000,
+      rows: [row("kitchen", .working)]
+    )
+    await controller.show(activeState, scope: scope)
+    await controller.show(activeState, scope: scope)
+    let puts = { server.requests.filter { $0.httpMethod == "PUT" && $0.url?.path == "/api/native/live-activity" }.count }
+    let gets = { server.requests.filter { $0.httpMethod == "GET" && $0.url?.path == "/api/native/live-activity" }.count }
+    XCTAssertEqual(puts(), 1, "Unchanged activity ID and push token must not PUT twice")
+
+    // Running activity with an unchanged roster across a simulated minute sends no GET requests.
+    controller.rosterDidUpdate(boot.bots, scope: scope)
+    for _ in 0..<4 {
+      clock = clock.addingTimeInterval(15)
+      controller.rosterDidUpdate(boot.bots, scope: scope)
+    }
+    await controller.waitForScheduledUpdates()
+    XCTAssertEqual(gets(), 0, "Unchanged roster over a simulated minute must not poll /native/live-activity")
+
+    // Changing an assistant's activity triggers one status read.
+    var changed = boot
+    changed.bots[0].activity = .working
+    controller.rosterDidUpdate(changed.bots, scope: scope)
+    await controller.waitForScheduledUpdates()
+    XCTAssertEqual(gets(), 1, "An activity change must trigger one /native/live-activity read")
+
+    // Leaving for background runs one status read inside a background task and ends when activeCount hits zero.
+    statusJSON.withLock {
+      $0 = """
+      {"available":true,"state":{"title":"All done","activeCount":0,"attentionCount":0,"updatedAt":1760000100,"rows":[]}}
+      """
+    }
+    store.suspend(forBackground: true)
+    controller.background()
+    await controller.waitForScheduledUpdates()
+    XCTAssertEqual(gets(), 2)
+    XCTAssertEqual(bgStarted, 1)
+    XCTAssertEqual(bgEnded, 1)
+    XCTAssertTrue(activity.ended, "Reaching activeCount == 0 must end the activity")
   }
 
   func testUpdateOfferComparesBuildsAndRequiresHTTPS() {
