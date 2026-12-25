@@ -473,4 +473,136 @@ describe("provider CLI updates", () => {
       expect((await updater.inspect("codex", "0.173.0")).state).toBe("succeeded");
     }
   });
+
+  function stalledBodyResponse(signal?: AbortSignal | null): Response {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (signal?.aborted) {
+          controller.error(signal.reason ?? new Error("aborted"));
+          return;
+        }
+        signal?.addEventListener(
+          "abort",
+          () => controller.error(signal.reason ?? new Error("aborted")),
+          { once: true },
+        );
+      },
+    });
+    return new Response(stream, { status: 200 });
+  }
+
+  it("times out stalled version check and download bodies so later updates can retry", async () => {
+    const root = mkdtempSync(join(tmpdir(), "wb-prov-stall-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+
+    // 1. Stalled version check body resolves inspect instead of hanging forever.
+    const stalledInspect = createProviderUpdater({
+      checkTimeoutMs: 40,
+      resolveBinary: async (bin) => (bin === "claude" ? "/home/test/.local/bin/claude" : undefined),
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) =>
+        stalledBodyResponse(init?.signal)) as typeof fetch,
+    });
+    const inspectInfo = await stalledInspect.inspect("claude-code", "2.1.0");
+    expect(inspectInfo.latestVersion).toBeUndefined();
+    expect(inspectInfo.updateAvailable).toBe(false);
+
+    // 2. Stalled archive download fails and clears in-flight state so a retry succeeds.
+    const { oldBin, link } = setupAntigravityInstall(root);
+    const archive = makeTarball(root, { antigravity: "recovered-agy" });
+    const sha512 = createHash("sha512").update(archive).digest("hex");
+    const agyUrl =
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-12345/linux-x64/cli_linux_x64.tar.gz";
+
+    let downloadAttempts = 0;
+    const runCommand = vi.fn(async (command: string, args: string[]) => {
+      if (command === "tar") {
+        execFileSync("tar", args);
+        return { stdout: "", stderr: "" };
+      }
+      if (args[0] === "--version") return { stdout: "1.5.20\n", stderr: "" };
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const updater = createProviderUpdater({
+      platform: "linux",
+      arch: "x64",
+      checkTimeoutMs: 200,
+      updateTimeoutMs: 50,
+      resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
+      runCommand,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = urlOf(input);
+        if (url.endsWith("/linux_amd64.json")) {
+          return Response.json({ version: "1.5.20", url: agyUrl, sha512 });
+        }
+        if (url === agyUrl) {
+          downloadAttempts += 1;
+          if (downloadAttempts === 1) return stalledBodyResponse(init?.signal);
+          return new Response(new Uint8Array(archive), { status: 200 });
+        }
+        throw new Error(`unexpected url: ${url}`);
+      }) as typeof fetch,
+    });
+
+    await expect(updater.update("antigravity", "1.5.16")).rejects.toThrow(/timed out/i);
+    expect(downloadAttempts).toBe(1);
+    expect(readlinkSync(link)).toBe(oldBin);
+    expect((await updater.inspect("antigravity", "1.5.16")).state).toBe("failed");
+
+    const retry = await updater.update("antigravity", "1.5.16");
+    expect(downloadAttempts).toBe(2);
+    expect(retry).toEqual({
+      ok: true,
+      version: "1.5.20",
+      message: "Updated Antigravity to 1.5.20.",
+    });
+    expect((await updater.inspect("antigravity", "1.5.20")).state).toBe("succeeded");
+  }, 2_000);
+
+  it("aborts oversized archive downloads early without reading the whole stream", async () => {
+    const root = mkdtempSync(join(tmpdir(), "wb-prov-oversize-"));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const { oldBin, link } = setupAntigravityInstall(root);
+    const agyUrl =
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.20-12345/linux-x64/cli_linux_x64.tar.gz";
+
+    let chunksProduced = 0;
+    const totalChunks = 20;
+    const runCommand = vi.fn(async (_command: string, _args: string[]) => ({
+      stdout: "",
+      stderr: "",
+    }));
+    const updater = createProviderUpdater({
+      platform: "linux",
+      arch: "x64",
+      maxDownloadBytes: 1024,
+      resolveBinary: async (bin) => (bin === "agy" ? link : undefined),
+      runCommand,
+      fetchImpl: (async (input: string | URL | Request) => {
+        const url = urlOf(input);
+        if (url.endsWith("/linux_amd64.json")) {
+          return Response.json({ version: "1.5.20", url: agyUrl, sha512: "a".repeat(128) });
+        }
+        if (url === agyUrl) {
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (chunksProduced >= totalChunks) {
+                controller.close();
+                return;
+              }
+              chunksProduced += 1;
+              controller.enqueue(new Uint8Array(512));
+            },
+          });
+          return new Response(stream, { status: 200 });
+        }
+        throw new Error(`unexpected url: ${url}`);
+      }) as typeof fetch,
+    });
+
+    await expect(updater.update("antigravity", "1.5.16")).rejects.toThrow(/size/i);
+    expect(chunksProduced).toBeLessThan(totalChunks);
+    expect(runCommand.mock.calls.some(([cmd]) => cmd === "tar")).toBe(false);
+    expect(readlinkSync(link)).toBe(oldBin);
+    expect((await updater.inspect("antigravity", "1.5.16")).state).toBe("failed");
+  });
 });

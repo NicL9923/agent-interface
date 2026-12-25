@@ -6,12 +6,14 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   realpath,
   rename,
   rm,
   symlink,
   writeFile,
+  type FileHandle,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -317,18 +319,63 @@ async function detectInstallStrategy(
   return { canUpdate: false, installKind: "manual", commandPath, resolvedPath };
 }
 
-async function fetchWithTimeout(
+function abortError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error("Request aborted.");
+}
+
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(abortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      promise.catch(() => undefined);
+      reject(abortError(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+async function fetchWithin<T>(
   fetchImpl: typeof fetch,
   url: string,
   timeoutMs: number,
-): Promise<Response> {
+  read: (response: Response, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(
+    () => controller.abort(new Error(`Request timed out after ${timeoutMs}ms.`)),
+    timeoutMs,
+  );
   timer.unref?.();
   try {
-    return await fetchImpl(url, { signal: controller.signal });
+    const response = await raceAbort(
+      fetchImpl(url, { signal: controller.signal }),
+      controller.signal,
+    );
+    return await read(response, controller.signal);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function writeAll(handle: FileHandle, chunk: Uint8Array): Promise<void> {
+  let offset = 0;
+  while (offset < chunk.byteLength) {
+    const { bytesWritten } = await handle.write(chunk, offset, chunk.byteLength - offset);
+    if (bytesWritten <= 0) throw new Error("Failed writing downloaded release archive.");
+    offset += bytesWritten;
   }
 }
 
@@ -338,18 +385,48 @@ async function downloadAndVerify(
   algorithm: "sha256" | "sha512",
   expectedHex: string,
   destination: string,
+  timeoutMs: number,
+  maxBytes: number,
 ): Promise<void> {
-  const response = await fetchWithTimeout(fetchImpl, url, UPDATE_TIMEOUT_MS);
-  if (!response.ok) throw new Error(`Download failed (HTTP ${response.status}).`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_DOWNLOAD_BYTES) {
-    throw new Error("Downloaded release archive had an unexpected size.");
-  }
-  const actual = createHash(algorithm).update(bytes).digest("hex");
-  if (actual !== expectedHex.toLowerCase()) {
-    throw new Error("Downloaded release failed checksum verification.");
-  }
-  await writeFile(destination, bytes);
+  await fetchWithin(fetchImpl, url, timeoutMs, async (response, signal) => {
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Download failed (HTTP ${response.status}).`);
+    }
+    if (!response.body) {
+      throw new Error("Downloaded release archive had an unexpected size.");
+    }
+    const reader = response.body.getReader();
+    const handle = await open(destination, "w");
+    const hash = createHash(algorithm);
+    let totalBytes = 0;
+    let succeeded = false;
+    try {
+      while (true) {
+        const { done, value } = await raceAbort(reader.read(), signal);
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          throw new Error("Downloaded release archive had an unexpected size.");
+        }
+        hash.update(value);
+        await writeAll(handle, value);
+      }
+      if (totalBytes === 0) {
+        throw new Error("Downloaded release archive had an unexpected size.");
+      }
+      const actual = hash.digest("hex");
+      if (actual !== expectedHex.toLowerCase()) {
+        throw new Error("Downloaded release failed checksum verification.");
+      }
+      succeeded = true;
+    } finally {
+      if (!succeeded) void reader.cancel().catch(() => undefined);
+      await handle.close().catch(() => undefined);
+      if (!succeeded) await rm(destination, { force: true }).catch(() => undefined);
+    }
+  });
 }
 
 async function swapSymlink(linkPath: string, targetPath: string): Promise<void> {
@@ -387,17 +464,23 @@ export interface ProviderUpdaterOptions {
   now?: () => number;
   platform?: NodeJS.Platform;
   arch?: string;
+  checkTimeoutMs?: number;
+  updateTimeoutMs?: number;
+  maxDownloadBytes?: number;
 }
 
 export function createProviderUpdater(options: ProviderUpdaterOptions = {}): ProviderUpdater {
   const fetchImpl = options.fetchImpl ?? fetch;
   const resolveBinary = options.resolveBinary ?? findExecutable;
+  const checkTimeoutMs = options.checkTimeoutMs ?? CHECK_TIMEOUT_MS;
+  const updateTimeoutMs = options.updateTimeoutMs ?? UPDATE_TIMEOUT_MS;
+  const maxDownloadBytes = options.maxDownloadBytes ?? MAX_DOWNLOAD_BYTES;
   const runCommand =
     options.runCommand ??
     (async (command: string, args: string[], opts?: { timeoutMs?: number }) => {
       const { stdout, stderr } = await execFileAsync(command, args, {
         env: updaterEnvironment(),
-        timeout: opts?.timeoutMs ?? UPDATE_TIMEOUT_MS,
+        timeout: opts?.timeoutMs ?? updateTimeoutMs,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
       });
@@ -436,40 +519,68 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
       if (harness === "antigravity") {
         const target = antigravityTarget(platform, arch);
         if (target) {
-          const resp = await fetchWithTimeout(
+          const parsed = await fetchWithin(
             fetchImpl,
             `${ANTIGRAVITY_MANIFEST_BASE}/${target}.json`,
-            CHECK_TIMEOUT_MS,
+            checkTimeoutMs,
+            async (resp, signal) => {
+              if (!resp.ok) {
+                await resp.body?.cancel().catch(() => undefined);
+                return null;
+              }
+              return parseAntigravityManifest(await raceAbort(resp.json(), signal), platform, arch);
+            },
           );
-          if (resp.ok) {
-            const parsed = parseAntigravityManifest(await resp.json(), platform, arch);
-            if (parsed) {
-              latestVersion = parsed.version;
-              manifest = parsed;
-            }
+          if (parsed) {
+            latestVersion = parsed.version;
+            manifest = parsed;
           }
         }
       } else if (harness === "claude-code") {
-        const resp = await fetchWithTimeout(fetchImpl, CLAUDE_NATIVE_LATEST_URL, CHECK_TIMEOUT_MS);
-        if (resp.ok) {
-          const text = (await resp.text()).trim();
-          if (/^\d+\.\d+\.\d+/.test(text)) latestVersion = text;
-        }
+        const text = await fetchWithin(
+          fetchImpl,
+          CLAUDE_NATIVE_LATEST_URL,
+          checkTimeoutMs,
+          async (resp, signal) => {
+            if (!resp.ok) {
+              await resp.body?.cancel().catch(() => undefined);
+              return null;
+            }
+            return (await raceAbort(resp.text(), signal)).trim();
+          },
+        );
+        if (text && /^\d+\.\d+\.\d+/.test(text)) latestVersion = text;
       } else if (harness === "codex") {
-        const resp = await fetchWithTimeout(fetchImpl, CODEX_NPM_LATEST_URL, CHECK_TIMEOUT_MS);
-        if (resp.ok) {
-          const data = (await resp.json()) as { version?: unknown };
-          if (typeof data.version === "string" && SEMVER_RE.test(data.version)) {
-            latestVersion = data.version;
-          }
+        const data = await fetchWithin(
+          fetchImpl,
+          CODEX_NPM_LATEST_URL,
+          checkTimeoutMs,
+          async (resp, signal) => {
+            if (!resp.ok) {
+              await resp.body?.cancel().catch(() => undefined);
+              return null;
+            }
+            return (await raceAbort(resp.json(), signal)) as { version?: unknown };
+          },
+        );
+        if (data && typeof data.version === "string" && SEMVER_RE.test(data.version)) {
+          latestVersion = data.version;
         }
       } else if (harness === "pi") {
-        const resp = await fetchWithTimeout(fetchImpl, PI_NPM_LATEST_URL, CHECK_TIMEOUT_MS);
-        if (resp.ok) {
-          const data = (await resp.json()) as { version?: unknown };
-          if (typeof data.version === "string" && SEMVER_RE.test(data.version)) {
-            latestVersion = data.version;
-          }
+        const data = await fetchWithin(
+          fetchImpl,
+          PI_NPM_LATEST_URL,
+          checkTimeoutMs,
+          async (resp, signal) => {
+            if (!resp.ok) {
+              await resp.body?.cancel().catch(() => undefined);
+              return null;
+            }
+            return (await raceAbort(resp.json(), signal)) as { version?: unknown };
+          },
+        );
+        if (data && typeof data.version === "string" && SEMVER_RE.test(data.version)) {
+          latestVersion = data.version;
         }
       }
     } catch {
@@ -560,7 +671,15 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
       const staging = await mkdtemp(join(tmpdir(), "wildbots-agy-update-"));
       try {
         const archivePath = join(staging, "antigravity.tar.gz");
-        await downloadAndVerify(fetchImpl, manifest.url, "sha512", manifest.sha512, archivePath);
+        await downloadAndVerify(
+          fetchImpl,
+          manifest.url,
+          "sha512",
+          manifest.sha512,
+          archivePath,
+          updateTimeoutMs,
+          maxDownloadBytes,
+        );
         await mkdir(targetDir, { recursive: true });
         await runCommand("tar", ["-xzf", archivePath, "-C", targetDir]);
         const binPath = join(targetDir, "antigravity");
@@ -601,15 +720,20 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
           };
         }
         const releaseBase = `${CODEX_RELEASES_BASE}/rust-v${latestVersion}`;
-        const sumsResp = await fetchWithTimeout(
+        const sumsText = await fetchWithin(
           fetchImpl,
           `${releaseBase}/codex-package_SHA256SUMS`,
-          15_000,
+          Math.min(15_000, updateTimeoutMs),
+          async (resp, signal) => {
+            if (!resp.ok) {
+              await resp.body?.cancel().catch(() => undefined);
+              throw new Error(`Could not fetch Codex checksums (HTTP ${resp.status}).`);
+            }
+            return await raceAbort(resp.text(), signal);
+          },
         );
-        if (!sumsResp.ok)
-          throw new Error(`Could not fetch Codex checksums (HTTP ${sumsResp.status}).`);
         const fileName = `codex-package-${target}.tar.gz`;
-        const sha256 = parseSha256Sums(await sumsResp.text()).get(fileName);
+        const sha256 = parseSha256Sums(sumsText).get(fileName);
         if (!sha256) throw new Error(`No checksum published for ${fileName}.`);
 
         const releasesRoot =
@@ -629,6 +753,8 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
             "sha256",
             sha256,
             archivePath,
+            updateTimeoutMs,
+            maxDownloadBytes,
           );
           await mkdir(targetDir, { recursive: true });
           await runCommand("tar", ["-xzf", archivePath, "-C", targetDir]);
