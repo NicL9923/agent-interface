@@ -380,291 +380,6 @@ import XCTest
     XCTAssertTrue(settled)
   }
 
-  func testWatchRefreshSucceedsWhenHandlerSyncsSameScopeAndDeduplicatesInFlightAction() async throws {
-    let defaults = isolatedDefaults()
-    let transport = FakeWatchTransport()
-    let bridge = WatchBridge(transport: transport, defaults: defaults)
-    let origin = URL(string: "https://watch.invalid")!
-    // Use the real base64url-encoded scope produced by `AppStore.scope(server:userId:)`.
-    let scope = AppStore.scope(server: origin, userId: "u1")
-    let validClient = APIClient(baseURL: origin)
-    validClient.token = "tok"
-    let otherHostClient = APIClient(baseURL: URL(string: "https://other.invalid")!)
-    otherHostClient.token = "tok"
-    let expiredClient = APIClient(baseURL: origin)
-    expiredClient.token = nil
-
-    // Exercise the production base64url credential matcher (including saved expiry timestamp) directly!
-    let expiryDefaults = isolatedDefaults()
-    let now = Date()
-    expiryDefaults.set(ServerDate.string(now.addingTimeInterval(600)), forKey: DeviceDefaults.expiry(origin))
-    XCTAssertTrue(WatchBridge.scopeMatchesCredential(scope, client: validClient, defaults: expiryDefaults, now: now))
-    XCTAssertFalse(WatchBridge.scopeMatchesCredential(scope, client: otherHostClient, defaults: expiryDefaults, now: now))
-    XCTAssertFalse(WatchBridge.scopeMatchesCredential(scope, client: expiredClient, defaults: expiryDefaults, now: now))
-    XCTAssertFalse(WatchBridge.scopeMatchesCredential(scope, client: nil, defaults: expiryDefaults, now: now))
-    // Once saved token expiry has passed, pending replay and cold refresh must both be rejected!
-    let pastExpiryDefaults = isolatedDefaults()
-    pastExpiryDefaults.set(ServerDate.string(now.addingTimeInterval(-60)), forKey: DeviceDefaults.expiry(origin))
-    XCTAssertFalse(WatchBridge.scopeMatchesCredential(scope, client: validClient, defaults: pastExpiryDefaults, now: now))
-
-    let validScopeDefaults = isolatedDefaults()
-    validScopeDefaults.set(scope, forKey: DeviceDefaults.signedInScope)
-    let validScopeResolver: @MainActor () -> String? = {
-      WatchBridge.credentialBackedSavedScope(
-        defaults: validScopeDefaults,
-        hasCredential: { WatchBridge.scopeMatchesCredential($0, client: validClient) }
-      )
-    }
-    XCTAssertEqual(validScopeResolver(), scope)
-    bridge.savedScope = validScopeResolver
-
-    let snap = WidgetSnapshot(scope: scope, generatedAt: Date(), assistants: [
-      .init(id: "ranch", name: "Ranch", activity: "working", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: true, runId: "run-7"),
-    ])
-    // Cold background launch (bridge.sync has never been called yet; store is nil):
-    // Production BackgroundRefresh calls bridge.sync(latest) internally before returning!
-    bridge.refreshHandler = {
-      bridge.sync(snap)
-      return snap
-    }
-    let refreshAction = WatchAction(scope: scope, kind: .refresh)
-    let refreshReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(refreshAction)])
-    XCTAssertEqual(refreshReply["ok"] as? Bool, true)
-    XCTAssertNotNil(refreshReply[WatchPayload.snapshotKey])
-
-    // Duplicate delivery arriving while the first WatchAction is still suspended joins the in-flight task.
-    var calls = 0
-    var gate: CheckedContinuation<ActivityActionResult, Never>?
-    bridge.actHandler = { _ in
-      calls += 1
-      return await withCheckedContinuation { gate = $0 }
-    }
-    let stopAction = WatchAction(scope: scope, kind: .stop(botId: "ranch", name: "Ranch", runId: "run-7"))
-    let encodedStop = try JSONEncoder().encode(stopAction)
-    let first = Task { () -> Bool in (await bridge.handle(rawMessage: [WatchPayload.actionKey: encodedStop]))["ok"] as? Bool ?? false }
-    try await until { gate != nil }
-    let second = Task { () -> Bool in (await bridge.handle(rawMessage: [WatchPayload.actionKey: encodedStop]))["ok"] as? Bool ?? false }
-    gate?.resume(returning: ActivityActionResult(ok: true, message: "Stopped."))
-    let firstOK = await first.value
-    let secondOK = await second.value
-    XCTAssertTrue(firstOK)
-    XCTAssertTrue(secondOK)
-    XCTAssertEqual(calls, 1, "Concurrent duplicate delivery must not execute twice")
-
-    // SystemWatchTransport never replays a signed-out or other-account persisted snapshot after relaunch,
-    // and replays a valid base64url-scoped snapshot when credentials match.
-    let snapData = try JSONEncoder().encode(snap)
-    let staleSnapDefaults = isolatedDefaults()
-    let inactiveTransport = SystemWatchTransport(defaults: staleSnapDefaults, savedScope: validScopeResolver)
-    inactiveTransport.updateApplicationContext([WatchPayload.snapshotKey: snapData, WatchPayload.signedOutKey: false])
-    let afterSignOutCrash = SystemWatchTransport(defaults: staleSnapDefaults, savedScope: { nil })
-    XCTAssertEqual(afterSignOutCrash.authoritativeContextToFlush(), .signedOut)
-
-    let switchDefaults = isolatedDefaults()
-    let preSwitch = SystemWatchTransport(defaults: switchDefaults, savedScope: validScopeResolver)
-    preSwitch.updateApplicationContext([WatchPayload.snapshotKey: snapData, WatchPayload.signedOutKey: false])
-    let otherAccountScope = AppStore.scope(server: origin, userId: "u2")
-    let afterAccountSwitch = SystemWatchTransport(defaults: switchDefaults, savedScope: { otherAccountScope })
-    XCTAssertEqual(afterAccountSwitch.authoritativeContextToFlush(), .signedOut)
-
-    let sameAccountDefaults = isolatedDefaults()
-    let sameBefore = SystemWatchTransport(defaults: sameAccountDefaults, savedScope: validScopeResolver)
-    sameBefore.updateApplicationContext([WatchPayload.snapshotKey: snapData, WatchPayload.signedOutKey: false])
-    let sameAfter = SystemWatchTransport(defaults: sameAccountDefaults, savedScope: validScopeResolver)
-    XCTAssertEqual(sameAfter.authoritativeContextToFlush(), .snapshot(snapData))
-
-    // Expired session: `DeviceDefaults.signedInScope` is still set, but Keychain token is gone.
-    // Both pending snapshot replay AND cold refresh must reject and emit `.signedOut`.
-    let expiredScopeResolver: @MainActor () -> String? = {
-      WatchBridge.credentialBackedSavedScope(
-        defaults: validScopeDefaults,
-        hasCredential: { WatchBridge.scopeMatchesCredential($0, client: expiredClient) }
-      )
-    }
-    XCTAssertNil(expiredScopeResolver())
-    let expiredTransportDefaults = isolatedDefaults()
-    let beforeExpiry = SystemWatchTransport(defaults: expiredTransportDefaults, savedScope: validScopeResolver)
-    beforeExpiry.updateApplicationContext([WatchPayload.snapshotKey: snapData, WatchPayload.signedOutKey: false])
-    let afterExpiryRelaunch = SystemWatchTransport(defaults: expiredTransportDefaults, savedScope: expiredScopeResolver)
-    XCTAssertEqual(afterExpiryRelaunch.authoritativeContextToFlush(), .signedOut)
-
-    let expiredTransport = FakeWatchTransport()
-    let expiredBridge = WatchBridge(transport: expiredTransport, defaults: isolatedDefaults())
-    expiredBridge.savedScope = expiredScopeResolver
-    let expiredRefreshReply = await expiredBridge.handle(
-      rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(refreshAction)]
-    )
-    XCTAssertEqual(expiredRefreshReply["ok"] as? Bool, false)
-    XCTAssertEqual(expiredTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, true)
-
-    // Cold Watch refresh when `/bootstrap` returns HTTP 401 `session_expired`:
-    // `BackgroundRefresh` must wipe the cached snapshot and token so Watch NEVER receives stale previews.
-    let rejectServer = FakeServer { _ in
-      .init(status: 401, body: #"{"error":"Session expired","code":"session_expired"}"#)
-    }
-    let rejectedClient = rejectServer.api(token: "live-but-revoked")
-    let rejectedScope = AppStore.scope(server: rejectedClient.baseURL, userId: "u1")
-    let tempSnapshotURL = FileManager.default.temporaryDirectory.appendingPathComponent("watch-expiry-\(UUID().uuidString).json")
-    addTeardownBlock { try? FileManager.default.removeItem(at: tempSnapshotURL) }
-    let cachedSnap = WidgetSnapshot(scope: rejectedScope, generatedAt: Date(), assistants: [
-      .init(id: "kitchen", name: "Private Kitchen", activity: "waiting", lastMessage: "Secret preview", lastMessageAt: nil, color: nil, pinned: true),
-    ])
-    XCTAssertTrue(WidgetSnapshotStore.write(cachedSnap, to: tempSnapshotURL))
-
-    let prevBGClient = BackgroundRefresh.client
-    let prevBGURL = BackgroundRefresh.snapshotURL
-    let prevBGSpotlight = BackgroundRefresh.spotlight
-    let prevBGAvatars = BackgroundRefresh.senderAvatars
-    let prevBGPrefetch = BackgroundRefresh.prefetchRoot
-    let prevBGWatch = BackgroundRefresh.watchBridge
-
-    let coldSpotlightDefaults = isolatedDefaults()
-    let coldSpotlightIndex = DeferredSpotlight()
-    let coldSpotlight = AssistantSpotlight(index: coldSpotlightIndex, defaults: coldSpotlightDefaults)
-    XCTAssertTrue(coldSpotlight.syncGroups([GroupRoom(room_id: "r-cold", name: "Cold Secret", members: [])], scope: rejectedScope))
-    coldSpotlightIndex.finishHeldIndex(ok: true)
-    coldSpotlightIndex.events.removeAll()
-
-    let tempSendersRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cold-senders-\(UUID().uuidString)", isDirectory: true)
-    let accountMarker = NotificationActions.accountMarker("u1")
-    let accountDir = try XCTUnwrap(NotificationSenders.directory(account: accountMarker, root: tempSendersRoot))
-    try FileManager.default.createDirectory(at: accountDir, withIntermediateDirectories: true)
-    let tempPrefetchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cold-prefetch-\(UUID().uuidString)", isDirectory: true)
-    let prefetchConfig = NotificationPrefetchConfig(
-      origin: rejectedClient.baseURL.absoluteString,
-      account: accountMarker
-    )
-    NotificationPrefetchStore.writeConfig(prefetchConfig, root: tempPrefetchRoot)
-    XCTAssertEqual(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot), prefetchConfig)
-    addTeardownBlock {
-      try? FileManager.default.removeItem(at: tempSendersRoot)
-      try? FileManager.default.removeItem(at: tempPrefetchRoot)
-    }
-
-    let coldScopeDefaults = isolatedDefaults()
-    coldScopeDefaults.set(rejectedScope, forKey: DeviceDefaults.signedInScope)
-    let coldTransport = FakeWatchTransport()
-    let coldBridge = WatchBridge(transport: coldTransport, defaults: isolatedDefaults())
-    let coldResolver: @MainActor () -> String? = {
-      WatchBridge.credentialBackedSavedScope(
-        defaults: coldScopeDefaults,
-        hasCredential: { WatchBridge.scopeMatchesCredential($0, client: rejectedClient.token == nil ? nil : rejectedClient) }
-      )
-    }
-    coldBridge.savedScope = coldResolver
-
-    BackgroundRefresh.client = { rejectedClient.token == nil ? nil : rejectedClient }
-    BackgroundRefresh.snapshotURL = tempSnapshotURL
-    BackgroundRefresh.spotlight = coldSpotlight
-    BackgroundRefresh.senderAvatars = SenderAvatars(root: tempSendersRoot)
-    BackgroundRefresh.prefetchRoot = tempPrefetchRoot
-    BackgroundRefresh.watchBridge = coldBridge
-    defer {
-      BackgroundRefresh.client = prevBGClient
-      BackgroundRefresh.snapshotURL = prevBGURL
-      BackgroundRefresh.spotlight = prevBGSpotlight
-      BackgroundRefresh.senderAvatars = prevBGAvatars
-      BackgroundRefresh.prefetchRoot = prevBGPrefetch
-      BackgroundRefresh.watchBridge = prevBGWatch
-    }
-
-    // Call BackgroundRefresh directly FIRST to prove its production teardown clears Watch, Spotlight,
-    // Widget snapshot, NotificationSenders, and NotificationPrefetchStore without relying on WatchBridge.handle!
-    let refreshed = await BackgroundRefresh.refreshWidgets()
-    XCTAssertFalse(refreshed)
-    XCTAssertNil(rejectedClient.token)
-    XCTAssertNil(WidgetSnapshotStore.read(from: tempSnapshotURL))
-    XCTAssertEqual(coldTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, true, "BackgroundRefresh itself must sync .signedOut to Watch")
-    XCTAssertEqual(coldSpotlightIndex.events, ["deleteAll:true"], "Cold /bootstrap 401 with no AppStore mounted must clear Spotlight directly")
-    XCTAssertFalse(FileManager.default.fileExists(atPath: accountDir.path), "Cold expiry must remove NotificationSenders account folder")
-    XCTAssertNil(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot), "Cold expiry must clear NotificationPrefetchStore config")
-
-    // Default `NotificationController.makeActionClient(baseURL:token:)` (with `session == nil`)
-    // must keep `APIClient`'s guarded ephemeral session and never fall back to `URLSession.shared`.
-    let defaultColdClient = try XCTUnwrap(
-      NotificationController.makeActionClient(baseURL: origin, token: "default-session-tok")
-    )
-    XCTAssertTrue(defaultColdClient.watchesNetwork, "Production cold client must use APIClient's default guarded session")
-    XCTAssertTrue(defaultColdClient.session !== URLSession.shared, "Production cold client must not use URLSession.shared")
-    XCTAssertTrue(
-      defaultColdClient.session.configuration.httpCookieStorage !== HTTPCookieStorage.shared,
-      "Production cold client must isolate cookies from shared storage"
-    )
-    XCTAssertNotNil(defaultColdClient.session.delegate, "Production cold client must keep APISessionDelegate")
-
-    // Mounted store past its saved expiry deadline (while still holding a token in memory and
-    // `sessionExpired == false`) must be rejected by `WatchBridge.handle(.refresh)`.
-    let suspendedWatchOrigin = URL(string: "https://suspended-watch-\(UUID().uuidString.lowercased()).invalid")!
-    let suspendedWatchStore = AppStore()
-    suspendedWatchStore.widgetSnapshotURL = nil
-    let suspendedWatchAPI = APIClient(baseURL: suspendedWatchOrigin)
-    suspendedWatchAPI.token = "in-memory-expired-tok"
-    suspendedWatchStore.api = suspendedWatchAPI
-    suspendedWatchStore.bootstrap = try sampleBootstrap()
-    let suspendedWatchScope = try XCTUnwrap(suspendedWatchStore.scope)
-    let expiryKey = DeviceDefaults.expiry(suspendedWatchOrigin)
-    UserDefaults.standard.set(ServerDate.string(Date().addingTimeInterval(-60)), forKey: expiryKey)
-    defer { UserDefaults.standard.removeObject(forKey: expiryKey) }
-    let suspendedWatchTransport = FakeWatchTransport()
-    let suspendedWatchBridge = WatchBridge(transport: suspendedWatchTransport, defaults: isolatedDefaults())
-    suspendedWatchBridge.store = suspendedWatchStore
-    let suspendedWatchRefresh = WatchAction(scope: suspendedWatchScope, kind: .refresh)
-    let suspendedWatchReply = await suspendedWatchBridge.handle(
-      rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(suspendedWatchRefresh)]
-    )
-    XCTAssertEqual(suspendedWatchReply["ok"] as? Bool, false, "WatchBridge must reject mounted store past saved expiry")
-    XCTAssertEqual(suspendedWatchTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, true)
-    suspendedWatchStore.suspend()
-
-    // Cold action client built via the production `NotificationController.makeActionClient` factory
-    // (NOT manually wiring `onSessionExpired`) receiving 401 session_expired must trigger full teardown.
-    FakeExchange.register(rejectServer)
-    let fakeSessionConfig = URLSessionConfiguration.ephemeral
-    fakeSessionConfig.protocolClasses = [FakeExchange.self]
-    let fakeSession = URLSession(configuration: fakeSessionConfig)
-    let coldActionClient = try XCTUnwrap(
-      NotificationController.makeActionClient(baseURL: rejectServer.origin, session: fakeSession, token: "cold-action-tok")
-    )
-    BackgroundRefresh.client = { coldActionClient.token == nil ? nil : coldActionClient }
-    XCTAssertTrue(WidgetSnapshotStore.write(cachedSnap, to: tempSnapshotURL))
-    NotificationPrefetchStore.writeConfig(prefetchConfig, root: tempPrefetchRoot)
-    coldTransport.contexts.removeAll()
-    do {
-      let _: EmptyResponse = try await coldActionClient.write("/routines/rt-1/run", [String: String]())
-      XCTFail("Expected HTTP 401 session_expired from cold action")
-    } catch {
-      // Production `NotificationController.makeActionClient` wired `onSessionExpired`.
-    }
-    XCTAssertNil(coldActionClient.token)
-    XCTAssertNil(WidgetSnapshotStore.read(from: tempSnapshotURL))
-    XCTAssertEqual(coldTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, true)
-    XCTAssertNil(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot))
-
-    // Late cold 401 from old server A after switching to server B must NOT wipe server B's shared state!
-    let serverBClient = APIClient(baseURL: URL(string: "https://server-b.invalid")!)
-    serverBClient.token = "server-b-tok"
-    let serverBScope = AppStore.scope(server: serverBClient.baseURL, userId: "u2")
-    let serverBSnap = WidgetSnapshot(scope: serverBScope, generatedAt: Date(), assistants: [])
-    XCTAssertTrue(WidgetSnapshotStore.write(serverBSnap, to: tempSnapshotURL))
-    let serverBPrefetch = NotificationPrefetchConfig(origin: serverBClient.baseURL.absoluteString, account: NotificationActions.accountMarker("u2"))
-    NotificationPrefetchStore.writeConfig(serverBPrefetch, root: tempPrefetchRoot)
-    coldTransport.contexts.removeAll()
-    BackgroundRefresh.client = { serverBClient }
-
-    let staleServerAClient = try XCTUnwrap(
-      NotificationController.makeActionClient(baseURL: rejectServer.origin, session: fakeSession, token: "stale-a-tok")
-    )
-    do {
-      let _: EmptyResponse = try await staleServerAClient.write("/routines/rt-1/run", [String: String]())
-      XCTFail("Expected HTTP 401 session_expired from stale server A")
-    } catch let apiError as APIError {
-      XCTAssertTrue(apiError.isSessionExpired, "Stale server A test must exercise HTTP 401 session_expired")
-    }
-    XCTAssertEqual(serverBClient.token, "server-b-tok", "Late 401 from server A must not clear server B's token")
-    XCTAssertEqual(WidgetSnapshotStore.read(from: tempSnapshotURL)?.scope, serverBScope, "Late 401 from server A must not clear server B's widget snapshot")
-    XCTAssertTrue(coldTransport.contexts.isEmpty, "Late 401 from server A must not sign Watch out of server B")
-    XCTAssertEqual(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot), serverBPrefetch, "Late 401 from server A must not clear server B's prefetch")
-  }
 
   // MARK: Publishes read no sign-in they do not need
 
@@ -737,5 +452,360 @@ import XCTest
     bridge.sync(working)
     XCTAssertEqual(transport.contexts.count, 6, "Signing back in sends the roster again")
     XCTAssertEqual(transport.contexts.last?[WatchPayload.signedOutKey] as? Bool, false)
+  }
+
+  // MARK: Saved sign-in, replay and refresh
+
+  private let watchOrigin = URL(string: "https://watch.invalid")!
+  /// The base64url scope `AppStore.scope(server:userId:)` produces.
+  private var watchScope: String { AppStore.scope(server: watchOrigin, userId: "u1") }
+
+  private func watchClient(token: String?) -> APIClient {
+    let client = APIClient(baseURL: watchOrigin)
+    client.token = token
+    return client
+  }
+
+  /// The saved scope as a relaunched app resolves it, backed by `client`'s credential.
+  private func savedScope(backedBy client: APIClient) -> @MainActor () -> String? {
+    let defaults = isolatedDefaults()
+    defaults.set(watchScope, forKey: DeviceDefaults.signedInScope)
+    return {
+      WatchBridge.credentialBackedSavedScope(
+        defaults: defaults,
+        hasCredential: { WatchBridge.scopeMatchesCredential($0, client: client) }
+      )
+    }
+  }
+
+  private func workingSnapshot() -> WidgetSnapshot {
+    WidgetSnapshot(scope: watchScope, generatedAt: Date(), assistants: [
+      .init(id: "ranch", name: "Ranch", activity: "working", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: true, runId: "run-7"),
+    ])
+  }
+
+  func testAWatchCredentialNeedsItsOwnServerALiveTokenAndAnUnexpiredSignIn() {
+    let origin = watchOrigin, scope = watchScope
+    let validClient = watchClient(token: "tok")
+    let otherHostClient = APIClient(baseURL: URL(string: "https://other.invalid")!)
+    otherHostClient.token = "tok"
+    let expiredClient = watchClient(token: nil)
+
+    // Exercise the production base64url credential matcher (including saved expiry timestamp) directly!
+    let expiryDefaults = isolatedDefaults()
+    let now = Date()
+    expiryDefaults.set(ServerDate.string(now.addingTimeInterval(600)), forKey: DeviceDefaults.expiry(origin))
+    XCTAssertTrue(WatchBridge.scopeMatchesCredential(scope, client: validClient, defaults: expiryDefaults, now: now))
+    XCTAssertFalse(WatchBridge.scopeMatchesCredential(scope, client: otherHostClient, defaults: expiryDefaults, now: now))
+    XCTAssertFalse(WatchBridge.scopeMatchesCredential(scope, client: expiredClient, defaults: expiryDefaults, now: now))
+    XCTAssertFalse(WatchBridge.scopeMatchesCredential(scope, client: nil, defaults: expiryDefaults, now: now))
+    // Once saved token expiry has passed, pending replay and cold refresh must both be rejected!
+    let pastExpiryDefaults = isolatedDefaults()
+    pastExpiryDefaults.set(ServerDate.string(now.addingTimeInterval(-60)), forKey: DeviceDefaults.expiry(origin))
+    XCTAssertFalse(WatchBridge.scopeMatchesCredential(scope, client: validClient, defaults: pastExpiryDefaults, now: now))
+
+    let validScopeResolver = savedScope(backedBy: validClient)
+    XCTAssertEqual(validScopeResolver(), scope)
+  }
+
+  func testAColdWatchRefreshSucceedsWhenTheHandlerSyncsTheSameScope() async throws {
+    let scope = watchScope, snap = workingSnapshot()
+    let bridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    bridge.savedScope = savedScope(backedBy: watchClient(token: "tok"))
+    // Cold background launch (bridge.sync has never been called yet; store is nil):
+    // Production BackgroundRefresh calls bridge.sync(latest) internally before returning!
+    bridge.refreshHandler = {
+      bridge.sync(snap)
+      return snap
+    }
+    let refreshAction = WatchAction(scope: scope, kind: .refresh)
+    let refreshReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(refreshAction)])
+    XCTAssertEqual(refreshReply["ok"] as? Bool, true)
+    XCTAssertNotNil(refreshReply[WatchPayload.snapshotKey])
+  }
+
+  func testADuplicateWatchActionJoinsTheOneStillRunning() async throws {
+    let scope = watchScope
+    let bridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    bridge.savedScope = savedScope(backedBy: watchClient(token: "tok"))
+
+    // Duplicate delivery arriving while the first WatchAction is still suspended joins the in-flight task.
+    var calls = 0
+    var gate: CheckedContinuation<ActivityActionResult, Never>?
+    bridge.actHandler = { _ in
+      calls += 1
+      return await withCheckedContinuation { gate = $0 }
+    }
+    let stopAction = WatchAction(scope: scope, kind: .stop(botId: "ranch", name: "Ranch", runId: "run-7"))
+    let encodedStop = try JSONEncoder().encode(stopAction)
+    let first = Task { () -> Bool in (await bridge.handle(rawMessage: [WatchPayload.actionKey: encodedStop]))["ok"] as? Bool ?? false }
+    try await until { gate != nil }
+    let second = Task { () -> Bool in (await bridge.handle(rawMessage: [WatchPayload.actionKey: encodedStop]))["ok"] as? Bool ?? false }
+    gate?.resume(returning: ActivityActionResult(ok: true, message: "Stopped."))
+    let firstOK = await first.value
+    let secondOK = await second.value
+    XCTAssertTrue(firstOK)
+    XCTAssertTrue(secondOK)
+    XCTAssertEqual(calls, 1, "Concurrent duplicate delivery must not execute twice")
+  }
+
+  func testARelaunchedTransportReplaysASavedSnapshotOnlyForItsSignedInAccount() throws {
+    let validScopeResolver = savedScope(backedBy: watchClient(token: "tok"))
+    // SystemWatchTransport never replays a signed-out or other-account persisted snapshot after relaunch,
+    // and replays a valid base64url-scoped snapshot when credentials match.
+    let snapData = try JSONEncoder().encode(workingSnapshot())
+    let staleSnapDefaults = isolatedDefaults()
+    let inactiveTransport = SystemWatchTransport(defaults: staleSnapDefaults, savedScope: validScopeResolver)
+    inactiveTransport.updateApplicationContext([WatchPayload.snapshotKey: snapData, WatchPayload.signedOutKey: false])
+    let afterSignOutCrash = SystemWatchTransport(defaults: staleSnapDefaults, savedScope: { nil })
+    XCTAssertEqual(afterSignOutCrash.authoritativeContextToFlush(), .signedOut)
+
+    let switchDefaults = isolatedDefaults()
+    let preSwitch = SystemWatchTransport(defaults: switchDefaults, savedScope: validScopeResolver)
+    preSwitch.updateApplicationContext([WatchPayload.snapshotKey: snapData, WatchPayload.signedOutKey: false])
+    let otherAccountScope = AppStore.scope(server: watchOrigin, userId: "u2")
+    let afterAccountSwitch = SystemWatchTransport(defaults: switchDefaults, savedScope: { otherAccountScope })
+    XCTAssertEqual(afterAccountSwitch.authoritativeContextToFlush(), .signedOut)
+
+    let sameAccountDefaults = isolatedDefaults()
+    let sameBefore = SystemWatchTransport(defaults: sameAccountDefaults, savedScope: validScopeResolver)
+    sameBefore.updateApplicationContext([WatchPayload.snapshotKey: snapData, WatchPayload.signedOutKey: false])
+    let sameAfter = SystemWatchTransport(defaults: sameAccountDefaults, savedScope: validScopeResolver)
+    XCTAssertEqual(sameAfter.authoritativeContextToFlush(), .snapshot(snapData))
+  }
+
+  func testAnExpiredSignInReplaysSignedOutAndRefusesAColdWatchRefresh() async throws {
+    let validScopeResolver = savedScope(backedBy: watchClient(token: "tok"))
+    // Expired session: `DeviceDefaults.signedInScope` is still set, but Keychain token is gone.
+    // Both pending snapshot replay AND cold refresh must reject and emit `.signedOut`.
+    let expiredScopeResolver = savedScope(backedBy: watchClient(token: nil))
+    XCTAssertNil(expiredScopeResolver())
+    let snapData = try JSONEncoder().encode(workingSnapshot())
+    let expiredTransportDefaults = isolatedDefaults()
+    let beforeExpiry = SystemWatchTransport(defaults: expiredTransportDefaults, savedScope: validScopeResolver)
+    beforeExpiry.updateApplicationContext([WatchPayload.snapshotKey: snapData, WatchPayload.signedOutKey: false])
+    let afterExpiryRelaunch = SystemWatchTransport(defaults: expiredTransportDefaults, savedScope: expiredScopeResolver)
+    XCTAssertEqual(afterExpiryRelaunch.authoritativeContextToFlush(), .signedOut)
+
+    let expiredTransport = FakeWatchTransport()
+    let expiredBridge = WatchBridge(transport: expiredTransport, defaults: isolatedDefaults())
+    expiredBridge.savedScope = expiredScopeResolver
+    let refreshAction = WatchAction(scope: watchScope, kind: .refresh)
+    let expiredRefreshReply = await expiredBridge.handle(
+      rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(refreshAction)]
+    )
+    XCTAssertEqual(expiredRefreshReply["ok"] as? Bool, false)
+    XCTAssertEqual(expiredTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, true)
+  }
+
+  func testAMountedStorePastItsSavedExpiryIsRefusedAWatchRefresh() async throws {
+    // Mounted store past its saved expiry deadline (while still holding a token in memory and
+    // `sessionExpired == false`) must be rejected by `WatchBridge.handle(.refresh)`.
+    let suspendedWatchOrigin = URL(string: "https://suspended-watch-\(UUID().uuidString.lowercased()).invalid")!
+    let suspendedWatchStore = AppStore()
+    suspendedWatchStore.widgetSnapshotURL = nil
+    let suspendedWatchAPI = APIClient(baseURL: suspendedWatchOrigin)
+    suspendedWatchAPI.token = "in-memory-expired-tok"
+    suspendedWatchStore.api = suspendedWatchAPI
+    suspendedWatchStore.bootstrap = try sampleBootstrap()
+    let suspendedWatchScope = try XCTUnwrap(suspendedWatchStore.scope)
+    let expiryKey = DeviceDefaults.expiry(suspendedWatchOrigin)
+    UserDefaults.standard.set(ServerDate.string(Date().addingTimeInterval(-60)), forKey: expiryKey)
+    defer { UserDefaults.standard.removeObject(forKey: expiryKey) }
+    let suspendedWatchTransport = FakeWatchTransport()
+    let suspendedWatchBridge = WatchBridge(transport: suspendedWatchTransport, defaults: isolatedDefaults())
+    suspendedWatchBridge.store = suspendedWatchStore
+    let suspendedWatchRefresh = WatchAction(scope: suspendedWatchScope, kind: .refresh)
+    let suspendedWatchReply = await suspendedWatchBridge.handle(
+      rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(suspendedWatchRefresh)]
+    )
+    XCTAssertEqual(suspendedWatchReply["ok"] as? Bool, false, "WatchBridge must reject mounted store past saved expiry")
+    XCTAssertEqual(suspendedWatchTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, true)
+    suspendedWatchStore.suspend()
+  }
+
+  // MARK: A server ending the session with no window open
+
+  /// A signed-in phone with no window open: background refresh, Spotlight, sender pictures, the notification
+  /// prefetch and the Watch bridge all on throwaway state, for a server that ends the session.
+  private struct ColdPhone {
+    let server: FakeServer
+    let client: APIClient
+    let scope: String
+    let snapshotURL: URL
+    let index: DeferredSpotlight
+    let accountFolder: URL
+    let prefetchRoot: URL
+    let transport: FakeWatchTransport
+  }
+
+  private func coldPhone() throws -> ColdPhone {
+    let rejectServer = FakeServer { _ in
+      .init(status: 401, body: #"{"error":"Session expired","code":"session_expired"}"#)
+    }
+    let rejectedClient = rejectServer.api(token: "live-but-revoked")
+    let rejectedScope = AppStore.scope(server: rejectedClient.baseURL, userId: "u1")
+    let tempSnapshotURL = FileManager.default.temporaryDirectory.appendingPathComponent("watch-expiry-\(UUID().uuidString).json")
+    addTeardownBlock { try? FileManager.default.removeItem(at: tempSnapshotURL) }
+    let cachedSnap = WidgetSnapshot(scope: rejectedScope, generatedAt: Date(), assistants: [
+      .init(id: "kitchen", name: "Private Kitchen", activity: "waiting", lastMessage: "Secret preview", lastMessageAt: nil, color: nil, pinned: true),
+    ])
+    XCTAssertTrue(WidgetSnapshotStore.write(cachedSnap, to: tempSnapshotURL))
+
+    let prevBGClient = BackgroundRefresh.client
+    let prevBGURL = BackgroundRefresh.snapshotURL
+    let prevBGSpotlight = BackgroundRefresh.spotlight
+    let prevBGAvatars = BackgroundRefresh.senderAvatars
+    let prevBGPrefetch = BackgroundRefresh.prefetchRoot
+    let prevBGWatch = BackgroundRefresh.watchBridge
+
+    let coldSpotlightDefaults = isolatedDefaults()
+    let coldSpotlightIndex = DeferredSpotlight()
+    let coldSpotlight = AssistantSpotlight(index: coldSpotlightIndex, defaults: coldSpotlightDefaults)
+    XCTAssertTrue(coldSpotlight.syncGroups([GroupRoom(room_id: "r-cold", name: "Cold Secret", members: [])], scope: rejectedScope))
+    coldSpotlightIndex.finishHeldIndex(ok: true)
+    coldSpotlightIndex.events.removeAll()
+
+    let tempSendersRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cold-senders-\(UUID().uuidString)", isDirectory: true)
+    let accountMarker = NotificationActions.accountMarker("u1")
+    let accountDir = try XCTUnwrap(NotificationSenders.directory(account: accountMarker, root: tempSendersRoot))
+    try FileManager.default.createDirectory(at: accountDir, withIntermediateDirectories: true)
+    let tempPrefetchRoot = FileManager.default.temporaryDirectory.appendingPathComponent("cold-prefetch-\(UUID().uuidString)", isDirectory: true)
+    let prefetchConfig = NotificationPrefetchConfig(
+      origin: rejectedClient.baseURL.absoluteString,
+      account: accountMarker
+    )
+    NotificationPrefetchStore.writeConfig(prefetchConfig, root: tempPrefetchRoot)
+    XCTAssertEqual(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot), prefetchConfig)
+    addTeardownBlock {
+      try? FileManager.default.removeItem(at: tempSendersRoot)
+      try? FileManager.default.removeItem(at: tempPrefetchRoot)
+    }
+
+    let coldScopeDefaults = isolatedDefaults()
+    coldScopeDefaults.set(rejectedScope, forKey: DeviceDefaults.signedInScope)
+    let coldTransport = FakeWatchTransport()
+    let coldBridge = WatchBridge(transport: coldTransport, defaults: isolatedDefaults())
+    let coldResolver: @MainActor () -> String? = {
+      WatchBridge.credentialBackedSavedScope(
+        defaults: coldScopeDefaults,
+        hasCredential: { WatchBridge.scopeMatchesCredential($0, client: rejectedClient.token == nil ? nil : rejectedClient) }
+      )
+    }
+    coldBridge.savedScope = coldResolver
+
+    BackgroundRefresh.client = { rejectedClient.token == nil ? nil : rejectedClient }
+    BackgroundRefresh.snapshotURL = tempSnapshotURL
+    BackgroundRefresh.spotlight = coldSpotlight
+    BackgroundRefresh.senderAvatars = SenderAvatars(root: tempSendersRoot)
+    BackgroundRefresh.prefetchRoot = tempPrefetchRoot
+    BackgroundRefresh.watchBridge = coldBridge
+    addTeardownBlock { @MainActor in
+      BackgroundRefresh.client = prevBGClient
+      BackgroundRefresh.snapshotURL = prevBGURL
+      BackgroundRefresh.spotlight = prevBGSpotlight
+      BackgroundRefresh.senderAvatars = prevBGAvatars
+      BackgroundRefresh.prefetchRoot = prevBGPrefetch
+      BackgroundRefresh.watchBridge = prevBGWatch
+    }
+    return ColdPhone(
+      server: rejectServer, client: rejectedClient, scope: rejectedScope, snapshotURL: tempSnapshotURL,
+      index: coldSpotlightIndex, accountFolder: accountDir, prefetchRoot: tempPrefetchRoot, transport: coldTransport
+    )
+  }
+
+  /// A URL session that reaches `server`, for the clients the production action factory builds.
+  private func session(to server: FakeServer) -> URLSession {
+    FakeExchange.register(server)
+    let fakeSessionConfig = URLSessionConfiguration.ephemeral
+    fakeSessionConfig.protocolClasses = [FakeExchange.self]
+    return URLSession(configuration: fakeSessionConfig)
+  }
+
+  func testAColdRefreshAnsweredSessionExpiredClearsEverythingTheAccountLeft() async throws {
+    let phone = try coldPhone()
+    let rejectedClient = phone.client, tempSnapshotURL = phone.snapshotURL, coldTransport = phone.transport
+    let coldSpotlightIndex = phone.index, accountDir = phone.accountFolder, tempPrefetchRoot = phone.prefetchRoot
+
+    // Cold Watch refresh when `/bootstrap` returns HTTP 401 `session_expired`:
+    // `BackgroundRefresh` must wipe the cached snapshot and token so Watch NEVER receives stale previews.
+    // Call BackgroundRefresh directly FIRST to prove its production teardown clears Watch, Spotlight,
+    // Widget snapshot, NotificationSenders, and NotificationPrefetchStore without relying on WatchBridge.handle!
+    let refreshed = await BackgroundRefresh.refreshWidgets()
+    XCTAssertFalse(refreshed)
+    XCTAssertNil(rejectedClient.token)
+    XCTAssertNil(WidgetSnapshotStore.read(from: tempSnapshotURL))
+    XCTAssertEqual(coldTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, true, "BackgroundRefresh itself must sync .signedOut to Watch")
+    XCTAssertEqual(coldSpotlightIndex.events, ["deleteAll:true"], "Cold /bootstrap 401 with no AppStore mounted must clear Spotlight directly")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: accountDir.path), "Cold expiry must remove NotificationSenders account folder")
+    XCTAssertNil(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot), "Cold expiry must clear NotificationPrefetchStore config")
+  }
+
+  func testAColdActionClientKeepsTheAppsGuardedSession() throws {
+    // Default `NotificationController.makeActionClient(baseURL:token:)` (with `session == nil`)
+    // must keep `APIClient`'s guarded ephemeral session and never fall back to `URLSession.shared`.
+    let defaultColdClient = try XCTUnwrap(
+      NotificationController.makeActionClient(baseURL: watchOrigin, token: "default-session-tok")
+    )
+    XCTAssertTrue(defaultColdClient.watchesNetwork, "Production cold client must use APIClient's default guarded session")
+    XCTAssertTrue(defaultColdClient.session !== URLSession.shared, "Production cold client must not use URLSession.shared")
+    XCTAssertTrue(
+      defaultColdClient.session.configuration.httpCookieStorage !== HTTPCookieStorage.shared,
+      "Production cold client must isolate cookies from shared storage"
+    )
+    XCTAssertNotNil(defaultColdClient.session.delegate, "Production cold client must keep APISessionDelegate")
+  }
+
+  func testAColdActionAnsweredSessionExpiredSignsThePhoneAndWatchOut() async throws {
+    let phone = try coldPhone()
+    let tempSnapshotURL = phone.snapshotURL, tempPrefetchRoot = phone.prefetchRoot, coldTransport = phone.transport
+
+    // Cold action client built via the production `NotificationController.makeActionClient` factory
+    // (NOT manually wiring `onSessionExpired`) receiving 401 session_expired must trigger full teardown.
+    let coldActionClient = try XCTUnwrap(
+      NotificationController.makeActionClient(baseURL: phone.server.origin, session: session(to: phone.server), token: "cold-action-tok")
+    )
+    BackgroundRefresh.client = { coldActionClient.token == nil ? nil : coldActionClient }
+    coldTransport.contexts.removeAll()
+    do {
+      let _: EmptyResponse = try await coldActionClient.write("/routines/rt-1/run", [String: String]())
+      XCTFail("Expected HTTP 401 session_expired from cold action")
+    } catch {
+      // Production `NotificationController.makeActionClient` wired `onSessionExpired`.
+    }
+    XCTAssertNil(coldActionClient.token)
+    XCTAssertNil(WidgetSnapshotStore.read(from: tempSnapshotURL))
+    XCTAssertEqual(coldTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, true)
+    XCTAssertNil(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot))
+  }
+
+  func testALateSessionExpiredFromTheServerLeftBehindKeepsTheNewSignIn() async throws {
+    let phone = try coldPhone()
+    let tempSnapshotURL = phone.snapshotURL, tempPrefetchRoot = phone.prefetchRoot, coldTransport = phone.transport
+
+    // Late cold 401 from old server A after switching to server B must NOT wipe server B's shared state!
+    let serverBClient = APIClient(baseURL: URL(string: "https://server-b.invalid")!)
+    serverBClient.token = "server-b-tok"
+    let serverBScope = AppStore.scope(server: serverBClient.baseURL, userId: "u2")
+    let serverBSnap = WidgetSnapshot(scope: serverBScope, generatedAt: Date(), assistants: [])
+    XCTAssertTrue(WidgetSnapshotStore.write(serverBSnap, to: tempSnapshotURL))
+    let serverBPrefetch = NotificationPrefetchConfig(origin: serverBClient.baseURL.absoluteString, account: NotificationActions.accountMarker("u2"))
+    NotificationPrefetchStore.writeConfig(serverBPrefetch, root: tempPrefetchRoot)
+    coldTransport.contexts.removeAll()
+    BackgroundRefresh.client = { serverBClient }
+
+    let staleServerAClient = try XCTUnwrap(
+      NotificationController.makeActionClient(baseURL: phone.server.origin, session: session(to: phone.server), token: "stale-a-tok")
+    )
+    do {
+      let _: EmptyResponse = try await staleServerAClient.write("/routines/rt-1/run", [String: String]())
+      XCTFail("Expected HTTP 401 session_expired from stale server A")
+    } catch let apiError as APIError {
+      XCTAssertTrue(apiError.isSessionExpired, "Stale server A test must exercise HTTP 401 session_expired")
+    }
+    XCTAssertEqual(serverBClient.token, "server-b-tok", "Late 401 from server A must not clear server B's token")
+    XCTAssertEqual(WidgetSnapshotStore.read(from: tempSnapshotURL)?.scope, serverBScope, "Late 401 from server A must not clear server B's widget snapshot")
+    XCTAssertTrue(coldTransport.contexts.isEmpty, "Late 401 from server A must not sign Watch out of server B")
+    XCTAssertEqual(NotificationPrefetchStore.readConfig(root: tempPrefetchRoot), serverBPrefetch, "Late 401 from server A must not clear server B's prefetch")
   }
 }
