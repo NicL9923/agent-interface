@@ -13,8 +13,9 @@ import UIKit
 /// roots as √, scripts as superscript and subscript characters where Unicode has them, and
 /// environments such as matrices, cases and aligned equations as one line per row.
 enum TeX {
-  static func unicode(_ source: String) -> String {
-    var reader = Reader(Array(source))
+  static func unicode(_ source: String) -> String { unicode(source, depth: 0) }
+  private static func unicode(_ source: String, depth: Int) -> String {
+    var reader = Reader(Array(source), depth: depth)
     let text = reader.expression(until: nil)
     return text.split(separator: "\n", omittingEmptySubsequences: true)
       .map { line in line.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ") }
@@ -153,12 +154,21 @@ enum TeX {
   }
 
   private struct Reader {
+    static let maxDepth = 100
     let chars: [Character]
     var index = 0
-    init(_ chars: [Character]) { self.chars = chars }
+    var depth: Int
+    init(_ chars: [Character], depth: Int = 0) { self.chars = chars; self.depth = depth }
 
     /// Reads up to `closer`, which it consumes, or to the end.
     mutating func expression(until closer: Character?) -> String {
+      guard depth < Self.maxDepth else {
+        guard index < chars.count else { return "" }
+        defer { index += 1 }
+        return String(chars[index])
+      }
+      depth += 1
+      defer { depth -= 1 }
       var out = ""
       while index < chars.count {
         let c = chars[index]
@@ -194,6 +204,12 @@ enum TeX {
     mutating func argument() -> String {
       while index < chars.count, chars[index] == " " { index += 1 }
       guard index < chars.count else { return "" }
+      guard depth < Self.maxDepth else {
+        defer { index += 1 }
+        return String(chars[index])
+      }
+      depth += 1
+      defer { depth -= 1 }
       switch chars[index] {
       case "{":
         index += 1
@@ -230,6 +246,12 @@ enum TeX {
     mutating func command() -> String {
       index += 1  // The backslash.
       guard index < chars.count else { return "" }
+      guard depth < Self.maxDepth else {
+        index += 1
+        return ""
+      }
+      depth += 1
+      defer { depth -= 1 }
       let first = chars[index]
       guard first.isLetter, first.isASCII else {
         index += 1
@@ -324,22 +346,22 @@ enum TeX {
     /// An environment's body, one line per row. `&` aligns columns, so it becomes space.
     mutating func environment(_ name: String) -> String {
       if name == "array" || name == "alignat" || name == "alignat*" { _ = rawArgument() }
-      var depth = 0, braces = 0
+      var envDepth = 0, braces = 0
       var rows: [[String]] = [[]]
       var cell = ""
       while index < chars.count {
-        if chars[index] == "\\", matches("\\end{" + name + "}"), depth == 0, braces == 0 {
+        if chars[index] == "\\", matches("\\end{" + name + "}"), envDepth == 0, braces == 0 {
           index += 6 + name.count
           break
         }
-        if matches("\\begin{") { depth += 1 } else if matches("\\end{") { depth -= 1 }
+        if matches("\\begin{") { envDepth += 1 } else if matches("\\end{") { envDepth -= 1 }
         let c = chars[index]
         if c == "{" { braces += 1 } else if c == "}" { braces -= 1 }
-        if depth == 0, braces == 0, c == "&" {
+        if envDepth == 0, braces == 0, c == "&" {
           rows[rows.count - 1].append(cell); cell = ""; index += 1; continue
         }
         if c == "\\", index + 1 < chars.count {
-          if depth == 0, braces == 0, chars[index + 1] == "\\" {
+          if envDepth == 0, braces == 0, chars[index + 1] == "\\" {
             rows[rows.count - 1].append(cell); cell = ""; rows.append([]); index += 2
             _ = optionalArgument()  // `\\[4pt]` spacing.
             continue
@@ -351,7 +373,8 @@ enum TeX {
         cell.append(c); index += 1
       }
       rows[rows.count - 1].append(cell)
-      let lines = rows.map { row in row.map(TeX.unicode) }
+      let nestedDepth = depth
+      let lines = rows.map { row in row.map { TeX.unicode($0, depth: nestedDepth) } }
         .filter { row in !row.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
       let aligned = ["align", "align*", "aligned", "alignat", "alignat*", "split", "eqnarray", "eqnarray*", "flalign", "flalign*"]
       // An em space keeps columns apart; plain spaces collapse like TeX's.
@@ -469,6 +492,9 @@ struct MermaidFlowchart: Equatable, Sendable {
     }
   }
 
+  static let maxNodes = 500
+  static let maxEdges = 1_000
+
   static func parse(header: String, lines: [String]) -> Result<MermaidFlowchart, MermaidDiagram.Problem> {
     var chart = MermaidFlowchart(direction: direction(header.split(separator: " ").dropFirst().first), nodes: [], edges: [])
     var known: [String: Int] = [:]
@@ -492,6 +518,9 @@ struct MermaidFlowchart: Equatable, Sendable {
         return .failure(.invalid("Line \"\(line)\" doesn't start with a node."))
       }
       sources.forEach(declare)
+      if chart.nodes.count > Self.maxNodes {
+        return .failure(.invalid("The flowchart has too many nodes to draw."))
+      }
       while !scanner.atEnd {
         guard let link = scanner.link() else {
           return .failure(.invalid("Line \"\(line)\" has something other than a link after a node."))
@@ -500,8 +529,14 @@ struct MermaidFlowchart: Equatable, Sendable {
           return .failure(.invalid("A link in \"\(line)\" doesn't lead to a node."))
         }
         targets.forEach(declare)
+        if chart.nodes.count > Self.maxNodes {
+          return .failure(.invalid("The flowchart has too many nodes to draw."))
+        }
         for source in sources {
           for target in targets {
+            if chart.edges.count >= Self.maxEdges {
+              return .failure(.invalid("The flowchart has too many links to draw."))
+            }
             chart.edges.append(Edge(
               from: source.id, to: target.id, label: link.label, stroke: link.stroke,
               arrowAtEnd: link.arrowAtEnd, arrowAtStart: link.arrowAtStart))
@@ -567,7 +602,7 @@ struct MermaidFlowchart: Equatable, Sendable {
 
     /// `-->`, `---`, `-.->`, `==>`, `<-->`, `--o`, `--x`, each with an optional `|label|`, or a
     /// label written inside the link, as `-- text -->`.
-    mutating func link() -> Link? {
+    mutating func link(allowTextLabel: Bool = true) -> Link? {
       skipSpaces()
       let start = index
       let arrowAtStart = consume("<")
@@ -578,12 +613,12 @@ struct MermaidFlowchart: Equatable, Sendable {
       var arrowAtEnd = false
       if index < chars.count, ">ox".contains(chars[index]) { arrowAtEnd = true; index += 1 }
       var label: String?
-      if !arrowAtEnd, index < chars.count, chars[index] == " " {
+      if allowTextLabel, !arrowAtEnd, index < chars.count, chars[index] == " " {
         // `-- text -->`: the text runs to the next link.
         let textStart = index
         while index < chars.count, !(startsLink() && index > textStart) { index += 1 }
         let text = String(chars[textStart..<index]).trimmingCharacters(in: .whitespaces)
-        if index < chars.count, !text.isEmpty, let closing = link() {
+        if index < chars.count, !text.isEmpty, let closing = link(allowTextLabel: false) {
           return Link(label: MermaidDiagram.label(text), stroke: Self.stroke(body + "-"), arrowAtEnd: closing.arrowAtEnd, arrowAtStart: arrowAtStart)
         }
         index = textStart
@@ -745,14 +780,28 @@ struct MermaidScene: Equatable, Sendable {
     var back = Set<Int>()
     var outgoing = [[(edge: Int, to: Int)]](repeating: [], count: ids.count)
     for (index, link) in links.enumerated() { outgoing[link.0].append((index, link.1)) }
-    func walk(_ node: Int) {
-      state[node] = 1
-      for (edge, to) in outgoing[node] {
-        if state[to] == 1 { back.insert(edge) } else if state[to] == 0 { walk(to) }
+    // Iterative DFS preserves visit order and back-edge detection without recursing per node.
+    var stack: [(node: Int, next: Int)] = []
+    for start in ids.indices where state[start] == 0 {
+      state[start] = 1
+      stack.append((start, 0))
+      while let top = stack.last {
+        let edges = outgoing[top.node]
+        if top.next < edges.count {
+          stack[stack.count - 1].next = top.next + 1
+          let (edge, to) = edges[top.next]
+          if state[to] == 1 {
+            back.insert(edge)
+          } else if state[to] == 0 {
+            state[to] = 1
+            stack.append((to, 0))
+          }
+        } else {
+          state[top.node] = 2
+          stack.removeLast()
+        }
       }
-      state[node] = 2
     }
-    for node in ids.indices where state[node] == 0 { walk(node) }
     var rank = [Int](repeating: 0, count: ids.count)
     // Longest path over the forward edges, relaxed until stable; a DAG settles within the node count.
     for _ in 0..<max(ids.count, 1) {
