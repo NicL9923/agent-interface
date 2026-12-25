@@ -209,7 +209,7 @@ export function FindBar({
             : "No matches";
   return (
     <div
-      className="find-bar absolute top-2.5 right-[max(16px,calc((100%-760px)/2))] z-[3] flex w-[min(420px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
+      className="find-bar absolute top-2.5 right-[max(16px,calc((100%-760px)/2))] z-[3] flex w-[min(500px,calc(100%-32px))] items-center gap-1 rounded-xl border border-line bg-raised py-1 pr-1 pl-3 text-muted-text shadow-[0_8px_26px_rgb(0_0_0/12%)] focus-within:border-brand phone:right-2 phone:left-2 phone:z-[5] phone:w-auto"
       role="search"
       onKeyDown={(event) => {
         if (event.key === "Escape" && !imeKey(event.nativeEvent)) {
@@ -239,10 +239,13 @@ export function FindBar({
           go(event.shiftKey ? 1 : -1);
         }}
       />
+      <span className="find-count shrink-0 text-xs whitespace-nowrap tabular-nums" role="status">
+        {status}
+      </span>
       {remoteForQuery?.failed ? (
         <button
           type="button"
-          className="shrink-0 px-1 text-xs"
+          className="h-7 min-h-0 shrink-0 rounded-lg px-2 text-xs"
           aria-label="Retry searching older messages"
           disabled={remoteForQuery.loading}
           onClick={() =>
@@ -259,7 +262,7 @@ export function FindBar({
         remoteForQuery?.cursor && (
           <button
             type="button"
-            className="shrink-0 px-1 text-xs"
+            className="h-7 min-h-0 shrink-0 rounded-lg px-2 text-xs"
             aria-label="Load older matches"
             disabled={remoteForQuery.loading}
             onClick={() => void fetchPage(remoteForQuery.query, ++latest.current, remoteForQuery)}
@@ -268,9 +271,6 @@ export function FindBar({
           </button>
         )
       )}
-      <span className="find-count shrink-0 text-xs whitespace-nowrap tabular-nums" role="status">
-        {status}
-      </span>
       <button
         type="button"
         className="icon-button h-[34px] w-[34px] rounded-lg coarse:h-[44px] coarse:w-[44px]"
