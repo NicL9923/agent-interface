@@ -1,7 +1,7 @@
 import { routeUrl } from "../shared/api";
 import { questionSummary } from "../shared/questions";
 import { Fragment, useEffect, useState } from "react";
-import { pollWhileVisible, request } from "../client-api";
+import { request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { FormMessage } from "./ui/form-message";
@@ -826,6 +826,7 @@ export function TodayPanel({
     () => bootstrap.preferences.mainBotId || bootstrap.bots[0]?.id || "",
   );
   const [creatingTask, setCreatingTask] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const openAt = (botId: string, messageId?: string) => {
     if (messageId && onOpenMessage) onOpenMessage(botId, messageId);
     else onOpen(botId);
@@ -843,8 +844,11 @@ export function TodayPanel({
       return { ...snapshot, tasks: page.tasks, nextTaskOffset: page.nextOffset };
     },
     deps: [bootstrap.user.id, openPages],
-    pollMs: 30_000,
-    onData: () => setCheckedAt(new Date().toISOString()),
+    pollMs: waiting ? TODAY_RECHECK_MS : 30_000,
+    onData: (snapshot) => {
+      setCheckedAt(new Date().toISOString());
+      setWaiting(snapshot.items.some((item) => item.pending));
+    },
   });
   const { data: overview, loading } = today;
   const seen = useAction();
@@ -934,12 +938,6 @@ export function TodayPanel({
       (id) => !items.some((item) => item.botId === id && (item.error || item.pending)),
     ) || [];
   const reload = today.reload;
-  // Until none is pending: an answer that is still pending can come back unchanged, as a 304 that keeps this overview.
-  const waiting = !!overview?.items.some((item) => item.pending);
-  useEffect(() => {
-    if (!waiting) return;
-    return pollWhileVisible(() => void reload(), TODAY_RECHECK_MS);
-  }, [waiting, reload]);
 
   function refreshTasks(saved?: NativeTask) {
     // Keep the acknowledged revision usable even if the subsequent overview fails.

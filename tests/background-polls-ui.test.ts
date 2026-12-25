@@ -171,4 +171,61 @@ describe("background polls in a hidden tab", () => {
     await advance(0);
     expect(reads(match)).toBeGreaterThanOrEqual(3);
   });
+
+  it("does not abort in-flight Today pending polls when responses take longer than TODAY_RECHECK_MS", async () => {
+    let aborted = 0;
+    let completed = 0;
+    const pendingOverview = {
+      generatedAt: "2026-10-14T12:00:00Z",
+      frontier: "0",
+      hasMore: false,
+      since: "2026-10-14T00:00:00Z",
+      unavailableBots: ["ranch"],
+      items: [
+        {
+          botId: "ranch",
+          botName: "Ranch",
+          activity: { state: "idle" },
+          approvals: [],
+          attention: [],
+          files: [],
+          pending: true,
+        },
+      ],
+      events: [],
+    };
+    vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path !== "/today?pending=1") return {};
+      return await new Promise((resolve, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) {
+          aborted++;
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        const timer = setTimeout(() => {
+          completed++;
+          resolve(pendingOverview);
+        }, 2_050);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            aborted++;
+            reject(new DOMException("Aborted", "AbortError"));
+          },
+          { once: true },
+        );
+      });
+    });
+
+    await act(async () => root.render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() })));
+    // Advance in small steps over 15 seconds so timers interleave with in-flight 2,050 ms responses.
+    for (let elapsed = 0; elapsed < 15_000; elapsed += 250) {
+      await advance(250);
+    }
+
+    expect(aborted).toBe(0);
+    expect(completed).toBeGreaterThanOrEqual(3);
+  });
 });
