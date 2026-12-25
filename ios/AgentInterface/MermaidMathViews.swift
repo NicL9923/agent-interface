@@ -15,6 +15,7 @@ import UIKit
 enum TeX {
   static func unicode(_ source: String) -> String { unicode(source, depth: 0) }
   private static func unicode(_ source: String, depth: Int) -> String {
+    guard depth < Reader.maxDepth else { return source }
     var reader = Reader(Array(source), depth: depth)
     let text = reader.expression(until: nil)
     return text.split(separator: "\n", omittingEmptySubsequences: true)
@@ -154,7 +155,12 @@ enum TeX {
   }
 
   private struct Reader {
-    static let maxDepth = 100
+    /// A step costs at most about 4 KB of stack in an arm64 debug build, and a background thread has
+    /// 512 KB. Fifty steps, or 25 nested roots, stay under half of that.
+    static let maxDepth = 50
+    /// Extra steps for a nested environment, which takes about 12 KB. Ten may nest; a deeper one
+    /// shows its source.
+    static let environmentDepth = 3
     let chars: [Character]
     var index = 0
     var depth: Int
@@ -373,7 +379,7 @@ enum TeX {
         cell.append(c); index += 1
       }
       rows[rows.count - 1].append(cell)
-      let nestedDepth = depth
+      let nestedDepth = depth + Self.environmentDepth
       let lines = rows.map { row in row.map { TeX.unicode($0, depth: nestedDepth) } }
         .filter { row in !row.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
       let aligned = ["align", "align*", "aligned", "alignat", "alignat*", "split", "eqnarray", "eqnarray*", "flalign", "flalign*"]

@@ -125,26 +125,32 @@ final class MarkdownLimitsTests: XCTestCase {
     }
   }
 
-  /// Runs `work` on a thread with a 512 KB stack (matching background prewarming threads).
-  private func runOnSmallStack(_ work: @escaping @Sendable () -> Void) {
+  /// Runs `work` on a thread with a 512 KB stack (matching background prewarming threads), or less.
+  private func runOnSmallStack(kilobytes: Int = 512, _ work: @escaping @Sendable () -> Void) {
     let done = DispatchSemaphore(value: 0)
     let thread = Thread {
       work()
       done.signal()
     }
-    thread.stackSize = 512 * 1024
+    thread.stackSize = kilobytes * 1024
     thread.start()
     XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
   }
 
   func testDeeplyNestedMathDoesNotOverflowBackgroundStack() {
+    func matrices(_ count: Int) -> String {
+      String(repeating: "\\begin{matrix} ", count: count) + "x" + String(repeating: " \\end{matrix}", count: count)
+    }
     let inputs = [
       String(repeating: "{", count: 25_000),
       String(repeating: "\\sqrt", count: 10_000),
       String(repeating: "^{", count: 10_000),
-      String(repeating: "\\begin{matrix} ", count: 200) + "x" + String(repeating: " \\end{matrix}", count: 200),
+      matrices(200),
     ]
-    runOnSmallStack {
+    XCTAssertEqual(TeX.unicode(matrices(9)), "x")
+    XCTAssertTrue(TeX.unicode(matrices(200)).contains("x"), "What nests too deeply is shown as its source")
+    // Half the real stack, because frames differ in size between simulators, devices and compilers.
+    runOnSmallStack(kilobytes: 256) {
       for input in inputs {
         _ = TeX.unicode(input)
       }
