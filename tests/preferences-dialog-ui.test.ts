@@ -552,3 +552,30 @@ it("keeps both quiet-hours fields mounted when From is cleared and saves on blur
   expect(saved).toHaveLength(1);
   expect(saved[0]?.notifications?.quietStart).toBe("21:30");
 });
+
+it("saves a refused quiet-hours time once the other time makes it valid", async () => {
+  props.boot.preferences.notifications = {
+    timezone: "America/Chicago",
+    batchMinutes: 5,
+    quietStart: "22:00",
+    quietEnd: "07:00",
+  };
+  await render();
+  const [from, until] = container.querySelectorAll<HTMLInputElement>('input[type="time"]');
+  until.focus();
+  await typeInto(until, "22:00");
+  await act(async () => until.blur());
+  expect(saved).toHaveLength(0);
+
+  from.focus();
+  await typeInto(from, "21:00");
+  await act(async () => from.blur());
+  props.boot = {
+    ...props.boot,
+    preferences: { ...props.boot.preferences, notifications: saved.at(-1)!.notifications },
+  };
+  await render();
+  expect(saved.at(-1)?.notifications).toMatchObject({ quietStart: "21:00", quietEnd: "22:00" });
+  expect(until.value).toBe("22:00");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});

@@ -156,6 +156,7 @@ export function useConversation(
   // The latest settled reply, worded for a screen reader's live region.
   const [reply, setReply] = useState<{ botId: string; id: string; text: string } | null>(null);
   const positionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The position last sent, so returning to an earlier one while a save is in flight is sent too.
   const lastSavedPosition = useRef<{
     userId?: string;
     botId: string;
@@ -1097,20 +1098,15 @@ export function useConversation(
         saved.messageId === messageId
       )
         return;
+      const sent = { userId: positionUser, botId: positionBot, scrollTop: top, messageId };
+      if (userIdRef.current === positionUser && botIdRef.current === positionBot)
+        lastSavedPosition.current = sent;
       void request("PUT /bots/:id/read-position", {
         params: { id: positionBot },
         body: { scrollTop: top, messageId },
-      })
-        .then(() => {
-          if (userIdRef.current === positionUser && botIdRef.current === positionBot)
-            lastSavedPosition.current = {
-              userId: positionUser,
-              botId: positionBot,
-              scrollTop: top,
-              messageId,
-            };
-        })
-        .catch(() => {});
+      }).catch(() => {
+        if (lastSavedPosition.current === sent) lastSavedPosition.current = null;
+      });
     }, 300);
   };
   // Scrolling reports many events per frame. Placement is measured once per frame, with the

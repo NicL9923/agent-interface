@@ -635,6 +635,21 @@ describe("GroupChats ergonomics and thread navigation", () => {
     ];
     await act(async () => vi.advanceTimersByTimeAsync(GROUP_FALLBACK_POLL_MS));
     expect(statusRegion().textContent).toBe("Planner and Ranch hand replied");
+
+    // What the room itself reports, such as a failed turn, is read out as well.
+    currentEvents = [
+      ...currentEvents,
+      {
+        event_id: "n2",
+        seq: 7,
+        kind: "room.notice",
+        actor: { kind: "system", id: "room-control" },
+        payload: { text: "Planner couldn't answer." },
+        created_at: 106,
+      },
+    ];
+    await act(async () => vi.advanceTimersByTimeAsync(GROUP_FALLBACK_POLL_MS));
+    expect(statusRegion().textContent).toBe("Planner couldn't answer.");
   });
 
   it("still sends with an in-memory requestId when localStorage refuses writes", async () => {

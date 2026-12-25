@@ -426,6 +426,25 @@ describe("changes", () => {
     expect(mount.container.textContent).not.toContain("Cleared all");
   });
 
+  it.each([
+    ["fails", 500, "Rewritten first message"],
+    ["finds the message already started", 409, "That message already started."],
+  ])("keeps an unsaved edit when Clear all %s", async (_, status, kept) => {
+    await press("Edit queued message 1");
+    const field = () => mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea");
+    await typeInto(field()!, "Rewritten first message");
+    await act(async () => button("Clear all").click());
+    routes["DELETE /api/bots/ranch/queue/c"] = () => ({ body: { items: queue.slice(0, 2) } });
+    routes["DELETE /api/bots/ranch/queue/b"] = () => ({ body: { items: [] } });
+    routes["DELETE /api/bots/ranch/queue/a"] = () => ({ status, body: { error: "No" } });
+    if (status === 500)
+      routes["DELETE /api/bots/ranch/queue/c"] = routes["DELETE /api/bots/ranch/queue/a"]!;
+    await act(async () => button("Confirm clear (3)").click());
+    await advance(0);
+    expect(mount.container.textContent).toContain(kept);
+    expect(mount.container.textContent).toContain("Rewritten first message");
+  });
+
   it("hides Clear all when only one message is queued", async () => {
     queue = [item("a")];
     await act(async () => {

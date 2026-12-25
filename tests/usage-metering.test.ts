@@ -332,6 +332,10 @@ describe("UsageRepository", () => {
     });
 
     store.forgetBot("forget-me");
+    // Background work alone may stay behind under no assistant; this chat turn must not.
+    expect(store.db.prepare("SELECT bot_id FROM turn_usage").all()).toEqual([
+      { bot_id: "keep-me" },
+    ]);
     expect(store.usage.summarize("forget-me", 0)).toEqual({
       inputTokens: 0,
       outputTokens: 0,

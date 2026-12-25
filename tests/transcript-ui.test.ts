@@ -990,6 +990,17 @@ it("skips duplicate read-position saves and retries after a failed save", async 
   await act(async () => transcript.dispatchEvent(new Event("scroll")));
   await advance(400);
   expect(savedPositions()).toHaveLength(4);
+
+  // Back at 600 while the save for 700 is still on its way: 600 has to be sent again to win.
+  vi.mocked(write).mockImplementation(() => new Promise(() => {}) as never);
+  for (const top of [700, 600]) {
+    transcript.scrollTop = top;
+    await act(async () => transcript.dispatchEvent(new Event("scroll")));
+    await advance(400);
+  }
+  expect(savedPositions().map(([, body]) => (body as { scrollTop: number }).scrollTop)).toEqual([
+    200, 450, 600, 600, 700, 600,
+  ]);
 });
 
 describe("find in chat", () => {

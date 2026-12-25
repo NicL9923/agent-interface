@@ -126,6 +126,7 @@ function GroupRoomViewInner({
     onMessages: ({
       previousCursor,
       incomingMessages,
+      incomingNotices,
       state: loadedState,
       hasMore,
       previousMore,
@@ -143,7 +144,8 @@ function GroupRoomViewInner({
         setAtLatest(false);
         setUnseen((count) => count + incomingMessages.length);
       }
-      if (previousCursor > 0 && incomingMessages.length > 0) {
+      if (previousCursor > 0) {
+        const said = [...incomingNotices];
         const replies = incomingMessages.filter(
           (event) =>
             !(
@@ -165,8 +167,9 @@ function GroupRoomViewInner({
               : names.length === 2
                 ? `${names[0]} and ${names[1]}`
                 : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-          announce(`${who} replied`);
+          said.unshift(`${who} replied`);
         }
+        if (said.length > 0) announce(said.join(". "));
       }
       if (newMessage) changed.current();
     },

@@ -427,6 +427,7 @@ export function PreferencesDialog({
                       aria-invalid={!!quietError}
                       aria-describedby={quietError ? "quiet-hours-error" : undefined}
                       value={prefs.notifications.quietStart}
+                      retryKey={prefs.notifications.quietEnd ?? ""}
                       onCommit={(value) => changeQuietTime("quietStart", value)}
                     />
                   </label>
@@ -436,6 +437,7 @@ export function PreferencesDialog({
                       aria-invalid={!!quietError}
                       aria-describedby={quietError ? "quiet-hours-error" : undefined}
                       value={prefs.notifications.quietEnd ?? ""}
+                      retryKey={prefs.notifications.quietStart}
                       onCommit={(value) => changeQuietTime("quietEnd", value)}
                     />
                   </label>
