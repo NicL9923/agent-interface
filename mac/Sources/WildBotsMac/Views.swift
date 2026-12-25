@@ -125,6 +125,11 @@ struct LinkView: View {
         Section("This Mac") {
           LabeledContent("Status", value: ActivityText.status(model.status, linked: true))
         }
+        Section {
+          Button("Unlink this Mac…", role: .destructive) { confirmUnlink = true }
+        } footer: {
+          Text("If the Keychain keeps refusing, unlink and link this Mac again. Then revoke the old link in WildBots Settings > Macs.")
+        }
       } else {
         Section {
           TextField("Household address", text: $model.serverText, prompt: Text("https://agentui.example.com"))

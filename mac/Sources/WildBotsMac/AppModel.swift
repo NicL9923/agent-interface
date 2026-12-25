@@ -409,18 +409,7 @@ enum Defaults {
 
   /// Reads UI-visible permissions and login item status when the menu or window opens.
   func refreshOnAppear() {
-    var changed = false
-    let permission = ScreenAccess.current
-    if permission != screenPermission {
-      screenPermission = permission
-      changed = true
-    }
-    let locked = SystemWatcher.screenIsLocked
-    if locked != screenLocked {
-      screenLocked = locked
-      changed = true
-    }
-    if changed {
+    if readScreenState() {
       rebuildSnapshot()
       Task { await link.sendState() }
     }
@@ -428,13 +417,17 @@ enum Defaults {
     updateAwake()
   }
 
+  /// Reads what the server is told about the screen, and returns whether any of it changed.
+  private func readScreenState() -> Bool {
+    let permission = ScreenAccess.current, locked = SystemWatcher.screenIsLocked
+    let changed = permission != screenPermission || locked != screenLocked
+    if permission != screenPermission { screenPermission = permission }
+    if locked != screenLocked { screenLocked = locked }
+    return changed
+  }
+
   private func tick() {
-    var changed = false
-    let locked = SystemWatcher.screenIsLocked
-    if locked != screenLocked {
-      screenLocked = locked
-      changed = true
-    }
+    let changed = readScreenState()
     // Tries unavailable folders again, such as a drive mounted after login.
     let unavailable = folderErrors
     rebuildSnapshot()
