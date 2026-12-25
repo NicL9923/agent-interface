@@ -76,6 +76,23 @@ describe("iOS text contrast guard", () => {
   });
 });
 
+describe("Watch button contrast guard", () => {
+  it("colors the label of every teal or destructive button, where the system's color is too faint", () => {
+    const source = readFileSync(join(iosDir, "../AgentInterfaceWatch/WatchHomeView.swift"), "utf8");
+    // A titled button takes the system's label color. Inside a dialog that is readable, and it has no style there.
+    const titled = [
+      ...source.matchAll(/Button\("[^"]*"[^{}]*\{[^{}]*\}((?:\s*\.\w+\([^()]*\))+)/g),
+    ];
+    expect(
+      titled
+        .filter(
+          (match) => /borderedProminent/.test(match[1]) || /role: \.destructive/.test(match[0]),
+        )
+        .map((match) => match[0]),
+    ).toEqual([]);
+  });
+});
+
 describe("iOS touch target guard", () => {
   it("puts a borderless button's 44-point frame in its label, where it takes the tap", () => {
     const violations = readdirSync(iosDir)
