@@ -118,7 +118,9 @@ The app server needs one dedicated link key. It grants only Mac actions.
 hours (signing in counts) and JSON `{ "name": "Nic's MacBook Pro", "model":
 "Mac16,7", "osVersion": "27.0.1", "appVersion": "1.0" }`. `name` is 1 to 64
 characters; the others are optional, up to 64 characters each. The response is
-`201 { "deviceId": "mac_…", "credential": "…", "name": "…" }`. The credential is 32
+`201 { "deviceId": "mac_…", "credential": "…", "name": "…" }`, or an error with
+code `native_required`, `link_unavailable`, `confirmation_required`, or
+`mac_limit`. The credential is 32
 random bytes in base64url and is shown only once; the server stores its SHA-256.
 Each enrollment creates a new device. A revoked device stays revoked. A person may
 have at most 5 linked Macs. The app then signs its native session out with
@@ -126,8 +128,10 @@ have at most 5 linked Macs. The app then signs its native session out with
 
 `GET /api/mac/devices` lists the signed-in person's Macs:
 `{ "available": true, "devices": [{ "id", "name", "model", "osVersion",
-"appVersion", "availableVersion", "createdAt", "lastSeenAt", "online", "state" }] }`.
+"appVersion", "availableVersion", "createdAt", "lastSeenAt", "online", "state",
+"permissions" }] }`.
 `available` is false with a `reason` when the server has no link key.
+`permissions` is present while online (`folderCount`, `grantedBots`, `screenPermission`).
 `availableVersion` is present only when `mac/version.json` in the running release is
 newer than the app's last reported version. `DELETE
 /api/mac/devices/:id` revokes one of your own Macs; another person's Mac answers 404. Web requests use the usual CSRF checks.
@@ -167,6 +171,7 @@ Server to Mac:
   it is granted or the server restarts. It carries no arguments, and the refusal
   stands. The Mac lists it in Activity, at most once a day.
 - `{"type":"invoke","id":"…","assistantId":"patch","assistantName":"Patch","scheduled":false,"action":"run","args":{…},"timeoutMs":130000}`.
+- `{"type":"cancel","id":"…"}` after the assistant's call is cancelled. The Mac stops that action if it is running and still sends a result.
 - `{"type":"ack","id":"…"}` once a result is recorded, including a result the server
   cannot read, which fails its call instead of dropping the link. Error messages are
   at most 2000 characters from the Mac; the server shortens anything over 4000. The Mac keeps a result until
@@ -174,7 +179,7 @@ Server to Mac:
 - `{"type":"revoked"}`, then close 4401. The Mac deletes its credential and stops
   running actions.
 
-`latestVersion`, `assistants` and these two messages are optional on both sides.
+`latestVersion` and `assistants` on `welcome`, plus `assistants`, `access_requested`, and `cancel`, are optional on both sides.
 
 The Mac pings every 20 seconds as well and drops a link that has been silent for 60.
 After 4403 or 4409 it waits for the person to reconnect; after 4404 it keeps trying.
@@ -217,9 +222,10 @@ Mac refuses argument names an action does not take, and a result too large for a
 The localhost `wildbots` MCP server (`src/server/mcp/wildbots-mcp.ts`) takes each
 assistant's identity from its MCP session, never from tool arguments, and calls `MacBroker` (`src/server/mac-link.ts`) in process. No HTTP endpoint is exposed.
 
-Server error codes returned by `MacBroker`: `link_unavailable`, `assistant_not_personal`,
-`no_mac`, `choose_mac` (with `macs`), `mac_offline` (with `lastSeenAt`), `not_allowed`,
-`unattended_not_allowed`, `changes_not_allowed` (that run may not make changes), `mac_busy`, and `uncertain` when the Mac disconnected or timed out and
+Server error codes returned by `MacBroker`: `assistant_not_personal`,
+`no_mac`, `choose_mac` (with `macs`), `mac_offline` (with `lastSeenAt`), `paused`, `not_allowed`,
+`unattended_not_allowed`, `changes_not_allowed` (that run may not make changes),
+`invalid_arguments`, `mac_busy`, `cancelled`, `too_large`, `failed`, and `uncertain` when the Mac disconnected or timed out and
 did not report back before the deadline, so the action may have run. A dropped connection keeps
 the call waiting for the Mac to reconnect and resend its result until the deadline. The server
 never sends an invocation twice.
