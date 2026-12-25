@@ -215,7 +215,7 @@ Paths are absolute or start with `~/`; relative paths resolve against the first
 folder. A file over 1 GiB is `too_large`, because its whole content is hashed. The
 Mac refuses argument names an action does not take, and a result too large for an
 8 MiB frame is `too_large`. Error codes from the Mac: `not_allowed`, `unattended_not_allowed`,
-`paused`, `outside_folders`, `protected_path`, `not_found`, `not_a_file`,
+`paused`, `cancelled`, `outside_folders`, `protected_path`, `not_found`, `not_a_file`,
 `not_a_directory`, `too_large`, `conflict`, `exists`, `hard_link`, `busy`,
 `in_progress`, `uncertain`, `permission_needed`, `screen_locked`,
 `invalid_arguments`, `sandbox_unavailable`, `failed`.

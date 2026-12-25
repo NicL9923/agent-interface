@@ -149,6 +149,11 @@ public enum SafeFiles {
 
   /// What a file action answers when Pause or Unlink stopped it before it finished.
   static let stopped = ActionError(.paused, "The action was stopped because assistants were paused or this Mac was unlinked.")
+  static let cancelled = ActionError(.cancelled, "The action was cancelled.")
+
+  static func stoppedError(for cancel: CancellationFlag?) -> ActionError {
+    cancel?.reason == .cancelled ? cancelled : stopped
+  }
 
   // MARK: Actions
 
@@ -259,8 +264,8 @@ public enum SafeFiles {
       guard fsync(tempFd) == 0 else { throw posixError(errno, display: path.display) }
     }
 
-    // Last point where Pause or Unlink can still keep the write from happening.
-    if cancel?.isCancelled == true { throw stopped }
+    // Last point where Pause, Unlink, or Cancel can still keep the write from happening.
+    if cancel?.isCancelled == true { throw stoppedError(for: cancel) }
     if !exists {
       guard renameatx_np(parent, temp, parent, name, UInt32(RENAME_EXCL)) == 0 else {
         throw errno == EEXIST
@@ -299,7 +304,7 @@ public enum SafeFiles {
     let formatter = ISO8601DateFormatter()
     var entries: [JSONValue] = []
     for name in names[offset..<min(names.count, offset + limit)] {
-      if cancel?.isCancelled == true { throw stopped }
+      if cancel?.isCancelled == true { throw stoppedError(for: cancel) }
       var info = stat()
       guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
       let type: String
@@ -424,7 +429,7 @@ public enum SafeFiles {
     var buffer = [UInt8](repeating: 0, count: 1 << 20)
     var position: Int64 = 0
     while position < size {
-      if cancel?.isCancelled == true { throw stopped }
+      if cancel?.isCancelled == true { throw stoppedError(for: cancel) }
       let want = Int(min(Int64(buffer.count), size - position))
       let count = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, want, off_t(position)) }
       if count < 0 {

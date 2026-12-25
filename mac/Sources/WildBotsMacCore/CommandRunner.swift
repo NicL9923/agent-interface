@@ -28,17 +28,23 @@ public struct CommandOutput: Equatable, Sendable {
   public var durationMs: Int
 }
 
-/// Stops a running command from another task, for Pause and Unlink.
+/// Stops a running command from another task, for Pause, Unlink, or single-action cancel.
 public final class CancellationFlag: @unchecked Sendable {
+  public enum Reason: Equatable, Sendable {
+    case paused
+    case cancelled
+  }
+
   private let lock = NSLock()
-  private var cancelled = false
+  private var _reason: Reason?
   private var handlers: [() -> Void] = []
   public init() {}
-  public var isCancelled: Bool { lock.withLock { cancelled } }
-  public func cancel() {
+  public var isCancelled: Bool { lock.withLock { _reason != nil } }
+  public var reason: Reason? { lock.withLock { _reason } }
+  public func cancel(reason: Reason = .paused) {
     let run: [() -> Void] = lock.withLock {
-      guard !cancelled else { return [] }
-      cancelled = true
+      guard _reason == nil else { return [] }
+      _reason = reason
       defer { handlers = [] }
       return handlers
     }
@@ -47,7 +53,7 @@ public final class CancellationFlag: @unchecked Sendable {
   /// Runs `handler` on cancel, or at once when already cancelled.
   func onCancel(_ handler: @escaping () -> Void) {
     let now: Bool = lock.withLock {
-      if cancelled { return true }
+      if _reason != nil { return true }
       handlers.append(handler)
       return false
     }

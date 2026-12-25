@@ -11,6 +11,7 @@ public enum ErrorCode: String, Sendable, CaseIterable, Codable {
   case notAllowed = "not_allowed"
   case unattendedNotAllowed = "unattended_not_allowed"
   case paused
+  case cancelled
   case outsideFolders = "outside_folders"
   case protectedPath = "protected_path"
   case notFound = "not_found"

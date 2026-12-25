@@ -147,6 +147,7 @@ final class DispatcherTests: XCTestCase {
     try await Task.sleep(nanoseconds: 300_000_000)
     dispatcher.cancelAll()
     assertFailure(await task.value, .paused, containing: "stopped")
+    XCTAssertEqual(activity.entries.first { $0.id == "r1" }?.wasRefused, false)
   }
 
   func testCancelByIdStopsOnlyTheTargetedActionWithoutPausingTheMac() async throws {
@@ -156,7 +157,8 @@ final class DispatcherTests: XCTestCase {
     try await waitUntil { dispatcher.activeCount == 2 }
     dispatcher.cancel(id: "unknown")
     dispatcher.cancel(id: "r1")
-    assertFailure(await first.value, .paused, containing: "stopped")
+    assertFailure(await first.value, .cancelled, containing: "cancelled")
+    XCTAssertEqual(activity.entries.first { $0.id == "r1" }?.wasRefused, false)
     let secondOutcome = await second.value
     XCTAssertEqual(secondOutcome.value?["exitCode"], 0)
     XCTAssertEqual(secondOutcome.value?["stdout"], "still-alive\n")
@@ -188,7 +190,8 @@ final class DispatcherTests: XCTestCase {
     dispatcher.cancel(id: "r1")
     XCTAssertTrue(flag.isCancelled)
     let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]), cancel: flag)
-    assertFailure(outcome, .paused, containing: "did not start")
+    assertFailure(outcome, .cancelled, containing: "cancelled")
+    XCTAssertEqual(activity.entries.first { $0.id == "r1" }?.wasRefused, true)
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
     XCTAssertEqual(dispatcher.activeCount, 0)
     XCTAssertEqual(dispatcher.pendingCount, 0)
@@ -202,7 +205,7 @@ final class DispatcherTests: XCTestCase {
     let marker = box.granted + "/should-not-exist"
     let flag = dispatcher.prepareCancellation(id: "r1")
     let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]), cancel: flag)
-    assertFailure(outcome, .paused, containing: "did not start")
+    assertFailure(outcome, .cancelled, containing: "cancelled")
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
     XCTAssertEqual(dispatcher.activeCount, 0)
     XCTAssertEqual(dispatcher.pendingCount, 0)
@@ -214,7 +217,7 @@ final class DispatcherTests: XCTestCase {
     _ = dispatcher.prepareCancellation(id: "r1")
     dispatcher.cancel(id: "r1")
     let outcome = await dispatcher.handle(invoke("r1", "run", ["command": .string("touch '\(marker)'")]))
-    assertFailure(outcome, .paused, containing: "did not start")
+    assertFailure(outcome, .cancelled, containing: "cancelled")
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
     XCTAssertEqual(dispatcher.pendingCount, 0)
   }
@@ -243,10 +246,10 @@ final class DispatcherTests: XCTestCase {
     dispatcher.cancel(id: "dup")
     let dupMarker = box.granted + "/dup-should-not-exist"
     let dupOutcome1 = await dispatcher.handle(invoke("dup", "run", ["command": .string("touch '\(dupMarker)'")]), cancel: dup1)
-    assertFailure(dupOutcome1, .paused, containing: "did not start")
+    assertFailure(dupOutcome1, .cancelled, containing: "cancelled")
     XCTAssertEqual(dispatcher.pendingCount, 1)
     let dupOutcome2 = await dispatcher.handle(invoke("dup", "run", ["command": .string("touch '\(dupMarker)'")]), cancel: dup2)
-    assertFailure(dupOutcome2, .paused, containing: "did not start")
+    assertFailure(dupOutcome2, .cancelled, containing: "cancelled")
     XCTAssertFalse(FileManager.default.fileExists(atPath: dupMarker))
     XCTAssertEqual(dispatcher.pendingCount, 0)
 
@@ -412,6 +415,28 @@ final class ActivityLogTests: XCTestCase {
     XCTAssertTrue(entry("run", "unattended_not_allowed").wasRefused)
     XCTAssertFalse(entry("run", "ok").wasRefused)
     XCTAssertFalse(entry("write_file", "conflict").wasRefused, "a conflict happened after the action started")
+    XCTAssertTrue(entry("run", "cancelled").wasRefused)
+    XCTAssertFalse(
+      ActivityEntry(
+        id: "s", at: Date(), assistantId: "a", assistantName: nil, scheduled: true, action: "run", detail: "",
+        outcome: "cancelled", started: true
+      ).wasRefused)
+    XCTAssertFalse(
+      ActivityEntry(
+        id: "p", at: Date(), assistantId: "a", assistantName: nil, scheduled: true, action: "run", detail: "",
+        outcome: "paused", started: true
+      ).wasRefused)
+  }
+
+  func testOlderActivityLinesWithoutStartedStillDecode() throws {
+    let box = try Sandbox()
+    let url = URL(fileURLWithPath: box.appData + "/activity.jsonl")
+    let legacy = #"{"action":"run","assistantId":"patch","at":"2026-01-01T00:00:00Z","detail":"ls","id":"1","outcome":"paused","scheduled":true}"# + "\n"
+    try legacy.write(to: url, atomically: true, encoding: .utf8)
+    let log = ActivityLog(url: url)
+    XCTAssertEqual(log.entries.count, 1)
+    XCTAssertNil(log.entries.first?.started)
+    XCTAssertEqual(log.entries.first?.wasRefused, true)
   }
 
   func testKeepsTheNewestThousandAcrossRestarts() throws {

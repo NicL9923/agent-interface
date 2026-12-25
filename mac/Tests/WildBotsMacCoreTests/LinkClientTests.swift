@@ -635,7 +635,7 @@ final class LinkClientTests: XCTestCase {
     let first = results.first { $0["id"] == "s1" }
     let second = results.first { $0["id"] == "s2" }
     XCTAssertEqual(first?["ok"], false)
-    XCTAssertEqual(first?["error"]?["code"], "paused")
+    XCTAssertEqual(first?["error"]?["code"], "cancelled")
     XCTAssertEqual(second?["ok"], true)
     await link.stop()
   }
@@ -668,7 +668,7 @@ final class LinkClientTests: XCTestCase {
     try await waitUntil { socket.sent.contains { $0["type"] == "result" && $0["id"] == "r1" } }
     let result = socket.sent.first { $0["type"] == "result" && $0["id"] == "r1" }
     XCTAssertEqual(result?["ok"], false)
-    XCTAssertEqual(result?["error"]?["code"], "paused")
+    XCTAssertEqual(result?["error"]?["code"], "cancelled")
     XCTAssertFalse(FileManager.default.fileExists(atPath: marker), "cancelled command must never spawn")
     XCTAssertEqual(dispatcherRef.value?.pendingCount, 0)
     XCTAssertEqual(dispatcherRef.value?.activeCount, 0)
