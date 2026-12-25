@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement, type ComponentType } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { authEpochKey, draftKey, signInHintKey } from "../src/app/storage";
 import { defaultPreferences, type Bootstrap, type Conversation } from "../src/shared/types";
 import { FakeEventSource } from "./fake-event-source";
@@ -265,6 +265,11 @@ const signedInAs = (member: Member, id = "earlier") => {
   );
   cookie = member;
 };
+
+// Pay for the initial client module graph transform outside any test's timeout.
+beforeAll(async () => {
+  await import("../src/App");
+}, 60_000);
 
 beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(false);

@@ -36,7 +36,7 @@ async function logged(options: Parameters<typeof turnFixture>[0] = {}) {
 }
 type Logged = Awaited<ReturnType<typeof logged>>;
 
-const eventually = (check: () => unknown) => vi.waitFor(check, { interval: 5 });
+const eventually = (check: () => unknown) => vi.waitFor(check);
 const activity = async ({ runtime, bot }: Logged) => (await runtime.conversation(bot.id)).activity;
 const about = (stage: string) => ({ driver: "codex", model: "model-1", stage });
 

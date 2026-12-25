@@ -1,6 +1,6 @@
 # Repository tools
 
-- `pnpm exec tsx .agents/tools/read-performance.mjs` measures chat, search, roster, routine and streaming costs with synthetic data in an in-memory store.
+- `node scripts/pinned-bun.mjs exec run .agents/tools/read-performance.mjs` measures read, write, retention, and startup costs on synthetic data.
 - `node .agents/tools/avatar-shapes.mjs [--check] [--sheet OUT.html]`: builds `src/components/avatar-shape-art.ts` from `.agents/tools/avatar-shapes/` (requires `paper@0.12.18`). See [docs/AvatarShapes.md](../../docs/AvatarShapes.md).
 - `node .agents/tools/season-tint.mjs [--write]`: prints or writes seasonal theme accents into `src/motion.css` at each base token's WCAG luminance; verified by `tests/css-guards.test.ts`.
 - `node .agents/tools/backup-app.mjs APP_DATABASE BACKUP_DIRECTORY`: checked, compressed online SQLite copy into daily, weekly or pre-deploy sets (`backup-lib.mjs`).
@@ -17,4 +17,4 @@
 - `node .agents/tools/patch-xctestrun.mjs SOURCE DESTINATION SECONDS`: sets `XCTCrashReportCollectionTimeout` on an `.xctestrun` copy to avoid 300-second UI test waits.
 - `ios-validation-state.mjs`: fingerprints native inputs, caches passing receipts in `.private/ios-validation-cache/`, and validates unfiltered full runs (`full-run`) for `publish-ios.mjs`.
 - `node .agents/tools/publish-ios.mjs setup|prepare|status|archive VERSION BUILD [--force]|upload VERSION BUILD [--force]|distribute VERSION BUILD`: registers Apple identifiers, verifies profiles and full-run validation (`ios-release-gate.mjs`), refuses a no-op build whose fingerprint matches an earlier upload (`ios-build-fingerprint.mjs`, `--force` overrides), archives, uploads, and distributes to TestFlight via `apple-api.mjs`. See [ios/README.md](../../ios/README.md).
-- `.agents/tools/check-all [--only LIST] [--skip LIST] [--keep-going] [--verbose] [--heavy-slots N]`: runs typecheck, lint, format, docs, build, bun, test and e2e (WebKit in podman on hosts like Fedora) with cross-worktree heavy-slot locking (`check-all.mjs`, tested by `tests/check-all.test.ts`).
+- `.agents/tools/check-all [--only LIST] [--skip LIST] [--keep-going] [--verbose] [--heavy-slots N]`: runs typecheck, lint, format, docs, build, bun, test and e2e (WebKit in podman on hosts like Fedora) under the machine's heavy-job lock (`check-all.mjs`, tested by `tests/check-all.test.ts`).

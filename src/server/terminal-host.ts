@@ -189,11 +189,11 @@ async function main(): Promise<void> {
       try {
         const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
         pending = Buffer.concat([pending, bytes]);
-        if (pending.length > 131072) {
-          throw new Error("Terminal input exceeds limit");
-        }
         let nl = pending.indexOf(0x0a);
         while (nl !== -1) {
+          if (nl > 131072) {
+            throw new Error("Terminal input exceeds limit");
+          }
           const line = pending.subarray(0, nl).toString("utf8");
           pending = pending.subarray(nl + 1);
           const message = JSON.parse(line) as Record<string, unknown>;
@@ -223,6 +223,9 @@ async function main(): Promise<void> {
             throw new Error("Unknown terminal message");
           }
           nl = pending.indexOf(0x0a);
+        }
+        if (pending.length > 131072) {
+          throw new Error("Terminal input exceeds limit");
         }
       } catch (error) {
         fatalError = error as Error;

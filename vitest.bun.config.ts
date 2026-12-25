@@ -18,7 +18,7 @@ export default defineConfig({
     environment: "node",
     include: ["tests/**/*.test.ts"],
     exclude: uiTests,
-    // No globalSetup: it checks the Node version, and these run on Bun.
+    globalSetup: ["tests/global-setup-bun.ts"],
     setupFiles: ["tests/reset-modules.ts", "tests/setup-ui.ts", "tests/bun-skip.ts"],
     testTimeout: 15000,
   },

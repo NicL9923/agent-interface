@@ -738,7 +738,7 @@ describe("onTurnUsage metering across interactive, one-shot, and group turns", (
 
     // Turn 2: no usage.reported emitted -> callback is NOT invoked.
     const second = await runtime.submit(submission(agyBot.id, "u2", "Second"));
-    await vi.waitFor(() => expect(session.turns).toHaveLength(2), { interval: 5 });
+    await vi.waitFor(() => expect(session.turns).toHaveLength(2));
     session.emit({
       type: "turn.completed",
       turnId: second.runId!,
@@ -749,7 +749,7 @@ describe("onTurnUsage metering across interactive, one-shot, and group turns", (
 
     // Turn 3: stopped/interrupted turn that reported usage still fires once.
     const third = await runtime.submit(submission(agyBot.id, "u3", "Third"));
-    await vi.waitFor(() => expect(session.turns).toHaveLength(3), { interval: 5 });
+    await vi.waitFor(() => expect(session.turns).toHaveLength(3));
     const turn3 = third.runId!;
     session.emit({
       type: "usage.reported",
@@ -821,7 +821,7 @@ describe("onTurnUsage metering across interactive, one-shot, and group turns", (
       stopReason: "end_turn",
     });
 
-    await vi.waitFor(() => expect(recorded).toHaveLength(1), { interval: 5 });
+    await vi.waitFor(() => expect(recorded).toHaveLength(1));
     expect(recorded[0]).toEqual({
       botId: agyBot.id,
       runId: turnId,
@@ -890,7 +890,7 @@ describe("onTurnUsage metering across interactive, one-shot, and group turns", (
       stopReason: "end_turn",
     });
 
-    await vi.waitFor(() => expect(recorded).toHaveLength(1), { interval: 5 });
+    await vi.waitFor(() => expect(recorded).toHaveLength(1));
     expect(recorded[0]).toEqual({
       botId: agyBot.id,
       runId: turnId,
@@ -1020,7 +1020,7 @@ describe("pooled group turn artifacts", () => {
       actorId: "sam",
       actorName: "Sam",
     });
-    await vi.waitFor(() => expect(opened.session.turns).toHaveLength(2), { interval: 5 });
+    await vi.waitFor(() => expect(opened.session.turns).toHaveLength(2));
     const turn2 = opened.session.turns[1]!.turnId;
     opened.session.emit({
       type: "turn.completed",

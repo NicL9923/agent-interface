@@ -14,10 +14,10 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import {
+  accessSync,
+  constants,
   existsSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -28,7 +28,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { FAST_CHECKS } from "../../scripts/check-parallel.mjs";
@@ -95,79 +95,150 @@ function pidAlive(pid) {
   }
 }
 
-export function readLockOwner(lockPath) {
-  try {
-    return JSON.parse(readFileSync(lockPath, "utf8"));
-  } catch {
-    return null;
-  }
+export function machineHeavyLockPath(env = process.env, home = env.HOME || homedir()) {
+  return join(home, ".agents", "tools", "linux-heavy-lock.sh");
 }
 
-export function tryLock(lockPath, owner = {}) {
-  mkdirSync(dirname(lockPath), { recursive: true });
-  const payload = JSON.stringify({
-    pid: process.pid,
-    startedAt: new Date().toISOString(),
-    ...owner,
-  });
-  const tmpPath = `${lockPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(tmpPath, payload, { mode: 0o600 });
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        linkSync(tmpPath, lockPath);
-        let released = false;
-        return {
-          path: lockPath,
-          release() {
-            if (released) return;
-            released = true;
-            try {
-              const current = readLockOwner(lockPath);
-              if (!current || current.pid === process.pid) rmSync(lockPath, { force: true });
-            } catch {
-              /* Best-effort cleanup. */
-            }
-          },
-        };
-      } catch (error) {
-        if (error?.code !== "EEXIST") throw error;
-        const existing = readLockOwner(lockPath);
-        const deadOrLegacy =
-          existing === null || (Number.isInteger(existing.pid) && !pidAlive(existing.pid));
-        if (deadOrLegacy) {
-          rmSync(lockPath, { force: true });
-          continue;
-        }
-        return null;
-      }
+export function findOnPath(name, env = process.env) {
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      /* Try next PATH entry. */
     }
-    return null;
-  } finally {
-    rmSync(tmpPath, { force: true });
   }
+  return null;
 }
 
-export async function acquireSlot(locksDir, slots, owner, timeoutSeconds) {
+export function resolveHeavyLock(env = process.env, platform = process.platform) {
+  const script = machineHeavyLockPath(env);
+  if (existsSync(script)) {
+    const check = spawnSync(script, ["--check-held"], { env, stdio: "ignore" });
+    if (!check.error && check.status === 0) return { mode: "held", path: script };
+    return { mode: "wrap", path: script };
+  }
+  if (platform === "linux") {
+    const flock = findOnPath("flock", env);
+    if (flock) return { mode: "flock", path: flock };
+  }
+  return { mode: "unlocked", path: null };
+}
+
+/**
+ * Holds a lock for as long as this process wants it, by running a small command under the wrapper
+ * `argv` that lives until its input closes. Resolves to null when the wrapper gave up waiting.
+ */
+function holdLock(argv, env) {
+  return new Promise((resolveLock, rejectLock) => {
+    const [command, ...args] = [...argv, "sh", "-c", "echo ok; exec cat"];
+    const child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let acquired = false;
+    let settled = false;
+    const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+    const release = () =>
+      new Promise((resolveRelease) => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          resolveRelease();
+          return;
+        }
+        const timer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* Already gone. */
+          }
+        }, 2_000);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolveRelease();
+        });
+        try {
+          child.stdin.end();
+        } catch {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            clearTimeout(timer);
+            resolveRelease();
+          }
+        }
+      });
+
+    child.stdout.on("data", (chunk) => {
+      if (acquired) return;
+      stdout += chunk.toString("utf8");
+      if (stdout.includes("ok\n")) {
+        acquired = true;
+        done(resolveLock, { pid: child.pid, release });
+      }
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.once("error", (error) => done(rejectLock, error));
+    child.once("exit", (code) => {
+      if (acquired) return;
+      if (code === EXIT_LOCK_TIMEOUT) done(resolveLock, null);
+      else done(rejectLock, new Error(`${command} exited ${code}: ${stderr.trim()}`));
+    });
+  });
+}
+
+function tryFlockFile(flockBin, lockPath, waitSeconds, env) {
+  const wait =
+    waitSeconds === null || waitSeconds <= 0 ? ["-n"] : ["-w", String(Math.ceil(waitSeconds))];
+  return holdLock([flockBin, "-F", "-E", String(EXIT_LOCK_TIMEOUT), ...wait, lockPath], env);
+}
+
+export async function acquireMachineLock(script, timeoutSeconds, env = process.env) {
+  const held = await holdLock([script], {
+    ...env,
+    LINUX_HEAVY_LOCK_TIMEOUT: String(Math.max(0, Math.trunc(timeoutSeconds))),
+  });
+  if (!held) {
+    throw new LockTimeout(`Timed out after ${timeoutSeconds}s waiting for the machine lock.`);
+  }
+  return { held };
+}
+
+export async function acquireFlockSlot(
+  locksDir,
+  slots,
+  timeoutSeconds,
+  env = process.env,
+  flockBin = findOnPath("flock", env),
+) {
+  if (!flockBin) throw new Refusal("flock is not on PATH.");
+  mkdirSync(locksDir, { recursive: true });
+  if (slots === 1) {
+    const started = Date.now();
+    const held = await tryFlockFile(flockBin, join(locksDir, "heavy-0.lock"), timeoutSeconds, env);
+    if (!held) {
+      throw new LockTimeout(`Timed out after ${timeoutSeconds}s waiting for a heavy check slot.`);
+    }
+    return { held, waited: Date.now() - started >= 50 };
+  }
   const deadline = Date.now() + timeoutSeconds * 1000;
   let waited = false;
   while (true) {
     for (let i = 0; i < slots; i++) {
-      const held = tryLock(join(locksDir, `heavy-${i}.lock`), owner);
+      const held = await tryFlockFile(flockBin, join(locksDir, `heavy-${i}.lock`), null, env);
       if (held) return { held, waited };
     }
     if (Date.now() >= deadline) {
-      const holders = [];
-      for (let i = 0; i < slots; i++) {
-        const info = readLockOwner(join(locksDir, `heavy-${i}.lock`));
-        if (info) holders.push(`slot ${i}: pid ${info.pid} (${info.check ?? "?"})`);
-      }
-      throw new LockTimeout(
-        `Timed out after ${timeoutSeconds}s waiting for a heavy check slot (${holders.join(", ") || "busy"}).`,
-      );
+      throw new LockTimeout(`Timed out after ${timeoutSeconds}s waiting for a heavy check slot.`);
     }
     waited = true;
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 100));
   }
 }
 
@@ -815,6 +886,12 @@ export async function runBattery(
   const childEnv = { ...env, NO_COLOR: "1" };
   const results = [];
   const failed = new Set();
+  const heavyLock = names.some((check) => HEAVY.has(check))
+    ? resolveHeavyLock(env, options.platform)
+    : null;
+  if (heavyLock?.mode === "unlocked") {
+    log("no heavy lock available on this host; running heavy checks without a lock");
+  }
 
   const executeStep = async (check, step, stepEnv, queuedSec) => {
     const safeName = step.name.replace(/[^a-z0-9-]+/gi, "-").replace(/-+$/, "");
@@ -961,22 +1038,25 @@ export async function runBattery(
     let queuedSec = 0;
 
     try {
-      if (HEAVY.has(check)) {
+      // Waiting happens here, before a step starts, so it never counts against the step's time limit.
+      if (HEAVY.has(check) && (heavyLock?.mode === "flock" || heavyLock?.mode === "wrap")) {
         const qStart = Date.now();
-        const { held } = await acquireSlot(
-          locksDir,
-          slots,
-          { check, worktree: root },
-          options.lockTimeout,
-        );
+        const { held } =
+          heavyLock.mode === "wrap"
+            ? await acquireMachineLock(heavyLock.path, options.lockTimeout, env)
+            : await acquireFlockSlot(locksDir, slots, options.lockTimeout, env, heavyLock.path);
         slotLease = held;
         queuedSec = (Date.now() - qStart) / 1000;
       }
 
-      const stepEnv = { ...childEnv };
       for (const step of stepMap[check]) {
         if (stepMap[check].length > 1) log(`${step.name}: started`);
-        const { result, tailLines, logFile } = await executeStep(check, step, stepEnv, queuedSec);
+        const { result, tailLines, logFile } = await executeStep(
+          check,
+          step,
+          { ...childEnv },
+          queuedSec,
+        );
         results.push(result);
         queuedSec = 0;
         if (result.status !== "pass") {
@@ -991,7 +1071,7 @@ export async function runBattery(
       }
       if (failed.has(check) && !options.keepGoing) break;
     } finally {
-      slotLease?.release();
+      await slotLease?.release();
     }
   }
 

@@ -2487,7 +2487,7 @@ describe("form replies", () => {
     const looked = receipts(new Map(), "rejected");
     accept();
     await render();
-    await waitForUi(() => expect(buttonText("Send answers")?.disabled).toBe(false), 5000);
+    await waitForUi(() => expect(buttonText("Send answers")?.disabled).toBe(false));
     expect(looked).toHaveLength(100);
     await fill();
     await send();

@@ -149,7 +149,7 @@ describe("speaker names reach every harness", () => {
         attachments: [],
         senderId: "sam",
       });
-      await vi.waitFor(() => expect(wire()).toContain("Water the orchard"), { timeout: 8_000 });
+      await vi.waitFor(() => expect(wire()).toContain("Water the orchard"));
       expect(wire().split("Sam: Water the orchard")).toHaveLength(2);
       expect(wire()).not.toContain("Sam: Sam:");
       expect(store.transcripts.listPage(bot.id, { limit: 10 }).messages[0]?.text).toBe(

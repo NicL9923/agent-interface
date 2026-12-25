@@ -129,25 +129,23 @@ test.describe("Approval in a narrow chat", () => {
       await route.fulfill({
         json: {
           ...body,
-          confirmations: decisions.length
-            ? []
-            : [
-                {
-                  id: "invoice",
-                  botId: "ranch",
-                  botName: "Ranch Hand",
-                  kind: "send_email",
-                  title: "Send invoice",
-                  summary: "Invoice 12",
-                  target: "store@example.test",
-                  fields: [],
-                  status: "pending",
-                  createdAt: "2026-10-01T12:00:00Z",
-                  decidedAt: null,
-                  decidedBy: null,
-                  decisionNote: null,
-                },
-              ],
+          confirmations: [
+            {
+              id: "invoice",
+              botId: "ranch",
+              botName: "Ranch Hand",
+              kind: "send_email",
+              title: "Send invoice",
+              summary: "Invoice 12",
+              target: "store@example.test",
+              fields: [],
+              status: "pending",
+              createdAt: "2026-10-01T12:00:00Z",
+              decidedAt: null,
+              decidedBy: null,
+              decisionNote: null,
+            },
+          ],
         },
       });
     });
