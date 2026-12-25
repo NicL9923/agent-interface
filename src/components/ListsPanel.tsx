@@ -93,6 +93,28 @@ export function ListsPanel() {
           : [...rest, changed],
       };
     });
+  /** Merges only one item from a check response so concurrent checks do not undo each other. */
+  const showItem = (changed: HouseholdList, itemId: string) =>
+    loaded.setData((data) => {
+      const rest = data?.lists ?? [];
+      const updated = changed.items.find((entry) => entry.id === itemId);
+      return {
+        lists: rest.some((entry) => entry.id === changed.id)
+          ? rest.map((entry) => {
+              if (entry.id !== changed.id) return entry;
+              if (!updated) {
+                return { ...entry, items: entry.items.filter((row) => row.id !== itemId) };
+              }
+              return {
+                ...entry,
+                items: entry.items.some((row) => row.id === itemId)
+                  ? entry.items.map((row) => (row.id === itemId ? updated : row))
+                  : [...entry.items, updated],
+              };
+            })
+          : [...rest, changed],
+      };
+    });
   /** Runs one change per key at a time and says so when it did not save. */
   async function change(
     key: string,
@@ -132,7 +154,7 @@ export function ListsPanel() {
               params: { id: list.id, itemId: item.id },
               body: { checked: sent },
             });
-            show(changed);
+            showItem(changed, item.id);
           } catch (cause) {
             // A newer choice still gets its own try.
             if (latest() === sent) throw cause;
