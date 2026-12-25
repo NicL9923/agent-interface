@@ -1105,6 +1105,18 @@ export class StoreDatabase {
           .run(String(latest));
     });
   }
+  /**
+   * Changes when either this connection writes (`total_changes()`) or another connection commits
+   * (`pragma_data_version`). Read before scanning so a concurrent write can only trigger an extra pass.
+   */
+  changeMark(): string {
+    const row = this.db
+      .prepare(
+        "SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version",
+      )
+      .get() as { writes: number; external: number };
+    return `${row.writes}:${row.external}`;
+  }
   close() {
     this.db.close();
   }
