@@ -1,6 +1,6 @@
 import { inlineUiInstructions, progressLineInstructions } from "../../shared/inline-ui.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
-import { entryLine, formatSkillIndex, selectMemory, skillLine } from "../memory-prompt.js";
+import { entryLine, formatSkillIndex, oneLine, selectMemory, skillLine } from "../memory-prompt.js";
 import type { Store } from "../store.js";
 import { memberTimezone } from "../reminders.js";
 import type { HarnessDriver, HarnessDriverId } from "./driver.js";
@@ -196,7 +196,7 @@ export function createPromptBuilder({
       const formatList = (items: DelegationTarget[]) =>
         items.map(
           (item) =>
-            `- \`${item.id}\` (${item.name})${item.description ? `: ${item.description}` : ""}`,
+            `- \`${item.id}\` (${oneLine(item.name)})${item.description ? `: ${oneLine(item.description)}` : ""}`,
         );
       if (policy.main) {
         lines.push(
@@ -285,9 +285,12 @@ export function createPromptBuilder({
     const tasksSection = openTasks.length
       ? `# Open tasks\n${openTasks
           .map((task) => {
-            const detail = [task.summary, task.notes].filter((part) => part?.trim()).join(" — ");
+            const detail = oneLine(
+              [task.summary, task.notes].filter((part) => part?.trim()).join(" — "),
+              240,
+            );
             const followUp = task.followUpAt ? `, followUpAt ${task.followUpAt}` : "";
-            return `- [${task.status}] \`${task.id}\` ${task.title} (revision ${task.revision}${followUp})${detail ? `: ${detail.slice(0, 240)}` : ""}`;
+            return `- [${task.status}] \`${task.id}\` ${oneLine(task.title)} (revision ${task.revision}${followUp})${detail ? `: ${detail}` : ""}`;
           })
           .join("\n")}`
       : "";

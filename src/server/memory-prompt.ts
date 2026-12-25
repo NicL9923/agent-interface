@@ -18,8 +18,9 @@ export interface PromptSkill {
 export const entryLine = (entry: Pick<PromptMemoryEntry, "key" | "content">) =>
   `- [${entry.key}] ${asOneEntry(entry.content.trim())}`;
 
-export const oneLine = (text: string, max: number) => {
-  const flat = text.replace(/\s+/g, " ").trim();
+/** Saved text as part of one prompt line, so nothing in it can start a line of its own. */
+export const oneLine = (text: string, max = Number.POSITIVE_INFINITY) => {
+  const flat = text.replace(/[\s\u0085]+/g, " ").trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
 
