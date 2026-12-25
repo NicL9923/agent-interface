@@ -502,7 +502,9 @@ struct IntegrationsView: View {
           if connection.setup.isEmpty { Task { await operate(connection, "connect") } } else { editing = connection }
         } label: {
           Text(connectTitle)
-            .frame(minWidth: 44, minHeight: 44, alignment: connection.recommendsConnect ? .center : .leading)
+            // The prominent style's own padding brings a 30-point label to 44.
+            .frame(minWidth: 44, minHeight: connection.recommendsConnect ? 30 : 44,
+              alignment: connection.recommendsConnect ? .center : .leading)
             .contentShape(Rectangle())
         }.disabled(model.busy || !canManage || (!connection.id.hasPrefix("key:") && !canWrite(connection.scope)) || flow?.status == "pending")
           .accessibilityIdentifier("integration.connect.\(connection.id)")

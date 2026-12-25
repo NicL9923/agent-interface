@@ -58,12 +58,11 @@ import XCTest
     let server = FakeServer { _ in .init(body: self.wholeBody) }
     let store = store(server)
     defer { FakeExchange.remove(host: server.origin.host!) }
-    for row in [Message.liveRowPrefix + "call-1"] {
-      let opened = try await store.openToolCall(preview, messageId: row)?.get()
-      XCTAssertNil(opened?.compacted)
-      XCTAssertEqual(store.shownToolCall(preview, messageId: row), preview)
-    }
-    XCTAssertEqual(reads(server), Array(repeating: "/api/bots/ranch/tool-calls/call-1?", count: 2), "No message to name")
+    let row = Message.liveRowPrefix + "call-1"
+    let opened = try await store.openToolCall(preview, messageId: row)?.get()
+    XCTAssertNil(opened?.compacted)
+    XCTAssertEqual(store.shownToolCall(preview, messageId: row), preview)
+    XCTAssertEqual(reads(server), ["/api/bots/ranch/tool-calls/call-1?"], "No message to name")
   }
 
   func testTwoViewsOpeningTogetherShareOneRead() async throws {
