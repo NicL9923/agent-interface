@@ -13,12 +13,12 @@ import {
   validateDisplayFilename,
 } from "../../shared/uploads.js";
 import type { FileSigner } from "../file-signer.js";
-import type {
-  McpBotContext,
-  McpToolDefinition,
-  McpToolProvider,
-  McpToolResult,
-} from "./wildbots-mcp.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+} from "./tool-types.js";
 
 const MAX_INLINE_CONTENT_CHARS = 48_000;
 const MAX_REDACT_TEXT_BYTES = 4 * 1024 * 1024;
@@ -138,13 +138,6 @@ async function ensureArtifactBotDir(outputDir: string, botId: string): Promise<s
   if (!(await lstat(destination)).isDirectory())
     throw new Error("Invalid artifact output directory.");
   return realpath(destination);
-}
-
-function textResult(value: Record<string, unknown>): McpToolResult {
-  return {
-    content: [{ type: "text", text: JSON.stringify(value) }],
-    structuredContent: value,
-  };
 }
 
 export function createArtifactMcpTools({
@@ -405,7 +398,7 @@ export function createArtifactMcpTools({
         const file = await trackPreparation(ctx.botId, () =>
           stageFromWorkspacePath(ctx, rawPath, args.name, args.mime, signal),
         );
-        return textResult({ file });
+        return jsonResult({ file });
       }
       if (typeof args.content !== "string") {
         throw new InvalidInput("Provide UTF-8 text for 'content'.");
@@ -417,7 +410,7 @@ export function createArtifactMcpTools({
       const file = await trackPreparation(ctx.botId, () =>
         stageFromContent(ctx, rawContent, args.name, args.mime, signal),
       );
-      return textResult({ file });
+      return jsonResult({ file });
     },
   };
 }

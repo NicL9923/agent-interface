@@ -27,7 +27,7 @@ import type {
   ComputerBackend,
   ComputerHandoffOutcome,
 } from "../mcp/computer-tools.js";
-import type { McpToolContext } from "../mcp/mac-tools.js";
+import type { McpBotContext } from "../mcp/tool-types.js";
 import {
   assertHostResolvesSafely,
   isBlockedOrPrivateHost,
@@ -952,7 +952,7 @@ export function createNativeComputerService(
   }
 
   const backend: ComputerBackend = {
-    async execute(action: ComputerAction, ctx: McpToolContext, signal: AbortSignal) {
+    async execute(action: ComputerAction, ctx: McpBotContext, signal: AbortSignal) {
       if (!config || !configured || !cdp)
         throw new Error("The household computer is not configured on this host.");
       if (action.name === "computer_status") {

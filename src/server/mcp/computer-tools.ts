@@ -1,13 +1,13 @@
 import { z } from "zod";
+import { screenshotResult, toolFailure } from "./mac-tools.js";
+import { mcpInputSchema } from "./schema.js";
 import {
-  screenshotResult,
-  toolFailure,
-  toolResult,
-  type McpToolContext,
+  jsonResult,
+  type McpBotContext,
   type McpToolDefinition,
   type McpToolProvider,
-} from "./mac-tools.js";
-import { mcpInputSchema } from "./schema.js";
+  type McpToolResult,
+} from "./tool-types.js";
 
 export class ComputerLeaseError extends Error {
   constructor(
@@ -176,7 +176,7 @@ export interface ComputerBackend {
    */
   execute(
     action: ComputerAction,
-    ctx: McpToolContext,
+    ctx: McpBotContext,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>>;
 }
@@ -190,7 +190,7 @@ export type ComputerHandoffOutcome =
   | "computer_unavailable"
   | "user_replied_in_chat";
 export type ComputerHandoffRequest = (
-  ctx: McpToolContext,
+  ctx: McpBotContext,
   card: { reason: string; whatToDo: string },
   signal: AbortSignal,
 ) => Promise<ComputerHandoffOutcome>;
@@ -250,16 +250,21 @@ export function createComputerMcpTools({
 }: {
   backend: ComputerBackend;
   /** Throws when the assistant's session is no longer valid. Checked after waiting for a turn. */
-  assertSession?: (ctx: McpToolContext) => void;
+  assertSession?: (ctx: McpBotContext) => void;
   lock?: ComputerLeaseLock;
   /** True when this session may watch the computer but not click, type or open a page. */
-  lookOnly?: (ctx: McpToolContext) => boolean;
+  lookOnly?: (ctx: McpBotContext) => boolean;
   /** Check that a person can see the card. Settle only when they no longer hold control. */
   onHandoffRequest?: ComputerHandoffRequest;
-}): McpToolProvider {
+}) {
   return {
-    listTools: () => (onHandoffRequest ? configuredDefinitions : definitions),
-    async callTool(ctx, name, args, signal) {
+    listTools: (_ctx?: McpBotContext) => (onHandoffRequest ? configuredDefinitions : definitions),
+    async callTool(
+      ctx: McpBotContext,
+      name: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ): Promise<McpToolResult> {
       try {
         if (name === handoffName) {
           if (!onHandoffRequest)
@@ -280,7 +285,7 @@ export function createComputerMcpTools({
             );
           }, signal);
           return outcome === "handed_back"
-            ? toolResult({
+            ? jsonResult({
                 success: true,
                 status: outcome,
                 next: "Take a fresh screenshot or page snapshot, then check whether the step is done.",
@@ -306,7 +311,7 @@ export function createComputerMcpTools({
         }, signal);
         return name === "computer_screenshot"
           ? screenshotResult(value)
-          : toolResult({ ok: true, value });
+          : jsonResult({ ok: true, value });
       } catch (error) {
         if (signal?.aborted) return toolFailure("cancelled", "The computer action was cancelled.");
         if (error instanceof ComputerLeaseError) return toolFailure(error.code, error.message);
@@ -316,5 +321,5 @@ export function createComputerMcpTools({
         );
       }
     },
-  };
+  } satisfies McpToolProvider;
 }

@@ -4,12 +4,13 @@ import { householdMembers, localTime, memberTimezone, wireReminder } from "../re
 import type { HouseholdConfig } from "../config.js";
 import type { ReminderRecord } from "../store-reminders.js";
 import type { Store } from "../store.js";
-import type {
-  McpBotContext,
-  McpToolDefinition,
-  McpToolProvider,
-  McpToolResult,
-} from "./wildbots-mcp.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+  type McpToolResult,
+} from "./tool-types.js";
 
 const definitions: readonly McpToolDefinition[] = [
   {
@@ -65,10 +66,6 @@ const definitions: readonly McpToolDefinition[] = [
     },
   },
 ];
-
-function textResult(value: Record<string, unknown>): McpToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
-}
 
 /** The member a name refers to: their ID, full name, or a first name only one member has. */
 function memberNamed(name: string, members: ReminderPerson[]) {
@@ -132,7 +129,7 @@ export function createReminderMcpTools({
           .open(userId)
           // A shared chat is read by others, so it lists only what was set in it.
           .filter((record) => !ctx.shared || record.botId === ctx.botId);
-        return textResult({ now: now(), reminders: open.map(shown) });
+        return jsonResult({ now: now(), reminders: open.map(shown) });
       }
       if (name === "reminder_create") {
         if (typeof args.text !== "string" || typeof args.at !== "string")
@@ -158,7 +155,7 @@ export function createReminderMcpTools({
           text: store.secrets.redactForBot(ctx.botId, args.text),
           at: args.at,
         });
-        return textResult({ now: now(), reminder: shown(record) });
+        return jsonResult({ now: now(), reminder: shown(record) });
       }
       if (name === "reminder_cancel") {
         const asking = person(ctx);
@@ -167,7 +164,7 @@ export function createReminderMcpTools({
           throw new InvalidInput("Provide the reminderId from reminder_list.");
         const found = store.reminders.forMember(asking, args.reminderId);
         if (ctx.shared && found.botId !== ctx.botId) throw new NotFound("Reminder not found.");
-        return textResult({ reminder: shown(store.reminders.cancel(asking, found.id)) });
+        return jsonResult({ reminder: shown(store.reminders.cancel(asking, found.id)) });
       }
       throw new NotFound("Unknown tool.");
     },

@@ -3,52 +3,18 @@ import { z } from "zod";
 import type { MacBroker } from "../mac-link.js";
 import type { Store } from "../store.js";
 import { mcpInputSchema } from "./schema.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+  type McpToolResult,
+} from "./tool-types.js";
 
-/** Identity supplied by the MCP session, never by tool arguments. */
-export interface McpToolContext {
-  botId: string;
-  ownerId?: string;
-  shared: boolean;
-  /** WildBots conversation that issued the tool call, when one is available. */
-  sessionKey?: string;
-  /** False only for an attended WildBots chat. Omitted means unattended. */
-  scheduled?: boolean;
-  /** Whether the session may fill saved logins and change things. Omitted means it may not. */
-  mayAct?: boolean;
-}
-
-export interface McpToolDefinition {
-  name: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
-}
-
-export interface McpToolResult {
-  content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
-  structuredContent?: Record<string, unknown>;
-  isError?: boolean;
-}
-
-export interface McpToolProvider {
-  listTools(ctx: McpToolContext): readonly McpToolDefinition[];
-  callTool(
-    ctx: McpToolContext,
-    name: string,
-    args: unknown,
-    signal?: AbortSignal,
-  ): Promise<McpToolResult>;
-}
-
-export function toolResult(value: Record<string, unknown>, isError = false): McpToolResult {
-  return {
-    content: [{ type: "text", text: JSON.stringify(value) }],
-    structuredContent: value,
-    ...(isError ? { isError } : {}),
-  };
-}
+export type { McpBotContext as McpToolContext, McpToolResult };
 
 export function toolFailure(code: string, message: string): McpToolResult {
-  return toolResult({ ok: false, error: { code, message } }, true);
+  return jsonResult({ ok: false, error: { code, message } }, { isError: true });
 }
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -69,7 +35,7 @@ export function screenshotResult(value: unknown): McpToolResult {
     png.toString("base64") !== pngBase64
   )
     return toolFailure("failed", "The computer did not return a valid PNG.");
-  const result = toolResult({ ok: true, value: size });
+  const result = jsonResult({ ok: true, value: size });
   result.content.push({ type: "image", mimeType: "image/png", data: pngBase64 });
   return result;
 }
@@ -172,22 +138,21 @@ const permissionDenied = () =>
   );
 const macNotFound = () => toolFailure("mac_not_found", "Mac not found");
 
-export function createMacMcpTools({
-  store,
-  relay,
-}: {
-  store: MacStore;
-  relay: MacLinkRelay;
-}): McpToolProvider {
-  const personalOwner = (ctx: McpToolContext) => {
+export function createMacMcpTools({ store, relay }: { store: MacStore; relay: MacLinkRelay }) {
+  const personalOwner = (ctx: McpBotContext) => {
     if (ctx.shared !== false || !ctx.ownerId) return undefined;
     const current = store.presentations.presentation(ctx.botId);
     return current.shared === false && current.ownerId === ctx.ownerId ? ctx.ownerId : undefined;
   };
 
   return {
-    listTools: (ctx) => (personalOwner(ctx) ? definitions : []),
-    async callTool(ctx, name, args, signal) {
+    listTools: (ctx: McpBotContext) => (personalOwner(ctx) ? definitions : []),
+    async callTool(
+      ctx: McpBotContext,
+      name: string,
+      args: Record<string, unknown>,
+      signal?: AbortSignal,
+    ): Promise<McpToolResult> {
       const ownerId = personalOwner(ctx);
       if (!ownerId) return permissionDenied();
       const tool = macTools.get(name);
@@ -251,7 +216,7 @@ export function createMacMcpTools({
       if (!outcome.ok && target && ["choose_mac", "no_mac"].includes(outcome.error.code))
         return macNotFound();
       if (outcome.ok && action === "screenshot") return screenshotResult(outcome.value);
-      return toolResult(outcome, !outcome.ok);
+      return jsonResult(outcome, { isError: !outcome.ok });
     },
-  };
+  } satisfies McpToolProvider;
 }

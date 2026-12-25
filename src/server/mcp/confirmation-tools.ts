@@ -4,26 +4,18 @@ import { CONFIRMATION_KINDS, CONFIRMATION_LIMITS } from "../../shared/confirmati
 import type { MessageOrigin } from "../../shared/types.js";
 import type { ConfirmationRepository } from "../store-confirmations.js";
 import { mcpInputSchema } from "./schema.js";
-import type {
-  McpBotContext,
-  McpToolDefinition,
-  McpToolProvider,
-  McpToolResult,
-} from "./wildbots-mcp.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+  type McpToolResult,
+} from "./tool-types.js";
 
 export type TurnOrigin = (
   botId: string,
   sessionKey: string | undefined,
 ) => MessageOrigin | undefined;
-
-function textResult(value: unknown): McpToolResult {
-  return {
-    content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
-    ...(typeof value === "object" && value !== null && !Array.isArray(value)
-      ? { structuredContent: value as Record<string, unknown> }
-      : {}),
-  };
-}
 
 /**
  * A personal assistant may put words in front of the whole household only when its owner, present
@@ -200,7 +192,7 @@ export function createConfirmationMcpTools(
         origin: options.turnOrigin(ctx.botId, ctx.sessionKey),
       });
       const settled = await confirmations.waitForDecision(created.id, signal, options.timeoutMs);
-      return textResult({
+      return jsonResult({
         id: settled.id,
         status: settled.status,
         ...(settled.decidedBy ? { decidedBy: settled.decidedBy } : {}),

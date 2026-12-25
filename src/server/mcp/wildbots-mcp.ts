@@ -7,45 +7,18 @@ import type { FileRef } from "../../shared/types.js";
 import { visible } from "../bot-access.js";
 import { assertBotHandoffAllowed } from "../credential-policy.js";
 import type { HarnessMcpServerSpec } from "../harness/driver.js";
-import type { SecretBotContext, SecretRepository } from "../store-secrets.js";
+import type { SecretRepository } from "../store-secrets.js";
 import type { Store } from "../store.js";
 import { generateImageTool, type ImageGenerationOptions } from "./image-gen.js";
+import {
+  jsonResult,
+  type McpBotContext,
+  type McpToolDefinition,
+  type McpToolProvider,
+  type McpToolResult,
+} from "./tool-types.js";
 
-export type McpBotContext = Readonly<
-  SecretBotContext & {
-    allowedTools?: readonly string[];
-    /** The application-owned chat session, when the tool is called from a chat. */
-    sessionKey?: string;
-    /** Set by the application when opening a session for a scheduled run. */
-    scheduled?: boolean;
-    /** Whether the session may fill saved logins and change things. Absent means it may not. */
-    mayAct?: boolean;
-    /** Whether only the assistant's owner reads what the session writes. Absent means not. */
-    ownerOnly?: boolean;
-  }
->;
-export type McpToolDefinition = {
-  name: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
-};
-export type McpToolResult = {
-  content: readonly (
-    | { type: "text"; text: string }
-    | { type: "image"; data: string; mimeType: string }
-  )[];
-  structuredContent?: Record<string, unknown>;
-  isError?: boolean;
-};
-export interface McpToolProvider {
-  listTools(ctx: McpBotContext): readonly McpToolDefinition[];
-  callTool(
-    ctx: McpBotContext,
-    name: string,
-    args: Record<string, unknown>,
-    signal: AbortSignal,
-  ): McpToolResult | Promise<McpToolResult>;
-}
+export type { McpBotContext, McpToolDefinition, McpToolProvider, McpToolResult };
 
 export type SecretInputRequest = {
   id: string;
@@ -125,13 +98,6 @@ function textArg(args: Args, name: string, maxLength: number): string {
   if (typeof value !== "string" || !value.trim() || value.length > maxLength)
     throw new InvalidInput(`Provide ${name} as text of 1 to ${maxLength} characters.`);
   return value;
-}
-
-function textResult(value: unknown): McpToolResult {
-  return {
-    content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value) }],
-    ...(object(value) && { structuredContent: value }),
-  };
 }
 
 /** Throws when the bot a session was opened for was archived, privatized, shared or re-owned since. */
@@ -556,21 +522,21 @@ export async function createWildbotsMcpServer(options: WildbotsMcpOptions) {
       options.onToolDispatch?.(context);
       const result = tool.provider
         ? await tool.provider.callTool(context, params.name, args, signal)
-        : textResult(await builtIns.get(params.name)!.call(context, args, signal));
+        : jsonResult(await builtIns.get(params.name)!.call(context, args, signal));
       signal.throwIfAborted();
       assertSession(context);
       session.touch();
       replyTool(result);
     } catch (error) {
       if (!signal.aborted)
-        replyTool({
-          ...textResult(
+        replyTool(
+          jsonResult(
             error instanceof RuntimeRefusal
               ? secrets.redactForBot(context.botId, error.message)
               : "The tool could not complete the request.",
+            { isError: true },
           ),
-          isError: true,
-        });
+        );
     } finally {
       clearSse();
       res.off("close", onClose);

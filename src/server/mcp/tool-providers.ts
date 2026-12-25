@@ -13,7 +13,7 @@ import { createReminderMcpTools } from "./reminder-tools.js";
 import { createTaskMcpTools } from "./task-tools.js";
 import { createTranscriptMcpTools } from "./transcript-tools.js";
 import { createVaultMcpTools } from "./vault-tools.js";
-import type { McpToolProvider } from "./wildbots-mcp.js";
+import type { McpToolProvider } from "./tool-types.js";
 
 /** The memory and skill tools, as the WildBots MCP server's provider for the calling session's bot. */
 export function memoryToolProvider(

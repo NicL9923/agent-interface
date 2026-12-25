@@ -6,7 +6,7 @@ import { NotFound } from "../../shared/errors.js";
 import type { GoogleService } from "../../shared/google.js";
 import type { GoogleConnections } from "../google/connections.js";
 import { GOOGLE_SERVICE_SPECS } from "../google/services.js";
-import type { McpBotContext, McpToolProvider, McpToolResult } from "./wildbots-mcp.js";
+import type { McpBotContext, McpToolProvider, McpToolResult } from "./tool-types.js";
 
 const MAX_RESULT_CHARS = 60_000;
 export const UNTRUSTED_OPEN = "<untrusted_google_data>";
