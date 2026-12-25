@@ -83,12 +83,17 @@ beforeEach(() => {
         canSend: true,
         rooms: [{ room_id: "room", name: "Supper planning", members: [] }],
       }) as never;
-    if (path === "/groups/room")
-      return Promise.resolve({
-        room: { room_id: "room", name: "Supper planning", members: [], latest_seq: 0 },
-      }) as never;
     if (path.startsWith("/groups/room/log?"))
-      return Promise.resolve({ events: [], cursor: 0, latest_seq: 0, has_more: false }) as never;
+      return Promise.resolve({
+        state: {
+          room: { room_id: "room", name: "Supper planning", members: [], latest_seq: 0 },
+          driver_status: { working: false, blocked: false, pending_actions: [] },
+        },
+        events: [],
+        cursor: 0,
+        latest_seq: 0,
+        has_more: false,
+      }) as never;
     return unconfiguredClientApi(init?.method ?? "GET", path);
   });
   ({ container, root } = mountRoot());
