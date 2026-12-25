@@ -295,6 +295,8 @@ export async function installIntegrationsRoutes(
     })) as IntegrationFlow;
     reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
     if (result?.status === "pending" && result.url) return reply.redirect(result.url);
+    if (result?.status === "approved" || result?.status === "error")
+      reply.clearCookie(INTEGRATION_FLOW_COOKIE.name, { path: INTEGRATION_FLOW_COOKIE.path });
     return reply
       .header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
       .type("text/html")

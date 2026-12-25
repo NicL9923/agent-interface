@@ -104,7 +104,17 @@ async function setup(metadata: Record<string, unknown> = {}) {
       integrationRequest: (input) => integrations.handle(input),
       close: async () => {},
     }),
-    { store, background: false },
+    {
+      store,
+      background: false,
+      verifyGoogle: async (id) => ({
+        sub: id,
+        email: `${id}@example.invalid`,
+        email_verified: true,
+        name: id,
+        iat: Math.floor(Date.now() / 1000),
+      }),
+    },
   );
   apps.push(app);
   const web = signIn(store, origin, "admin");
@@ -182,6 +192,39 @@ it("leaves a sign-in pending when another browser returns, so a signed-in person
   expect(s.exchanged).toEqual(["fixture-code"]);
 });
 
+it.each([
+  { name: "sign-out", url: "/api/auth/logout", payload: undefined },
+  { name: "another sign-in", url: "/api/auth/google", payload: { credential: "other" } },
+])("drops a browser's unfinished sign-in at $name", async ({ url, payload }) => {
+  const s = await setup();
+  const { cookie } = await s.start(s.web);
+  const response = await s.app.inject({
+    method: "POST",
+    url,
+    headers: payload ? { origin } : s.web,
+    payload,
+  });
+  expect(response.statusCode).toBe(200);
+  expect(response.cookies).toContainEqual(
+    expect.objectContaining({ name: cookie!.name, path: cookie!.path, value: "" }),
+  );
+});
+
+it("keeps a browser's sign-in key until an answer settles that sign-in", async () => {
+  const s = await setup();
+  const mine = await s.start(s.web);
+  const other = await s.start(s.other, { name: "elsewhere" });
+  const visit = async (returned: string) =>
+    (
+      await s.app.inject({
+        url: returned,
+        cookies: { [mine.cookie!.name]: mine.cookie!.value },
+      })
+    ).cookies.map(({ name, value }) => ({ name, value }));
+  expect(await visit(other.returned)).toEqual([]);
+  expect(await visit(mine.returned)).toEqual([{ name: mine.cookie!.name, value: "" }]);
+});
+
 it("returns the app's sign-in to the app, which finishes it under its own session", async () => {
   const s = await setup();
   const { flow, cookie, returned } = await s.start(s.native, { appReturn: true });
@@ -224,4 +267,12 @@ it.each([
   await s.app.inject({ url: returned + suffix, cookies: { [cookie!.name]: cookie!.value } });
   expect(await s.status(flow)).toBe(expected);
   expect(s.exchanged).toEqual(expected === "approved" ? ["fixture-code"] : []);
+});
+
+it("refuses a pasted answer that names two providers", async () => {
+  const s = await setup();
+  const { flow, returned } = await s.start(s.web);
+  const address = `${origin}${returned}&iss=${encodeURIComponent(provider)}&iss=https%3A%2F%2Fother.example.test`;
+  expect(await s.paste(flow, address, s.web)).toBe("error");
+  expect(s.exchanged).toEqual([]);
 });

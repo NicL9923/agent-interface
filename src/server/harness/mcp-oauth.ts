@@ -649,11 +649,11 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     }
 
     // RFC 9207: the code may only go to the provider that issued it.
-    const answeredBy = callbackUrl.searchParams.get("iss");
+    const answeredBy = callbackUrl.searchParams.getAll("iss");
     if (
-      answeredBy === null
-        ? flow.answersNameIssuer
-        : answeredBy.replace(/\/+$/, "") !== flow.oauth.issuer
+      answeredBy.length
+        ? answeredBy.some((issuer) => issuer.replace(/\/+$/, "") !== flow.oauth.issuer)
+        : flow.answersNameIssuer
     ) {
       flow.status = "error";
       flow.settledKind = "instructions";
