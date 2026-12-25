@@ -1,4 +1,4 @@
-#!/usr/bin/env tsx
+#!/usr/bin/env node
 /** Deploy WildBots to a Linux host with atomic release swap and automatic rollback. */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -320,12 +320,17 @@ if [ -n "$PREV" ] && [ -f "$ROOT/shared/app.env" ]; then
       echo "Warning: the restart will interrupt $RUNNING reply or routine run(s) in progress." >&2
       break
     fi
-    if [ "$SECONDS" -ge "$WAIT_UNTIL" ]; then
+    REMAINING=$((WAIT_UNTIL - SECONDS))
+    if [ "$REMAINING" -le 0 ]; then
       echo "Still $RUNNING reply or routine run(s) in progress after \${WAIT}s; nothing was changed." >&2
       exit 1
     fi
     echo "Waiting for $RUNNING reply or routine run(s) to finish..."
-    sleep 5
+    if [ "$REMAINING" -gt 5 ]; then
+      sleep 5
+    else
+      sleep "$REMAINING"
+    fi
   done
 fi
 
