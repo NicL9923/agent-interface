@@ -1114,8 +1114,8 @@ describe("WildBots MCP callbacks", () => {
     expect(
       (await call(sharedSession, "message_bot", { botId: "target", message: "hello" })).result,
     ).toMatchObject({ isError: true, content: [{ type: "text", text: "Assistant not found." }] });
-    expect(() => assertBotHandoffAllowed(bobTarget, bobCredential, "alice")).not.toThrow();
-    expect(() => assertBotHandoffAllowed(bobTarget, undefined, "bob")).toThrow(
+    expect(() => assertBotHandoffAllowed(bobTarget, bobCredential)).not.toThrow();
+    expect(() => assertBotHandoffAllowed(bobTarget, undefined)).toThrow(
       "This assistant's credential is unavailable.",
     );
     expect(sent).toEqual([{ targetBotId: "target", message: "hello [REDACTED]" }]);

@@ -19,11 +19,9 @@ import {
   GroupCoordinator,
   withRoomNotes,
   type GroupContinuation,
-  type NativeGroupMessage,
-  type GroupOpening,
   type GroupTurnInput,
-  type NativeGroupRoom,
 } from "../group-coordinator.js";
+import type { GroupOpening, NativeGroupMessage, NativeGroupRoom } from "../store-groups.js";
 import type { Store } from "../store.js";
 
 const LOG_PAGE_LIMIT = 200;

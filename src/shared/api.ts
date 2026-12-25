@@ -47,7 +47,7 @@ import type {
   ListsResponse,
 } from "./lists.js";
 import type { LinkedMacs } from "./mac.js";
-import type { ReplyCardState } from "./reply-cards.js";
+import type { ReplyCardState, ReplyCardStateSave } from "./reply-cards.js";
 import { MERGE_PATCH } from "./merge-patch.js";
 import type { Routine } from "./types.js";
 import type { routinePresets } from "./routine-presets.js";
@@ -337,7 +337,7 @@ export interface ApiRoutes {
   "GET /bots/:botId/routine-runs": { query: { since?: string }; response: RoutineRunPage };
   "GET /bots/:id/messages/:messageId/cards/:cardId/state": { response: ReplyCardState };
   "PUT /bots/:id/messages/:messageId/cards/:cardId/state": {
-    body: ReplyCardState;
+    body: ReplyCardStateSave;
     response: ReplyCardState;
   };
   "GET /bootstrap": { query: { roster?: "lean" }; response: Bootstrap };

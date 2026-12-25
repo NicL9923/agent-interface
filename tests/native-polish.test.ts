@@ -252,7 +252,6 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
           allowedHarnesses: ["antigravity"],
           envVar: "GEMINI_API_KEY",
         },
-        { kind: "configure" },
       ),
     ).not.toThrow();
     expect(() =>
@@ -264,7 +263,6 @@ describe("native runtime polish: skills single source of truth, MCP OAuth callba
           osUser: "wildbots-shared",
           allowedHarnesses: ["antigravity"],
         },
-        { kind: "configure" },
       ),
     ).not.toThrow();
 

@@ -1,6 +1,6 @@
 import { routeUrl } from "../shared/api";
 import { questionSummary } from "../shared/questions";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { pollWhileVisible, request } from "../client-api";
 import { useAction } from "../app/use-action";
 import { useResource } from "../app/use-resource";
@@ -1013,21 +1013,32 @@ export function TodayPanel({
     void reload();
   }
 
+  const pendingTaskRequest = useRef<{ key: string; requestId: string } | null>(null);
+
   async function submitNewTask(event: React.FormEvent) {
     event.preventDefault();
     const target = assigned?.id;
-    if (!target || !taskTitle.trim() || creatingTask) return;
+    const title = taskTitle.trim();
+    const notes = taskNotes.trim();
+    if (!target || !title || creatingTask) return;
+    const key = JSON.stringify([target, title, notes]);
+    if (pendingTaskRequest.current?.key !== key) {
+      pendingTaskRequest.current = { key, requestId: crypto.randomUUID() };
+    }
+    const { requestId } = pendingTaskRequest.current;
     setCreatingTask(true);
     setTriageError("");
     try {
       await request("POST /tasks", {
         body: {
+          requestId,
           botId: target,
-          title: taskTitle.trim(),
-          ...(taskNotes.trim() ? { notes: taskNotes.trim() } : {}),
+          title,
+          ...(notes ? { notes } : {}),
           notify: true,
         },
       });
+      pendingTaskRequest.current = null;
       setTaskTitle("");
       setTaskNotes("");
       setAddingTask(false);

@@ -522,6 +522,13 @@ const additions = `
     completed_by TEXT
   );
   CREATE INDEX IF NOT EXISTS native_tasks_bot_status ON native_tasks(bot_id,status,updated_at);
+  CREATE TABLE IF NOT EXISTS native_task_requests(
+    user_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id,request_id)
+  );
   -- END native_tasks
   -- BEGIN action_confirmations
   CREATE TABLE IF NOT EXISTS action_confirmations(
@@ -550,6 +557,15 @@ const additions = `
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS bot_channels_owner_parent ON bot_channels(owner_id,parent_bot_id,created_at);
+  CREATE TABLE IF NOT EXISTS bot_channel_requests(
+    user_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    parent_bot_id TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(user_id,request_id)
+  );
   -- END bot_channels
   -- BEGIN morning_briefs_and_shared_memory
   CREATE TABLE IF NOT EXISTS morning_brief_jobs(

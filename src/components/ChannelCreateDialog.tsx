@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import type { Bot } from "../shared/types";
 import { Icon } from "./Icon";
@@ -23,20 +23,29 @@ export function ChannelCreateDialog({
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const pendingRequest = useRef<{ key: string; requestId: string } | null>(null);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     const cleaned = topic.trim().replace(/^#+/, "").trim();
+    const trimmedDescription = description.trim();
     if (!cleaned || busy) return;
+    const key = JSON.stringify([cleaned, trimmedDescription]);
+    if (pendingRequest.current?.key !== key) {
+      pendingRequest.current = { key, requestId: crypto.randomUUID() };
+    }
+    const { requestId } = pendingRequest.current;
     setBusy(true);
     setError("");
     try {
       const result = await request("POST /channels", {
         body: {
+          requestId,
           topic: cleaned,
-          ...(description.trim() ? { description: description.trim() } : {}),
+          ...(trimmedDescription ? { description: trimmedDescription } : {}),
         },
       });
+      pendingRequest.current = null;
       onCreated(result.bot.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create topic channel.");

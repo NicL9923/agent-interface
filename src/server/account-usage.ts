@@ -153,28 +153,18 @@ export async function installAccountUsageRoutes(
   app: FastifyInstance,
   runtime: Runtime,
   store: Store,
-  nowOrOptions:
-    | (() => number)
-    | {
-        now?: () => number;
-        providerAccounts?: ProviderAccountsService;
-        /** Lets administrators see the shared assistants' sign-in. */
-        canManageHousehold?: (req: FastifyRequest) => boolean;
-        probeNativeUsage?: (
-          target: ProviderUsageAccountTarget,
-        ) => Promise<ProviderUsageProbeResult>;
-      } = () => Date.now(),
+  options: {
+    now?: () => number;
+    providerAccounts?: ProviderAccountsService;
+    /** Lets administrators see the shared assistants' sign-in. */
+    canManageHousehold?: (req: FastifyRequest) => boolean;
+    probeNativeUsage?: (target: ProviderUsageAccountTarget) => Promise<ProviderUsageProbeResult>;
+  } = {},
 ) {
-  const now =
-    typeof nowOrOptions === "function" ? nowOrOptions : (nowOrOptions.now ?? (() => Date.now()));
-  const providerAccounts =
-    typeof nowOrOptions === "function" ? undefined : nowOrOptions.providerAccounts;
-  const canManageHousehold =
-    typeof nowOrOptions === "function" ? undefined : nowOrOptions.canManageHousehold;
-  const probeNative =
-    typeof nowOrOptions === "function"
-      ? probeNativeAccountUsage
-      : (nowOrOptions.probeNativeUsage ?? probeNativeAccountUsage);
+  const now = options.now ?? (() => Date.now());
+  const providerAccounts = options.providerAccounts;
+  const canManageHousehold = options.canManageHousehold;
+  const probeNative = options.probeNativeUsage ?? probeNativeAccountUsage;
   // The last good read of each account outlives a restart, so Usage opens on it at once while the
   // provider is asked again. A failed read is never kept there: it would replace a good one.
   const snapshots = new Kept<AccountSnapshot>(now, {

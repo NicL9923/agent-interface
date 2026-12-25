@@ -69,9 +69,11 @@ async function flow(app: Awaited<ReturnType<typeof createApp>>["app"], purpose?:
   });
   const response = await app.inject(`/native/sign-in?${query}`);
   expect(response.statusCode).toBe(200);
+  const nonce = JSON.parse(/const settings = (\{.*?\});/.exec(response.body)![1]).nonce as string;
   return {
     state,
     codeVerifier,
+    nonce,
     cookie: `native_flow=${response.cookies[0].value}`,
     cookieValue: response.cookies[0].value,
     response,
@@ -179,7 +181,156 @@ it("uses single-use state and PKCE-bound native codes, hashed sessions, and reta
   expect((await app.inject({ url: "/api/bootstrap", headers })).statusCode).toBe(401);
 });
 
+it("keeps pending native sign-ins in the sealed cookie until a member completes, surviving a restart", async () => {
+  freezeNow();
+  const { app, store } = await setup();
+  const state = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(randomBytes(32)).digest("base64url");
+  const url = `/native/sign-in?state=${state}&code_challenge=${challenge}&code_challenge_method=S256`;
+  for (let i = 0; i < 1001; i++) {
+    const res = await app.inject(url);
+    expect(res.statusCode).toBe(200);
+  }
+  expect(
+    (store.db.prepare("SELECT count(*) AS count FROM native_flows").get() as { count: number })
+      .count,
+  ).toBe(0);
+  const started = await flow(app);
+  expect(started.response.cookies[0]).toMatchObject({
+    name: "native_flow",
+    httpOnly: true,
+    sameSite: "Strict",
+    path: "/",
+    maxAge: 300,
+  });
+
+  // Changed cookies are refused.
+  const [encodedPayload, encodedMac] = started.cookieValue.split(".");
+  expect(encodedPayload && encodedMac).toBeTruthy();
+  const flip = (text: string) => (text[0] === "A" ? "B" : "A") + text.slice(1);
+  for (const altered of [
+    `${flip(encodedPayload)}.${encodedMac}`,
+    `${encodedPayload}.${flip(encodedMac)}`,
+    `${encodedPayload}.${encodedMac.slice(0, -1)}`,
+    `${encodedPayload}.`,
+  ]) {
+    const bad = await app.inject({
+      method: "POST",
+      url: "/api/auth/native/complete",
+      headers: { origin, cookie: `native_flow=${altered}` },
+      payload: { member: "one" },
+    });
+    expect([bad.statusCode, bad.json().code]).toEqual([401, "session_expired"]);
+  }
+
+  // Completing a flow records it until expiry so a replay is refused.
+  const first = await app.inject({
+    method: "POST",
+    url: "/api/auth/native/complete",
+    headers: { origin, cookie: started.cookie },
+    payload: { member: "one" },
+  });
+  expect(first.statusCode).toBe(200);
+  expect(
+    (store.db.prepare("SELECT count(*) AS count FROM native_flows").get() as { count: number })
+      .count,
+  ).toBe(1);
+  const replay = await app.inject({
+    method: "POST",
+    url: "/api/auth/native/complete",
+    headers: { origin, cookie: started.cookie },
+    payload: { member: "one" },
+  });
+  expect([replay.statusCode, replay.json().code]).toEqual([401, "session_expired"]);
+
+  // An expired cookie is refused.
+  const expiring = await flow(app);
+  vi.advanceTimersByTime(300_001);
+  const expired = await app.inject({
+    method: "POST",
+    url: "/api/auth/native/complete",
+    headers: { origin, cookie: expiring.cookie },
+    payload: { member: "one" },
+  });
+  expect([expired.statusCode, expired.json().code]).toEqual([401, "session_expired"]);
+
+  // A pending row written by the previous release still completes once.
+  const legacyToken = randomBytes(32).toString("base64url");
+  const legacyState = randomBytes(32).toString("base64url");
+  const legacyVerifier = randomBytes(32).toString("base64url");
+  const legacyChallenge = createHash("sha256").update(legacyVerifier).digest("base64url");
+  store.db
+    .prepare("INSERT INTO native_flows VALUES(?,?,?,?,?)")
+    .run(
+      hash(legacyToken),
+      legacyState,
+      legacyChallenge,
+      randomBytes(32).toString("base64url"),
+      Date.now() + 300_000,
+    );
+  const legacyCompleted = await app.inject({
+    method: "POST",
+    url: "/api/auth/native/complete",
+    headers: { origin, cookie: `native_flow=${legacyToken}` },
+    payload: { member: "one" },
+  });
+  expect(legacyCompleted.statusCode).toBe(200);
+  const legacyCode = new URL(legacyCompleted.json().callback).searchParams.get("code")!;
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/auth/native/exchange",
+        payload: { code: legacyCode, state: legacyState, codeVerifier: legacyVerifier },
+      })
+    ).statusCode,
+  ).toBe(200);
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: "/api/auth/native/complete",
+        headers: { origin, cookie: `native_flow=${legacyToken}` },
+        payload: { member: "one" },
+      })
+    ).statusCode,
+  ).toBe(401);
+
+  // A pending sign-in still completes after a server restart using the same database.
+  const dir = mkdtempSync(join(tmpdir(), "native-flow-restart-"));
+  try {
+    const dbPath = join(dir, "app.sqlite");
+    const diskConfig = () => loadConfig({ LOCAL_DEV_AUTH: "true", APP_DATABASE: dbPath });
+    const beforeRestart = await createApp(diskConfig(), runtime, { background: false });
+    const pending = await flow(beforeRestart.app);
+    await beforeRestart.app.close();
+
+    const afterRestart = await createApp(diskConfig(), runtime, { background: false });
+    try {
+      const done = await afterRestart.app.inject({
+        method: "POST",
+        url: "/api/auth/native/complete",
+        headers: { origin, cookie: pending.cookie },
+        payload: { member: "one" },
+      });
+      expect(done.statusCode).toBe(200);
+      const doneAgain = await afterRestart.app.inject({
+        method: "POST",
+        url: "/api/auth/native/complete",
+        headers: { origin, cookie: pending.cookie },
+        payload: { member: "one" },
+      });
+      expect([doneAgain.statusCode, doneAgain.json().code]).toEqual([401, "session_expired"]);
+    } finally {
+      await afterRestart.app.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("requires bridge cookie and same-origin action, rejects arbitrary callbacks, and expires handoffs", async () => {
+  freezeNow();
   const { app, store } = await setup();
   const started = await flow(app);
   const options = {
@@ -203,7 +354,7 @@ it("requires bridge cookie and same-origin action, rejects arbitrary callbacks, 
       )
     ).statusCode,
   ).toBe(400);
-  store.db.prepare("UPDATE native_flows SET expires=0").run();
+  vi.advanceTimersByTime(300_001);
   expect(
     (await app.inject({ ...options, headers: { origin, cookie: started.cookie } })).statusCode,
   ).toBe(401);
@@ -247,7 +398,7 @@ it("verifies the Google flow nonce and rechecks the household on each native req
       payload: { credential: "verified-test-token" },
     });
   expect((await complete()).statusCode).toBe(401);
-  nonce = store.accounts.getNativeFlow(hash(started.cookieValue))!.nonce;
+  nonce = started.nonce;
   const completed = await complete();
   expect(completed.statusCode).toBe(200);
   const result = await app.inject({
@@ -294,17 +445,17 @@ it("records signing in to the app as confirming it's you, from Google's issue ti
     APP_DATABASE: ":memory:",
   });
   let identity: { iat?: number } = {};
+  let flowNonce = "";
   const { app, store } = await setup(config, async () => ({
     sub: "google-one",
     email: "one@example.test",
     email_verified: true,
-    nonce: store.accounts.getNativeFlow(hash(flowCookie))!.nonce,
+    nonce: flowNonce,
     ...identity,
   }));
-  let flowCookie = "";
   const signIn = async () => {
     const started = await flow(app);
-    flowCookie = started.cookieValue;
+    flowNonce = started.nonce;
     const completed = await app.inject({
       method: "POST",
       url: "/api/auth/native/complete",

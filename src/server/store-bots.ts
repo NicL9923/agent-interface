@@ -141,7 +141,7 @@ export class ManagedBotRepository {
       } else {
         const credential = this.getCredential(normalized.credentialId);
         if (!credential) throw new InvalidInput("Choose a credential that still exists.");
-        assertCredentialPolicy(normalized, credential, { kind: "configure" });
+        assertCredentialPolicy(normalized, credential);
       }
 
       // A routine's permission to act unattended was given for the people the assistant then
@@ -259,9 +259,7 @@ export class ManagedBotRepository {
         )
         .all(credential.id) as Pick<BotRow, "harness" | "ownerId" | "ownerOsUser" | "shared">[];
       for (const bot of liveBots)
-        assertCredentialPolicy({ ...bot, shared: bot.shared === 1 }, credential, {
-          kind: "configure",
-        });
+        assertCredentialPolicy({ ...bot, shared: bot.shared === 1 }, credential);
 
       const now = Date.now();
       const row = this.db

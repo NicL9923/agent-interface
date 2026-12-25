@@ -77,6 +77,9 @@ export interface ReplyCardState {
   checkedIds: string[];
   notes: Record<string, string>;
 }
+export interface ReplyCardStateSave extends ReplyCardState {
+  base?: ReplyCardState;
+}
 
 type Fields = Record<string, unknown>;
 const isFields = (value: unknown): value is Fields =>
@@ -427,6 +430,37 @@ export function validReplyCardState(card: ReplyCard, state: ReplyCardState): boo
         card.type === "itinerary" && ids.has(id) && typeof note === "string" && note.length <= 2000,
     )
   );
+}
+
+/**
+ * Applies only the checks, unchecks and note edits made between `base` and `next` onto `current`,
+ * so edits from another device on untouched items stay intact.
+ */
+export function mergeReplyCardState(
+  current: ReplyCardState,
+  base: ReplyCardState,
+  next: ReplyCardState,
+): ReplyCardState {
+  const baseChecked = new Set(base.checkedIds);
+  const nextChecked = new Set(next.checkedIds);
+  const checkedIds = current.checkedIds.filter(
+    (id) => !(baseChecked.has(id) && !nextChecked.has(id)),
+  );
+  const seen = new Set(checkedIds);
+  for (const id of next.checkedIds) {
+    if (!baseChecked.has(id) && !seen.has(id)) {
+      checkedIds.push(id);
+      seen.add(id);
+    }
+  }
+  const notes: Record<string, string> = { ...current.notes };
+  for (const key of new Set([...Object.keys(base.notes), ...Object.keys(next.notes)])) {
+    if (base.notes[key] === next.notes[key]) continue;
+    if (Object.hasOwn(next.notes, key) && next.notes[key] !== undefined)
+      notes[key] = next.notes[key];
+    else delete notes[key];
+  }
+  return { checkedIds, notes };
 }
 
 const calendarStamp = (value: string) =>

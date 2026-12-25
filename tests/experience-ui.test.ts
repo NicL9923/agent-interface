@@ -508,7 +508,7 @@ it("keeps failed checklist edits for retry and loads state for the signed-in acc
   await click("Retry saving");
   expect(write).toHaveBeenLastCalledWith(
     "/bots/ranch/messages/reply/cards/groceries/state",
-    { checkedIds: ["milk"], notes: {} },
+    { checkedIds: ["milk"], notes: {}, base: { checkedIds: [], notes: {} } },
     "PUT",
   );
   expect(container.textContent).toContain("1 / 1");
@@ -997,7 +997,7 @@ it("keeps saving through rapid checklist changes and retries the whole latest sn
   await act(async () => first.resolve({ checkedIds: ["milk"], notes: {} }));
   expect(write).toHaveBeenLastCalledWith(
     "/bots/ranch/messages/reply/cards/shopping/state",
-    both,
+    { ...both, base: { checkedIds: ["milk"], notes: {} } },
     "PUT",
   );
   expect([...boxes].every((box) => box.checked)).toBe(true);
@@ -1006,7 +1006,7 @@ it("keeps saving through rapid checklist changes and retries the whole latest sn
   expect(write).toHaveBeenCalledTimes(3);
   expect(write).toHaveBeenLastCalledWith(
     "/bots/ranch/messages/reply/cards/shopping/state",
-    both,
+    { ...both, base: { checkedIds: ["milk"], notes: {} } },
     "PUT",
   );
   expect(container.textContent).not.toContain("Retry saving");

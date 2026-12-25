@@ -9,12 +9,11 @@ import {
 } from "../src/server/direct-voice.js";
 import {
   GroupCoordinator,
-  NativeGroupRepository,
   parseMentions,
   type GroupRoomEvent,
   type GroupTurnInput,
-  type NativeGroupRoomInput,
 } from "../src/server/group-coordinator.js";
+import { NativeGroupRepository, type NativeGroupRoomInput } from "../src/server/store-groups.js";
 import { ManagedBotRepository } from "../src/server/store-bots.js";
 import { StoreDatabase } from "../src/server/store-database.js";
 import { Conflict, InvalidInput, NotFound } from "../src/shared/errors.js";

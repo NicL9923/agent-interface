@@ -30,7 +30,53 @@ struct ReplyCard: Decodable, Identifiable {
   var fields: [FormField]?
 }
 struct ReplyCardDocument: Decodable { var version: Int; var cards: [ReplyCard] }
-struct ReplyCardState: Codable, Equatable { var checkedIds: [String] = []; var notes: [String: String] = [:] }
+struct ReplyCardState: Codable, Equatable {
+  var checkedIds: [String] = []
+  var notes: [String: String] = [:]
+
+  /// Applies only the checks, unchecks and note edits made between `base` and `self` onto `current`.
+  func merged(onto current: ReplyCardState, from base: ReplyCardState) -> ReplyCardState {
+    let baseChecked = Set(base.checkedIds)
+    let nextChecked = Set(checkedIds)
+    var mergedChecked = current.checkedIds.filter { !(baseChecked.contains($0) && !nextChecked.contains($0)) }
+    var seen = Set(mergedChecked)
+    for id in checkedIds where !baseChecked.contains(id) && seen.insert(id).inserted {
+      mergedChecked.append(id)
+    }
+    var mergedNotes = current.notes
+    for key in Set(base.notes.keys).union(notes.keys) where base.notes[key] != notes[key] {
+      if let value = notes[key] { mergedNotes[key] = value }
+      else { mergedNotes.removeValue(forKey: key) }
+    }
+    return ReplyCardState(checkedIds: mergedChecked, notes: mergedNotes)
+  }
+}
+
+struct ReplyCardStateSave: Encodable, Equatable {
+  var checkedIds: [String]
+  var notes: [String: String]
+  var base: ReplyCardState?
+
+  init(_ state: ReplyCardState, base: ReplyCardState? = nil) {
+    checkedIds = state.checkedIds
+    notes = state.notes
+    self.base = base
+  }
+
+  /// Retries without `base` when an older strict server rejects the unknown field with 400.
+  @MainActor static func save(
+    _ state: ReplyCardState,
+    base: ReplyCardState?,
+    path: String,
+    api: APIClient
+  ) async throws -> ReplyCardState {
+    do {
+      return try await api.write(path, Self(state, base: base), method: "PUT")
+    } catch let failure as APIError where failure.status == 400 && failure.code == nil && base != nil {
+      return try await api.write(path, Self(state, base: nil), method: "PUT")
+    }
+  }
+}
 enum PendingCardKind: Equatable {
   case card
   case interactiveView
@@ -377,6 +423,7 @@ struct ReplyCardEdits {
   var error: String?
   var editing: String?
   private var writer: UUID?
+  private var inFlight: ReplyCardState?
 
   mutating func enqueue(_ value: ReplyCardState) -> UUID? {
     guard status != .loading else { return nil }
@@ -392,17 +439,26 @@ struct ReplyCardEdits {
   mutating func take(_ id: UUID, sameAccount: Bool) -> ReplyCardState? {
     guard writer == id else { return nil }
     guard sameAccount else { self = ReplyCardEdits(); return nil }
-    defer { pendingSave = nil }
-    return pendingSave
+    let next = pendingSave
+    pendingSave = nil
+    inFlight = next
+    return next
   }
 
   mutating func finish(_ id: UUID, _ result: Result<ReplyCardState, Error>?, sameAccount: Bool) {
     guard writer == id else { return }
     guard sameAccount else { self = ReplyCardEdits(); return }
+    let sent = inFlight
+    inFlight = nil
     switch result {
     case .success(let value)?:
       saved = value
-      guard pendingSave == nil else { return }
+      if let queued = pendingSave {
+        let rebased = sent.map { queued.merged(onto: value, from: $0) } ?? queued
+        pendingSave = rebased
+        draft = rebased
+        return
+      }
       draft = value
       editing = nil
       status = .ready
@@ -534,8 +590,9 @@ struct InteractiveReplyCard: View {
     let route = path
     Task {
       while let next = edits.take(id, sameAccount: store.scope == scope) {
+        let base = edits.saved
         let result = await store.attempt(current: { source?.isCurrent(store) ?? true }, { (context) -> ReplyCardState in
-          try await context.api.write(route, next, method: "PUT")
+          try await ReplyCardStateSave.save(next, base: base, path: route, api: context.api)
         })
         edits.finish(id, result, sameAccount: store.scope == scope)
       }

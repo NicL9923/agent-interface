@@ -76,6 +76,42 @@ final class ExperienceTests: XCTestCase {
     XCTAssertEqual(edits.saved, other)
   }
 
+  func testChecklistRebasesQueuedEditsOntoMergedServerState() throws {
+    var edits = ReplyCardEdits()
+    edits.status = .ready
+    let first = ReplyCardState(checkedIds: ["milk"])
+    let second = ReplyCardState(checkedIds: ["milk", "eggs"])
+    let merged = ReplyCardState(checkedIds: ["bread", "milk"])
+    let writer = try XCTUnwrap(edits.enqueue(first))
+    XCTAssertEqual(edits.take(writer, sameAccount: true), first)
+    XCTAssertNil(edits.enqueue(second))
+    edits.finish(writer, .success(merged), sameAccount: true)
+    XCTAssertEqual(edits.saved, merged)
+    XCTAssertEqual(edits.take(writer, sameAccount: true), ReplyCardState(checkedIds: ["bread", "milk", "eggs"]))
+  }
+
+  @MainActor func testCardStateSaveSendsBaseAndFallsBackOnOlderServer() async throws {
+    var calls = 0
+    let server = FakeServer { _ in
+      calls += 1
+      if calls == 1 { return .init(status: 400, body: #"{"error":"Invalid request"}"#) }
+      return .init(status: 200, body: #"{"checkedIds":["milk"],"notes":{}}"#)
+    }
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    let result = try await ReplyCardStateSave.save(
+      ReplyCardState(checkedIds: ["milk"]),
+      base: ReplyCardState(),
+      path: "/bots/ranch/messages/m1/cards/list/state",
+      api: server.api()
+    )
+    XCTAssertEqual(result, ReplyCardState(checkedIds: ["milk"]))
+    XCTAssertEqual(server.bodies.count, 2)
+    let first = try XCTUnwrap(JSONSerialization.jsonObject(with: server.bodies[0]) as? [String: Any])
+    let retry = try XCTUnwrap(JSONSerialization.jsonObject(with: server.bodies[1]) as? [String: Any])
+    XCTAssertNotNil(first["base"])
+    XCTAssertNil(retry["base"])
+  }
+
   /// The cases of tests/web-guards-ui.test.ts and tests/experience-ui.test.ts: what the drivers send is
   /// the questions joined, and Today names the request by what is asked.
   func testHomeSaysWhyAnAssistantStopped() throws {

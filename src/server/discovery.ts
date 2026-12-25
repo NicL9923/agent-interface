@@ -15,7 +15,13 @@ import {
 import type { Store } from "./store.js";
 import { assertScriptRoutineAllowed } from "./admin-gate.js";
 import type { Config } from "./config.js";
-import { notFound, redactAgents, Roster, routineById, visibleBots } from "./bot-access.js";
+import {
+  assistantNotFoundError,
+  redactAgents,
+  Roster,
+  routineById,
+  visibleBots,
+} from "./bot-access.js";
 import { httpError } from "./http-error.js";
 import { snippetPlain } from "../shared/plain-text.js";
 import { id } from "./schemas.js";
@@ -76,8 +82,7 @@ export async function installDiscoveryRoutes(
 ) {
   const visible = (userId: string) => visibleBots(runtime, store, userId);
   async function bot(userId: string, botId: string) {
-    if (!(await visible(userId)).some((row) => row.id === botId))
-      throw httpError(404, notFound.error, { code: notFound.code });
+    if (!(await visible(userId)).some((row) => row.id === botId)) throw assistantNotFoundError();
   }
   function experience() {
     if (!runtime.experienceRequest)
@@ -97,8 +102,7 @@ export async function installDiscoveryRoutes(
     const bots = (await visible(signedIn(req).id)).filter(
       (bot) => botId === undefined || bot.id === botId,
     );
-    if (botId !== undefined && !bots.length)
-      throw httpError(404, notFound.error, { code: notFound.code });
+    if (botId !== undefined && !bots.length) throw assistantNotFoundError();
     // Read before searching, so what this person may not read never matches.
     const redact = await redactAgents(store, roster, signedIn(req).id);
     const unavailable = new Set<string>();

@@ -1,4 +1,4 @@
-import { randomBytes, createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { allowedIdentity, loopback, type Config } from "./config.js";
@@ -16,15 +16,57 @@ export const NATIVE_SESSION_MS = 7 * 86400000;
 export const NATIVE_SIGN_IN_LIMIT_MS = 90 * 86400000;
 const state = z.string().regex(/^[A-Za-z0-9_-]{32,128}$/);
 const verifier = z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/);
+const challenge = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 // purpose=confirm only changes the page's words: the app asks a signed-in person to prove it's them.
 const startInput = z
   .object({
     state,
-    code_challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    code_challenge: challenge,
     code_challenge_method: z.literal("S256"),
     purpose: z.literal("confirm").optional(),
   })
   .strict();
+const sealedFlowPayload = z
+  .object({
+    state,
+    code_challenge: challenge,
+    nonce: challenge,
+    expires: z.number().int().positive(),
+  })
+  .strict();
+type SealedFlow = z.infer<typeof sealedFlowPayload>;
+
+function sealNativeFlow(payload: SealedFlow, secret: string): string {
+  const json = JSON.stringify(payload);
+  const encoded = Buffer.from(json, "utf8").toString("base64url");
+  const mac = createHmac("sha256", secret).update(json).digest("base64url");
+  return `${encoded}.${mac}`;
+}
+
+function unsealNativeFlow(cookie: string, secret: string): SealedFlow | undefined {
+  const dot = cookie.indexOf(".");
+  if (dot <= 0 || cookie.indexOf(".", dot + 1) !== -1) return undefined;
+  const encoded = cookie.slice(0, dot);
+  const macText = cookie.slice(dot + 1);
+  const payloadBytes = Buffer.from(encoded, "base64url");
+  const macBytes = Buffer.from(macText, "base64url");
+  if (payloadBytes.toString("base64url") !== encoded || macBytes.toString("base64url") !== macText)
+    return undefined;
+  const json = payloadBytes.toString("utf8");
+  const expected = createHmac("sha256", secret).update(json).digest();
+  if (macBytes.length !== expected.length || !timingSafeEqual(macBytes, expected)) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  const checked = sealedFlowPayload.safeParse(parsed);
+  if (!checked.success || checked.data.expires <= Date.now()) return undefined;
+  return checked.data;
+}
+
+const spentFlowHash = (cookie: string) => hash(`spent:${cookie}`);
 const codeInput = z
   .object({ code: z.string().regex(/^[A-Za-z0-9_-]{43}$/), state, codeVerifier: verifier })
   .strict();
@@ -48,15 +90,17 @@ export async function installNativeAuth(
 ) {
   app.get("/native/sign-in", async (req, reply) => {
     const input = startInput.parse(req.query);
-    const flow = random(),
-      nonce = random(),
+    const nonce = random(),
       scriptNonce = random();
-    store.accounts.nativeFlow(
-      hash(flow),
-      input.state,
-      input.code_challenge,
-      nonce,
-      Date.now() + 300000,
+    // Keep a pending sign-in in the sealed cookie until a verified member completes it.
+    const flow = sealNativeFlow(
+      {
+        state: input.state,
+        code_challenge: input.code_challenge,
+        nonce,
+        expires: Date.now() + 300000,
+      },
+      store.accounts.nativeFlowSecret(),
     );
     reply.setCookie("native_flow", flow, {
       httpOnly: true,
@@ -141,8 +185,23 @@ if (!settings.clientId && !document.getElementById('one')) {
   });
   app.post("/api/auth/native/complete", async (req, reply) => {
     const flowCookie = req.cookies.native_flow;
-    const flowHash = typeof flowCookie === "string" ? hash(flowCookie) : "";
-    const flow = flowCookie ? store.accounts.getNativeFlow(flowHash) : undefined;
+    const sealed =
+      typeof flowCookie === "string" && flowCookie.includes(".")
+        ? unsealNativeFlow(flowCookie, store.accounts.nativeFlowSecret())
+        : undefined;
+    const spentHash = sealed && typeof flowCookie === "string" ? spentFlowHash(flowCookie) : "";
+    const legacyHash =
+      typeof flowCookie === "string" && !flowCookie.includes(".") ? hash(flowCookie) : "";
+    const legacy = legacyHash ? store.accounts.getNativeFlow(legacyHash) : undefined;
+    const flow =
+      sealed && !store.accounts.isNativeFlowSpent(spentHash)
+        ? {
+            state: sealed.state,
+            challenge: sealed.code_challenge,
+            nonce: sealed.nonce,
+            expires: sealed.expires,
+          }
+        : legacy;
     if (!flow)
       return reply
         .code(401)
@@ -190,7 +249,18 @@ if (!settings.clientId && !document.getElementById('one')) {
       return reply.code(403).send({ error: "This account is not in the household allowlist" });
     store.accounts.user(user);
     const code = random();
-    if (!store.accounts.finishNativeFlow(flowHash, hash(code), user.id, confirmedAt))
+    const finished = sealed
+      ? store.accounts.finishSealedNativeFlow(
+          spentHash,
+          sealed.state,
+          sealed.code_challenge,
+          sealed.expires,
+          hash(code),
+          user.id,
+          confirmedAt,
+        )
+      : store.accounts.finishNativeFlow(legacyHash, hash(code), user.id, confirmedAt);
+    if (!finished)
       return reply
         .code(401)
         .send({ error: "Sign-in expired. Start again in the app.", code: "session_expired" });

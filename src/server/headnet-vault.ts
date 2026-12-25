@@ -2,7 +2,7 @@ import { childEnv } from "./child-env.js";
 import { execFileAsync, spawn } from "./child-process.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { isIP } from "node:net";
+import { isLoopbackHost } from "./net/safe-http.js";
 import type { HeadnetVaultClient, SecretScope } from "./store-secrets.js";
 
 const HEADNET_LABEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -61,12 +61,7 @@ export function validateHeadnetVaultUrl(raw: string): string {
     throw new Error("HEADNET_VAULT_URL must not contain query parameters or fragments");
   }
   if (parsed.protocol === "http:") {
-    const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    const isLoopback =
-      hostname === "localhost" ||
-      hostname === "::1" ||
-      (isIP(hostname) === 4 && hostname.startsWith("127."));
-    if (!isLoopback) {
+    if (!isLoopbackHost(parsed.hostname)) {
       throw new Error(
         "HEADNET_VAULT_URL refuses plaintext http:// to a non-loopback host; use https://",
       );

@@ -604,6 +604,90 @@ it("keeps reply choices private and rejects nonexistent or forged card items", a
     ).statusCode,
   ).toBe(404);
 });
+it("merges reply card state against base and keeps replace semantics when base is omitted", async () => {
+  const s = await setup();
+  s.conversation.mockResolvedValue({
+    botId: "ranch",
+    messages: [
+      {
+        id: "reply",
+        role: "assistant",
+        text: '```agent-ui\n{"version":1,"cards":[{"id":"list","type":"checklist","title":"Groceries","items":[{"id":"milk","text":"Milk"},{"id":"eggs","text":"Eggs"}]},{"id":"trip","type":"itinerary","title":"Trip","items":[{"id":"stop1","title":"Park"},{"id":"stop2","title":"Lunch"}]}]}\n```',
+        createdAt: new Date().toISOString(),
+        files: [],
+      },
+    ],
+    activity: { state: "idle" },
+    attention: [],
+    files: [],
+  });
+  const checklist = "/api/bots/ranch/messages/reply/cards/list/state";
+  const itinerary = "/api/bots/ranch/messages/reply/cards/trip/state";
+  const put = (url: string, payload: Record<string, unknown>) =>
+    s.app.inject({ method: "PUT", url, headers: s.first, payload });
+
+  // Two devices start from the same empty base and check different items: both stay checked.
+  const deviceA = await put(checklist, {
+    checkedIds: ["milk"],
+    notes: {},
+    base: { checkedIds: [], notes: {} },
+  });
+  expect(deviceA.statusCode).toBe(200);
+  expect(deviceA.json()).toEqual({ checkedIds: ["milk"], notes: {} });
+
+  const deviceB = await put(checklist, {
+    checkedIds: ["eggs"],
+    notes: {},
+    base: { checkedIds: [], notes: {} },
+  });
+  expect(deviceB.statusCode).toBe(200);
+  expect(deviceB.json()).toEqual({ checkedIds: ["milk", "eggs"], notes: {} });
+
+  // An uncheck relative to base wins over the older check while keeping unrelated checks.
+  const unchecked = await put(checklist, {
+    checkedIds: [],
+    notes: {},
+    base: { checkedIds: ["milk"], notes: {} },
+  });
+  expect(unchecked.statusCode).toBe(200);
+  expect(unchecked.json()).toEqual({ checkedIds: ["eggs"], notes: {} });
+
+  // Itinerary notes merge per stop without clobbering another device's note.
+  expect(
+    (
+      await put(itinerary, {
+        checkedIds: [],
+        notes: { stop1: "Bring water" },
+        base: { checkedIds: [], notes: {} },
+      })
+    ).json(),
+  ).toEqual({ checkedIds: [], notes: { stop1: "Bring water" } });
+  expect(
+    (
+      await put(itinerary, {
+        checkedIds: [],
+        notes: { stop2: "Book patio" },
+        base: { checkedIds: [], notes: {} },
+      })
+    ).json(),
+  ).toEqual({ checkedIds: [], notes: { stop1: "Bring water", stop2: "Book patio" } });
+
+  // Invalid base item IDs are rejected.
+  expect(
+    (
+      await put(checklist, {
+        checkedIds: ["eggs"],
+        notes: {},
+        base: { checkedIds: ["forged"], notes: {} },
+      })
+    ).statusCode,
+  ).toBe(400);
+
+  // Without base, the full snapshot replaces as before.
+  const replaced = await put(checklist, { checkedIds: ["milk"], notes: {} });
+  expect(replaced.statusCode).toBe(200);
+  expect(replaced.json()).toEqual({ checkedIds: ["milk"], notes: {} });
+});
 it("keeps trial receipt scope after a one-shot routine disappears and refuses cross-person reuse", async () => {
   const s = await setup(),
     requestId = randomUUID();

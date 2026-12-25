@@ -202,7 +202,6 @@ export const preferencesPatch = z.object({
   hiddenRoutineRuns: shape.hiddenRoutineRuns.nullable(),
   mainSuggestionDismissed: shape.mainSuggestionDismissed.nullable(),
 });
-export const timezone = ianaTimezone;
 
 export const learningSettingsBody = z
   .object({ autoApply: z.boolean(), sharePersonalMemory: z.boolean().optional() })

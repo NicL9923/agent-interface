@@ -14,6 +14,7 @@ import { signedIn } from "./auth.js";
 import { visible } from "./bot-access.js";
 import { mainEligible } from "../shared/main-assistant.js";
 import type { BotDirectory } from "./bot-routes.js";
+import { channelsFor } from "./channel-routes.js";
 import { allowedIdentity, type Config } from "./config.js";
 import { httpError } from "./http-error.js";
 import { safeError } from "./logging.js";
@@ -141,24 +142,7 @@ export function installBootstrapRoutes(
         : Promise.resolve(undefined),
     ]);
     const preferences = preferencesFor(user.id);
-    const visibleById = new Map(read.bots.map((bot) => [bot.id, bot]));
-    const channels = preferences.mainBotId
-      ? store.channels.listForOwner(user.id, preferences.mainBotId).flatMap((record) => {
-          const bot = visibleById.get(record.botId);
-          if (!bot) return [];
-          return [
-            {
-              botId: record.botId,
-              parentBotId: record.parentBotId,
-              ownerId: record.ownerId,
-              topic: record.topic,
-              name: bot.name,
-              description: bot.description ?? "",
-              createdAt: new Date(record.createdAt).toISOString(),
-            },
-          ];
-        })
-      : [];
+    const channels = channelsFor(store, user.id, preferences.mainBotId, read.bots);
     return {
       user,
       household: store.accounts.users().filter((member) => allowedIdentity(config, member)),
@@ -200,10 +184,10 @@ export function installBootstrapRoutes(
     },
     async (req, patch) => {
       const userId = signedIn(req).id;
-      const previous = store.personalState.preferences(userId);
-      store.personalState.savePreferences(
-        userId,
-        partial(req) ? patched(previous, patch) : whole(previous, preferences.parse(req.body)),
+      const isPartial = partial(req);
+      const wholeValue = isPartial ? undefined : preferences.parse(req.body);
+      store.personalState.updatePreferences(userId, (previous) =>
+        isPartial ? patched(previous, patch) : whole(previous, wholeValue!),
       );
       return preferencesFor(userId);
     },
@@ -214,10 +198,10 @@ export function installBootstrapRoutes(
     { body: z.object({ modelFavorites: modelFavoriteList }).strict() },
     async (req, { modelFavorites }) => {
       const userId = signedIn(req).id;
-      store.personalState.savePreferences(userId, {
-        ...store.personalState.preferences(userId),
+      store.personalState.updatePreferences(userId, (current) => ({
+        ...current,
         modelFavorites,
-      });
+      }));
       return { modelFavorites };
     },
   );
