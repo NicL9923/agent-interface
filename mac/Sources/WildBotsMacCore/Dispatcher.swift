@@ -24,11 +24,17 @@ public struct HostEnvironment: Sendable, Equatable {
     self.certificates = certificates
   }
 
-  /// The real locations for the signed-in user. Creates the app's folders with owner-only access.
-  public static func current() throws -> HostEnvironment {
+  public static func defaultAppDataDir() throws -> String {
     let home = canonical(NSHomeDirectory())
     let support = home + "/Library/Application Support/" + ProtectedPaths.appSupportName
     try FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    return canonical(support)
+  }
+
+  /// The real locations for the signed-in user. Creates the app's folders with owner-only access.
+  public static func current() throws -> HostEnvironment {
+    let home = canonical(NSHomeDirectory())
+    let support = try defaultAppDataDir()
     let temp = canonical(NSTemporaryDirectory()) + "/" + ProtectedPaths.appSupportName + ".commands"
     try FileManager.default.createDirectory(atPath: temp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     chmod(temp, 0o700)
@@ -40,7 +46,7 @@ public struct HostEnvironment: Sendable, Equatable {
     let certificates = CertificateBundle(path: canonical(caches) + "/ca-roots.pem")
     certificates.export()
     return HostEnvironment(
-      home: home, appDataDir: canonical(support), tempRoot: canonicalTemp, developerDir: detectDeveloperDir(),
+      home: home, appDataDir: support, tempRoot: canonicalTemp, developerDir: detectDeveloperDir(),
       certificates: certificates)
   }
 

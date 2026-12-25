@@ -62,6 +62,7 @@ enum Defaults {
   }
 
   @ObservationIgnored let environment: HostEnvironment
+  @ObservationIgnored private let instanceLock: InstanceLock
   @ObservationIgnored private let credentials = KeychainCredentialStore()
   @ObservationIgnored private let policyStore: PolicyStore
   @ObservationIgnored private let snapshot: SnapshotBox
@@ -74,7 +75,8 @@ enum Defaults {
   @ObservationIgnored private let browser = SignInBrowser()
   @ObservationIgnored private let folderBook = FolderBook()
 
-  init() throws {
+  init(instanceLock: InstanceLock) throws {
+    self.instanceLock = instanceLock
     environment = try HostEnvironment.current()
     let data = URL(fileURLWithPath: environment.appDataDir)
     let policyStore = PolicyStore(url: data.appendingPathComponent("policy.json"))
