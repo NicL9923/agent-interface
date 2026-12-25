@@ -100,3 +100,96 @@ final class FolderValidatorTests: XCTestCase {
     XCTAssertEqual(PolicyDocument.load(from: url), PolicyDocument())
   }
 }
+
+final class PolicyTests: XCTestCase {
+  func testRestrictiveChangesApplyInMemoryWhenUnwritableAndRetryLater() throws {
+    let box = try Sandbox()
+    let dir = URL(fileURLWithPath: box.root + "/locked-policy")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { chmod(dir.path, 0o700) }
+
+    let url = dir.appendingPathComponent("policy.json")
+    var initial = PolicyDocument()
+    initial.folders = [FolderGrant(name: "dev", path: box.granted)]
+    initial.grants = [
+      Grant(assistantId: "patch", assistantName: "Patch", abilities: [.filesRead, .run], unattended: true),
+      Grant(assistantId: "sage", assistantName: "Sage", abilities: [.filesRead], unattended: false),
+    ]
+    try initial.save(to: url)
+
+    let store = PolicyStore(url: url)
+    XCTAssertEqual(chmod(dir.path, 0o500), 0)
+
+    let paused = store.apply { $0.paused = true }
+    XCTAssertTrue(paused.policy.paused)
+    XCTAssertEqual(paused.saveError, PolicyStore.unsavedRestrictionMessage)
+    XCTAssertTrue(store.dirty)
+
+    let removedAbility = store.apply { $0.grants[0].abilities.remove(.run) }
+    XCTAssertEqual(removedAbility.policy.grant(for: "patch")?.abilities, [.filesRead])
+    XCTAssertEqual(removedAbility.saveError, PolicyStore.unsavedRestrictionMessage)
+
+    let disabledUnattended = store.apply { $0.grants[0].unattended = false }
+    XCTAssertEqual(disabledUnattended.policy.grant(for: "patch")?.unattended, false)
+    XCTAssertEqual(disabledUnattended.saveError, PolicyStore.unsavedRestrictionMessage)
+
+    let removedGrant = store.apply { $0.grants.removeAll { $0.assistantId == "sage" } }
+    XCTAssertNil(removedGrant.policy.grant(for: "sage"))
+    XCTAssertEqual(removedGrant.saveError, PolicyStore.unsavedRestrictionMessage)
+
+    let removedFolder = store.apply { $0.folders.removeAll() }
+    XCTAssertTrue(removedFolder.policy.folders.isEmpty)
+    XCTAssertEqual(removedFolder.saveError, PolicyStore.unsavedRestrictionMessage)
+
+    XCTAssertNotNil(store.retrySave())
+    XCTAssertTrue(store.dirty)
+
+    XCTAssertEqual(chmod(dir.path, 0o700), 0)
+    XCTAssertNil(store.retrySave())
+    XCTAssertFalse(store.dirty)
+
+    let reloaded = PolicyDocument.load(from: url)
+    XCTAssertTrue(reloaded.paused)
+    XCTAssertTrue(reloaded.folders.isEmpty)
+    XCTAssertEqual(reloaded.grants.count, 1)
+    XCTAssertEqual(reloaded.grant(for: "patch")?.abilities, [.filesRead])
+    XCTAssertEqual(reloaded.grant(for: "patch")?.unattended, false)
+  }
+
+  func testAddingOrMixedChangesAreRefusedWhenUnwritable() throws {
+    let box = try Sandbox()
+    let dir = URL(fileURLWithPath: box.root + "/locked-add")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { chmod(dir.path, 0o700) }
+
+    let url = dir.appendingPathComponent("policy.json")
+    var initial = PolicyDocument()
+    initial.paused = true
+    initial.grants = [Grant(assistantId: "patch", assistantName: "Patch", abilities: [.filesRead], unattended: false)]
+    try initial.save(to: url)
+
+    let store = PolicyStore(url: url)
+    XCTAssertEqual(chmod(dir.path, 0o500), 0)
+
+    let addFolder = store.apply { $0.folders.append(FolderGrant(name: "dev", path: box.granted)) }
+    XCTAssertEqual(addFolder.policy, initial)
+    XCTAssertNotNil(addFolder.saveError)
+    XCTAssertFalse(store.dirty)
+
+    let unpause = store.apply { $0.paused = false }
+    XCTAssertEqual(unpause.policy, initial)
+    XCTAssertNotNil(unpause.saveError)
+
+    let addAbility = store.apply { $0.grants[0].abilities.insert(.run) }
+    XCTAssertEqual(addAbility.policy, initial)
+    XCTAssertNotNil(addAbility.saveError)
+
+    let mixed = store.apply {
+      $0.grants[0].abilities.remove(.filesRead)
+      $0.folders.append(FolderGrant(name: "dev", path: box.granted))
+    }
+    XCTAssertEqual(mixed.policy, initial)
+    XCTAssertNotNil(mixed.saveError)
+    XCTAssertFalse(store.dirty)
+  }
+}

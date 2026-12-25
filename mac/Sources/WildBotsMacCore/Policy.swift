@@ -67,6 +67,81 @@ public struct PolicyDocument: Equatable, Sendable, Codable {
   }
 }
 
+/// Manages the live policy on disk so restrictive changes take effect even when saving fails.
+public final class PolicyStore {
+  public static let unsavedRestrictionMessage =
+    "This applies now, but it could not be saved and will be lost when the app restarts."
+
+  public let url: URL
+  public private(set) var policy: PolicyDocument
+  public private(set) var dirty = false
+
+  public init(url: URL, initial: PolicyDocument? = nil) {
+    self.url = url
+    self.policy = initial ?? PolicyDocument.load(from: url)
+  }
+
+  @discardableResult
+  public func apply(_ change: (inout PolicyDocument) -> Void) -> (policy: PolicyDocument, saveError: String?) {
+    var next = policy
+    change(&next)
+    guard next != policy else { return (policy, nil) }
+    let restrictiveOnly = Self.isRestrictiveOnly(from: policy, to: next)
+    do {
+      try next.save(to: url)
+      policy = next
+      dirty = false
+      return (policy, nil)
+    } catch {
+      if restrictiveOnly {
+        policy = next
+        dirty = true
+        return (policy, Self.unsavedRestrictionMessage)
+      }
+      return (policy, "Your change could not be saved: \(error.localizedDescription)")
+    }
+  }
+
+  @discardableResult
+  public func retrySave() -> String? {
+    guard dirty else { return nil }
+    do {
+      try policy.save(to: url)
+      dirty = false
+      return nil
+    } catch {
+      return Self.unsavedRestrictionMessage
+    }
+  }
+
+  static func isRestrictiveOnly(from old: PolicyDocument, to next: PolicyDocument) -> Bool {
+    guard next != old else { return false }
+    if old.paused && !next.paused { return false }
+    var folderIndex = 0
+    for folder in next.folders {
+      while folderIndex < old.folders.count, old.folders[folderIndex] != folder {
+        folderIndex += 1
+      }
+      if folderIndex == old.folders.count { return false }
+      folderIndex += 1
+    }
+    var grantIndex = 0
+    for grant in next.grants {
+      while grantIndex < old.grants.count, old.grants[grantIndex].assistantId != grant.assistantId {
+        grantIndex += 1
+      }
+      if grantIndex == old.grants.count { return false }
+      let previous = old.grants[grantIndex]
+      grantIndex += 1
+      if !grant.abilities.isSubset(of: previous.abilities) { return false }
+      if grant.unattended && !previous.unattended { return false }
+      if grant.assistantName != previous.assistantName { return false }
+    }
+    if next.knownAssistants != old.knownAssistants { return false }
+    return true
+  }
+}
+
 public struct KnownAssistant: Equatable, Sendable, Codable, Identifiable, Hashable {
   public var id: String
   public var name: String

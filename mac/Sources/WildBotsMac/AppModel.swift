@@ -62,7 +62,7 @@ enum Defaults {
 
   @ObservationIgnored let environment: HostEnvironment
   @ObservationIgnored private let credentials = KeychainCredentialStore()
-  @ObservationIgnored private let policyURL: URL
+  @ObservationIgnored private let policyStore: PolicyStore
   @ObservationIgnored private let snapshot: SnapshotBox
   @ObservationIgnored private let activityLog: ActivityLog
   @ObservationIgnored private let dispatcher: Dispatcher
@@ -76,8 +76,9 @@ enum Defaults {
   init() throws {
     environment = try HostEnvironment.current()
     let data = URL(fileURLWithPath: environment.appDataDir)
-    policyURL = data.appendingPathComponent("policy.json")
-    let loaded = PolicyDocument.load(from: policyURL)
+    let policyStore = PolicyStore(url: data.appendingPathComponent("policy.json"))
+    self.policyStore = policyStore
+    let loaded = policyStore.policy
     policy = loaded
     UserDefaults.standard.register(defaults: [Defaults.notifyUnattended: true, Defaults.keepAwake: false])
     notifyUnattended = UserDefaults.standard.bool(forKey: Defaults.notifyUnattended)
@@ -327,16 +328,11 @@ enum Defaults {
   }
 
   private func updatePolicy(_ change: (inout PolicyDocument) -> Void) {
-    var next = policy
-    change(&next)
-    guard next != policy else { return }
-    do {
-      try next.save(to: policyURL)
-    } catch {
-      self.error = "Your change could not be saved: \(error.localizedDescription)"
-      return
-    }
-    policy = next
+    let previous = policy
+    let result = policyStore.apply(change)
+    if let saveError = result.saveError { self.error = saveError }
+    guard result.policy != previous else { return }
+    policy = result.policy
     rebuildSnapshot()
     Task { await link.sendState() }
     updateAwake()
@@ -387,6 +383,11 @@ enum Defaults {
     let unavailable = folderErrors
     rebuildSnapshot()
     if changed || folderErrors != unavailable { Task { await link.sendState() } }
+    if policyStore.dirty {
+      if policyStore.retrySave() == nil, error == PolicyStore.unsavedRestrictionMessage {
+        error = nil
+      }
+    }
     launchAtLogin = LoginItem.enabled
     updateAwake()
   }
