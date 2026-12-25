@@ -17,6 +17,7 @@ import {
   runTime,
 } from "../../components/RoutineEnhancements";
 import { AdvancedRoutineFields } from "../../components/AdvancedRoutineFields";
+import { SettingsConfirmation } from "../../components/SettingsConfirmation";
 import { useConfirmedAction } from "../../components/ConfirmIdentity";
 import { routinePresets } from "../../shared/routine-presets";
 import { runsHidden, withRunsShown } from "../../shared/routine-runs";
@@ -27,9 +28,48 @@ import {
 } from "../../shared/main-assistant";
 import type { EditPreferences } from "../use-preference-edits";
 
+type RoutineDraft = Omit<Routine, "id">;
+
+function routineDraftSnapshot(value: RoutineDraft) {
+  return {
+    name: value.name,
+    prompt: value.prompt,
+    schedule: value.schedule,
+    timezone: value.timezone ?? "",
+    enabled: Boolean(value.enabled),
+    allowUnattendedActions: value.allowUnattendedActions === true,
+    recipientIds: [...(value.recipientIds ?? [])].sort(),
+    roomIds: value.roomIds === undefined ? null : [...value.roomIds].sort(),
+    noAgent: value.noAgent === true,
+    script: value.script ?? "",
+    provider: value.provider ?? "",
+    model: value.model ?? "",
+    skills: [...(value.skills ?? [])].sort(),
+    contextFrom: [...(value.contextFrom ?? [])].sort(),
+    quietHours: value.quietHours
+      ? { start: value.quietHours.start, end: value.quietHours.end }
+      : null,
+    missedPolicy: value.missedPolicy ?? "",
+  };
+}
+
+function isRoutineDraftDirty(current: RoutineDraft, baseline: RoutineDraft) {
+  return (
+    JSON.stringify(routineDraftSnapshot(current)) !== JSON.stringify(routineDraftSnapshot(baseline))
+  );
+}
+
+type RoutinePreset = (typeof routinePresets)[number];
+
+type PendingEditorAction =
+  | { kind: "recipe"; preset: RoutinePreset }
+  | { kind: "edit"; routine: Routine }
+  | { kind: "cancel"; routineId: string };
+
 export function RoutineManager({
   onOpenRoutine,
   onOpenDetails,
+  onDirtyChange,
   botId,
   routines,
   reload,
@@ -40,6 +80,7 @@ export function RoutineManager({
 }: {
   onOpenRoutine?: (botId: string, routineId: string) => void;
   onOpenDetails?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
   editPreferences?: EditPreferences;
   /** Advanced presentation shows per-routine overrides; Simple keeps them as saved. */
   advanced: boolean;
@@ -70,7 +111,7 @@ export function RoutineManager({
     editor.current?.scrollIntoView({ block: "start" });
     nameInput.current?.focus({ preventScroll: true });
   }, [editorSession]);
-  const blank: Omit<Routine, "id"> = {
+  const blank: RoutineDraft = {
     botId,
     name: "",
     prompt: "",
@@ -80,12 +121,61 @@ export function RoutineManager({
     roomIds: [],
     contextFrom: ["self"],
   };
-  const [form, setForm] = useState(blank);
+  const [baseline, setBaseline] = useState<RoutineDraft>(blank);
+  const [form, setForm] = useState<RoutineDraft>(blank);
+  const [pendingAction, setPendingAction] = useState<PendingEditorAction | null>(null);
+  const dirty = isRoutineDraftDirty(form, baseline);
+  const activePendingAction = dirty ? pendingAction : null;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   function resetEditor() {
+    onDirtyChange?.(false);
     setEditorSession(({ id }) => ({ id: id + 1, focus: false }));
     setEditing(null);
+    setPendingAction(null);
     setPreviewedSchedule("");
+    setBaseline(blank);
     setForm(blank);
+  }
+  function applyEditorAction(next: PendingEditorAction) {
+    if (next.kind === "recipe") {
+      const recipe: RoutineDraft = {
+        botId,
+        name: next.preset.name,
+        prompt: next.preset.prompt,
+        schedule: next.preset.schedule,
+        enabled: false,
+        recipientIds: [bootstrap.user.id],
+        roomIds: [],
+        contextFrom: ["self"],
+      };
+      onDirtyChange?.(false);
+      setEditing(null);
+      setPendingAction(null);
+      setPreviewedSchedule("");
+      setEditorSession(({ id }) => ({ id: id + 1, focus: true }));
+      setBaseline(recipe);
+      setForm(recipe);
+      return;
+    }
+    if (next.kind === "edit") {
+      onDirtyChange?.(false);
+      setEditing(next.routine.id);
+      setPendingAction(null);
+      setEditorSession(({ id }) => ({ id: id + 1, focus: true }));
+      setPreviewedSchedule("");
+      setBaseline(next.routine);
+      setForm(next.routine);
+      return;
+    }
+    resetEditor();
+    focusRoutine(next.routineId);
+  }
+  function requestEditorAction(next: PendingEditorAction) {
+    if (dirty) setPendingAction(next);
+    else applyEditorAction(next);
   }
   const { busy } = actions;
   const [deleteId, setDeleteId] = useState("");
@@ -146,21 +236,7 @@ export function RoutineManager({
             className="routine-preset flex flex-col gap-[5px] text-left [&_small]:text-muted-text"
             key={preset.id}
             disabled={busy || !supported}
-            onClick={() => {
-              setEditing(null);
-              setPreviewedSchedule("");
-              setEditorSession(({ id }) => ({ id: id + 1, focus: true }));
-              setForm({
-                botId,
-                name: preset.name,
-                prompt: preset.prompt,
-                schedule: preset.schedule,
-                enabled: false,
-                recipientIds: [bootstrap.user.id],
-                roomIds: [],
-                contextFrom: ["self"],
-              });
-            }}
+            onClick={() => requestEditorAction({ kind: "recipe", preset })}
           >
             <strong>{preset.name}</strong>
             <small>{preset.description}</small>
@@ -346,12 +422,7 @@ export function RoutineManager({
                   if (node) editButtons.current.set(routine.id, node);
                   else editButtons.current.delete(routine.id);
                 }}
-                onClick={() => {
-                  setEditing(routine.id);
-                  setEditorSession(({ id }) => ({ id: id + 1, focus: true }));
-                  setPreviewedSchedule("");
-                  setForm(routine);
-                }}
+                onClick={() => requestEditorAction({ kind: "edit", routine })}
               >
                 Edit
               </Button>
@@ -373,9 +444,11 @@ export function RoutineManager({
                   <Button
                     className="danger"
                     onClick={() =>
-                      void action(() =>
-                        request("DELETE /routines/:id", { params: { id: routine.id } }),
-                      )
+                      void action(async () => {
+                        await request("DELETE /routines/:id", { params: { id: routine.id } });
+                        setDeleteId("");
+                        if (editing === routine.id) resetEditor();
+                      })
                     }
                   >
                     Confirm delete
@@ -418,11 +491,12 @@ export function RoutineManager({
                 ? form.roomIds!.filter((id) => roomChoices.some((room) => room.room_id === id))
                 : undefined,
             };
-            await (editing
-              ? request("PUT /routines/:id", { params: { id: editing }, body })
+            const savedId = editing;
+            await (savedId
+              ? request("PUT /routines/:id", { params: { id: savedId }, body })
               : request("POST /routines", { body }));
-            if (editing) focusRoutine(editing);
             resetEditor();
+            if (savedId) focusRoutine(savedId);
           });
         }}
       >
@@ -560,16 +634,25 @@ export function RoutineManager({
           {editing && (
             <Button
               type="button"
-              onClick={() => {
-                focusRoutine(editing);
-                resetEditor();
-              }}
+              onClick={() => requestEditorAction({ kind: "cancel", routineId: editing })}
             >
               Cancel edit
             </Button>
           )}
         </div>
       </form>
+      {activePendingAction && (
+        <SettingsConfirmation
+          title="Discard routine edits?"
+          detail="Your unsaved routine edits will be lost."
+          confirmLabel="Discard edits"
+          danger
+          busy={false}
+          fallbackFocus={() => nameInput.current}
+          onCancel={() => setPendingAction(null)}
+          onConfirm={() => applyEditorAction(activePendingAction)}
+        />
+      )}
       {identity.prompt}
     </div>
   );

@@ -832,4 +832,143 @@ describe("routines in Automation", () => {
       (vi.mocked(write).mock.calls.at(-1)![1] as { roomIds?: string[] }).roomIds,
     ).toBeUndefined();
   });
+
+  it("asks before discarding unsaved routine edits on section change and close, while clean forms and recipes never ask", async () => {
+    await h.open();
+    h.serve("/routines", [morning]);
+    h.serve("/bots/shared/memory", {
+      botId: "shared",
+      profile: "shared",
+      scope: "profile",
+      owner: "WildBots",
+      notice: "",
+      documents: [],
+    });
+    await click("Automation");
+    const editor = () => h.container.querySelector<HTMLFormElement>(".routine-manager > form")!;
+    const instructions = () => editor().querySelector<HTMLTextAreaElement>("textarea")!;
+
+    // Opening a recipe and previewing a schedule do not count as unsaved edits.
+    await act(async () => h.container.querySelector<HTMLButtonElement>(".routine-preset")!.click());
+    vi.mocked(write).mockResolvedValueOnce({ ...preview, schedule: "0 8 * * 6" });
+    await click("Preview schedule", editor());
+    await click("Profile");
+    expect(h.container.textContent).not.toContain("Leave routines without saving?");
+    expect(h.container.querySelector(".routine-manager")).toBeNull();
+
+    // Typing instructions marks the form dirty for both Close and section changes.
+    await click("Automation");
+    await typeInto(instructions(), "Check the water troughs");
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[aria-label="Close assistant settings"]')!
+        .click(),
+    );
+    expect(h.onClose).not.toHaveBeenCalled();
+    expect(h.container.textContent).toContain("Discard your unsaved changes?");
+    await click("Keep editing");
+    expect(instructions().value).toBe("Check the water troughs");
+
+    await click("Memory & learning");
+    expect(h.container.textContent).toContain("Leave routines without saving?");
+    await click("Keep editing");
+    expect(instructions().value).toBe("Check the water troughs");
+
+    await click("Memory & learning");
+    await click("Discard edits and leave");
+    expect(h.container.querySelector(".routine-manager")).toBeNull();
+    expect(h.onClose).not.toHaveBeenCalled();
+
+    // Returning to Automation starts clean, so closing no longer asks.
+    await click("Automation");
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[aria-label="Close assistant settings"]')!
+        .click(),
+    );
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks before a recipe or another Edit replaces unsaved routine edits, and clears dirty on save", async () => {
+    await h.open();
+    const evening = { ...morning, id: "r2", name: "Evening", prompt: "Lock the barn" };
+    h.serve("/routines", [morning, evening]);
+    await click("Automation");
+    const cards = () => h.container.querySelectorAll(".routine-card");
+    const editor = () => h.container.querySelector<HTMLFormElement>(".routine-manager > form")!;
+    const instructions = () => editor().querySelector<HTMLTextAreaElement>("textarea")!;
+
+    await click("Edit", cards()[0]);
+    await typeInto(instructions(), "Check the south fence");
+
+    // Recipe asks first and keeps text until confirmed.
+    await act(async () => h.container.querySelector<HTMLButtonElement>(".routine-preset")!.click());
+    expect(h.container.textContent).toContain("Discard routine edits?");
+    await click("Keep editing");
+    expect(instructions().value).toBe("Check the south fence");
+
+    // Edit on another routine asks first and keeps text until confirmed.
+    await click("Edit", cards()[1]);
+    expect(h.container.textContent).toContain("Discard routine edits?");
+    await click("Keep editing");
+    expect(instructions().value).toBe("Check the south fence");
+
+    await click("Edit", cards()[1]);
+    await click("Discard edits");
+    expect(instructions().value).toBe("Lock the barn");
+
+    // Replacing with a recipe after confirming loads the recipe cleanly.
+    await typeInto(instructions(), "Lock the barn and shed");
+    await act(async () => h.container.querySelector<HTMLButtonElement>(".routine-preset")!.click());
+    await click("Discard edits");
+    expect(editor().querySelector<HTMLInputElement>("input")!.value).toBe("Ranch upkeep check");
+
+    // Saving a dirty routine clears the dirty flag before moving focus, so closing never asks.
+    await click("Edit", cards()[0]);
+    await typeInto(instructions(), "Updated gate check");
+    vi.mocked(write).mockResolvedValueOnce(preview);
+    await click("Preview schedule", editor());
+    vi.mocked(write).mockResolvedValueOnce({});
+    await click("Save routine", editor());
+    expect(document.activeElement?.textContent).toBe("Edit");
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[aria-label="Close assistant settings"]')!
+        .click(),
+    );
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("resets the editor when deleting the routine being edited and keeps edits when deleting another", async () => {
+    await h.open();
+    const evening = { ...morning, id: "r2", name: "Evening", prompt: "Lock the barn" };
+    h.serve("/routines", [morning, evening]);
+    h.serveWrite("DELETE /routines/r2", { ok: true });
+    h.serveWrite("DELETE /routines/r1", { ok: true });
+    await click("Automation");
+    const cards = () => h.container.querySelectorAll(".routine-card");
+    const editor = () => h.container.querySelector<HTMLFormElement>(".routine-manager > form")!;
+    const instructions = () => editor().querySelector<HTMLTextAreaElement>("textarea")!;
+
+    await click("Edit", cards()[0]);
+    await typeInto(instructions(), "Unfinished morning edit");
+
+    // Deleting a different routine keeps the editor's unsaved work intact.
+    await click("Delete", cards()[1]);
+    await click("Confirm delete", cards()[1]);
+    expect(editor().querySelector("h3")?.textContent).toBe("Edit routine");
+    expect(instructions().value).toBe("Unfinished morning edit");
+
+    // Deleting the routine currently in the editor resets it and clears dirty state.
+    await click("Delete", cards()[0]);
+    await click("Confirm delete", cards()[0]);
+    expect(editor().querySelector("h3")?.textContent).toBe("New routine");
+    expect(instructions().value).toBe("");
+    await act(async () =>
+      h.container
+        .querySelector<HTMLButtonElement>('[aria-label="Close assistant settings"]')!
+        .click(),
+    );
+    expect(h.onClose).toHaveBeenCalledTimes(1);
+  });
 });

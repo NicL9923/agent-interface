@@ -175,6 +175,53 @@ extension BotSettingsView {
   }
 }
 
+enum RoutineEditorRules {
+  /// True when any field the routine editor can change differs from the routine it opened with.
+  static func isDirty(current: Routine, initial: Routine) -> Bool {
+    snapshot(current) != snapshot(initial)
+  }
+
+  private struct Snapshot: Equatable {
+    var name: String
+    var prompt: String
+    var schedule: String
+    var timezone: String
+    var enabled: Bool
+    var allowUnattendedActions: Bool
+    var recipientIds: [String]
+    var roomIds: [String]?
+    var noAgent: Bool
+    var script: String
+    var provider: String
+    var model: String
+    var skills: [String]
+    var contextFrom: [String]
+    var quietHours: RoutineQuietHours?
+    var missedPolicy: String
+  }
+
+  private static func snapshot(_ routine: Routine) -> Snapshot {
+    Snapshot(
+      name: routine.name,
+      prompt: routine.prompt,
+      schedule: routine.schedule,
+      timezone: routine.timezone ?? "",
+      enabled: routine.enabled,
+      allowUnattendedActions: routine.allowUnattendedActions == true,
+      recipientIds: (routine.recipientIds ?? []).sorted(),
+      roomIds: routine.roomIds?.sorted(),
+      noAgent: routine.noAgent == true,
+      script: routine.script ?? "",
+      provider: routine.provider ?? "",
+      model: routine.model ?? "",
+      skills: (routine.skills ?? []).sorted(),
+      contextFrom: (routine.contextFrom ?? []).sorted(),
+      quietHours: routine.quietHours,
+      missedPolicy: routine.missedPolicy ?? ""
+    )
+  }
+}
+
 struct RoutineEditor: View {
   @State var routine: Routine
   var onSaved: () -> Void
@@ -183,14 +230,20 @@ struct RoutineEditor: View {
   @State private var busy = false
   @State private var error: String?
   @State private var deleteConfirm = false
+  @State private var discardConfirm = false
   @State private var preview = RoutinePreviewLoader()
   @State private var schedule: RoutineSchedule
+  private let initialRoutine: Routine
   private let wasEnabled: Bool
   init(routine: Routine, onSaved: @escaping () -> Void) {
     _routine = State(initialValue: routine)
     self.onSaved = onSaved
     _schedule = State(initialValue: RoutineSchedule(routine.schedule))
+    initialRoutine = routine
     wasEnabled = !routine.id.isEmpty && routine.enabled
+  }
+  private var dirty: Bool {
+    RoutineEditorRules.isDirty(current: routine, initial: initialRoutine)
   }
   private var schedulePreviewValid: Bool {
     preview.result(for: RoutineScheduleRequest(routine)) != nil
@@ -272,7 +325,11 @@ struct RoutineEditor: View {
         // Home keeps the room catalog; read it here when the editor opens before home has.
         .task { if store.groupCatalog == nil { await store.refreshGroups() } }
         .toolbar {
-          ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel") {
+              if dirty { discardConfirm = true } else { dismiss() }
+            }.disabled(busy)
+          }
           ToolbarItem(placement: .confirmationAction) {
             Button(busy ? "Saving…" : routine.saveLabel(wasEnabled: wasEnabled)) { save() }.disabled(
               busy || !store.householdReachable
@@ -288,7 +345,23 @@ struct RoutineEditor: View {
         ) {
           Button("Delete routine", role: .destructive) { deleteRoutine() }
         }
+        .sheet(isPresented: $discardConfirm) {
+          let item = SettingsConfirmation.discard
+          AssistantConfirmationSheet(
+            title: item.title,
+            message: item.message,
+            acceptLabel: item.acceptLabel,
+            keepLabel: item.keepLabel,
+            destructive: item.destructive,
+            accept: {
+              discardConfirm = false
+              dismiss()
+            },
+            keep: { discardConfirm = false }
+          )
+        }
     }
+    .interactiveDismissDisabled(dirty || busy)
   }
   @ViewBuilder private var scheduleFields: some View {
     Picker("Repeat", selection: $schedule.frequency) {
