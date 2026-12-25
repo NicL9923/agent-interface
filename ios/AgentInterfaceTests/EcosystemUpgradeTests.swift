@@ -415,6 +415,200 @@ import os
     store.suspend()
   }
 
+  func testWatchDictationPersistsWithoutStoreAcrossDelayAndBeforeBootstrap() async throws {
+    let baseURL = URL(string: "https://watch-dictate-\(UUID().uuidString.lowercased()).invalid")!
+    let scope = AppStore.scope(server: baseURL, userId: "one")
+    let additionsKey = "native.\(scope).draftAdditions"
+    let draftKey = "native.\(scope).draft.kitchen"
+    addTeardownBlock {
+      UserDefaults.standard.removeObject(forKey: additionsKey)
+      UserDefaults.standard.removeObject(forKey: draftKey)
+    }
+
+    // 1. Two dictated drafts with store == nil persist in order and survive into a fresh store.
+    let bridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    bridge.savedScope = { scope }
+    let first = WatchAction(scope: scope, kind: .queueDraft(botId: "kitchen", text: "First note"))
+    let second = WatchAction(scope: scope, kind: .queueDraft(botId: "kitchen", text: "Second note"))
+    let firstReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(first)])
+    let secondReply = await bridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(second)])
+    XCTAssertEqual(firstReply["ok"] as? Bool, true)
+    XCTAssertEqual(secondReply["ok"] as? Bool, true)
+
+    let freshStore = AppStore()
+    freshStore.widgetSnapshotURL = nil
+    let api = APIClient(baseURL: baseURL)
+    api.token = "tok"
+    freshStore.api = api
+    freshStore.bootstrap = try sampleBootstrap()
+    freshStore.selectedBotId = "kitchen"
+    freshStore.draft = Draft(text: "", attachments: [], dirty: false)
+    freshStore.draftReady = true
+    await freshStore.deliverAdditions()
+    XCTAssertEqual(freshStore.draft.text, "First note\n\nSecond note")
+    XCTAssertFalse(freshStore.sending)
+    freshStore.suspend()
+
+    // 2. A Watch draft dictated ten minutes earlier does not lapse like an Ask.
+    UserDefaults.standard.removeObject(forKey: additionsKey)
+    UserDefaults.standard.removeObject(forKey: draftKey)
+    let delayedBridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    delayedBridge.savedScope = { scope }
+    let tenMinutesAgo = Date().addingTimeInterval(-10 * 60)
+    let delayed = WatchAction(scope: scope, kind: .queueDraft(botId: "kitchen", text: "Late note"))
+    let delayedReply = await delayedBridge.handle(
+      rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(delayed)],
+      now: tenMinutesAgo
+    )
+    XCTAssertEqual(delayedReply["ok"] as? Bool, true)
+
+    let laterStore = AppStore()
+    laterStore.widgetSnapshotURL = nil
+    laterStore.api = api
+    laterStore.bootstrap = try sampleBootstrap()
+    laterStore.selectedBotId = "kitchen"
+    laterStore.draft = Draft(text: "", attachments: [], dirty: false)
+    laterStore.draftReady = true
+    await laterStore.deliverAdditions()
+    XCTAssertEqual(laterStore.draft.text, "Late note")
+    XCTAssertFalse(laterStore.sending)
+    laterStore.suspend()
+
+    // 3. A mounted store whose bootstrap has not loaded yet keeps the draft instead of rejecting it.
+    UserDefaults.standard.removeObject(forKey: additionsKey)
+    UserDefaults.standard.removeObject(forKey: draftKey)
+    let unbootedStore = AppStore()
+    unbootedStore.widgetSnapshotURL = nil
+    unbootedStore.api = api
+    let unbootedBridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    unbootedBridge.store = unbootedStore
+    unbootedBridge.savedScope = { scope }
+    let early = WatchAction(scope: scope, kind: .queueDraft(botId: "kitchen", text: "Before roster"))
+    let earlyReply = await unbootedBridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(early)])
+    XCTAssertEqual(earlyReply["ok"] as? Bool, true)
+    unbootedStore.bootstrap = try sampleBootstrap()
+    unbootedStore.selectedBotId = "kitchen"
+    unbootedStore.draft = Draft(text: "", attachments: [], dirty: false)
+    unbootedStore.draftReady = true
+    await unbootedStore.deliverAdditions()
+    XCTAssertEqual(unbootedStore.draft.text, "Before roster")
+    XCTAssertFalse(unbootedStore.sending)
+    unbootedStore.suspend()
+  }
+
+  func testWatchBridgePreservesContextBeforeUnlockDuringSignInAndResyncsMismatchedScope() async throws {
+    // 1. Unreadable sign-in (before first unlock) must not queue a signed-out clear.
+    let lockedDefaults = isolatedDefaults()
+    let lockedTransport = SystemWatchTransport(
+      defaults: lockedDefaults,
+      savedScope: { nil },
+      signInUnreadable: { true }
+    )
+    let lockedBridge = WatchBridge(transport: lockedTransport, defaults: lockedDefaults)
+    lockedBridge.savedScope = { nil }
+    let lockedAction = WatchAction(scope: "any-scope", kind: .refresh)
+    let lockedReply = await lockedBridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(lockedAction)])
+    XCTAssertEqual(lockedReply["ok"] as? Bool, false)
+    XCTAssertEqual(lockedReply["error"] as? String, "Unlock your iPhone and try again.")
+    XCTAssertNil(lockedTransport.authoritativeContextToFlush(), "Unreadable sign-in must leave Watch context alone")
+
+    // 2. While signingIn is true, Watch must not be cleared.
+    let signingInTransport = FakeWatchTransport()
+    let signingInStore = AppStore()
+    signingInStore.widgetSnapshotURL = nil
+    signingInStore.signingIn = true
+    let signingInBridge = WatchBridge(transport: signingInTransport, defaults: isolatedDefaults())
+    signingInBridge.store = signingInStore
+    signingInBridge.savedScope = { nil }
+    let signingInReply = await signingInBridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(lockedAction)])
+    XCTAssertEqual(signingInReply["ok"] as? Bool, false)
+    XCTAssertEqual(signingInReply["error"] as? String, "Finish signing in on iPhone.")
+    XCTAssertTrue(signingInTransport.contexts.isEmpty, "Sign-in in progress must not send a context")
+    signingInStore.suspend()
+
+    // 3. Stale scope with a live sign-in syncs the current account's saved snapshot instead of wiping Watch.
+    let dir = temporaryDirectory()
+    let snapURL = dir.appendingPathComponent("widget-snapshot.json")
+    let staleTransport = FakeWatchTransport()
+    let store = AppStore()
+    store.widgetSnapshotURL = snapURL
+    let api = APIClient(baseURL: URL(string: "https://watch-stale.invalid")!)
+    api.token = "tok"
+    store.api = api
+    store.bootstrap = try sampleBootstrap()
+    let activeScope = try XCTUnwrap(store.scope)
+    let currentSnap = WidgetSnapshot(scope: activeScope, generatedAt: Date(), assistants: [
+      .init(id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Ready", lastMessageAt: nil, color: nil, pinned: true),
+    ])
+    XCTAssertTrue(WidgetSnapshotStore.write(currentSnap, to: snapURL))
+    let staleBridge = WatchBridge(transport: staleTransport, defaults: isolatedDefaults())
+    staleBridge.store = store
+    staleBridge.sync(currentSnap)
+    let sentBefore = staleTransport.contexts.count
+    let staleAction = WatchAction(scope: "old-account", kind: .stop(botId: "ranch", name: "Ranch", runId: "run-1"))
+    let staleReply = await staleBridge.handle(rawMessage: [WatchPayload.actionKey: try JSONEncoder().encode(staleAction)])
+    XCTAssertEqual(staleReply["ok"] as? Bool, false)
+    XCTAssertEqual(staleTransport.contexts.count, sentBefore + 1)
+    XCTAssertEqual(staleTransport.contexts.last?[WatchPayload.signedOutKey] as? Bool, false)
+    let pushedData = try XCTUnwrap(staleTransport.contexts.last?[WatchPayload.snapshotKey] as? Data)
+    XCTAssertEqual(try JSONDecoder().decode(WidgetSnapshot.self, from: pushedData), currentSnap)
+    store.suspend()
+  }
+
+  func testWatchContextFreshnessAndBackgroundDeliveryCoordination() async throws {
+    let t1 = Date(timeIntervalSince1970: 1_800_000_001)
+    let t2 = Date(timeIntervalSince1970: 1_800_000_002)
+    let newer = WidgetSnapshot(scope: "scope-a", generatedAt: t2, assistants: [
+      .init(id: "kitchen", name: "Kitchen", activity: "idle", lastMessage: "Done", lastMessageAt: t2, color: nil, pinned: true),
+    ])
+    let olderSameScope = WidgetSnapshot(scope: "scope-a", generatedAt: t1, assistants: [
+      .init(id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Old", lastMessageAt: t1, color: nil, pinned: true),
+    ])
+    let olderOtherScope = WidgetSnapshot(scope: "scope-b", generatedAt: t1, assistants: [
+      .init(id: "ranch", name: "Ranch", activity: "idle", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: false),
+    ])
+
+    // Empty context is ignored.
+    XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: false, snapshotData: nil), .ignore)
+    // Older snapshot for the same scope is ignored so a stale context never overwrites a newer refresh.
+    let olderSameData = try JSONEncoder().encode(olderSameScope)
+    XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: false, snapshotData: olderSameData), .ignore)
+    // Different scope always replaces even with an earlier timestamp.
+    let olderOtherData = try JSONEncoder().encode(olderOtherScope)
+    XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: false, snapshotData: olderOtherData), .replace(olderOtherScope))
+    // Sign-out always clears.
+    XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: true, snapshotData: olderSameData), .clear)
+
+    // Background delivery activates the session immediately and waits until activation + pending content settle.
+    let coordinator = WatchBackgroundDeliveryCoordinator()
+    var activations = 0
+    var activated = false
+    var hasContentPending = true
+    let deliveryTask = Task {
+      await coordinator.waitUntilSettled(
+        isSupported: true,
+        activate: { activations += 1 },
+        isReady: { activated && !hasContentPending }
+      )
+    }
+    try await until { activations == 1 }
+    var settled = false
+    let observeTask = Task {
+      await deliveryTask.value
+      settled = true
+    }
+    // Activation completes while content is still pending -> must stay open.
+    activated = true
+    coordinator.noteStateChanged(isReady: activated && !hasContentPending)
+    await Task.yield()
+    XCTAssertFalse(settled, "Background task must stay open while WatchConnectivity content is pending")
+    // Pending content finishes -> background task completes cleanly.
+    hasContentPending = false
+    coordinator.noteStateChanged(isReady: activated && !hasContentPending)
+    await observeTask.value
+    XCTAssertTrue(settled)
+  }
+
   func testCriticalAlarmsDedupOnApprovalIdForWaitingAssistants() async throws {
     let defaults = isolatedDefaults()
     let backend = FakeAlarmBackend()
@@ -1377,6 +1571,126 @@ import os
     manager.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
     await manager.reconcile(routines: [r1], scope: "scope-1")
     XCTAssertEqual(backend.liveIds.count, 1, "Re-enabling routine must reschedule the same occurrence")
+  }
+
+  func testCriticalAlarmsPersistDedupAcrossRelaunchAndKeepSeparateFailureAndNextRunAlarms() async throws {
+    let defaults = isolatedDefaults()
+    let backend = FakeAlarmBackend()
+    backend.authState = .authorized
+    backend.nextAuthResult = .authorized
+    let manager1 = CriticalAlarmManager(backend: backend, defaults: defaults)
+    _ = await manager1.setEnabled(true, for: "scope-1")
+    manager1.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
+    manager1.setBotWaitingEnabled(true, botId: "kitchen", for: "scope-1")
+
+    // 1. A failed routine with a future nextRunAt schedules BOTH a failure alarm and a next-run alarm.
+    let future = Date().addingTimeInterval(600)
+    var failedRoutine = Routine.empty(botId: "kitchen").with(id: "rt-1", name: "Nightly backup")
+    failedRoutine.enabled = true
+    failedRoutine.lastStatus = "failed"
+    failedRoutine.lastRunAt = "2026-12-24T23:00:00Z"
+    failedRoutine.nextRunAt = ServerDate.string(future)
+    await manager1.reconcile(routines: [failedRoutine], scope: "scope-1")
+    XCTAssertEqual(backend.scheduled.count, 2, "Failed routine with future nextRunAt must schedule failure and next-run alarms")
+    XCTAssertEqual(backend.scheduled.filter { $0.fireDate == nil }.count, 1)
+    XCTAssertEqual(backend.scheduled.filter { $0.fireDate != nil }.count, 1)
+
+    // 2. Relaunching a second manager on the same defaults must not re-ring the same failed routine or waiting assistant.
+    let waiting = WidgetSnapshot.Assistant(
+      id: "kitchen", name: "Kitchen", activity: "waiting", lastMessage: "Approve",
+      lastMessageAt: nil, color: nil, pinned: true, approvalId: "cf-1"
+    )
+    await manager1.escalateWaitingBatch([waiting], scope: "scope-1")
+    let scheduledAfterFirstLaunch = backend.scheduled.count
+    let waitingId = try XCTUnwrap(backend.scheduled.last?.id)
+
+    let manager2 = CriticalAlarmManager(backend: backend, defaults: defaults)
+    await manager2.reconcile(routines: [failedRoutine], scope: "scope-1")
+    await manager2.escalateWaitingBatch([waiting], scope: "scope-1")
+    XCTAssertEqual(backend.scheduled.count, scheduledAfterFirstLaunch, "Relaunch must not re-ring already escalated events")
+
+    // 3. When the waiting assistant stops needing attention, its waiting alarm ID is cancelled.
+    let idle = WidgetSnapshot.Assistant(
+      id: "kitchen", name: "Kitchen", activity: "idle", lastMessage: "Done",
+      lastMessageAt: nil, color: nil, pinned: true, approvalId: nil
+    )
+    await manager2.escalateWaitingBatch([idle], scope: "scope-1")
+    XCTAssertTrue(backend.cancelled.contains(waitingId), "Resolved waiting assistant must cancel its alarm")
+    XCTAssertFalse(backend.liveIds.contains(waitingId))
+
+    // 4. A nil-to-scope launch change keeps scheduled alarms intact; switching away cancels them.
+    let liveBeforeLaunch = backend.liveIds
+    XCTAssertEqual(liveBeforeLaunch.count, 2)
+    manager2.handleScopeChange(from: nil, to: "scope-1")
+    XCTAssertEqual(backend.liveIds, liveBeforeLaunch, "Initial nil-to-scope transition must not cancel scheduled alarms")
+    manager2.handleScopeChange(from: "scope-1", to: "scope-2")
+    XCTAssertTrue(backend.liveIds.isEmpty, "Account switch must cancel prior account's alarms")
+
+    // 5. Legacy persisted `routine:<id>` entry is cancelled on the first reconcile after updating.
+    let legacyDefaults = isolatedDefaults()
+    let legacyBackend = FakeAlarmBackend()
+    legacyBackend.authState = .authorized
+    legacyBackend.nextAuthResult = .authorized
+    let legacyId = UUID()
+    legacyBackend.liveIds.insert(legacyId)
+    let legacyOwned = try JSONSerialization.data(withJSONObject: [
+      "routine:rt-1": ["scope": "scope-1", "id": legacyId.uuidString],
+    ])
+    legacyDefaults.set(legacyOwned, forKey: "native.criticalAlarms.owned")
+    let migrated = CriticalAlarmManager(backend: legacyBackend, defaults: legacyDefaults)
+    _ = await migrated.setEnabled(true, for: "scope-1")
+    migrated.setRoutineEnabled(true, routineId: "rt-1", for: "scope-1")
+    var healthyRoutine = Routine.empty(botId: "kitchen").with(id: "rt-1", name: "Daily check")
+    healthyRoutine.enabled = true
+    healthyRoutine.nextRunAt = ServerDate.string(future)
+    await migrated.reconcile(routines: [healthyRoutine], scope: "scope-1")
+    XCTAssertTrue(legacyBackend.cancelled.contains(legacyId), "Legacy routine:<id> entry must be cancelled on first reconcile")
+    XCTAssertEqual(legacyBackend.liveIds.count, 1)
+
+    // 6. BackgroundRefresh reconciles routines and schedules next-run alarms when alarms are enabled.
+    let bgDefaults = isolatedDefaults()
+    let bgBackend = FakeAlarmBackend()
+    bgBackend.authState = .authorized
+    bgBackend.nextAuthResult = .authorized
+    let bgManager = CriticalAlarmManager(backend: bgBackend, defaults: bgDefaults)
+    let routineJSON = String(decoding: try JSONEncoder().encode([healthyRoutine]), as: UTF8.self)
+    let bgServer = FakeServer { request in
+      if request.url?.path == "/api/routines" {
+        return .init(body: routineJSON)
+      }
+      return .init(body: """
+        {"user":{"id":"one","name":"One","email":"one@example.test"},"household":[],
+         "preferences":{"presentation":"simple","theme":"system","favorites":[],"sections":[],"followBots":[]},
+         "bots":[{"id":"kitchen","name":"Kitchen","model":"m","shared":true,"activity":"idle"}],
+         "capabilities":{"routines":{"supported":true}},"connection":{"connected":true}}
+        """)
+    }
+    defer { FakeExchange.remove(host: bgServer.origin.host!) }
+    let bgClient = bgServer.api(token: "bg-tok")
+    let bgScope = AppStore.scope(server: bgClient.baseURL, userId: "one")
+    _ = await bgManager.setEnabled(true, for: bgScope)
+    bgManager.setRoutineEnabled(true, routineId: "rt-1", for: bgScope)
+    let bgSnapURL = temporaryDirectory().appendingPathComponent("bg-alarms.json")
+    let prevClient = BackgroundRefresh.client
+    let prevSnapURL = BackgroundRefresh.snapshotURL
+    let prevWatch = BackgroundRefresh.watchBridge
+    let prevAlarm = BackgroundRefresh.alarmManager
+    BackgroundRefresh.client = { bgClient }
+    BackgroundRefresh.snapshotURL = bgSnapURL
+    BackgroundRefresh.watchBridge = WatchBridge(transport: FakeWatchTransport(), defaults: isolatedDefaults())
+    BackgroundRefresh.alarmManager = bgManager
+    defer {
+      BackgroundRefresh.client = prevClient
+      BackgroundRefresh.snapshotURL = prevSnapURL
+      BackgroundRefresh.watchBridge = prevWatch
+      BackgroundRefresh.alarmManager = prevAlarm
+    }
+    let ok = await BackgroundRefresh.refreshWidgets()
+    XCTAssertTrue(ok)
+    XCTAssertTrue(bgServer.requests.contains { $0.url?.path == "/api/routines" })
+    XCTAssertEqual(bgBackend.scheduled.count, 1)
+    XCTAssertEqual(bgBackend.scheduled.first?.routineId, "rt-1")
+    XCTAssertNotNil(bgBackend.scheduled.first?.fireDate)
   }
 
   private final class DeferredSpotlight: SpotlightIndexing, @unchecked Sendable {

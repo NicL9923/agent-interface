@@ -223,9 +223,11 @@ extension AppStore {
     if WidgetSnapshotStore.write(next, to: widgetSnapshotURL) { InstalledWidgets.reloadTimelines(clearing: next == nil) }
     if let next, let bootstrap {
       refreshWidgetLiveMetadataIfNeeded(bootstrap: bootstrap, snapshot: next, scope: next.scope, at: now)
+      LiveActivityController.shared.rosterDidUpdate(bootstrap.bots, scope: next.scope)
     }
     if next == nil {
       RoutineSnapshotStore.write(nil)
+      LiveActivityController.shared.clearRosterActivities()
       // Every surface below clears now, and is given the next account's state in full.
       publishedSurfaces = PublishedSurfaces()
     }

@@ -592,15 +592,6 @@ extension AppStore {
     resetPreferenceSaves()
     listenRequest = nil
     routineResult = nil
-    searchRequest = nil
-    savedRequest = nil
-    automationsRequest = nil
-    outputsRequest = nil
-    listsRequest = nil
-    todayRequest = nil
-    homeRequest = nil
-    modelAccountsRequested = false
-    openGroupRoomId = nil
     BiometricGate.shared.lock()
     CriticalAlarmManager.shared.cancelAll()
     RoutineSnapshotStore.write(nil)

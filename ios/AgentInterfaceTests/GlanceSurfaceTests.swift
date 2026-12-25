@@ -1,3 +1,4 @@
+import os
 import XCTest
 
 @testable import AgentInterface
@@ -262,5 +263,110 @@ import XCTest
       }
     }
     XCTAssertEqual(server.requests.count, 1)
+  }
+
+  private final class SubmissionTestHost: FakeHost, @unchecked Sendable {
+    let origin = URL(string: "https://submit-intent-\(UUID().uuidString.lowercased()).example.test")!
+    private let lock = NSLock()
+    private let onRequest: @Sendable (FakeExchange) -> Void
+    private var postCount = 0
+    private var getCount = 0
+
+    init(onRequest: @escaping @Sendable (FakeExchange) -> Void) {
+      self.onRequest = onRequest
+    }
+
+    var posts: Int { lock.withLock { postCount } }
+    var gets: Int { lock.withLock { getCount } }
+
+    func receive(_ exchange: FakeExchange) {
+      lock.withLock {
+        if exchange.request.httpMethod == "POST" { postCount += 1 }
+        if exchange.request.httpMethod == "GET" { getCount += 1 }
+      }
+      onRequest(exchange)
+    }
+  }
+
+  func testSendIntentChecksSubmissionAfterDroppedResponseOrUncertainReceipt() async throws {
+    let previousDelays = SendAssistantMessageIntent.confirmationDelays
+    SendAssistantMessageIntent.confirmationDelays = [.zero, .zero, .zero]
+    defer { SendAssistantMessageIntent.confirmationDelays = previousDelays }
+
+    // 1. Response dropped on POST, then GET /submissions/<id> finds it admitted.
+    let host1 = SubmissionTestHost { exchange in
+      if exchange.request.httpMethod == "POST" {
+        exchange.fail(URLError(.networkConnectionLost))
+        return
+      }
+      if exchange.request.httpMethod == "GET",
+        let id = exchange.request.url?.lastPathComponent,
+        exchange.request.url?.path.hasPrefix("/api/submissions/") == true
+      {
+        exchange.respond(status: 200, data: Data(#"{"requestId":"\#(id)","status":"accepted","turn":"started"}"#.utf8))
+        return
+      }
+      exchange.respond(status: 500, data: Data(#"{"error":"unexpected"}"#.utf8))
+    }
+    defer { FakeExchange.remove(host: host1.origin.host!) }
+    let reply1 = try await SendAssistantMessageIntent.send("Buy feed", to: "mine", named: "Mine", using: FakeExchange.client(for: host1))
+    XCTAssertEqual(reply1, "Sent to Mine.")
+    XCTAssertEqual(host1.posts, 1)
+    XCTAssertEqual(host1.gets, 1)
+
+    // 2. Response dropped on POST, then GET /submissions/<id> returns 404 -> unconfirmed error, never reposts.
+    let host2 = SubmissionTestHost { exchange in
+      if exchange.request.httpMethod == "POST" {
+        exchange.fail(URLError(.networkConnectionLost))
+        return
+      }
+      exchange.respond(status: 404, data: Data(#"{"error":"Not found"}"#.utf8))
+    }
+    defer { FakeExchange.remove(host: host2.origin.host!) }
+    do {
+      _ = try await SendAssistantMessageIntent.send("Buy feed", to: "mine", named: "Mine", using: FakeExchange.client(for: host2))
+      XCTFail("Expected unconfirmed error")
+    } catch let error as AssistantIntentError {
+      XCTAssertEqual(
+        String(localized: error.localizedStringResource),
+        "WildBots could not confirm whether Mine got this. Check the chat before sending again."
+      )
+    }
+    XCTAssertEqual(host2.posts, 1)
+
+    // 3. POST returns an uncertain receipt, then GET /submissions/<id> confirms admission.
+    let host3 = SubmissionTestHost { exchange in
+      if exchange.request.httpMethod == "POST" {
+        exchange.respond(status: 200, data: Data(#"{"requestId":"r-uncertain","status":"uncertain","message":"Pending"}"#.utf8))
+        return
+      }
+      if exchange.request.httpMethod == "GET",
+        let id = exchange.request.url?.lastPathComponent,
+        exchange.request.url?.path.hasPrefix("/api/submissions/") == true
+      {
+        exchange.respond(status: 200, data: Data(#"{"requestId":"\#(id)","status":"accepted","turn":"started"}"#.utf8))
+        return
+      }
+      exchange.respond(status: 500, data: Data(#"{"error":"unexpected"}"#.utf8))
+    }
+    defer { FakeExchange.remove(host: host3.origin.host!) }
+    let reply3 = try await SendAssistantMessageIntent.send("Buy feed", to: "mine", named: "Mine", using: FakeExchange.client(for: host3))
+    XCTAssertEqual(reply3, "Sent to Mine.")
+    XCTAssertEqual(host3.posts, 1)
+    XCTAssertEqual(host3.gets, 1)
+
+    // 4. 4xx response on POST stays a plain failure without polling submissions.
+    let host4 = SubmissionTestHost { exchange in
+      exchange.respond(status: 400, data: Data(#"{"error":"Bad message"}"#.utf8))
+    }
+    defer { FakeExchange.remove(host: host4.origin.host!) }
+    do {
+      _ = try await SendAssistantMessageIntent.send("Buy feed", to: "mine", named: "Mine", using: FakeExchange.client(for: host4))
+      XCTFail("Expected 4xx failure")
+    } catch let error as AssistantIntentError {
+      XCTAssertEqual(String(localized: error.localizedStringResource), "Bad message")
+    }
+    XCTAssertEqual(host4.posts, 1)
+    XCTAssertEqual(host4.gets, 0)
   }
 }
