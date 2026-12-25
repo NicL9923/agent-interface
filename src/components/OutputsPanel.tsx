@@ -1,6 +1,8 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { request } from "../client-api";
+import { routeUrl } from "../shared/api";
+import { useResource } from "../app/use-resource";
 import type { DeliverableItem, DeliverableKind } from "../shared/deliverables";
 import { eventCalendarFile, eventGoogleCalendarUrl } from "../shared/reply-cards";
 import type { Bootstrap } from "../shared/types";
@@ -53,10 +55,7 @@ export function OutputsPanel({
   const [botId, setBotId] = useState("");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [refreshTick, setRefreshTick] = useState(0);
-  const [items, setItems] = useState<DeliverableItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
-  const [settled, setSettled] = useState<{ key: string; error: string } | null>(null);
 
   useEffect(() => {
     const url = new URL(location.href);
@@ -74,37 +73,35 @@ export function OutputsPanel({
   }, [query]);
 
   const effectiveQuery = query.trim() ? debouncedQuery : "";
-  const requestKey = `${kind}\0${botId}\0${effectiveQuery}\0${refreshTick}`;
-  const loading = settled?.key !== requestKey;
-  const error = settled?.key === requestKey ? settled.error : "";
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void request("GET /deliverables", {
-      query: {
-        kind,
-        ...(botId ? { botId } : {}),
-        ...(effectiveQuery ? { q: effectiveQuery } : {}),
-      },
-      signal: controller.signal,
-    })
-      .then((res) => {
-        if (controller.signal.aborted) return;
-        setItems(res.items);
-        setSelectedId((current) =>
-          res.items.some((item) => item.id === current) ? current : (res.items[0]?.id ?? ""),
-        );
-        setSettled({ key: requestKey, error: "" });
-      })
-      .catch((err: unknown) => {
-        if (controller.signal.aborted) return;
-        setSettled({
-          key: requestKey,
-          error: err instanceof Error ? err.message : "Could not load outputs.",
-        });
-      });
-    return () => controller.abort();
-  }, [kind, botId, effectiveQuery, refreshTick, requestKey]);
+  const deliverablesPath = routeUrl(
+    "GET /deliverables",
+    {},
+    {
+      kind,
+      ...(botId ? { botId } : {}),
+      ...(effectiveQuery ? { q: effectiveQuery } : {}),
+    },
+  );
+  const deliverables = useResource<{ items: DeliverableItem[] }>(deliverablesPath, {
+    load: (_, signal) =>
+      request("GET /deliverables", {
+        query: {
+          kind,
+          ...(botId ? { botId } : {}),
+          ...(effectiveQuery ? { q: effectiveQuery } : {}),
+        },
+        signal,
+      }),
+    errorMessage: (cause) => (cause instanceof Error ? cause.message : "Could not load outputs."),
+    onData: (res) => {
+      setSelectedId((current) =>
+        res.items.some((item) => item.id === current) ? current : (res.items[0]?.id ?? ""),
+      );
+    },
+  });
+  const items = deliverables.data?.items ?? [];
+  const loading = deliverables.loading;
+  const error = deliverables.error;
 
   const selected = items.find((item) => item.id === selectedId) ?? items[0];
   const filtered = kind !== "all" || Boolean(botId) || Boolean(query.trim());
@@ -175,7 +172,11 @@ export function OutputsPanel({
               type="search"
               placeholder="Search outputs"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                setQuery(next);
+                if (!next.trim()) setDebouncedQuery("");
+              }}
             />
             <NativeSelect
               aria-label="Filter by assistant"
@@ -194,7 +195,7 @@ export function OutputsPanel({
               disabled={loading}
               aria-label="Refresh outputs"
               title="Refresh outputs"
-              onClick={() => setRefreshTick((tick) => tick + 1)}
+              onClick={() => void deliverables.reload()}
             >
               <Icon name="refresh" size={16} />
             </Button>

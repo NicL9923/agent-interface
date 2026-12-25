@@ -706,6 +706,38 @@ it("renders cross-assistant deliverables in OutputsPanel", async () => {
   expect(onOpenMessage).toHaveBeenCalledWith("sage", "m1");
 });
 
+it("does not replay the previous Outputs search query after clearing and typing a new one", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(api).mockResolvedValue({ items: [] });
+    await render(createElement(OutputsPanel, { bootstrap, onOpenMessage: vi.fn() }));
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+
+    await typeInto(search, "abc");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/deliverables?kind=all&q=abc");
+
+    await typeInto(search, "");
+    const callsAfterClear = vi.mocked(api).mock.calls.length;
+
+    await typeInto(search, "x");
+    const callsBeforeDebounce = vi
+      .mocked(api)
+      .mock.calls.slice(callsAfterClear)
+      .map(([path]) => String(path));
+    expect(callsBeforeDebounce).not.toContain("/deliverables?kind=all&q=abc");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(vi.mocked(api).mock.calls.at(-1)?.[0]).toBe("/deliverables?kind=all&q=x");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("sends a structured brain dump prompt from BrainDumpDialog", async () => {
   vi.mocked(write).mockImplementation(async (_, body) => ({
     status: "accepted",
