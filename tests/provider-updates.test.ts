@@ -675,4 +675,111 @@ describe("provider CLI updates", () => {
     expect((await coldUpdater.inspect("claude-code", "2.1.330")).latestVersion).toBe("2.1.335");
     expect(missFetches).toBe(2);
   });
+
+  it("pins outgoing requests and npm update commands for Codex and Pi", async () => {
+    const requests: {
+      url: string;
+      method?: string;
+      headers?: HeadersInit;
+      body?: BodyInit | null;
+    }[] = [];
+    const runCommand = vi.fn(async (_command: string, _args: string[]) => ({
+      stdout: "0.173.0\n",
+      stderr: "",
+    }));
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = urlOf(input);
+      requests.push({ url, method: init?.method, headers: init?.headers, body: init?.body });
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      if (url === "https://registry.npmjs.org/@openai/codex/latest") {
+        return Response.json({ version: "0.173.0" });
+      }
+      if (url === "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest") {
+        return Response.json({ version: "1.4.0" });
+      }
+      throw new Error(`unexpected url: ${url}`);
+    }) as typeof fetch;
+
+    const prefixUpdater = createProviderUpdater({
+      fetchImpl,
+      runCommand,
+      resolveBinary: async (bin) => {
+        if (bin === "codex") return "/opt/runtime/node_modules/@openai/codex/bin/codex.js";
+        if (bin === "pi")
+          return "/opt/runtime/node_modules/@earendil-works/pi-coding-agent/bin/pi.js";
+        return undefined;
+      },
+    });
+
+    const codexInspect = await prefixUpdater.inspect("codex", "0.172.0");
+    expect(codexInspect).toMatchObject({
+      latestVersion: "0.173.0",
+      updateAvailable: true,
+      canUpdate: true,
+      manualCommand: "npm install --prefix /opt/runtime @openai/codex@latest",
+    });
+    const piInspect = await prefixUpdater.inspect("pi", "1.3.0");
+    expect(piInspect).toMatchObject({
+      latestVersion: "1.4.0",
+      updateAvailable: true,
+      canUpdate: true,
+      manualCommand: "npm install --prefix /opt/runtime @earendil-works/pi-coding-agent@latest",
+    });
+
+    expect(requests).toEqual([
+      {
+        url: "https://registry.npmjs.org/@openai/codex/latest",
+        method: undefined,
+        headers: undefined,
+        body: undefined,
+      },
+      {
+        url: "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest",
+        method: undefined,
+        headers: undefined,
+        body: undefined,
+      },
+    ]);
+
+    const codexRes = await prefixUpdater.update("codex", "0.172.0");
+    expect(codexRes).toEqual({
+      ok: true,
+      version: "0.173.0",
+      message: "Updated Codex to 0.173.0.",
+    });
+    const piRes = await prefixUpdater.update("pi", "1.3.0");
+    expect(piRes).toEqual({
+      ok: true,
+      version: "0.173.0",
+      message: "Updated Pi to 0.173.0.",
+    });
+
+    expect(runCommand.mock.calls.filter(([cmd]) => cmd === "npm").map(([, args]) => args)).toEqual([
+      ["install", "--prefix", "/opt/runtime", "@openai/codex@latest"],
+      ["install", "--prefix", "/opt/runtime", "@earendil-works/pi-coding-agent@latest"],
+    ]);
+
+    runCommand.mockClear();
+    const globalUpdater = createProviderUpdater({
+      fetchImpl,
+      runCommand,
+      resolveBinary: async (bin) => {
+        if (bin === "codex") return "/usr/lib/node_modules/@openai/codex/bin/codex.js";
+        if (bin === "pi") return "/usr/lib/node_modules/@earendil-works/pi-coding-agent/bin/pi.js";
+        return undefined;
+      },
+    });
+    expect((await globalUpdater.inspect("codex", "0.172.0")).manualCommand).toBe(
+      "npm install -g @openai/codex@latest",
+    );
+    expect((await globalUpdater.inspect("pi", "1.3.0")).manualCommand).toBe(
+      "npm install -g @earendil-works/pi-coding-agent@latest",
+    );
+    await globalUpdater.update("codex", "0.172.0");
+    await globalUpdater.update("pi", "1.3.0");
+    expect(runCommand.mock.calls.filter(([cmd]) => cmd === "npm").map(([, args]) => args)).toEqual([
+      ["install", "-g", "@openai/codex@latest"],
+      ["install", "-g", "@earendil-works/pi-coding-agent@latest"],
+    ]);
+  });
 });
