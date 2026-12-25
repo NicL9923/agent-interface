@@ -1402,7 +1402,7 @@ export function TodayPanel({
                       <When value={morningBrief.createdAt} inline />
                     </small>
                   </div>
-                  <div className="today-brief-body m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  <div className="today-brief-body m-0 text-sm leading-[1.55] [overflow-wrap:anywhere]">
                     <MessageMarkdown text={morningBrief.text} hideInteractive />
                   </div>
                 </article>
