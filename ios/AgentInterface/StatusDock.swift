@@ -90,10 +90,10 @@ struct StatusDock: View {
       // A normal send only spins the send button. This appears once the request ended without a receipt.
       VStack(alignment: .leading, spacing: 8) {
         Text("Checking whether your last message arrived…").font(.footnote)
-        Button("Retry this saved message") { Task { await store.send(reviewedUncertain: true) } }
+        Button(touch: "Retry this saved message") { Task { await store.send(reviewedUncertain: true) } }
           .font(.footnote).disabled(store.sending || !store.supports(.idempotency) || !store.connected)
         // A send that never resolves would otherwise block this assistant on this device.
-        Button("Discard and keep my text in the draft", role: .destructive) {
+        Button(danger: "Discard and keep my text in the draft") {
           discardConfirm = true
         }.font(.caption).accessibilityIdentifier("discardUnconfirmedSend")
       }.modifier(DockCard())
@@ -103,7 +103,7 @@ struct StatusDock: View {
       Text(message).font(.footnote).foregroundStyle(Palette.attention).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(DockCard(opaqueFill: true))
     case .notAdmitted(let message):
-      Text(message).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+      Text(message).font(.footnote).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(DockCard())
         .accessibilityIdentifier("sendNotAdmitted")
     case .interruptedSubmission:
@@ -125,12 +125,12 @@ struct StatusDock: View {
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
         Button("Review") { store.attentionScrollRequest = UUID() }.font(.footnote.weight(.semibold))
-          .buttonStyle(.bordered).controlSize(.small).accessibilityIdentifier("reviewDecisions")
+          .buttonStyle(.bordered).accessibilityIdentifier("reviewDecisions")
           .accessibilityHint("Scrolls to the first one in the conversation")
       }.modifier(DockCard())
     case .heldText:
       Text("Text from a notification, Siri or the Share sheet joins this draft once your last message settles.")
-        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        .font(.footnote).foregroundStyle(Palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
         .modifier(DockCard())
     }
   }
@@ -155,7 +155,7 @@ struct StatusDock: View {
         Text(copy.title).font(.subheadline.bold()).accessibilityIdentifier("connectionTitle")
       }
       if let detail = copy.detail {
-        Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(detail).font(.caption).foregroundStyle(Palette.secondaryText).fixedSize(horizontal: false, vertical: true)
           .accessibilityIdentifier("connectionDetail")
         if !offline {
           Button(checkingConnection ? "Checking connection…" : copy.setup ? "Check connection" : "Reconnect now") {
@@ -166,7 +166,7 @@ struct StatusDock: View {
         }
         // The details are the runtime's, so they stay out of a notice about the network or one chat.
         if !offline && !chatOnly {
-          DisclosureGroup(copy.setup ? "Set up this installation" : "Connection details") {
+          DisclosureGroup {
             VStack(alignment: .leading, spacing: 8) {
               if let address = connection?.address { Text("Server address: \(address)").textSelection(.enabled) }
               if let detail = connection?.detail, !detail.isEmpty { Text(detail) }
@@ -176,7 +176,8 @@ struct StatusDock: View {
               }
               Text("For a read-only connection check on that computer, run `pnpm run doctor`.")
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-          }.font(.caption).foregroundStyle(.secondary)
+          } label: { TouchLabel(copy.setup ? "Set up this installation" : "Connection details") }
+            .font(.caption).foregroundStyle(Palette.secondaryText)
         }
       }
     }.modifier(DockCard())

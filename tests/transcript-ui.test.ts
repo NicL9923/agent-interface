@@ -1430,7 +1430,7 @@ describe("progress lines", () => {
       "\n```";
     conversation = { ...conversation, messages: [prompt("q", "Chart?"), progress("n", page)] };
     await render();
-    expect(container.querySelector('[data-message-id="n"] iframe')).toBeNull();
+    expect(container.querySelector('[data-message-id="n"] .inline-ui')).toBeNull();
   });
 });
 
@@ -1491,7 +1491,7 @@ describe("turn work", () => {
       "Working · 1 tool call",
     );
     expect(container.querySelector(".activity-live-tool")?.textContent).toBe(
-      "Action in progress · calendar.create_event",
+      "Action in progress · Calendar create event",
     );
     expect(container.querySelector(".activity-watch")).toBeNull();
   });

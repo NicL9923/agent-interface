@@ -639,6 +639,7 @@ function GroupRoomViewInner({
               onScroll={handleScroll}
               role="region"
               aria-label="Group conversation"
+              data-focus-next="#group-message"
               tabIndex={0}
               data-find-highlights={finding && state ? "" : undefined}
             >

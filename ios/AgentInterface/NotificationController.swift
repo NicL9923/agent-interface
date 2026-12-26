@@ -40,9 +40,17 @@ import UserNotifications
   var pendingRoutineId: String?
   /// The pending chat should start a voice message once open, as the Talk to assistant control asks.
   var pendingListen = false
-  /// When the last link asking to listen arrived. A link that waited for sign-in is not fresh.
+  /// When the app's own link asking to listen was used, while that link is pending. Only `open(_:at:)` sets it, so
+  /// without it `listen=1` in any other link does nothing. A link that waited for sign-in is not fresh.
   var listenLinkAt: Date?
-  var pendingURL: String? { didSet { if pendingURL != nil { navigationAt = Date(); navigationScope = store?.scope } } }
+  var pendingURL: String? {
+    didSet {
+      guard pendingURL != nil else { return }
+      navigationAt = Date()
+      navigationScope = store?.scope
+      listenLinkAt = nil
+    }
+  }
   /// Text typed into notifications' Reply, in arrival order, until a signed-in store can hold it for its draft.
   var pendingReplies: [NotificationReply] = []
   /// Builds a Keychain-backed `APIClient` for cold actions (Shortcuts, Watch, Widgets, notification
@@ -514,8 +522,10 @@ import UserNotifications
     else { return }
     pendingBotId = nil
     // Taken before opening the chat waits, so an account change meanwhile cannot inherit the request.
-    let listen = pendingListen ? store.scope.map { ListenRequest(botId: botId, scope: $0, at: listenLinkAt ?? .distantPast) } : nil
+    var listen: ListenRequest?
+    if pendingListen, let at = listenLinkAt, let scope = store.scope { listen = ListenRequest(botId: botId, scope: scope, at: at) }
     pendingListen = false
+    listenLinkAt = nil
     let routineId = pendingRoutineId
     pendingRoutineId = nil
     let generation = store.generation

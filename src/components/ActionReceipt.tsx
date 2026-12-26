@@ -2,6 +2,7 @@ import { useState } from "react";
 import { cn } from "../lib/utils";
 import type { ToolCall } from "../shared/types";
 import { receipt } from "../shared/discovery";
+import { toolTitle } from "../shared/tool-name";
 import { useToolCallDetails } from "../app/conversation/tool-call-details";
 import { ToolCallNote } from "../app/conversation/ToolCallNote";
 /**
@@ -30,8 +31,8 @@ export function ActionReceipt({
       )}
       data-tool-call-id={call.id}
     >
-      <summary>
-        {value.label} · {call.name}
+      <summary title={call.name}>
+        {value.label} · {toolTitle(call.name)}
       </summary>
       <p className="muted">
         Outcome reported by the tool. Review its result to confirm what changed.
@@ -40,7 +41,7 @@ export function ActionReceipt({
       <pre
         role="region"
         tabIndex={0}
-        aria-label={`Result from ${call.name}`}
+        aria-label={`Result from ${toolTitle(call.name)}`}
         className="max-h-[280px] overflow-auto overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere]"
       >
         {value.text}

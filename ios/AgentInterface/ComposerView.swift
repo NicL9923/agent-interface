@@ -37,6 +37,8 @@ struct ComposerView: View {
   @State private var queueUndo = UndoQueue()
   /// A short line after a long paste became an attachment.
   @State private var pasteNotice: String?
+  /// Return was pressed while the message waits for the review above, until the message or the review changes.
+  @State private var returnRefused = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -67,7 +69,7 @@ struct ComposerView: View {
         scanDocument: $scanDocument, photos: $photos, discardConfirm: $discardConfirm))
       .onAppear { configureVoice(); configureTalk() }
       // Talk belongs to one assistant and one sign-in: another one ends it.
-      .onChange(of: bot.id) { _, _ in talk.end(); talk.dismiss(); configureTalk(); queueUndo.clear() }
+      .onChange(of: bot.id) { _, _ in talk.end(); talk.dismiss(); configureTalk(); queueUndo.clear(); returnRefused = false }
       .onChange(of: store.scope) { _, _ in talk.end(); talk.dismiss(); configureTalk() }
       // Each sign-in has its own client; the one Talk was given ends with the last sign-in.
       .onChange(of: store.api.map(ObjectIdentifier.init)) { _, _ in configureTalk() }
@@ -83,6 +85,7 @@ struct ComposerView: View {
       .onChange(of: store.listenRequest, initial: true) { startRequestedRecording() }
       .onChange(of: store.attachmentSlots(bot.id)) { _, _ in store.scheduleAdditions() }
       .onChange(of: voiceDisabled) { startRequestedRecording() }
+      .onChange(of: store.sendAwaitsReview) { returnRefused = false }
       .stopShortcut(bot: bot, canStop: canStop && !stopDisabled, stop: stop)
       // A recording belongs to one account's assistant; a new identity or server starts afresh.
       .onChange(of: store.voiceRecordingURL(botId: bot.id)) { _, _ in voice.cancel(); configureVoice() }
@@ -109,9 +112,7 @@ struct ComposerView: View {
       }
   }
   private var inputLineHeight: CGFloat {
-    let _ = dynamicTypeSize
-    let line = UIFont.preferredFont(forTextStyle: .body).lineHeight
-    return ComposerTextView.fittedHeight(fitted: 0, line: line, maximumLines: 1)
+    ComposerTextView.fittedHeight(fitted: 0, line: ComposerTextView.font(at: dynamicTypeSize).lineHeight, maximumLines: 1)
   }
   private var card: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -135,8 +136,10 @@ struct ComposerView: View {
           sendButton
         }.animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: focused)
       }
-      VoicePanel(voice: voice, disabled: voiceDisabled, bot: bot)
-      footnotes
+      Group {
+        VoicePanel(voice: voice, disabled: voiceDisabled, bot: bot)
+        footnotes
+      }.padding(.horizontal, 14)  // In line with the message, clear of the card's round corners.
     }.padding(4).glassSurface(RoundedRectangle(cornerRadius: 26, style: .continuous))
   }
   private var input: some View {
@@ -145,15 +148,15 @@ struct ComposerView: View {
     ComposerTextView(
       text: Binding(
         get: { store.composerDraft.text },
-        set: { text in DeviceActivity.shared.input(); store.editComposer { $0.text = text } }),
+        set: { text in DeviceActivity.shared.input(); returnRefused = false; store.editComposer { $0.text = text } }),
       label: "Message \(bot.name)", editable: store.draftReady, readOnly: store.sendingDraft, focused: $focused,
-      onReturn: { if canSendDraft { send() } },
+      onReturn: pressedReturn,
       onPasteImages: { images in Task { await store.uploads.attach(images: images, named: "Pasted image") } },
       onArrow: recallArrow, onPasteLongText: attachLongPaste, maximumLines: verticalSizeClass == .compact || dynamicTypeSize.isAccessibilitySize ? 3 : 6
     )
     .overlay(alignment: .topLeading) {
       if store.composerDraft.text.isEmpty {
-        Text(placeholder).lineLimit(1).foregroundStyle(Palette.muted)
+        Text(placeholder).lineLimit(1).minimumScaleFactor(0.5).foregroundStyle(Palette.muted)
           .padding(.top, ComposerTextView.contentInsets.top)
           .padding(.leading, ComposerTextView.contentInsets.left)
           .padding(.trailing, ComposerTextView.contentInsets.right)
@@ -237,7 +240,7 @@ struct ComposerView: View {
         )
       )
       // The web's tooltip: why Send or Stop waits for the connection, said where VoiceOver is.
-      .accessibilityHint(store.connectionReason ?? "")
+      .accessibilityHint(store.connectionReason ?? (sendAwaitsReview ? ComposerControls.notSentReview : ""))
       .accessibilityIdentifier("sendMessage")
   }
   @ViewBuilder private var footnotes: some View {
@@ -247,6 +250,10 @@ struct ComposerView: View {
     }
     if voice.state != .idle || voice.recording != nil {
       Text("Finish or discard dictation before sending.").font(.caption).foregroundStyle(Palette.muted)
+    }
+    if returnRefused && sendAwaitsReview {
+      Text(ComposerControls.notSentReview).font(.caption).foregroundStyle(Palette.attention)
+        .accessibilityIdentifier("sendAwaitsReview")
     }
     if let pasteNotice {
       Label(pasteNotice, systemImage: "doc.text").font(.caption).foregroundStyle(Palette.muted).accessibilityIdentifier("pasteNotice")
@@ -264,6 +271,7 @@ struct ComposerView: View {
       Text(store.reason(.chat)).font(.caption).foregroundStyle(Palette.muted)
     }
   }
+  private var sendAwaitsReview: Bool { store.sendAwaitsReview && hasContent }
   private var hasContent: Bool {
     !store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       || !store.draft.attachments.isEmpty
@@ -338,6 +346,12 @@ struct ComposerView: View {
       } catch { store.report(error) }
     }
   }
+  private func pressedReturn() {
+    if canSendDraft { send(); return }
+    guard sendAwaitsReview else { return }
+    returnRefused = true
+    AccessibilityNotification.Announcement(ComposerControls.notSentReview).post()
+  }
   private func send() {
     guard canSendDraft else { return }
     recall.reset()
@@ -398,8 +412,8 @@ private struct DraftChoice: View {
     HStack {
       Text("Draft changed on another device. Sync paused.").font(.footnote)
       Spacer()
-      Button("Compare drafts") { reviewing = true }
-        .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+      Button(touch: "Compare drafts") { reviewing = true }
+        .font(.subheadline.weight(.semibold))
         .accessibilityIdentifier("compareDrafts")
     }
     .padding(.horizontal, 8)
@@ -409,7 +423,7 @@ private struct DraftChoice: View {
         if store.scope == scope, store.selectedBotId == botId, let other = reviewed.otherDraft {
           List {
             Text("Your choice replaces the other copy. Nothing will be sent.")
-              .foregroundStyle(.secondary).font(.subheadline)
+              .foregroundStyle(Palette.secondaryText).font(.subheadline)
             option("This device", text: reviewed.text, files: reviewed.attachments, useOther: false, reviewed: reviewed)
             option("Other device", text: other.text, files: other.attachments, useOther: true, reviewed: reviewed)
           }
@@ -425,7 +439,7 @@ private struct DraftChoice: View {
   private func option(_ title: String, text: String, files: [FileRef], useOther: Bool, reviewed: Draft) -> some View {
     Section(title) {
       if !text.isEmpty { Text(verbatim: text).textSelection(.enabled) }
-      if text.isEmpty && files.isEmpty { Text("Empty draft").foregroundStyle(.secondary) }
+      if text.isEmpty && files.isEmpty { Text("Empty draft").foregroundStyle(Palette.secondaryText) }
       ForEach(files) { file in Label(file.name, systemImage: "paperclip").font(.subheadline) }
       Button(useOther ? "Use other draft" : "Keep this draft") {
         store.chooseDraft(reviewed, useOther: useOther, botId: botId, scope: scope)
@@ -602,7 +616,7 @@ private struct ComposerDropOverlay: View {
       Image(systemName: unavailable == nil ? "paperclip" : "exclamationmark.circle").font(.title2)
       Text(unavailable == nil ? "Drop to attach for \(botName)" : "Attachments are unavailable").font(.headline)
       Text(unavailable ?? "Images, PDFs, or text · up to \(UploadRules.formatBytes(UploadRules.maxBytes)) each")
-        .font(.footnote).foregroundStyle(.secondary)
+        .font(.footnote).foregroundStyle(Palette.secondaryText)
     }.multilineTextAlignment(.center).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(Palette.surface(scheme).opacity(0.94))
       .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(unavailable == nil ? Palette.accent : Palette.danger, style: StrokeStyle(lineWidth: 2, dash: [6])))
@@ -750,6 +764,7 @@ private struct ComposerRowLayout: Layout {
 
 /// Pure rules for Composer Stop/Send visibility and active-turn wording, mirroring `src/app/Composer.tsx`.
 enum ComposerControls {
+  static let notSentReview = "Not sent. Check \"I've reviewed the task's last actions.\" above, then send."
   static func stopOnly(active: Bool, sending: Bool, hasContent: Bool) -> Bool {
     active && !sending && !hasContent
   }

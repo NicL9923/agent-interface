@@ -16,11 +16,11 @@ struct AssistantCheckRow: View {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 32, name: bot.name, forceReducedMotion: true)
         VStack(alignment: .leading, spacing: 2) {
           Text(bot.name).foregroundStyle(Color.primary)
-          if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+          if let note { Text(note).font(.caption).foregroundStyle(Palette.secondaryText) }
         }
         Spacer(minLength: 8)
         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-          .font(.title3).foregroundStyle(selected ? Palette.accent : Color.secondary.opacity(0.5))
+          .font(.title3).foregroundStyle(selected ? Palette.accent : Palette.secondaryText)
           .accessibilityHidden(true)
       }.contentShape(Rectangle())
     }.buttonStyle(TactilePressButtonStyle())
@@ -81,7 +81,7 @@ struct HomeSectionRows: View {
     }
     if let addError { Text(addError).font(.footnote).foregroundStyle(Palette.danger) }
     if preferences.canAddSection { addRow } else {
-      Text("You have the most sections home can show (\(Preferences.sectionLimit)).").font(.footnote).foregroundStyle(.secondary)
+      Text("You have the most sections home can show (\(Preferences.sectionLimit)).").font(.footnote).foregroundStyle(Palette.secondaryText)
     }
   }
   private func sectionSummary(_ section: BotSection) -> String {
@@ -94,7 +94,7 @@ struct HomeSectionRows: View {
   private var addRow: some View {
     HStack(spacing: 10) {
       Image(systemName: "plus.circle.fill").foregroundStyle(Palette.accent).accessibilityHidden(true)
-      TextField("New section name", text: $newName, prompt: Text("New section").foregroundStyle(Palette.accent))
+      HintField("New section name", hint: "New section", text: $newName, hintColor: Palette.accent)
         .submitLabel(.done).onSubmit(add).onChange(of: newName) { _, _ in addError = nil }.accessibilityIdentifier("newSectionName")
       if !trimmed.isEmpty {
         Button("Add", action: add).buttonStyle(.accentProminent).controlSize(.small).tint(Palette.accent)
@@ -144,7 +144,7 @@ struct HomeSectionView: View {
     Form {
       if let section {
         Section("Name") {
-          TextField("Section name", text: $name)
+          HintField("Section name", text: $name)
             .onChange(of: name) { _, value in
               switch preferences.checkSectionName(value, exceptId: sectionId) {
               case .invalid(let reason):
@@ -172,7 +172,7 @@ struct HomeSectionView: View {
           Text("An assistant appears in one section. Choosing one that is already in another section moves it here.")
         }
         Section {
-          Button("Delete section", role: .destructive) { deleteConfirm = true }.accessibilityIdentifier("deleteSection")
+          Button(danger: "Delete section") { deleteConfirm = true }.accessibilityIdentifier("deleteSection")
         } footer: { Text("Its assistants move back to More assistants on home.") }
       }
     }.onChange(of: nameError) { old, error in

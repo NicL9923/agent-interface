@@ -47,7 +47,7 @@
         "botName": "Household",
         "sessionId": "household",
         "title": "Household",
-        "snippet": "Here are five dinners.",
+        "snippet": "Here are five dinners. Groceries · Milk · Basil",
         "messageId": "message-assistant",
         "seq": 3,
         "updatedAt": "2026-10-01T11:05:00.000Z"

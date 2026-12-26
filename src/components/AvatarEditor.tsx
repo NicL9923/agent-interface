@@ -496,7 +496,10 @@ const AvatarOptionTiles = memo(function AvatarOptionTiles({
               aria-pressed={sameAvatar(avatar, preset.avatar)}
               onClick={() => onChange(preset.avatar)}
             >
-              <Avatar avatar={preset.avatar} size={32} reducedMotion />
+              {/* The preset's name says which one it is; the picture has no state to report. */}
+              <span className="contents" aria-hidden="true">
+                <Avatar avatar={preset.avatar} size={32} reducedMotion />
+              </span>
               <span className="whitespace-nowrap">{preset.name}</span>
             </button>
           ))}

@@ -386,8 +386,8 @@ export function ProviderAccountsPanel({
   };
 
   return (
-    <div className="provider-accounts-panel grid gap-4 [&>div>button]:inline-flex [&>div>button]:items-center [&>div>button]:justify-center [&>div>button]:gap-1.5">
-      <div className="provider-toolbar flex items-start justify-between gap-3 [&_p]:m-0">
+    <div className="provider-accounts-panel grid grid-cols-[minmax(0,1fr)] gap-4 [&>div>button]:inline-flex [&>div>button]:items-center [&>div>button]:justify-center [&>div>button]:gap-1.5">
+      <div className="provider-toolbar flex flex-wrap items-start justify-between gap-3 [&_p]:m-0 [&_p]:min-w-0 [&_p]:flex-[1_1_12rem]">
         <p className="muted">
           Connect Codex, Claude Code, and other model providers using CLI sign-ins or encrypted API
           keys.
@@ -413,7 +413,7 @@ export function ProviderAccountsPanel({
       )}
       {data && (
         <>
-          <div className="provider-quick-grid grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-2.5">
+          <div className="provider-quick-grid grid grid-cols-[repeat(auto-fit,minmax(min(180px,100%),1fr))] gap-2.5">
             {featuredHarnesses.map((harnessId) => {
               const info = methods.find((item) => item.harness === harnessId);
               const connectedCount = accounts.filter(

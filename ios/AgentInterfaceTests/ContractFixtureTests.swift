@@ -66,7 +66,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     },
     "bootstrap": check(Bootstrap.self) {
       XCTAssertEqual($0.bots.map(\.id), ["archive", "garden", "household"])
-      XCTAssertEqual($0.bots.map(\.activity), [.idle, .waiting, .working])
+      XCTAssertEqual($0.bots.map(\.activity), [.idle, .blocked, .working])
       XCTAssertEqual($0.bots.map(\.avatar?.mode), [.portrait, .geometric, .geometric])
       XCTAssertEqual($0.bots[0].avatar?.origin, "generated")
       XCTAssertEqual($0.bots[1].avatar?.drawnShape, .fox); XCTAssertEqual($0.bots[1].ownerId, "local-one")
@@ -324,11 +324,11 @@ private typealias Check = @MainActor (Data) throws -> Void
     "live-activity": check(LiveActivityStatus.self) {
       XCTAssertTrue($0.available)
       let state: AssistantsActivityAttributes.ContentState = $0.state
-      XCTAssertEqual(state.hero?.botId, "garden"); XCTAssertEqual(state.hero?.phase, .waiting)
-      XCTAssertEqual(state.rows.map(\.phase), [.waiting, .working]); XCTAssertNil(state.rows[1].detail)
+      XCTAssertEqual(state.hero?.botId, "garden"); XCTAssertEqual(state.hero?.phase, .blocked)
+      XCTAssertEqual(state.rows.map(\.phase), [.blocked, .working]); XCTAssertNil(state.rows[1].detail)
       XCTAssertEqual(state.updatedDate, Date(timeIntervalSince1970: 1790856000)); XCTAssertEqual(state.rows[0].color, "#FF9800")
       XCTAssertEqual(state.header(stale: false).text, "2 active"); XCTAssertEqual(state.header(stale: false).attention, " · 1 needs you")
-      XCTAssertEqual(state.compactLabel(stale: false), "Approval")
+      XCTAssertEqual(state.compactLabel(stale: false), "Input")
     },
     "live-activity-register": check(EmptyResponse.self) { XCTAssertEqual($0.ok, true) },
     "mac-devices": check(MacDeviceList.self) {
@@ -649,7 +649,7 @@ private typealias Check = @MainActor (Data) throws -> Void
     let newer = text.replacingOccurrences(of: #""activity": "working""#, with: #""activity": "daydreaming""#)
     XCTAssertNotEqual(newer, text)
     let bootstrap: Envelope<Bootstrap> = try APIClient.decode(Data(newer.utf8), from: "/api/bootstrap")
-    XCTAssertEqual(bootstrap.response.bots.map(\.activity), [.idle, .waiting, .unknown])
+    XCTAssertEqual(bootstrap.response.bots.map(\.activity), [.idle, .blocked, .unknown])
     XCTAssertEqual(ActivityState.unknown.label, "Status unknown")
     XCTAssertFalse(ActivityState.unknown.active)
     XCTAssertEqual(ActivityState.allCases.count, 9, "Pickers and specimens list only server-defined states")

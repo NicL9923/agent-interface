@@ -24,7 +24,12 @@ export function AccessSection({
   return (
     <>
       <section className="settings-section">
-        <VaultPanel key={existing.id} botId={existing.id} isPersonal={existing.shared === false} />
+        <VaultPanel
+          key={existing.id}
+          botId={existing.id}
+          name={existing.name}
+          isPersonal={existing.shared === false}
+        />
       </section>
       {(advanced || mcpServers.length > 0) && (
         <section

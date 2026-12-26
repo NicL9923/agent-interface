@@ -21,7 +21,7 @@ struct DebugSurvivalView: View {
       NavigationStack {
         ScrollView {
           VStack(alignment: .leading, spacing: 24) {
-            Text("Production widget views with sample data. System placement and interactions are not shown.").font(.footnote).foregroundStyle(.secondary)
+            Text("Production widget views with sample data. System placement and interactions are not shown.").font(.footnote).foregroundStyle(Palette.secondaryText)
             AssistantsWidgetView(snapshot: snapshot, date: Date(), family: .systemMedium)
               .padding(16).frame(width: 345, height: 170).background(WidgetPalette.surface, in: RoundedRectangle(cornerRadius: 22))
             AssistantsWidgetView(snapshot: snapshot, date: Date(), family: .systemSmall)

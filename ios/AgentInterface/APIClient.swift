@@ -17,6 +17,15 @@ struct APIError: Error, LocalizedError {
   /// The code the app server puts on a genuine "sign in required" 401. Other 401s, such as a
   /// rejected upstream call, are ordinary failures and must not sign the person out.
   static let sessionExpiredCode = "session_expired"
+  /// What a read says when the app did not answer. The screen showing it reads again (`readsAgainOnReconnect`).
+  static let unreachableRead = "Can't reach the app server. We'll reconnect automatically."
+  /// Whether an error on screen says the app did not answer: nothing did, or a proxy in front of it did
+  /// without a reason. A refusal from the app itself carries its own words.
+  static func saysUnreachable(_ message: String?) -> Bool {
+    guard let message else { return false }
+    return message == unreachableRead || [502, 503, 504].contains { message == requestFailed($0) }
+  }
+  static func requestFailed(_ status: Int) -> String { "Request failed (\(status))." }
   var isSessionExpired: Bool { status == 401 && code == Self.sessionExpiredCode }
 }
 struct SecureToken {
@@ -430,7 +439,7 @@ struct RequestLimits: Sendable {
     if error is CancellationError || (error as? URLError)?.code == .cancelled { return CancellationError() }
     return APIError(
       message: read
-        ? "Can't reach the app server. We'll reconnect automatically."
+        ? APIError.unreachableRead
         : "Can't reach the app server. Your draft is kept; sent messages will be checked before retrying.",
       status: 503, code: "CONNECTION_UNAVAILABLE")
   }
@@ -442,7 +451,7 @@ struct RequestLimits: Sendable {
     let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     return APIError(
       message: object?["detail"] as? String ?? object?["error"] as? String
-        ?? "Request failed (\(status)).", status: status,
+        ?? APIError.requestFailed(status), status: status,
       code: object?["code"] as? String,
       confirmRequired: object?["confirmRequired"] as? Bool ?? false, body: data)
   }

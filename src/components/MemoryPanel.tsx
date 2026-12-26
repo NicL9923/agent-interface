@@ -407,10 +407,12 @@ function MemoryEditor({
 
 export function MemoryPanel({
   botId,
+  name,
   onDirtyChange,
   onSavingChange,
 }: {
   botId: string;
+  name: string;
   onDirtyChange?: (dirty: boolean) => void;
   onSavingChange?: (saving: boolean) => void;
 }) {
@@ -499,7 +501,7 @@ export function MemoryPanel({
       </header>
       {memory && (
         <div className="memory-scope mb-6 border-l-[3px] border-line pl-3.5 [&_p]:m-0 [&_p]:text-sm [&_p]:leading-[1.6] [&_p]:text-muted-text [&_p+p]:mt-1.5 [&_strong]:mb-1 [&_strong]:block [&_strong]:text-sm [&_strong]:leading-[1.6]">
-          <strong>Assistant: {memory.profile}</strong>
+          <strong>Assistant: {name}</strong>
           <p>Changes apply at the next safe turn boundary. Chat history stays unchanged.</p>
           <p>Anyone with access to this assistant can reach its memory.</p>
           {(filter || memory.documents.some((doc) => doc.entries.length > 0)) && (

@@ -72,7 +72,7 @@ struct ActionConfirmationCardView: View {
       }
       Text(confirmation.title).font(.headline)
       if !confirmation.summary.isEmpty {
-        Text(confirmation.summary).font(.subheadline).foregroundStyle(.secondary)
+        Text(confirmation.summary).font(.subheadline).foregroundStyle(Palette.secondaryText)
       }
       if let target = confirmation.target, !target.isEmpty {
         Text("Target: \(target)").font(.subheadline).textSelection(.enabled)
@@ -96,7 +96,7 @@ struct ActionConfirmationCardView: View {
       } else {
         let label = "Note to \(confirmation.botName ?? "assistant") (optional)"
         Text(label).font(.subheadline).accessibilityHidden(true)
-        TextField("Add a note", text: $note)
+        HintField("Add a note", text: $note)
           .accessibilityLabel(label)
           .textFieldStyle(.roundedBorder)
           .focused($editingNote)

@@ -106,7 +106,7 @@ struct OutputsView: View {
       if let scope = store.publishableScope {
         results(scope: scope)
       } else {
-        Text("Sign in again to see outputs.").foregroundStyle(.secondary)
+        Text("Sign in again to see outputs.").foregroundStyle(Palette.secondaryText)
       }
     }
     .householdListBackground()
@@ -123,7 +123,9 @@ struct OutputsView: View {
       if !filter.botId.isEmpty && !ids.contains(filter.botId) { filter.botId = "" }
     }
     .refreshable { await load() }
-    .task(id: filter.path) {
+    .readsAgainOnReconnect(after: error) { await load() }
+    // An ended sign-in stops a read, so signing in again starts it over.
+    .task(id: "\(store.publishableScope ?? "") \(filter.path)") {
       // A return from the source conversation retains the filters, expansion and scroll position.
       guard loadedPath != filter.path || error != nil else { return }
       await load(debounce: !JS.trim(filter.query).isEmpty)
@@ -141,7 +143,7 @@ struct OutputsView: View {
     if loadedPath == filter.path {
       if matches.isEmpty && !loading && error == nil {
         Text(filter == OutputFilter() ? "No interactive views, cards, drafts or generated files yet." : "No outputs match these filters.")
-          .foregroundStyle(.secondary).accessibilityIdentifier("emptyOutputs")
+          .foregroundStyle(Palette.secondaryText).accessibilityIdentifier("emptyOutputs")
       }
       ForEach(matches) { item in
         let source = OutputSource(scope: scope, botId: item.botId)
@@ -151,9 +153,9 @@ struct OutputsView: View {
           HStack {
             VStack(alignment: .leading, spacing: 4) {
               Text(item.title).font(.headline)
-              Text("\(item.botName) · \(item.typeLabel)").font(.subheadline).foregroundStyle(.secondary)
+              Text("\(item.botName) · \(item.typeLabel)").font(.subheadline).foregroundStyle(Palette.secondaryText)
               if let date = item.createdAt.flatMap(ServerDate.parse) {
-                Text(date, format: .dateTime.month().day().year().hour().minute()).font(.caption).foregroundStyle(.secondary)
+                Text(date, format: .dateTime.month().day().year().hour().minute()).font(.caption).foregroundStyle(Palette.secondaryText)
               }
             }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             Image(systemName: expanded == item.id ? "chevron.up" : "chevron.down").foregroundStyle(Palette.accent).accessibilityHidden(true)
@@ -183,7 +185,7 @@ struct OutputsView: View {
     } else if item.kind == "file", let file = item.file {
       OutputFilePreview(file: file, source: source)
     } else {
-      Text("Preview unavailable. Open the original message in chat.").foregroundStyle(.secondary)
+      Text("Preview unavailable. Open the original message in chat.").foregroundStyle(Palette.secondaryText)
     }
   }
 
@@ -224,7 +226,7 @@ private struct OutputFilePreview: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text(file.mime).font(.caption).foregroundStyle(.secondary)
+      Text(file.mime).font(.caption).foregroundStyle(Palette.secondaryText)
       FileAttachmentView(file: file)
         .environment(\.openManagedFile) { file, id in
           guard source.isCurrent(store) else { return }

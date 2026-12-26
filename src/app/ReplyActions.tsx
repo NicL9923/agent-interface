@@ -46,7 +46,7 @@ export const messageActionClass =
   "reply-action inline-grid h-8 w-8 place-items-center rounded-lg border-0 p-0 text-muted-text hover:enabled:bg-rail hover:enabled:text-ink coarse:h-[44px] coarse:w-[44px]";
 /** The row those buttons sit in: shown on hover or focus with a mouse, always with touch. */
 export const messageActionsClass =
-  "message-actions flex gap-0.5 fine:opacity-0 fine:transition-opacity fine:duration-120 motion-reduce:transition-none [.message:hover_&]:fine:opacity-100 [.group-message:hover_&]:fine:opacity-100 fine:focus-within:opacity-100";
+  "message-actions flex flex-wrap gap-0.5 fine:opacity-0 fine:transition-opacity fine:duration-120 motion-reduce:transition-none [.message:hover_&]:fine:opacity-100 [.group-message:hover_&]:fine:opacity-100 fine:focus-within:opacity-100";
 
 const canShare = () => typeof navigator !== "undefined" && typeof navigator.share === "function";
 

@@ -180,6 +180,7 @@ struct BotSettingsView: View {
     })
     // A sign-in ends a load with its client, so the next one starts over, as for the tabs below.
     .task(id: currentClientId) { await loadDetail() }
+    .readsAgainOnReconnect(after: detailError) { await loadDetail() }
     .onChange(of: path) { _, _ in
       // A message belongs to the screen that produced it, so it does not follow you to another page.
       if keepMessages { keepMessages = false } else { error = nil; notice = nil }

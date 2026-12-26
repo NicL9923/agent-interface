@@ -182,7 +182,7 @@ struct VaultLockedView: View {
         .font(.title3.bold())
       Text("Authenticate with \(gate.biometryLabel) to view or manage saved logins for this account.")
         .font(.footnote)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Palette.secondaryText)
         .multilineTextAlignment(.center)
       if let error {
         ErrorBanner(message: error)

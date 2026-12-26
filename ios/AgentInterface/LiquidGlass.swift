@@ -57,6 +57,55 @@ extension EnvironmentValues {
   }
 }
 
+/// The palette's danger color for a destructive button drawn in a page. The system's red reads at 3.5:1 there.
+/// Dialogs, menus and swipe actions keep `role: .destructive` alone, because iOS draws those itself.
+struct DangerInk: ViewModifier {
+  @Environment(\.isEnabled) private var enabled
+  func body(content: Content) -> some View { content.foregroundStyle(Palette.danger.opacity(enabled ? 1 : 0.45)) }
+}
+extension Button where Label == ModifiedContent<TouchLabel, DangerInk> {
+  init(danger title: String, action: @escaping @MainActor () -> Void) {
+    self.init(role: .destructive, action: action) { TouchLabel(title).modifier(DangerInk()) }
+  }
+}
+
+/// A text button's label with a full touch target. A frame outside a borderless button adds space, not reach: only the
+/// label takes the tap.
+struct TouchLabel: View {
+  let title: String
+  init(_ title: String) { self.title = title }
+  var body: some View { Text(title).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+}
+extension Button where Label == TouchLabel {
+  init(touch title: String, action: @escaping @MainActor () -> Void) {
+    self.init(action: action) { TouchLabel(title) }
+  }
+}
+
+/// A text field with a name and a hint that reads at 4.5:1. The system draws an empty field's title at about 2:1 and
+/// drops it once the field holds text, so VoiceOver would then read the text without saying what it is for.
+/// The hint is the name unless one is given. An `accessibilityLabel` set on the field replaces the name.
+struct HintField: View {
+  private let name: String
+  private let prompt: Text
+  @Binding private var text: String
+  private let axis: Axis
+  private let isSecure: Bool
+  init(_ name: String, hint: String? = nil, text: Binding<String>, axis: Axis = .horizontal, hintColor: Color = Palette.muted) {
+    self.name = name; prompt = Text(hint ?? name).foregroundStyle(hintColor)
+    _text = text; self.axis = axis; isSecure = false
+  }
+  init(secure name: String, hint: String? = nil, text: Binding<String>) {
+    self.name = name; prompt = Text(hint ?? name).foregroundStyle(Palette.muted)
+    _text = text; axis = .horizontal; isSecure = true
+  }
+  var body: some View {
+    if isSecure { SecureField(name, text: $text, prompt: prompt).accessibilityLabel(name) }
+    else if axis == .vertical { TextField(name, text: $text, prompt: prompt, axis: .vertical).accessibilityLabel(name) }
+    else { TextField(name, text: $text, prompt: prompt).accessibilityLabel(name) }
+  }
+}
+
 /// Touch-down feedback for tappable rows and tiles: a quick dim and a slight press-in that eases back out on release.
 /// Reduce Motion keeps the dim and drops the scale and its animation.
 struct TactilePressButtonStyle: ButtonStyle {

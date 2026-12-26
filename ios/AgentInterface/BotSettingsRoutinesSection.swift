@@ -142,7 +142,7 @@ extension BotSettingsView {
               }
             }
             Button("Edit") { editingRoutine = routine }
-            Button("Delete", role: .destructive) { deletingRoutine = routine }
+            Button(danger: "Delete") { deletingRoutine = routine }
           }
         }
       }
@@ -253,9 +253,9 @@ struct RoutineEditor: View {
       Form {
         if let error { Section { ErrorBanner(message: error, dismiss: { self.error = nil }) } }
         Section {
-          TextField("Name", text: $routine.name)
+          HintField("Name", text: $routine.name)
             .onChange(of: routine.name) { _, v in if !Utf16Limit.fits(v, RoutineLimits.name) { routine.name = Utf16Limit.clip(v, to: RoutineLimits.name) } }
-          TextField("Instructions", text: $routine.prompt, axis: .vertical).lineLimit(4...12)
+          HintField("Instructions", text: $routine.prompt, axis: .vertical).lineLimit(4...12)
         } header: { Text("Routine") } footer: {
           if let limit = SettingsLimits.message("Instructions are", count: routine.prompt.utf16.count, limit: RoutineLimits.prompt) {
             Text(limit).foregroundStyle(!Utf16Limit.fits(routine.prompt, RoutineLimits.prompt) ? Palette.danger : Palette.muted)
@@ -318,7 +318,7 @@ struct RoutineEditor: View {
           }
         }
         if !routine.id.isEmpty {
-          Section { Button("Delete routine", role: .destructive) { deleteConfirm = true }.disabled(busy) }
+          Section { Button(danger: "Delete routine") { deleteConfirm = true }.disabled(busy) }
         }
       }.accessibilityIdentifier("routineEditorForm").disabled(busy).navigationTitle(routine.id.isEmpty ? "New routine" : "Edit routine")
         .navigationBarTitleDisplayMode(.inline)
@@ -374,7 +374,7 @@ struct RoutineEditor: View {
       ForEach(RoutineSchedule.Frequency.allCases, id: \.self) { Text($0.rawValue).tag($0) }
     }
     if schedule.frequency == .custom {
-      TextField("Cron, interval (every 30m), or ISO time", text: $routine.schedule)
+      HintField("Schedule", hint: "Cron, interval (every 30m), or ISO time", text: $routine.schedule)
         .textInputAutocapitalization(.never).autocorrectionDisabled()
         .onChange(of: routine.schedule) { _, v in if !Utf16Limit.fits(v, RoutineLimits.schedule) { routine.schedule = Utf16Limit.clip(v, to: RoutineLimits.schedule) } }
     } else if schedule.frequency == .weekly || schedule.frequency == .daily || schedule.frequency == .weekdays {
@@ -387,7 +387,7 @@ struct RoutineEditor: View {
         .environment(\.timeZone, .gmt)
       Text(routine.scheduleLabel).font(.headline)
     }
-    TextField("Timezone (optional), e.g. America/Chicago", text: Binding(
+    HintField("Timezone (optional), e.g. America/Chicago", text: Binding(
       get: { routine.timezone ?? "" },
       set: {
         let trimmed = $0.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -493,7 +493,7 @@ private struct RoutineAdvancedFields: View {
   var body: some View {
     DisclosureGroup("Advanced", isExpanded: $expanded) {
       Text("Overrides apply only to this routine. Saved settings stay in place unless you change them.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       if loading { ProgressView("Loading advanced choices") }
       ForEach(errors, id: \.self) { message in
         Text(message).foregroundStyle(Palette.danger).accessibilityAddTraits(.updatesFrequently)
@@ -502,11 +502,11 @@ private struct RoutineAdvancedFields: View {
       Toggle("Run the script without a model", isOn: Binding(
         get: { routine.noAgent == true }, set: { routine.noAgent = $0 }))
         .accessibilityIdentifier("routine.runScriptWithoutModel")
-      TextField("Profile script, e.g. reports/morning.py", text: Binding(
+      HintField("Profile script, e.g. reports/morning.py", text: Binding(
         get: { routine.script ?? "" }, set: { let v = Utf16Limit.clip($0, to: RoutineLimits.script); routine.script = v.isEmpty ? nil : v }))
         .textInputAutocapitalization(.never).autocorrectionDisabled()
       Text("Use an existing file in this assistant's scripts directory. With a model, its output becomes context. This option skips the model for script execution. Delivery to WildBots Bot Chat starts a separate model turn. Shell commands are not supported. Only a household administrator can save or turn on a routine with a script.")
-        .font(.caption).foregroundStyle(.secondary)
+        .font(.caption).foregroundStyle(Palette.secondaryText)
       if routine.noAgent == true && (routine.script ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         Text("Script-only routines require a profile script.").foregroundStyle(Palette.danger)
       }
@@ -564,7 +564,7 @@ private struct RoutineAdvancedFields: View {
   }
   @ViewBuilder private var agentFields: some View {
     if routine.noAgent == true {
-      Text("Model settings are kept and are used when this option is turned off.").font(.caption).foregroundStyle(.secondary)
+      Text("Model settings are kept and are used when this option is turned off.").font(.caption).foregroundStyle(Palette.secondaryText)
     }
     Picker("Provider", selection: Binding(
       get: { routine.provider ?? "" },
@@ -601,7 +601,7 @@ private struct RoutineAdvancedFields: View {
     Text("Context from previous runs").font(.headline)
     Toggle("Include this routine's previous result", isOn: contextBinding("self"))
     Text("Include the latest result from other routines for this assistant. This does not change when they run.")
-      .font(.caption).foregroundStyle(.secondary)
+      .font(.caption).foregroundStyle(Palette.secondaryText)
     if loaded && sources.isEmpty { Text("No other routines for this assistant.").font(.caption) }
     ForEach(sources) { source in Toggle(source.name, isOn: contextBinding(source.id)) }
     ForEach((routine.contextFrom ?? []).filter { ref in ref != "self" && !sources.contains { $0.id == ref } }, id: \.self) { ref in

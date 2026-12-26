@@ -311,7 +311,8 @@ import Foundation
     func testInterruptionReviewCannotCarryIntoAnotherRun() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
         server.interrupt(runId: "first-interrupted-run"); await value.refreshConversation()
-        value.interruptionReviewed = true; XCTAssertTrue(value.canSend)
+        XCTAssertTrue(value.sendAwaitsReview, "The composer says why nothing was sent"); XCTAssertFalse(value.canSend)
+        value.interruptionReviewed = true; XCTAssertTrue(value.canSend); XCTAssertFalse(value.sendAwaitsReview)
         server.interrupt(runId: "second-interrupted-run"); await value.refreshConversation()
         XCTAssertFalse(value.interruptionReviewed); XCTAssertFalse(value.canSend)
     }

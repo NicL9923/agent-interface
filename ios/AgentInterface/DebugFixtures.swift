@@ -60,6 +60,12 @@
       try data.write(to: url, options: .atomic)
       return url
     }
+    /// UI tests cannot press a Control Center control, so this stands in for Talk to assistant.
+    static var talkControl: String? {
+      let environment = ProcessInfo.processInfo.environment
+      guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1" else { return nil }
+      return environment["AGENT_INTERFACE_UI_TALK_CONTROL"]
+    }
     static var captureSurvival: String? {
       let environment = ProcessInfo.processInfo.environment
       guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1" else { return nil }
@@ -679,6 +685,10 @@
         // What the server answers when a runtime call fails: a 502 with its generic message.
         let data = try! JSONSerialization.data(withJSONObject: ["error": "The operation could not be completed"])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 502, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
+      case .signIn?:
+        let data = try! JSONSerialization.data(withJSONObject: ["error": "Sign in required", "code": APIError.sessionExpiredCode])
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self); return
       default: break
       }
@@ -2018,6 +2028,7 @@
   /// `AGENT_INTERFACE_UI_LOSE_FOR` seconds when that is set.
   enum UIConnectionLoss: String, Sendable {
     case app, offline, runtime, chat
+    case signIn = "sign-in"
     nonisolated static var now: UIConnectionLoss? {
       let environment = ProcessInfo.processInfo.environment
       guard environment["AGENT_INTERFACE_UI_FIXTURE"] == "1",

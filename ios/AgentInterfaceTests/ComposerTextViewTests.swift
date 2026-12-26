@@ -1,3 +1,5 @@
+import SwiftUI
+import UIKit
 import XCTest
 @testable import AgentInterface
 
@@ -58,5 +60,33 @@ import XCTest
     XCTAssertEqual(twoLines, 63)
     let clamped = ComposerTextView.fittedHeight(fitted: 300, line: 20.29, maximumLines: 6)
     XCTAssertEqual(clamped, (20.29 * 6 + 22).rounded(.up))
+  }
+
+  /// The box is measured with the font of the text size it is drawn at, so it neither cuts text off after the
+  /// size grows nor stays tall and empty after it shrinks.
+  func testComposerIsMeasuredAtTheCurrentTextSize() async throws {
+    func content(_ size: DynamicTypeSize) -> some View {
+      VStack(spacing: 0) {
+        ComposerTextView(text: .constant(""), label: "Message", editable: true, focused: .constant(false), onReturn: {}, onPasteImages: { _ in })
+        Spacer(minLength: 0)
+      }.dynamicTypeSize(size)
+    }
+    func box(in view: UIView) -> ComposerUITextView? {
+      (view as? ComposerUITextView) ?? view.subviews.lazy.compactMap { box(in: $0) }.first
+    }
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let host = UIHostingController(rootView: content(.large))
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true }
+    for size in [DynamicTypeSize.large, .accessibility5, .large] {
+      host.rootView = content(size)
+      let line = UIFont.preferredFont(
+        forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size))).lineHeight
+      let expected = ComposerTextView.fittedHeight(fitted: 0, line: line, maximumLines: 1)
+      let settled = try await eventually { abs((box(in: host.view)?.frame.height ?? 0) - expected) <= 1 }
+      XCTAssertTrue(settled, "\(size): \(box(in: host.view)?.frame.height ?? 0) points tall, not \(expected)")
+    }
   }
 }

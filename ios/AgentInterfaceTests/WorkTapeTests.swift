@@ -44,9 +44,9 @@ final class WorkTapeTests: XCTestCase {
   }
 
   func testFormatsScreenReaderLabelsForEachStepStatus() {
-    XCTAssertEqual(WorkTape.stepAccessibilityLabel(call("1", "web_search", status: "completed")), "web_search, done")
-    XCTAssertEqual(WorkTape.stepAccessibilityLabel(call("2", "terminal", status: "failed")), "terminal, failed")
-    XCTAssertEqual(WorkTape.stepAccessibilityLabel(call("3", "browser_navigate", status: "running")), "browser_navigate, running")
+    XCTAssertEqual(WorkTape.stepAccessibilityLabel(call("1", "web_search", status: "completed")), "Web search, done")
+    XCTAssertEqual(WorkTape.stepAccessibilityLabel(call("2", "terminal", status: "failed")), "Terminal, failed")
+    XCTAssertEqual(WorkTape.stepAccessibilityLabel(call("3", "browser_navigate", status: "running")), "Browser navigate, running")
     XCTAssertEqual(WorkTape.tapeAccessibilityLabel(count: 1), "1 step so far")
     XCTAssertEqual(WorkTape.tapeAccessibilityLabel(count: 4), "4 steps so far")
     XCTAssertEqual(WorkTape.foldedAccessibilityLabel(count: 1), "1 earlier step")

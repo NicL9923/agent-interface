@@ -2925,7 +2925,7 @@ describe("conversation state", () => {
     expect(receipt.open).toBe(true);
     expect(output.scrollTop).toBe(120);
     expect(output.getAttribute("role")).toBe("region");
-    expect(output.getAttribute("aria-label")).toBe("Result from terminal");
+    expect(output.getAttribute("aria-label")).toBe("Result from Terminal");
     expect(
       group.compareDocumentPosition(container.querySelector('[data-message-id="answer"]')!) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -3220,6 +3220,34 @@ describe("conversation state", () => {
     expect(write).not.toHaveBeenCalled();
     expect(JSON.parse(localStorage.getItem("agent-interface:draft:one:shared")!).text).toBe(
       savedDraft.text,
+    );
+  });
+
+  it("tells a screen reader an assistant waits for an answer, and never that it is ready", async () => {
+    conversation = { ...conversation, activity: { state: "blocked", runId: "old-run" } };
+    await render();
+    const row = container.querySelector(".conversation-activity")!;
+    expect(row.querySelector('[role="status"]')!.textContent).toContain("waiting for your input");
+    expect(row.querySelector('[role="img"]')!.closest('[aria-hidden="true"]')).not.toBeNull();
+  });
+
+  it("says why Enter did not send while an interrupted run still needs its review", async () => {
+    await render();
+    const textarea = container.querySelector("textarea")!;
+    const enter = () =>
+      act(async () => {
+        textarea.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+      });
+    const said = () =>
+      [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent).join("|");
+    expect(said()).not.toContain("Not sent.");
+    await enter();
+    expect(said()).toContain("Not sent.");
+    expect(textarea.value).toBe(savedDraft.text);
+    expect(vi.mocked(write).mock.calls.some(([path]) => path === "/bots/shared/messages")).toBe(
+      false,
     );
   });
 

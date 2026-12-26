@@ -70,8 +70,8 @@ iOS-specific behavior:
   (`TryOnceIntent`), **Tell assistant** (`TellAssistantIntent`: "Tell <name> in WildBots" reads the
   message back and sends after a yes), and opt-in default-off **Send message to assistant**
   (`SendAssistantMessageIntent`, 4,000-char cap). Control Center / Lock Screen / Action button
-  offer **Talk to assistant** (`agentinterface://open?bot=ID&listen=1`), **Check on assistants**,
-  and **Open Today**. Widgets, Watch and Siri count failed, interrupted and unchecked assistants and
+  offer **Talk to assistant**, **Check on assistants**, and **Open Today**. Links from outside the app
+  open a chat but never start the microphone. Widgets, Watch and Siri count failed, interrupted and unchecked assistants and
   show no count or "All caught up" from an out-of-date snapshot; the Watch offers Decline only for a
   request it can name. Core Spotlight indexes assistant, group, routine names, and saved titles
   (cleared on sign-out). Handoff and universal links (`https://agentui.wildflowersranch.com/?bot=ID`)

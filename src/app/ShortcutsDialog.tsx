@@ -59,7 +59,8 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
         </Button>
         <h2 id={titleId}>Keyboard shortcuts</h2>
       </header>
-      <div className="sheet-body pb-5">
+      {/* Nothing in here takes focus, so the list itself does, or a keyboard could not scroll it. */}
+      <div className="sheet-body pb-5" role="group" aria-labelledby={titleId} tabIndex={0}>
         <h3 className="shortcut-heading mx-4 mt-1 mb-2 text-[0.8125rem] font-medium text-muted-text">
           Anywhere
         </h3>

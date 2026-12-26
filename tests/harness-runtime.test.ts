@@ -458,7 +458,7 @@ describe("native harness runtime", () => {
     });
     const waiting = await runtime.conversation(planner.id, { history: false });
     const [question] = waiting.attention!;
-    expect(waiting.activity).toMatchObject({ state: "waiting", runId: turnId });
+    expect(waiting.activity).toMatchObject({ state: "blocked", runId: turnId });
     expect(question).toMatchObject({
       kind: "clarify",
       detail: "Choose a size",
@@ -481,6 +481,77 @@ describe("native harness runtime", () => {
     expect((await runtime.conversation(planner.id)).messages.at(-1)).toMatchObject({
       text: "Selected",
     });
+  });
+
+  it.each(["approved", "declined", "expired"] as const)(
+    "says it needs approval until the approval is %s, on the roster too",
+    async (outcome) => {
+      const { runtime, planner, codex, store } = await setup();
+      const start = await runtime.submit(submission(planner.id, "send it"));
+      const session = await nextSession(codex, start.runId);
+      const turnId = start.runId!;
+      const states = async () => [
+        (await runtime.conversation(planner.id, { history: false })).activity.state,
+        (await runtime.listBots()).find(({ id }) => id === planner.id)!.activity,
+      ];
+      const ask = { type: "tool.started", turnId, callId: "1", name: "action_confirm" } as const;
+      session.emit(ask);
+      expect(await states()).toEqual(["working", "working"]);
+
+      const told = vi.fn();
+      const unwatch = runtime.watchRoster!(told);
+      const asked = store.confirmations.createPending({
+        botId: planner.id,
+        kind: "send_email",
+        title: "Order feed",
+        summary: "Eight bags",
+      });
+      await vi.waitFor(() => expect(told).toHaveBeenCalled());
+      unwatch();
+      expect(await states()).toEqual(["waiting", "waiting"]);
+      // More of the reply arriving does not hide that someone has to decide.
+      session.emit({ type: "text.delta", turnId, delta: "Ready when you are." });
+      expect(await states()).toEqual(["waiting", "waiting"]);
+
+      if (outcome === "expired") store.confirmations.expire(asked.id);
+      else store.confirmations.decide(planner.id, asked.id, outcome, "sam");
+      expect(await states()).toEqual(["working", "working"]);
+    },
+  );
+
+  it("keeps saying who it waits for while several approvals and a question are open", async () => {
+    const { runtime, planner, codex, store } = await setup();
+    const start = await runtime.submit(submission(planner.id, "send both"));
+    const session = await nextSession(codex, start.runId);
+    const turnId = start.runId!;
+    const state = async () =>
+      (await runtime.conversation(planner.id, { history: false })).activity.state;
+    const ask = (title: string) =>
+      store.confirmations.createPending({
+        botId: planner.id,
+        kind: "send_email",
+        title,
+        summary: "Eight bags",
+      });
+    const [first, second] = [ask("One"), ask("Two")];
+    await vi.waitFor(async () => expect(await state()).toBe("waiting"));
+    store.confirmations.decide(planner.id, first.id, "approved", "sam");
+    expect(await state()).toBe("waiting");
+
+    session.emit({
+      type: "question.asked",
+      turnId,
+      requestId: "q",
+      prompt: "Which day?",
+      questions: [{ id: "day", question: "Which day?", options: [] }],
+    });
+    expect(await state()).toBe("blocked");
+
+    await runtime.stop(planner.id, turnId);
+    await vi.waitFor(async () => expect(await state()).not.toMatch(/waiting|blocked|working/));
+    // Deciding after the turn is over does not bring it back.
+    store.confirmations.decide(planner.id, second.id, "declined", "sam");
+    expect(await state()).not.toMatch(/waiting|blocked|working/);
   });
 
   it("marks a single recommended question option and ignores ambiguous markers", async () => {

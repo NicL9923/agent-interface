@@ -31,6 +31,8 @@ import { Shimmer } from "../components/Shimmer";
 import { ComputerPeek } from "../components/ComputerPeek";
 import { WorkTape } from "./WorkTape";
 import { receipt } from "../shared/discovery";
+import { toolTitle } from "../shared/tool-name";
+import { decisionStates } from "../shared/unread";
 import { activityAction } from "../shared/activity-sentence";
 import { MAX_ATTACHMENTS } from "../shared/uploads";
 import { messageOrigin } from "../shared/message-origin";
@@ -299,7 +301,11 @@ export const Conversation = memo(function Conversation({
   });
   const running = !!conversation && activeStates.includes(conversation.activity.state);
   // The running turn's one live row: the current tool's receipt, and in Advanced, the latest reasoning line.
-  const liveTool = runningCall ? `${receipt(runningCall).label} · ${runningCall.name}` : undefined;
+  // While a person has to decide, the tool that asked them is not getting on with anything.
+  const liveTool =
+    runningCall && !decisionStates.has(state)
+      ? `${receipt(runningCall).label} · ${toolTitle(runningCall.name)}`
+      : undefined;
   const liveThought =
     advanced && running && !connectionShown ? latestReasoning(conversation!.messages) : undefined;
   // The running turn's tools so far. The server lists only the current turn's calls while it runs.
@@ -655,6 +661,7 @@ export const Conversation = memo(function Conversation({
               onScroll={onScroll}
               role="region"
               aria-label="Conversation"
+              data-focus-next="#message"
               tabIndex={0}
               // Scopes the find ::highlight rules in styles.css to a transcript that is searching.
               data-find-highlights={finding && findable ? "" : undefined}
@@ -766,15 +773,18 @@ export const Conversation = memo(function Conversation({
                     className={`activity-status conversation-activity message-activity state-${state} mb-7 flex min-h-[68px] items-center gap-[15px] text-[0.6875rem] text-muted-text phone:gap-2.5 [&>button]:flex [&>button]:shrink-0 [&>button]:items-center [&>button]:gap-[7px] [&>button]:border [&>button]:border-line [&>button]:px-[13px] [&>button]:py-[9px] [&>button]:text-xs phone:[&>button]:min-h-[44px] phone:[&>button]:p-[9px] [&_button:not(.work-tape-button)]:border-0 [&_button:not(.work-tape-button)]:px-2 [&_button:not(.work-tape-button)]:py-[3px] [&_button:not(.work-tape-button)]:text-[0.6875rem]${state === "failed" || state === "interrupted" ? " recovery-activity items-start" : ""}`}
                   >
                     {/* Headers, home and lists keep avatars still; this one moves to show live work. */}
-                    <Avatar
-                      avatar={selected.avatar}
-                      state={state === "blocked" ? "idle" : state}
-                      size={52}
-                      name={selected.name}
-                      botId={selected.id}
-                      offline={offline}
-                      prop={state === "working" ? prop : undefined}
-                    />
+                    {/* The status beside it says the same in words, and names states the drawing does not. */}
+                    <span className="flex shrink-0" aria-hidden="true">
+                      <Avatar
+                        avatar={selected.avatar}
+                        state={state === "blocked" ? "idle" : state}
+                        size={52}
+                        name={selected.name}
+                        botId={selected.id}
+                        offline={offline}
+                        prop={state === "working" ? prop : undefined}
+                      />
+                    </span>
                     <div className="activity-copy min-w-0 flex-1 [&_p]:mt-[5px] [&_p]:mb-0 [&_p]:text-xs [&_p]:leading-[1.4] [&_p]:[overflow-wrap:anywhere] [&_strong]:flex [&_strong]:items-center [&_strong]:gap-[7px] [&_strong]:text-[0.8125rem] [&_strong]:font-medium [&_strong]:text-ink">
                       {/* Offline is the connection's news, which the app's connection live region announces once. */}
                       <div
@@ -1250,7 +1260,7 @@ const TurnView = memo(function TurnView({
             : ""
         : reply
           ? ""
-          : message.toolName || message.role;
+          : (message.toolName && toolTitle(message.toolName)) || message.role;
     // Accepted, it reads as any other message until the server's own copy takes its place.
     const delivery = outgoingId === message.id && outgoing !== "accepted" ? outgoing : undefined;
     const streaming = message.id.endsWith("-inflight");

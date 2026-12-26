@@ -777,8 +777,10 @@ final class AppStore: NSObject, ASWebAuthenticationPresentationContextProviding 
       && (!draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         || !draft.attachments.isEmpty)
       && (active ? activeAllowed : supports(.chat, for: selectedBot))
-      && (activity != .interrupted || interruptionReviewed)
+      && !sendAwaitsReview
   }
+  /// An interrupted task holds the next message until its last actions are marked as reviewed.
+  var sendAwaitsReview: Bool { activity == .interrupted && !interruptionReviewed }
   /// The server's limit, counted in UTF-16 code units as JavaScript counts string length.
   nonisolated static let maxMessageLength = 50_000
   func supports(_ key: CapabilityKey) -> Bool { bootstrap?[capability: key]?.supported == true }

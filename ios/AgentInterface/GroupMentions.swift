@@ -58,7 +58,7 @@ struct MentionSuggestions: View {
             HStack(spacing: 4) {
               Text("@" + member.handle).fontWeight(.semibold)
               if let name = member.display_name, name.caseInsensitiveCompare(member.handle) != .orderedSame {
-                Text(name).foregroundStyle(.secondary)
+                Text(name).foregroundStyle(Palette.secondaryText)
               }
             }.font(.footnote).padding(.horizontal, 12).frame(minHeight: 36)
               .background(Palette.raised(scheme), in: Capsule())

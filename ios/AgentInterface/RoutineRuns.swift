@@ -331,7 +331,7 @@ struct RoutineRunCard: View, Equatable {
         }.font(.caption).foregroundStyle(Palette.messageMetadata)
         if !open, let preview { Text(preview).font(.footnote).foregroundStyle(Palette.muted).lineLimit(2) }
       }.frame(maxWidth: .infinity, alignment: .leading)
-      Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+      Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(Palette.secondaryText)
         .rotationEffect(.degrees(open ? 90 : 0)).accessibilityHidden(true)
     }.padding(.horizontal, 14).padding(.vertical, 11).frame(minHeight: 44).contentShape(Rectangle())
   }

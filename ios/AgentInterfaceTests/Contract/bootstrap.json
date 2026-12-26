@@ -123,7 +123,7 @@
         "provider": "openai",
         "shared": false,
         "ownerId": "local-one",
-        "activity": "waiting",
+        "activity": "blocked",
         "sessionId": "garden",
         "lastMessage": {
           "text": "Check the garden beds",

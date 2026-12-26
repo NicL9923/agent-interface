@@ -11,8 +11,8 @@
         {
           "botId": "garden",
           "name": "Garden",
-          "phase": "waiting",
-          "status": "Needs approval",
+          "phase": "blocked",
+          "status": "Needs input",
           "since": 1790856000,
           "color": "#FF9800"
         },

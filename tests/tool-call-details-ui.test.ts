@@ -80,7 +80,7 @@ async function toggle(selector = ".tool-call-detail") {
 }
 const reads = () => vi.mocked(api).mock.calls.map(([url]) => url);
 const resultText = () =>
-  container.querySelector('[aria-label="Result from terminal"]')?.textContent ?? "";
+  container.querySelector('[aria-label="Result from Terminal"]')?.textContent ?? "";
 const note = () => container.querySelector(".tool-call-note")?.textContent ?? "";
 
 it("reads a previewed call whole only when it opens, and never again this session", async () => {
@@ -177,7 +177,7 @@ it("opens a previewed receipt whole, with the outcome the tool reported", async 
   await render(preview, { advanced: false });
   const summary = () => container.querySelector(".action-receipt summary")?.textContent;
   // The preview stays a JSON object, so the folded receipt already reads the outcome.
-  expect(summary()).toBe("Tool reported success · terminal");
+  expect(summary()).toBe("Tool reported success · Terminal");
   await toggle(".action-receipt");
   expect(reads()).toEqual([path]);
   expect(resultText()).toBe(whole.result);

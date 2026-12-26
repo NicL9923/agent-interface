@@ -37,6 +37,28 @@ import XCTest
     XCTAssertEqual(index.transcript.map(\.id), ["a", "b", "c", "d", "e"], "Hand-offs stay in the transcript between messages")
   }
 
+  func testNoticesShowInTheRoomAndNewEventsAreSaidOnce() throws {
+    let failed = try event("n", seq: 4, kind: "room.notice", text: " Ranch hand couldn't answer. ")
+    let index = GroupTranscriptIndex([try event("a", seq: 1), failed, try event("blank", seq: 5, kind: "room.notice", text: " ")])
+    XCTAssertEqual(index.transcript.map(\.id), ["a", "n"], "A person sees why nobody answered")
+    XCTAssertEqual(index.messages.map(\.id), ["a"], "A notice is not a message to count or find")
+    XCTAssertEqual(GroupActivity.notice(failed), "Ranch hand couldn't answer.")
+
+    var session = RoomSessionState(scope: "s", roomId: "room-1", generation: 1, opening: true)
+    XCTAssertTrue(session.applyLoaded(state, page([try event("a", seq: 1)])).isEmpty, "Opening a room reads nothing aloud")
+    session.finishOpening()
+    let reply = try event("b", seq: 2, kind: "message.member", member: "ranch")
+    let arrived = session.applyLoaded(state, page([reply, try event("c", seq: 3, kind: "message.member", member: "ranch"), failed]))
+    XCTAssertEqual(arrived.map(\.id), ["b", "c", "n"])
+    XCTAssertTrue(session.applyLoaded(state, page([failed])).isEmpty, "The same event is not said twice")
+    XCTAssertTrue(session.applyLoaded(state, page([try event("old", seq: 6)], more: true)).isEmpty, "Nor is a backlog still being paged")
+    let author = { (event: GroupEvent) in GroupConversationView.assistantName(event, members: self.room.members) }
+    XCTAssertEqual(GroupActivity.announcement(arrived, userId: "me", author: author), "Ranch hand replied. Ranch hand couldn't answer.")
+    let own = try JSONDecoder().decode(GroupEvent.self, from: Data(
+      #"{"event_id":"o","seq":7,"kind":"message.user","created_at":7,"payload":{"text":"Hi"},"sender":{"id":"me","name":"Me"}}"#.utf8))
+    XCTAssertNil(GroupActivity.announcement([own], userId: "me", author: author), "The person's own message says nothing")
+  }
+
   func testSessionRebuildsItsIndexWheneverEventsChange() throws {
     var session = RoomSessionState(scope: "s", roomId: "room-1", generation: 1)
     session.applyLoaded(state, page([try event("a", seq: 1, thread: "t1"), try event("b", seq: 2, thread: "t1")]))

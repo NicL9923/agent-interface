@@ -39,7 +39,8 @@ private struct SignOutSheet: View {
           Text("Some work hasn’t synced. Review drafts, form answers, pending messages, uploads and settings before signing out.")
         }
         if let failure { ErrorBanner(message: failure) }
-        Button(role: .destructive) {
+        // No destructive role: the system may paint a prominent one its own red, which this label fails on.
+        Button {
           guard !busy else { return }
           busy = true
           failure = nil
@@ -49,8 +50,8 @@ private struct SignOutSheet: View {
             busy = false
           }
         } label: {
-          Text(busy ? "Signing out…" : "Sign out").frame(maxWidth: .infinity, minHeight: 44)
-        }.buttonStyle(.borderedProminent).accessibilityIdentifier("confirmSignOut")
+          Text(busy ? "Signing out…" : "Sign out").foregroundStyle(Palette.onAccent).frame(maxWidth: .infinity, minHeight: 44)
+        }.buttonStyle(.borderedProminent).tint(Palette.danger).accessibilityIdentifier("confirmSignOut")
         Button(unsynced ? "Back to work" : "Stay signed in") {
           cancel()
           if unsynced { returnToWork() }
@@ -119,7 +120,7 @@ struct PreferencesView: View {
             AccountAvatar(member: store.bootstrap?.user, size: 52)
             VStack(alignment: .leading, spacing: 4) {
               Text(store.bootstrap?.user.name ?? "").font(.headline)
-              Text(store.bootstrap?.user.email ?? "").font(.subheadline).foregroundStyle(.secondary)
+              Text(store.bootstrap?.user.email ?? "").font(.subheadline).foregroundStyle(Palette.secondaryText)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Signed in as \(store.bootstrap?.user.name ?? ""), \(store.bootstrap?.user.email ?? "")")
@@ -140,7 +141,7 @@ struct PreferencesView: View {
             HStack {
               settingsRow("Main assistant", icon: "star", detail: store.mainAssistant?.name ?? "Choose a personal assistant for check-ins and morning brief")
               Spacer()
-              Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+              Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Palette.secondaryText).accessibilityHidden(true)
             }.contentShape(Rectangle())
           }.buttonStyle(.plain).accessibilityIdentifier("mainAssistantSettings")
         }.disabled(store.sessionExpired)
@@ -275,7 +276,7 @@ struct PreferencesView: View {
         } header: { Text("Advanced") }
         Section {
           if store.sessionExpired { Button("Sign in again") { Task { await store.signIn() } } }
-          Button("Sign out", role: .destructive) { signOutConfirm = true }
+          Button(danger: "Sign out") { signOutConfirm = true }
         }
         Section("About") { AppVersionRows(update: store.appUpdate); NavigationLink("Connection") { connection } }
         #if DEBUG
@@ -295,6 +296,7 @@ struct PreferencesView: View {
           if macScope != store.scope { macs = MacSettingsState(); macScope = store.scope }
           await macs.load(store)
         }
+        .readsAgainOnReconnect(after: macs.list == nil ? macs.failure : nil) { await macs.load(store) }
         .householdListBackground().navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         #if DEBUG
         .navigationDestination(isPresented: $captureComputerOpen) { ComputerView() }
@@ -360,7 +362,7 @@ struct PreferencesView: View {
     Form {
       Section {
         LabeledContent("Server", value: store.host)
-        if let detail = store.bootstrap?.connection.detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+        if let detail = store.bootstrap?.connection.detail { Text(detail).font(.footnote).foregroundStyle(Palette.secondaryText) }
         Button("Reconnect now") { Task { await store.reconnect() } }
         Button("Change server") { changeServerConfirm = true }
       }
@@ -429,7 +431,7 @@ struct PreferencesView: View {
     } label: {
       VStack(alignment: .leading, spacing: 4) {
         Text(HomeSummary.following(bots.filter { preferences.isFollowing($0.id) }.count))
-        Text("Choose whose activity you want to follow").font(.caption).foregroundStyle(.secondary)
+        Text("Choose whose activity you want to follow").font(.caption).foregroundStyle(Palette.secondaryText)
       }
     }.accessibilityIdentifier("followedAssistants")
   }
@@ -555,7 +557,7 @@ struct PreferencesView: View {
               GridRow {
                 ForEach(ActivityState.allCases, id: \.self) { state in
                   Text(state.label.replacingOccurrences(of: " ", with: "\n"))
-                    .font(.system(size: specimenLabel)).foregroundStyle(.secondary).lineLimit(3)
+                    .font(.system(size: specimenLabel)).foregroundStyle(Palette.secondaryText).lineLimit(3)
                     .minimumScaleFactor(0.5).multilineTextAlignment(.center).frame(width: cell)
                 }
               }
@@ -582,7 +584,7 @@ struct PreferencesView: View {
                   } label: {
                     VStack(spacing: 4) {
                       AvatarView(avatar: Self.shown(shape), size: 56, name: shape.label, forceReducedMotion: reduced)
-                      Text(shape.label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                      Text(shape.label).font(.caption2).foregroundStyle(Palette.secondaryText).lineLimit(1)
                     }
                   }.buttonStyle(.plain).accessibilityIdentifier("specimenShape.\(shape.rawValue)")
                 }
@@ -609,7 +611,7 @@ struct SettingsSwitchRow: View {
     HStack {
       VStack(alignment: .leading, spacing: 4) {
         Text(title)
-        Text(detail).font(.caption).foregroundStyle(.secondary)
+        Text(detail).font(.caption).foregroundStyle(Palette.secondaryText)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())

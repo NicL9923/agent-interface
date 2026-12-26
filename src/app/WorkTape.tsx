@@ -1,5 +1,6 @@
 import { memo } from "react";
 import type { ToolCall } from "../shared/types";
+import { toolTitle } from "../shared/tool-name";
 import { Icon } from "../components/Icon";
 import { stepStatus, tapeSteps, toolGlyph } from "./work-tape";
 
@@ -31,7 +32,7 @@ export const WorkTape = memo(function WorkTape({
         </li>
       )}
       {shown.map((call) => {
-        const label = `${call.name}, ${stepStatus[call.status]}`;
+        const label = `${toolTitle(call.name)}, ${stepStatus[call.status]}`;
         return (
           <li key={call.id} className={`work-tape-step is-${call.status}`}>
             <button

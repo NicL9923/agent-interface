@@ -50,9 +50,12 @@ export function clearResponseCache() {
   cachedChars = 0;
   generation++;
 }
+/** The last request got no answer from the app. */
+let unreachable = false;
 // Nothing read or signed for one account answers for the next.
 onAccountEnd(() => {
   csrf = "";
+  unreachable = false;
   clearResponseCache();
 });
 /** Routes that carry no account, which a tab may read while it waits for another tab's sign-in. */
@@ -74,9 +77,14 @@ export async function api<T>(path: string, init: ApiInit = {}, retried = false):
   try {
     const value = await send<T>(path, init, retried);
     if (mark !== null && !accountStill(mark)) throw new AccountChanged();
+    reached(true);
     return value;
   } catch (error) {
     if (mark !== null && !accountStill(mark)) throw new AccountChanged();
+    if (connectionLost(error)) reached(false);
+    // Reads repeated for an ended sign-in would only be refused too.
+    else if (error instanceof ApiError && error.status !== 401) reached(true);
+    if (!retried) tellSessionLost(path, error);
     throw error;
   }
 }
@@ -108,6 +116,39 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+}
+/** The request got no answer from the app: nothing answered in time, or only a proxy in front of it did. */
+export function connectionLost(cause: unknown) {
+  if (!(cause instanceof ApiError)) return false;
+  if (cause.code) return cause.code === "CONNECTION_UNAVAILABLE";
+  return [502, 503, 504].includes(cause.status) && !cause.data?.error && !cause.data?.detail;
+}
+const appBack = new Set<() => void>();
+/** Hears the app answer again after a request could not reach it, so a screen can repeat a read that failed. */
+export function onAppBack(listener: () => void) {
+  appBack.add(listener);
+  return () => {
+    appBack.delete(listener);
+  };
+}
+function reached(answered: boolean) {
+  const back = unreachable && answered;
+  unreachable = !answered;
+  if (back) for (const listener of appBack) listener();
+}
+const sessionLost = new Set<() => void>();
+/** Hears each request the server refused because its sign-in ended, whichever part of the page sent it. */
+export function onSessionLost(listener: () => void) {
+  sessionLost.add(listener);
+  return () => {
+    sessionLost.delete(listener);
+  };
+}
+/** Tells listeners about a refused sign-in. A bootstrap's own refusal tells its caller, so it is not told twice. */
+function tellSessionLost(path: string, error: unknown) {
+  if (!(error instanceof ApiError) || error.status !== 401 || error.code !== "session_expired")
+    return;
+  if (!path.startsWith("/bootstrap")) for (const listener of sessionLost) listener();
 }
 async function send<T>(path: string, init: ApiInit, retried: boolean): Promise<T> {
   const headers = new Headers(init.headers);
@@ -336,6 +377,11 @@ export type StreamOptions = {
    * duplicate read on the first connect while still catching up on reconnects.
    */
   onOpen?: (reconnected: boolean) => void;
+  /**
+   * Called the first time in an outage that the server answers and turns the stream away, as it does
+   * once a sign-in ends. EventSource hides the status, so the caller asks another way.
+   */
+  onRefused?: () => void;
 };
 /**
  * Calls onChange for each change notice on a server event stream, and each time it
@@ -394,6 +440,7 @@ export function changeStream(
     graced = false;
   let failures = 0,
     retryAt = 0;
+  let refused = false;
   // The earliest moment another forced attempt may start in this outage; 0 until the first one.
   let forcedNext = 0;
   // Whether a revival signal arrived while the stream was paused, to be answered when it opens again.
@@ -598,8 +645,16 @@ export function changeStream(
   const notifyOpen = () => {
     const reconnected = openedOnce;
     openedOnce = true;
+    refused = false;
     if (options.onOpen) options.onOpen(reconnected);
     else onChange();
+  };
+  /** The stream in use failed. Its caller hears once per outage when the server turned it away. */
+  const lost = (turnedAway: boolean) => {
+    fail();
+    if (!turnedAway || refused) return;
+    refused = true;
+    options.onRefused?.();
   };
   /**
    * Speculatively races a fresh connection against an already-open stream that may have gone
@@ -649,11 +704,14 @@ export function changeStream(
       notifyOpen();
     };
     candidate.onerror = () => {
+      const turnedAway = candidate.readyState === EventSource.CLOSED;
       if (candidate === challenger) {
         dropChallenger();
+        // The stream it raced may stay half open for a while. Probes are spaced out, so this cannot repeat quickly.
+        if (turnedAway && !refused && accountStill(mark)) options.onRefused?.();
         return;
       }
-      if (candidate === source) fail();
+      if (candidate === source) lost(turnedAway);
     };
   };
   const connect = () => {
@@ -681,7 +739,8 @@ export function changeStream(
     };
     // A refusal, which EventSource never retries, or a drop, which it would retry on the server's 3 seconds.
     current.onerror = () => {
-      if (current === source) fail();
+      if (current !== source) return;
+      lost(current.readyState === EventSource.CLOSED);
     };
   };
   return { open, suspend, close, reconnect, probe };
@@ -845,14 +904,15 @@ export function uploadFile<T>(
             );
         }
         if (request.status >= 200 && request.status < 300) resolve(data as T);
-        else
-          reject(
-            new ApiError(
-              data?.detail || data?.error || `Upload failed (${request.status})`,
-              request.status,
-              data?.code,
-            ),
+        else {
+          const error = new ApiError(
+            data?.detail || data?.error || `Upload failed (${request.status})`,
+            request.status,
+            data?.code,
           );
+          tellSessionLost(path, error);
+          reject(error);
+        }
       });
     request.onerror = () =>
       finish(() =>

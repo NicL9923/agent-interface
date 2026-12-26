@@ -3,6 +3,11 @@ import XCTest
 @MainActor final class ExperienceFlowTests: XCTestCase {
   func testInlineHtmlRunsLocalControlsAndResets() {
     let app = XCUIApplication.fixture(["INLINE_UI"])
+    let run = app.buttons["inlineUiRun"]
+    XCTAssertTrue(run.waitForExistence(timeout: 15), app.debugDescription)
+    XCTAssertFalse(app.webViews.firstMatch.exists, "Nothing runs before the tap")
+    attach("Native inline UI before running", of: app)
+    run.tapWhenReady()
     let compare = app.webViews.buttons["Compare supply"]
     // A web view's first load on CI's simulator can take well over 15 seconds.
     XCTAssertTrue(compare.waitForExistence(timeout: 40), app.debugDescription)
@@ -50,7 +55,7 @@ import XCTest
     attach("Native interactive checklist", of: app)
     app.openAssistantSettings("Ranch hand"); tab("Memory", app: app)
     XCTAssertTrue(app.staticTexts["What this assistant remembers"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Assistant: default")).firstMatch.exists)
+    XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Assistant: Ranch hand")).firstMatch.exists)
     app.buttons["memoryForget.memory.1"].tap(); app.buttons["Forget entry"].tapWhenReady()
     XCTAssertTrue(app.staticTexts["Saved."].waitForExistence(timeout: 5))
     XCTAssertTrue(app.staticTexts["Nothing saved here yet. Add a fact you want this profile to remember."].exists)
@@ -195,6 +200,10 @@ import XCTest
     app.buttons["clearTaskFollowUp"].tapWhenReady()
     XCTAssertTrue(followUp.wait(until: "label == %@", "Set follow-up"))
     let done = app.buttons["completeTask.tracked-1"]
+    for (button, name) in [(done, "Mark done"), (followUp, "Set follow-up"), (app.buttons["taskMore.tracked-1"], "More")] {
+      XCTAssertTrue(button.waitForFrame())
+      assertTouchTarget(button, name)
+    }
     done.tapWhenReady()
     XCTAssertTrue(done.waitForNonExistence(timeout: 10))
     app.buttons["undoToastAction"].tapWhenReady()

@@ -3,6 +3,7 @@ import type { Bootstrap, Preferences, PreferencesPatch } from "../shared/types";
 import {
   AccountChanged,
   ApiError,
+  onSessionLost,
   openManagedStream,
   request as apiRequest,
   setCsrf,
@@ -355,10 +356,21 @@ export function useSession(events: SessionEvents, start: "bootstrap" | "signed-o
           )
             void refresh();
         },
+        // A bootstrap already on its way may have been let in before the sign-in ended, so another follows it.
+        onRefused: () => void refreshAfterChange(),
       },
     });
     return () => stream.close();
   }, [boot?.user.id, auth, refresh, refreshAfterChange]);
+
+  // A sign-in that ended shows the sign-in screen at once, not at the next poll. The bootstrap decides.
+  useEffect(
+    () =>
+      onSessionLost(() => {
+        if (bootRef.current && !authRef.current) void refreshAfterChange();
+      }),
+    [refreshAfterChange],
+  );
 
   const applyPreferences = (value: Preferences) => preferencesQueue.confirm(value);
   const editPreferences = (

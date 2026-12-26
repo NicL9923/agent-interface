@@ -40,6 +40,7 @@ struct LearningView: View {
       }
     }.householdListBackground().accessibilityIdentifier("automation.learning")
       .task { control.appear(); await control.refresh(store) }
+      .readsAgainOnReconnect(after: control.value == nil ? control.error : nil) { await control.refresh(store) }
       .onDisappear { control.disappear() }
       .sheet(item: $reviewing) { proposal in
         LearningProposalReview(control: control, proposal: proposal)
@@ -191,6 +192,7 @@ struct TodayLearningReview: View {
   var body: some View {
     LearningProposalReview(control: control, proposal: item.revision, botName: item.botName, onSaved: onSaved)
       .task { control.appear(); await control.refresh(store) }
+      .readsAgainOnReconnect(after: control.value == nil ? control.error : nil) { await control.refresh(store) }
       .onDisappear { control.disappear() }
   }
 }
@@ -216,14 +218,14 @@ private struct LearningProposalReview: View {
       Form {
         LearningStatusSection(control: control)
         Section {
-          if let botName { Text(botName).font(.subheadline).foregroundStyle(.secondary) }
+          if let botName { Text(botName).font(.subheadline).foregroundStyle(Palette.secondaryText) }
           Text("\(proposal.targetLabel): \(proposal.name) (\(proposal.action))").font(.headline)
           if !proposal.reason.isEmpty {
             Text(proposal.reason).font(.caption).foregroundStyle(Palette.muted)
           }
           if control.value != nil && !available {
             Text("This change is no longer pending. Refresh status to check the current list.")
-              .foregroundStyle(.secondary)
+              .foregroundStyle(Palette.secondaryText)
           }
         }
         if let previous = proposal.previous {
@@ -236,7 +238,7 @@ private struct LearningProposalReview: View {
           Button("Approve") { decide(approve: true) }
             .disabled(disabled)
             .accessibilityIdentifier("automation.approveSkill")
-          Button("Reject", role: .destructive) { decide(approve: false) }
+          Button(danger: "Reject") { decide(approve: false) }
             .disabled(disabled)
             .accessibilityIdentifier("automation.rejectSkill")
         }

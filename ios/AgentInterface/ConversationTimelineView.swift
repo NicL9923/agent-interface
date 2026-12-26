@@ -334,7 +334,7 @@ extension ConversationView {
         VStack(spacing: 14) {
           AvatarView(avatar: bot.avatar ?? AvatarConfig(), state: .disconnected, size: 112, name: bot.name, forceReducedMotion: true)
           Text("This conversation hasn't loaded yet").font(.title2.bold())
-          Text("It will show here as soon as the connection is back.").foregroundStyle(.secondary)
+          Text("It will show here as soon as the connection is back.").foregroundStyle(Palette.secondaryText)
         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 36)
           .accessibilityElement(children: .combine).accessibilityIdentifier("conversationNotLoaded")
       } else { ProgressView("Opening your conversation…").frame(maxWidth: .infinity).padding(40) }
@@ -343,7 +343,7 @@ extension ConversationView {
       VStack(spacing: 14) {
         AvatarView(avatar: bot.avatar ?? AvatarConfig(), size: 112, name: bot.name, forceReducedMotion: true)
         Text("What can \(bot.name) help with?").font(.title2.bold())
-        Text(description).foregroundStyle(.secondary)
+        Text(description).foregroundStyle(Palette.secondaryText)
         VStack(spacing: 8) {
           ForEach(Array(ExampleRequest.all.enumerated()), id: \.offset) { index, example in
             Button {
@@ -356,7 +356,7 @@ extension ConversationView {
               .accessibilityIdentifier("exampleRequest.\(index)")
           }
         }
-        if !store.supports(.chat) { Text(store.reason(.chat)).font(.footnote).foregroundStyle(.secondary) }
+        if !store.supports(.chat) { Text(store.reason(.chat)).font(.footnote).foregroundStyle(Palette.secondaryText) }
       }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 36).id("welcome")
     }
   }
@@ -394,8 +394,9 @@ extension ConversationView {
     return Button { jumpToLatest(proxy) } label: {
       Label(label, systemImage: "arrow.down").font(.subheadline).padding(.horizontal, 16).padding(.vertical, 10)
         .glassSurface(Capsule(), interactive: true)
+        .padding(.vertical, 3).contentShape(Rectangle())
     }.accessibilityLabel(scroll.unseen == 0 ? label : label + ", jump to latest")
-      .accessibilityIdentifier("jumpToLatest").padding(12).transition(.opacity)
+      .accessibilityIdentifier("jumpToLatest").padding(.horizontal, 12).padding(.vertical, 9).transition(.opacity)
   }
 
   /// Content grew or the reader scrolled. Growth keeps a follower at the end; a scroll decides
@@ -809,7 +810,7 @@ struct MessageView: View {
     case "user":
       guard let sender = message.sender else { return sharedChat && !ownRows.contains(message.id) ? SentEcho.unknownSender : "" }
       return sender.id == userId ? "" : sender.name
-    case "tool": return message.toolName ?? "Tool"
+    case "tool": return message.toolName.map(WorkTape.toolTitle) ?? "Tool"
     default: return message.role.capitalized
     }
   }
@@ -999,16 +1000,16 @@ struct ToolActivityView: View {
         if let result { section("Result", result) }
         if let error = call?.error, !error.isEmpty { section("Error", error, danger: true) }
         if let waiting = Self.waiting(call, result: result, connected: connected) {
-          Text(waiting).font(.footnote).foregroundStyle(.secondary)
+          Text(waiting).font(.footnote).foregroundStyle(Palette.secondaryText)
         }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4)
     } label: {
       HStack {
-        Label(message.displayToolName, systemImage: "wrench.and.screwdriver").font(.caption.bold())
+        Label(WorkTape.toolTitle(message.displayToolName), systemImage: "wrench.and.screwdriver").font(.caption.bold())
         Spacer()
         if let call = message.toolCall {
           Text(Self.status(call.status, connected: connected)).font(.caption)
-            .foregroundStyle(call.status == "failed" ? Palette.danger : .secondary)
+            .foregroundStyle(call.status == "failed" ? Palette.danger : Palette.secondaryText)
         }
       }
     }
@@ -1030,7 +1031,7 @@ struct ToolActivityView: View {
   private func section(_ title: String, _ text: String, danger: Bool = false) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       Text(title).font(.caption.bold()).accessibilityAddTraits(.isHeader)
-      ToolOutputView(text: text, label: "\(title) for \(message.displayToolName)").font(.caption)
+      ToolOutputView(text: text, label: "\(title) for \(WorkTape.toolTitle(message.displayToolName))").font(.caption)
     }.foregroundStyle(danger ? Palette.danger : Color.primary)
   }
   static func status(_ status: String, connected: Bool) -> String {
