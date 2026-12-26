@@ -94,15 +94,24 @@ struct RoutineRunsPoller: View {
   var botId: String
   var feed: RoutineRunsFeed
   @Environment(AppStore.self) private var store
+  @Environment(\.scenePhase) private var scenePhase
 
+  private struct Reading: Equatable {
+    var request: RoutineRunsRequest?
+    var inBackground: Bool
+  }
   private var request: RoutineRunsRequest? {
     guard store.supports(.routines) else { return nil }
     return RoutineRunsRequest(scope: store.scope, botId: botId, conversation: store.conversation)
   }
 
   var body: some View {
-    let runsRequest = request
-    Color.clear.task(id: runsRequest) { await feed.poll(store, request: runsRequest) }
+    let reading = Reading(request: request, inBackground: scenePhase == .background)
+    Color.clear.task(id: reading) {
+      // The runs already shown stay; coming back reads them again.
+      guard !reading.inBackground else { return }
+      await feed.poll(store, request: reading.request)
+    }
   }
 }
 

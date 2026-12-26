@@ -1,5 +1,6 @@
 import Observation
 import os
+import SwiftUI
 import XCTest
 @testable import AgentInterface
 
@@ -241,6 +242,39 @@ import XCTest
     task.cancel()
     pauses.release()
     await task.value
+  }
+
+  func testTheOpenChatStopsReadingItsRunsInTheBackground() async throws {
+    struct Probe: View {
+      var phase: ScenePhase; var store: AppStore; var feed: RoutineRunsFeed
+      var body: some View { RoutineRunsPoller(botId: "ranch", feed: feed).environment(store).environment(\.scenePhase, phase) }
+    }
+    let server = FakeServer { _ in
+      .init(body: #"{"runs":[{"id":"r1","routineId":"brief","routineName":"Morning brief","startedAt":"2026-10-02T07:00:00Z","status":"succeeded","previewOnly":false}]}"#)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { FakeExchange.remove(host: server.origin.host!) }
+    store.api = server.api()
+    store.bootstrap = try minimalBootstrap(
+      bots: [fixtureBot("ranch", model: "test")], capabilities: ["chat": Capability(supported: true), "routines": Capability(supported: true)])
+    store.conversation = Conversation(botId: "ranch", messages: [], earlier: 0, activity: Activity(state: .idle), files: [])
+    let feed = RoutineRunsFeed(), pauses = HeldPauses()
+    feed.sleep = { try await pauses.pause($0) }
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene), host = UIHostingController(rootView: Probe(phase: .active, store: store, feed: feed))
+    window.rootViewController = host; window.isHidden = false
+    defer { window.isHidden = true }
+    func reads() -> Int { server.requests.filter { $0.url?.path.hasSuffix("/routine-runs") == true }.count }
+    try await until { reads() == 1 && pauses.waiting == 1 }
+
+    host.rootView = Probe(phase: .background, store: store, feed: feed)
+    try await until { pauses.waiting == 0 }
+    XCTAssertEqual(reads(), 1, "In the background it reads nothing")
+    XCTAssertEqual(feed.runs.map(\.id), ["r1"], "The chat keeps the runs it shows")
+
+    host.rootView = Probe(phase: .active, store: store, feed: feed)
+    try await until { reads() == 2 && pauses.waiting == 1 }
   }
 }
 
