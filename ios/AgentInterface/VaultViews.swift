@@ -192,6 +192,16 @@ enum VaultSafety {
     return status == 0 || status == 409 || status >= 500
   }
   static let invalidOriginMessage = "Enter the website address through the hostname, such as https://example.com."
+  static let newOriginNeedsPassword =
+    "Enter the password for the new website. A saved password or authenticator secret never moves to another website."
+  /// Whether two valid addresses name one website, however each is written.
+  static func sameOrigin(_ first: String, _ second: String) -> Bool {
+    func parts(_ text: String) -> [String] {
+      guard let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), let scheme = url.scheme?.lowercased() else { return [text] }
+      return [scheme, url.host?.lowercased() ?? "", String(url.port ?? (scheme == "https" ? 443 : 80))]
+    }
+    return parts(first) == parts(second)
+  }
   static let invalidSecretNameMessage = "Secret names use letters, numbers, dots, dashes, and underscores, up to 128 characters."
   /// Shown after a change whose outcome is unknown. Everything stays locked until a reload succeeds.
   static let unconfirmedChange = "WildBots could not confirm this change. Reload and review the saved entries before trying again. Secret fields have been cleared."
@@ -567,6 +577,8 @@ private struct EditVaultLoginView: View {
     _identifierType = State(initialValue: login.identifierType)
     _identifier = State(initialValue: login.identifier)
   }
+  /// The server refuses a new website without its password; asking here saves the round trip.
+  private var moved: Bool { VaultSafety.validOrigin(origin) && !VaultSafety.sameOrigin(origin, login.origin) }
   var body: some View {
     NavigationStack {
       Form {
@@ -578,16 +590,17 @@ private struct EditVaultLoginView: View {
           }
           Picker("Identifier type", selection: $identifierType) { Text("Email").tag("email"); Text("Username").tag("username"); Text("Phone").tag("phone") }
           TextField("Username, email or phone", text: $identifier).textInputAutocapitalization(.never).autocorrectionDisabled()
-          SecureField("New password (leave blank to keep)", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive()
-          SecureField("New authenticator secret (optional)", text: $otpSecret).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().disabled(clearOtp)
-          if login.hasOtp {
+          SecureField(moved ? "Password for the new website" : "New password (leave blank to keep)", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().accessibilityIdentifier("vault.editPassword")
+          if moved { Text(VaultSafety.newOriginNeedsPassword).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("vault.newOrigin") }
+          SecureField("New authenticator secret (optional)", text: $otpSecret).textInputAutocapitalization(.never).autocorrectionDisabled().privacySensitive().disabled(clearOtp && !moved)
+          if login.hasOtp && !moved {
             Toggle("Remove saved authenticator secret", isOn: $clearOtp)
               .onChange(of: clearOtp) { _, on in if on { otpSecret = "" } }
           }
         }
         if let error { Section { Text(error).foregroundStyle(Palette.danger) } }
         Button("Update login") { save() }
-          .disabled(busy || uncertain || !store.connected || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !VaultSafety.validOrigin(origin) || identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .disabled((moved && password.isEmpty) || busy || uncertain || !store.connected || label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !VaultSafety.validOrigin(origin) || identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }.navigationTitle("Edit \(login.label)").navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { clear(); dismiss() } } }
         .onChange(of: scenePhase) { _, phase in if VaultSafety.clearsForScenePhase(phase) { clear(); dismiss() } }
@@ -605,7 +618,7 @@ private struct EditVaultLoginView: View {
       identifierType: identifierType,
       identifier: identifier.trimmingCharacters(in: .whitespacesAndNewlines),
       password: password.isEmpty ? nil : password,
-      otpSecret: clearOtp ? "" : (trimmedOtp.isEmpty ? nil : trimmedOtp),
+      otpSecret: clearOtp && !moved ? "" : (trimmedOtp.isEmpty ? nil : trimmedOtp),
       scope: login.scope == "bot" ? nil : login.scope
     )
     password = ""; otpSecret = ""; busy = true; error = nil

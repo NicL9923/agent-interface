@@ -104,6 +104,33 @@ final class FolderValidatorTests: XCTestCase {
     XCTAssertNil(ProtectedPaths.match(["a", ".config", "git", "credentials.example"]))
   }
 
+  /// Every character outside ASCII that case-insensitive APFS treats as one or more ASCII letters.
+  func testProtectedMatchFoldsNamesTheWayTheFileSystemDoes() {
+    for name in [".\u{17F}sh", ".\u{DF}h", ".\u{1E9E}H", ".\u{17F}\u{17F}H"] {
+      XCTAssertEqual(ProtectedPaths.match(["a", name, "id"]), [".ssh"], name)
+    }
+    XCTAssertEqual(ProtectedPaths.match(["a", ".\u{212A}ube", "config"]), [".kube"])
+    XCTAssertEqual(ProtectedPaths.match(["a", ".con\u{FB01}g", "gh", "hosts.yml"]), [".config", "gh"])
+    XCTAssertEqual(ProtectedPaths.match(["a", ".pgpa\u{DF}"]), [".pgpass"])
+    let ligatures = [("\u{FB00}", "ff"), ("\u{FB01}", "fi"), ("\u{FB02}", "fl"), ("\u{FB03}", "ffi"),
+      ("\u{FB04}", "ffl"), ("\u{FB05}", "st"), ("\u{FB06}", "st")]
+    for (ligature, letters) in ligatures { XCTAssertEqual(ProtectedPaths.folded(ligature), letters) }
+    // Mac OS Extended volumes skip these characters when they compare names.
+    for ignored in ["\u{200C}", "\u{200D}", "\u{200F}", "\u{202E}", "\u{206A}", "\u{FEFF}"] {
+      XCTAssertEqual(ProtectedPaths.match(["a", ".s\(ignored)sh"]), [".ssh"])
+    }
+    XCTAssertNil(ProtectedPaths.match(["a", ".s\u{301}sh"]), "an accented letter is another name")
+  }
+
+  /// A mark after a slash joins it in one Swift `Character`, but the file system still sees a slash.
+  func testPathComponentsSplitAtEverySlash() {
+    XCTAssertEqual(pathComponents("/a//b/"), ["a", "b"])
+    for mark in ["\u{301}", "\u{200D}", "\u{FE0F}"] {
+      XCTAssertEqual(pathComponents("/a/\(mark)b/c").map { Array($0.utf8) }, ["a", "\(mark)b", "c"].map { Array($0.utf8) })
+    }
+    XCTAssertEqual(ProtectedPaths.match(pathComponents("/a/.ssh/\u{301}x")), [".ssh"])
+  }
+
   func testPolicyDocumentToleratesMissingKeysAndKeepsGrants() throws {
     let box = try Sandbox()
     let url = URL(fileURLWithPath: box.appData + "/policy.json")
@@ -122,6 +149,57 @@ final class FolderValidatorTests: XCTestCase {
 }
 
 final class PolicyTests: XCTestCase {
+  /// Assistant IDs come from names, so another household can have an assistant with the same one.
+  func testGrantsStayWithTheHouseholdTheyWereGivenTo() throws {
+    let first = URL(string: "https://one.example.test")!, second = URL(string: "https://two.example.test")!
+    var policy = PolicyDocument()
+    policy.folders = [FolderGrant(name: "dev", path: "/Users/nic/dev")]
+    policy.linked(to: first)
+    policy.grants = [Grant(assistantId: "patch", assistantName: "Patch", abilities: [.run], unattended: true)]
+    let saved = try JSONDecoder().decode(PolicyDocument.self, from: JSONEncoder().encode(policy))
+
+    policy = saved
+    policy.linked(to: first)
+    XCTAssertEqual(policy.grants.count, 1, "linking to the same household again keeps them")
+    policy.linked(to: second)
+    XCTAssertEqual(policy.grants, [])
+    XCTAssertEqual(policy.folders.count, 1)
+    policy.linked(to: first)
+    XCTAssertEqual(policy.grants, [], "they do not come back")
+    XCTAssertTrue(PolicyStore.isRestrictiveOnly(from: saved, to: policy), "applies even when it cannot be saved")
+  }
+
+  func testGrantsFromASettingsFileThatNamesNoHousehold() throws {
+    let old = try JSONDecoder().decode(
+      PolicyDocument.self,
+      from: Data(#"{"grants":[{"assistantId":"patch","assistantName":"Patch","abilities":["run"],"unattended":true}]}"#.utf8))
+    let server = URL(string: "https://one.example.test")!, other = URL(string: "https://two.example.test")!
+
+    var linkedAnew = old
+    linkedAnew.linked(to: server)
+    XCTAssertEqual(linkedAnew.grants, [], "nothing says which household they were given for")
+
+    var stillLinked = old
+    stillLinked.recordHousehold(server)
+    XCTAssertEqual(stillLinked.grants.count, 1, "this Mac's own link says it")
+    XCTAssertEqual(stillLinked.household, "https://one.example.test")
+    stillLinked.recordHousehold(other)
+    XCTAssertEqual(stillLinked.household, "https://one.example.test", "a recorded household stays")
+    stillLinked.linked(to: other)
+    XCTAssertEqual(stillLinked.grants, [])
+  }
+
+  func testOneHouseholdAddressInAnotherSpellingKeepsItsGrants() throws {
+    // As an earlier version recorded it, before addresses had one spelling.
+    var policy = try JSONDecoder().decode(
+      PolicyDocument.self,
+      from: Data(#"{"household":"https://One.Example.test:443","grants":[{"assistantId":"patch","abilities":["run"]}]}"#.utf8))
+    policy.linked(to: URL(string: "https://one.example.test")!)
+    XCTAssertEqual(policy.grants.count, 1)
+    policy.linked(to: URL(string: "https://one.example.test:8443")!)
+    XCTAssertEqual(policy.grants, [], "another port is another server")
+  }
+
   func testRestrictiveChangesApplyInMemoryWhenUnwritableAndRetryLater() throws {
     let box = try Sandbox()
     let dir = URL(fileURLWithPath: box.root + "/locked-policy")

@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import {
+  newOriginNeedsPassword,
+  sameOrigin,
   validOrigin,
   VAULT_LIMITS,
   type AddVaultLogin,
@@ -31,6 +33,7 @@ export function VaultLoginForm({
   onCancel: () => void;
 }) {
   const originErrorId = useId();
+  const movedId = useId();
   const [form, setForm] = useState<Omit<AddVaultLogin, "password" | "otpSecret">>(() =>
     editing
       ? {
@@ -65,6 +68,11 @@ export function VaultLoginForm({
 
   const trimmedOrigin = form.origin.trim();
   const originInvalid = trimmedOrigin.length > 0 && !validOrigin(trimmedOrigin);
+  // The server refuses this edit without a password; asking here saves the round trip.
+  const moved =
+    !!editing && validOrigin(trimmedOrigin) && !sameOrigin(trimmedOrigin, editing.origin);
+  const passwordRequired = !editing || moved;
+  const removeOtp = clearOtp && !moved;
 
   return (
     <form
@@ -87,7 +95,7 @@ export function VaultLoginForm({
             identifierType: form.identifierType,
             identifier: form.identifier.trim(),
             ...(enteredPassword ? { password: enteredPassword } : {}),
-            ...(clearOtp ? { otpSecret: "" } : trimmedOtp ? { otpSecret: trimmedOtp } : {}),
+            ...(removeOtp ? { otpSecret: "" } : trimmedOtp ? { otpSecret: trimmedOtp } : {}),
             ...(editing.scope && editing.scope !== "bot" ? { scope: editing.scope } : {}),
           };
           onSubmitEdit(editing.id, body);
@@ -183,9 +191,14 @@ export function VaultLoginForm({
         />
       </label>
       <label>
-        {editing ? "New password (leave blank to keep current)" : "Password"}
+        {moved
+          ? "Password for the new website"
+          : editing
+            ? "New password (leave blank to keep current)"
+            : "Password"}
         <input
-          required={!editing}
+          required={passwordRequired}
+          aria-describedby={moved ? movedId : undefined}
           type="password"
           maxLength={VAULT_LIMITS.password}
           autoComplete="off"
@@ -197,6 +210,11 @@ export function VaultLoginForm({
           onChange={(event) => setPassword(event.target.value)}
         />
       </label>
+      {moved && (
+        <FormMessage id={movedId} tone="notice">
+          {newOriginNeedsPassword}
+        </FormMessage>
+      )}
       <label>
         {editing ? "New authenticator secret (optional)" : "Authenticator secret (optional)"}
         <input
@@ -207,12 +225,12 @@ export function VaultLoginForm({
           autoCapitalize="off"
           spellCheck={false}
           value={otpSecret}
-          disabled={disabled || (editing ? clearOtp : false)}
+          disabled={disabled || removeOtp}
           onChange={(event) => setOtpSecret(event.target.value)}
-          placeholder={editing ? "Leave blank to keep current" : "Base32 TOTP setup key"}
+          placeholder={passwordRequired ? "Base32 TOTP setup key" : "Leave blank to keep current"}
         />
       </label>
-      {editing?.hasOtp && (
+      {editing?.hasOtp && !moved && (
         <label className="checkbox-label">
           <input
             type="checkbox"
@@ -247,7 +265,7 @@ export function VaultLoginForm({
             disabled ||
             !form.label.trim() ||
             !form.identifier.trim() ||
-            (!editing && !password) ||
+            (passwordRequired && !password) ||
             !validOrigin(form.origin)
           }
         >

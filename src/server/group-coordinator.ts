@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { GROUP_LIMITS } from "../shared/collaboration.js";
 import { Conflict, InvalidInput, NotFound } from "../shared/errors.js";
 import type { ManagedBotRecord } from "../shared/harness.js";
-import type { FileRef } from "../shared/types.js";
+import type { FileRef, MessageOrigin } from "../shared/types.js";
 import type { HarnessEvent } from "./harness/driver.js";
 import {
   createTurnWatchdog,
@@ -13,7 +13,7 @@ import {
   type TurnTimeLimits,
 } from "./harness/turn-watchdog.js";
 import { turnReference } from "./harness/turn-failure.js";
-import { cleanSpeakerName } from "./speaker.js";
+import { asOneEntry, cleanSpeakerName } from "./speaker.js";
 import type {
   GroupOpening,
   NativeGroupMessage,
@@ -100,6 +100,8 @@ export interface GroupContinuation {
   notes: string;
   /** The household member whose message started this round. None for a routine's post. */
   requester?: string;
+  /** Set when only some members can read this room. */
+  handoffOrigin?: MessageOrigin;
 }
 
 export function withRoomNotes(prompt: string, notes: string) {
@@ -132,7 +134,7 @@ export function formatGroupPrompt(
           ? `${message.text.slice(0, GROUP_HISTORY_MESSAGE_CHARS)}… [cut]`
           : message.text;
       // Indent continuation lines so a message cannot forge another bot's or [room]'s transcript line.
-      const safeText = text.replace(/\r?\n|[\r\u2028\u2029]/g, "\n  ");
+      const safeText = asOneEntry(text);
       const fileNote = message.files?.length
         ? `[Attached files: ${message.files.map((file) => file.name.replace(/\r?\n/g, " ")).join(", ")}]`
         : "";

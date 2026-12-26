@@ -17,8 +17,8 @@ Only the owner can share it again.
 Privacy keeps a personal assistant out of other members' everyday UI; it is not host isolation:
 
 - An in-flight save, upload, or download started before an assistant becomes personal can finish.
-- The shared computer is one household desktop; viewers can see a personal assistant using it,
-  with its name omitted.
+- The shared computer is one household desktop [by design](SharedComputer.md); every member can
+  use its tabs, sign-ins and files, and can see a personal assistant using it, with its name omitted.
 - Guessing assistant IDs can still distinguish some hidden assistants from nonexistent IDs.
 - After deletion, a former sender can still look up receipts for their own messages.
 - Assistants on the same host without per-user isolation share the service account's OS access.

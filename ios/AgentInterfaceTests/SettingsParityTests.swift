@@ -547,6 +547,18 @@ final class SettingsParityTests: XCTestCase {
     XCTAssertEqual(flow("device", "pending").heading, "Finish connecting your account")
     XCTAssertEqual(flow("device", "denied").heading, "Sign-in status")
   }
+  func testAToolServersSignInComesBackToTheApp() throws {
+    func answers(_ text: String) throws -> Bool { IntegrationReturn.isAnswer(try XCTUnwrap(URL(string: text))) }
+    XCTAssertTrue(try answers("agentinterface://integrations/callback?state=s1&code=c1"))
+    XCTAssertFalse(try answers("agentinterface://google/callback?state=s1&code=c1"))
+    XCTAssertFalse(try answers("https://integrations/callback?state=s1&code=c1"))
+    func returns(_ input: some Encodable) throws -> Bool? {
+      (try JSONSerialization.jsonObject(with: JSONEncoder().encode(input)) as? [String: Any])?["appReturn"] as? Bool
+    }
+    XCTAssertEqual(try returns(IntegrationConnectInput(profile: "ranch", fields: [:])), true)
+    XCTAssertEqual(try returns(CustomMcpRequest(profile: "ranch", name: "tools", url: "https://mcp.example.com", auth: "oauth")), true)
+  }
+
   func testCustomMcpAddressNeedsAFullWebAddress() {
     XCTAssertTrue(IntegrationInput.validServerURL("https://mcp.example.com/sse"))
     XCTAssertTrue(IntegrationInput.validServerURL(" http://localhost:8080 "))

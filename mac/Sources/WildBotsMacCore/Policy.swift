@@ -69,8 +69,10 @@ public struct PolicyDocument: Equatable, Sendable, Codable {
   /// Personal assistants the server listed while linking, offered when adding a grant.
   public var knownAssistants: [KnownAssistant] = []
   public var paused = false
+  /// The household address the grants were given for.
+  public private(set) var household: String?
   public init() {}
-  enum CodingKeys: String, CodingKey { case folders, grants, knownAssistants, paused }
+  enum CodingKeys: String, CodingKey { case folders, grants, knownAssistants, paused, household }
   public init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     folders = (try container.decodeIfPresent([LossyElement<FolderGrant>].self, forKey: .folders) ?? []).compactMap(\.value)
@@ -78,7 +80,23 @@ public struct PolicyDocument: Equatable, Sendable, Codable {
     knownAssistants =
       (try container.decodeIfPresent([LossyElement<KnownAssistant>].self, forKey: .knownAssistants) ?? []).compactMap(\.value)
     paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+    household = try container.decodeIfPresent(String.self, forKey: .household)
   }
+
+  /// A new link. Keeps only grants known to be for this household: an assistant's ID comes from its
+  /// name, so a different one in another household can have the same ID.
+  public mutating func linked(to server: URL) {
+    let address = Self.address(server.absoluteString)
+    if household.map(Self.address) != address { grants = [] }
+    household = address
+  }
+
+  /// Names the household of a Mac that was linked before its policy recorded one.
+  public mutating func recordHousehold(_ server: URL) {
+    if household == nil { household = Self.address(server.absoluteString) }
+  }
+
+  private static func address(_ text: String) -> String { ServerAddress.normalize(text)?.absoluteString ?? text }
 
   public func grant(for assistantId: String) -> Grant? { grants.first { $0.assistantId == assistantId } }
 
@@ -251,8 +269,8 @@ public struct KnownAssistant: Equatable, Sendable, Codable, Identifiable, Hashab
 }
 
 /// Paths assistants never reach, even inside a granted folder. Each entry is a run of path
-/// components matched anywhere in a path, ignoring case, because APFS volumes are usually
-/// case-insensitive and `.SSH` opens `.ssh`.
+/// components matched anywhere in a path, under every spelling the file system accepts: APFS
+/// volumes are usually case-insensitive, so `.SSH` opens `.ssh`.
 public enum ProtectedPaths {
   public static let appSupportName = "dev.agentinterface.mac"
   public static let patterns: [[String]] = [
@@ -281,15 +299,25 @@ public enum ProtectedPaths {
 
   /// The protected pattern a path falls under, or nil. `components` are the absolute path's components.
   public static func match(_ components: [String]) -> [String]? {
-    let lowered = components.map { $0.lowercased() }
+    let names = components.map(folded)
     for pattern in patterns {
-      let target = pattern.map { $0.lowercased() }
-      guard target.count <= lowered.count else { continue }
-      for start in 0...(lowered.count - target.count) where Array(lowered[start..<start + target.count]) == target {
+      let target = pattern.map(folded)
+      guard target.count <= names.count else { continue }
+      for start in 0...(names.count - target.count) where Array(names[start..<start + target.count]) == target {
         return pattern
       }
     }
     return nil
+  }
+
+  /// One spelling for every name the file system may treat as the same. APFS compares names by
+  /// full Unicode case folding, where `ſ` is `s`, `ß` is `ss` and `ﬁ` is `fi`, which lowercasing
+  /// leaves alone. Mac OS Extended also skips characters that have no appearance.
+  static func folded(_ name: String) -> String {
+    var visible = String.UnicodeScalarView()
+    visible.append(contentsOf: name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint })
+    return String(visible).decomposedStringWithCompatibilityMapping.lowercased()
+      .replacingOccurrences(of: "ß", with: "ss")
   }
 }
 
@@ -384,6 +412,8 @@ public enum FolderValidator {
   }
 }
 
+/// The names between slashes, split where the file system splits them. A combining mark after a
+/// slash joins it in one `Character`, so splitting the string itself would miss that slash.
 func pathComponents(_ path: String) -> [String] {
-  path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+  path.unicodeScalars.split(separator: "/", omittingEmptySubsequences: true).map { String($0) }
 }

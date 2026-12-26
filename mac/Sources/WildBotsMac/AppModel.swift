@@ -143,6 +143,7 @@ enum Defaults {
     watcher.onVolumesChanged = { [weak self] path in self?.volumeChanged(path) }
     watcher.onTick = { [weak self] in self?.tick() }
     watcher.start()
+    recordHousehold()
     if notifyUnattended { Notifier.requestPermission() }
     if isLinked { Task { await link.start() } }
     updateAwake()
@@ -211,6 +212,9 @@ enum Defaults {
       credential = saved
       credentialPending = false
       try? journal.discardUnacknowledged()
+      // Before the link opens, so nothing runs under another household's grants. On its own, since a
+      // change that only narrows applies even when it cannot be saved.
+      updatePolicy { $0.linked(to: server) }
       updatePolicy { $0.knownAssistants = assistants }
       dispatcher.openAdmission()
       await link.start()
@@ -264,6 +268,7 @@ enum Defaults {
       if credential == nil, let loaded = try? credentials.load() {
         credential = loaded
         credentialPending = false
+        recordHousehold()
       }
     case .unlinked:
       credentialPending = false
@@ -355,6 +360,11 @@ enum Defaults {
     activity = []
   }
 
+  private func recordHousehold() {
+    guard let server = credential.flatMap({ URL(string: $0.server) }) else { return }
+    updatePolicy { $0.recordHousehold(server) }
+  }
+
   private func updatePolicy(_ change: (inout PolicyDocument) -> Void) {
     let previous = policy
     let result = policyStore.apply(change)
@@ -362,6 +372,7 @@ enum Defaults {
     guard result.policy != previous else { return }
     policy = result.policy
     rebuildSnapshot()
+    dispatcher.policyChanged()
     Task { await link.sendState() }
     updateAwake()
   }

@@ -6,7 +6,8 @@
  *                                   in /etc/nftables.conf, and install its boot unit, the
  *                                   user-manager requirement and a read-only sudo rule. Idempotent.
  *                                   Members of the wildbots-agents group (the assistant accounts
- *                                   user-isolation.mjs creates) are always covered too.
+ *                                   user-isolation.mjs creates) are always covered too, and so
+ *                                   are the subordinate uids /etc/subuid gives any of them.
  *   check [--user NAME] [--egress HOST:PORT]
  *                                   Compare the live table with the expected rules, then prove as
  *                                   the service user that metadata is refused while ordinary DNS
@@ -40,6 +41,7 @@ export const NFTABLES_DROPIN =
   "/etc/systemd/system/nftables.service.d/agent-interface-metadata-floor.conf";
 export const STOP_FILE = "/etc/agent-interface/nftables-stop.nft";
 export const SYSTEMD = "/etc/systemd/system";
+export const SUBUID = "/etc/subuid";
 export const DROPIN_NAME = "agent-interface-metadata-floor.conf";
 export const METADATA_V4 = "169.254.169.254";
 export const METADATA_V6 = "fe80::a9fe:a9fe";
@@ -62,10 +64,14 @@ export function dropin(uid) {
   return `${SYSTEMD}/${userManager(uid)}.d/${DROPIN_NAME}`;
 }
 
-/** `uids` is the service user's uid, or that followed by every assistant account's. */
+/**
+ * `uids` is the service user's uid, or that followed by every other uid to cover: the assistant
+ * accounts', and the "FIRST-LAST" ranges `subordinateUids` finds.
+ */
 export function rules(uids) {
   const all = [uids].flat();
-  if (!all.length || !all.every((uid) => Number.isInteger(uid) && uid > 0)) {
+  const valid = (uid) => (Number.isInteger(uid) ? uid > 0 : /^[1-9]\d*-[1-9]\d*$/.test(uid));
+  if (!all.length || !all.every(valid)) {
     throw new Error("The floor needs the service user's non-root uid.");
   }
   const blocks = all
@@ -223,6 +229,22 @@ export function installedUid(text) {
   return first ? Number(first[1]) : null;
 }
 
+/**
+ * The uids these accounts may take inside a user namespace, as /etc/subuid grants them. The kernel
+ * matches a socket by that uid, not by the account's own, so the floor has to name them too.
+ */
+export function subordinateUids(system, accounts) {
+  const owners = new Set(accounts.flatMap(({ name, uid }) => [name, String(uid)]));
+  const found = [];
+  for (const line of (system.read(SUBUID) ?? "").split("\n")) {
+    const [, owner, first, count] = /^([^:#]+):(\d+):(\d+)\s*$/.exec(line) ?? [];
+    if (!owners.has(owner) || !(Number(count) > 0)) continue;
+    const last = Number(first) + Number(count) - 1;
+    found.push(last === Number(first) ? last : `${Number(first)}-${last}`);
+  }
+  return [...new Set(found)];
+}
+
 /** The assistant accounts on this host, by uid. Never root, whatever the group says. */
 export function agentAccounts(system) {
   const group = system.run(["getent", "group", AGENTS_GROUP]);
@@ -306,7 +328,9 @@ function normalizedRule(rule, accounts) {
       } else if (left.meta?.key === "skuid") {
         uid = /^\d+$/.test(String(right))
           ? Number(right)
-          : (accounts.find(([name]) => name === right)?.[1] ?? right);
+          : Array.isArray(right?.range)
+            ? right.range.join("-")
+            : (accounts.find(([name]) => name === right)?.[1] ?? right);
       } else if (left.meta?.key === "l4proto") {
         l4 = right === "tcp" || right === 6 ? "tcp" : right;
       } else if (left.meta?.key === "nfproto") {
@@ -327,7 +351,7 @@ function normalizedRule(rule, accounts) {
   return extra.length ? ["unexpected", ...extra] : [uid, family, address, l4, action];
 }
 
-export function liveRuleProblems(listing, uid, user, others = []) {
+export function liveRuleProblems(listing, uid, user, others = [], subordinate = []) {
   let items;
   try {
     items = JSON.parse(listing).nftables;
@@ -353,7 +377,7 @@ export function liveRuleProblems(listing, uid, user, others = []) {
     .filter((item) => "rule" in item)
     .map((item) => normalizedRule(item.rule, [[user, uid], ...others]))
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  const expected = expectedRules([uid, ...others.map(([, other]) => other)]);
+  const expected = expectedRules([uid, ...others.map(([, other]) => other), ...subordinate]);
   if (JSON.stringify(live) !== JSON.stringify(expected)) {
     problems.push(`The live rules are ${JSON.stringify(live)}, not ${JSON.stringify(expected)}.`);
   }
@@ -522,7 +546,12 @@ export function install(system, name, uid) {
   system.requireRoot();
   const nft = system.nft();
   requireMarkers(system);
-  const script = rules([uid, ...agentAccounts(system).map((account) => account.uid)]);
+  const agents = agentAccounts(system);
+  const script = rules([
+    uid,
+    ...agents.map((account) => account.uid),
+    ...subordinateUids(system, [{ name, uid }, ...agents]),
+  ]);
   const previous = installedUid(system.read(RULES));
   validated(system, RULES, script, [nft, "-c", "-f"], "Checking the generated rules");
   const changed = system.write(RULES, script) ? [RULES] : [];
@@ -645,8 +674,9 @@ export function evaluate(state) {
   const { uid, user: name, mode: found } = state;
   const mustInclude = found.nftablesService === "enabled" || state.confExists;
   const others = state.agents ?? [];
+  const subordinate = state.subordinate ?? [];
   const expectedFiles = {
-    [RULES]: rules([uid, ...others.map((agent) => agent.uid)]),
+    [RULES]: rules([uid, ...others.map((agent) => agent.uid), ...subordinate]),
     [UNIT_FILE]: unit(state.nft),
     [dropin(uid)]: userDropin(),
     [NFTABLES_DROPIN]: nftablesDropin(state.nft),
@@ -668,6 +698,7 @@ export function evaluate(state) {
         uid,
         name,
         others.map((agent) => [agent.name, agent.uid]),
+        subordinate,
       ).length === 0,
     metadataRefused: [state.probe, ...others.map((agent) => agent.probe)].every(
       (probed) => probeProblems(probed).length === 0,
@@ -693,6 +724,7 @@ export function check(system, user = null, egress = DEFAULT_EGRESS) {
     );
   }
   const listing = system.run([nft, "-j", "list", "table", "inet", TABLE]);
+  const agents = agentAccounts(system);
   const state = {
     uid,
     user: resolved.name,
@@ -718,7 +750,8 @@ export function check(system, user = null, egress = DEFAULT_EGRESS) {
     ]).stdout,
     listing: listing.returncode === 0 ? listing.stdout : null,
     probe: probe(system, uid, resolved.gid, egress),
-    agents: agentAccounts(system).map((agent) => ({
+    subordinate: subordinateUids(system, [resolved, ...agents]),
+    agents: agents.map((agent) => ({
       ...agent,
       probe: probe(system, agent.uid, agent.gid, egress),
     })),
@@ -730,6 +763,7 @@ export function check(system, user = null, egress = DEFAULT_EGRESS) {
       uid,
       resolved.name,
       state.agents.map((agent) => [agent.name, agent.uid]),
+      state.subordinate,
     ),
     ...probeProblems(state.probe),
     ...state.agents.flatMap((agent) =>

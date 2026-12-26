@@ -11,6 +11,10 @@ not a separate encryption boundary against a host operator. Raw secrets are
 never exposed to `secret_get`, catalog responses, or chat transcripts, and are
 redacted from logs.
 
+A saved login belongs to its exact website. Moving it to another one needs
+the password entered again and drops the authenticator secret, because the
+person editing may not have saved it.
+
 When an assistant requests a login, the conversation shows the exact website and
 masked input fields. **Save login and continue** sends the answer directly to the
 pending request. The server stores and fills the login on the shared browser via

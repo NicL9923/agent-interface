@@ -3,6 +3,7 @@ import { Conflict, InvalidInput } from "../../shared/errors.js";
 import { CONFIRMATION_KINDS, CONFIRMATION_LIMITS } from "../../shared/confirmations.js";
 import type { MessageOrigin } from "../../shared/types.js";
 import type { ConfirmationRepository } from "../store-confirmations.js";
+import { visibleText } from "../visible-text.js";
 import { mcpInputSchema } from "./schema.js";
 import {
   jsonResult,
@@ -164,8 +165,11 @@ export function createConfirmationMcpTools(
         );
       const parsed = actionConfirmSchema.safeParse(args);
       if (!parsed.success) throw confirmationInputError(parsed.error);
-      const redact = (text: string) =>
-        options.redactForBot ? options.redactForBot(ctx.botId, text) : text;
+      // Hidden characters go first: one inside a secret would keep redaction from recognizing it.
+      const redact = (text: string) => {
+        const visible = visibleText(text);
+        return options.redactForBot ? options.redactForBot(ctx.botId, visible) : visible;
+      };
       const redactedInput = {
         kind: parsed.data.kind,
         title: redact(parsed.data.title),

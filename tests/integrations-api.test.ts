@@ -150,6 +150,7 @@ it("rejects traversal, extra commands and client-controlled callback origins bef
     id: "google_workspace",
     canManageHousehold: true,
     redirectUri: `${origin}/integrations/mcp/callback`,
+    signInReturn: { to: "browser", keyHash: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) },
   });
 });
 

@@ -210,7 +210,8 @@ restarts units. `check` reports `mode.persistence` (`nftables.conf include and b
 - Installed files are current, `nftables.conf` includes the floor last (if present or
   `nftables.service` is enabled), the boot unit is enabled/active, and `user@UID.service`
   requires it.
-- Live `nft -j` rules match the expected uid, addresses, output hook, and reject verdicts.
+- Live `nft -j` rules match the expected uids, addresses, output hook, and reject verdicts. The
+  uids include `/etc/subuid` ranges, so run `install` again after that file changes.
 - As the service user, `169.254.169.254:80` and `fe80::a9fe:a9fe` (on every link-local IPv6
   interface with a route) fail within 1 second with `ECONNREFUSED`, `EACCES`, `EPERM`, or
   `EHOSTUNREACH` (timeouts, slow errors, or `EMFILE` fail as inconclusive).

@@ -55,6 +55,25 @@ final class SafeFilesTests: XCTestCase {
     XCTAssertEqual(resolved.folder, box.granted, "the folder keeps its granted spelling")
   }
 
+  /// The file system decides which spellings name one file, so each of these reaches `.ssh` there.
+  func testProtectedFilesStayClosedUnderEverySpellingTheVolumeAccepts() throws {
+    try XCTSkipIf(folder.caseSensitive, "This volume is case-sensitive, where these are other folders.")
+    box.write(box.granted + "/project/.ssh/id", "key")
+    for name in [".SSH", ".\u{17F}sh", ".\u{DF}h"] {
+      XCTAssertEqual(box.read(box.granted + "/project/\(name)/id"), "key", "\(name) names the same folder")
+      assertActionError(.protectedPath) { try read("project/\(name)/id") }
+      assertActionError(.protectedPath) { try write("project/\(name)/id", "changed") }
+      assertActionError(.protectedPath) { try list("project/\(name)") }
+    }
+    XCTAssertEqual(box.read(box.granted + "/project/.ssh/id"), "key")
+  }
+
+  func testALinkBeforeANameThatStartsWithAMarkIsRefused() throws {
+    box.write(box.outside + "/\u{301}secret.txt", "secret")
+    try FileManager.default.createSymbolicLink(atPath: box.granted + "/link", withDestinationPath: box.outside)
+    assertActionError(.outsideFolders, containing: "symbolic link") { try read("link/\u{301}secret.txt") }
+  }
+
   /// With overlapping folders an assistant that can write the outer one can swap a folder above
   /// the inner one for a link. Neither the handle granted earlier nor a rebuilt one may follow it.
   func testAFolderAboveAGrantedFolderSwappedForALinkIsRefused() throws {

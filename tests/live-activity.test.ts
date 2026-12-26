@@ -543,6 +543,36 @@ describe("aggregate Live Activity", () => {
     );
   });
 
+  it.each([
+    { name: "the session ends", change: () => store.accounts.deleteNativeSession("one") },
+    { name: "the app replaces the activity", change: () => register("one", [], "ef".repeat(32)) },
+  ])(
+    "sends nothing to an activity when $name while its state is being read",
+    async ({ change }) => {
+      store.personalState.savePreferences("one", {
+        ...defaultPreferences,
+        followBots: ["kitchen"],
+      });
+      set("kitchen", "working");
+      register("one");
+      const read = live["runtime"].conversation;
+      live["runtime"].conversation = async (id, options) => {
+        const found = await read(id, options);
+        change();
+        return found;
+      };
+      await tick();
+      expect(pushes).toEqual([]);
+      // Registered and signed in, the same work is sent.
+      live["runtime"].conversation = read;
+      store.accounts.deleteNativeSession("one");
+      store.accounts.nativeSession("one", "one", Date.now() + 7 * 86400000);
+      register("one");
+      await tick(15_000);
+      expect(rows()).toEqual(["kitchen:working"]);
+    },
+  );
+
   it("removes the registration with its native session", () => {
     register("one");
     store.accounts.deleteNativeSession("one");
