@@ -126,21 +126,22 @@ extension ConversationView {
   }
 
   func transcriptScroll(_ proxy: ScrollViewProxy, anchored: String?, anchorRoom: CGFloat) -> some View {
+    let view = withoutRelays
     sentAnchorRelay.box.onTop = { id, top in
-      guard id == anchoredMessage, abs((anchorTop ?? -.infinity) - top) > 0.5 else { return }
-      anchorTop = top
+      guard id == view.anchoredMessage, abs((view.anchorTop ?? -.infinity) - top) > 0.5 else { return }
+      view.anchorTop = top
     }
     // Refilled in place each render: the relay's identity never changes, so no row renders for it.
     let actions = actionsRelay.box
-    actions.selectMessageText = { selectingTextMessage = $0 }
-    actions.openReplyFile = { id in artifactSheet = ArtifactSheetPresentation(focus: id) }
+    actions.selectMessageText = { view.selectingTextMessage = $0 }
+    actions.openReplyFile = { id in view.artifactSheet = ArtifactSheetPresentation(focus: id) }
     actions.hideRoutineRuns = { run in
-      store.setRunsShown(botId: bot.id, routineId: run.routineId, shown: false)
-      runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: bot.id, routineId: run.routineId)))
+      view.store.setRunsShown(botId: view.bot.id, routineId: run.routineId, shown: false)
+      view.runUndo.show(UndoToast(message: "Hid \(run.routineName) runs from this chat", change: .routineRuns(botId: view.bot.id, routineId: run.routineId)))
     }
     actions.scrollTranscript = { id in
-      if scroll.mode.openingCardTarget != nil { scroll.startReading() }
-      scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
+      if view.scroll.mode.openingCardTarget != nil { view.scroll.startReading() }
+      view.scrollToMessage(id, anchor: .center, animated: true, proxy: proxy)
     }
     return ScrollView {
       // LazyVStack virtualizes off-screen turns so tapping a cached chat only builds and measures

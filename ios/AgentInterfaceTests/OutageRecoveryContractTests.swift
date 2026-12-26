@@ -668,6 +668,30 @@ import UIKit
         XCTAssertEqual(said.filter { $0 == "The photo could not be attached." }.count, 1, "Heard once")
     }
 
+    /// A closed chat leaves memory. What it hands to its rows and to Handoff once held the whole view.
+    func testAClosedChatIsFreed() async throws {
+        final class Held {}
+        let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
+        var shown = false
+        value.announce = { _ in shown = true }
+        value.error = "The photo could not be attached."
+        let bot = try XCTUnwrap(value.bot)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        weak var held: Held?
+        do {
+            let probe = Held(); held = probe
+            let chat = NavigationStack { ConversationView(bot: bot, edit: { [probe] in _ = probe }) }.appStore(value)
+            window.rootViewController = UIHostingController(rootView: chat)
+        }
+        window.isHidden = false
+        try await until { shown }
+        XCTAssertNotNil(held)
+        window.rootViewController = UIViewController()
+        try await until { held == nil }
+    }
+
     /// The actions the views run for a group room's Send and its settings Save check the household first.
     func testAGroupSendAndARoomsSettingsSaveCheckTheHouseholdBeforeTheyStart() async throws {
         let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }

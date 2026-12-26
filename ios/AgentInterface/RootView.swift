@@ -759,11 +759,8 @@ struct BotListView: View {
       }.refreshable { await store.refreshBootstrap(); await store.refreshGroups() }
       // Rooms come with the catalog, read on appearing, on returning to the foreground and on each `groups`
       // notice from the household stream; a slow poll covers a notice lost to a stream that failed unnoticed.
-      // Split-view reparenting can cancel a view task during a phone push, so the first read does not depend on one.
       .onAppear {
-        pendingGroup = GroupCreation.pending(scope: store.scope); Task { await store.refreshGroups() }; store.prefetchLikelyChats()
-        // The profile menu's Usage line reads from this, so it is ready, and no older than a minute, before the menu opens.
-        Task { await store.refreshAccountUsageIfStale() }
+        pendingGroup = GroupCreation.pending(scope: store.scope); store.prefetchLikelyChats()
         // Warm UIKit's TextKit2 / UITextView stack once while idle on Home so the first bot tap
         // doesn't stall waiting for cold UITextView initialization.
         if AppStore.shouldHydrateBootSnapshotOnInit {
@@ -777,9 +774,10 @@ struct BotListView: View {
       .onChange(of: store.likelyChatIds) { _, _ in store.prefetchLikelyChats() }
       .onChange(of: store.scope) { _, scope in pendingGroup = GroupCreation.pending(scope: scope); Task { await store.refreshGroups() } }
       .onChange(of: creatingGroup) { _, _ in pendingGroup = GroupCreation.pending(scope: store.scope) }
-      .pollWhileActive(id: "\(store.scope ?? "")|\(store.groupsPollInterval)", every: store.groupsPollInterval) { await store.refreshGroups() }
-      // The profile menu's Usage line: a menu's items need not appear again on each opening, so home keeps it fresh.
-      .pollWhileActive(id: "usage|\(store.scope ?? "")", every: .seconds(60)) { await store.refreshAccountUsageIfStale() }
+      .readAndPollWhileActive(id: "\(store.scope ?? "")|\(store.groupsPollInterval)", every: store.groupsPollInterval) { await store.refreshGroups() }
+      // The profile menu's Usage line: a menu's items need not appear again on each opening, so home keeps it
+      // ready, and no older than a minute, before the menu opens.
+      .readAndPollWhileActive(id: "usage|\(store.scope ?? "")", every: .seconds(60)) { await store.refreshAccountUsageIfStale() }
       .newSectionAlert(for: $sectionFor)
       .signOutConfirmation(isPresented: $signOutConfirm, store: store)
       .undoToast($undo) { change in Task { await store.undo(change) } }

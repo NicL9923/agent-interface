@@ -94,15 +94,31 @@ struct RoutineRunsPoller: View {
   var botId: String
   var feed: RoutineRunsFeed
   @Environment(AppStore.self) private var store
+  @Environment(\.scenePhase) private var scenePhase
+  /// From entering the background until the app is active again. The app passes through inactive on the way
+  /// back, before it has dropped the connections that died while it was away.
+  @State private var away = false
 
+  private struct Reading: Equatable {
+    var request: RoutineRunsRequest?
+    var away: Bool
+  }
   private var request: RoutineRunsRequest? {
     guard store.supports(.routines) else { return nil }
     return RoutineRunsRequest(scope: store.scope, botId: botId, conversation: store.conversation)
   }
 
   var body: some View {
-    let runsRequest = request
-    Color.clear.task(id: runsRequest) { await feed.poll(store, request: runsRequest) }
+    let reading = Reading(request: request, away: away || scenePhase == .background)
+    Color.clear
+      .task(id: reading) {
+        // The runs already shown stay; coming back reads them again.
+        guard !reading.away else { return }
+        await feed.poll(store, request: reading.request)
+      }
+      .onChange(of: scenePhase, initial: true) { _, phase in
+        if phase == .background { away = true } else if phase == .active { away = false }
+      }
   }
 }
 

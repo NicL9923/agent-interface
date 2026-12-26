@@ -466,6 +466,15 @@ struct ConversationView: View {
   /// Counts taps on the run toast's Undo, for its haptic.
   @State var undoTaps = 0
 
+  /// What the relays' closures hold. A relay that reached itself through the view it serves would keep
+  /// every closed chat in memory.
+  var withoutRelays: Self {
+    var view = self
+    view._actionsRelay = State(initialValue: TranscriptActionsRelay())
+    view._sentAnchorRelay = State(initialValue: SentAnchorRelay())
+    return view
+  }
+
   var matches: [FindMatches.Match] {
     FindMatches.merge(loaded: store.transcript?.messages ?? [], query: findQuery,
       hits: findHits?.query == findQuery ? findHits?.hits ?? [] : [], botId: bot.id, sessionId: store.conversationSessionId)
@@ -601,8 +610,9 @@ struct ConversationView: View {
       async let inference: Void = store.prefetchInferenceSettings(botId: bot.id)
       _ = await (catalog, inference)
     }
-    // Handoff to another device, and the assistant on screen for Siri.
-    .userActivity(ChatHandoff.activityType, isActive: store.api != nil && !store.sessionExpired) { activity in
+    // Handoff to another device, and the assistant on screen for Siri. Holds only what it reads: a closure
+    // that held the view here kept closed chats in memory.
+    .userActivity(ChatHandoff.activityType, isActive: store.api != nil && !store.sessionExpired) { [bot, store] activity in
       ChatHandoff.describe(activity, bot: bot, server: store.api?.baseURL)
     }
     .findShortcut(botId: bot.id, open: openFind)
