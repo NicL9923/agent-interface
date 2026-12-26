@@ -268,10 +268,21 @@ import XCTest
     func reads() -> Int { server.requests.filter { $0.url?.path.hasSuffix("/routine-runs") == true }.count }
     try await until { reads() == 1 && pauses.waiting == 1 }
 
+    host.rootView = Probe(phase: .inactive, store: store, feed: feed)
+    // Absence check: Control Center or the app switcher leaves the poll as it was.
+    try await Task.sleep(for: .milliseconds(200))
+    XCTAssertEqual(pauses.waiting, 1)
+    XCTAssertEqual(reads(), 1)
+
     host.rootView = Probe(phase: .background, store: store, feed: feed)
     try await until { pauses.waiting == 0 }
     XCTAssertEqual(reads(), 1, "In the background it reads nothing")
     XCTAssertEqual(feed.runs.map(\.id), ["r1"], "The chat keeps the runs it shows")
+
+    host.rootView = Probe(phase: .inactive, store: store, feed: feed)
+    // Absence check: on the way back it waits until the app is active.
+    try await Task.sleep(for: .milliseconds(200))
+    XCTAssertEqual(reads(), 1, "Still inactive, it reads nothing")
 
     host.rootView = Probe(phase: .active, store: store, feed: feed)
     try await until { reads() == 2 && pauses.waiting == 1 }
