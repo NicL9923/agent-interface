@@ -91,6 +91,8 @@ struct WidgetLiveMetadata: Equatable, Sendable {
   }
   /// One read at a time: a push and the refresh task can arrive together.
   private static var running: Task<Bool, Never>?
+  /// Records whether the latest widget snapshot write failed, separate from Watch and alarm work.
+  private(set) static var lastSnapshotWriteFailed = false
 
   /// Whether a background push asks for this.
   nonisolated static func requested(by userInfo: [AnyHashable: Any]) -> Bool {
@@ -162,7 +164,9 @@ struct WidgetLiveMetadata: Equatable, Sendable {
         pendingApprovals: fetched.metadata.pendingApprovals,
         approvalTitles: fetched.metadata.approvalTitles
       )
-      if WidgetSnapshotStore.write(snapshot, to: snapshotURL) { InstalledWidgets.reloadTimelines() }
+      let writeOutcome = WidgetSnapshotStore.writeResult(snapshot, to: snapshotURL)
+      lastSnapshotWriteFailed = writeOutcome == .failed
+      if writeOutcome == .changed { InstalledWidgets.reloadTimelines() }
       watchBridge.sync(snapshot)
       await alarmManager.escalateWaitingBatch(
         snapshot.assistants,
@@ -176,7 +180,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
           let routines: [Routine] = try await api.get("/routines")
           guard !Task.isCancelled,
             let current = client(), current.baseURL == api.baseURL, current.token == token
-          else { return true }
+          else { return writeOutcome != .failed }
           await alarmManager.reconcile(
             routines: routines,
             scope: scope,
@@ -190,7 +194,7 @@ struct WidgetLiveMetadata: Equatable, Sendable {
           // Best effort: keep already-scheduled alarms when `/routines` is transiently unreachable.
         }
       }
-      return true
+      return writeOutcome != .failed
     } catch {
       if let apiError = error as? APIError, apiError.isSessionExpired {
         handleColdSessionExpiry(apiError, client: api, token: token)

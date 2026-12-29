@@ -1,9 +1,9 @@
 import { UNATTENDED_HELP, UNATTENDED_LABEL } from "../unattended";
 import { useEffect, useId, useRef, useState } from "react";
-import { request } from "../../client-api";
+import { ApiError, request } from "../../client-api";
 import type { Bootstrap, Routine } from "../../shared/types";
 import { routineRoomChoices, type GroupCatalog } from "../../shared/collaboration";
-import type { useAction } from "../use-action";
+import { useEditRevision, type useAction } from "../use-action";
 import { takesLostFocus } from "../keep-focus";
 import { useResource } from "../use-resource";
 import { Button } from "../../components/ui/button";
@@ -103,6 +103,8 @@ export function RoutineManager({
   const editButtons = useRef(new Map<string, HTMLButtonElement>());
   /** A routine saved for the first time, whose row takes focus once the reloaded list shows it. */
   const newRoutine = useRef("");
+  /** Stable creation ID reused across uncertain retries of the exact same new-routine payload. */
+  const createAttempt = useRef<{ requestId: string; payloadKey: string } | null>(null);
   function focusRoutine(id: string) {
     const button = editButtons.current.get(id);
     button?.scrollIntoView({ block: "nearest" });
@@ -126,7 +128,12 @@ export function RoutineManager({
     contextFrom: ["self"],
   };
   const [baseline, setBaseline] = useState<RoutineDraft>(blank);
-  const [form, setForm] = useState<RoutineDraft>(blank);
+  const [form, setFormState] = useState<RoutineDraft>(blank);
+  const formEdits = useEditRevision();
+  const setForm = (next: RoutineDraft) => {
+    formEdits.bump();
+    setFormState(next);
+  };
   const [pendingAction, setPendingAction] = useState<PendingEditorAction | null>(null);
   const dirty = isRoutineDraftDirty(form, baseline);
   const activePendingAction = dirty ? pendingAction : null;
@@ -135,15 +142,18 @@ export function RoutineManager({
   }, [dirty, onDirtyChange]);
   useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
   function resetEditor() {
+    formEdits.bump();
+    createAttempt.current = null;
     onDirtyChange?.(false);
     setEditorSession(({ id }) => ({ id: id + 1, focus: false }));
     setEditing(null);
     setPendingAction(null);
     setPreviewedSchedule("");
     setBaseline(blank);
-    setForm(blank);
+    setFormState(blank);
   }
   function applyEditorAction(next: PendingEditorAction) {
+    createAttempt.current = null;
     if (next.kind === "recipe") {
       const recipe: RoutineDraft = {
         botId,
@@ -155,16 +165,18 @@ export function RoutineManager({
         roomIds: [],
         contextFrom: ["self"],
       };
+      formEdits.bump();
       onDirtyChange?.(false);
       setEditing(null);
       setPendingAction(null);
       setPreviewedSchedule("");
       setEditorSession(({ id }) => ({ id: id + 1, focus: true }));
       setBaseline(recipe);
-      setForm(recipe);
+      setFormState(recipe);
       return;
     }
     if (next.kind === "edit") {
+      formEdits.bump();
       onDirtyChange?.(false);
       setEditing(next.routine.id);
       setPendingAction(null);
@@ -495,23 +507,64 @@ export function RoutineManager({
             actions.setError("Add instructions, a skill, or a profile script.");
             return;
           }
+          const submittedRev = formEdits.capture();
           void action(async () => {
             const body = {
               ...form,
-              recipientIds: (form.recipientIds || []).filter((id) =>
-                recipients.some((user) => user.id === id),
-              ),
+              recipientIds: [
+                ...new Set(
+                  (form.recipientIds || []).filter((id) =>
+                    recipients.some((user) => user.id === id),
+                  ),
+                ),
+              ],
               roomIds: roomsShown
-                ? form.roomIds!.filter((id) => roomChoices.some((room) => room.room_id === id))
+                ? [
+                    ...new Set(
+                      form.roomIds!.filter((id) => roomChoices.some((room) => room.room_id === id)),
+                    ),
+                  ]
                 : undefined,
             };
             const savedId = editing;
-            const saved = await (savedId
-              ? request("PUT /routines/:id", { params: { id: savedId }, body })
-              : request("POST /routines", { body }));
-            resetEditor();
-            if (savedId) focusRoutine(savedId);
-            else newRoutine.current = saved.id;
+            let saved: Routine;
+            if (savedId) {
+              saved = await request("PUT /routines/:id", { params: { id: savedId }, body });
+            } else {
+              const payloadKey = JSON.stringify({
+                ...routineDraftSnapshot({ ...body, roomIds: body.roomIds ?? [] }),
+                botId: body.botId,
+              });
+              if (!createAttempt.current || createAttempt.current.payloadKey !== payloadKey) {
+                createAttempt.current = {
+                  requestId: crypto.randomUUID(),
+                  payloadKey,
+                };
+              }
+              try {
+                saved = await request("POST /routines", {
+                  body: { ...body, requestId: createAttempt.current.requestId },
+                });
+              } catch (error) {
+                if (
+                  error instanceof ApiError &&
+                  (error.code === "routine_request_deleted" ||
+                    error.code === "routine_request_conflict")
+                )
+                  createAttempt.current = null;
+                throw error;
+              }
+              createAttempt.current = null;
+            }
+            if (formEdits.isCurrent(submittedRev)) {
+              resetEditor();
+              if (savedId) focusRoutine(savedId);
+              else newRoutine.current = saved.id;
+            } else {
+              // Keep newer typing intact while associating the form with the saved routine.
+              if (!savedId) setEditing(saved.id);
+              actions.setNotice("Saved earlier changes. Your newer edits are still unsaved.");
+            }
           });
         }}
       >

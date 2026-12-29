@@ -331,12 +331,16 @@ function stopHostChild(child: HostChild, graceMs = TERMINAL_EXIT_GRACE_MS) {
  * One tmux client and the output it wrote. It reads the host's JSON lines, joins the output in each
  * read into one event, and keeps it in its history. While no page holds it, it waits to be taken back.
  */
-export class TerminalAttachment {
+export const EXIT_DRAIN_MS = 250;
+
+class TerminalAttachment {
   readonly id = randomBytes(16).toString("hex");
   readonly history = new OutputHistory();
   private sink?: TerminalSink;
   private pending = "";
+  private exited = false;
   private gone = false;
+  private exitTimer?: ReturnType<typeof setTimeout>;
   waitingSince?: number;
   waitTimer?: ReturnType<typeof setTimeout>;
   constructor(
@@ -355,12 +359,23 @@ export class TerminalAttachment {
       this.broken(1011, "Terminal disconnected");
     });
     child.on("exit", () => {
-      this.gone = true;
-      const sink = this.sink;
-      this.sink = undefined;
-      this.release();
-      sink?.exit();
+      if (this.gone || this.exited) return;
+      this.exited = true;
+      // Stdio may still deliver final frames between exit and close; wait briefly for close.
+      this.exitTimer = setTimeout(() => this.finishExit(), EXIT_DRAIN_MS);
+      this.exitTimer.unref?.();
     });
+    child.on("close", () => this.finishExit());
+  }
+  private finishExit() {
+    if (this.gone) return;
+    this.gone = true;
+    clearTimeout(this.exitTimer);
+    this.exitTimer = undefined;
+    const sink = this.sink;
+    this.sink = undefined;
+    this.release();
+    sink?.exit();
   }
   get ended() {
     return this.gone;
@@ -388,15 +403,19 @@ export class TerminalAttachment {
   end() {
     if (!this.gone) {
       this.gone = true;
+      clearTimeout(this.exitTimer);
+      this.exitTimer = undefined;
       stopHostChild(this.child);
     }
     this.release();
   }
   write(sink: TerminalSink, line: string): boolean {
-    if (this.gone || this.sink !== sink) return true;
+    if (this.gone || this.exited || this.sink !== sink) return true;
     return this.child.stdin.write(line);
   }
   private release() {
+    clearTimeout(this.exitTimer);
+    this.exitTimer = undefined;
     clearTimeout(this.waitTimer);
     this.waitTimer = undefined;
     this.forget(this);

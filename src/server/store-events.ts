@@ -35,6 +35,8 @@ export class EventRepository {
     );
   }
   recordEvents(events: RuntimeEvent[], cursor: string, runtimeId = defaultEventSource) {
+    const key = cursorKey(runtimeId);
+    if (!events.length && cursor === this.cursor(runtimeId)) return;
     this.database.transaction(() => {
       for (const found of events)
         if (found.kind !== "activity") {
@@ -56,11 +58,15 @@ export class EventRepository {
               .run(event.botId, event.runId, event.id);
           this.notifications.enqueue(event);
         }
-      this.db
-        .prepare(
-          "INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        )
-        .run(cursorKey(runtimeId), cursor);
+      const existing = this.db.prepare("SELECT value FROM metadata WHERE key=?").get(key) as
+        | { value: string }
+        | undefined;
+      if (existing?.value !== cursor && (existing !== undefined || cursor !== ""))
+        this.db
+          .prepare(
+            "INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+          )
+          .run(key, cursor);
     });
   }
   enqueueKnownEvents(now = Date.now()) {

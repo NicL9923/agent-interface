@@ -288,13 +288,25 @@ export class TranscriptRepository {
 
   /** Oldest-first public history. Use row positions, not seq arithmetic, since
    * snapshot replacements can leave gaps in the sequence. */
-  historyPage(botId: string, offset: number, limit: number, messageId?: string) {
+  historyPage(botId: string, offset: number, limit: number, messageId?: string, afterSeq?: number) {
     const seq = messageId ? this.messageSeq(botId, messageId) : undefined;
     if (seq !== undefined) offset = Math.floor(this.countBeforeSeq(botId, seq) / limit) * limit;
-    const rows = this.db
-      .prepare("SELECT * FROM transcript_messages WHERE bot_id=? ORDER BY seq LIMIT ? OFFSET ?")
-      .all(botId, limit + 1, offset) as MessageRow[];
+    if (afterSeq !== undefined) offset = this.countBeforeSeq(botId, afterSeq + 1);
+    const rows = (
+      afterSeq === undefined
+        ? this.db
+            .prepare(
+              "SELECT * FROM transcript_messages WHERE bot_id=? ORDER BY seq LIMIT ? OFFSET ?",
+            )
+            .all(botId, limit + 1, offset)
+        : this.db
+            .prepare(
+              "SELECT * FROM transcript_messages WHERE bot_id=? AND seq>? ORDER BY seq LIMIT ?",
+            )
+            .all(botId, afterSeq, limit + 1)
+    ) as MessageRow[];
     return {
+      ...(rows.length > limit ? { nextAfterSeq: rows[limit - 1]!.seq } : {}),
       offset,
       hasMore: rows.length > limit,
       messages: this.messages(botId, rows.slice(0, limit)),

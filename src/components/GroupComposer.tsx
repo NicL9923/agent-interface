@@ -16,7 +16,8 @@ import { GROUP_LIMITS, type GroupMember } from "../shared/collaboration";
 import { Icon } from "./Icon";
 import { imeKey } from "../app/ime";
 import { sendsOnKey, useEnterSends } from "../app/enter-key";
-import { saved, type GroupComposerHandle, type PendingMessage } from "./group-chat-helpers";
+import { type GroupComposerHandle, type PendingMessage } from "./group-chat-helpers";
+import { readGroupDraft, writeGroupDraft } from "./group-draft";
 
 /** How long draft edits wait before flushing to localStorage. */
 const DRAFT_SAVE_MS = 250;
@@ -30,10 +31,13 @@ export interface GroupComposerProps {
   writable: boolean;
   status: string;
   threadId: string;
+  replyToId: string;
+  threadUnavailable?: boolean;
   replyingToLabel: string;
-  onSend: (draftText: string) => void;
+  onSend: (draftText: string, draftRev: string) => void;
   onNewTopic: () => void;
-  onDiscardPending: () => void;
+  onDiscardPending: () => PendingMessage | null;
+  onRestoreTarget: (target: { threadId: string; replyToId: string }) => void;
   onStorageError: (message: string) => void;
   onAnnounce: (text: string) => void;
 }
@@ -47,14 +51,18 @@ export const GroupComposer = memo(function GroupComposer({
   writable,
   status,
   threadId,
+  replyToId,
+  threadUnavailable = false,
   replyingToLabel,
   onSend,
   onNewTopic,
   onDiscardPending,
+  onRestoreTarget,
   onStorageError,
   onAnnounce,
 }: GroupComposerProps) {
-  const [draft, setDraft] = useState(() => saved<string>(`${storageKey}:draft`) || "");
+  const [initial] = useState(() => readGroupDraft(storageKey));
+  const [draft, setDraft] = useState(() => initial?.text || "");
   // Typing @ offers the room's assistants by handle or name.
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -62,70 +70,122 @@ export const GroupComposer = memo(function GroupComposer({
   const field = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number | null>(null);
   const draftRef = useRef(draft);
+  const draftRevRef = useRef(initial?.rev || "");
+  const lastWrittenRevRef = useRef(initial?.rev || "");
+  const targetRef = useRef<{ threadId?: string; replyToId?: string }>({
+    threadId: threadId || initial?.threadId,
+    replyToId: replyToId || initial?.replyToId,
+  });
   const draftDirty = useRef(false);
   const draftTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const mentionStart = useRef<number | undefined>(undefined);
   const keyRef = useRef(storageKey);
   useInsertionEffect(() => {
     keyRef.current = storageKey;
+    targetRef.current = {
+      threadId: threadId || undefined,
+      replyToId: replyToId || undefined,
+    };
   });
   // On a touch screen with no mouse or trackpad, Return starts a new line. Ctrl+Enter and Cmd+Enter
   // send everywhere. See enter-key.ts.
   const enterSends = useEnterSends();
   const writeDraftNow = useCallback(
-    (targetKey: string, text: string) => {
+    (
+      targetKey: string,
+      text: string,
+      rev: string,
+      target: { threadId?: string; replyToId?: string },
+    ) => {
       clearTimeout(draftTimer.current);
       draftTimer.current = undefined;
       draftDirty.current = false;
-      try {
-        if (text) {
-          localStorage.setItem(`${targetKey}:draft`, JSON.stringify(text));
-        } else {
-          localStorage.removeItem(`${targetKey}:draft`);
-        }
-      } catch {
-        onStorageError("This browser cannot save your group draft.");
-      }
+      const ok = writeGroupDraft(targetKey, {
+        text,
+        rev,
+        ...(text && target.threadId ? { threadId: target.threadId } : {}),
+        ...(text && target.replyToId ? { replyToId: target.replyToId } : {}),
+      });
+      if (ok) lastWrittenRevRef.current = text || target.threadId || target.replyToId ? rev : "";
+      else onStorageError("This browser cannot save your group draft.");
     },
     [onStorageError],
   );
   const scheduleDraft = useCallback(
     (text: string) => {
+      const rev = crypto.randomUUID();
       draftRef.current = text;
+      draftRevRef.current = rev;
       draftDirty.current = true;
       setDraft(text);
       clearTimeout(draftTimer.current);
       draftTimer.current = setTimeout(() => {
-        writeDraftNow(keyRef.current, draftRef.current);
+        writeDraftNow(keyRef.current, draftRef.current, draftRevRef.current, targetRef.current);
       }, DRAFT_SAVE_MS);
     },
     [writeDraftNow],
   );
   const saveDraftImmediate = useCallback(
-    (text: string) => {
+    (text: string, target?: { threadId?: string; replyToId?: string }) => {
+      const rev = crypto.randomUUID();
       draftRef.current = text;
+      draftRevRef.current = rev;
+      if (target) targetRef.current = target;
       setDraft(text);
-      writeDraftNow(keyRef.current, text);
+      writeDraftNow(keyRef.current, text, rev, targetRef.current);
     },
     [writeDraftNow],
   );
-  const clearDraft = useCallback(() => {
+  const clearDraft = useCallback((submittedRev?: string, submittedText?: string) => {
+    if (submittedRev !== undefined) {
+      if (draftRevRef.current !== submittedRev) return false;
+    } else if (
+      draftRef.current !== "" &&
+      !(
+        draftRevRef.current === "legacy" &&
+        submittedText !== undefined &&
+        draftRef.current.trim() === submittedText
+      )
+    ) {
+      return false;
+    }
     clearTimeout(draftTimer.current);
     draftTimer.current = undefined;
     draftDirty.current = false;
     draftRef.current = "";
-    setDraft("");
-    try {
-      localStorage.removeItem(`${keyRef.current}:draft`);
-    } catch {
-      // Nothing to clear when browser storage is unavailable.
+    draftRevRef.current = "";
+    const previousWritten = lastWrittenRevRef.current;
+    lastWrittenRevRef.current = "";
+    if (previousWritten) {
+      const stored = readGroupDraft(keyRef.current);
+      if (stored && (stored.rev === previousWritten || stored.rev === submittedRev)) {
+        writeGroupDraft(keyRef.current, { text: "", rev: "" });
+      }
     }
+    setDraft("");
+    return true;
   }, []);
+  const syncTarget = useCallback(
+    (target: { threadId?: string; replyToId?: string }) => {
+      targetRef.current = target;
+      // Persist the updated reply target alongside existing draft text (including canceling a reply).
+      if (!draftRef.current) {
+        if (draftDirty.current) {
+          writeDraftNow(keyRef.current, "", draftRevRef.current, target);
+        }
+        return;
+      }
+      const rev = draftRevRef.current || crypto.randomUUID();
+      draftRevRef.current = rev;
+      writeDraftNow(keyRef.current, draftRef.current, rev, target);
+    },
+    [writeDraftNow],
+  );
   useEffect(() => {
     const activeKey = storageKey;
     const flush = () => {
       if (!draftDirty.current) return;
-      writeDraftNow(activeKey, draftRef.current);
+      writeDraftNow(activeKey, draftRef.current, draftRevRef.current, targetRef.current);
     };
     window.addEventListener("pagehide", flush);
     return () => {
@@ -153,8 +213,10 @@ export const GroupComposer = memo(function GroupComposer({
         });
       },
       clearDraft,
+      syncTarget,
+      currentDraft: () => ({ text: draftRef.current, rev: draftRevRef.current }),
     }),
-    [clearDraft, onAnnounce, scheduleDraft],
+    [clearDraft, onAnnounce, scheduleDraft, syncTarget],
   );
   const suggestions = mention ? matchMembers(members, mention.query) : [];
   const suggesting = suggestions.length > 0;
@@ -194,7 +256,8 @@ export const GroupComposer = memo(function GroupComposer({
         className="composer group-composer mx-auto w-full max-w-[860px] !grid-cols-[minmax(0,1fr)] ![grid-template-areas:'thread'_'input'_'lead'] [&_.composer-tools]:ml-0 [&_.composer-tools]:justify-between [&_.composer-tools]:justify-self-stretch [&_.composer-tools]:pt-0 [&_.composer-tools]:pr-1 [&_.composer-tools]:pb-0.5 [&_.composer-tools]:pl-2.5 [&_textarea]:max-h-[min(200px,30vh)]"
         onSubmit={(event) => {
           event.preventDefault();
-          onSend(draftRef.current);
+          if (!pending && threadUnavailable) return;
+          onSend(draftRef.current, draftRevRef.current);
         }}
       >
         {threadId && (
@@ -203,9 +266,15 @@ export const GroupComposer = memo(function GroupComposer({
             role="status"
           >
             <span className="min-w-0">
-              <strong className="block text-ink">Replying in thread</strong>
+              <strong className="block text-ink">
+                {threadUnavailable && !pending
+                  ? "Original thread unavailable"
+                  : "Replying in thread"}
+              </strong>
               <small className="mt-1 line-clamp-2 text-[inherit]">
-                {replyingToLabel || "Earlier messages in this thread"}
+                {threadUnavailable && !pending
+                  ? "This thread is no longer in the room. Choose New topic or reply to another message."
+                  : replyingToLabel || "Earlier messages in this thread"}
               </small>
             </span>
             <button
@@ -295,7 +364,7 @@ export const GroupComposer = memo(function GroupComposer({
             }
             if (sendsOnKey(event.nativeEvent, enterSends)) {
               event.preventDefault();
-              if (!busy && writable && draftRef.current.trim())
+              if (!busy && writable && !threadUnavailable && draftRef.current.trim())
                 event.currentTarget.form?.requestSubmit();
             }
           }}
@@ -318,9 +387,16 @@ export const GroupComposer = memo(function GroupComposer({
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  const restored = pending.text;
-                  onDiscardPending();
-                  saveDraftImmediate(restored);
+                  const discarded = onDiscardPending();
+                  if (!discarded) return;
+                  const target = discarded.replyToId
+                    ? { threadId: discarded.threadId, replyToId: discarded.replyToId }
+                    : {};
+                  onRestoreTarget({
+                    threadId: target.threadId || "",
+                    replyToId: target.replyToId || "",
+                  });
+                  saveDraftImmediate(discarded.text, target);
                 }}
               >
                 Discard & edit
@@ -331,7 +407,7 @@ export const GroupComposer = memo(function GroupComposer({
               type="submit"
               className="send-button grid h-[44px] w-[44px] shrink-0 place-items-center rounded-full border-0 bg-brand p-0 text-surface hover:enabled:bg-brand hover:enabled:brightness-110 disabled:bg-line disabled:text-muted-text disabled:opacity-100"
               aria-label={busy ? "Sending…" : "Send to group"}
-              disabled={busy || !writable || !draft.trim()}
+              disabled={busy || !writable || threadUnavailable || !draft.trim()}
             >
               <Icon name="send" size={19} />
             </button>

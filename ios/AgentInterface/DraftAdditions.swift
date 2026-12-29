@@ -29,6 +29,54 @@ struct DraftAddition: Codable, Equatable, Identifiable {
   func lapsed(at now: Date) -> Bool { source == .ask && now.timeIntervalSince(at) >= AskRequest.patience }
 }
 
+/// Single source of truth for combining draft text and attachments against server limits.
+/// Counts the `"\n\n"` separator only when both sides are non-empty, deduplicates files by ID,
+/// and accounts for occupied upload slots.
+enum DraftComposition {
+  static func combinedText(existing: String, adding: String) -> String {
+    if existing.isEmpty { return adding }
+    if adding.isEmpty { return existing }
+    return existing + "\n\n" + adding
+  }
+
+  static func textLength(existing: String, adding: String) -> Int {
+    combinedText(existing: existing, adding: adding).utf16.count
+  }
+
+  static func fits(
+    existingText: String,
+    existingAttachmentCount: Int,
+    addingText: String,
+    addingFileCount: Int,
+    stagedUploads: Int,
+    maxTextLength: Int = AppStore.maxMessageLength,
+    maxAttachments: Int = UploadRules.maxAttachments
+  ) -> Bool {
+    Utf16Limit.fits(combinedText(existing: existingText, adding: addingText), maxTextLength)
+      && existingAttachmentCount + addingFileCount + stagedUploads <= maxAttachments
+  }
+
+  static func prospectiveDraft(
+    existing: Draft,
+    addingText: String = "",
+    addingFiles: [FileRef] = [],
+    stagedUploads: Int = 0,
+    maxTextLength: Int = AppStore.maxMessageLength,
+    maxAttachments: Int = UploadRules.maxAttachments
+  ) -> Draft? {
+    let combined = combinedText(existing: existing.text, adding: addingText)
+    guard Utf16Limit.fits(combined, maxTextLength) else { return nil }
+    var seen = Set(existing.attachments.map(\.id))
+    let uniqueNew = addingFiles.filter { seen.insert($0.id).inserted }
+    let totalFiles = existing.attachments.count + uniqueNew.count + stagedUploads
+    guard totalFiles <= maxAttachments else { return nil }
+    var next = existing
+    next.text = combined
+    if !uniqueNew.isEmpty { next.attachments.append(contentsOf: uniqueNew) }
+    return next
+  }
+}
+
 extension AppStore {
   /// Whether additions wait for this assistant: while a send for it is unsettled. A saved send counts
   /// before it is loaded, as on a relaunch whose roster has not answered yet.
@@ -37,24 +85,39 @@ extension AppStore {
   }
   /// Whether text waits for this assistant's send to settle, for the composer's note.
   func holdsText(for botId: String) -> Bool { holdsAdditions(botId) && additions.contains { $0.botId == botId } }
-  /// Adds text or uploaded files to the open assistant's draft, unless it holds additions for now.
-  @discardableResult func addShared(text: String = "", file: FileRef? = nil, files: [FileRef] = [], botId: String) -> Bool {
+  /// Adds text or uploaded files to the open assistant's draft, unless it holds additions for now
+  /// or the combined draft would exceed text or attachment limits.
+  @discardableResult func addShared(
+    text: String = "",
+    file: FileRef? = nil,
+    files: [FileRef] = [],
+    botId: String,
+    persistImmediately: Bool = false
+  ) -> Bool {
     guard selectedBotId == botId, draftReady, !holdsAdditions(botId) else { return false }
-    var next = draft
-    if !text.isEmpty { next.text += (next.text.isEmpty ? "" : "\n\n") + text }
-    if let file, !next.attachments.contains(where: { $0.id == file.id }) {
-      next.attachments.append(file)
-    }
-    if !files.isEmpty {
-      var seen = Set(next.attachments.map(\.id))
-      let missing = files.filter { seen.insert($0.id).inserted }
-      let slots = max(0, UploadRules.maxAttachments - next.attachments.count - uploads.items.filter { $0.botId == botId }.count)
-      guard missing.count <= slots else { return false }
-      next.attachments.append(contentsOf: missing)
-    }
+    let incomingFiles = (file.map { [$0] } ?? []) + files
+    let staged = uploads.items.filter { $0.botId == botId }.count
+    guard let next = DraftComposition.prospectiveDraft(
+      existing: draft,
+      addingText: text,
+      addingFiles: incomingFiles,
+      stagedUploads: staged
+    ) else { return false }
     updateDraft(next)
+    if persistImmediately { persistDraft() }
     return true
   }
+  /// Records that a shared inbox file was durably persisted into a draft, before the inbox shrinks.
+  func recordSharedFile(_ captureId: String, fileName: String) {
+    let receipt = SharedFileReceipt(capture: captureId, fileName: fileName)
+    save(SharedFileReceipt.recording(receipt, in: sharedFileReceipts()), key(.sharedFileReceipts))
+  }
+  /// Whether this share's file was already persisted into a draft for this account.
+  func sharedFileAdded(_ capture: SharedCapture, fileName: String) -> Bool {
+    guard scope == capture.scope else { return false }
+    return sharedFileReceipts().contains { $0.matches(capture: capture.id, fileName: fileName) }
+  }
+  private func sharedFileReceipts() -> [SharedFileReceipt] { read(key(.sharedFileReceipts)) ?? [] }
   /// Queues text for its draft. Returns false, dropping it, when it was written for another account
   /// than the one signed in. Before any sign-in has loaded, it waits to be checked.
   @discardableResult func hold(_ addition: DraftAddition) -> Bool {
@@ -178,12 +241,18 @@ extension AppStore {
     let now = Date(), saved = savedAdditions()
     if saved.contains(where: { $0.lapsed(at: now) }) { storeAdditions(saved.filter { !$0.lapsed(at: now) }) }
     var ready: [DraftAddition] = []
+    var prospectiveText = draft.text
     var occupied = Set(draft.attachments.map(\.id))
     let capacity = occupied.count + max(0, attachmentSlots(id))
     for addition in savedAdditions() where addition.botId == id {
       guard !addition.opens else { break }
-      occupied.formUnion((addition.attachments ?? []).map(\.id))
-      guard occupied.count <= capacity else { break }
+      let candidateText = DraftComposition.combinedText(existing: prospectiveText, adding: addition.text)
+      guard Utf16Limit.fits(candidateText, Self.maxMessageLength) else { break }
+      var candidateOccupied = occupied
+      candidateOccupied.formUnion((addition.attachments ?? []).map(\.id))
+      guard candidateOccupied.count <= capacity else { break }
+      prospectiveText = candidateText
+      occupied = candidateOccupied
       ready.append(addition)
     }
     let combinedText = ready.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")

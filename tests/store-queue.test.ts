@@ -621,4 +621,85 @@ describe("queue routes", () => {
     expect(bots).toEqual(["family", "family"]);
     expect(queue.snapshot("family", {})).toEqual({ items: [item], conversationVersion: 1 });
   });
+
+  it("enforces per-item editRevision on PATCH and returns queue_item_conflict with latest copy", async () => {
+    const { app, queue, owner, member } = await setup();
+    const item = enqueue(queue, "Pay tomorrow");
+    expect(item.editRevision).toBe(1);
+    const url = `${queuePath()}/${item.id}`;
+
+    // Reorder and promote do not bump editRevision.
+    const second = enqueue(queue, "Second");
+    queue.reorder("family", second.id, item.id);
+    queue.promoteToSendNow("family", item.id);
+    expect(queue.get("family", item.id).editRevision).toBe(1);
+
+    // First editor saves against revision 1 -> advances to revision 2.
+    const first = await app.inject({
+      method: "PATCH",
+      url,
+      headers: owner,
+      payload: { text: "Pay next week", expectedRevision: 1 },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ text: "Pay next week", editRevision: 2 });
+
+    // Second editor with stale revision 1 gets 409 queue_item_conflict with latest item and snapshot.
+    const stale = await app.inject({
+      method: "PATCH",
+      url,
+      headers: member,
+      payload: { text: "Pay rent tomorrow", expectedRevision: 1 },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({
+      code: "queue_item_conflict",
+      item: { id: item.id, text: "Pay next week", editRevision: 2 },
+    });
+    expect(stale.json().items.find((row: { id: string }) => row.id === item.id)).toMatchObject({
+      text: "Pay next week",
+      editRevision: 2,
+    });
+    expect(queue.get("family", item.id).text).toBe("Pay next week");
+
+    // Identical retry with stale revision stays idempotent.
+    const retry = await app.inject({
+      method: "PATCH",
+      url,
+      headers: owner,
+      payload: { text: "Pay next week", expectedRevision: 1 },
+    });
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json()).toMatchObject({ text: "Pay next week", editRevision: 2 });
+
+    // Claiming between read and save returns queue_item_not_queued, distinct from edit conflict.
+    queue.claimNext("family", "run-1");
+    const claimed = await app.inject({
+      method: "PATCH",
+      url,
+      headers: member,
+      payload: { text: "Too late", expectedRevision: 2 },
+    });
+    expect(claimed.statusCode).toBe(409);
+    expect(claimed.json()).toMatchObject({ code: "queue_item_not_queued" });
+
+    // Older clients omitting expectedRevision remain compatible and still bump editRevision.
+    const legacy = await app.inject({
+      method: "PATCH",
+      url: `${queuePath()}/${second.id}`,
+      headers: member,
+      payload: { text: "Second updated" },
+    });
+    expect(legacy.statusCode).toBe(200);
+    expect(legacy.json()).toMatchObject({ text: "Second updated", editRevision: 2 });
+
+    // Out-of-range expectedRevision fails validation.
+    const badRev = await app.inject({
+      method: "PATCH",
+      url: `${queuePath()}/${second.id}`,
+      headers: member,
+      payload: { text: "Bad rev", expectedRevision: 0 },
+    });
+    expect(badRev.statusCode).toBe(400);
+  });
 });

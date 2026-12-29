@@ -12,6 +12,7 @@ import {
   weekKey,
   writeCompressedSnapshot,
 } from "./backup-lib.mjs";
+import { isCompletedBackupName } from "./backup-name.mjs";
 
 const [source, directory] = process.argv.slice(2);
 if (!source || !directory || process.argv.length !== 4) {
@@ -22,8 +23,6 @@ const set = process.env.WILDBOTS_BACKUP_SET || "daily";
 if (set !== "daily" && set !== "predeploy")
   throw new Error("WILDBOTS_BACKUP_SET must be daily or predeploy.");
 
-// The app's readiness check (src/server/health.ts) matches the same names and set folders.
-const completedName = /^agent-interface-\d{4}-\d{2}-\d{2}T[\d.-]+Z-[a-f0-9-]{36}\.sqlite(\.gz)?$/;
 const partialName =
   /^agent-interface-\d{4}-\d{2}-\d{2}T[\d.-]+Z-[a-f0-9-]{36}\.sqlite(\.gz)?\.partial(-shm|-wal|-journal)?$/;
 const day = 24 * 3600_000;
@@ -37,7 +36,7 @@ for (const folder of [root, ...Object.values(folders)]) {
   await removeStalePartials(folder, partialName);
 }
 const completedIn = async (folder) =>
-  (await listDirectory(folder)).filter((file) => completedName.test(file));
+  (await listDirectory(folder)).filter((file) => isCompletedBackupName(file));
 /**
  * Prunes only this tool's completed backups, only after a verified new copy, and never that copy,
  * which a clock that stepped back would otherwise date as the oldest.

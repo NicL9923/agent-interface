@@ -13,6 +13,12 @@ import {
 } from "./native-routine-schedule.js";
 import { ManagedBotRepository } from "./store-bots.js";
 import type { StoreDatabase } from "./store-database.js";
+import {
+  getRoutineCreateReceipt,
+  writeRoutineCreateReceipt,
+  writeRoutineRecipients,
+} from "./store-routines.js";
+import type { RoutineCreateReceipt } from "../shared/types.js";
 
 export type { NativeRoutineKind, QuietHours } from "./native-routine-schedule.js";
 
@@ -126,6 +132,10 @@ export interface SaveRoutineExtras {
   meta?: RoutineExtraMeta;
   /** On an update, ends the unattended permission of the routines that read this one. */
   revokeReaders?: boolean;
+  /** When set, commits routine recipients inside the same SQLite transaction as the routine. */
+  recipientIds?: readonly string[];
+  /** When set on create, records the idempotent creation receipt inside the same transaction. */
+  createReceipt?: RoutineCreateReceipt;
 }
 
 const ROUTINE_ROOMS_PREFIX = "routine_rooms:";
@@ -172,7 +182,10 @@ const routineColumns = `id,bot_id AS botId,name,kind,schedule_expr AS scheduleEx
   created_at AS createdAt,updated_at AS updatedAt,unattended_actions AS allowUnattendedActions`;
 const runColumns = `id,routine_id AS routineId,bot_id AS botId,trigger,status,started_at AS startedAt,
   finished_at AS finishedAt,output_text AS outputText,error,delivered,skip_reason AS skipReason`;
-const isMissed = "EXISTS(SELECT 1 FROM native_missed_runs m WHERE m.run_id=native_routine_runs.id)";
+/** SQL predicate matching routine runs that never actually ran (stored as suppressed + native_missed_runs). */
+export const isMissedRoutineRunSql = (alias = "native_routine_runs") =>
+  `EXISTS(SELECT 1 FROM native_missed_runs m WHERE m.run_id=${alias}.id)`;
+const isMissed = isMissedRoutineRunSql();
 /** `runColumns` for reads, where a missed run is told apart from one that was suppressed. */
 const readColumns = runColumns.replace(
   "status,",
@@ -252,6 +265,31 @@ export class NativeRoutineRepository {
     if (quietHours) validateQuietHours(quietHours);
     const firstRun = firstRoutineTime(kind, scheduleExpr.trim(), timezone, now);
     return this.database.transaction(() => {
+      if (extras?.createReceipt) {
+        const existingReceipt = getRoutineCreateReceipt(
+          this.database,
+          extras.createReceipt.requestId,
+        );
+        if (existingReceipt) {
+          if (
+            existingReceipt.creatorId !== extras.createReceipt.creatorId ||
+            existingReceipt.payloadHash !== extras.createReceipt.payloadHash
+          ) {
+            throw new Conflict(
+              "This routine request ID was already used for a different routine.",
+              "routine_request_conflict",
+            );
+          }
+          const existingRoutine = this.get(existingReceipt.routineId);
+          if (!existingRoutine || existingRoutine.botId !== existingReceipt.botId) {
+            throw new Conflict(
+              "That routine was already created and has since been removed.",
+              "routine_request_deleted",
+            );
+          }
+          return existingRoutine;
+        }
+      }
       this.assertRoutineGroupDeliveryAllowed({ botId, deliverToGroupId });
       const row = this.db
         .prepare(`INSERT INTO native_routines(id,bot_id,name,kind,schedule_expr,timezone,prompt,script_command,
@@ -279,6 +317,17 @@ export class NativeRoutineRepository {
         ) as RoutineRow;
       if (extras?.rooms !== undefined) this.setRooms(row.id, extras.rooms);
       if (extras?.meta !== undefined) this.setMeta(row.id, extras.meta);
+      if (extras?.recipientIds !== undefined)
+        writeRoutineRecipients(this.database, botId, row.id, extras.recipientIds);
+      if (extras?.createReceipt)
+        writeRoutineCreateReceipt(this.database, {
+          requestId: extras.createReceipt.requestId,
+          creatorId: extras.createReceipt.creatorId,
+          botId,
+          routineId: row.id,
+          payloadHash: extras.createReceipt.payloadHash,
+          createdAt: now,
+        });
       return readRoutine(row);
     });
   }
@@ -302,6 +351,16 @@ export class NativeRoutineRepository {
       const existing = this.get(id);
       if (!existing || existing.botId !== botId) throw new NotFound("Routine not found.");
       this.assertRoutineGroupDeliveryAllowed({ botId, deliverToGroupId: input.deliverToGroupId });
+      const scheduleUnchanged =
+        existing.enabled === input.enabled &&
+        existing.kind === input.kind &&
+        existing.scheduleExpr === scheduleExpr &&
+        existing.timezone === input.timezone;
+      const nextRunAt = !input.enabled
+        ? null
+        : scheduleUnchanged && existing.nextRunAt !== null
+          ? existing.nextRunAt
+          : firstRun;
       const row = this.db
         .prepare(
           `UPDATE native_routines
@@ -322,7 +381,7 @@ export class NativeRoutineRepository {
           input.missedPolicy,
           input.quietHours === null ? null : JSON.stringify(input.quietHours),
           input.deliverToGroupId,
-          input.enabled ? firstRun : null,
+          nextRunAt,
           now,
           input.allowUnattendedActions === undefined ? null : Number(input.allowUnattendedActions),
           id,
@@ -331,6 +390,8 @@ export class NativeRoutineRepository {
       if (extras?.rooms !== undefined) this.setRooms(id, extras.rooms);
       if (extras?.meta !== undefined) this.setMeta(id, extras.meta);
       if (extras?.revokeReaders) this.revokeReadersOf(botId, id);
+      if (extras?.recipientIds !== undefined)
+        writeRoutineRecipients(this.database, botId, id, extras.recipientIds);
       return readRoutine(row);
     });
   }
@@ -353,9 +414,11 @@ export class NativeRoutineRepository {
     return this.database.transaction(() => {
       const existing = this.get(id);
       if (!existing || existing.botId !== botId) throw new NotFound("Routine not found.");
-      const next = enabled
-        ? firstRoutineTime(existing.kind, existing.scheduleExpr, existing.timezone, now)
-        : null;
+      const next = !enabled
+        ? null
+        : existing.enabled && existing.nextRunAt !== null
+          ? existing.nextRunAt
+          : firstRoutineTime(existing.kind, existing.scheduleExpr, existing.timezone, now);
       const row = this.db
         .prepare(
           `UPDATE native_routines SET enabled=?, next_run_at=?, updated_at=?
@@ -495,7 +558,12 @@ export class NativeRoutineRepository {
    * A tick accepts lateness up to `graceMs`. Earlier occurrences apply their missed policy:
    * "run_once" catches up, and "skip" records a missed run, so a routine never vanishes unsaid.
    */
-  claimDue(now: number, graceMs = 0, isQuiet: QuietAt = ownQuietHours): NativeRoutineDue {
+  claimDue(
+    now: number,
+    graceMs = 0,
+    isQuiet: QuietAt = ownQuietHours,
+    canRun?: (routine: NativeRoutine) => boolean,
+  ): NativeRoutineDue {
     return this.database.transaction(() => {
       const due = this.db
         .prepare(`SELECT ${routineColumns} FROM native_routines r
@@ -507,6 +575,7 @@ export class NativeRoutineRepository {
       const missed: NativeRoutineClaim[] = [];
       for (const row of due) {
         const routine = readRoutine(row);
+        if (canRun && !canRun(routine)) continue;
         const dueAt = routine.nextRunAt!;
         const earliest = now - graceMs;
         const { kind, scheduleExpr, timezone } = routine;

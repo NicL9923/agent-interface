@@ -128,6 +128,29 @@ describe("bundle gzip budget check", () => {
     ).toThrow(/no targets/);
   });
 
+  it.each([
+    ["string limit", { maxTotalGzipBytes: "1" }, /positive finite integer/],
+    ["zero limit", { maxTotalGzipBytes: 0 }, /positive finite integer/],
+    ["negative limit", { maxJsGzipBytes: -10 }, /positive finite integer/],
+    ["non-integer limit", { maxCssGzipBytes: 12.5 }, /positive finite integer/],
+    ["Infinity limit", { maxTotalGzipBytes: Number.POSITIVE_INFINITY }, /positive finite integer/],
+    ["unknown field", { maxTotlGzipBytes: 1000 }, /unknown limit field/],
+    ["empty limits object", {}, /at least one limit/],
+    ["non-object target", 123, /must be an object/],
+  ])("rejects malformed budget config (%s) before measuring", (_label, target, pattern) => {
+    expect(() =>
+      checkBundleBudget({
+        manifest,
+        readBuffer: () => {
+          throw new Error("should not measure invalid config");
+        },
+        budgets: {
+          "index.html": target as never,
+        },
+      }),
+    ).toThrow(pattern);
+  });
+
   it("ships a valid scripts/bundle-budget.json with positive ceilings for index.html and lazy screens", () => {
     const config = JSON.parse(
       readFileSync(new URL("../scripts/bundle-budget.json", import.meta.url), "utf8"),

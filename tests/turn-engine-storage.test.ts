@@ -118,6 +118,60 @@ describe("a fault while saving", () => {
     expect(await activity(fixture)).toBe("failed");
   });
 
+  it("releases the assistant when an unexpected session close throws during fallback lookup", async () => {
+    const fixture = await turnFixture({
+      fallback: { harness: "codex", model: "backup", provider: "", credentialId: "codex-sub" },
+    });
+    await fixture.submit("go");
+    const session = await fixture.driver.session();
+    vi.spyOn(fixture.store.managedBots, "listCredentials").mockImplementationOnce(() => {
+      throw new Error("database is locked");
+    });
+    session.emit({ type: "session.closed", unexpected: true, reason: "exit code 137" });
+
+    await eventually(async () => {
+      expect((await fixture.runtime.conversation(fixture.bot.id)).activity.state).toBe(
+        "interrupted",
+      );
+    });
+  });
+
+  it("retains completed tool rows and attachments across a failed tool insert and close retry", async () => {
+    const fixture = await turnFixture();
+    await fixture.submit("plan");
+    const session = await fixture.driver.session();
+    session.emit({
+      type: "tool.started",
+      turnId: session.turnId,
+      callId: "1",
+      name: "file_share",
+    });
+    fixture.runtime.recordArtifact({
+      botId: fixture.bot.id,
+      sessionKey: session.id,
+      file: { id: "file-101", name: "plan.md", size: 10, mime: "text/markdown" },
+    });
+    fixture.store.db.exec(
+      "CREATE TRIGGER refuse_tool BEFORE INSERT ON transcript_messages WHEN new.message_id LIKE 'harness-tool-%' BEGIN SELECT RAISE(ABORT,'no room'); END",
+    );
+    session.emit({
+      type: "tool.completed",
+      turnId: session.turnId,
+      callId: "1",
+      name: "file_share",
+      output: "file-101",
+    });
+    // A second failure during close still preserves the completed tool row for retry.
+    session.complete("Your plan is ready.");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(statuses(fixture)).toEqual(["running"]);
+
+    fixture.store.db.exec("DROP TRIGGER refuse_tool");
+    await eventually(() => expect(statuses(fixture)).toEqual(["completed"]));
+    const page = fixture.store.transcripts.listPage(fixture.bot.id, { limit: 20 });
+    expect(page.messages.flatMap((m) => m.files ?? []).map((f) => f.id)).toEqual(["file-101"]);
+  });
+
   it("still sends the next message when it could not be looked up at first", async () => {
     const fixture = await turnFixture();
     await fixture.submit("first");

@@ -130,9 +130,185 @@ export function clearBrainDumps(user: string) {
   }
 }
 
+// Dirty/conflict drafts that could not be persisted to browser storage (for example, QuotaExceededError),
+// keyed by `draftKey(user, bot)` alongside the raw localStorage value seen on first failure so we can
+// detect a subsequent write from another tab when storage resumes without overwriting or losing either.
+type RetainedDraft = { draft: Draft; baseline: string | null };
+const memoryDrafts = new Map<string, RetainedDraft>();
+
+export const DRAFT_STORAGE_WARNING =
+  "Browser storage is full, so unsaved drafts are kept only in memory. Closing the app before you reconnect can lose them.";
+
+function rawLocalGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function parseJson<T>(raw: string): T | null {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function isDirtyDraft(draft: Draft): boolean {
+  return Boolean(draft.dirty || draft.otherDraft);
+}
+
+function sameDraftState(a: Draft, b: Draft): boolean {
+  return (
+    sameDraft(a, b) &&
+    Boolean(a.dirty) === Boolean(b.dirty) &&
+    JSON.stringify(a.otherDraft ?? null) === JSON.stringify(b.otherDraft ?? null)
+  );
+}
+
+export function readSavedDraft(user: string, bot: string): Draft | null {
+  const key = draftKey(user, bot);
+  const retained = memoryDrafts.get(key);
+  if (retained) return retained.draft;
+  return localRead<Draft>(key);
+}
+
+export function hasUnsyncedMemoryDraft(user: string): boolean {
+  const prefix = draftKey(user, "");
+  for (const [key, entry] of memoryDrafts) {
+    if (key.startsWith(prefix) && isDirtyDraft(entry.draft)) return true;
+  }
+  return false;
+}
+
+export function memoryDraftKeys(user: string): string[] {
+  const prefix = draftKey(user, "");
+  const keys: string[] = [];
+  for (const [key, entry] of memoryDrafts) {
+    if (key.startsWith(prefix) && isDirtyDraft(entry.draft)) keys.push(key);
+  }
+  return keys;
+}
+
+export function clearMemoryDrafts(user?: string) {
+  if (user === undefined) {
+    memoryDrafts.clear();
+    return;
+  }
+  const prefix = draftKey(user, "");
+  for (const key of memoryDrafts.keys()) {
+    if (key.startsWith(prefix)) memoryDrafts.delete(key);
+  }
+}
+
+/**
+ * Persists a direct draft to localStorage while refusing to let an idle or stale tab overwrite
+ * another tab's dirty/conflict backup. When a quota-retained draft exists in memory and another
+ * tab later writes a different dirty draft to localStorage, both copies are preserved until the
+ * memory draft is synced, cleared, or resolved. Falls back to in-memory retention on storage
+ * failure. Returns `true` when nothing unsaved remains stranded in memory.
+ */
+export function saveDraftLocal(
+  key: string,
+  draft: Draft,
+  {
+    allowOverwriteDirty = false,
+    ifMatches,
+  }: { allowOverwriteDirty?: boolean; ifMatches?: Draft } = {},
+): boolean {
+  const retained = memoryDrafts.get(key);
+  const rawStored = rawLocalGet(key);
+  const stored = rawStored ? parseJson<Draft>(rawStored) : null;
+  const storedDirty = Boolean(stored && isDirtyDraft(stored));
+  const nextDirty = isDirtyDraft(draft);
+
+  // If this tab previously fell back to memory and another tab later persisted a different dirty
+  // draft, never overwrite localStorage and never discard this tab's unsaved memory copy.
+  if (retained && stored && storedDirty && rawStored !== retained.baseline) {
+    if (sameDraftState(stored, draft)) {
+      memoryDrafts.delete(key);
+      return true;
+    }
+    if (nextDirty) {
+      memoryDrafts.set(key, { draft, baseline: retained.baseline });
+      return false;
+    }
+    if (allowOverwriteDirty || (ifMatches && sameDraftState(retained.draft, ifMatches))) {
+      memoryDrafts.delete(key);
+      return true;
+    }
+    if (isDirtyDraft(retained.draft) && !sameDraftState(retained.draft, stored)) {
+      return false;
+    }
+    memoryDrafts.delete(key);
+    return true;
+  }
+
+  const allowOverwrite =
+    allowOverwriteDirty ||
+    Boolean(
+      ifMatches &&
+      stored &&
+      sameDraftState(stored, ifMatches) &&
+      (stored.seq ?? 0) === (ifMatches.seq ?? 0),
+    );
+  if (stored && !allowOverwrite) {
+    if (storedDirty && !nextDirty) {
+      if (retained && isDirtyDraft(retained.draft) && !sameDraftState(retained.draft, draft)) {
+        return false;
+      }
+      memoryDrafts.delete(key);
+      return true;
+    }
+    if (storedDirty && nextDirty && (stored.seq ?? 0) > (draft.seq ?? 0)) {
+      if (retained && isDirtyDraft(retained.draft) && !sameDraftState(retained.draft, stored)) {
+        return false;
+      }
+      memoryDrafts.delete(key);
+      return true;
+    }
+  }
+  if (localSave(key, draft)) {
+    memoryDrafts.delete(key);
+    return true;
+  }
+  if (nextDirty) {
+    memoryDrafts.set(key, { draft, baseline: retained ? retained.baseline : rawStored });
+  } else {
+    memoryDrafts.delete(key);
+  }
+  return false;
+}
+
+// Unfinished New Reminder drafts kept per account across view switches until saved, cancelled, or signed out.
+export type ReminderDraft = { adding: boolean; text: string; when: string; recipient: string };
+const reminderDrafts = new Map<string, ReminderDraft>();
+
+export function readReminderDraft(user: string): ReminderDraft | undefined {
+  return user ? reminderDrafts.get(user) : undefined;
+}
+
+export function setReminderDraft(user: string, draft: ReminderDraft | null) {
+  if (!user) return;
+  if (!draft || (!draft.adding && !draft.text && !draft.when)) reminderDrafts.delete(user);
+  else reminderDrafts.set(user, draft);
+}
+
+export function clearReminderDrafts(user?: string) {
+  if (user === undefined) reminderDrafts.clear();
+  else reminderDrafts.delete(user);
+}
+
 /** Only local work without a confirmed server copy needs a sign-out warning. */
 export function hasUnsyncedContent(user: string) {
-  if (brainDumpKeys(user).length) return true;
+  const reminder = reminderDrafts.get(user);
+  if (
+    brainDumpKeys(user).length ||
+    hasUnsyncedMemoryDraft(user) ||
+    (reminder && (reminder.text.trim() !== "" || reminder.when !== ""))
+  )
+    return true;
   const prefixes = contentPrefixes(user);
   try {
     for (let index = 0; index < localStorage.length; index++) {
@@ -159,6 +335,8 @@ export function hasUnsyncedContent(user: string) {
 /** Removes the records of `user` that hold their content. Every name includes the account, so no other member's go. */
 export function forgetAccountContent(user: string) {
   clearBrainDumps(user);
+  clearMemoryDrafts(user);
+  clearReminderDrafts(user);
   const prefixes = contentPrefixes(user),
     exact = groupCreateKey(user);
   try {
@@ -173,11 +351,8 @@ export function forgetAccountContent(user: string) {
   }
 }
 export function localRead<T>(key: string): T | null {
-  try {
-    return JSON.parse(localStorage.getItem(key) || "null");
-  } catch {
-    return null;
-  }
+  const raw = rawLocalGet(key);
+  return raw ? parseJson<T>(raw) : null;
 }
 export function localRemove(key: string) {
   try {
@@ -186,11 +361,13 @@ export function localRemove(key: string) {
     /* Storage removal is best effort when browser storage is unavailable. */
   }
 }
-export function localSave(key: string, value: unknown) {
+export function localSave(key: string, value: unknown): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    /* Server persistence still applies when browser storage is full. */
+    /* Callers that can retain work in memory inspect the return value. */
+    return false;
   }
 }
 /** Draft content in a fixed field order: uploads and the server's validation order file fields differently. */
@@ -235,8 +412,8 @@ export function sentCopy(draft: Draft, submission: Pick<Pending, "text" | "attac
 }
 export function clearSavedDraft(user: string, submission: Pending) {
   const key = draftKey(user, submission.botId);
-  const saved = localRead<Draft>(key);
-  if (saved) localSave(key, sentCopy(saved, submission));
+  const saved = readSavedDraft(user, submission.botId);
+  if (saved) saveDraftLocal(key, sentCopy(saved, submission), { allowOverwriteDirty: true });
 }
 
 export function rememberTheme(user: string, theme: Preferences["theme"]) {

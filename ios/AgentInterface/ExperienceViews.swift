@@ -601,15 +601,16 @@ final class ScheduleFormatterCache: @unchecked Sendable {
     }
   }
 }
-struct RoutineRunReceipt: Codable {
+struct RoutineRunReceipt: Codable, Equatable {
   var requestId: String; var routineId: String; var botId: String; var status: String; var message: String?; var startedAt: String; var finishedAt: String?
   var nextRunAt: String?; var ownerStatus: String?
   /// A finished run no longer blocks starting another.
   var finished: Bool { status == "completed" || status == "failed" || status == "skipped" || (status == "uncertain" && ownerStatus == "unknown") }
+  var started: Bool { status == "accepted" || status == "running" }
   var summary: String {
     let head: String
     switch status {
-    case "accepted": head = "Run started. WildBots will finish it even if you close this screen."
+    case "accepted", "running": head = "Run started. WildBots will finish it even if you close this screen."
     case "completed": head = "Run completed."
     case "failed": head = "Run failed."
     case "skipped": head = "Run skipped."
@@ -618,6 +619,85 @@ struct RoutineRunReceipt: Codable {
     let result = message.flatMap { $0.isEmpty ? nil : head + " " + $0 } ?? head
     if let nextRunAt { return result + " Next run " + When.format(nextRunAt, inline: true, relative: false) + "." }
     return result
+  }
+}
+
+/// Shared persistence, dispatch, and status lookup for manual routine runs across Settings,
+/// Automations, and Shortcuts so every launcher preserves the original `requestId` across
+/// ambiguous failures and never reports a skipped or failed receipt as started.
+@MainActor enum RoutineRunStore {
+  static func key(scope: String, routineId: String) -> String {
+    "routine.run.\(scope).\(routineId)"
+  }
+
+  static func load(scope: String?, routineId: String, defaults: UserDefaults = .standard) -> RoutineRunReceipt? {
+    guard let scope, !scope.isEmpty else { return nil }
+    return defaults.data(forKey: key(scope: scope, routineId: routineId))
+      .flatMap { try? JSONDecoder().decode(RoutineRunReceipt.self, from: $0) }
+  }
+
+  static func save(_ receipt: RoutineRunReceipt, scope: String?, routineId: String, defaults: UserDefaults = .standard) {
+    guard let scope, !scope.isEmpty, let data = try? JSONEncoder().encode(receipt) else { return }
+    defaults.set(data, forKey: key(scope: scope, routineId: routineId))
+  }
+
+  static func interpret(_ receipt: RoutineRunReceipt, routineName: String) -> String {
+    receipt.started ? "Started \(routineName)." : receipt.summary
+  }
+
+  static func start(
+    routineId: String,
+    botId: String,
+    scope: String,
+    client: APIClient,
+    requestId: String? = nil,
+    defaults: UserDefaults = .standard,
+    now: Date = Date()
+  ) async -> Result<RoutineRunReceipt, Error> {
+    let resolvedId = requestId ?? UUID().uuidString.lowercased()
+    let pending = RoutineRunReceipt(
+      requestId: resolvedId,
+      routineId: routineId,
+      botId: botId,
+      status: "uncertain",
+      message: "Checking admission. This run will not be automatically retried.",
+      startedAt: ISO8601DateFormatter().string(from: now)
+    )
+    save(pending, scope: scope, routineId: routineId, defaults: defaults)
+    do {
+      let receipt: RoutineRunReceipt = try await client.write(
+        "/routines/\(APIClient.component(routineId))/run",
+        ["requestId": resolvedId]
+      )
+      save(receipt, scope: scope, routineId: routineId, defaults: defaults)
+      return .success(receipt)
+    } catch {
+      if SubmissionWriteOutcome.isDefinitiveRefusal(error), let failure = error as? APIError {
+        var rejected = pending
+        rejected.status = "failed"
+        rejected.message = failure.message
+        save(rejected, scope: scope, routineId: routineId, defaults: defaults)
+      }
+      return .failure(error)
+    }
+  }
+
+  static func check(
+    routineId: String,
+    requestId: String,
+    scope: String,
+    client: APIClient,
+    defaults: UserDefaults = .standard
+  ) async -> Result<RoutineRunReceipt, Error> {
+    do {
+      let receipt: RoutineRunReceipt = try await client.get(
+        "/routines/\(APIClient.component(routineId))/runs/\(APIClient.component(requestId))"
+      )
+      save(receipt, scope: scope, routineId: routineId, defaults: defaults)
+      return .success(receipt)
+    } catch {
+      return .failure(error)
+    }
   }
 }
 /// The editor previews even when the preview row is outside the visible part of the form.
@@ -699,7 +779,6 @@ struct RoutineEnhancements: View {
   @State private var error: String?
   @State private var runConfirm = false
   @State private var retrySameRun = false
-  private var receiptKey: String { "routine.run.\(store.scope ?? "").\(routine.id)" }
   var body: some View {
     RoutineSchedulePreview(request: RoutineScheduleRequest(routine), enabled: routine.enabled, loader: preview)
     NavigationLink("View results") { RoutineResultsView(botId: routine.botId, routineId: routine.id) }
@@ -718,10 +797,10 @@ struct RoutineEnhancements: View {
       ? "Check the saved run's status before starting another. Checking does not run it again."
       : "Runs the saved instructions now and delivers results as usual. \(routine.runImpact)").font(.caption).foregroundStyle(Palette.muted)
       .task(id: "\(store.scope ?? ""):\(routine.id)") {
-        receipt = UserDefaults.standard.data(forKey: receiptKey).flatMap { try? JSONDecoder().decode(RoutineRunReceipt.self, from: $0) }
+        receipt = RoutineRunStore.load(scope: store.scope, routineId: routine.id)
       }
       .task(id: receipt?.status) {
-        while receipt?.status == "accepted", !Task.isCancelled {
+        while receipt?.started == true, !Task.isCancelled {
           try? await Task.sleep(for: .seconds(5))
           if !Task.isCancelled, !busy, let id = receipt?.requestId { await fetchRun(id) }
         }
@@ -764,26 +843,34 @@ struct RoutineEnhancements: View {
       }.tint(Palette.accent).accessibilityIdentifier("routineAlarm-\(routine.id)")
     }
   }
-  private func saveReceipt(_ value: RoutineRunReceipt, key: String) { receipt = value; if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: key) } }
   private func startRun() {
-    guard store.api != nil else { return }
-    let key = receiptKey
-    let requestId = retrySameRun ? (receipt?.requestId ?? UUID().uuidString) : UUID().uuidString
+    guard let scope = store.scope, store.api != nil else { return }
+    let requestId = retrySameRun ? (receipt?.requestId ?? UUID().uuidString.lowercased()) : UUID().uuidString.lowercased()
     retrySameRun = false
-    let pending = RoutineRunReceipt(requestId: requestId, routineId: routine.id, botId: routine.botId, status: "uncertain", message: "Checking admission. This run will not be automatically retried.", startedAt: ISO8601DateFormatter().string(from: Date()))
-    saveReceipt(pending, key: key); busy = true; error = nil
+    busy = true; error = nil
     Task {
-      switch await store.attempt(busy: $busy, { (context) -> RoutineRunReceipt in
-        try await context.api.write("/routines/\(APIClient.component(routine.id))/run", ["requestId": requestId])
-      }) {
-      case .success(let value)?:
-        saveReceipt(value, key: key)
+      let result = await store.attempt(busy: $busy) { context in
+        await RoutineRunStore.start(
+          routineId: routine.id,
+          botId: routine.botId,
+          scope: scope,
+          client: context.api,
+          requestId: requestId
+        )
+      }
+      if let local = RoutineRunStore.load(scope: scope, routineId: routine.id) { receipt = local }
+      switch result {
+      case .success(.success(let value))?:
+        receipt = value
         if routine.enabled && routine.oneTime { await onRun() }
-      case .failure(let failure)?:
-        if let failure = failure as? APIError, (400..<500).contains(failure.status) {
+      case .success(.failure(let failure))?:
+        if SubmissionWriteOutcome.isDefinitiveRefusal(failure) {
           error = failure.localizedDescription
-          var rejected = pending; rejected.status = "failed"; rejected.message = failure.message; saveReceipt(rejected, key: key)
-        } else { error = failure.localizedDescription + " Check this run's status before starting another." }
+        } else {
+          error = failure.localizedDescription + " Check this run's status before starting another."
+        }
+      case .failure(let failure)?:
+        error = failure.localizedDescription
       case nil: break
       }
     }
@@ -793,16 +880,18 @@ struct RoutineEnhancements: View {
     Task { defer { busy = false }; await fetchRun(id) }
   }
   private func fetchRun(_ id: String) async {
-    let key = receiptKey
-    switch await store.attempt({ (context) -> RoutineRunReceipt in
-      try await context.api.get("/routines/\(APIClient.component(routine.id))/runs/\(APIClient.component(id))")
+    guard let scope = store.scope else { return }
+    switch await store.attempt({ context in
+      await RoutineRunStore.check(routineId: routine.id, requestId: id, scope: scope, client: context.api)
     }) {
-    case .success(let value)?:
-      saveReceipt(value, key: key); retrySameRun = false
+    case .success(.success(let value))?:
+      receipt = value; retrySameRun = false
       if routine.enabled && routine.oneTime { await onRun() }
-    case .failure(let failure)?:
+    case .success(.failure(let failure))?:
       error = failure.localizedDescription
       if (failure as? APIError)?.status == 404 { retrySameRun = true }
+    case .failure(let failure)?:
+      error = failure.localizedDescription
     case nil: break
     }
   }

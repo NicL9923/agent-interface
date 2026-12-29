@@ -951,8 +951,11 @@ export function uploadFile<T>(
 export const queueApi = {
   read: (botId: string, signal?: AbortSignal) =>
     request("GET /bots/:id/queue", { params: { id: botId }, signal }),
-  edit: (botId: string, itemId: string, text: string) =>
-    request("PATCH /bots/:id/queue/:itemId", { params: { id: botId, itemId }, body: { text } }),
+  edit: (botId: string, itemId: string, text: string, expectedRevision?: number) =>
+    request("PATCH /bots/:id/queue/:itemId", {
+      params: { id: botId, itemId },
+      body: expectedRevision === undefined ? { text } : { text, expectedRevision },
+    }),
   /** Moves the message in front of `beforeItemId`, or to the end for null. */
   reorder: (botId: string, itemId: string, beforeItemId: string | null) =>
     request("POST /bots/:id/queue/:itemId/reorder", {

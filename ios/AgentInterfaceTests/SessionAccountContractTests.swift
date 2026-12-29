@@ -67,7 +67,9 @@ import Foundation
         if value.preferencesSaveFailed, let draft = value.preferencesDraft { value.queuePreferences(draft, changed: []) }
         value.flushDraft()
         await value.uploads.drain()
-        await value.send(reviewedUncertain: true)
+        if let pendingId = value.pending?.requestId {
+            await value.retryPending(requestId: pendingId, botId: value.pending?.botId ?? "bot")
+        }
         if let place = value.readPlace("message-one", in: "bot") { value.markRead(place) }
         server.release("/api/bootstrap"); await signIn.value
         XCTAssertEqual(value.bootstrap?.user.id, "two"); XCTAssertFalse(value.sessionExpired)
@@ -416,9 +418,13 @@ import Foundation
     func testDelayedSendAndReviewedRetryCannotClearAnotherPersonsDraft() async throws {
         for retry in [false, true] {
             let server = NativeMockServer(), value = try store(server); defer { clean(server, value) }
-            if retry { value.pending = PendingSubmission(requestId: UUID().uuidString, botId: "bot", text: "Send this", attachments: [], reviewedInterruption: false) }
+            let retryId = retry ? UUID().uuidString : nil
+            if let retryId { value.pending = PendingSubmission(requestId: retryId, botId: "bot", text: "Send this", attachments: [], reviewedInterruption: false) }
             let path = "/api/bots/bot/messages"; server.hold(path)
-            let operation = Task { await value.send(reviewedUncertain: retry) }
+            let operation = Task {
+                if let retryId { await value.retryPending(requestId: retryId, botId: "bot") }
+                else { await value.send() }
+            }
             try await server.waitForHeld(path)
             server.user = "two"; await value.refreshBootstrap()
             XCTAssertEqual(value.bootstrap?.user.id, "two")

@@ -173,3 +173,96 @@ it("protects Brain dump notes through dictation failure, retry and the owning ac
   forgetAccountContent("one");
   expect(hasUnsyncedContent("one")).toBe(false);
 });
+
+it("WEB-19: leaves Check delivery when a receipt reports interrupted and offers Review in chat", async () => {
+  const onSubmitted = vi.fn();
+  await render(
+    createElement(BrainDumpDialog, {
+      main: mainBot,
+      userId: "one",
+      voiceSupported: false,
+      onSubmitted,
+      onClose: vi.fn(),
+    }),
+  );
+  await typeInto(container.querySelector("textarea")!, "Order hay");
+  vi.mocked(write).mockImplementationOnce(async (_, body) => ({
+    status: "uncertain",
+    requestId: (body as { requestId: string }).requestId,
+  }));
+  await click("Triage with Sage");
+  const firstId = (vi.mocked(write).mock.calls[0]![1] as { requestId: string }).requestId;
+  expect(container.textContent).toContain("Delivery is uncertain");
+
+  vi.mocked(api).mockResolvedValueOnce({
+    requestId: firstId,
+    status: "interrupted",
+  });
+  await click("Check delivery");
+  expect(container.textContent).toContain("interrupted before finishing");
+  expect(container.textContent).not.toContain("Delivery is uncertain");
+  expect(container.querySelector("textarea")!.value).toBe("Order hay");
+  expect(container.textContent).toContain("Review in chat");
+  expect(container.textContent).toContain("Send as new request");
+
+  // Sending again uses a new requestId.
+  vi.mocked(write).mockImplementationOnce(async (_, body) => ({
+    status: "accepted",
+    requestId: (body as { requestId: string }).requestId,
+  }));
+  await click("Send as new request");
+  const secondId = (vi.mocked(write).mock.calls[1]![1] as { requestId: string }).requestId;
+  expect(secondId).not.toBe(firstId);
+  expect(onSubmitted).toHaveBeenCalledWith("sage");
+});
+
+it("WEB-27: ignores Ctrl+Enter while IME composition is active", async () => {
+  vi.mocked(write).mockResolvedValue({ status: "accepted", requestId: "r1" });
+  await render(
+    createElement(BrainDumpDialog, {
+      main: mainBot,
+      userId: "one",
+      voiceSupported: false,
+      onSubmitted: vi.fn(),
+      onClose: vi.fn(),
+    }),
+  );
+  const field = container.querySelector("textarea")!;
+  await typeInto(field, "nihao");
+  await act(async () => {
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(write).not.toHaveBeenCalled();
+
+  const key229 = new KeyboardEvent("keydown", {
+    key: "Enter",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(key229, "keyCode", { value: 229 });
+  await act(async () => {
+    field.dispatchEvent(key229);
+  });
+  expect(write).not.toHaveBeenCalled();
+
+  await act(async () => {
+    field.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(write).toHaveBeenCalledTimes(1);
+});

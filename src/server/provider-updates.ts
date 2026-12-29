@@ -128,6 +128,40 @@ interface InstallStrategy {
 interface LatestResult {
   latestVersion: string | null;
   manifest?: AntigravityManifest;
+  /** True only when the live registry/manifest lookup returned this version (not a stale cache fallback). */
+  fresh?: boolean;
+}
+
+function preflightVersionedUpdate(
+  label: string,
+  installedVersion: string | undefined,
+  latest: LatestResult,
+): UpdateOutcome | null {
+  if (!latest.fresh || !latest.latestVersion) {
+    throw new Error(`Could not determine the latest ${label} release.`);
+  }
+  if (!installedVersion) return null;
+  const cmp = compareSemver(installedVersion, latest.latestVersion);
+  if (cmp === null) {
+    throw new Error(
+      `Could not compare installed ${label} ${installedVersion} with ${latest.latestVersion}.`,
+    );
+  }
+  if (cmp === 0) {
+    return {
+      ok: true,
+      version: installedVersion,
+      message: `${label} ${installedVersion} is already up to date.`,
+    };
+  }
+  if (cmp > 0) {
+    return {
+      ok: true,
+      version: installedVersion,
+      message: `${label} ${installedVersion} is newer than the latest published release (${latest.latestVersion}).`,
+    };
+  }
+  return null;
 }
 
 interface UpdateOutcome {
@@ -379,17 +413,13 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
     latest: (ctx) => lookupNpmLatest(ctx, "@openai/codex"),
     native: async (ctx, strategy, installedVersion) => {
       const target = codexStandaloneTarget(ctx.platform, ctx.arch);
-      const { latestVersion } = await ctx.lookupLatest("codex", true);
-      if (!target || !latestVersion) {
+      const latest = await ctx.lookupLatest("codex", true);
+      if (!target) {
         throw new Error("Could not determine the latest standalone Codex release.");
       }
-      if (installedVersion && compareSemver(installedVersion, latestVersion) === 0) {
-        return {
-          ok: true,
-          version: installedVersion,
-          message: `Codex ${installedVersion} is already up to date.`,
-        };
-      }
+      const skip = preflightVersionedUpdate("Codex", installedVersion, latest);
+      if (skip) return skip;
+      const latestVersion = latest.latestVersion!;
       const releaseBase = `${CODEX_RELEASES_BASE}/rust-v${latestVersion}`;
       const sumsText = await fetchWithin(
         ctx.fetchImpl,
@@ -461,17 +491,14 @@ const RECIPES: Record<NativeHarnessKind, ProviderRecipe> = {
       return parsed ? { latestVersion: parsed.version, manifest: parsed } : { latestVersion: null };
     },
     native: async (ctx, strategy, installedVersion) => {
-      const { latestVersion, manifest } = await ctx.lookupLatest("antigravity", true);
-      if (!manifest || !latestVersion) {
+      const latest = await ctx.lookupLatest("antigravity", true);
+      if (!latest.manifest) {
         throw new Error("Could not read the latest Antigravity release manifest.");
       }
-      if (installedVersion && compareSemver(installedVersion, latestVersion) === 0) {
-        return {
-          ok: true,
-          version: installedVersion,
-          message: `Antigravity ${installedVersion} is already up to date.`,
-        };
-      }
+      const skip = preflightVersionedUpdate("Antigravity", installedVersion, latest);
+      if (skip) return skip;
+      const latestVersion = latest.latestVersion!;
+      const manifest = latest.manifest;
       const runtimeParent =
         strategy.resolvedPath && /\/antigravity-v[^/]+\//.test(strategy.resolvedPath)
           ? dirname(dirname(strategy.resolvedPath))
@@ -748,6 +775,16 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
     NativeHarnessKind,
     { expiresAt: number; latestVersion: string | null; manifest?: AntigravityManifest }
   >();
+  const latestGenerations = new Map<NativeHarnessKind, number>();
+  const latestInFlight = new Map<
+    NativeHarnessKind,
+    { generation: number; promise: Promise<LatestResult> }
+  >();
+  const nextLatestGeneration = (harness: NativeHarnessKind) => {
+    const next = (latestGenerations.get(harness) ?? 0) + 1;
+    latestGenerations.set(harness, next);
+    return next;
+  };
   const states = new Map<
     NativeHarnessKind,
     {
@@ -773,35 +810,61 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
   async function lookupLatest(harness: NativeHarnessKind, force = false): Promise<LatestResult> {
     const cached = latestCache.get(harness);
     if (!force && cached && now() < cached.expiresAt) {
-      return { latestVersion: cached.latestVersion, manifest: cached.manifest };
+      return { latestVersion: cached.latestVersion, manifest: cached.manifest, fresh: false };
     }
-    let result: LatestResult = { latestVersion: null };
-    try {
-      result = await RECIPES[harness].latest(recipeCtx);
-    } catch {
-      result = { latestVersion: null };
+    const currentGen = latestGenerations.get(harness) ?? 0;
+    if (!force) {
+      const active = latestInFlight.get(harness);
+      if (active && active.generation === currentGen) return active.promise;
     }
-    if (result.latestVersion) {
-      latestCache.set(harness, {
-        expiresAt: now() + CHECK_CACHE_TTL_MS,
-        latestVersion: result.latestVersion,
-        manifest: result.manifest,
-      });
-      return result;
-    }
-    if (cached?.latestVersion) {
+    const generation = force ? nextLatestGeneration(harness) : currentGen;
+    const work = (async (): Promise<LatestResult> => {
+      let result: LatestResult = { latestVersion: null };
+      try {
+        result = await RECIPES[harness].latest(recipeCtx);
+      } catch {
+        result = { latestVersion: null };
+      }
+      // Drop stale writes if a forced refresh or completed update superseded this request.
+      if ((latestGenerations.get(harness) ?? 0) !== generation) {
+        const latest = latestCache.get(harness);
+        return {
+          latestVersion: latest?.latestVersion ?? null,
+          manifest: latest?.manifest,
+          fresh: false,
+        };
+      }
+      if (result.latestVersion) {
+        latestCache.set(harness, {
+          expiresAt: now() + CHECK_CACHE_TTL_MS,
+          latestVersion: result.latestVersion,
+          manifest: result.manifest,
+        });
+        return { ...result, fresh: true };
+      }
+      const fallback = latestCache.get(harness);
+      if (fallback?.latestVersion) {
+        latestCache.set(harness, {
+          expiresAt: now() + CHECK_FAILURE_RETRY_MS,
+          latestVersion: fallback.latestVersion,
+          manifest: fallback.manifest,
+        });
+        return {
+          latestVersion: fallback.latestVersion,
+          manifest: fallback.manifest,
+          fresh: false,
+        };
+      }
       latestCache.set(harness, {
         expiresAt: now() + CHECK_FAILURE_RETRY_MS,
-        latestVersion: cached.latestVersion,
-        manifest: cached.manifest,
+        latestVersion: null,
       });
-      return { latestVersion: cached.latestVersion, manifest: cached.manifest };
-    }
-    latestCache.set(harness, {
-      expiresAt: now() + CHECK_FAILURE_RETRY_MS,
-      latestVersion: null,
+      return { latestVersion: null, fresh: false };
+    })().finally(() => {
+      if (latestInFlight.get(harness)?.promise === work) latestInFlight.delete(harness);
     });
-    return { latestVersion: null };
+    latestInFlight.set(harness, { generation, promise: work });
+    return work;
   }
 
   async function executeUpdate(
@@ -873,6 +936,8 @@ export function createProviderUpdater(options: ProviderUpdaterOptions = {}): Pro
       const work = (async () => {
         try {
           const result = await executeUpdate(harness, installedVersion);
+          nextLatestGeneration(harness);
+          latestInFlight.delete(harness);
           latestCache.delete(harness);
           states.set(harness, {
             state: "succeeded",

@@ -169,16 +169,25 @@ export class ListRepository {
       const items = this.get(listId).items;
       const waiting = new Set(items.filter((i) => !i.checked).map((i) => sameAs(i.text)));
       const added: string[] = [];
+      const batchTexts = new Map<string, string>();
       for (const { id, text } of cleaned) {
-        if (waiting.has(sameAs(text))) continue;
+        const previousText = batchTexts.get(id);
+        if (previousText !== undefined && sameAs(previousText) !== sameAs(text))
+          throw new Conflict("This item ID was already used for different words.");
+        batchTexts.set(id, text);
         const known = this.db
-          .prepare("SELECT list_id FROM household_list_items WHERE id=?")
-          .get(id) as { list_id: string } | undefined;
-        if (known && known.list_id !== listId)
-          throw new Conflict(
-            "This was already saved to another list. Check there, or change the words to add it here too.",
-          );
-        if (known) continue;
+          .prepare("SELECT list_id,text FROM household_list_items WHERE id=?")
+          .get(id) as { list_id: string; text: string } | undefined;
+        if (known) {
+          if (known.list_id !== listId)
+            throw new Conflict(
+              "This was already saved to another list. Check there, or change the words to add it here too.",
+            );
+          if (sameAs(known.text) !== sameAs(text))
+            throw new Conflict("This item ID was already used for different words on this list.");
+          continue;
+        }
+        if (waiting.has(sameAs(text))) continue;
         if (items.length + added.length >= LIST_LIMITS.itemsPerList)
           throw new Conflict(
             `This list is full at ${LIST_LIMITS.itemsPerList} items. Clear the checked ones first.`,

@@ -231,6 +231,18 @@ describe("changes", () => {
     expect(document.activeElement).toBe(labelled("Edit queued message 2"));
     await press("Edit queued message 2");
     await typeInto(field(), "Feed the horses first");
+    await act(async () =>
+      field().dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          ctrlKey: true,
+          isComposing: true,
+          bubbles: true,
+        }),
+      ),
+    );
+    expect(calls.some((row) => row.call === "PATCH /api/bots/ranch/queue/b")).toBe(false);
+    expect(field().value).toBe("Feed the horses first");
     routes["PATCH /api/bots/ranch/queue/b"] = (body) => ({
       body: { items: [item("a"), { id: "b", ...(body as { text: string }) }, item("c")] },
     });
@@ -832,6 +844,168 @@ describe("durable Move to draft handoff in Composer", () => {
       "Move queued message 1 to draft",
     ])
       expect(labelled(label).disabled, label).toBe(false);
+  });
+});
+
+describe("queue conflicts, confirmation scope, drafts, and read failures", () => {
+  it("sends captured editRevision after refresh and preserves both texts on queue_item_conflict (WEB-05)", async () => {
+    queue = [
+      { ...item("b", "Pay tomorrow"), editRevision: 1 },
+      { ...item("c", "Old c"), editRevision: 1 },
+    ];
+    await render();
+    await advance(0);
+
+    await press("Edit queued message 1");
+    const field = () => mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea")!;
+    await typeInto(field(), "Pay rent tomorrow");
+
+    // Remote edits arrive for B and C before Save.
+    queue = [
+      { ...item("b", "Pay next week"), editRevision: 2 },
+      { ...item("c", "New c"), editRevision: 2 },
+    ];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    expect(mount.container.textContent).toContain("New c");
+
+    routes["PATCH /api/bots/ranch/queue/b"] = () => ({
+      status: 409,
+      body: {
+        error: "This queued message was edited by someone else.",
+        code: "queue_item_conflict",
+        item: { ...item("b", "Pay next week"), editRevision: 2 },
+        items: queue,
+      },
+    });
+    await act(async () => button("Save").click());
+    await advance(0);
+
+    const patchCall = calls.find((entry) => entry.call === "PATCH /api/bots/ranch/queue/b")!;
+    expect(patchCall.body).toEqual({ text: "Pay rent tomorrow", expectedRevision: 1 });
+    expect(field().value).toBe("Pay rent tomorrow");
+    expect(mount.container.textContent).toContain("Pay next week");
+    expect(mount.container.textContent).toContain("edited by someone else");
+    expect(mount.container.textContent).not.toContain("already started");
+    expect(button("Save").disabled).toBe(true);
+
+    // Deliberately overwrite with local version using the latest revision.
+    routes["PATCH /api/bots/ranch/queue/b"] = () => ({
+      body: {
+        items: [
+          { ...item("b", "Pay rent tomorrow"), editRevision: 3 },
+          { ...item("c", "New c"), editRevision: 2 },
+        ],
+      },
+    });
+    await act(async () => button("Overwrite with mine").click());
+    await advance(0);
+    const overwriteCall = calls.filter(
+      (entry) => entry.call === "PATCH /api/bots/ranch/queue/b",
+    )[1]!;
+    expect(overwriteCall.body).toEqual({ text: "Pay rent tomorrow", expectedRevision: 2 });
+    expect(mount.container.querySelector(".queue-edit")).toBeNull();
+  });
+
+  it("invalidates Clear all confirmation when queued items change in place, count, order, or revision (WEB-06)", async () => {
+    const refresh = async (next: typeof queue) => {
+      queue = next;
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+      });
+      await advance(0);
+    };
+    await render();
+    await advance(0);
+
+    const cases: [string, typeof queue][] = [
+      ["equal-count replacement", [item("b"), item("c"), item("d")]],
+      ["addition", [item("a"), item("b"), item("c"), item("d")]],
+      ["removal", [item("a"), item("b")]],
+      ["reorder", [item("b"), item("a"), item("c")]],
+      [
+        "revision edit",
+        [item("a"), { ...item("b", "Message b edited"), editRevision: 2 }, item("c")],
+      ],
+    ];
+    for (const [label, nextQueue] of cases) {
+      await refresh([
+        { ...item("a"), editRevision: 1 },
+        { ...item("b"), editRevision: 1 },
+        { ...item("c"), editRevision: 1 },
+      ]);
+      await act(async () => button("Clear all").click());
+      expect(button("Confirm clear (3)"), label).toBeDefined();
+      await refresh(nextQueue);
+      expect(mount.container.querySelector(".queue-clear-confirm"), label).toBeNull();
+      expect(
+        calls.filter((entry) => entry.call.startsWith("DELETE ")),
+        label,
+      ).toHaveLength(0);
+    }
+  });
+
+  it("keeps per-row drafts when switching between rows and preserves dirty draft if row disappears (WEB-08)", async () => {
+    await render();
+    await advance(0);
+    await press("Edit queued message 2");
+    const field = () => mount.container.querySelector<HTMLTextAreaElement>(".queue-edit textarea")!;
+    await typeInto(field(), "Unsaved edit for two");
+
+    // Switch to editing row 1 without discarding row 2's edit.
+    await press("Edit queued message 1");
+    expect(field().value).toBe("Message a");
+    expect(mount.container.textContent).toContain("Unsaved edit");
+
+    // Return to row 2 -> unsaved edit is still intact.
+    await press("Edit queued message 2");
+    expect(field().value).toBe("Unsaved edit for two");
+
+    // Removing row 2 while dirty preserves it in recovery UI.
+    queue = [item("a"), item("c")];
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    expect(mount.container.querySelector(".queue-unsaved-text")?.textContent).toBe(
+      "Unsaved edit for two",
+    );
+  });
+
+  it("shows compact failure with Retry on first load and stale notice on subsequent failure (WEB-20)", async () => {
+    routes["GET /api/bots/ranch/queue"] = () => ({ status: 500, body: { error: "Boom" } });
+    await render({ active: true });
+    await advance(0);
+    expect(mount.container.querySelector(".queue-load-error")).not.toBeNull();
+    expect(button("Retry")).toBeDefined();
+
+    // Retry recovers with rows.
+    routes["GET /api/bots/ranch/queue"] = () => ({ body: { items: [item("a")] } });
+    await act(async () => button("Retry").click());
+    await advance(0);
+    expect(mount.container.querySelector(".queue-load-error")).toBeNull();
+    expect(texts()).toEqual(["Message a"]);
+
+    // Subsequent poll fails -> retains rows and shows stale notice + Retry.
+    routes["GET /api/bots/ranch/queue"] = () => ({ status: 500, body: { error: "Down" } });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: { botId: "ranch" } }));
+    });
+    await advance(0);
+    expect(texts()).toEqual(["Message a"]);
+    expect(mount.container.querySelector(".queue-stale")).not.toBeNull();
+    expect(button("Retry")).toBeDefined();
+
+    // Switching assistants clears the error.
+    routes["GET /api/bots/other/queue"] = () => ({ body: { items: [] } });
+    await render({
+      active: true,
+      bot: { id: "other", name: "Other", model: "m", shared: true, activity: "idle" },
+    });
+    await advance(0);
+    expect(mount.container.querySelector(".queue-panel")).toBeNull();
   });
 });
 

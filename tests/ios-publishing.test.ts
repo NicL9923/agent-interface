@@ -504,6 +504,7 @@ describe("publish-ios archive refuses before it touches the host, credentials or
     const directory = mkdtempSync(join(tmpdir(), "wildbots-archive-gate-"));
     try {
       mkdirSync(join(directory, ".agents/tools"), { recursive: true });
+      mkdirSync(join(directory, "scripts"), { recursive: true });
       mkdirSync(join(directory, "ios/tools"), { recursive: true });
       for (const name of [
         "publish-ios.mjs",
@@ -513,6 +514,7 @@ describe("publish-ios archive refuses before it touches the host, credentials or
         "ios-build-fingerprint.mjs",
       ])
         copyFileSync(join(root, ".agents/tools", name), join(directory, ".agents/tools", name));
+      copyFileSync(join(root, "scripts/ci-changes.mjs"), join(directory, "scripts/ci-changes.mjs"));
       const generatorScript = join(directory, "ios/tools/generate-project.mjs");
       copyFileSync(join(root, "ios/tools/generate-project.mjs"), generatorScript);
       writeFileSync(join(directory, "ios/version.json"), versionJson("1.0", held));

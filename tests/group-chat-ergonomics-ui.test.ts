@@ -684,4 +684,200 @@ describe("GroupChats ergonomics and thread navigation", () => {
       setItemSpy.mockRestore();
     }
   });
+
+  it("WEB-01: does not let a stale send completion erase a newer discarded-and-edited draft", async () => {
+    let resolveFirst!: (value: unknown) => void;
+    vi.mocked(write).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    await renderGroup();
+    const field = () => container.querySelector<HTMLTextAreaElement>("#group-message")!;
+    await typeInto(field(), "first");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    await act(async () => field().form!.requestSubmit());
+    expect(write).toHaveBeenCalledTimes(1);
+
+    // Leave and reopen while first send is still in flight, discard and type "second".
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    await click("Discard & edit", container);
+    await typeInto(field(), "second");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(field().value).toBe("second");
+
+    // Late completion of first send must leave both live and stored "second" intact.
+    await act(async () => resolveFirst({ accepted: true }));
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(field().value).toBe("second");
+
+    // Reopening the room still restores "second".
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    expect(field().value).toBe("second");
+  });
+
+  it("WEB-01: keeps a newer draft with the exact same text typed after Discard & edit", async () => {
+    let resolveFirst!: (value: unknown) => void;
+    vi.mocked(write).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    await renderGroup();
+    const field = () => container.querySelector<HTMLTextAreaElement>("#group-message")!;
+    await typeInto(field(), "same words");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    await act(async () => field().form!.requestSubmit());
+
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    await click("Discard & edit", container);
+    await typeInto(field(), "same words");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+
+    await act(async () => resolveFirst({ accepted: true }));
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    expect(field().value).toBe("same words");
+  });
+
+  it("WEB-12: posts a fresh threadId after clicking New topic even while a thread filter is active", async () => {
+    vi.mocked(write).mockResolvedValue({ accepted: true });
+    await renderGroup();
+    const row = container.querySelector<HTMLElement>('article[data-event-id="e3"]')!;
+    await act(async () =>
+      row.querySelector<HTMLButtonElement>(".group-thread-filter-pill")!.click(),
+    );
+    expect(container.querySelector(".group-thread-filter")).not.toBeNull();
+
+    await act(async () => row.querySelector<HTMLButtonElement>(".group-reply")!.click());
+    expect(container.querySelector(".group-thread")?.textContent).toContain("Replying in thread");
+    await click("New topic", container);
+    expect(container.querySelector(".group-thread")).toBeNull();
+
+    const field = container.querySelector<HTMLTextAreaElement>("#group-message")!;
+    await typeInto(field, "Fresh topic");
+    await act(async () => field.form!.requestSubmit());
+    expect(write).toHaveBeenCalledTimes(1);
+    const body = vi.mocked(write).mock.calls[0]![1] as { threadId: string; text: string };
+    expect(body.text).toBe("Fresh topic");
+    expect(body.threadId).not.toBe("t-gate");
+    expect(body.threadId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("WEB-13: persists reply thread across remount, reads legacy strings, and surfaces unavailable threads", async () => {
+    vi.mocked(write).mockResolvedValue({ accepted: true });
+    await renderGroup();
+    const row = container.querySelector<HTMLElement>('article[data-event-id="e3"]')!;
+    await act(async () => row.querySelector<HTMLButtonElement>(".group-reply")!.click());
+    await typeInto(container.querySelector<HTMLTextAreaElement>("#group-message")!, "gate details");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+
+    // Leave and reopen the room: both draft text and thread target are restored.
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    expect(container.querySelector<HTMLTextAreaElement>("#group-message")!.value).toBe(
+      "gate details",
+    );
+    expect(container.querySelector(".group-thread")?.textContent).toContain("Replying in thread");
+
+    // Cancelling reply updates storage so reopening does not resurrect t-gate.
+    await click("New topic", container);
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    expect(container.querySelector(".group-thread")).toBeNull();
+    expect(container.querySelector<HTMLTextAreaElement>("#group-message")!.value).toBe(
+      "gate details",
+    );
+
+    // Restoring a draft targeting a thread that no longer exists surfaces a warning and disables sending.
+    localStorage.setItem(
+      "agent-interface:group-send:one:room:draft",
+      JSON.stringify({ text: "lost thread note", rev: "rev-old", threadId: "t-deleted" }),
+    );
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    expect(container.querySelector(".group-thread")?.textContent).toContain("unavailable");
+    expect(container.querySelector<HTMLButtonElement>(".send-button")!.disabled).toBe(true);
+    await click("New topic", container);
+    expect(container.querySelector<HTMLButtonElement>(".send-button")!.disabled).toBe(false);
+
+    // Legacy plain JSON string drafts still restore cleanly.
+    localStorage.setItem(
+      "agent-interface:group-send:one:room:draft",
+      JSON.stringify("legacy draft text"),
+    );
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    expect(container.querySelector<HTMLTextAreaElement>("#group-message")!.value).toBe(
+      "legacy draft text",
+    );
+  });
+
+  it("does not restore an unsent new topic threadId on Discard & edit and lets a new Send succeed", async () => {
+    vi.mocked(write).mockRejectedValueOnce(new Error("Offline"));
+    await renderGroup();
+    const field = () => container.querySelector<HTMLTextAreaElement>("#group-message")!;
+    await typeInto(field(), "Brand new topic");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    await act(async () => field().form!.requestSubmit());
+    const failedThreadId = (vi.mocked(write).mock.calls[0]![1] as { threadId: string }).threadId;
+
+    // Reload room with the failed pending new topic, then discard & edit.
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    await click("Discard & edit", container);
+    expect(container.querySelector(".group-thread")).toBeNull();
+    expect(field().value).toBe("Brand new topic");
+    expect(container.querySelector<HTMLButtonElement>(".send-button")!.disabled).toBe(false);
+    expect(
+      JSON.parse(localStorage.getItem("agent-interface:group-send:one:room:draft") || "{}")
+        .threadId,
+    ).toBeUndefined();
+
+    // Sending again works with a fresh threadId.
+    vi.mocked(write).mockResolvedValueOnce({ accepted: true });
+    await act(async () => field().form!.requestSubmit());
+    expect(write).toHaveBeenCalledTimes(2);
+    const resentBody = vi.mocked(write).mock.calls[1]![1] as { threadId: string; text: string };
+    expect(resentBody.text).toBe("Brand new topic");
+    expect(resentBody.threadId).not.toBe(failedThreadId);
+    expect(resentBody.threadId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("restores the thread target on Discard & edit when discarding a failed reply", async () => {
+    vi.mocked(write).mockRejectedValueOnce(new Error("Offline"));
+    await renderGroup();
+    const row = container.querySelector<HTMLElement>('article[data-event-id="e3"]')!;
+    await act(async () => row.querySelector<HTMLButtonElement>(".group-reply")!.click());
+    await typeInto(container.querySelector<HTMLTextAreaElement>("#group-message")!, "Reply text");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    await act(async () =>
+      container.querySelector<HTMLTextAreaElement>("#group-message")!.form!.requestSubmit(),
+    );
+
+    await act(async () => root.render(createElement("div")));
+    await renderGroup();
+    await click("Discard & edit", container);
+    expect(container.querySelector(".group-thread")?.textContent).toContain("Replying in thread");
+    expect(container.querySelector<HTMLTextAreaElement>("#group-message")!.value).toBe(
+      "Reply text",
+    );
+    expect(
+      JSON.parse(localStorage.getItem("agent-interface:group-send:one:room:draft") || "{}"),
+    ).toMatchObject({ threadId: "t-gate", replyToId: "e3" });
+
+    vi.mocked(write).mockResolvedValueOnce({ accepted: true });
+    await act(async () =>
+      container.querySelector<HTMLTextAreaElement>("#group-message")!.form!.requestSubmit(),
+    );
+    expect(vi.mocked(write).mock.calls[1]![1]).toMatchObject({
+      threadId: "t-gate",
+      text: "Reply text",
+    });
+  });
 });

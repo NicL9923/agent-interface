@@ -118,6 +118,11 @@ const additions = `
   CREATE TABLE IF NOT EXISTS routine_profile_recipients(bot_id TEXT NOT NULL,routine_id TEXT NOT NULL,user_id TEXT NOT NULL REFERENCES users(id),PRIMARY KEY(bot_id,routine_id,user_id));
   CREATE TABLE IF NOT EXISTS routine_recipient_sets(bot_id TEXT NOT NULL,routine_id TEXT NOT NULL,PRIMARY KEY(bot_id,routine_id));
   CREATE TABLE IF NOT EXISTS routine_recipients_adopted(routine_id TEXT PRIMARY KEY);
+  -- Idempotency receipts for routine creation, scoped to creator and canonical payload hash.
+  -- Written in the same SQLite transaction as the native routine and its recipients.
+  CREATE TABLE IF NOT EXISTS routine_create_receipts(request_id TEXT PRIMARY KEY NOT NULL,creator_id TEXT NOT NULL,bot_id TEXT NOT NULL,routine_id TEXT NOT NULL,payload_hash TEXT NOT NULL,created_at INTEGER NOT NULL);
+  -- The notification tag actually sent to each endpoint, so digest clears match what iOS displayed.
+  CREATE TABLE IF NOT EXISTS notification_delivery_tags(outbox_id TEXT NOT NULL,endpoint TEXT NOT NULL,tag TEXT NOT NULL,PRIMARY KEY(outbox_id,endpoint));
   -- Each assistant's live Talk voice.
   CREATE TABLE IF NOT EXISTS bot_voices(bot_id TEXT PRIMARY KEY,voice TEXT NOT NULL);
   -- BEGIN device activity (notify only the device in use)
@@ -176,6 +181,13 @@ const additions = `
   CREATE INDEX IF NOT EXISTS managed_bots_created ON managed_bots(created_at,id);
   CREATE INDEX IF NOT EXISTS bot_credentials_created ON bot_credentials(created_at,id);
   -- END managed_bots
+  -- Durable reservations for assistants whose DB rows were deleted atomically while filesystem cleanup finishes.
+  CREATE TABLE IF NOT EXISTS bot_deletions(
+    id TEXT PRIMARY KEY NOT NULL,
+    generation TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    files_cleaned_at INTEGER
+  );
   -- Plain B-tree indexes for hot polling, pruning, and lookup paths. Rollback-safe: SQLite maintains
   -- non-unique indexes automatically across releases without raising user_version.
   CREATE INDEX IF NOT EXISTS chat_presence_user_bot ON chat_presence(user_id,bot_id,updated_at);
@@ -840,6 +852,7 @@ export class StoreDatabase {
     addColumn(this.db, "bot_harness_sessions", "seen_run_ids", "TEXT NOT NULL DEFAULT '[]'");
     addColumn(this.db, "native_group_messages", "files_json", "TEXT");
     addColumn(this.db, "reminders", "snoozed_at", "INTEGER");
+    addColumn(this.db, "bot_queue", "edit_revision", "INTEGER NOT NULL DEFAULT 1");
     this.migrateManagedBotsTable();
     this.migrateTranscriptSyncTable();
     this.db.exec("UPDATE managed_bots SET owner_id='' WHERE shared=1 AND owner_id<>''");

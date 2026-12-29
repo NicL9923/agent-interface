@@ -338,3 +338,64 @@ it("enforces secureCookie, authCredentialBody bounds, and strict local member va
     expect(res.statusCode, JSON.stringify(bad)).toBe(400);
   }
 });
+
+it("distinguishes Google verifier failures, allowlist refusals, and database write failures", async () => {
+  // 1. Verifier rejection -> 401
+  const rejected = await start(
+    { GOOGLE_CLIENT_ID: "test", HOUSEHOLD_EMAILS: "family@example.test" },
+    async () => {
+      throw new Error("Invalid signature");
+    },
+  );
+  const res401 = await rejected.app.inject({
+    method: "POST",
+    url: "/api/auth/google",
+    headers: { origin },
+    payload: { credential: "bad-token" },
+  });
+  expect(res401.statusCode).toBe(401);
+  expect(res401.json().error).toBe("Google sign-in could not be verified");
+
+  // 2. Allowlist refusal -> 403
+  const outsider = await start(
+    { GOOGLE_CLIENT_ID: "test", HOUSEHOLD_EMAILS: "family@example.test" },
+    async () => ({
+      sub: "outsider",
+      email: "outsider@example.test",
+      email_verified: true,
+      name: "Outsider",
+    }),
+  );
+  const res403 = await outsider.app.inject({
+    method: "POST",
+    url: "/api/auth/google",
+    headers: { origin },
+    payload: { credential: "valid-token" },
+  });
+  expect(res403.statusCode).toBe(403);
+  expect(res403.json().error).toBe("This account is not in the household allowlist");
+
+  // 3. Storage failure after valid verification -> 500 and atomic rollback (no partial user/session)
+  const broken = await start(
+    { GOOGLE_CLIENT_ID: "test", HOUSEHOLD_EMAILS: "family@example.test" },
+    async () => ({
+      sub: "family-sub",
+      email: "family@example.test",
+      email_verified: true,
+      name: "Family",
+    }),
+  );
+  broken.store.db.exec(
+    "CREATE TRIGGER fail_session BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+  );
+  const res500 = await broken.app.inject({
+    method: "POST",
+    url: "/api/auth/google",
+    headers: { origin },
+    payload: { credential: "valid-token" },
+  });
+  expect(res500.statusCode).toBeGreaterThanOrEqual(500);
+  expect(res500.json().error).not.toBe("Google sign-in could not be verified");
+  expect(broken.store.db.prepare("SELECT count(*) AS n FROM users").get()).toEqual({ n: 0 });
+  expect(broken.store.db.prepare("SELECT count(*) AS n FROM sessions").get()).toEqual({ n: 0 });
+});

@@ -205,9 +205,18 @@ export class ReminderRepository {
         .run(now, id);
       const unsent = this.db
         .prepare(
-          "DELETE FROM outbox WHERE state='suppressed' AND event_id GLOB ? AND NOT EXISTS(SELECT 1 FROM delivered d WHERE d.outbox_id=outbox.id)",
+          `UPDATE outbox
+           SET state='pending',created_at=?,attempts=0,next_attempt=0,last_error=NULL
+           WHERE state='suppressed' AND event_id=?
+             AND NOT EXISTS(
+               SELECT 1 FROM delivered d
+               WHERE d.outbox_id=outbox.id
+                 AND d.endpoint NOT LIKE 'dead:%'
+                 AND d.endpoint NOT LIKE 'skipped:%'
+                 AND d.endpoint NOT LIKE 'cleared:%'
+             )`,
         )
-        .run(`reminder:${id}:*`).changes;
+        .run(now, `reminder:${id}:${found.dueAt}`).changes;
       if (unsent) this.db.prepare("UPDATE reminders SET fired_at=NULL WHERE id=?").run(id);
       return this.get(id)!;
     });

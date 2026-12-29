@@ -133,6 +133,66 @@ describe("shared household lists", () => {
     expect(groceries.id).not.toBe(costco.id);
   });
 
+  it("refuses conflicting reuse of an item ID even on the same list or when text is already waiting", async () => {
+    const { call, groceries, add } = await server();
+    const costco = (await call("one", "POST", "/lists", { name: "Costco" })).json().list;
+    const milkId = "0198d5a4-0000-4000-8000-000000000010";
+    expect((await add("one", { id: milkId, text: "Milk" })).json().added).toBe(1);
+    await add("one", "Eggs");
+    await call("one", "POST", `/lists/${costco.id}/items`, { items: [{ text: "Milk" }] });
+
+    // Same list, same ID, different text already waiting -> 409 instead of silently skipping.
+    const sameListConflict = await add("one", { id: milkId, text: "Eggs" });
+    expect(sameListConflict.statusCode).toBe(409);
+    // Same batch, same ID, different text -> 409.
+    const batchConflict = await add(
+      "one",
+      { id: "0198d5a4-0000-4000-8000-000000000011", text: "Bread" },
+      { id: "0198d5a4-0000-4000-8000-000000000011", text: "Butter" },
+    );
+    expect(batchConflict.statusCode).toBe(409);
+    // Other list, same ID, even though "Milk" is already waiting there -> 409.
+    const otherListConflict = await call("one", "POST", `/lists/${costco.id}/items`, {
+      items: [{ id: milkId, text: "Milk" }],
+    });
+    expect(otherListConflict.statusCode).toBe(409);
+    // Original `(list, id, text)` replay remains idempotent.
+    expect((await add("one", { id: milkId, text: "Milk" })).json().added).toBe(0);
+    expect(groceries.id).not.toBe(costco.id);
+  });
+
+  it("resolves distinct list actors once per GET /lists request while preserving assistant privacy", async () => {
+    const { store, call, groceries } = await server();
+    assistant(store, "shared-bot", "Helper", true);
+    assistant(store, "private-bot", "Secret", false, "one");
+    store.lists.add(
+      groceries.id,
+      Array.from({ length: 100 }, (_, i) => ({ text: `Shared ${i}` })),
+      { userId: "one", botId: "shared-bot" },
+    );
+    store.lists.add(
+      groceries.id,
+      Array.from({ length: 100 }, (_, i) => ({ text: `Private ${i}` })),
+      { userId: "one", botId: "private-bot" },
+    );
+    const list = store.lists.get(groceries.id);
+    for (const entry of list.items)
+      store.lists.setChecked(groceries.id, entry.id, true, { userId: "two" });
+
+    const getUserSpy = vi.spyOn(store.accounts, "getUser");
+    const getBotSpy = vi.spyOn(store.managedBots, "getManagedBot");
+    const res = await call("two", "GET", "/lists");
+    expect(res.statusCode).toBe(200);
+    const items = res.json().lists[0].items as { addedBy: { assistant?: string } }[];
+    expect(items).toHaveLength(200);
+    expect(items[0]!.addedBy.assistant).toBe("Helper");
+    expect(items[100]!.addedBy.assistant).toBe("an assistant");
+    // Only distinct users (one, two; two is also read once by auth) and distinct bots (shared-bot, private-bot) are resolved.
+    expect(getUserSpy.mock.calls.filter(([id]) => id === "one").length).toBeLessThanOrEqual(1);
+    expect(getUserSpy.mock.calls.filter(([id]) => id === "two").length).toBeLessThanOrEqual(2);
+    expect(getBotSpy.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
   it("undoes removing an item, clearing checked items and deleting a list", async () => {
     const { call, groceries, add, items, lists } = await server();
     await add("one", "Milk", "Eggs", "Feed");

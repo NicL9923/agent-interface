@@ -304,6 +304,50 @@ it("keeps a saved group creation until the server answers, and retries the same 
   expect(localStorage.getItem("agent-interface:group-create:one")).toBeNull();
   expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ room_id: saved.requestId }));
 });
+it("WEB-22: explains blocked storage without claiming a saved request and keeps a stable id on recovery", async () => {
+  const onCreated = vi.fn();
+  vi.mocked(write).mockResolvedValue({
+    room: { ...room, room_id: "recovered-room", name: "Barn crew" },
+  });
+  await act(async () =>
+    root.render(
+      createElement(GroupCreate, { bootstrap, canSend: true, onClose: vi.fn(), onCreated }),
+    ),
+  );
+  await typeInto(
+    container.querySelector<HTMLInputElement>(".group-create input:not([type=checkbox])")!,
+    "Barn crew",
+  );
+  const boxes = [
+    ...container.querySelectorAll<HTMLInputElement>(".group-create input[type=checkbox]"),
+  ];
+  await act(async () => boxes[0]!.click());
+  await act(async () => boxes[1]!.click());
+
+  const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Quota exceeded", "QuotaExceededError");
+  });
+  try {
+    await click("Create group");
+    expect(write).not.toHaveBeenCalled();
+    const alert = container.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(alert).toContain("Couldn't save this request in your browser");
+    expect(alert).not.toContain("Retry the saved request");
+    expect(
+      container.querySelector<HTMLInputElement>(".group-create input:not([type=checkbox])")!.value,
+    ).toBe("Barn crew");
+  } finally {
+    setItem.mockRestore();
+  }
+
+  // Once storage recovers, retrying persists and posts with a valid requestId.
+  await click("Create group");
+  expect(write).toHaveBeenCalledTimes(1);
+  const sent = vi.mocked(write).mock.calls[0]![1] as { requestId: string; name: string };
+  expect(sent.requestId).toMatch(/^[0-9a-f-]{36}$/);
+  expect(sent.name).toBe("Barn crew");
+  expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ room_id: "recovered-room" }));
+});
 it("creates a group from a name and two to six assistants, then hands the new room back", async () => {
   const onCreated = vi.fn();
   vi.mocked(write).mockResolvedValue({
@@ -1056,22 +1100,24 @@ describe("group conversation", () => {
     vi.mocked(write).mockResolvedValue({ accepted: true });
 
     await act(async () => root.render(view()));
+    const readDraft = () =>
+      JSON.parse(localStorage.getItem(draftKey) || "null") as { text: string; rev: string } | null;
     await type("Check the well");
     // Not written synchronously on every keystroke.
     expect(localStorage.getItem(draftKey)).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(250));
-    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Check the well"));
+    expect(readDraft()).toMatchObject({ text: "Check the well", rev: expect.any(String) });
 
     // pagehide flushes immediately before debounce expires.
     await type("Check the pump");
-    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Check the well"));
+    expect(readDraft()?.text).toBe("Check the well");
     await act(async () => window.dispatchEvent(new Event("pagehide")));
-    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Check the pump"));
+    expect(readDraft()?.text).toBe("Check the pump");
 
     // Switching rooms flushes immediately before debounce expires and restores on return.
     await type("Check the trough");
     await act(async () => root.render(view({ roomId: "other" })));
-    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Check the trough"));
+    expect(readDraft()?.text).toBe("Check the trough");
     await act(async () => root.render(view({ roomId: "room" })));
     expect(field().value).toBe("Check the trough");
 
@@ -1085,7 +1131,7 @@ describe("group conversation", () => {
     // Clearing the box removes the saved draft after debounce.
     await type("Temporary");
     await act(async () => vi.advanceTimersByTimeAsync(250));
-    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Temporary"));
+    expect(readDraft()?.text).toBe("Temporary");
     await type("");
     await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(localStorage.getItem(draftKey)).toBeNull();
@@ -1094,7 +1140,7 @@ describe("group conversation", () => {
     await type("Keep on unmount");
     expect(localStorage.getItem(draftKey)).toBeNull();
     await act(async () => root.render(createElement("div")));
-    expect(localStorage.getItem(draftKey)).toBe(JSON.stringify("Keep on unmount"));
+    expect(readDraft()?.text).toBe("Keep on unmount");
   });
 });
 

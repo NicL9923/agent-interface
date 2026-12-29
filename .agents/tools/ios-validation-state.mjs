@@ -18,6 +18,7 @@ import {
 import { arch } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isIosInput } from "../../scripts/ci-changes.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -49,13 +50,13 @@ export function sourceState() {
     ".agents/tools/ios-validation-state.mjs",
     ".agents/tools/source-state.mjs",
     ".agents/tools/patch-xctestrun.mjs",
+    "scripts/ci-changes.mjs",
   ]);
 
   for (const rel of unique) {
-    if (!(rel.startsWith("ios/") || toolFiles.has(rel))) {
+    if (!(isIosInput(rel) || toolFiles.has(rel))) {
       continue;
     }
-    if (rel.endsWith(".md")) continue;
     const full = join(ROOT, rel);
     let lst;
     try {
@@ -258,16 +259,18 @@ function partial(options) {
   );
 }
 
-function validReceipt(value) {
+function validReceiptMetadata(value) {
   try {
     const args = value?.arguments;
-    if (!(
+    const tests = value?.tests;
+    return Boolean(
       value &&
       typeof value === "object" &&
       !Array.isArray(value) &&
       value.schema === 2 &&
       value.exit === 0 &&
       typeof value.source === "string" &&
+      typeof value.key === "string" &&
       Array.isArray(args) &&
       args.every((a) => typeof a === "string") &&
       args.filter((a) => a === "--test-invocation--").length === 1 &&
@@ -276,11 +279,27 @@ function validReceipt(value) {
       args.includes("build-for-testing") &&
       args.includes("test-without-building") &&
       value.full === !partial(args) &&
+      tests &&
+      typeof tests === "object" &&
+      !Array.isArray(tests) &&
+      Number.isInteger(tests.passed) &&
+      tests.passed > 0 &&
+      tests.failed === 0 &&
+      Number.isInteger(tests.skipped) &&
+      tests.skipped >= 0 &&
+      Number.isInteger(tests.expectedFailures) &&
+      tests.expectedFailures >= 0 &&
       statSync(value.result).isDirectory() &&
-      statSync(value.summary).isFile()
-    )) {
-      return false;
-    }
+      statSync(value.summary).isFile(),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function validReceipt(value) {
+  if (!validReceiptMetadata(value)) return false;
+  try {
     const counts = evidenceCounts(value.result);
     return stableStringify(value.tests) === stableStringify(counts);
   } catch {
@@ -291,7 +310,7 @@ function validReceipt(value) {
 function lookup(key) {
   try {
     const record = JSON.parse(readFileSync(cachePath(key), "utf8"));
-    if (validReceipt(record) && record.key === key) {
+    if (record?.key === key && validReceipt(record)) {
       console.log(`Reused successful iOS validation: ${record.summary}`);
       console.log(`Validated inputs: ${key}`);
       console.log(`Result bundle: ${record.result}`);
@@ -319,7 +338,7 @@ function record(key, source, resultArg, summaryArg, ...args) {
     tests: counts,
     arguments: args,
   };
-  if (!validReceipt(value)) throw new Error("Invalid validation receipt");
+  if (!validReceiptMetadata(value)) throw new Error("Invalid validation receipt");
   if (sourceState() !== source) throw new Error("iOS inputs changed while validation ran");
   const target = cachePath(key);
   mkdirSync(dirname(target), { recursive: true });
@@ -343,45 +362,58 @@ function fullRun() {
   } catch {
     files = [];
   }
-  const matching = [];
-  let partialRuns = 0;
+  const fullCandidates = [];
+  const partialCandidates = [];
   for (const file of files) {
     try {
       const value = JSON.parse(readFileSync(file, "utf8"));
-      if (!validReceipt(value) || value.source !== source) continue;
-      if (value.full !== true) {
-        partialRuns += 1;
-      } else if (
-        value.tests &&
-        typeof value.tests === "object" &&
-        value.tests.failed === 0 &&
-        value.tests.passed > 0
-      ) {
-        matching.push([statSync(file).mtimeMs, value]);
+      // Filter cheap source and metadata fields before invoking xcresulttool.
+      if (!value || value.source !== source || !validReceiptMetadata(value)) continue;
+      const entry = [statSync(file).mtimeMs, value];
+      if (value.full === true) fullCandidates.push(entry);
+      else partialCandidates.push(entry);
+    } catch {
+      continue;
+    }
+  }
+  fullCandidates.sort((a, b) => b[0] - a[0]);
+  for (const [, value] of fullCandidates) {
+    try {
+      const counts = evidenceCounts(value.result);
+      if (stableStringify(value.tests) === stableStringify(counts)) {
+        console.log(
+          JSON.stringify({
+            source,
+            key: value.key,
+            summary: value.summary,
+            result: value.result,
+            tests: value.tests,
+          }),
+        );
+        return 0;
       }
     } catch {
       continue;
     }
   }
-  if (!matching.length) {
-    const reason = partialRuns
-      ? "Only a partial run (-only-testing or -skip-testing) passed"
-      : "No passing iOS validation exists";
-    console.error(`${reason} for the current iOS inputs (${source}).`);
-    return 1;
+  partialCandidates.sort((a, b) => b[0] - a[0]);
+  let hasValidPartial = false;
+  for (const [, value] of partialCandidates) {
+    try {
+      const counts = evidenceCounts(value.result);
+      if (stableStringify(value.tests) === stableStringify(counts)) {
+        hasValidPartial = true;
+        break;
+      }
+    } catch {
+      continue;
+    }
   }
-  matching.sort((a, b) => b[0] - a[0]);
-  const value = matching[0][1];
-  console.log(
-    JSON.stringify({
-      source,
-      key: value.key,
-      summary: value.summary,
-      result: value.result,
-      tests: value.tests,
-    }),
-  );
-  return 0;
+  const reason = hasValidPartial
+    ? "Only a partial run (-only-testing or -skip-testing) passed"
+    : "No passing iOS validation exists";
+  console.error(`${reason} for the current iOS inputs (${source}).`);
+  return 1;
 }
 
 function main(argv = process.argv.slice(2)) {

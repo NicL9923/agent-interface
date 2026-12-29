@@ -24,6 +24,7 @@ import {
 } from "../effect-support.js";
 import {
   COMPUTER_HANDOFF_TIMEOUT_MS,
+  ComputerLeaseError,
   type ComputerAction,
   type ComputerBackend,
   type ComputerHandoffOutcome,
@@ -324,7 +325,7 @@ export function createNativeComputerService(
     botName?: (botId: string) => string | undefined;
     /** Called when a handoff is created or settled so live streams refresh. */
     onHandoffChanged?: (botId: string) => void;
-    /** Handoff timeout in ms (defaults to 15 minutes). */
+    /** Handoff timeout in ms (defaults to COMPUTER_HANDOFF_TIMEOUT_MS). */
     handoffTimeoutMs?: number;
     /** Optional DNS resolver override for tests. */
     lookup?: DnsLookup;
@@ -364,6 +365,7 @@ export function createNativeComputerService(
     );
   let egressProxy: BrowserEgressProxy | undefined;
   let control: ControlLease = { kind: "idle" };
+  let controlGeneration = 0;
   let botQueue: Promise<void> = Promise.resolve();
   const allowPrivateHosts = options.allowPrivateHosts ?? false;
   const allowedPrivateHosts = options.allowedPrivateHosts ?? config?.allowedPrivateHosts ?? [];
@@ -750,6 +752,7 @@ export function createNativeComputerService(
       const { viewerId, actorId } = control;
       clearDisconnectTimer(viewerId);
       control = { kind: "idle" };
+      controlGeneration += 1;
       for (const pending of [...handoffs.values()]) {
         if (
           pending.state.kind === "taken" &&
@@ -795,6 +798,7 @@ export function createNativeComputerService(
           actorName: input.actorName,
           viewerId: input.viewerId,
         };
+        controlGeneration += 1;
         let hasTaken = false;
         for (const pending of handoffs.values()) {
           if (pending.state.kind === "taken") {
@@ -876,11 +880,18 @@ export function createNativeComputerService(
     return bridge;
   }
 
-  function assertBotControlAllowed() {
+  function assertBotControlAllowed(admittedGeneration = controlGeneration) {
     if (control.kind === "human")
       throw new Conflict(
         `${control.actorName} currently has control of the household computer. Wait until they hand control back.`,
       );
+    // Even after handback, queued actions refer to a screen that may have changed.
+    if (admittedGeneration !== controlGeneration) {
+      throw new ComputerLeaseError(
+        "control_changed",
+        "Computer control changed. Take a fresh screenshot or page snapshot before acting.",
+      );
+    }
   }
 
   /**
@@ -925,16 +936,17 @@ export function createNativeComputerService(
     if (signal?.aborted) throw new Error("Aborted");
     if (closed) throw new Conflict("The shared desktop service is closed.");
     assertBotControlAllowed();
+    const admittedGeneration = controlGeneration;
 
     const previous = botQueue;
     const run = previous.then(async () => {
       if (signal?.aborted) throw new Error("Aborted");
       if (closed) throw new Conflict("The shared desktop service is closed.");
-      assertBotControlAllowed();
+      assertBotControlAllowed(admittedGeneration);
       await ensureRunning();
       if (signal?.aborted) throw new Error("Aborted");
       if (closed) throw new Conflict("The shared desktop service is closed.");
-      assertBotControlAllowed();
+      assertBotControlAllowed(admittedGeneration);
       const leaseId = `lease_${randomBytes(8).toString("hex")}`;
       control = { kind: "bot", leaseId, ...(botId ? { botId } : {}) };
       try {
@@ -953,6 +965,7 @@ export function createNativeComputerService(
   }
 
   const backend: ComputerBackend = {
+    controlGeneration: () => controlGeneration,
     async execute(action: ComputerAction, ctx: McpBotContext, signal: AbortSignal) {
       if (!config || !configured || !cdp)
         throw new Error("The household computer is not configured on this host.");

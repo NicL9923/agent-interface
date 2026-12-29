@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import AgentInterface
 
@@ -138,5 +139,124 @@ import XCTest
       snapshot: snap, signedInScope: "scope-1", client: client, defaults: defaults, now: t0.addingTimeInterval(6)
     )
     XCTAssertEqual(okAfter, "Sent to Kitchen.")
+  }
+
+  func testTryOnceIntentPersistsRecoveryIdOn504AndChecksWithoutPostingAgain() async throws {
+    let defaults = isolatedDefaults()
+    let routineSnap = RoutineSnapshot(scope: "scope-1", updatedAt: Date(), routines: [
+      .init(id: "r-morning", botId: "kitchen", botName: "Kitchen", name: "Morning brief", enabled: true),
+    ])
+    let postCount = OSAllocatedUnfairLock(initialState: 0)
+    let getCount = OSAllocatedUnfairLock(initialState: 0)
+    let server = FakeServer { request in
+      if request.httpMethod == "POST" {
+        postCount.withLock { $0 += 1 }
+        return .init(status: 504, body: #"{"error":"Gateway timeout"}"#)
+      }
+      if request.httpMethod == "GET" {
+        getCount.withLock { $0 += 1 }
+        let reqId = request.url?.lastPathComponent ?? ""
+        return .init(body: #"{"requestId":"\#(reqId)","routineId":"r-morning","botId":"kitchen","status":"accepted","startedAt":"2026-12-01T08:00:00Z"}"#)
+      }
+      return .init(status: 404, body: "{}")
+    }
+    let client = server.api(token: "tok")
+    defer { FakeExchange.remove(host: server.origin.host!) }
+
+    // First attempt gets 504 -> preserves pending receipt instead of discarding requestId.
+    do {
+      _ = try await TryOnceIntent.execute(
+        scopedRoutineId: "scope-1|r-morning", routineName: "Morning brief",
+        snapshot: routineSnap, signedInScope: "scope-1", client: client, defaults: defaults
+      )
+      XCTFail("Expected failure on 504")
+    } catch {}
+    XCTAssertEqual(postCount.withLock { $0 }, 1)
+    let saved = try XCTUnwrap(RoutineRunStore.load(scope: "scope-1", routineId: "r-morning", defaults: defaults))
+    XCTAssertFalse(saved.finished)
+
+    // Second invocation checks status via GET instead of posting a duplicate run.
+    let recovered = try await TryOnceIntent.execute(
+      scopedRoutineId: "scope-1|r-morning", routineName: "Morning brief",
+      snapshot: routineSnap, signedInScope: "scope-1", client: client, defaults: defaults
+    )
+    XCTAssertEqual(recovered, "Started Morning brief.")
+    XCTAssertEqual(postCount.withLock { $0 }, 1, "Must never POST a second time while previous run is unconfirmed")
+    XCTAssertEqual(getCount.withLock { $0 }, 1)
+
+    // Honest receipt interpretation for skipped/failed/completed/uncertain.
+    let skipped = RoutineRunReceipt(requestId: "a", routineId: "r", botId: "b", status: "skipped", message: "Quiet hours", startedAt: "2026-12-01T08:00:00Z")
+    XCTAssertEqual(RoutineRunStore.interpret(skipped, routineName: "Morning brief"), "Run skipped. Quiet hours")
+    let failed = RoutineRunReceipt(requestId: "a", routineId: "r", botId: "b", status: "failed", message: "Boom", startedAt: "2026-12-01T08:00:00Z")
+    XCTAssertEqual(RoutineRunStore.interpret(failed, routineName: "Morning brief"), "Run failed. Boom")
+  }
+
+  func testSendAndTellShortcutsReconcileAmbiguousGatewayAndDecodeFailures() async throws {
+    let previousDelays = SendAssistantMessageIntent.confirmationDelays
+    SendAssistantMessageIntent.confirmationDelays = [.zero]
+    defer { SendAssistantMessageIntent.confirmationDelays = previousDelays }
+
+    let snap = WidgetSnapshot(scope: "scope-1", generatedAt: Date(), assistants: [
+      .init(id: "kitchen", name: "Kitchen", activity: "idle", lastMessage: nil, lastMessageAt: nil, color: nil, pinned: true),
+    ])
+
+    for (label, status, body) in [
+      ("502", 502, #"{"error":"Bad gateway"}"#),
+      ("503", 503, #"{"error":"Unavailable"}"#),
+      ("504", 504, #"{"error":"Gateway timeout"}"#),
+      ("invalid-json", 200, "not-json"),
+    ] {
+      let lookups = OSAllocatedUnfairLock(initialState: [String]())
+      let server = FakeServer { request in
+        if request.httpMethod == "POST" {
+          return .init(status: status, body: body)
+        }
+        let id = request.url?.lastPathComponent ?? ""
+        lookups.withLock { $0.append(id) }
+        return .init(body: #"{"requestId":"\#(id)","status":"accepted","turn":"started"}"#)
+      }
+      defer { FakeExchange.remove(host: server.origin.host!) }
+      let client = server.api(token: "tok")
+
+      let result = try await SendAssistantMessageIntent.send("Hello", to: "kitchen", named: "Kitchen", using: client)
+      XCTAssertEqual(result, "Sent to Kitchen.", label)
+      let posted = zip(server.requests, server.bodies)
+        .filter { $0.0.httpMethod == "POST" }
+        .compactMap { _, data -> String? in
+          (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["requestId"] as? String
+        }
+      let checked = lookups.withLock { $0 }
+      XCTAssertEqual(posted.count, 1, "Must issue exactly one POST for \(label)")
+      XCTAssertEqual(checked, posted, "Must look up the exact original requestId for \(label)")
+    }
+
+    // TellAssistantIntent shares the same send() reconciliation path.
+    let tellServer = FakeServer { request in
+      if request.httpMethod == "POST" { return .init(status: 502, body: #"{"error":"Bad gateway"}"#) }
+      let id = request.url?.lastPathComponent ?? ""
+      return .init(body: #"{"requestId":"\#(id)","status":"accepted","turn":"started"}"#)
+    }
+    defer { FakeExchange.remove(host: tellServer.origin.host!) }
+    let tellClient = tellServer.api(token: "tok")
+    let tellReply = try await TellAssistantIntent.execute(
+      scopedAssistantId: ScopedAssistantEntity.scopedId(scope: "scope-1", botId: "kitchen"),
+      assistantName: "Kitchen",
+      message: "Start dinner",
+      snapshot: { snap },
+      session: { ("scope-1", tellClient) },
+      confirm: { _ in }
+    )
+    XCTAssertEqual(tellReply, "Sent to Kitchen.")
+    XCTAssertEqual(tellServer.requests.filter { $0.httpMethod == "POST" }.count, 1)
+    XCTAssertEqual(tellServer.requests.filter { $0.httpMethod == "GET" }.count, 1)
+
+    // Definitive 4xx fails immediately without lookup.
+    let refusedServer = FakeServer { _ in .init(status: 400, body: #"{"error":"Bad request"}"#) }
+    defer { FakeExchange.remove(host: refusedServer.origin.host!) }
+    do {
+      _ = try await SendAssistantMessageIntent.send("Bad", to: "kitchen", named: "Kitchen", using: refusedServer.api(token: "tok"))
+      XCTFail("Expected failed on 400")
+    } catch {}
+    XCTAssertEqual(refusedServer.requests.filter { $0.httpMethod == "GET" }.count, 0)
   }
 }

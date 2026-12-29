@@ -66,10 +66,10 @@ test.describe("an allowance for a refused request", () => {
   test("does not excuse the same status from another address", async ({
     page,
     allowConsoleError,
+    pageHealth,
   }) => {
-    // The page health check fails this test on the console error, which is what it must do.
-    test.fail();
     allowConsoleError.push(uploads);
     await refuse(page, "/api/bots/trail/uploads");
+    await pageHealth.expectConsoleError(507, "/api/bots/trail/uploads");
   });
 });

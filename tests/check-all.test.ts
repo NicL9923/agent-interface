@@ -836,4 +836,74 @@ if [[ "$*" == "test" ]]; then echo " Test Files  1 passed (1)"; echo "      Test
       "pnpm test | bun=none",
     ]);
   });
+
+  it("defers the WebKit probe until e2e holds its slot so a failed build never probes", async () => {
+    const root = join(tmp, "repo-defer-probe");
+    const cache = join(tmp, "cache-defer-probe");
+    const bin = join(tmp, "bin-defer-probe");
+    const orderLog = join(tmp, "order.log");
+    mkdirSync(join(root, "node_modules", ".pnpm"), { recursive: true });
+    mkdirSync(bin, { recursive: true });
+
+    const lock = lockYaml({ "a@1.0.0": {} });
+    writeFileSync(join(root, "pnpm-lock.yaml"), lock, "utf8");
+    writeFileSync(join(root, "node_modules", ".pnpm", "lock.yaml"), lock, "utf8");
+
+    writeScript(
+      join(bin, "node"),
+      `#!/usr/bin/env bash
+if [[ "$*" == *"satisfiesEngine"* ]]; then
+  echo '{"ok":true,"version":"v24.22.2","range":"^24.22.2"}'
+  exit 0
+fi
+if [[ "$*" == *"webkit.launch"* ]]; then
+  echo "webkit-probe" >> ${JSON.stringify(orderLog)}
+  echo '{"ok":true}'
+  exit 0
+fi
+exit 97
+`,
+    );
+    writeScript(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env bash
+echo "pnpm $*" >> ${JSON.stringify(orderLog)}
+if [[ "$*" == "run build" ]]; then exit 1; fi
+echo "  1 passed (1s)"
+`,
+    );
+    const env = { ...process.env, HOME: tmp, PATH: `${bin}${delimiter}/usr/bin:/bin` };
+    const { results } = await checkAll.runBattery(
+      root,
+      { only: "build,e2e", keepGoing: false, verbose: false, lockTimeout: 10, checkTimeout: 10 },
+      cache,
+      () => {},
+      env,
+    );
+    expect(results.map((r: { name: string; status: string }) => [r.name, r.status])).toEqual([
+      ["build", "fail"],
+    ]);
+    expect(readFileSync(orderLog, "utf8").trim().split("\n")).toEqual(["pnpm run build"]);
+  });
+
+  it("reports wall time and queue time separately in the summary", () => {
+    const summary = checkAll.renderSummary(
+      [
+        {
+          name: "typecheck",
+          check: "typecheck",
+          status: "pass",
+          queued: 0,
+          seconds: 10,
+          counts: {},
+        },
+        { name: "lint", check: "lint", status: "pass", queued: 0, seconds: 10, counts: {} },
+        { name: "test", check: "test", status: "pass", queued: 35, seconds: 2, counts: {} },
+      ],
+      [],
+      { wallSeconds: 47 },
+    );
+    expect(summary).toContain("47.0s wall, 35.0s queued for heavy slots");
+    expect(summary).not.toContain("of it queued");
+  });
 });

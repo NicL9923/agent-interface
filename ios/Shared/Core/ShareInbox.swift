@@ -33,6 +33,23 @@ struct SharedTextReceipt: Codable, Equatable {
     kept.filter { now.timeIntervalSince($0.at) < ShareInbox.lifetime } + new
   }
 }
+/// A shared file already durably added to an assistant's draft, so a crash before removing it
+/// from the inbox does not re-upload or duplicate it on reopen.
+struct SharedFileReceipt: Codable, Equatable {
+  var capture: String
+  var fileName: String
+  var at: Date
+  init(capture: String, fileName: String, at: Date = Date()) {
+    self.capture = capture
+    self.fileName = fileName
+    self.at = at
+  }
+  func matches(capture id: String, fileName name: String) -> Bool { capture == id && fileName == name }
+  static func recording(_ new: SharedFileReceipt, in kept: [SharedFileReceipt], now: Date = Date()) -> [SharedFileReceipt] {
+    let live = kept.filter { now.timeIntervalSince($0.at) < ShareInbox.lifetime }
+    return live.contains { $0.matches(capture: new.capture, fileName: new.fileName) } ? live : live + [new]
+  }
+}
 struct ShareContext: Codable {
   struct Assistant: Codable, Identifiable { var id: String; var name: String }
   var scope: String

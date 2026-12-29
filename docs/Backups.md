@@ -22,9 +22,11 @@ Same-host copies protect against application mistakes, not host loss. To go back
 app, then:
 
 ```sh
-gunzip -c APP_BASE/backups/daily/NAME.sqlite.gz > APP_BASE/shared/app.sqlite
-rm -f APP_BASE/shared/app.sqlite-wal APP_BASE/shared/app.sqlite-shm
+node .agents/tools/restore-local-backup.mjs APP_BASE/backups/daily/NAME.sqlite.gz APP_BASE/shared/app.sqlite
 ```
+
+It stages and verifies the copy on the same filesystem before moving the prior database and
+sidecars into a sibling `.previous-*` folder for rollback. Failed preparation leaves them untouched.
 
 The database `metadata` table holds the file link signing keys, so a restored copy keeps existing
 links working, including after the workspace moves to another folder.
@@ -85,11 +87,13 @@ rm -rf ~/wildbots-drill
 
 The restore accepts only an empty folder, authenticates the whole bundle, runs
 `PRAGMA integrity_check`, decrypts one saved secret with the restored vault key and opens the
-uploads the chats link to. It exits nonzero if any of that fails, and prints how many people,
-assistants and messages the database holds. Both backup tools also refuse a file that is empty or
-not a WildBots database, and keep the older copies. The restored folder holds every
-secret in plain text, so delete it, and never start a server on it during a drill: it would run
-routines and send notifications.
+uploads the chats link to. Exit `0` with `Restore verified` means every check passed; exit `0` with
+`Restore incomplete` keeps salvageable data when some linked uploads are missing (pass
+`--strict-uploads` to exit `2` in automated drills); exit `1` means the archive, database, secret,
+or all-upload check failed. It prints how many people, assistants and messages the database holds.
+Both backup tools also refuse a file that is empty or not a WildBots database, and keep the older
+copies. The restored folder holds every secret in plain text, so delete it, and never start a server
+on it during a drill: it would run routines and send notifications.
 
 ### Rebuilding a lost host
 
@@ -134,6 +138,7 @@ node .agents/tools/install-ops-units.mjs --apply  # writes, reloads and enables
 
 It renders [`scripts/systemd`](../scripts/systemd) into `~/.config/systemd/user`, keeps the Node
 binary an installed backup unit already names (`--node` overrides), saves a replaced unit as
-`.previous`, and enables the off-host timer only once a destination is set. User timers need
-lingering: `loginctl show-user "$USER" -p Linger`. After changing `app.env`, restart the app so
+`.previous`, and enables the off-host timer only once a destination is set. Pass `--disable-offhost` with `--apply`
+to stop and disable an installer-managed off-host timer after removing its destination. User timers
+need lingering: `loginctl show-user "$USER" -p Linger`. After changing `app.env`, restart the app so
 readiness sees the change.

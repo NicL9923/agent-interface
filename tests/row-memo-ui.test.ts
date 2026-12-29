@@ -2,12 +2,11 @@
 import { act, createElement, type ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "../src/app/Sidebar";
-import { CommandPalette } from "../src/app/CommandPalette";
+import { CommandPalette, PaletteOption } from "../src/app/CommandPalette";
 import { defaultPreferences, type Bootstrap, type Bot } from "../src/shared/types";
 import { mountRoot, typeInto, type Mount } from "./ui-harness";
 
-// Each row draws one avatar, so an avatar's render is its row's render. Sizes tell the lists apart:
-// 44 for home's list rows, 60 for pinned (including the main assistant), 30 for the palette.
+// Home draws a new avatar for each rendered row. Sizes distinguish ordinary and pinned rows.
 const drawn = vi.hoisted(() => new Map<string, number>());
 vi.mock("../src/components/Avatar", async (original) => ({
   ...(await original<typeof import("../src/components/Avatar")>()),
@@ -164,7 +163,6 @@ describe("home rows", () => {
 });
 
 describe("palette rows", () => {
-  beforeEach(() => {});
   const palette = (onAsk = vi.fn(), onSearch = vi.fn()) =>
     mount.render(
       createElement(CommandPalette, {
@@ -186,23 +184,47 @@ describe("palette rows", () => {
     );
   const input = () => document.querySelector<HTMLInputElement>('[role="combobox"]')!;
   const active = () => document.querySelector('[role="option"][aria-selected="true"]')?.textContent;
-  const avatarOf = (label: string | null | undefined) =>
-    roster().find((bot) => label?.startsWith(bot.name))?.name;
+  it("skips reading unchanged option content and updates a changed selection or label", async () => {
+    const readDetail = vi.fn(() => "Pasture");
+    const props = {
+      command: {
+        id: "ranch",
+        label: "Ranch",
+        group: "Bots",
+        run: vi.fn(),
+        icon: null,
+        get detail() {
+          return readDetail();
+        },
+      },
+      id: "ranch",
+      label: "Ranch",
+      active: false,
+      searching: true,
+      onHover: vi.fn(),
+      onChoose: vi.fn(),
+    };
+    const render = () => mount.render(createElement(PaletteOption, { ...props }));
+    await render();
+    expect(mount.container.textContent).toContain("Pasture");
+    readDetail.mockClear();
+    await render();
+    expect(readDetail).not.toHaveBeenCalled();
+    props.active = true;
+    await render();
+    expect(mount.container.querySelector('[aria-selected="true"]')?.textContent).toContain("Ranch");
+    props.label = "Barn";
+    await render();
+    expect(mount.container.textContent).toContain("Barn");
+  });
 
-  it("re-renders only rows whose highlight or label changed as a filter is typed", async () => {
+  it("updates the selected row and keeps matching results as the filter narrows", async () => {
     await palette();
     await typeInto(input(), "a");
-    const before = snapshot();
-    const firstActive = avatarOf(active());
+    const before = active();
     await typeInto(input(), "an");
-    const nowActive = avatarOf(active());
-    // Ranch hand, Garden planner and Sage stay listed; only a row that gained or lost the highlight redraws.
-    const allowed = [firstActive, nowActive]
-      .filter(Boolean)
-      .map((name) => `${name}:30`)
-      .sort();
-    expect(redrawn(before).every((key) => allowed.includes(key))).toBe(true);
-    expect(redrawn(before).length).toBeLessThanOrEqual(allowed.length);
+    expect(active()).toContain("Ranch hand");
+    expect(active()).not.toBe(before);
     expect(
       [...document.querySelectorAll('[role="option"]')].filter((option) =>
         /Ranch hand|Garden planner/.test(option.textContent ?? ""),

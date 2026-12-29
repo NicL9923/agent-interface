@@ -25,8 +25,17 @@ const APP_INPUTS_IN_MAC = "mac/version.json";
 const CI_FILES = new Set([".github/workflows/checks.yml", "scripts/ci-changes.mjs"]);
 
 /** Markdown inside test fixture folders still triggers native tests rather than docs-only. */
-const TEST_FIXTURE_SEGMENT =
+export const TEST_FIXTURE_SEGMENT =
   /(?:^|\/)(?:fixtures?|__fixtures__|test[-_]?fixtures?|testdata|contract|vectors)\//i;
+
+export function isIosDocFile(file) {
+  return /^ios\/.*\.md$/.test(file) && !TEST_FIXTURE_SEGMENT.test(file);
+}
+
+/** Shared native-input manifest for CI selection and local iOS validation fingerprints. */
+export function isIosInput(file) {
+  return (file.startsWith("ios/") && !isIosDocFile(file)) || IOS_INPUTS_OUTSIDE_IOS.includes(file);
+}
 
 /** GitHub Actions check-run names whose latest run must end in `success` to reuse a PR's result on push. */
 export const AREA_CHECK_RUNS = Object.freeze({
@@ -45,7 +54,8 @@ const MAX_CHECK_RUN_PAGES = 10;
 
 function isDocFile(file) {
   if (file.startsWith("docs/") || /^[^/]+\.md$/.test(file)) return true;
-  return /^(?:ios|mac)\/.*\.md$/.test(file) && !TEST_FIXTURE_SEGMENT.test(file);
+  if (file.startsWith("ios/") && isIosDocFile(file)) return true;
+  return /^mac\/.*\.md$/.test(file) && !TEST_FIXTURE_SEGMENT.test(file);
 }
 
 function isPushReuseBlocked(file) {
@@ -64,12 +74,7 @@ export function classify(files) {
     app: files.some(
       (file) => file === APP_INPUTS_IN_MAC || (!isDocFile(file) && !/^(ios|mac)\//.test(file)),
     ),
-    ios: files.some(
-      (file) =>
-        (file.startsWith("ios/") && !isDocFile(file)) ||
-        file === ".github/workflows/ios.yml" ||
-        IOS_INPUTS_OUTSIDE_IOS.includes(file),
-    ),
+    ios: files.some((file) => isIosInput(file) || file === ".github/workflows/ios.yml"),
     mac: files.some(
       (file) =>
         (file.startsWith("mac/") && !isDocFile(file)) || file === ".github/workflows/mac.yml",

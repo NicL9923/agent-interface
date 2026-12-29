@@ -68,6 +68,40 @@ async function render(element: ReactElement) {
 }
 
 describe("ReplyCards checklist and itinerary persistence", () => {
+  it("WEB-09e: preserves newer itinerary note typing when an earlier save finishes", async () => {
+    const doc = {
+      version: 1 as const,
+      cards: [
+        {
+          id: "trip",
+          type: "itinerary" as const,
+          title: "Flight plan",
+          items: [{ id: "leg1", title: "Depart" }],
+        },
+      ],
+    };
+    const saveReply = deferredReply<{ checkedIds: string[]; notes: Record<string, string> }>();
+    vi.mocked(api).mockResolvedValue({ checkedIds: [], notes: {} } as never);
+    vi.mocked(write).mockImplementationOnce(() => saveReply.promise as never);
+
+    await render(
+      createElement(ReplyCards, {
+        document: doc,
+        botId: "ranch",
+        messageId: "reply-itinerary",
+        userId: "one",
+      }),
+    );
+    await click("Add note");
+    const box = () => container.querySelector<HTMLTextAreaElement>(".itinerary-edit textarea")!;
+    await typeInto(box(), "Flight 22");
+    await click("Save note");
+    await typeInto(box(), "Flight 23");
+    await act(async () => saveReply.resolve({ checkedIds: [], notes: { leg1: "Flight 22" } }));
+    expect(box()).not.toBeNull();
+    expect(box().value).toBe("Flight 23");
+  });
+
   it("keeps failed checklist edits for retry and loads state for the signed-in account", async () => {
     const card = {
       id: "groceries",
@@ -179,6 +213,112 @@ describe("ReplyCards checklist and itinerary persistence", () => {
       "PUT",
     );
     expect(container.textContent).not.toContain("Retry saving");
+  });
+
+  it("keeps each checklist row on its original UUID when retrying after unchecking an earlier row", async () => {
+    const checklistDoc = {
+      version: 1 as const,
+      cards: [
+        {
+          id: "shopping",
+          type: "checklist" as const,
+          title: "Groceries",
+          items: [
+            { id: "eggs", text: "Eggs" },
+            { id: "milk", text: "Milk" },
+          ],
+        },
+      ],
+    };
+    const groceriesList = { id: "g", name: "Groceries", items: [] };
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === "/lists") return { lists: [groceriesList] } as never;
+      return { checkedIds: ["eggs"], notes: {} } as never;
+    });
+    vi.mocked(write).mockImplementation(async (path, body) => {
+      if (path === "/lists/g/items") throw new Error("Lost response");
+      return { checkedIds: (body as { checkedIds: string[] }).checkedIds, notes: {} } as never;
+    });
+
+    await render(
+      createElement(ReplyCards, {
+        document: checklistDoc,
+        botId: "ranch",
+        messageId: "reply",
+        userId: "one",
+      }),
+    );
+    await click("Save to a list");
+    await click("Add 1 item");
+
+    const firstCall = vi.mocked(write).mock.calls.find(([path]) => path === "/lists/g/items")!;
+    const milkId = (firstCall[1] as { items: { id: string; text: string }[] }).items[0]!.id;
+
+    // Uncheck Eggs while the picker stays open, then retry saving both.
+    const boxes = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    await act(async () => boxes[0]!.click());
+    vi.mocked(write).mockResolvedValueOnce({ list: groceriesList, added: 1 } as never);
+    await click("Add 2 items");
+
+    const listCalls = vi
+      .mocked(write)
+      .mock.calls.filter(([path]) => path === "/lists/g/items")
+      .map(([, body]) => (body as { items: { id: string; text: string }[] }).items);
+    expect(listCalls).toHaveLength(2);
+    expect(listCalls[0]).toEqual([{ id: milkId, text: "Milk" }]);
+    const secondByText = new Map(listCalls[1]!.map((entry) => [entry.text, entry.id]));
+    expect(secondByText.get("Milk")).toBe(milkId);
+    expect(secondByText.get("Eggs")).not.toBe(milkId);
+  });
+
+  it("blocks Save to a list until checklist state loads and offers reload on failure", async () => {
+    const checklistDoc = {
+      version: 1 as const,
+      cards: [
+        {
+          id: "shopping",
+          type: "checklist" as const,
+          title: "Groceries",
+          items: [
+            { id: "eggs", text: "Eggs" },
+            { id: "milk", text: "Milk" },
+          ],
+        },
+      ],
+    };
+    const stateReply = deferredReply<{ checkedIds: string[]; notes: Record<string, string> }>();
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === "/lists") return { lists: [{ id: "g", name: "Groceries", items: [] }] } as never;
+      return stateReply.promise as never;
+    });
+
+    await render(
+      createElement(ReplyCards, {
+        document: checklistDoc,
+        botId: "ranch",
+        messageId: "reply",
+        userId: "one",
+      }),
+    );
+    const saveButton = () =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Save to a list",
+      )!;
+    // Before checklist state resolves, Save to a list must stay disabled.
+    expect(saveButton().disabled).toBe(true);
+
+    // If loading fails, Save to a list stays disabled and Reload saved state is shown.
+    await act(async () => stateReply.reject(new Error("Checklist unavailable")));
+    expect(saveButton().disabled).toBe(true);
+    expect(container.textContent).toContain("Reload saved state");
+
+    // Once reloaded with all items checked, Save to a list remains disabled.
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path === "/lists") return { lists: [{ id: "g", name: "Groceries", items: [] }] } as never;
+      return { checkedIds: ["eggs", "milk"], notes: {} } as never;
+    });
+    await click("Reload saved state");
+    expect(saveButton().disabled).toBe(true);
   });
 });
 

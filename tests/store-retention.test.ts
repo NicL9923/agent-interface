@@ -147,6 +147,66 @@ describe("retention pruning and bounded routine runs", () => {
     expect(store.nativeRoutines.contextOutput("b1", routineB.id)?.text).toBe("b-out-2");
   });
 
+  it("excludes missed runs from the 3-run retention keep window and ignores unrelated saved messages", () => {
+    const store = createStore();
+    const now = Date.UTC(2026, 11, 21, 12, 0, 0);
+    const routine = store.nativeRoutines.create(
+      {
+        botId: "b1",
+        name: "Counter",
+        kind: "interval",
+        scheduleExpr: "3600000",
+        prompt: "Count",
+      },
+      now - 200 * day,
+    );
+    const addRun = (id: string, status: string, startedAt: number, output: string | null) =>
+      store.db
+        .prepare(
+          `INSERT INTO native_routine_runs(id,routine_id,bot_id,trigger,status,started_at,finished_at,output_text,delivered)
+           VALUES(?,?,'b1','scheduled',?,?,?,?,0)`,
+        )
+        .run(id, routine.id, status, startedAt, startedAt + 1000, output);
+    addRun("too-old", "completed", now - 180 * day, "drop");
+    addRun("old-empty", "completed", now - 160 * day, "stale");
+    addRun("last-good", "completed", now - 150 * day, "Counted 19");
+    for (let i = 1; i <= 3; i++) {
+      const missedId = `missed-${i}`;
+      addRun(missedId, "suppressed", now - (140 - i) * day, null);
+      store.db.prepare("INSERT INTO native_missed_runs(run_id) VALUES(?)").run(missedId);
+    }
+    // Add unrelated saved messages plus one saved old routine run.
+    addRun("saved-old", "completed", now - 170 * day, "Kept by bookmark");
+    store.personalState.saveItem("u1", {
+      kind: "routine",
+      botId: "b1",
+      routineId: routine.id,
+      resultId: "saved-old",
+      title: "Bookmark",
+    });
+    for (let i = 0; i < 50; i++)
+      store.personalState.saveItem("u1", {
+        kind: "session",
+        botId: "b1",
+        messageId: `msg-${i}`,
+        title: `Message ${i}`,
+      });
+    // Also insert a routine bookmark missing resultId (NULL in JSON extract) so NOT IN must not break.
+    store.db
+      .prepare("INSERT INTO saved_items(id,user_id,pointer_key,value) VALUES(?,?,?,?)")
+      .run("null-ptr", "u1", "null-ptr-key", JSON.stringify({ kind: "routine", botId: "b1" }));
+
+    store.retention.pruneRetention(now);
+
+    expect(store.nativeRoutines.contextOutput("b1", routine.id)?.text).toBe("Counted 19");
+    const ids = (
+      store.db.prepare("SELECT id FROM native_routine_runs ORDER BY id").all() as { id: string }[]
+    ).map((row) => row.id);
+    expect(ids).toContain("last-good");
+    expect(ids).toContain("saved-old");
+    expect(ids).not.toContain("too-old");
+  });
+
   it("prunes settled bot_queue rows past 90 days while keeping the newest completed/interrupted row per bot", () => {
     const store = createStore();
     const now = Date.UTC(2026, 11, 21, 12, 0, 0);
@@ -654,6 +714,7 @@ describe("retention pruning and bounded routine runs", () => {
       "push_action_tokens",
       "read_positions",
       "retry_claims",
+      "routine_create_receipts",
       "routine_profile_recipients",
       "routine_recipient_sets",
       "routine_trials",
@@ -717,9 +778,28 @@ describe("retention pruning and bounded routine runs", () => {
         .get();
     expect(indexed()).toEqual({ c: 1 });
 
+    store.routines.recordCreateReceipt({
+      requestId: "req",
+      creatorId: "ada",
+      botId: "doomed",
+      routineId: "r",
+      payloadHash: "hash",
+      createdAt: Date.now(),
+    });
+    store.db
+      .prepare("INSERT INTO outbox(id,event_id,user_id,payload,created_at) VALUES(?,?,?,?,?)")
+      .run("out", "event", "ada", JSON.stringify({ botId: "doomed" }), Date.now());
+    store.notifications.markDelivered("out", "apns:phone", "digest");
+    expect(
+      store.db.prepare("SELECT tag FROM notification_delivery_tags WHERE outbox_id='out'").get(),
+    ).toEqual({ tag: "digest" });
     const beforeVersion = store.queue.version("doomed");
     store.forgetBot("doomed");
     expect(indexed()).toEqual({ c: 0 });
+    expect(store.routines.createReceipt("req")).toBeUndefined();
+    expect(
+      store.db.prepare("SELECT tag FROM notification_delivery_tags WHERE outbox_id='out'").get(),
+    ).toBeUndefined();
 
     for (const table of [
       "action_confirmations",

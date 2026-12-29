@@ -55,15 +55,46 @@ export function measureBundleClosures(manifest, readBuffer, keys) {
 }
 
 const formatKiB = (bytes) => `${(bytes / 1024).toFixed(2)} KiB (${bytes} B)`;
+const LIMIT_KEYS = new Set(["maxJsGzipBytes", "maxCssGzipBytes", "maxTotalGzipBytes"]);
+
+function validateBudgets(budgets) {
+  if (!budgets || typeof budgets !== "object" || Array.isArray(budgets)) {
+    throw new Error("Bundle budget configuration must be an object.");
+  }
+  const entries = Object.entries(budgets);
+  if (!entries.length) {
+    throw new Error("Bundle budget configuration has no targets.");
+  }
+  for (const [key, limits] of entries) {
+    if (!limits || typeof limits !== "object" || Array.isArray(limits)) {
+      throw new Error(
+        `Bundle budget target "${key}" must be an object of positive integer limits.`,
+      );
+    }
+    const keys = Object.keys(limits);
+    for (const field of keys) {
+      if (!LIMIT_KEYS.has(field)) {
+        throw new Error(`Bundle budget target "${key}" has unknown limit field "${field}".`);
+      }
+      const value = limits[field];
+      if (!Number.isInteger(value) || value <= 0) {
+        throw new Error(
+          `Bundle budget target "${key}" limit "${field}" must be a positive finite integer, got ${JSON.stringify(value)}.`,
+        );
+      }
+    }
+    if (!keys.length) {
+      throw new Error(`Bundle budget target "${key}" must define at least one limit.`);
+    }
+  }
+  return entries;
+}
 
 /**
  * Verifies every budgeted manifest entry's static closure stays within its gzip ceilings.
  */
 export function checkBundleBudget({ manifest, readBuffer, budgets }) {
-  const entries = Object.entries(budgets);
-  if (!entries.length) {
-    throw new Error("Bundle budget configuration has no targets.");
-  }
+  const entries = validateBudgets(budgets);
   const measurements = measureBundleClosures(
     manifest,
     readBuffer,
@@ -73,20 +104,17 @@ export function checkBundleBudget({ manifest, readBuffer, budgets }) {
 
   for (const measured of measurements) {
     const limits = budgets[measured.key];
-    if (typeof limits.maxJsGzipBytes === "number" && measured.jsBytes > limits.maxJsGzipBytes) {
+    if (limits.maxJsGzipBytes !== undefined && measured.jsBytes > limits.maxJsGzipBytes) {
       failures.push(
         `${measured.key} JS gzip ${formatKiB(measured.jsBytes)} exceeds budget ${formatKiB(limits.maxJsGzipBytes)} (+${measured.jsBytes - limits.maxJsGzipBytes} B)`,
       );
     }
-    if (typeof limits.maxCssGzipBytes === "number" && measured.cssBytes > limits.maxCssGzipBytes) {
+    if (limits.maxCssGzipBytes !== undefined && measured.cssBytes > limits.maxCssGzipBytes) {
       failures.push(
         `${measured.key} CSS gzip ${formatKiB(measured.cssBytes)} exceeds budget ${formatKiB(limits.maxCssGzipBytes)} (+${measured.cssBytes - limits.maxCssGzipBytes} B)`,
       );
     }
-    if (
-      typeof limits.maxTotalGzipBytes === "number" &&
-      measured.totalBytes > limits.maxTotalGzipBytes
-    ) {
+    if (limits.maxTotalGzipBytes !== undefined && measured.totalBytes > limits.maxTotalGzipBytes) {
       failures.push(
         `${measured.key} total gzip ${formatKiB(measured.totalBytes)} exceeds budget ${formatKiB(limits.maxTotalGzipBytes)} (+${measured.totalBytes - limits.maxTotalGzipBytes} B)`,
       );

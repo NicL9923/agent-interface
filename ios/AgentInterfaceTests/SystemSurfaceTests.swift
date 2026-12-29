@@ -510,4 +510,53 @@ import XCTest
     XCTAssertFalse(LiveActivityController.shouldEnd(scope: "one", signedIn: "one", among: [(id: "old", scope: "two")]),
       "Another account's leftover is ended by the foreground check, not by keeping this one out")
   }
+
+  func testWidgetSnapshotStoreDistinguishesChangedUnchangedAndFailedWrites() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("snap-write-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+    // Parent path is a regular file -> writeResult returns .failed and write returns false.
+    let blocker = dir.appendingPathComponent("not-a-dir")
+    try Data("x".utf8).write(to: blocker)
+    let badURL = blocker.appendingPathComponent("snapshot.json")
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let snap = WidgetSnapshot(scope: "a", generatedAt: start, assistants: [assistant("kitchen", "idle")])
+    XCTAssertEqual(WidgetSnapshotStore.writeResult(snap, to: badURL), .failed)
+    XCTAssertFalse(WidgetSnapshotStore.write(snap, to: badURL))
+    XCTAssertNil(WidgetSnapshotStore.read(from: badURL))
+
+    // Valid target: changed -> unchanged -> changed on update -> changed on remove.
+    let goodURL = dir.appendingPathComponent("widgets").appendingPathComponent("snapshot.json")
+    XCTAssertEqual(WidgetSnapshotStore.writeResult(snap, to: goodURL), .changed)
+    XCTAssertEqual(WidgetSnapshotStore.writeResult(snap, to: goodURL), .unchanged)
+    var next = snap
+    next.assistants[0].activity = "working"
+    XCTAssertEqual(WidgetSnapshotStore.writeResult(next, to: goodURL), .changed)
+    XCTAssertEqual(WidgetSnapshotStore.writeResult(nil, to: goodURL), .changed)
+    XCTAssertEqual(WidgetSnapshotStore.writeResult(nil, to: goodURL), .unchanged)
+  }
+
+  func testWorkingAssistantWithPendingApprovalIsCountedOnceUnderHighestStanding() {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let workingWithApproval = WidgetSnapshot.Assistant(
+      id: "kitchen", name: "Kitchen", activity: "working", lastMessage: nil, lastMessageAt: start,
+      color: nil, pinned: true, approvalId: "ap-1", runId: "run-1", approvalTitle: "Send email")
+    let snap = WidgetSnapshot(scope: "a", generatedAt: start, assistants: [workingWithApproval])
+    XCTAssertEqual(workingWithApproval.standing, .needsYou)
+    XCTAssertEqual(snap.attentionCount, 1)
+    XCTAssertEqual(snap.workingCount, 0)
+    XCTAssertEqual(snap.summary, "1 needs you")
+    XCTAssertEqual(snap.glance(at: start).label, "1 needs you")
+
+    // After approval resolves, assistant counts as working.
+    var resolved = workingWithApproval
+    resolved.approvalId = nil
+    resolved.approvalTitle = nil
+    let after = WidgetSnapshot(scope: "a", generatedAt: start, assistants: [resolved])
+    XCTAssertEqual(resolved.standing, .working)
+    XCTAssertEqual(after.attentionCount, 0)
+    XCTAssertEqual(after.workingCount, 1)
+    XCTAssertEqual(after.summary, "1 working")
+  }
 }

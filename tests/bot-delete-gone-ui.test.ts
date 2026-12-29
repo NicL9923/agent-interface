@@ -52,7 +52,7 @@ beforeEach(() => {
       return Promise.resolve(makeBootstrap(currentBots)) as never;
     if (path === "/groups")
       return Promise.resolve({ supported: false, canSend: false, rooms: [] }) as never;
-    if (path === "/saved") return Promise.resolve([]) as never;
+    if (path.endsWith("/saved")) return Promise.resolve([]) as never;
     if (path === "/bots/shared") return Promise.resolve(makeBot("shared", "Shared")) as never;
     if (path === "/bots/shared/draft" || path === "/bots/other/draft")
       return Promise.resolve({ text: "", attachments: [] }) as never;

@@ -1099,7 +1099,8 @@ import UIKit
         XCTAssertEqual(sends(), 1, "Checking never sends the message again")
         XCTAssertEqual(value.receipt?.status, "uncertain")
         // Before this change, the 1.5 second poll asked about 95 times over these 142.5 seconds.
-        await value.send(reviewedUncertain: true)
+        let pendingId = try XCTUnwrap(value.pending?.requestId)
+        await value.retryPending(requestId: pendingId, botId: "bot")
         XCTAssertEqual(sends(), 2, "Only the person's explicit retry sends it again")
         await value.reconcilePending()
         XCTAssertEqual(checks(), expected + 1, "A retry is checked at once")

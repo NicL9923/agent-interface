@@ -435,6 +435,16 @@ export class MacBroker {
       entries = new Map();
       this.undelivered.set(deviceId, entries);
     }
+    const now = this.now();
+    for (const [id, expiry] of entries) {
+      if (expiry <= now) entries.delete(id);
+    }
+    entries.delete(invocationId);
+    while (entries.size >= 128) {
+      const oldest = entries.keys().next().value;
+      if (oldest === undefined) break;
+      entries.delete(oldest);
+    }
     entries.set(invocationId, expiresAt);
   }
 
@@ -449,12 +459,14 @@ export class MacBroker {
     const entries = this.undelivered.get(link.device.id);
     if (!entries) return;
     const now = this.now();
+    // Reissue each unexpired cancel once per new connection until a matching result arrives,
+    // the device is removed, or the record expires: a successful socket enqueue does not prove delivery.
     for (const [id, expiresAt] of [...entries]) {
       if (expiresAt <= now) {
         entries.delete(id);
         continue;
       }
-      if (this.send(link, { type: "cancel", id }) === "sent") entries.delete(id);
+      this.send(link, { type: "cancel", id });
     }
     if (entries.size === 0) this.undelivered.delete(link.device.id);
   }
@@ -479,6 +491,7 @@ export class MacBroker {
         !allowedIdentity(this.config, user) ||
         !this.store.macs.linked(link.device.userId).some((mac) => mac.id === link.device.id)
       ) {
+        this.undelivered.delete(link.device.id);
         this.disconnect(
           link,
           LINK_CLOSE_CODES.notMember,
@@ -662,12 +675,10 @@ export class MacBroker {
       );
     const onAbort = () => {
       if (this.pending.get(request.invocationId)?.deferred !== deferred) return;
+      this.recordUndeliveredCancel(mac.id, request.invocationId, this.now() + timeout + GRACE_MS);
       const currentLink = this.links.get(mac.id);
-      if (
-        !currentLink?.state ||
-        this.send(currentLink, { type: "cancel", id: request.invocationId }) !== "sent"
-      ) {
-        this.recordUndeliveredCancel(mac.id, request.invocationId, this.now() + timeout + GRACE_MS);
+      if (currentLink?.state) {
+        this.send(currentLink, { type: "cancel", id: request.invocationId });
       }
       this.settle(
         request.invocationId,

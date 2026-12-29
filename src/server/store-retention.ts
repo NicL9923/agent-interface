@@ -6,7 +6,7 @@ import type { CheckInRepository } from "./store-check-ins.js";
 import type { QueueRepository } from "./store-queue.js";
 import type { TranscriptRepository } from "./store-transcripts.js";
 import type { MemorySkillsRepository } from "./store-memory.js";
-import type { NativeRoutineRepository } from "./store-native-routines.js";
+import { isMissedRoutineRunSql, type NativeRoutineRepository } from "./store-native-routines.js";
 import type { ConfirmationRepository } from "./store-confirmations.js";
 import { forgetTurnUsage } from "./store-usage.js";
 import { summaryCheckedKey } from "./store-sessions.js";
@@ -30,7 +30,7 @@ export class RetentionRepository {
   /** Removes what this app keeps about a deleted assistant, so a new one reusing its ID starts clean. */
   // Its news, runs and receipts go too: with no owner left on record, anything kept would
   // reach former participants and followers, or attribute a reused ID's messages.
-  forgetBot(botId: string) {
+  forgetBot(botId: string, options?: { deferNotify?: boolean }): (() => void) | undefined {
     let notifyConfirmations: (() => void) | undefined;
     this.database.transaction(() => {
       const owner = (
@@ -56,6 +56,9 @@ export class RetentionRepository {
         "SELECT json_extract(value,'$.runId') AS id FROM notification_events WHERE json_extract(value,'$.botId')=? UNION SELECT json_extract(receipt,'$.runId') FROM submissions WHERE bot_id=?",
       );
       const outbox = "SELECT id FROM outbox WHERE json_extract(payload,'$.botId')=?";
+      this.db
+        .prepare(`DELETE FROM notification_delivery_tags WHERE outbox_id IN (${outbox})`)
+        .run(botId);
       this.db.prepare(`DELETE FROM delivered WHERE outbox_id IN (${outbox})`).run(botId);
       this.db
         .prepare(`DELETE FROM notification_batch_items WHERE outbox_id IN (${outbox})`)
@@ -72,6 +75,7 @@ export class RetentionRepository {
       for (const run of runs) this.db.prepare("DELETE FROM participants WHERE run_id=?").run(run);
       // routine_recipients, the earlier record by routine ID alone, may still serve another assistant
       // holding the same ID until it is moved over, so only this assistant's own lists go.
+      this.db.prepare("DELETE FROM routine_create_receipts WHERE bot_id=?").run(botId);
       this.db.prepare("DELETE FROM routine_profile_recipients WHERE bot_id=?").run(botId);
       this.db.prepare("DELETE FROM routine_recipient_sets WHERE bot_id=?").run(botId);
       this.db
@@ -155,7 +159,9 @@ export class RetentionRepository {
           this.personal.savePreferences(user.id, next);
       }
     });
+    if (options?.deferNotify) return notifyConfirmations;
     notifyConfirmations?.();
+    return undefined;
   }
   pruneRetention(now = Date.now()) {
     // Only rows whose event has aged out of notification_events, so enqueueKnownEvents cannot re-create them.
@@ -204,7 +210,8 @@ export class RetentionRepository {
       this.db.prepare("DELETE FROM approval_attribution WHERE created_at<?").run(historyCutoff);
       this.db.prepare("DELETE FROM retry_claims WHERE created_at<?").run(historyCutoff);
       this.db.prepare("DELETE FROM group_senders WHERE created_at<?").run(historyCutoff);
-      // Keep the 3 newest runs per routine for contextOutput plus any run referenced by saved_items.
+      // Keep the 3 newest non-missed runs per routine for contextOutput plus any run referenced by saved_items.
+      // Materialize valid, complete saved routine keys once instead of scanning saved_items per old run.
       this.db
         .prepare(
           `DELETE FROM native_routine_runs
@@ -212,16 +219,21 @@ export class RetentionRepository {
              AND id NOT IN (
                SELECT keep.id FROM native_routine_runs keep
                WHERE keep.routine_id=native_routine_runs.routine_id
+                 AND NOT ${isMissedRoutineRunSql("keep")}
                ORDER BY keep.started_at DESC, keep.rowid DESC
                LIMIT 3
              )
-             AND NOT EXISTS (
-               SELECT 1 FROM saved_items s
+             AND (bot_id, routine_id, id) NOT IN (
+               SELECT
+                 json_extract(s.value,'$.botId'),
+                 json_extract(s.value,'$.routineId'),
+                 json_extract(s.value,'$.resultId')
+               FROM saved_items s
                WHERE json_valid(s.value)
                  AND json_extract(s.value,'$.kind')='routine'
-                 AND json_extract(s.value,'$.botId')=native_routine_runs.bot_id
-                 AND json_extract(s.value,'$.routineId')=native_routine_runs.routine_id
-                 AND json_extract(s.value,'$.resultId')=native_routine_runs.id
+                 AND json_extract(s.value,'$.botId') IS NOT NULL
+                 AND json_extract(s.value,'$.routineId') IS NOT NULL
+                 AND json_extract(s.value,'$.resultId') IS NOT NULL
              )`,
         )
         .run(historyCutoff);
@@ -238,8 +250,8 @@ export class RetentionRepository {
              )`,
         )
         .run(historyCutoff);
-      // Retain native_trial_receipts and routine_trials indefinitely as compact idempotency records
-      // so a stale browser retrying a manual run's requestId never re-executes external side effects.
+      // Keep routine creation and trial receipts across history pruning
+      // so a stale retry cannot create a second routine or repeat a manual run.
       this.db
         .prepare("DELETE FROM action_confirmations WHERE status<>'pending' AND decided_at<?")
         .run(historyCutoff);
@@ -278,6 +290,9 @@ export class RetentionRepository {
         )
         .run();
       this.db.prepare(`DELETE FROM delivered WHERE outbox_id IN (${stale})`).run(cutoff);
+      this.db
+        .prepare(`DELETE FROM notification_delivery_tags WHERE outbox_id IN (${stale})`)
+        .run(cutoff);
       this.db
         .prepare(`DELETE FROM notification_batch_items WHERE outbox_id IN (${stale})`)
         .run(cutoff);

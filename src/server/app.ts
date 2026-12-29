@@ -160,7 +160,9 @@ export async function createApp(
     limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 },
   });
   await installAuth(app, store, config, options.verifyGoogle);
-  const roster = installBotAccess(app, store, runtime);
+  const roster = installBotAccess(app, store, runtime, undefined, {
+    canRetryPendingDeletion: (req) => Boolean(req.user && isHouseholdAdmin(config, req.user.email)),
+  });
   app.setErrorHandler(errorHandler({ production: config.production }));
   // Asked of the runtime the assistant runs on. A route that acts on no assistant passes undefined, for the default runtime.
   const requireCapability: RequireCapability = async (key, botId) => {
@@ -248,7 +250,14 @@ export async function createApp(
     requireCapability,
     preferences: (userId) => visiblePreferences(store, userId),
   });
-  installBotRoutes(app, { runtime, store, roster, directory, requireCapability });
+  installBotRoutes(app, {
+    runtime,
+    store,
+    roster,
+    directory,
+    requireCapability,
+    canManageHousehold: canManageIntegrations,
+  });
   const streams = new Set<() => void>();
   const conversations = installConversationRoutes(app, {
     config,

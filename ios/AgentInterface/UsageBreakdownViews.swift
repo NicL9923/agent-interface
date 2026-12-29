@@ -80,7 +80,7 @@ struct BackgroundLimitRows: View {
       } else if let monthly = limit.monthlyTokens {
         LabeledContent("Monthly limit for background work", value: "\(monthly.formatted()) tokens")
       }
-      Text("Pauses routines, check-ins, the morning brief and learning once they use this many tokens in a month. Chats and Run now are never stopped. Used this month: \(limit.usedTokens.formatted()) tokens.")
+      Text("Pauses routines, check-ins, the morning brief and learning once they use this many tokens in a month. Chats and Run now stay available. Run now counts toward this limit and can pause scheduled work. Used this month: \(limit.usedTokens.formatted()) tokens.")
         .font(.footnote).foregroundStyle(Palette.muted)
     }
   }

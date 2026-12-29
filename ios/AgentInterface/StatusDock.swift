@@ -88,10 +88,14 @@ struct StatusDock: View {
     case .connection: connectionCard
     case .uncertainSend:
       // A normal send only spins the send button. This appears once the request ended without a receipt.
+      let pendingId = store.pending?.requestId
       VStack(alignment: .leading, spacing: 8) {
         Text("Checking whether your last message arrived…").font(.footnote)
-        Button(touch: "Retry this saved message") { Task { await store.send(reviewedUncertain: true) } }
-          .font(.footnote).disabled(store.sending || !store.supports(.idempotency) || !store.connected)
+        Button(touch: "Retry this saved message") {
+          guard let pendingId else { return }
+          Task { await store.retryPending(requestId: pendingId, botId: botId) }
+        }
+          .font(.footnote).disabled(pendingId == nil || store.sending || !store.supports(.idempotency) || !store.connected)
         // A send that never resolves would otherwise block this assistant on this device.
         Button(danger: "Discard and keep my text in the draft") {
           discardConfirm = true

@@ -3,8 +3,10 @@ import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { loadConfig } from "../src/server/config.js";
+import { createNativeComputerService } from "../src/server/harness/native-computer.js";
 import { MacBroker, type MacState } from "../src/server/mac-link.js";
 import { ComputerLeaseLock, createComputerMcpTools } from "../src/server/mcp/computer-tools.js";
+import { fakeDesktop } from "./helpers/fake-desktop.js";
 import { Conflict } from "../src/shared/errors.js";
 import {
   createMacMcpTools,
@@ -618,6 +620,62 @@ describe("shared computer MCP tools", () => {
     expect(await staleClick).toMatchObject(fail("control_changed"));
     expect((await tools.callTool(two, "computer_click", { x: 5, y: 6 })).isError).toBeUndefined();
     expect(clicks).toEqual([[two.botId, { x: 5, y: 6 }]]);
+  });
+
+  it("drops queued clicks on manual takeover even after control is released", async () => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const desktop = await fakeDesktop(async (method) => {
+      if (method === "Page.captureScreenshot") {
+        entered.resolve();
+        await release.promise;
+        return {
+          data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==",
+        };
+      }
+    });
+    const computer = createNativeComputerService(desktop.config, {
+      externalProcesses: desktop.external,
+    });
+    try {
+      const ctx = {
+        botId: "alpha",
+        ownerId: "one",
+        shared: false,
+        scheduled: false,
+        mayAct: true,
+        sessionKey: "alpha-chat",
+      };
+      const tools = createComputerMcpTools({
+        backend: computer.backend,
+        lock: new ComputerLeaseLock(),
+      });
+      const shot = tools.callTool(ctx, "computer_screenshot", {});
+      await entered.promise;
+      const staleClick = tools.callTool(ctx, "computer_click", { x: 22, y: 44 });
+      const actor = { viewerId: "viewer_test_manual_1", actorId: "one", actorName: "Alice" };
+      expect(await computer.computerRequest({ ...actor, action: "take" })).toMatchObject({
+        control: { kind: "human" },
+      });
+      expect(await computer.computerRequest({ ...actor, action: "release" })).toMatchObject({
+        control: { kind: "idle" },
+      });
+      release.resolve();
+      await shot;
+      expect(await staleClick).toMatchObject(fail("control_changed"));
+      expect(
+        desktop.browser.commands.filter((cmd) => cmd.method === "Input.dispatchMouseEvent"),
+      ).toEqual([]);
+      const freshClick = await tools.callTool(ctx, "computer_click", { x: 10, y: 20 });
+      expect(freshClick.isError).toBeUndefined();
+      expect(
+        desktop.browser.commands.filter((cmd) => cmd.method === "Input.dispatchMouseEvent").length,
+      ).toBeGreaterThan(0);
+    } finally {
+      release.resolve();
+      await computer.close();
+      await desktop.close();
+    }
   });
 
   it("does not show a handoff card for a reply that ended while it waited for the computer", async () => {

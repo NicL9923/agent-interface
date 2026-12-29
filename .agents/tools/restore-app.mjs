@@ -14,7 +14,7 @@ import { assertWildbotsDatabase, hasTable, removeIfPresent, vaultKey } from "./b
 import { decryptStream, readPrivateKey } from "./bundle-crypto.mjs";
 
 const usage =
-  "Usage: node .agents/tools/restore-app.mjs --key PRIVATE_KEY_FILE --into EMPTY_FOLDER BUNDLE";
+  "Usage: node .agents/tools/restore-app.mjs --key PRIVATE_KEY_FILE --into EMPTY_FOLDER [--strict-uploads] BUNDLE";
 
 async function extract(bundle, privateKey, target) {
   const tar = spawn(
@@ -142,7 +142,13 @@ async function checkUpload(database, workspace) {
         `None of the ${referenced.length} uploads the database refers to are in the restore.`,
       );
     const missing = referenced.length - present;
-    return `${present} linked upload(s) open${missing ? `; ${missing} linked upload(s) are missing` : ""}`;
+    return {
+      status: missing ? "incomplete" : "ok",
+      missing,
+      present,
+      referenced: referenced.length,
+      detail: `${present} linked upload(s) open${missing ? `; ${missing} linked upload(s) are missing` : ""}`,
+    };
   }
   const entries = await readdir(uploads, { recursive: true, withFileTypes: true }).catch(
     (error) => {
@@ -151,9 +157,22 @@ async function checkUpload(database, workspace) {
     },
   );
   const found = entries.find((entry) => entry.isFile());
-  if (!found) return "there are no uploads in this backup";
+  if (!found)
+    return {
+      status: "ok",
+      missing: 0,
+      present: 0,
+      referenced: 0,
+      detail: "there are no uploads in this backup",
+    };
   await readFile(join(found.parentPath, found.name));
-  return "one upload file opens (no chat links to one)";
+  return {
+    status: "ok",
+    missing: 0,
+    present: 1,
+    referenced: 0,
+    detail: "one upload file opens (no chat links to one)",
+  };
 }
 
 async function verify(target) {
@@ -165,6 +184,7 @@ async function verify(target) {
   const path = at(manifest.database);
   const env = parseEnv(await readFile(at(manifest.envFile), "utf8"));
   const results = [];
+  let uploadCheck;
   const database = new DatabaseSync(path, { readOnly: true });
   try {
     const rows = database.prepare("PRAGMA integrity_check").all();
@@ -178,15 +198,16 @@ async function verify(target) {
       `it holds ${count("users")} people, ${count("managed_bots")} assistants and ${count("transcript_messages")} chat messages`,
     );
     results.push(checkSecret(database, vaultKey(database, env).key));
-    results.push(await checkUpload(database, at(manifest.workspaceRoot)));
+    uploadCheck = await checkUpload(database, at(manifest.workspaceRoot));
+    results.push(uploadCheck.detail);
   } finally {
     database.close();
     for (const suffix of ["-shm", "-wal"]) await removeIfPresent(`${path}${suffix}`);
   }
-  return { manifest, results };
+  return { manifest, results, uploadCheck };
 }
 
-async function restore(bundle, keyFile, into) {
+async function restore(bundle, keyFile, into, { strictUploads = false } = {}) {
   const privateKey = readPrivateKey(await readFile(keyFile, "utf8"));
   const target = resolve(into);
   await mkdir(target, { recursive: true, mode: 0o700 });
@@ -201,24 +222,38 @@ async function restore(bundle, keyFile, into) {
       await rm(join(target, name), { recursive: true, force: true });
     throw error;
   }
-  const { manifest, results } = await verify(target);
-  console.log(`Restore verified in ${target} (backed up ${manifest.createdAt}).`);
+  const { manifest, results, uploadCheck } = await verify(target);
+  const incomplete = uploadCheck.status === "incomplete";
+  const heading = incomplete
+    ? `Restore incomplete in ${target} (backed up ${manifest.createdAt}): ${uploadCheck.missing} of ${uploadCheck.referenced} linked upload(s) missing.`
+    : `Restore verified in ${target} (backed up ${manifest.createdAt}).`;
+  console.log(heading);
   for (const result of results) console.log(`  - ${result}`);
   console.log(
     `Database: ${join(target, manifest.database)}\n` +
       `Settings: ${join(target, manifest.envFile)}\n` +
       `Workspace: ${join(target, manifest.workspaceRoot)}`,
   );
+  if (incomplete && strictUploads) {
+    console.error("Strict upload check failed; salvageable restored files were kept.");
+    process.exitCode = 2;
+  }
 }
 
 process.umask(0o077);
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { key: { type: "string" }, into: { type: "string" } },
+    options: {
+      key: { type: "string" },
+      into: { type: "string" },
+      "strict-uploads": { type: "boolean", default: false },
+    },
   });
   if (!values.key || !values.into || positionals.length !== 1) throw new Error(usage);
-  await restore(positionals[0], values.key, values.into);
+  await restore(positionals[0], values.key, values.into, {
+    strictUploads: values["strict-uploads"],
+  });
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

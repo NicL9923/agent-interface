@@ -80,6 +80,7 @@ export interface NativeRoutinesService {
   deleteRoutine: (id: string, botId: string) => Promise<void>;
   setRoutineEnabled: (botId: string, routineId: string, enabled: boolean) => Promise<void>;
   stopRoutineRun: (botId: string, routineId: string) => Promise<boolean>;
+  stopBotRuns: (botId: string) => Promise<void>;
   routineResults: (botId: string, routineId: string, sinceMs?: number) => Promise<RoutineResult[]>;
   searchRoutineRuns: (
     botIds: readonly string[],
@@ -244,9 +245,11 @@ export function createNativeRoutinesService({
   const scheduler = new NativeScheduler(store.nativeRoutines, {
     log,
     tickIntervalMs: 15_000,
+    canRun: (routine) => getBot(routine.botId) !== undefined,
     managedQuietHours: (routine) =>
       store.checkIns.isCheckIn(routine.botId, routine.id) ? { start: "22:00", end: "07:00" } : null,
     executeRun: async (routine, run, signal) => {
+      signal.throwIfAborted();
       const bot = requireBot(routine.botId);
       // Read before anything is awaited, so a save during the run cannot change it.
       const start = {
@@ -257,6 +260,8 @@ export function createNativeRoutinesService({
         if (!store.nativeRoutines.isRunRunning(id)) runRooms.delete(id);
       runRooms.set(run.id, start.rooms);
       const cwd = await cwdFor(bot);
+      signal.throwIfAborted();
+      requireBot(routine.botId);
       // Run now is a person asking, so only unattended runs stop at the monthly limit. Asked before
       // the script, which would otherwise act for a reply that never comes. A script on its own
       // uses no model.
@@ -452,10 +457,12 @@ export function createNativeRoutinesService({
         input.script === undefined
           ? (existing?.scriptCommand ?? null)
           : input.script?.trim() || null;
+      const prevMeta = existing ? store.nativeRoutines.getMeta(existing.id) : {};
+      const effectiveSkills = input.skills !== undefined ? input.skills : prevMeta.skills;
       assertValidRoutineBody({
         prompt,
         scriptCommand,
-        skills: input.skills,
+        skills: effectiveSkills,
         noAgent: input.noAgent,
       });
       const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -483,15 +490,18 @@ export function createNativeRoutinesService({
             rooms: roomIds,
             meta: {
               provider: input.provider ?? null,
-              skills: input.skills,
+              skills: effectiveSkills,
               contextFrom: input.contextFrom ?? null,
               scriptAuthorId: context?.scriptAuthorId,
             },
+            ...(context?.recipientIds !== undefined ? { recipientIds: context.recipientIds } : {}),
+            ...(context?.createReceipt ? { createReceipt: context.createReceipt } : {}),
           },
         );
+        if (context?.recipientIds !== undefined || context?.createReceipt)
+          context.onAtomicCommit?.();
         return toRoutine(created);
       }
-      const prevMeta = store.nativeRoutines.getMeta(id);
       const roomIds =
         input.roomIds !== undefined
           ? [...new Set(input.roomIds)]
@@ -526,12 +536,14 @@ export function createNativeRoutinesService({
           revokeReaders: context?.revokeReaders,
           meta: {
             provider: input.provider !== undefined ? input.provider : prevMeta.provider,
-            skills: input.skills !== undefined ? input.skills : prevMeta.skills,
+            skills: effectiveSkills,
             contextFrom: input.contextFrom !== undefined ? input.contextFrom : prevMeta.contextFrom,
             scriptAuthorId: context?.scriptAuthorId ?? prevMeta.scriptAuthorId,
           },
+          ...(context?.recipientIds !== undefined ? { recipientIds: context.recipientIds } : {}),
         },
       );
+      if (context?.recipientIds !== undefined) context.onAtomicCommit?.();
       return toRoutine(updated);
     },
 
@@ -553,6 +565,10 @@ export function createNativeRoutinesService({
     async stopRoutineRun(botId, routineId) {
       requireBot(botId);
       return scheduler.stopRun(routineId);
+    },
+
+    stopBotRuns(botId) {
+      return scheduler.stopBotRuns(botId);
     },
 
     async routineResults(botId, routineId, sinceMs) {

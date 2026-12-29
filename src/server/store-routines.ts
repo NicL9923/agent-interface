@@ -1,5 +1,66 @@
 import type { StoreDatabase } from "./store-database.js";
 
+export interface RoutineCreateReceiptRecord {
+  requestId: string;
+  creatorId: string;
+  botId: string;
+  routineId: string;
+  payloadHash: string;
+  createdAt: number;
+}
+
+/** Replaces a routine's recipient list inside the caller's active transaction. */
+export function writeRoutineRecipients(
+  database: StoreDatabase,
+  botId: string,
+  id: string,
+  users: readonly string[],
+) {
+  const unique = [...new Set(users)];
+  database.db
+    .prepare("DELETE FROM routine_profile_recipients WHERE bot_id=? AND routine_id=?")
+    .run(botId, id);
+  for (const user of unique)
+    database.db
+      .prepare("INSERT INTO routine_profile_recipients(bot_id,routine_id,user_id) VALUES(?,?,?)")
+      .run(botId, id, user);
+  database.db
+    .prepare("INSERT OR IGNORE INTO routine_recipient_sets(bot_id,routine_id) VALUES(?,?)")
+    .run(botId, id);
+}
+
+export function getRoutineCreateReceipt(
+  database: StoreDatabase,
+  requestId: string,
+): RoutineCreateReceiptRecord | undefined {
+  return database.db
+    .prepare(
+      `SELECT request_id AS requestId, creator_id AS creatorId, bot_id AS botId,
+              routine_id AS routineId, payload_hash AS payloadHash, created_at AS createdAt
+       FROM routine_create_receipts WHERE request_id=?`,
+    )
+    .get(requestId) as RoutineCreateReceiptRecord | undefined;
+}
+
+export function writeRoutineCreateReceipt(
+  database: StoreDatabase,
+  receipt: RoutineCreateReceiptRecord,
+) {
+  database.db
+    .prepare(
+      `INSERT INTO routine_create_receipts(request_id,creator_id,bot_id,routine_id,payload_hash,created_at)
+       VALUES(?,?,?,?,?,?)`,
+    )
+    .run(
+      receipt.requestId,
+      receipt.creatorId,
+      receipt.botId,
+      receipt.routineId,
+      receipt.payloadHash,
+      receipt.createdAt,
+    );
+}
+
 /** Who receives each routine's results, and the trial runs people started. */
 export class RoutineRepository {
   constructor(private readonly database: StoreDatabase) {}
@@ -9,20 +70,17 @@ export class RoutineRepository {
   // Recipients belong to one assistant's routine, so they are keyed by assistant and routine ID.
   // routine_recipients, keyed by routine ID alone, is the earlier record. The previous release still
   // reads it after a rollback, so it is kept and never written here; adoptLegacyRecipients moves it over.
-  routineRecipients(botId: string, id: string, users: string[]) {
+  routineRecipients(botId: string, id: string, users: readonly string[]) {
     this.database.transaction(() => {
-      this.db
-        .prepare("DELETE FROM routine_profile_recipients WHERE bot_id=? AND routine_id=?")
-        .run(botId, id);
-      for (const user of users)
-        this.db
-          .prepare(
-            "INSERT INTO routine_profile_recipients(bot_id,routine_id,user_id) VALUES(?,?,?)",
-          )
-          .run(botId, id, user);
-      this.db
-        .prepare("INSERT OR IGNORE INTO routine_recipient_sets(bot_id,routine_id) VALUES(?,?)")
-        .run(botId, id);
+      writeRoutineRecipients(this.database, botId, id, users);
+    });
+  }
+  createReceipt(requestId: string): RoutineCreateReceiptRecord | undefined {
+    return getRoutineCreateReceipt(this.database, requestId);
+  }
+  recordCreateReceipt(receipt: RoutineCreateReceiptRecord) {
+    this.database.transaction(() => {
+      writeRoutineCreateReceipt(this.database, receipt);
     });
   }
   getRoutineRecipients(botId: string, id: string): string[] {

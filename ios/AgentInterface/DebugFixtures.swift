@@ -325,6 +325,21 @@
         FixtureProtocol.preferences["notifications"] = ["timezone": "America/Chicago", "batchMinutes": 5, "quietStart": "22:00", "quietEnd": "07:00"]
       }
       await store.refreshBootstrap()
+      if let raw = environment["AGENT_INTERFACE_UI_SIGN_OUT_WORK"], let scope = store.scope {
+        let kinds = Set(raw.split(separator: ",").map(String.init))
+        if kinds.contains("primary") {
+          store.save(Draft(text: "Unsynced note", dirty: true), store.key(.draft, "ranch"))
+        }
+        if kinds.contains("secondary") {
+          let state = SecondaryChatDraftState(draft: "Window note", pending: nil, pendingDraftText: nil)
+          store.save(state, SecondaryChatModel.storageKey(scope: scope, botId: "kitchen"))
+        }
+        if kinds.contains("brain_dump") {
+          var dump = BrainDumpDraft()
+          dump.notes = "Unsynced brain dump"
+          store.brainDumpDrafts["ranch"] = dump
+        }
+      }
       if environment["AGENT_INTERFACE_UI_HOME"] != "1" { await store.select(store.selectedBotId) }
       store.startPolling()
       return true

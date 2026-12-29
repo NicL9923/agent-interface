@@ -347,45 +347,87 @@ struct HouseholdListsView: View {
   }
 }
 
-/// A checklist card's way onto a shared list. The card itself keeps working as before.
-struct SaveToListButton: View {
-  var items: [String]
-  @Environment(AppStore.self) private var store: AppStore?
-  @State private var lists: [HouseholdList] = []
-  @State private var choosing = false
-  @State private var busy = false
-  @State private var result: String?
-  @State private var error: String?
+/// A checklist row handed to a shared list with its stable card row identity so retries keep the
+/// same server item UUID even when earlier rows are checked, unchecked, inserted, or removed.
+struct ChecklistListItem: Equatable, Identifiable {
+  var id: String
+  var text: String
+}
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Button("Save to a list", systemImage: "list.bullet") { Task { await choose() } }
-        .buttonStyle(.bordered).disabled(busy || items.isEmpty).accessibilityIdentifier("saveToList")
-        .confirmationDialog("Save to a list everyone in your household sees", isPresented: $choosing, titleVisibility: .visible) {
-          ForEach(lists) { list in Button(list.name) { Task { await save(list) } } }
-        }
-      if let result { Text(result).font(.footnote).foregroundStyle(Palette.secondaryText) }
-      if let error { ErrorBanner(message: error) }
-    }
+/// Retains stable UUIDs per `(listId, rowId, text)` across failed or uncertain checklist saves,
+/// retiring them only after the server confirms the save.
+@MainActor @Observable final class SaveToListModel {
+  private struct PendingKey: Hashable {
+    var listId: String
+    var rowId: String
+    var text: String
   }
+  var lists: [HouseholdList] = []
+  var choosing = false
+  var busy = false
+  var result: String?
+  var error: String?
+  @ObservationIgnored private var pendingIds: [PendingKey: String] = [:]
 
-  private func choose() async {
-    guard let store else { return }
+  func choose(using store: AppStore) async {
     error = nil; result = nil
     let value: HouseholdListsResponse? = await store.run(
-      busy: $busy, error: $error, failure: { "Couldn't load your lists. \($0.localizedDescription)" }
+      busy: Binding(get: { self.busy }, set: { self.busy = $0 }),
+      error: Binding(get: { self.error }, set: { self.error = $0 }),
+      failure: { "Couldn't load your lists. \($0.localizedDescription)" }
     ) { try await $0.api.get("/lists") }
     guard let value else { return }
     lists = value.lists
     if lists.isEmpty { error = "There are no lists yet. Make one in Lists first." } else { choosing = true }
   }
 
-  private func save(_ list: HouseholdList) async {
-    guard let store else { return }
-    let body = AddListItemsBody(items: items.prefix(ListRules.itemsPerAdd).map { NewListItem(id: UUID().uuidString.lowercased(), text: $0) })
+  @discardableResult func save(items: [ChecklistListItem], to list: HouseholdList, using store: AppStore) async -> Bool {
+    let slice = Array(items.prefix(ListRules.itemsPerAdd))
+    guard !slice.isEmpty else { return false }
+    var sentKeys: [PendingKey] = []
+    let payload = slice.map { item -> NewListItem in
+      let key = PendingKey(listId: list.id, rowId: item.id, text: item.text)
+      sentKeys.append(key)
+      let id = pendingIds[key] ?? UUID().uuidString.lowercased()
+      pendingIds[key] = id
+      return NewListItem(id: id, text: item.text)
+    }
+    let body = AddListItemsBody(items: payload)
     let value: AddedListItems? = await store.run(
-      busy: $busy, error: $error, failure: { "Couldn't save to \(list.name). \($0.localizedDescription)" }
+      busy: Binding(get: { self.busy }, set: { self.busy = $0 }),
+      error: Binding(get: { self.error }, set: { self.error = $0 }),
+      failure: { "Couldn't save to \(list.name). \($0.localizedDescription)" }
     ) { try await $0.api.write(ListRules.path(list.id, "/items"), body) }
-    if let value { result = ListRules.saved(list.name, added: value.added, sent: body.items.count) }
+    guard let value else { return false }
+    for key in sentKeys { pendingIds.removeValue(forKey: key) }
+    result = ListRules.saved(list.name, added: value.added, sent: payload.count)
+    return true
+  }
+}
+
+/// A checklist card's way onto a shared list. The card itself keeps working as before.
+struct SaveToListButton: View {
+  var items: [ChecklistListItem]
+  @Environment(AppStore.self) private var store: AppStore?
+  @State private var model = SaveToListModel()
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Button("Save to a list", systemImage: "list.bullet") {
+        guard let store else { return }
+        Task { await model.choose(using: store) }
+      }
+        .buttonStyle(.bordered).disabled(model.busy || items.isEmpty).accessibilityIdentifier("saveToList")
+        .confirmationDialog("Save to a list everyone in your household sees", isPresented: $model.choosing, titleVisibility: .visible) {
+          ForEach(model.lists) { list in
+            Button(list.name) {
+              guard let store else { return }
+              Task { await model.save(items: items, to: list, using: store) }
+            }
+          }
+        }
+      if let result = model.result { Text(result).font(.footnote).foregroundStyle(Palette.secondaryText) }
+      if let error = model.error { ErrorBanner(message: error) }
+    }
   }
 }

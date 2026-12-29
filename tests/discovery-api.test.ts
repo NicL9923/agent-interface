@@ -653,3 +653,119 @@ it("searches routine previews in one query with bounded statements and matches f
     unavailableBots: ["bot-1"],
   });
 });
+
+it("paginates across gaps and the legacy history ceiling and saves the last reply by ID", async () => {
+  const s = await setup();
+  s.store.db.exec(
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<100101) INSERT INTO transcript_messages(bot_id,seq,message_id,role,text,updated_at,source_runtime) SELECT 'shared',2*x,'m'||x,'assistant','hello',1,'local' FROM c",
+  );
+  s.history.mockImplementation(
+    (input: { offset: number; messageId?: string; afterSeq?: number }) => ({
+      botId: "shared",
+      sessionId: "history",
+      ...s.store.transcripts.historyPage(
+        "shared",
+        input.offset,
+        100,
+        input.messageId,
+        input.afterSeq,
+      ),
+    }),
+  );
+  const get = (query: string) =>
+    s.app.inject({ url: "/api/bots/shared/history/history?" + query, headers: s.headers });
+  const first = (await get("offset=100000")).json();
+  expect(first).toMatchObject({ hasMore: true, nextAfterSeq: 200200 });
+  for (const offset of [99999, 100000, 100001, 100100])
+    expect((await get("offset=" + offset)).statusCode).toBe(200);
+  const last = (await get("afterSeq=" + first.nextAfterSeq)).json();
+  expect(last).toMatchObject({ offset: 100100, hasMore: false, messages: [{ id: "m100101" }] });
+  const saved = await s.app.inject({
+    url: "/api/saved",
+    method: "POST",
+    headers: s.headers,
+    payload: {
+      kind: "session",
+      botId: "shared",
+      sessionId: "history",
+      messageId: "m100101",
+      title: "Last",
+    },
+  });
+  expect(saved.json()).toMatchObject({ offset: 100100, messageId: "m100101" });
+  expect((await get("afterSeq=")).statusCode).toBe(400);
+  expect((await get("afterSeq=-1")).statusCode).toBe(400);
+  expect((await get("afterSeq=2&messageId=m1")).statusCode).toBe(400);
+});
+
+it("returns only this reader's visible bookmark IDs for one conversation", async () => {
+  const s = await setup();
+  const item = {
+    kind: "session" as const,
+    botId: "shared",
+    sessionId: "s",
+    messageId: "reply",
+    title: "Title",
+  };
+  const { id } = s.store.personalState.saveItem("one", item);
+  signIn(s.store, "https://discovery.example.test", "two", {
+    email: "two@example.test",
+    csrf: "csrf2",
+  });
+  s.store.personalState.saveItem("two", item);
+  s.store.personalState.saveItem("one", { ...item, sessionId: "another" });
+  s.store.personalState.saveItem("one", { ...item, messageId: undefined });
+  const read = (bot: string, session: string) =>
+    s.app.inject({ url: `/api/bots/${bot}/history/${session}/saved`, headers: s.headers });
+  expect((await read("shared", "s")).json()).toEqual([{ id, messageId: "reply" }]);
+  expect((await read("shared", "empty")).json()).toEqual([]);
+  expect((await read("private", "s")).statusCode).toBe(404);
+});
+
+it("finds managed chat bookmarks across provider session changes and excludes malformed or unrelated rows", async () => {
+  const s = await setup();
+  s.store.managedBots.upsertCredential({
+    id: "cred-1",
+    label: "Key",
+    kind: "api_key",
+    vendor: "openai",
+    envVar: "KEY",
+    allowedHarnesses: ["codex"],
+  });
+  s.store.managedBots.upsertManagedBot({
+    id: "shared",
+    name: "Sage",
+    description: "",
+    instructions: "",
+    harness: "codex",
+    model: "m",
+    provider: "openai",
+    reasoning: "",
+    speed: "",
+    ownerId: "",
+    ownerOsUser: "",
+    shared: true,
+    credentialId: "cred-1",
+    enabledTools: [],
+    enabledSkills: [],
+    enabledMcpServers: [],
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const entry = s.store.personalState.saveItem("one", {
+    kind: "session",
+    botId: "shared",
+    sessionId: "old-session",
+    messageId: "actual",
+    title: "Plan",
+  });
+  const seed = s.store.db.prepare("INSERT INTO saved_items VALUES(?,?,?,?)");
+  seed.run("bad", "one", "bad", "{");
+  seed.run("output", "one", "output", JSON.stringify({ ...entry, kind: "routine" }));
+  seed.run("number", "one", "number", JSON.stringify({ ...entry, messageId: 1 }));
+  const result = await s.app.inject({
+    url: "/api/bots/shared/history/new-session/saved",
+    headers: s.headers,
+  });
+  expect(result.json()).toEqual([{ id: entry.id, messageId: "actual" }]);
+});

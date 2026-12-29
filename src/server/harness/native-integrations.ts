@@ -1,4 +1,4 @@
-import { InvalidInput, NotFound } from "../../shared/errors.js";
+import { Conflict, InvalidInput, NotFound, assistantNotFoundMessage } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type {
   IntegrationCatalog,
@@ -24,6 +24,11 @@ import {
 } from "../store-secrets.js";
 import type { Store } from "../store.js";
 import type { HarnessMcpServerSpec } from "./driver.js";
+import {
+  MCP_PROTOCOL_VERSION,
+  findMcpRpcReply,
+  negotiateMcpProtocolVersion,
+} from "./mcp-protocol.js";
 import {
   createMcpOAuthManager,
   isOAuthTokenExpired,
@@ -152,6 +157,7 @@ async function defaultProbeMcp(
   outboundFetch: OutboundFetch,
 ): Promise<McpProbeResult> {
   try {
+    const origin = new URL(url).origin;
     const response = await outboundFetch(
       url,
       {
@@ -159,6 +165,7 @@ async function defaultProbeMcp(
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
@@ -166,7 +173,7 @@ async function defaultProbeMcp(
           id: 1,
           method: "initialize",
           params: {
-            protocolVersion: "2025-06-18",
+            protocolVersion: MCP_PROTOCOL_VERSION,
             capabilities: {},
             clientInfo: { name: "wildbots", version: "1.0.0" },
           },
@@ -185,11 +192,56 @@ async function defaultProbeMcp(
         httpStatus: response.status,
         detail: `MCP server rejected credentials (HTTP ${response.status}).`,
       };
-    if (response.ok || response.status === 405 || response.status === 400)
+    if (response.ok) {
+      const body = await response.text();
+      const contentType = response.headers.get("content-type") ?? "";
+      let reply;
+      try {
+        reply = findMcpRpcReply(body, contentType, 1);
+      } catch {
+        return {
+          status: "unavailable",
+          httpStatus: response.status,
+          detail: `Reachable at ${origin}, but it did not return a valid MCP initialize response.`,
+        };
+      }
+      if (!reply) {
+        return {
+          status: "unavailable",
+          httpStatus: response.status,
+          detail: `Reachable at ${origin}, but it did not return a valid MCP initialize response.`,
+        };
+      }
+      if (reply.error) {
+        return {
+          status: "unavailable",
+          httpStatus: response.status,
+          detail: `MCP server refused initialize at ${origin}.`,
+        };
+      }
+      try {
+        negotiateMcpProtocolVersion(reply.result);
+      } catch (error) {
+        return {
+          status: "unavailable",
+          httpStatus: response.status,
+          detail:
+            error instanceof Error
+              ? error.message
+              : `MCP server at ${origin} returned an unsupported protocol version.`,
+        };
+      }
       return {
         status: "connected",
         httpStatus: response.status,
-        detail: `Reachable at ${new URL(url).origin}.`,
+        detail: `Connected at ${origin}.`,
+      };
+    }
+    if (response.status === 405 || response.status === 400)
+      return {
+        status: "unavailable",
+        httpStatus: response.status,
+        detail: `Reachable at ${origin} (HTTP ${response.status}), but it did not complete MCP initialize.`,
       };
     return {
       status: "unavailable",
@@ -227,6 +279,8 @@ function scopeSummary(scope: SecretScope, botName: string): string {
 export function createNativeIntegrationsHandler({
   store,
   requireBot,
+  getBot,
+  botLifetime,
   env = process.env,
   fetchImpl,
   probeMcp,
@@ -237,6 +291,8 @@ export function createNativeIntegrationsHandler({
 }: {
   store: Store;
   requireBot: (id: string) => ManagedBotRecord;
+  getBot?: (id: string) => ManagedBotRecord | undefined;
+  botLifetime?: (id: string) => string | undefined;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   probeMcp?: (url: string, token: string | undefined) => Promise<McpProbeResult>;
@@ -313,6 +369,45 @@ export function createNativeIntegrationsHandler({
   };
   const keyVerifier = probeKey ?? (fetchImpl || autoProbe ? defaultProbeKey : undefined);
   const autoProbeMcpEnabled = Boolean(probeMcp || fetchImpl || autoProbe);
+  // Monotonic per-scope+name sequence for status-only writes so a slower catalog refresh cannot
+  // overwrite a newer explicit check while preserving `recordRevision` for token rotations.
+  const statusSequences = new Map<string, number>();
+  const statusKey = (scope: SecretScope, name: string) => `${scope.kind}:${scope.id}:${name}`;
+  const nextStatusSeq = (scope: SecretScope, name: string) => {
+    const key = statusKey(scope, name);
+    const next = (statusSequences.get(key) ?? 0) + 1;
+    statusSequences.set(key, next);
+    return next;
+  };
+  const isLatestStatusSeq = (scope: SecretScope, name: string, seq: number) =>
+    statusSequences.get(statusKey(scope, name)) === seq;
+
+  function liveBot(botId: string): ManagedBotRecord | undefined {
+    if (getBot) return getBot(botId);
+    try {
+      return requireBot(botId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  function currentBotLifetime(botId: string): string | undefined {
+    if (botLifetime) return botLifetime(botId);
+    const bot = liveBot(botId);
+    return bot ? `${bot.id}:${bot.createdAt}` : undefined;
+  }
+
+  function botMatchesLifetime(
+    botId: string,
+    expectedLifetime?: string,
+  ): ManagedBotRecord | undefined {
+    const bot = liveBot(botId);
+    if (!bot) return undefined;
+    if (expectedLifetime !== undefined && currentBotLifetime(botId) !== expectedLifetime) {
+      return undefined;
+    }
+    return bot;
+  }
 
   function botContext(bot: ManagedBotRecord): SecretBotContext {
     return {
@@ -392,34 +487,37 @@ export function createNativeIntegrationsHandler({
     return undefined;
   }
 
-  function enableMcpOnBot(bot: ManagedBotRecord, name: string) {
-    const fresh = store.managedBots.getManagedBot(bot.id) ?? bot;
-    if (fresh.enabledMcpServers.includes(name)) return;
+  function enableMcpOnBot(botId: string, name: string, expectedLifetime?: string): boolean {
+    const fresh = botMatchesLifetime(botId, expectedLifetime);
+    if (!fresh) return false;
+    if (fresh.enabledMcpServers.includes(name)) return true;
     store.managedBots.upsertManagedBot({
       ...fresh,
       enabledMcpServers: [...fresh.enabledMcpServers, name],
       updatedAt: Date.now(),
     });
+    return true;
   }
 
-  function disableMcpOnBot(bot: ManagedBotRecord, name: string) {
-    const fresh = store.managedBots.getManagedBot(bot.id) ?? bot;
-    if (!fresh.enabledMcpServers.includes(name)) return;
+  function disableMcpOnBot(botId: string, name: string): boolean {
+    const fresh = liveBot(botId);
+    if (!fresh) return false;
+    if (!fresh.enabledMcpServers.includes(name)) return true;
     store.managedBots.upsertManagedBot({
       ...fresh,
       enabledMcpServers: fresh.enabledMcpServers.filter((entry) => entry !== name),
       updatedAt: Date.now(),
     });
+    return true;
   }
 
   const oauthManager = createMcpOAuthManager({
     outboundFetch,
     runProbe,
     mcpStore,
-    onAuthorized: (botId, mcpName) => {
-      const bot = store.managedBots.getManagedBot(botId);
-      if (bot) enableMcpOnBot(bot, mcpName);
-    },
+    botLifetime: currentBotLifetime,
+    onAuthorized: (botId, mcpName, expectedLifetime) =>
+      enableMcpOnBot(botId, mcpName, expectedLifetime),
     now,
     nowMs,
   });
@@ -711,9 +809,10 @@ export function createNativeIntegrationsHandler({
               const current = mcpStore.getVersioned(scope, server.name);
               if (!current) return undefined;
               const expectedRevision = current.recordRevision!;
+              const statusSeq = nextStatusSeq(scope, current.name);
               const token = activeTokenFor(current);
               const probed = await runProbe(current.url, token).catch(() => undefined);
-              if (!probed) {
+              if (!probed || !isLatestStatusSeq(scope, current.name, statusSeq)) {
                 const latest = mcpStore.get(scope, current.name);
                 return latest ? toMcpConnection(bot, { server: latest, scope }) : undefined;
               }
@@ -784,20 +883,56 @@ export function createNativeIntegrationsHandler({
         const token = mcp.auth === "bearer" ? mcp.token?.trim() : undefined;
         if (mcp.auth === "bearer" && !token)
           throw new InvalidInput("Enter an access token for bearer authentication.");
+        const expectedLifetime = currentBotLifetime(bot.id);
+        if (expectedLifetime === undefined) {
+          throw new NotFound(assistantNotFoundMessage, "assistant_not_found");
+        }
+        const baseline = mcpStore.getVersioned(targetScope, name);
         const probe = await runProbe(url, token);
         const checkedAt = now();
-        oauthManager.cancelPendingFlowsFor(targetScope, name);
-        mcpStore.put(targetScope, {
-          name,
-          url,
-          auth: mcp.auth,
-          ...(token ? { token } : {}),
-          createdAt: checkedAt,
-          checkedAt,
-          lastStatus: probe.status,
-          lastDetail: probe.detail,
+        store.transaction(() => {
+          if (!botMatchesLifetime(bot.id, expectedLifetime)) {
+            throw new NotFound(assistantNotFoundMessage, "assistant_not_found");
+          }
+          const nextRecord: StoredMcpServer = {
+            name,
+            url,
+            auth: mcp.auth,
+            ...(token ? { token } : {}),
+            createdAt: baseline?.createdAt ?? checkedAt,
+            checkedAt,
+            lastStatus: probe.status,
+            lastDetail: probe.detail,
+          };
+          if (baseline) {
+            const cas = mcpStore.updateIfRevision(
+              targetScope,
+              name,
+              baseline.recordRevision!,
+              () => nextRecord,
+            );
+            if (!cas.ok) {
+              if (cas.reason === "missing") {
+                throw new NotFound("Custom MCP connection not found.");
+              }
+              throw new Conflict(
+                "This MCP connection changed while it was being checked. Try again.",
+              );
+            }
+          } else {
+            const created = mcpStore.createIfAbsent(targetScope, nextRecord);
+            if (!created.ok) {
+              throw new Conflict(
+                "This MCP connection was created while it was being checked. Try again.",
+              );
+            }
+          }
+          if (!enableMcpOnBot(bot.id, name, expectedLifetime)) {
+            throw new NotFound(assistantNotFoundMessage, "assistant_not_found");
+          }
+          nextStatusSeq(targetScope, name);
         });
-        enableMcpOnBot(bot, name);
+        oauthManager.cancelPendingFlowsFor(targetScope, name);
         return {
           kind: "connected",
           status: "approved",
@@ -842,6 +977,7 @@ export function createNativeIntegrationsHandler({
             if (!current) throw new NotFound("Custom MCP connection not found.");
           }
           let expectedRevision = current.recordRevision!;
+          let statusSeq = nextStatusSeq(entry.scope, name);
           const tokenToProbe = activeTokenFor(current);
           if (tokenToProbe && !isSafeCredentialUrl(current.url)) {
             throw new InvalidInput(
@@ -853,7 +989,10 @@ export function createNativeIntegrationsHandler({
           // (or expire) a token that was already rotated or replaced by another check.
           const postProbe = mcpStore.get(entry.scope, name);
           if (!postProbe) throw new NotFound("Custom MCP connection not found.");
-          if (postProbe.recordRevision !== expectedRevision) {
+          if (
+            postProbe.recordRevision !== expectedRevision ||
+            !isLatestStatusSeq(entry.scope, name, statusSeq)
+          ) {
             return toMcpConnection(bot, { server: postProbe, scope: entry.scope });
           }
           if (
@@ -870,7 +1009,13 @@ export function createNativeIntegrationsHandler({
               return toMcpConnection(bot, { server: current, scope: entry.scope });
             }
             expectedRevision = current.recordRevision!;
+            statusSeq = nextStatusSeq(entry.scope, name);
             probe = await runProbe(current.url, activeTokenFor(current));
+          }
+          if (!isLatestStatusSeq(entry.scope, name, statusSeq)) {
+            const latest = mcpStore.get(entry.scope, name);
+            if (!latest) throw new NotFound("Custom MCP connection not found.");
+            return toMcpConnection(bot, { server: latest, scope: entry.scope });
           }
           const nextStatus: IntegrationStatus =
             current.auth === "oauth" &&
@@ -969,18 +1114,45 @@ export function createNativeIntegrationsHandler({
               "Enter the access token again to use a different server address.",
             );
           }
+          const expectedLifetime = currentBotLifetime(bot.id);
+          if (expectedLifetime === undefined) {
+            throw new NotFound(assistantNotFoundMessage, "assistant_not_found");
+          }
+          const baseline = mcpStore.getVersioned(entry.scope, name);
+          if (!baseline) throw new NotFound("Custom MCP connection not found.");
           const probe = await runProbe(url, token);
           const checkedAt = now();
-          oauthManager.cancelPendingFlowsFor(entry.scope, name);
-          mcpStore.put(entry.scope, {
-            ...existing,
-            url,
-            ...(token ? { token, auth: "bearer" as const } : {}),
-            checkedAt,
-            lastStatus: probe.status,
-            lastDetail: probe.detail,
+          store.transaction(() => {
+            if (!botMatchesLifetime(bot.id, expectedLifetime)) {
+              throw new NotFound(assistantNotFoundMessage, "assistant_not_found");
+            }
+            const cas = mcpStore.updateIfRevision(
+              entry.scope,
+              name,
+              baseline.recordRevision!,
+              (latest) => ({
+                ...latest,
+                url,
+                ...(token ? { token, auth: "bearer" as const } : {}),
+                checkedAt,
+                lastStatus: probe.status,
+                lastDetail: probe.detail,
+              }),
+            );
+            if (!cas.ok) {
+              if (cas.reason === "missing") {
+                throw new NotFound("Custom MCP connection not found.");
+              }
+              throw new Conflict(
+                "This MCP connection changed while it was being checked. Try again.",
+              );
+            }
+            if (!enableMcpOnBot(bot.id, name, expectedLifetime)) {
+              throw new NotFound(assistantNotFoundMessage, "assistant_not_found");
+            }
+            nextStatusSeq(entry.scope, name);
           });
-          enableMcpOnBot(bot, name);
+          oauthManager.cancelPendingFlowsFor(entry.scope, name);
           return {
             kind: "connected",
             status: "approved",
@@ -1016,13 +1188,14 @@ export function createNativeIntegrationsHandler({
             entry?.scope ?? resolveWriteScope(bot, requestedScope, input.canManageHousehold);
           assertHouseholdWriteAllowed(targetScope, input.canManageHousehold);
           oauthManager.cancelPendingFlowsFor(targetScope, name);
+          nextStatusSeq(targetScope, name);
           mcpStore.remove(targetScope, name);
           if (targetScope.kind === "bot") {
-            disableMcpOnBot(bot, name);
+            disableMcpOnBot(bot.id, name);
           } else {
             for (const candidate of store.managedBots.listManagedBots()) {
               if (candidate.archivedAt != null || !botCanSeeScope(candidate, targetScope)) continue;
-              if (!findMcpForBot(candidate, name)) disableMcpOnBot(candidate, name);
+              if (!findMcpForBot(candidate, name)) disableMcpOnBot(candidate.id, name);
             }
           }
           return { ok: true };
@@ -1046,7 +1219,7 @@ export function createNativeIntegrationsHandler({
   }
 
   function mcpServersForBot(botId: string): HarnessMcpServerSpec[] {
-    const bot = store.managedBots.getManagedBot(botId);
+    const bot = liveBot(botId);
     if (!bot) return [];
     return mcpStore.listVisible(scopesForBot(bot)).flatMap(({ server }) => {
       const spec = toHarnessSpec(server);
@@ -1084,7 +1257,7 @@ export function createNativeIntegrationsHandler({
     );
     // Phase 2 (purely synchronous): re-read live storage and the bot's enabled list after all awaits
     // settle so neither a disconnected connection nor a shadowed broader-scope fallback can leak in.
-    const freshBot = store.managedBots.getManagedBot(botId);
+    const freshBot = liveBot(botId);
     if (!freshBot) return [];
     const freshEnabled = new Set(freshBot.enabledMcpServers);
     const freshEntries = mcpStore
@@ -1132,7 +1305,7 @@ export function createNativeIntegrationsHandler({
   }
 
   function envForBot(botId: string): Record<string, string> {
-    const bot = store.managedBots.getManagedBot(botId);
+    const bot = liveBot(botId);
     if (!bot) return {};
     const result: Record<string, string> = {};
     for (const spec of KEY_CONNECTORS) {

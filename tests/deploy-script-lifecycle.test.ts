@@ -134,6 +134,34 @@ new DatabaseSync(${JSON.stringify(database)}).exec("DELETE FROM native_routine_r
     expect(fx.restartCount()).toBe(1);
   });
 
+  it("rechecks after the pre-deploy backup and aborts without swapping if work started during it", () => {
+    mkdirSync(join(fx.repo, ".agents", "tools"), { recursive: true });
+    writeFileSync(
+      join(fx.repo, ".agents", "tools", "backup-app.mjs"),
+      `import { DatabaseSync } from "node:sqlite";
+const [dbPath] = process.argv.slice(2);
+new DatabaseSync(dbPath).exec("UPDATE bot_queue SET status = 'running' WHERE status = 'queued'");
+`,
+      "utf8",
+    );
+    execFileSync("git", ["add", "."], { cwd: fx.repo });
+    execFileSync("git", ["commit", "-q", "-m", "fake backup"], { cwd: fx.repo });
+    execFileSync("git", ["push", "-q", "origin", "main"], { cwd: fx.repo });
+
+    const env = fx.installFakes('{"ok":true}');
+    fx.runningWork(0);
+    const args = fx.deployArgs().filter((arg) => arg !== "--skip-backup");
+    const result = spawnSync(process.execPath, [...args, "--wait-for-replies", "1"], {
+      env,
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("nothing was changed");
+    expect(realpathSync(join(fx.remoteRoot, "current"))).toBe(realpathSync(fx.prevRelease));
+    const calls = existsSync(fx.logFile) ? readFileSync(fx.logFile, "utf8") : "";
+    expect(calls).not.toContain("restart");
+  });
+
   it("changes nothing when replies outlast the wait", () => {
     const env = fx.installFakes('{"ok":true}');
     fx.runningWork(1);

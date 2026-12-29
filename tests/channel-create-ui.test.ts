@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import type { Root } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import { api, write } from "../src/client-api";
+import type { SheetClose } from "../src/app/close-request";
 import { ChannelCreateDialog } from "../src/components/ChannelCreateDialog";
 import type { Bot } from "../src/shared/types";
 import { click, mountRoot, stubImmediateFrames, typeInto } from "./ui-harness";
@@ -89,4 +90,77 @@ it("reuses the same requestId when retrying a failed channel create and replaces
   expect(editedId).toMatch(/^[0-9a-f-]{36}$/);
   expect(editedId).not.toBe(firstId);
   expect(onCreated).toHaveBeenCalledWith("budget");
+});
+
+it("WEB-23: disables Create for hash-only names and submits a normalized topic", async () => {
+  vi.mocked(write).mockResolvedValue({
+    channel: { botId: "travel", name: "#Travel" },
+    bot: { id: "travel", name: "#Travel" },
+  });
+  const onCreated = vi.fn();
+  await render(createElement(ChannelCreateDialog, { main: mainBot, onClose: vi.fn(), onCreated }));
+  const input = container.querySelector("input")!;
+  const submit = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  await typeInto(input, "###");
+  expect(submit.disabled).toBe(true);
+  await act(async () => input.form!.requestSubmit());
+  expect(write).not.toHaveBeenCalled();
+
+  await typeInto(input, "  ## Travel  ");
+  expect(submit.disabled).toBe(false);
+  await click("Create channel");
+  expect(write).toHaveBeenCalledWith("/channels", expect.objectContaining({ topic: "Travel" }));
+  expect(onCreated).toHaveBeenCalledWith("travel");
+});
+
+it("WEB-09d: disables inputs while creating so typing cannot change before onCreated closes", async () => {
+  let resolveCreate!: (value: unknown) => void;
+  vi.mocked(write).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveCreate = resolve;
+      }),
+  );
+  const onCreated = vi.fn();
+  await render(createElement(ChannelCreateDialog, { main: mainBot, onClose: vi.fn(), onCreated }));
+  const input = container.querySelector("input")!;
+  const textarea = container.querySelector("textarea")!;
+  await typeInto(input, "Finances");
+  await click("Create channel");
+  expect(input.disabled).toBe(true);
+  expect(textarea.disabled).toBe(true);
+  await act(async () =>
+    resolveCreate({
+      channel: { botId: "finances", name: "#Finances" },
+      bot: { id: "finances", name: "#Finances" },
+    }),
+  );
+  expect(onCreated).toHaveBeenCalledWith("finances");
+});
+
+it("WEB-11: asks before discarding unsaved channel fields on close request (phone Back)", async () => {
+  const onClose = vi.fn();
+  const onStay = vi.fn();
+  const closer = { current: null as SheetClose | null };
+  await render(
+    createElement(ChannelCreateDialog, {
+      main: mainBot,
+      closer,
+      onClose,
+      onCreated: vi.fn(),
+    }),
+  );
+  await typeInto(container.querySelector("input")!, "House project");
+  expect(closer.current).not.toBeNull();
+  await act(async () => closer.current!.close(onStay));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("Discard your unsaved changes?");
+
+  await click("Keep editing");
+  expect(onStay).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();
+
+  await act(async () => closer.current!.close(onStay));
+  await click("Discard changes");
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

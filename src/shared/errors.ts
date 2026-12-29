@@ -30,6 +30,8 @@ export type ErrorCode =
   | "private_recipients"
   | "reauthentication_required"
   | "routine_ambiguous"
+  | "routine_request_conflict"
+  | "routine_request_deleted"
   | "group_roster_changed"
   | "group_sharing_required"
   | "routine_rooms"
@@ -46,6 +48,7 @@ export type ErrorCode =
   // Another member holds the shared computer; taking it from them is a separate choice.
   | "computer_control_held"
   | "queue_item_not_found"
+  | "queue_item_conflict"
   // A tool call the conversation no longer holds, or never did.
   | "tool_call_not_found"
   | "queue_item_not_queued"

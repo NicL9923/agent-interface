@@ -3,12 +3,20 @@ import type { GroupEvent, GroupMember } from "../shared/collaboration";
 import { scheduledPost } from "../shared/group-activity";
 import { Avatar } from "./Avatar";
 
-export type PendingMessage = { requestId: string; threadId: string; text: string };
+export type PendingMessage = {
+  requestId: string;
+  threadId: string;
+  text: string;
+  draftRev?: string;
+  replyToId?: string;
+};
 export type TranscriptEntry = { event: GroupEvent; previous?: GroupEvent };
 export type GroupComposerHandle = {
   focus: () => void;
   quote: (text: string) => void;
-  clearDraft: () => void;
+  clearDraft: (submittedRev?: string, submittedText?: string) => boolean;
+  syncTarget: (target: { threadId?: string; replyToId?: string }) => void;
+  currentDraft: () => { text: string; rev: string };
 };
 
 export function saved<T>(key: string): T | null {

@@ -284,14 +284,14 @@ import UIKit
         let sends = { server.requestCount("/api/bots/bot/messages") }
         value.pending = PendingSubmission(requestId: "request", botId: "bot", text: "Send this", attachments: [], reviewedInterruption: false)
         server.failConversation(); await value.refreshConversation()
-        await value.send(reviewedUncertain: true)
+        await value.retryPending(requestId: "request", botId: "bot")
         XCTAssertEqual(sends(), 0, "Not while the chat's read fails")
         server.failConversation(false); await value.refreshConversation()
         value.deviceOffline = true
-        await value.send(reviewedUncertain: true)
+        await value.retryPending(requestId: "request", botId: "bot")
         XCTAssertEqual(sends(), 0, "Not while the device is offline")
         value.deviceOffline = false
-        await value.send(reviewedUncertain: true)
+        await value.retryPending(requestId: "request", botId: "bot")
         XCTAssertEqual(sends(), 1, "Sent once both are back")
     }
 

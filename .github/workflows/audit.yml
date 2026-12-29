@@ -24,10 +24,16 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
         with:
           install: "false"
-      # Exits non-zero for any advisory; the next step decides what fails.
+      # Exits non-zero for any advisory; the report step merges both scopes and decides what fails.
       - name: Audit production pnpm dependencies
-        run: pnpm audit --prod --json > "$RUNNER_TEMP/audit.json" || true
-      - name: Update the issue and fail on high severity
+        run: pnpm audit --prod --json > "$RUNNER_TEMP/audit-prod.json" || true
+      - name: Audit build and development pnpm dependencies
+        run: pnpm audit --dev --json > "$RUNNER_TEMP/audit-dev.json" || true
+      - name: Update the issue and fail on high production severity
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/audit-report.mjs "$RUNNER_TEMP/audit.json"
+        run: node scripts/audit-report.mjs "$RUNNER_TEMP/audit-prod.json" --dev "$RUNNER_TEMP/audit-dev.json"
+      - name: Compare runtime, browser image and workflow pins with upstream
+        if: always()
+        continue-on-error: true
+        run: node scripts/check-tool-pins.mjs

@@ -64,18 +64,32 @@ struct SecondaryChatDraftState: Codable, Equatable {
   private(set) var pendingDraftText: String?
   var loading = false
   var sending = false
-  var error: String?
+  /// Send/receipt feedback kept separate from `loadError` so a successful poll never clears a refusal reason.
+  var sendError: String?
+  /// Latest conversation refresh failure.
+  var loadError: String?
+  /// Combined display error for callers that check whether either channel has a message.
+  var error: String? { sendError ?? loadError }
+  /// Whether the user has reviewed the last actions of an interrupted turn in this window.
+  var interruptionReviewed = false
   /// Whether this window's latest conversation load failed, independent of the main window's selected bot.
   private(set) var readFailed = false
   /// Weak reference to the household store so `connected` reflects live `householdReachable` changes.
   @ObservationIgnored weak var store: AppStore?
   /// Per-window connection health combining the household's reachability with this window's latest load result.
   var connected: Bool { (store?.householdReachable ?? false) && !readFailed }
+  var activity: ActivityState { !connected ? .disconnected : (conversation?.activity.state ?? .idle) }
+  var sendAwaitsReview: Bool { activity == .interrupted && !interruptionReviewed }
+  var canSend: Bool {
+    !sending && pending == nil && connected && !sendAwaitsReview
+      && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
   /// The window's own haptics for its sends: the main window's store haptics would buzz for both.
   private(set) var haptic: HapticEvent?
   @ObservationIgnored private var hapticCount = 0
   /// The ETag of the conversation shown, so an unchanged poll is neither decoded nor redrawn.
   @ObservationIgnored private var applied: String?
+  @ObservationIgnored private var loadGeneration = 0
   @ObservationIgnored var defaults: UserDefaults = .standard
   @ObservationIgnored var draftSaveDelay: Duration = .milliseconds(200)
   @ObservationIgnored var now: () -> ContinuousClock.Instant = { .now }
@@ -207,11 +221,14 @@ struct SecondaryChatDraftState: Codable, Equatable {
     pendingDraftText = nil
     restoringState = false
     persistedScope = nil
-    error = nil
+    sendError = nil
+    loadError = nil
+    interruptionReviewed = false
     readFailed = false
     sending = false
     loading = false
     applied = nil
+    loadGeneration += 1
     streamHeardAt = nil
     streamPingInterval = SSESupport.legacyPingInterval
     lastLoadedAt = nil
@@ -220,29 +237,35 @@ struct SecondaryChatDraftState: Codable, Equatable {
   func load(using store: AppStore) async {
     self.store = store
     restoreStateIfNeeded(for: store)
+    loadGeneration += 1
+    let gen = loadGeneration
     guard let api = store.api, store.scope != nil, !store.sessionExpired else {
       conversation = nil
+      loading = false
       return
     }
     let scope = store.scope
     let startedToken = api.token
     loading = conversation == nil
-    defer { loading = false }
+    defer { if gen == loadGeneration { loading = false } }
     do {
       let since = conversation == nil ? nil : applied
       let response: (value: Conversation?, etag: String?) = try await api.changed(ConversationQuery.openingPath(botId: botId), since: since)
-      guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
+      guard gen == loadGeneration, store.scope == scope, store.api === api, !store.sessionExpired else { return }
       // A 304 or an identical copy leaves the shown conversation alone, so the poll redraws nothing.
-      if let fetched = response.value, fetched != conversation { conversation = fetched }
+      if let fetched = response.value, fetched != conversation {
+        conversation = fetched
+        if fetched.activity.state != .interrupted { interruptionReviewed = false }
+      }
       applied = response.etag
       lastLoadedAt = now()
       if readFailed { readFailed = false }
-      if error != nil { error = nil }
+      if loadError != nil { loadError = nil }
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
-      guard store.scope == scope, !(error is CancellationError) else { return }
+      guard gen == loadGeneration, store.scope == scope, !(error is CancellationError) else { return }
       if !readFailed { readFailed = true }
-      self.error = error.localizedDescription
+      loadError = error.localizedDescription
     }
   }
 
@@ -258,7 +281,7 @@ struct SecondaryChatDraftState: Codable, Equatable {
       defer { self.refreshing = false }
       repeat {
         self.refreshAgain = false
-        await self.reconcilePending(using: store)
+        _ = await self.reconcilePending(using: store, reloadIfSettled: false)
         await self.load(using: store)
         try? await self.sleep(Self.noticeSpacing)
       } while self.refreshAgain && !Task.isCancelled
@@ -286,7 +309,7 @@ struct SecondaryChatDraftState: Codable, Equatable {
   func runLoop(using store: AppStore, active: @escaping @MainActor () -> Bool) async {
     attach(store)
     guard active() else { return }
-    await reconcilePending(using: store)
+    await reconcilePending(using: store, reloadIfSettled: false)
     await load(using: store)
     let streamTask = Task { [weak self] in
       await self?.watchStream(using: store, active: active)
@@ -303,7 +326,7 @@ struct SecondaryChatDraftState: Codable, Equatable {
       if pending == nil, streamingChanges, let last = lastLoadedAt, now() - last < AppStore.streamFallbackInterval {
         continue
       }
-      await reconcilePending(using: store)
+      await reconcilePending(using: store, reloadIfSettled: false)
       await load(using: store)
     }
   }
@@ -387,7 +410,7 @@ struct SecondaryChatDraftState: Codable, Equatable {
   func send(using store: AppStore, retryRequestId: String? = nil) async {
     self.store = store
     restoreStateIfNeeded(for: store)
-    guard !sending, let api = store.api, store.householdReachable, !store.sessionExpired else { return }
+    guard !sending, let api = store.api, connected, !store.sessionExpired else { return }
     let scope = store.scope
     let startedToken = api.token
     let submission: PendingSubmission
@@ -399,9 +422,8 @@ struct SecondaryChatDraftState: Codable, Equatable {
       submittedText = pendingDraftText ?? existing.text
       pending = existing
     } else {
-      guard pending == nil else { return }
+      guard canSend else { return }
       let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty else { return }
       submittedText = draft
       pendingDraftText = draft
       submission = PendingSubmission(
@@ -409,26 +431,31 @@ struct SecondaryChatDraftState: Codable, Equatable {
         botId: botId,
         text: trimmed,
         attachments: [],
-        reviewedInterruption: false,
+        reviewedInterruption: interruptionReviewed,
         draftBaseRevision: 0
       )
       pending = submission
     }
     flushDraftSave()
     sending = true
-    error = nil
+    sendError = nil
     defer { sending = false }
     do {
       let receipt: Receipt = try await api.write("/bots/\(APIClient.component(botId))/messages", submission)
       guard store.scope == scope, store.api === api else { return }
       applyReceipt(receipt, submittedText: submittedText)
       // A stop phrase is accepted without a turn; only a refusal is a failure.
-      if receipt.admitted { buzz(.sent) } else if !["accepted", "uncertain"].contains(receipt.status) { buzz(.failed) }
+      if receipt.admitted {
+        interruptionReviewed = false
+        buzz(.sent)
+      } else if !["accepted", "uncertain"].contains(receipt.status) {
+        buzz(.failed)
+      }
       await load(using: store)
     } catch {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
       guard store.scope == scope, store.api === api else { return }
-      if let failure = error as? APIError, (400..<500).contains(failure.status) {
+      if SubmissionWriteOutcome.isDefinitiveRefusal(error), let failure = error as? APIError {
         let originalDraft = pendingDraftText ?? submission.text
         restoringState = true
         pending = nil
@@ -436,31 +463,35 @@ struct SecondaryChatDraftState: Codable, Equatable {
         if draft.isEmpty { draft = originalDraft }
         restoringState = false
         flushDraftSave()
-        self.error = failure.message
+        sendError = failure.message
         buzz(.failed)
       } else {
         // Keep `pending` with its original `requestId` so Retry / status check never delivers twice.
         flushDraftSave()
         wakeLoop()
-        self.error = "Checking whether the assistant accepted this message. The original request ID is preserved."
+        sendError = "Checking whether the assistant accepted this message. The original request ID is preserved."
       }
     }
   }
 
   /// Checks the server receipt for an uncertain submission without resending.
-  func reconcilePending(using store: AppStore) async {
+  /// Returns `true` when the pending submission settled.
+  @discardableResult func reconcilePending(using store: AppStore, reloadIfSettled: Bool = true) async -> Bool {
     self.store = store
     restoreStateIfNeeded(for: store)
-    guard !sending, let existing = pending, let api = store.api, !store.sessionExpired else { return }
+    guard !sending, let existing = pending, let api = store.api, !store.sessionExpired else { return false }
     let scope = store.scope
     let originalDraft = pendingDraftText ?? existing.text
     do {
       let receipt: Receipt = try await api.get("/submissions/\(APIClient.component(existing.requestId))")
-      guard store.scope == scope, store.api === api, pending?.requestId == existing.requestId else { return }
+      guard store.scope == scope, store.api === api, pending?.requestId == existing.requestId else { return false }
       applyReceipt(receipt, submittedText: originalDraft)
-      if pending == nil { await load(using: store) }
+      let settled = pending == nil
+      if settled && reloadIfSettled { await load(using: store) }
+      return settled
     } catch {
       // Leave `pending` intact so the next poll or explicit Retry keeps the original requestId.
+      return false
     }
   }
 
@@ -469,7 +500,7 @@ struct SecondaryChatDraftState: Codable, Equatable {
       // Non-terminal: keep `pending` with its original `requestId` until confirmed or explicitly retried.
       flushDraftSave()
       wakeLoop()
-      error = receipt.message ?? "Checking whether the assistant accepted this message. The original request ID is preserved."
+      sendError = receipt.message ?? "Checking whether the assistant accepted this message. The original request ID is preserved."
       return
     }
     let originalDraft = pendingDraftText ?? submittedText
@@ -478,9 +509,12 @@ struct SecondaryChatDraftState: Codable, Equatable {
     pendingDraftText = nil
     if receipt.admitted {
       if draft == originalDraft { draft = "" }
-      error = nil
+      sendError = nil
     } else {
-      if let msg = receipt.message { error = msg }
+      let fallback = receipt.status == "interrupted"
+        ? "This submission was interrupted. Review its last actions before trying again."
+        : "The assistant did not accept this message."
+      sendError = receipt.message.flatMap { $0.isEmpty ? nil : $0 } ?? fallback
       if draft.isEmpty { draft = originalDraft }
     }
     restoringState = false
@@ -502,7 +536,7 @@ struct SecondaryChatDraftState: Codable, Equatable {
     if let text = pendingDraftText ?? pending?.text, draft.isEmpty { draft = text }
     pending = nil
     pendingDraftText = nil
-    error = nil
+    sendError = nil
     restoringState = false
     // The text went back to the draft box, so it is saved as a draft.
     flushDraftSave()
@@ -548,9 +582,31 @@ struct SecondaryConversationWindow: View {
     NavigationStack {
       if let bot, store.bootstrap != nil, !store.sessionExpired {
         VStack(spacing: 0) {
-          if let error = model.error {
-            ErrorBanner(message: error, dismiss: { model.error = nil })
+          if let sendError = model.sendError {
+            ErrorBanner(message: sendError, dismiss: { model.sendError = nil })
               .padding(.horizontal).padding(.top, 8)
+              .accessibilityIdentifier("secondarySendError")
+          }
+          if let loadError = model.loadError {
+            HStack(spacing: 8) {
+              ErrorBanner(message: loadError, dismiss: { model.loadError = nil })
+              Button("Refresh") { Task { await model.load(using: store) } }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("secondaryRefreshRetry")
+            }
+            .padding(.horizontal).padding(.top, 8)
+            .accessibilityIdentifier("secondaryLoadError")
+          }
+          if model.activity == .interrupted {
+            Toggle("I've reviewed the task's last actions.", isOn: $model.interruptionReviewed)
+              .toggleStyle(CheckboxStyle())
+              .font(.subheadline)
+              .padding(10)
+              .background(Palette.raised(scheme), in: RoundedRectangle(cornerRadius: 10))
+              .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line, lineWidth: 1))
+              .padding(.horizontal).padding(.top, 8)
+              .accessibilityIdentifier("secondaryInterruptionReview")
           }
           if let pending = model.pending, !model.sending {
             HStack(spacing: 10) {
@@ -591,8 +647,14 @@ struct SecondaryConversationWindow: View {
         .sheet(item: $previewFile, onDismiss: { previewFile = nil }) { file in
           FilePreview(file: file).ignoresSafeArea()
         }
-        .onAppear { model.attach(store) }
-        .onDisappear { model.flushDraftSave() }
+        .onAppear {
+          model.attach(store)
+          configureFileOpenRelay()
+        }
+        .onDisappear {
+          model.flushDraftSave()
+          fileOpenRelay.box.open = nil
+        }
         .task(id: SecondaryChatModel.pollKey(
           scope: store.scope,
           botId: botId,
@@ -626,10 +688,20 @@ struct SecondaryConversationWindow: View {
     }
   }
 
-  private func conversationScroll(bot: Bot, proxy: ScrollViewProxy) -> some View {
-    // Refilled in place each render: the relay's closure identity never changes, so FileAttachmentView isn't invalidated.
+  private func configureFileOpenRelay() {
+    // Capture only file-opening dependencies so the relay never retains this window or itself.
     let relay = fileOpenRelay.box
-    relay.open = { file, sourceId in openLocalFile(file, sourceId: sourceId) }
+    let store = store
+    let model = model
+    let previewBinding = $previewFile
+    relay.open = { [weak model] file, sourceId in
+      guard let model else { return }
+      Self.openLocalFile(file, sourceId: sourceId, store: store, model: model) { previewBinding.wrappedValue = $0 }
+    }
+  }
+
+  private func conversationScroll(bot: Bot, proxy: ScrollViewProxy) -> some View {
+    configureFileOpenRelay()
     return ScrollView {
       LazyVStack(alignment: .leading, spacing: 14) {
         if model.loading && model.conversation == nil {
@@ -664,7 +736,14 @@ struct SecondaryConversationWindow: View {
 
   @ViewBuilder private func pendingActions(bot: Bot) -> some View {
     ForEach(model.conversation?.attention ?? []) { request in
-      AttentionView(request: request, botId: bot.id)
+      AttentionView(
+        request: request,
+        botId: bot.id,
+        isConnected: model.connected,
+        refresh: { await model.load(using: store) },
+        reportError: { model.sendError = $0.localizedDescription },
+        clearError: { model.sendError = nil }
+      )
     }
     ForEach(model.conversation?.confirmations ?? []) { confirmation in
       ActionConfirmationCardView(
@@ -696,9 +775,15 @@ struct SecondaryConversationWindow: View {
     .id(message.id)
   }
 
-  private func openLocalFile(_ file: FileRef, sourceId: String) {
+  private static func openLocalFile(
+    _ file: FileRef,
+    sourceId: String,
+    store: AppStore,
+    model: SecondaryChatModel,
+    setPreview: @escaping @MainActor (PreviewFile) -> Void
+  ) {
     guard let api = store.api, let scope = store.scope, !store.sessionExpired else { return }
-    Task {
+    Task { [weak model] in
       do {
         let data = try await api.file("/api/files/\(APIClient.component(file.id))")
         guard store.scope == scope, store.api === api, !store.sessionExpired else { return }
@@ -708,9 +793,9 @@ struct SecondaryConversationWindow: View {
           try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
           return
         }
-        previewFile = PreviewFile(url: url, sourceId: sourceId)
+        setPreview(PreviewFile(url: url, sourceId: sourceId))
       } catch {
-        if store.scope == scope { model.error = error.localizedDescription }
+        if store.scope == scope { model?.loadError = error.localizedDescription }
       }
     }
   }
@@ -722,8 +807,7 @@ struct SecondaryConversationWindow: View {
         .padding(.horizontal, 12).padding(.vertical, 10)
         .disabled(model.sending || model.pending != nil)
         .onSubmit { Task { await model.send(using: store) } }
-      let canSend = !model.sending && model.pending == nil && store.householdReachable
-        && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let canSend = model.canSend
       Button { Task { await model.send(using: store) } } label: {
         Group {
           if model.sending { ProgressView().tint(Palette.muted) }

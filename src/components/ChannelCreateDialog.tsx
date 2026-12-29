@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { request } from "../client-api";
-import { useAction } from "../app/use-action";
+import { stayAlso, useCloseRequest, type SheetClose } from "../app/close-request";
+import { useAction, useEditRevision } from "../app/use-action";
 import { CHANNEL_DESCRIPTION_MAX, CHANNEL_TOPIC_MAX } from "../shared/channels";
 import type { Bot } from "../shared/types";
 import { Icon } from "./Icon";
@@ -10,12 +11,16 @@ import { FormMessage } from "./ui/form-message";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 
+const normalizeTopic = (value: string) => value.trim().replace(/^#+/, "").trim();
+
 export function ChannelCreateDialog({
   main,
+  closer,
   onClose,
   onCreated,
 }: {
   main: Bot;
+  closer?: RefObject<SheetClose | null>;
   onClose: () => void;
   onCreated: (botId: string) => void;
 }) {
@@ -24,15 +29,33 @@ export function ChannelCreateDialog({
   const [topic, setTopic] = useState("");
   const [description, setDescription] = useState("");
   const create = useAction();
+  const edits = useEditRevision();
   const { busy, error } = create;
   const pendingRequest = useRef<{ key: string; requestId: string } | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const keepEditing = useRef<HTMLButtonElement>(null);
+  const stay = useRef<(() => void) | null>(null);
+  const cleanedTopic = normalizeTopic(topic);
   const unsaved = topic.trim() !== "" || description.trim() !== "";
   const showingConfirmDiscard = confirmDiscard && unsaved;
+  useCloseRequest(closer, (onStay) => {
+    if (busy) {
+      onStay();
+      return;
+    }
+    if (!unsaved) return onClose();
+    stay.current = stayAlso(stay.current, onStay);
+    setConfirmDiscard(true);
+  });
   useEffect(() => {
-    if (showingConfirmDiscard) keepEditing.current?.focus();
+    if (showingConfirmDiscard) {
+      keepEditing.current?.focus();
+      return;
+    }
+    const kept = stay.current;
+    stay.current = null;
+    kept?.();
   }, [showingConfirmDiscard]);
   const requestClose = () => {
     if (busy) return;
@@ -42,9 +65,10 @@ export function ChannelCreateDialog({
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    const cleaned = topic.trim().replace(/^#+/, "").trim();
+    const cleaned = cleanedTopic;
     const trimmedDescription = description.trim();
     if (!cleaned || busy) return;
+    const submittedRev = edits.capture();
     const key = JSON.stringify([cleaned, trimmedDescription]);
     if (pendingRequest.current?.key !== key) {
       pendingRequest.current = { key, requestId: crypto.randomUUID() };
@@ -62,7 +86,7 @@ export function ChannelCreateDialog({
       {
         onSuccess: (result) => {
           pendingRequest.current = null;
-          onCreated(result.bot.id);
+          if (edits.isCurrent(submittedRev)) onCreated(result.bot.id);
         },
         onError: (err) => (err instanceof Error ? err.message : "Could not create topic channel."),
       },
@@ -125,8 +149,12 @@ export function ChannelCreateDialog({
             id={topicId}
             maxLength={CHANNEL_TOPIC_MAX}
             placeholder="Finances, House Reno, Summer Trip…"
+            disabled={busy}
             value={topic}
-            onChange={(event) => setTopic(event.target.value)}
+            onChange={(event) => {
+              edits.bump();
+              setTopic(event.target.value);
+            }}
           />
         </label>
         <label className="channel-field grid gap-1.5 text-sm">
@@ -135,8 +163,12 @@ export function ChannelCreateDialog({
             rows={3}
             maxLength={CHANNEL_DESCRIPTION_MAX}
             placeholder="What should stay organized in this channel?"
+            disabled={busy}
             value={description}
-            onChange={(event) => setDescription(event.target.value)}
+            onChange={(event) => {
+              edits.bump();
+              setDescription(event.target.value);
+            }}
           />
         </label>
         {error && <FormMessage tone="error">{error}</FormMessage>}
@@ -144,7 +176,7 @@ export function ChannelCreateDialog({
           <Button disabled={busy} onClick={requestClose}>
             Cancel
           </Button>
-          <Button type="submit" className="primary" disabled={busy || !topic.trim()}>
+          <Button type="submit" className="primary" disabled={busy || !cleanedTopic}>
             {busy ? "Creating…" : "Create channel"}
           </Button>
         </div>

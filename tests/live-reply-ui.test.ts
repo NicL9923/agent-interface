@@ -112,7 +112,7 @@ beforeEach(() => {
         "GET /mac/devices": { available: false, reason: "Not in this test.", devices: [] },
         "GET /bots/home/draft": null,
         "GET /bots/home/routine-runs": { runs: [], unavailable: [] },
-        "GET /saved": [],
+        "GET /bots/home/history/session-1/saved": [],
       };
       if (call in empty) return respond(empty[call]);
       if (call === "POST /saved") {

@@ -113,6 +113,22 @@ export class DeviceRepository {
       .prepare("DELETE FROM native_devices WHERE user_id=? AND device_id=?")
       .run(userId, deviceId);
   }
+  /** Removes a push registration only when it still carries the rejected token and environment. */
+  removeNativeDeviceToken(
+    userId: string,
+    rawDeviceId: string,
+    token: string,
+    environment: "sandbox" | "production",
+  ) {
+    const deviceId = normalizeDeviceId(rawDeviceId);
+    return (
+      this.db
+        .prepare(
+          "DELETE FROM native_devices WHERE user_id=? AND device_id=? AND token=? AND environment=?",
+        )
+        .run(userId, deviceId, token, environment).changes > 0
+    );
+  }
   nativeDevices(userId: string, environment: "sandbox" | "production", now = Date.now()) {
     return this.db
       .prepare(

@@ -21,7 +21,8 @@ type QueueOrder = { id: string; position: number; priority: number };
 
 const columns = `id, bot_id AS botId, request_id AS requestId, sender_id AS senderId,
   sender_name AS senderName, text, files, position, status, priority,
-  conversation_version AS conversationVersion, created_at AS createdAt, updated_at AS updatedAt,
+  conversation_version AS conversationVersion, edit_revision AS editRevision,
+  created_at AS createdAt, updated_at AS updatedAt,
   claimed_at AS claimedAt, settled_at AS settledAt, error`;
 const order = "priority DESC, position ASC, created_at ASC, id ASC";
 const priorityValue = (priority?: QueueItemPriority) => (priority === "send_now" ? 1 : 0);
@@ -179,7 +180,10 @@ export class QueueRepository {
     itemId: string,
     userId: string,
     text: string,
-    { allowHousehold = false } = {},
+    {
+      allowHousehold = false,
+      expectedRevision,
+    }: { allowHousehold?: boolean; expectedRevision?: number } = {},
   ): QueueItem {
     return this.database.transaction(() => {
       const item = this.get(botId, itemId);
@@ -187,8 +191,15 @@ export class QueueRepository {
       this.requireQueued(item);
       if (!text.trim() && !item.files.length) throw new InvalidInput("Message cannot be empty");
       if (text === item.text) return item;
+      if (expectedRevision !== undefined && expectedRevision !== item.editRevision)
+        throw new Conflict(
+          "This queued message was edited by someone else.",
+          "queue_item_conflict",
+        );
       const row = this.db
-        .prepare(`UPDATE bot_queue SET text=?,updated_at=? WHERE id=? RETURNING ${columns}`)
+        .prepare(
+          `UPDATE bot_queue SET text=?,edit_revision=edit_revision+1,updated_at=? WHERE id=? RETURNING ${columns}`,
+        )
         .get(text, Date.now(), itemId) as QueueRow;
       this.bumpVersion(botId);
       this.notify(botId);

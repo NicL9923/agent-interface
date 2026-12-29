@@ -431,4 +431,82 @@ final class Utf16LimitTests: XCTestCase {
     XCTAssertEqual(Utf16Limit.clip("a\r\nb", to: 2), "a")
     XCTAssertEqual(Utf16Limit.clip("a\r\nb", to: 3), "a\r\n")
   }
+
+  func testDraftCompositionCountsRealSeparatorsAndStagedUploads() {
+    // Empty destination must NOT charge the 2-unit separator.
+    XCTAssertTrue(DraftComposition.fits(
+      existingText: "", existingAttachmentCount: 0,
+      addingText: String(repeating: "a", count: 50_000), addingFileCount: 0, stagedUploads: 0))
+    // 49,999 + separator (2) + 1 = 50,002 -> rejected.
+    XCTAssertFalse(DraftComposition.fits(
+      existingText: String(repeating: "a", count: 49_999), existingAttachmentCount: 0,
+      addingText: "x", addingFileCount: 0, stagedUploads: 0))
+    // 49,997 + separator (2) + 1 = 50,000 -> accepted.
+    XCTAssertTrue(DraftComposition.fits(
+      existingText: String(repeating: "a", count: 49_997), existingAttachmentCount: 0,
+      addingText: "x", addingFileCount: 0, stagedUploads: 0))
+    // Emoji counts as 2 UTF-16 code units.
+    XCTAssertFalse(DraftComposition.fits(
+      existingText: String(repeating: "🐴", count: 25_000), existingAttachmentCount: 0,
+      addingText: "x", addingFileCount: 0, stagedUploads: 0))
+    // Single-file addition respects stagedUploads capacity.
+    let existing = Draft(text: "hi", attachments: (0..<9).map { FileRef(id: "f\($0)", name: "a.txt", mime: "text/plain") })
+    XCTAssertNil(DraftComposition.prospectiveDraft(
+      existing: existing, addingFiles: [FileRef(id: "new", name: "b.txt", mime: "text/plain")], stagedUploads: 1))
+    // Duplicate file ID does not consume an extra slot.
+    XCTAssertNotNil(DraftComposition.prospectiveDraft(
+      existing: existing, addingFiles: [FileRef(id: "f0", name: "a.txt", mime: "text/plain")], stagedUploads: 1))
+  }
+
+  func testSharedFileReceiptAndRetentionCopyFromCreationTime() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let sixDaysAgo = now.addingTimeInterval(-6 * 86_400)
+    let copy = ShareCaptureView.laterRetentionCopy(createdAt: sixDaysAgo, now: now)
+    XCTAssertTrue(copy.contains("1 day"), copy)
+    XCTAssertTrue(copy.contains("7 days after sharing"), copy)
+    XCTAssertTrue(copy.contains("switch accounts"), copy)
+    let expired = ShareCaptureView.laterRetentionCopy(createdAt: now.addingTimeInterval(-8 * 86_400), now: now)
+    XCTAssertTrue(expired.contains("due to expire"), expired)
+
+    let fresh = SharedFileReceipt(capture: "c1", fileName: "doc.pdf", at: now)
+    let old = SharedFileReceipt(capture: "c2", fileName: "old.pdf", at: now.addingTimeInterval(-ShareInbox.lifetime - 1))
+    let kept = SharedFileReceipt.recording(fresh, in: [old], now: now)
+    XCTAssertEqual(kept, [fresh])
+    XCTAssertTrue(fresh.matches(capture: "c1", fileName: "doc.pdf"))
+    XCTAssertFalse(fresh.matches(capture: "c1", fileName: "other.pdf"))
+  }
+
+  @MainActor func testAddSharedFilePersistsImmediatelyAndRejectsOverflow() throws {
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    store.api = APIClient(baseURL: URL(string: "https://share-persist.invalid")!)
+    store.bootstrap = try minimalBootstrap(bots: [fixtureBot("kitchen")])
+    store.selectedBotId = "kitchen"
+    store.draftReady = true
+    store.draft = Draft(text: String(repeating: "a", count: 49_999), attachments: [], dirty: false)
+    let draftKey = try XCTUnwrap(store.key(.draft, "kitchen"))
+    let receiptKey = try XCTUnwrap(store.key(.sharedFileReceipts))
+    defer {
+      UserDefaults.standard.removeObject(forKey: draftKey)
+      UserDefaults.standard.removeObject(forKey: receiptKey)
+      store.suspend()
+    }
+
+    // 49,999 + "\n\n" + "x" = 50,002 -> refused, draft stays valid/sendable.
+    XCTAssertFalse(store.addShared(text: "x", botId: "kitchen"))
+    XCTAssertEqual(store.draft.text.utf16.count, 49_999)
+
+    // File with persistImmediately writes to UserDefaults synchronously before returning.
+    store.draft = Draft(text: "", attachments: [], dirty: false)
+    let file = FileRef(id: "f-sync", name: "photo.jpg", mime: "image/jpeg")
+    XCTAssertTrue(store.addShared(file: file, botId: "kitchen", persistImmediately: true))
+    let saved: Draft = try XCTUnwrap(store.read(draftKey))
+    XCTAssertEqual(saved.attachments.map(\.id), ["f-sync"])
+
+    // Transfer receipt prevents duplicate import on reopen.
+    store.recordSharedFile("cap-1", fileName: "photo.jpg")
+    let capture = SharedCapture(id: "cap-1", scope: try XCTUnwrap(store.scope), botId: "kitchen", text: "", files: ["photo.jpg"], createdAt: Date())
+    XCTAssertTrue(store.sharedFileAdded(capture, fileName: "photo.jpg"))
+    XCTAssertFalse(store.sharedFileAdded(capture, fileName: "other.jpg"))
+  }
 }

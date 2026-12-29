@@ -9,6 +9,7 @@ import {
   COMMENT_PATH_ALLOWLIST,
   checkDocBudget,
   countWords,
+  discoverMarkdownFiles,
   extractBacktickedApiRoutes,
   extractBacktickedEnvVars,
   extractCanonicalEnvKeys,
@@ -617,6 +618,21 @@ describe("documentation budget and Markdown link guard", () => {
     for (const entry of COMMENT_PATH_ALLOWLIST) {
       expect(entry.reason.trim().length).toBeGreaterThan(0);
     }
+  });
+
+  it("ignores generated SwiftPM mac/.build symlinks while rejecting symlinks in doc trees", () => {
+    const repo = makeTempRepo({});
+    mkdirSync(join(repo, "mac/.build/arm64-apple-macosx/debug"), { recursive: true });
+    symlinkSync("arm64-apple-macosx/debug", join(repo, "mac/.build/debug"));
+    symlinkSync("arm64-apple-macosx/release", join(repo, "mac/.build/release"));
+    const discovered = discoverMarkdownFiles(repo, new Set(["docs", "mac"]));
+    expect(discovered.symlinks).toEqual([]);
+
+    mkdirSync(join(repo, "docs"), { recursive: true });
+    symlinkSync("missing.md", join(repo, "docs/link.md"));
+    expect(discoverMarkdownFiles(repo, new Set(["docs", "mac"])).symlinks).toEqual([
+      "docs/link.md",
+    ]);
   });
 
   it("passes on the real repository with scripts/doc-budget.json", () => {

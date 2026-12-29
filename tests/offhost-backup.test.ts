@@ -355,6 +355,64 @@ describe("off-host backup and restore", () => {
     expect(result.stderr).toContain("None of the 1 uploads");
   });
 
+  it("distinguishes incomplete upload recovery from full verification and supports --strict-uploads", async () => {
+    const store = new Store(join(shared, "app.sqlite"));
+    const bot = { id: "ranch", shared: true } as ManagedBotRecord;
+    const workspace = join(shared, "harness");
+    const files = createWorkspaceFileStore({
+      workspaceRoot: workspace,
+      files: fileSigner(store.files.fileKeys()),
+      getBot: () => bot,
+      requireBot: () => bot,
+      effectiveOsUserFor: () => undefined,
+      isDeleting: () => false,
+      isClosed: () => false,
+      assertOpen: () => {},
+      trackPreparation: (_botId, work) => work,
+    });
+    const second = await files.upload("ranch", {
+      name: "second.txt",
+      mime: "text/plain",
+      data: Buffer.from("second"),
+    });
+    store.queue.enqueue({
+      botId: "ranch",
+      requestId: "two",
+      senderId: "one",
+      senderName: "One",
+      text: "second attached",
+      files: [second],
+    });
+    store.close();
+    const secondPayload = JSON.parse(
+      Buffer.from(second.id.split(".")[2]!, "base64url").toString("utf8"),
+    ) as { path: string };
+    rmSync(secondPayload.path);
+
+    const bundle = backedUp();
+    const lenientDir = join(tmp, "restored-lenient");
+    const lenient = restore(bundle, lenientDir);
+    expect(lenient.status, lenient.stderr).toBe(0);
+    expect(lenient.stdout).toContain("Restore incomplete");
+    expect(lenient.stdout).not.toContain("Restore verified");
+    expect(lenient.stdout).toContain("1 linked upload(s) open; 1 linked upload(s) are missing");
+    expect(existsSync(join(lenientDir, "wildbots-bundle/manifest.json"))).toBe(true);
+
+    const strictDir = join(tmp, "restored-strict");
+    const strict = run("restore-app.mjs", [
+      "--key",
+      keys.private,
+      "--into",
+      strictDir,
+      "--strict-uploads",
+      bundle,
+    ]);
+    expect(strict.status).toBe(2);
+    expect(strict.stdout).toContain("Restore incomplete");
+    expect(strict.stderr).toContain("Strict upload check failed");
+    expect(existsSync(join(strictDir, "wildbots-bundle/manifest.json"))).toBe(true);
+  });
+
   it.each([
     [{ OFFHOST_BACKUP_DESTINATION: undefined }, "Set OFFHOST_BACKUP_DESTINATION"],
     [{ OFFHOST_BACKUP_PUBLIC_KEY: undefined }, "Set OFFHOST_BACKUP_PUBLIC_KEY"],

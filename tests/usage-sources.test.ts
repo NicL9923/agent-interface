@@ -197,3 +197,25 @@ describe("usage by source and the monthly background limit", () => {
     expect(f.store.usage.backgroundPaused(Date.UTC(2026, 10, 30, 23, 30))).toBeDefined();
   });
 });
+
+it("charges Run now to the allowance and pauses the next scheduled run", async () => {
+  const f = await fixtureWithRoutine();
+  f.store.usage.setBackgroundLimit(5);
+  await f.runtime.experienceRequest({
+    operation: "run",
+    profile: f.bot.id,
+    routineId: f.routine.id,
+    requestId: "by-hand",
+    senderId: "sam",
+  });
+  await f.answer(0, 10);
+  expect(await f.settled()).toMatchObject({ status: "completed" });
+  expect(f.store.usage.backgroundTokens(NOW)).toBe(10);
+  await f.runOnSchedule();
+  await vi.waitFor(() => expect(f.store.nativeRoutines.listRuns(f.routine.id)).toHaveLength(2));
+  expect(await f.settled()).toMatchObject({
+    trigger: "scheduled",
+    status: "suppressed",
+    skipReason: expect.stringContaining("monthly limit"),
+  });
+});

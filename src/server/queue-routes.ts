@@ -67,6 +67,7 @@ export function installQueueRoutes(
         "This message is private to another member, so only they can change it.",
         "queue_item_private",
       );
+    return wireItem;
   };
   const wireSnapshot = (
     botId: string,
@@ -99,17 +100,31 @@ export function installQueueRoutes(
     app,
     "PATCH /bots/:id/queue/:itemId",
     { before: access, body: queueEditBody },
-    async (req, { text }) => {
+    async (req, { text, expectedRevision }, reply) => {
       const user = visibleUser(req);
       const { id, itemId } = req.params;
-      await requireChangeable(id, itemId, user.id);
-      return withSnapshot(
-        id,
-        store.queue.edit(id, itemId, user.id, text, {
-          allowHousehold: store.presentations.presentation(id).shared !== false,
-        }),
-        user.id,
-      );
+      const wireItem = await requireChangeable(id, itemId, user.id);
+      try {
+        return await withSnapshot(
+          id,
+          store.queue.edit(id, itemId, user.id, text, {
+            allowHousehold: store.presentations.presentation(id).shared !== false,
+            expectedRevision,
+          }),
+          user.id,
+        );
+      } catch (error) {
+        if (error instanceof Conflict && error.code === "queue_item_conflict") {
+          const current = store.queue.get(id, itemId);
+          return reply.code(409).send({
+            error: error.message,
+            code: "queue_item_conflict",
+            item: wireItem(current),
+            ...wireSnapshot(id, wireItem),
+          });
+        }
+        throw error;
+      }
     },
   );
 

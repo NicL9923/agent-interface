@@ -42,8 +42,14 @@ export class ComputerLeaseLock {
     this.handoffTtlMs = handoffTtlMs;
   }
 
-  run<T>(operation: Operation<T>, signal?: AbortSignal): Promise<T> {
-    return this.enqueue(operation, this.leaseTtlMs, "The computer action timed out.", signal);
+  run<T>(operation: Operation<T>, signal?: AbortSignal, externalEpoch?: () => number): Promise<T> {
+    return this.enqueue(
+      operation,
+      this.leaseTtlMs,
+      "The computer action timed out.",
+      signal,
+      externalEpoch,
+    );
   }
 
   runHandoff<T>(operation: Operation<T>, signal?: AbortSignal): Promise<T> {
@@ -68,6 +74,7 @@ export class ComputerLeaseLock {
     ttl: number,
     timeoutMessage: string,
     signal?: AbortSignal,
+    externalEpoch?: () => number,
   ): Promise<T> {
     signal?.throwIfAborted();
     if (this.handoffActive)
@@ -76,11 +83,12 @@ export class ComputerLeaseLock {
         "The household computer is waiting for a person to hand back control.",
       );
     const epoch = this.handoffEpoch;
+    const admittedExternal = externalEpoch?.();
     const deadline = new AbortController();
     const lease = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
     const job = this.tail.then(async () => {
       lease.throwIfAborted();
-      if (epoch !== this.handoffEpoch)
+      if (epoch !== this.handoffEpoch || (externalEpoch && externalEpoch() !== admittedExternal))
         throw new ComputerLeaseError(
           "control_changed",
           "Computer control changed. Take a fresh screenshot or page snapshot before acting.",
@@ -182,6 +190,8 @@ export interface ComputerBackend {
     ctx: McpBotContext,
     signal: AbortSignal,
   ): Promise<Record<string, unknown>>;
+  /** Monotonic generation incremented on manual takeover/release so queued actions go stale. */
+  controlGeneration?(): number;
 }
 
 export type ComputerHandoffOutcome =
@@ -308,10 +318,14 @@ export function createComputerMcpTools({
           return toolFailure("invalid_arguments", parsed.error.issues[0].message);
         // The matching schema validates the arguments for each action name.
         const command = { name, args: parsed.data } as ComputerAction;
-        const value = await lock.run((lease) => {
-          assertSession?.(ctx);
-          return backend.execute(command, ctx, lease);
-        }, signal);
+        const value = await lock.run(
+          (lease) => {
+            assertSession?.(ctx);
+            return backend.execute(command, ctx, lease);
+          },
+          signal,
+          backend.controlGeneration ? () => backend.controlGeneration!() : undefined,
+        );
         return name === "computer_screenshot"
           ? screenshotResult(value)
           : jsonResult({ ok: true, value });

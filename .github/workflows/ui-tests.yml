@@ -51,9 +51,25 @@ jobs:
           if ! [[ "$ONLY" =~ ^[A-Za-z0-9_/,]*$ ]]; then echo "only: use letters, digits, _, / and commas" >&2; exit 1; fi
           selection=(-only-testing:AgentInterfaceUITests)
           if [ -n "$ONLY" ]; then
+            case "$ONLY" in
+              ,*|*,|*,,*)
+                echo "only: empty test segment is not allowed" >&2
+                exit 1
+                ;;
+            esac
             selection=()
             IFS=, read -ra tests <<< "$ONLY"
-            for test in "${tests[@]}"; do [ -n "$test" ] && selection+=("-only-testing:AgentInterfaceUITests/$test"); done
+            for test in "${tests[@]}"; do
+              if ! [[ "$test" =~ ^[A-Za-z0-9_]+(/[A-Za-z0-9_]+)?$ ]]; then
+                echo "only: invalid test selector '$test' (expected Class or Class/testMethod)" >&2
+                exit 1
+              fi
+              selection+=("-only-testing:AgentInterfaceUITests/$test")
+            done
+            if [ "${#selection[@]}" -eq 0 ]; then
+              echo "only: no valid test selectors provided" >&2
+              exit 1
+            fi
           fi
           xcodebuild -project ios/AgentInterface.xcodeproj -scheme AgentInterface \
             -destination "$DESTINATION" -derivedDataPath build/ios \

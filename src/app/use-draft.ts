@@ -15,7 +15,15 @@ import { ApiError, pollWhileVisible, request, uploadFile, write } from "../clien
 import { contentHash, mergeDraft, nextSeq, savedDraft } from "./draft-merge";
 import { needsPreparation, optimizeImage } from "../image-upload";
 import { useStableCallback } from "./use-stable-callback";
-import { draftKey, isSentCopy, localRead, localSave, sameDraft } from "./storage";
+import {
+  DRAFT_STORAGE_WARNING,
+  draftKey,
+  hasUnsyncedMemoryDraft,
+  isSentCopy,
+  readSavedDraft,
+  sameDraft,
+  saveDraftLocal,
+} from "./storage";
 import type { AttachState, Draft, LocalUpload, Pending, UploadPhase } from "./storage";
 
 type Epoch = RefObject<number>;
@@ -211,6 +219,7 @@ async function saveDraft(
     shown: () => boolean;
     /** Lets the open draft's persistence effect check the rule again. */
     settle?(): void;
+    onStorageRecovered?(): void;
     keepalive?: boolean;
   },
   retries = 3,
@@ -264,7 +273,7 @@ async function saveDraft(
           retryAfter.delete(key);
           if (!live()) return;
           options.settle?.();
-          const cached = localRead<Draft>(key);
+          const cached = readSavedDraft(userId, botId);
           if (cached?.dirty && !inFlight.has(key) && !shown())
             void saveDraft({ ...options, draft: cached }, retries);
         }, wait),
@@ -293,9 +302,12 @@ async function saveDraft(
         (local.baseRevision ?? 0) === body.baseRevision,
       ownSave: !conflict || echoesSave(key, server),
     }).draft;
-  const cached = localRead<Draft>(key);
+  const cached = readSavedDraft(userId, botId);
   const next = cached ? update(cached) : undefined;
-  if (next) localSave(key, next);
+  if (next) saveDraftLocal(key, next, { allowOverwriteDirty: true });
+  if (!hasUnsyncedMemoryDraft(userId)) {
+    options.onStorageRecovered?.();
+  }
   setDraft((current) =>
     current.botId === botId && current.userId === userId ? update(current) : current,
   );
@@ -410,7 +422,7 @@ function scopedSource(
 
 const seedDraft = (userId: string | undefined, botId: string): Draft => {
   if (!userId || !botId) return { text: "", attachments: [] };
-  const cached = localRead<Draft>(draftKey(userId, botId));
+  const cached = readSavedDraft(userId, botId);
   return { ...(cached || { text: "", attachments: [] }), botId, userId };
 };
 
@@ -434,7 +446,7 @@ export function useDraft({
 }) {
   const scopeKey = botId && userId ? `${userId}:${botId}` : "";
   const cachedDraft = useMemo(
-    () => (scopeKey ? localRead<Draft>(draftKey(userId!, botId)) : null),
+    () => (scopeKey ? readSavedDraft(userId!, botId) : null),
     [scopeKey, userId, botId],
   );
   // The draft lives outside React state: a keystroke notifies the message box, not App.
@@ -484,7 +496,7 @@ export function useDraft({
     if (!botId || !userId) return;
     let live = true;
     const currentScope = `${userId}:${botId}`;
-    const cached = localRead<Draft>(draftKey(userId, botId));
+    const cached = readSavedDraft(userId, botId);
     // A cached copy is shown at once, but the server's copy is still read, and read again while
     // the page is shown: it may have been edited or sent from another device since.
     let draftLoaded = false;
@@ -669,7 +681,7 @@ export function useDraft({
       if (!attachVisible()) {
         // The person moved to another assistant; add the file to the draft it was meant for.
         const key = draftKey(item.userId, item.botId);
-        let saved = localRead<Draft>(key);
+        let saved = readSavedDraft(item.userId, item.botId);
         if (!saved) {
           const loaded = savedDraft(
             await request("GET /bots/:id/draft", {
@@ -697,7 +709,7 @@ export function useDraft({
             finishAttached(item, fileRef);
             return;
           }
-          saved = localRead<Draft>(key) ?? {
+          saved = readSavedDraft(item.userId, item.botId) ?? {
             text: loaded.text,
             attachments: loaded.attachments,
             baseRevision: loaded.revision,
@@ -712,7 +724,7 @@ export function useDraft({
           dirty: true,
         };
         if (!live()) return;
-        localSave(key, target);
+        if (!saveDraftLocal(key, target)) setErrorRef.current(DRAFT_STORAGE_WARNING);
         void saveDraft({
           userId: item.userId,
           botId: item.botId,
@@ -720,6 +732,8 @@ export function useDraft({
           setDraft,
           live,
           shown,
+          onStorageRecovered: () =>
+            setErrorRef.current((prev) => (prev === DRAFT_STORAGE_WARNING ? "" : prev)),
         });
       }
       finishAttached(item, fileRef);
@@ -946,12 +960,12 @@ export function useDraft({
         return true;
       }
       const key = draftKey(user, targetBotId);
-      const saved = localRead<Draft>(key);
+      const saved = readSavedDraft(user, targetBotId);
       if (!saved) return false;
       const edited = update(saved);
       if (edited === saved) return true;
       const target = sameDraft(edited, saved) ? edited : { ...edited, dirty: true, seq: nextSeq() };
-      localSave(key, target);
+      if (!saveDraftLocal(key, target)) setErrorRef.current(DRAFT_STORAGE_WARNING);
       const epoch = identityEpoch.current;
       void saveDraft({
         userId: user,
@@ -960,6 +974,8 @@ export function useDraft({
         setDraft,
         live: () => epoch === identityEpoch.current,
         shown: () => scopeRef.current.botId === targetBotId && scopeRef.current.userId === user,
+        onStorageRecovered: () =>
+          setErrorRef.current((prev) => (prev === DRAFT_STORAGE_WARNING ? "" : prev)),
       });
       return true;
     },
@@ -1011,6 +1027,7 @@ export function useDraftPersistence({
   offline,
   appUnavailable,
   pending,
+  setError,
 }: {
   draftSource: DraftSource;
   setDraft: SetDraft;
@@ -1021,22 +1038,48 @@ export function useDraftPersistence({
   offline: boolean;
   appUnavailable: boolean;
   pending: Pending | null;
+  setError?: (update: string | ((previous: string) => string)) => void;
 }) {
   // Updated in insertion effect so useEffect cleanups always see where the person is going.
   const open = useRef({ botId, userId });
+  const setErrorRef = useRef(setError);
+  // Tracks the last draft written per scope so passive connectivity/effect re-runs never overwrite another tab's newer backup.
+  const lastWritten = useRef<{ key: string; draft: Draft } | null>(null);
   useInsertionEffect(() => {
     open.current = { botId, userId };
+    setErrorRef.current = setError;
   });
   // Advanced after every save response, so the effect checks again whether the draft needs one.
   const [settled, setSettled] = useState(0);
   useEffect(() => {
     if (!userId || !botId || !draftReady) return;
     const user = userId;
+    const key = draftKey(user, botId);
     const still = () => open.current.botId === botId && open.current.userId === user;
+    const clearStorageWarning = () => {
+      if (!hasUnsyncedMemoryDraft(user))
+        setErrorRef.current?.((prev) => (prev === DRAFT_STORAGE_WARNING ? "" : prev));
+    };
     // Runs for each version of the draft, as an effect keyed on the draft would, and returns its cleanup.
     const persist = (draft: Draft): (() => void) | undefined => {
       if (draft.botId !== botId || draft.userId !== user) return;
-      localSave(draftKey(user, botId), draft);
+      const previous = lastWritten.current?.key === key ? lastWritten.current.draft : undefined;
+      if (!previous || previous !== draft) {
+        lastWritten.current = { key, draft };
+        // Only overwrite a dirty record when it still matches the draft this transition just cleaned,
+        // never another tab's dirty write.
+        const resolvedLocal = Boolean(
+          previous && (previous.otherDraft || previous.dirty) && !draft.dirty && !draft.otherDraft,
+        );
+        const savedLocally = saveDraftLocal(key, draft, {
+          ...(resolvedLocal ? { ifMatches: previous } : {}),
+        });
+        if (!savedLocally && (draft.dirty || draft.otherDraft)) {
+          setErrorRef.current?.(DRAFT_STORAGE_WARNING);
+        } else if (savedLocally) {
+          clearStorageWarning();
+        }
+      }
       if (
         !draft.dirty ||
         draft.otherDraft ||
@@ -1060,6 +1103,7 @@ export function useDraftPersistence({
           live: () => epoch === identityEpoch.current,
           shown: still,
           settle: () => setSettled((count) => count + 1),
+          onStorageRecovered: clearStorageWarning,
         });
       };
       // A closing or hidden page may never run the timer.

@@ -80,6 +80,18 @@ export class PersonalRepository {
       return next;
     });
   }
+  savedReplies(userId: string, botId: string, sessionId: string) {
+    // Managed transcripts keep their identity when a provider session is replaced.
+    const session = this.db.prepare("SELECT 1 FROM managed_bots WHERE id=?").get(botId)
+      ? botId
+      : sessionId;
+    return this.db
+      .prepare(`SELECT id, json_extract(value,'$.messageId') AS messageId FROM saved_items
+      WHERE user_id=? AND json_valid(value) AND json_extract(value,'$.botId')=?
+        AND json_extract(value,'$.kind')='session' AND json_extract(value,'$.sessionId')=?
+        AND json_type(value,'$.messageId')='text'`)
+      .all(userId, botId, session) as { id: string; messageId: string }[];
+  }
   savedItems(userId: string): SavedItem[] {
     return (
       this.db

@@ -676,12 +676,23 @@ export interface Routine {
   /** Kept by WildBots for a feature, not edited as a routine: "check-in" or "morning-brief". */
   managed?: "check-in" | "morning-brief";
 }
+export interface RoutineCreateReceipt {
+  requestId: string;
+  creatorId: string;
+  payloadHash: string;
+}
 /** Who a routine save is for, decided by the server and never read from the request body. */
 export interface RoutineSaveContext {
   /** Set when the save passed the script check, to record who answers for the script. */
   scriptAuthorId?: string;
   /** Ends the unattended permission of the routines that read this one, as it is written. */
   revokeReaders?: boolean;
+  /** When set, commits recipients in the same transaction as the routine record. */
+  recipientIds?: string[];
+  /** When set on creation, records this receipt in the same transaction as the new routine. */
+  createReceipt?: RoutineCreateReceipt;
+  /** Called by a store-backed runtime once it has atomically committed recipients and receipt. */
+  onAtomicCommit?: () => void;
 }
 export interface Bootstrap {
   user: User;
@@ -835,6 +846,8 @@ export interface Runtime {
   botDetail?: (botId: string) => Promise<Bot>;
   watchRoster?: (changed: () => void) => () => void;
   saveBot: (input: BotInput, id?: string) => Promise<Bot>;
+  /** Opaque for the lifetime of one assistant, even when a later one reuses its ID. */
+  botLifetime?: (id: string) => string | undefined;
   deleteBot: (id: string) => Promise<void>;
   /**
    * Interrupts the assistant's running turn. Refuses with a 409 when no run is open, or,

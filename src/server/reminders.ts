@@ -39,11 +39,19 @@ export function householdMembers(store: Store, config: HouseholdConfig): Reminde
     .map(({ id, name }) => ({ id, name }));
 }
 
-export function wireReminder(store: Store, record: ReminderRecord): Reminder {
-  const person = (id: string) => ({
-    id,
-    name: store.accounts.getUser(id)?.name ?? "Someone",
-  });
+export function wireReminder(
+  store: Store,
+  record: ReminderRecord,
+  names: Map<string, string> = new Map(),
+): Reminder {
+  const person = (id: string) => {
+    let name = names.get(id);
+    if (name === undefined) {
+      name = store.accounts.getUser(id)?.name ?? "Someone";
+      names.set(id, name);
+    }
+    return { id, name };
+  };
   return {
     id: record.id,
     text: record.text,

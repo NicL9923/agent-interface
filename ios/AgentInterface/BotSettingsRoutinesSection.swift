@@ -233,6 +233,7 @@ struct RoutineEditor: View {
   @State private var discardConfirm = false
   @State private var preview = RoutinePreviewLoader()
   @State private var schedule: RoutineSchedule
+  @State private var createAttempt: RoutineCreateAttempt?
   private let initialRoutine: Routine
   private let wasEnabled: Bool
   init(routine: Routine, onSaved: @escaping () -> Void) {
@@ -439,23 +440,83 @@ struct RoutineEditor: View {
     busy = true
     error = nil
     var value = routine
-    value.recipientIds = value.recipientIds?.filter { id in recipients.contains { $0.id == id } }
+    value.recipientIds = Array(Set(value.recipientIds?.filter { id in recipients.contains { $0.id == id } } ?? [])).sorted()
     value.roomIds = RoutineRooms.saved(value.roomIds, catalog: store.groupCatalog, choices: roomChoices)
+    let isCreate = routine.id.isEmpty
+    let payloadKey: String? = isCreate ? RoutineCreateAttempt.key(for: value) : nil
+    let requestId: String? = {
+      guard isCreate, let payloadKey else { return nil }
+      if let existing = createAttempt, existing.payloadKey == payloadKey {
+        return existing.requestId
+      }
+      let fresh = UUID().uuidString.lowercased()
+      createAttempt = RoutineCreateAttempt(requestId: fresh, payloadKey: payloadKey)
+      return fresh
+    }()
     Task {
       defer { busy = false }
       do {
         let _: Routine = try await store.confirmingIfAsked {
-          try await api.write(
-            routine.id.isEmpty ? "/routines" : "/routines/\(APIClient.component(routine.id))",
-            value, method: routine.id.isEmpty ? "POST" : "PUT")
+          if let requestId {
+            return try await api.write(
+              "/routines",
+              RoutineCreatePayload(routine: value, requestId: requestId),
+              method: "POST"
+            )
+          }
+          return try await api.write(
+            "/routines/\(APIClient.component(routine.id))",
+            value,
+            method: "PUT"
+          )
         }
         guard store.scope == startedScope, store.api === api else { return }
+        createAttempt = nil
         onSaved()
         dismiss()
       } catch {
-        if store.scope == startedScope, store.api === api { self.error = error.localizedDescription }
+        guard store.scope == startedScope, store.api === api else { return }
+        if let failure = error as? APIError, failure.code == "routine_request_deleted" || failure.code == "routine_request_conflict" {
+          createAttempt = nil
+        }
+        self.error = error.localizedDescription
       }
     }
+  }
+}
+
+/// Stable client request ID retained across uncertain retries of the same routine creation payload.
+struct RoutineCreateAttempt: Equatable {
+  var requestId: String
+  var payloadKey: String
+
+  static func key(for routine: Routine) -> String {
+    var routine = routine
+    routine.recipientIds = (routine.recipientIds ?? []).sorted()
+    routine.roomIds = (routine.roomIds ?? []).sorted()
+    routine.skills = (routine.skills ?? []).sorted()
+    routine.contextFrom = (routine.contextFrom ?? []).sorted()
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    guard let data = try? encoder.encode(routine), let text = String(data: data, encoding: .utf8) else {
+      return "\(routine.botId)|\(routine.name)|\(routine.schedule)|\(routine.prompt)"
+    }
+    return text
+  }
+}
+
+private struct RoutineCreatePayload: Encodable {
+  var routine: Routine
+  var requestId: String
+
+  private enum ExtraKeys: String, CodingKey {
+    case requestId
+  }
+
+  func encode(to encoder: Encoder) throws {
+    try routine.encode(to: encoder)
+    var container = encoder.container(keyedBy: ExtraKeys.self)
+    try container.encode(requestId, forKey: .requestId)
   }
 }
 

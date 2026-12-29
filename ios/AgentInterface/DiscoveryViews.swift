@@ -28,7 +28,7 @@ struct SearchResponse: Decodable {
     return path
   }
 }
-struct HistoryPage: Decodable { var botId: String; var sessionId: String; var messages: [Message]; var offset: Int; var hasMore: Bool; var targetMessageId: String? }
+struct HistoryPage: Decodable { var botId: String; var sessionId: String; var messages: [Message]; var offset: Int; var hasMore: Bool; var nextAfterSeq: Int?; var targetMessageId: String? }
 struct SavedItem: Codable, Identifiable, Equatable { var id: String; var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String; var createdAt: String }
 struct SavedPointer: Encodable { var botId: String; var kind: String; var sessionId: String?; var routineId: String?; var resultId: String?; var messageId: String?; var offset: Int?; var title: String }
 extension SavedPointer {
@@ -88,6 +88,7 @@ struct DiscoveryView: View {
   @State private var pinned: Set<Bookmark> = []
   @State private var pageTitle = "Conversation history"
   @Bindable var session: DiscoverySession
+  var openBotDetails: ((String) -> Void)? = nil
   private var tab: String { get { session.tab } nonmutating set { session.tab = newValue } }
   private var query: String { get { session.query } nonmutating set { session.query = newValue } }
   private var results: SearchResponse? { session.results }
@@ -98,6 +99,10 @@ struct DiscoveryView: View {
   private var hits: [SearchHit] { results?.hits ?? [] }
   private var saved: [SavedItem] { get { session.saved } nonmutating set { session.saved = newValue } }
   @State private var overview: AutomationOverview?
+  @State private var editingRoutine: Routine?
+  @State private var runReceipts: [String: RoutineRunReceipt] = [:]
+  @State private var runRetryIds: Set<String> = []
+  @State private var confirmingRetryRoutine: Routine?
   private var usageDays: Int { overview?.days ?? 30 }
   private func loadOverview(_ api: APIClient, days: Int? = nil) async throws {
     let window = days ?? usageDays
@@ -106,6 +111,13 @@ struct DiscoveryView: View {
     guard request == loadId, store.publishableScope == scope, store.api === api, api.token == token else { return }
     if fetched.days == nil { fetched.days = window }
     overview = fetched
+    var hydrated: [String: RoutineRunReceipt] = [:]
+    for row in fetched.routines {
+      if let saved = RoutineRunStore.load(scope: store.scope, routineId: row.id) {
+        hydrated[row.id] = saved
+      }
+    }
+    runReceipts = hydrated
     store.publishRoutinesSnapshot(fetched.routines)
   }
   /// The history page last opened. It stays while the pushed page animates away.
@@ -142,6 +154,22 @@ struct DiscoveryView: View {
       }
       .onAppear(perform: focusSearchIfAsked).onChange(of: store.searchFocusPending) { _, _ in focusSearchIfAsked() }
       .onAppear(perform: openSavedIfAsked).onChange(of: store.savedRequest) { _, _ in openSavedIfAsked() }
+      .sheet(item: $editingRoutine) { routine in
+        RoutineEditor(routine: routine, onSaved: {
+          Task { await perform { api in try await loadOverview(api) } }
+        }).appStore(store)
+      }
+      .confirmationDialog(
+        "The original request may still arrive. Retry using the same saved request ID?",
+        isPresented: Binding(get: { confirmingRetryRoutine != nil }, set: { if !$0 { confirmingRetryRoutine = nil } }),
+        titleVisibility: .visible,
+        presenting: confirmingRetryRoutine
+      ) { routine in
+        Button("Retry same request") {
+          let requestId = runReceipts[routine.id]?.requestId
+          startRoutineRun(routine, requestId: requestId)
+        }
+      }
   }
   private func openSavedIfAsked() {
     guard store.savedRequest != nil else { return }
@@ -362,7 +390,7 @@ struct DiscoveryView: View {
               }
               }.environment(\.foundMessage, savedMessage)
             }
-            HStack { Button("Previous page") { Task { await history(page.botId,page.sessionId,max(0,page.offset-100)) } }.disabled(busy || page.offset==0); Spacer(); Button("Next page") { Task { await history(page.botId,page.sessionId,page.offset+100) } }.disabled(busy || !page.hasMore) }
+            HStack { Button("Previous page") { Task { await history(page.botId,page.sessionId,max(0,page.offset - Self.historyPageSize)) } }.disabled(busy || page.offset==0); Spacer(); Button("Next page") { Task { await history(page.botId,page.sessionId,page.offset + Self.historyPageSize, afterSeq: page.nextAfterSeq) } }.disabled(busy || !page.hasMore) }
           }
         }.householdListBackground()
           .navigationTitle(pageTitle).navigationBarTitleDisplayMode(.inline)
@@ -389,6 +417,7 @@ struct DiscoveryView: View {
   }
   /// The web's search box `maxLength`; the query sent is the trimmed text.
   static let queryLimit = 200
+  static let historyPageSize = 100
   static func clip(_ value:String)->String { Utf16Limit.clip(value, to: queryLimit) }
   static func trimmed(_ value:String)->String { value.trimmingCharacters(in:.whitespacesAndNewlines) }
   private static let savedNotice = "Saved. Find it in Saved items."
@@ -414,7 +443,7 @@ struct DiscoveryView: View {
     Task {
       let suggested = await OnDeviceIntelligence.suggestReferenceTitle(for: message.text)
       guard store.scope == owner, store.api === api else { return }
-      savePointer(SavedPointer(botId: page.botId, kind: "session", sessionId: page.sessionId, messageId: message.id, offset: page.offset, title: suggested ?? Self.replyTitle(message.text)))
+      savePointer(SavedPointer(botId: page.botId, kind: "session", sessionId: page.sessionId, messageId: message.id, title: suggested ?? Self.replyTitle(message.text)))
     }
   }
   private func removeSaved(_ item: SavedItem) {
@@ -482,16 +511,107 @@ struct DiscoveryView: View {
             try await loadOverview(api)
           } } }.disabled(busy)
         }
-        // Managed main-assistant routines (check-ins and morning brief) are changed from the assistant's details, never paused here.
-        if !row.isManaged {
+        if row.isManaged {
+          let label = row.isMorningBrief ? "Morning brief." : "Check-ins."
+          if let openBotDetails {
+            Text(label).font(.footnote).foregroundStyle(Palette.muted)
+            Button("Open \(name(row.botId))'s details") { openBotDetails(row.botId) }
+              .accessibilityIdentifier("routineDetails-\(row.id)")
+          } else {
+            Text("\(label) Change them in \(name(row.botId))'s details.").font(.footnote).foregroundStyle(Palette.muted)
+          }
+        } else {
+          if row.running != true {
+            if let saved = runReceipts[row.id], !saved.finished {
+              Button("Check run status") { checkRoutineRun(row, requestId: saved.requestId) }
+                .disabled(busy || !store.householdReachable)
+                .accessibilityIdentifier("routineCheck-\(row.id)")
+              if runRetryIds.contains(row.id) {
+                Button("Retry the same request") { confirmingRetryRoutine = row }
+                  .disabled(busy || !store.householdReachable)
+                  .accessibilityIdentifier("routineRetry-\(row.id)")
+              }
+            } else {
+              Button("Run now") { startRoutineRun(row) }
+                .disabled(busy || !store.householdReachable)
+                .accessibilityIdentifier("routineRun-\(row.id)")
+            }
+          }
           Button(row.enabled ? "Pause" : "Resume") { Task { await perform { api in
             let _: EmptyResponse = try await store.confirmingIfAsked {
               try await api.write("/routines/\(APIClient.component(row.id))/state", ["enabled": !row.enabled], method: "PATCH")
             }
             try await loadOverview(api)
           } } }.disabled(busy)
+          Button("Edit") { editingRoutine = row }
+            .disabled(busy)
+            .accessibilityIdentifier("routineEdit-\(row.id)")
         }
       }.buttonStyle(.bordered).controlSize(.large)
+      if let saved = runReceipts[row.id], !saved.finished {
+        Text(saved.summary).font(.footnote).foregroundStyle(Palette.muted)
+          .accessibilityIdentifier("routineReceipt-\(row.id)")
+      }
+    }
+  }
+  private func startRoutineRun(_ row: Routine, requestId: String? = nil) {
+    guard let scope = store.scope, let startedApi = store.api else { return }
+    let startedToken = startedApi.token
+    runRetryIds.remove(row.id)
+    Task {
+      guard store.scope == scope, store.api === startedApi, startedApi.token == startedToken else { return }
+      await perform { api in
+        let request = loadId
+        let result = await RoutineRunStore.start(
+          routineId: row.id,
+          botId: row.botId,
+          scope: scope,
+          client: api,
+          requestId: requestId
+        )
+        guard request == loadId, store.scope == scope, store.api === startedApi, api.token == startedToken else { return }
+        if let local = RoutineRunStore.load(scope: scope, routineId: row.id) {
+          runReceipts[row.id] = local
+        }
+        switch result {
+        case .success(let receipt):
+          notice = RoutineRunStore.interpret(receipt, routineName: row.name)
+          try await loadOverview(api)
+        case .failure(let failure):
+          if SubmissionWriteOutcome.isDefinitiveRefusal(failure) {
+            error = failure.localizedDescription
+          } else {
+            error = failure.localizedDescription + " Check this run's status before starting another."
+          }
+        }
+      }
+    }
+  }
+  private func checkRoutineRun(_ row: Routine, requestId: String) {
+    guard let scope = store.scope, let startedApi = store.api else { return }
+    let startedToken = startedApi.token
+    Task {
+      guard store.scope == scope, store.api === startedApi, startedApi.token == startedToken else { return }
+      await perform { api in
+        let request = loadId
+        let result = await RoutineRunStore.check(
+          routineId: row.id,
+          requestId: requestId,
+          scope: scope,
+          client: api
+        )
+        guard request == loadId, store.scope == scope, store.api === startedApi, api.token == startedToken else { return }
+        switch result {
+        case .success(let receipt):
+          runReceipts[row.id] = receipt
+          runRetryIds.remove(row.id)
+          notice = RoutineRunStore.interpret(receipt, routineName: row.name)
+          try await loadOverview(api)
+        case .failure(let failure):
+          error = failure.localizedDescription
+          if (failure as? APIError)?.status == 404 { runRetryIds.insert(row.id) }
+        }
+      }
     }
   }
   static func routineResultLabel(_ value: String) -> String {
@@ -523,7 +643,7 @@ struct DiscoveryView: View {
       store.handleSessionExpiryIfCurrent(error, client: api, token: startedToken)
       if scope==store.scope && request==loadId { self.error=error.localizedDescription }
     }
-    if scope != store.scope { setResults(nil);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;notice=nil }
+    if scope != store.scope { setResults(nil);saved=[];pinned=[];overview=nil;historyShown=false;page=nil;notice=nil;runReceipts=[:];runRetryIds=[];confirmingRetryRoutine=nil }
   }
   private func load() async {
     await perform { api in
@@ -609,12 +729,12 @@ struct DiscoveryView: View {
       bots.first(where: { $0.id == item.botId })?.sessionId == session else { return nil }
     return item.messageId
   }
-  private func history(_ bot:String,_ session:String,_ offset:Int=0,_ messageId:String?=nil,searchHit:Bool=false,title:String?=nil) async {
+  private func history(_ bot:String,_ session:String,_ offset:Int=0,_ messageId:String?=nil,searchHit:Bool=false,title:String?=nil,afterSeq:Int?=nil) async {
     let title = title ?? (page?.botId == bot && page?.sessionId == session ? pageTitle : Self.knownConversationTitle(hits: hits, saved: saved, botId: bot, sessionId: session))
     let request = UUID(); historyRequest = request; let scope = store.scope
     await perform { api in
       let token = api.token
-      let target = messageId.map { "&messageId=" + APIClient.component($0) } ?? ""
+      let target = messageId.map { "&messageId=" + APIClient.component($0) } ?? afterSeq.map { "&afterSeq=\($0)" } ?? ""
       let path = "/bots/\(APIClient.component(bot))/history/\(APIClient.component(session))"
       let result: HistoryPage
       var requestedMessage = messageId

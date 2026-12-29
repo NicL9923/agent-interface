@@ -185,10 +185,9 @@ it(
         cp(join(root, check), join(release, check)),
         cp(join(root, "src"), join(release, "src"), { recursive: true }),
         cp(join(root, "mac/version.json"), join(release, "mac/version.json")),
-        // The server shares its account rule with the root isolation tool.
-        cp(
-          join(root, ".agents/tools/assistant-account.mjs"),
-          join(release, ".agents/tools/assistant-account.mjs"),
+        // The server shares these rules with the deployment tools.
+        ...["assistant-account.mjs", "backup-name.mjs"].map((name) =>
+          cp(join(root, ".agents/tools", name), join(release, ".agents/tools", name)),
         ),
         cp(join(root, ".bun-version"), join(release, ".bun-version")),
         cp(join(root, "package.json"), join(release, "package.json")),

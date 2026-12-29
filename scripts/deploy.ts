@@ -311,8 +311,8 @@ console.log(total);
 ' "$ROOT/shared/app.env" "$PREV"
 }
 
-if [ -n "$PREV" ] && [ -f "$ROOT/shared/app.env" ]; then
-  WAIT_UNTIL=$((SECONDS + WAIT))
+wait_for_replies() {
+  [ -n "$PREV" ] && [ -f "$ROOT/shared/app.env" ] || return 0
   while true; do
     if ! RUNNING="$(running_work)"; then
       if [ "$WAIT" -gt 0 ]; then
@@ -339,6 +339,11 @@ if [ -n "$PREV" ] && [ -f "$ROOT/shared/app.env" ]; then
       sleep "$REMAINING"
     fi
   done
+}
+
+WAIT_UNTIL=$((SECONDS + WAIT))
+if [ "$WAIT" -gt 0 ]; then
+  wait_for_replies
 fi
 
 # The incoming release's backup tool where it has one, filed apart from the daily history.
@@ -359,6 +364,9 @@ if (env.APP_DATABASE && env.APP_BACKUP_DIR) {
 }
 ' "$ROOT/shared/app.env" "$PREV" "$BACKUP_TOOL"
 fi
+
+# Recheck right before swapping so work started during the backup is observed within the original deadline.
+wait_for_replies
 
 wait_healthy() {
   for _ in $(seq 1 "$1"); do

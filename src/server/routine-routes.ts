@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { ApiBody } from "../shared/api.js";
@@ -161,9 +162,64 @@ export function installRoutineRoutes(
     missedPolicy: z.enum(["skip", "run_once"]).nullable().optional(),
     allowUnattendedActions: z.boolean().optional(),
   });
+  const createRoutineSchema = routineSchema.extend({
+    requestId: z.string().uuid().optional(),
+  });
+  const createPayloadHash = (input: ApiBody<"PUT /routines/:id">) => {
+    const sorted = (items: readonly string[] | null | undefined) =>
+      items == null ? null : [...new Set(items)].sort((a, b) => a.localeCompare(b));
+    return createHash("sha256")
+      .update(
+        JSON.stringify({
+          botId: input.botId,
+          name: input.name.trim(),
+          prompt: input.noAgent ? "" : input.prompt,
+          schedule: input.schedule.trim(),
+          enabled: input.enabled,
+          recipientIds: sorted(input.recipientIds),
+          roomIds: sorted(input.roomIds ?? []),
+          skills: sorted(input.skills ?? []),
+          model: input.model ?? null,
+          provider: input.provider ?? null,
+          script: input.script?.trim() || null,
+          noAgent: input.noAgent === true,
+          contextFrom: sorted(input.contextFrom ?? []),
+          timezone: input.timezone ?? null,
+          quietHours: input.quietHours ?? null,
+          missedPolicy: input.missedPolicy ?? null,
+          allowUnattendedActions: input.allowUnattendedActions === true,
+        }),
+      )
+      .digest("hex");
+  };
+  const replayCreateReceipt = async (
+    userId: string,
+    requestId: string,
+    payloadHash: string,
+  ): Promise<Routine | undefined> => {
+    const receipt = store.routines.createReceipt(requestId);
+    if (!receipt) return undefined;
+    if (receipt.creatorId !== userId || receipt.payloadHash !== payloadHash)
+      throw httpError(409, "This routine request ID was already used for a different routine.", {
+        code: "routine_request_conflict",
+      });
+    const existing = (await runtime.routines(receipt.botId)).find(
+      (row) => row.id === receipt.routineId && row.botId === receipt.botId,
+    );
+    if (!existing)
+      throw httpError(409, "That routine was already created and has since been removed.", {
+        code: "routine_request_deleted",
+      });
+    const [saved] = await routinesFor(runtime, store, roster, userId, [
+      {
+        ...existing,
+        recipientIds: store.routines.getRoutineRecipients(existing.botId, existing.id),
+      },
+    ]);
+    return saved;
+  };
   /**
    * Whether a change to each saved field changes what a routine does or where its results go.
-   * Every field is listed, so a new one does not compile until someone decides.
    */
   const changesAllowance: Record<keyof z.infer<typeof routineSchema>, boolean> = {
     // The model reads the name too, with the previous run it is given and in a group chat.
@@ -258,10 +314,31 @@ export function installRoutineRoutes(
   };
   const saveRoutine = async (
     req: FastifyRequest,
-    input: ApiBody<"POST /routines">,
+    rawInput: ApiBody<"POST /routines">,
     routineId?: string,
   ) => {
     const userId = signedIn(req).id;
+    const { requestId, ...rest } = rawInput;
+    const input: Omit<Routine, "id"> & { recipientIds: string[] } = {
+      ...rest,
+      recipientIds: [...new Set(rest.recipientIds)],
+    };
+    const createReceipt =
+      !routineId && requestId
+        ? {
+            requestId,
+            creatorId: userId,
+            payloadHash: createPayloadHash(input),
+          }
+        : undefined;
+    if (createReceipt) {
+      const replayed = await replayCreateReceipt(
+        userId,
+        createReceipt.requestId,
+        createReceipt.payloadHash,
+      );
+      if (replayed) return replayed;
+    }
     const all =
       routineId || input.contextFrom?.some((ref) => ref !== "self")
         ? await runtime.routines(input.botId)
@@ -346,7 +423,17 @@ export function installRoutineRoutes(
       });
     // Checked last, so a refused routine never waits on the runtime's room catalog. Saves run one at a time
     // with sharing changes, which recheck routine rooms.
+    let committedAtomically = false;
+    let replayed: Routine | undefined;
     const routine = await serialDelivery(store, async () => {
+      if (createReceipt) {
+        replayed = await replayCreateReceipt(
+          userId,
+          createReceipt.requestId,
+          createReceipt.payloadHash,
+        );
+        if (replayed) return replayed;
+      }
       // Read again in this turn: a save or sharing change ahead in the queue may have changed its rooms.
       const current = routineId
         ? (await runtime.routines(input.botId)).find(
@@ -355,6 +442,7 @@ export function installRoutineRoutes(
         : undefined;
       if (routineId && (!current || current.botId !== input.botId))
         throw httpError(404, "Routine not found");
+      if (routineId) store.routines.adoptLegacyRecipients(all);
       // An omitted script stays, so what decides is whether the saved routine will run one.
       const needsScriptRight =
         !!(input.script === undefined ? current?.script : input.script)?.trim() &&
@@ -374,19 +462,30 @@ export function installRoutineRoutes(
       }
       // Last, once the save is known to be allowed and its rooms are settled.
       const revokeReaders = applyAllowanceRule(req, input, current);
-      return runtime.saveRoutine(
-        input,
-        routineId,
-        needsScriptRight || revokeReaders
-          ? {
-              ...(needsScriptRight && { scriptAuthorId: userId }),
-              ...(revokeReaders && { revokeReaders }),
-            }
-          : undefined,
-      );
+      return runtime.saveRoutine(input, routineId, {
+        ...(needsScriptRight && { scriptAuthorId: userId }),
+        ...(revokeReaders && { revokeReaders }),
+        recipientIds: input.recipientIds,
+        ...(createReceipt && { createReceipt }),
+        onAtomicCommit: () => {
+          committedAtomically = true;
+        },
+      });
     });
-    if (routineId) store.routines.adoptLegacyRecipients(all);
-    store.routines.routineRecipients(input.botId, routine.id, input.recipientIds);
+    if (replayed) return replayed;
+    if (!committedAtomically) {
+      store.routines.routineRecipients(input.botId, routine.id, input.recipientIds);
+      if (createReceipt) {
+        store.routines.recordCreateReceipt({
+          requestId: createReceipt.requestId,
+          creatorId: createReceipt.creatorId,
+          botId: input.botId,
+          routineId: routine.id,
+          payloadHash: createReceipt.payloadHash,
+          createdAt: Date.now(),
+        });
+      }
+    }
     const [saved] = await routinesFor(runtime, store, roster, userId, [
       { ...effective, ...routine, recipientIds: input.recipientIds },
     ]);
@@ -396,7 +495,7 @@ export function installRoutineRoutes(
     app,
     "POST /routines",
     {
-      body: routineSchema,
+      body: createRoutineSchema,
       before: async (req) => requireCapability("routines", namedBot(req.body)),
     },
     async (req, input) => saveRoutine(req, input),
