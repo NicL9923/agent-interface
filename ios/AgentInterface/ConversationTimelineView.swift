@@ -63,7 +63,7 @@ extension ConversationView {
         .onChange(of: findTarget) { _, target in
           if let id = target?.id {
             jumpToLatestTask?.cancel(); jumpToLatestTask = nil
-            scroll.startReading()
+            if scroll.mode.heldMessageId != id { scroll.startReading() }
             scrollToMessage(id, anchor: .top, proxy: proxy)
           }
         }
@@ -503,6 +503,7 @@ extension ConversationView {
       Task { @MainActor in
         await Task.yield()
         guard findTarget == target else { return }
+        jump()
         proxy.scrollTo(target, anchor: .top)
       }
     } else if let turnId, turnId != id {
@@ -811,6 +812,16 @@ struct MessageView: View {
           FindPassageView(passage: passage, target: findTarget, block: block)
         } else { MarkdownBlockView(block: block, listDepth: 0) }
       }.markdownLinks()
+    } else if message.isAgentExchange {
+      let exchangePassage = findTarget.flatMap { $0.id == message.id ? selectedPassage($0) : nil }
+      if let findTarget, let exchangePassage, exchangePassage.block == nil {
+        FindPassageView(passage: exchangePassage, target: findTarget, block: nil)
+      }
+      AgentExchangeView(
+        message: message,
+        recipient: recipient,
+        findPassage: exchangePassage?.block != nil ? exchangePassage : nil,
+        findTarget: exchangePassage?.block != nil ? findTarget : nil)
     } else {
       if let findTarget, findTarget.id == message.id, let passage = selectedPassage(findTarget) {
         FindPassageView(passage: passage, target: findTarget, block: nil)
@@ -917,6 +928,8 @@ struct AgentExchangeView: View {
   var message: Message
   var recipient: String
   var botId: String? = nil
+  var findPassage: FindMatches.Passage? = nil
+  var findTarget: FindMatches.Target? = nil
   @Environment(AppStore.self) private var store
   var body: some View {
     let handoff = AgentHandoff(message: message)
@@ -926,12 +939,16 @@ struct AgentExchangeView: View {
     VStack(alignment: .leading, spacing: 8) {
       AgentExchangeRouteView(route: route)
       Text("Bot message").font(.caption).foregroundStyle(Palette.muted)
-      if let incoming = handoff.incoming {
+      if let findPassage, let findTarget {
+        FindPassageView(passage: findPassage, target: findTarget, block: .paragraph(findPassage.text))
+      } else if let incoming = handoff.incoming {
         Text(incoming.body).textSelection(.enabled)
       } else if message.toolCall == nil {
         Text(message.text).textSelection(.enabled)
       } else {
         if !handoff.body.isEmpty { Text(handoff.body).textSelection(.enabled) }
+      }
+      if handoff.incoming == nil && message.toolCall != nil {
         DisclosureGroup(handoff.summary) {
           VStack(alignment: .leading, spacing: 8) {
             Text(handoff.response).font(.caption.monospaced()).textSelection(.enabled)
