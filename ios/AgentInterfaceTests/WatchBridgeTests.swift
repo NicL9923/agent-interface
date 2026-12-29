@@ -350,6 +350,26 @@ import XCTest
     // Sign-out always clears.
     XCTAssertEqual(WatchPayload.resolveContext(current: newer, signedOut: true, snapshotData: olderSameData), .clear)
 
+    // Reply acceptance rejects older same-scope replies, pushed updates, and wrong-scope replies,
+    // while accepting a newer same-scope snapshot at the same epoch.
+    let t3 = Date(timeIntervalSince1970: 1_800_000_003)
+    let newest = WidgetSnapshot(scope: "scope-a", generatedAt: t3, assistants: [
+      .init(id: "kitchen", name: "Kitchen", activity: "working", lastMessage: "New", lastMessageAt: t3, color: nil, pinned: true),
+    ])
+    let newestData = try JSONEncoder().encode(newest)
+    XCTAssertEqual(
+      WatchPayload.resolveReply(current: newer, expectedScope: "scope-a", startEpoch: 1, currentEpoch: 1, snapshotData: olderSameData),
+      .ignore, "Older same-account reply must not replace newer snapshot")
+    XCTAssertEqual(
+      WatchPayload.resolveReply(current: newer, expectedScope: "scope-a", startEpoch: 1, currentEpoch: 2, snapshotData: newestData),
+      .ignore, "Pushed context update while awaiting reply must reject reply")
+    XCTAssertEqual(
+      WatchPayload.resolveReply(current: newer, expectedScope: "scope-a", startEpoch: 1, currentEpoch: 1, snapshotData: olderOtherData),
+      .ignore, "Wrong-scope reply must be ignored")
+    XCTAssertEqual(
+      WatchPayload.resolveReply(current: newer, expectedScope: "scope-a", startEpoch: 1, currentEpoch: 1, snapshotData: newestData),
+      .replace(newest), "Newer same-account reply must update snapshot")
+
     // Background delivery activates the session immediately and waits until activation + pending content settle.
     let coordinator = WatchBackgroundDeliveryCoordinator()
     var activations = 0

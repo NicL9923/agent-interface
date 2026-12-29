@@ -343,3 +343,37 @@ it("skips idle notification scans until a write occurs, then picks up new follow
   peer.notifications.chatPresence("two", "shared", "client-b", "active");
   expect(store.notifications.readOnDevices().map((row) => row.outbox_id)).toEqual([twoRow!.id]);
 });
+
+it("skips metadata writes on empty discovery with unchanged cursor so BackgroundWorker stays on the idle replay cache", async () => {
+  const { BackgroundWorker } = await import("../src/server/notifications.js");
+  const { loadConfig } = await import("../src/server/config.js");
+  const { fakeRuntime } = await import("./helpers/server.js");
+  const store = seeded();
+  follow(store, "one", "shared");
+  store.events.recordEvents([done("e1")], "c1");
+  const worker = new BackgroundWorker(
+    store,
+    fakeRuntime({
+      capabilities: async () =>
+        ({ durableEvents: { supported: true }, idempotency: { supported: false } }) as never,
+      discoverEvents: async (cursor) => ({ events: [], cursor }),
+      listBots: async () => [],
+    }),
+    loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" }),
+  );
+  // Warm up once.
+  await worker.tick();
+  const prepareSpy = vi.spyOn(store.db, "prepare");
+  for (let i = 0; i < 3; i++) await worker.tick();
+  expect(prepareSpy.mock.calls.some(([sql]) => sql.includes("INSERT INTO metadata"))).toBe(false);
+  expect(
+    prepareSpy.mock.calls.some(([sql]) =>
+      sql.includes("FROM notification_events WHERE created_at>="),
+    ),
+  ).toBe(false);
+  // A new follower must still invalidate the idle cache and receive the recent event.
+  follow(store, "two", "shared");
+  await worker.tick();
+  expect(outbox(store).map((row) => row.userId)).toEqual(["one", "two"]);
+  await worker.stop();
+});

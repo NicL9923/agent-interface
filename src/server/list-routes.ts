@@ -3,7 +3,7 @@ import { z } from "zod";
 import { LIST_LIMITS } from "../shared/lists.js";
 import { apiRoute } from "./api-route.js";
 import { signedIn } from "./auth.js";
-import { wireList } from "./lists.js";
+import { createListActorCache, wireList } from "./lists.js";
 import { id } from "./schemas.js";
 import type { ListRecord } from "./store-lists.js";
 import type { Store } from "./store.js";
@@ -18,7 +18,8 @@ export function installListRoutes(app: FastifyInstance, { store }: { store: Stor
 
   apiRoute(app, "GET /lists", {}, async (req) => {
     const you = signedIn(req).id;
-    return { lists: store.lists.all().map((record) => wireList(store, record, you)) };
+    const cache = createListActorCache();
+    return { lists: store.lists.all().map((record) => wireList(store, record, you, cache)) };
   });
   apiRoute(
     app,

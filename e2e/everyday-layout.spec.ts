@@ -159,3 +159,24 @@ for (const [width, scale, rows] of [
     await page.screenshot({ path: info.outputPath("home-links.png") });
   });
 }
+
+test("the full reminder time remains readable with 200% text on a narrow phone", async ({
+  page,
+}, info) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await signIn(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/?view=today");
+  await largeText(page);
+  await page.getByRole("button", { name: "New reminder" }).click();
+  await page.getByLabel("Remind about").fill("Check the gate");
+  const when = page.locator('input[type="datetime-local"]');
+  await when.fill("2030-01-02T17:45");
+  await when.blur();
+  const preview = page.getByText(/Selected time/);
+  await expect(preview).toContainText(/(5|17):45/);
+  await expect(preview).toContainText(/Jan|1\/2/);
+  await preview.scrollIntoViewIfNeeded();
+  expect(await preview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath("reminder.png") });
+});

@@ -8,7 +8,7 @@ import { Textarea } from "./ui/textarea";
 import { useContext, useId, useRef, useState } from "react";
 import { request } from "../client-api";
 import { TranscriptTools } from "../app/ReplyActions";
-import { useAction } from "../app/use-action";
+import { useAction, useEditRevision } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import {
   eventCalendarFile,
@@ -187,15 +187,17 @@ function SavedCard({
     onData: accept,
   });
   const saving = useAction();
-  const queued = useRef<ReplyCardState | null>(null);
+  const draftEdits = useEditRevision();
+  const queued = useRef<{ state: ReplyCardState; rev: number } | null>(null);
   function save(next: ReplyCardState) {
     if (!path) return;
+    const rev = draftEdits.bump();
     setDraft(next);
     // Send the last server-confirmed state as `base` so another device's untouched edits survive.
-    queued.current = next;
+    queued.current = { state: next, rev };
     void saving.run(async ({ current }) => {
       while (queued.current) {
-        const state = queued.current;
+        const { state, rev: submittedRev } = queued.current;
         const base = savedRef.current;
         queued.current = null;
         const result = await request("PUT /bots/:id/messages/:messageId/cards/:cardId/state", {
@@ -205,10 +207,15 @@ function SavedCard({
         if (!current()) return;
         savedRef.current = result;
         setSaved(result);
-        if (queued.current) {
-          queued.current = mergeReplyCardState(result, state, queued.current);
-          setDraft(queued.current);
-        } else {
+        const pendingNext = queued.current as { state: ReplyCardState; rev: number } | null;
+        if (pendingNext) {
+          const merged = {
+            state: mergeReplyCardState(result, state, pendingNext.state),
+            rev: pendingNext.rev,
+          };
+          queued.current = merged;
+          setDraft(merged.state);
+        } else if (draftEdits.isCurrent(submittedRev)) {
           setDraft(result);
           setEditing(null);
         }
@@ -261,9 +268,10 @@ function SavedCard({
       )}
       {card.type === "checklist" && !unavailable && (
         <SaveToList
+          disabled={checklistDisabled || stored.data === undefined}
           items={card.items
             .filter((item) => !draft.checkedIds.includes(item.id))
-            .map((item) => item.text)}
+            .map((item) => ({ key: item.id, text: item.text }))}
         />
       )}
       {card.type === "itinerary" && (
@@ -291,9 +299,13 @@ function SavedCard({
                       maxLength={REPLY_CARD_LIMITS.note}
                       rows={3}
                       value={draft.notes[item.id] || ""}
-                      onChange={(e) =>
-                        setDraft({ ...draft, notes: { ...draft.notes, [item.id]: e.target.value } })
-                      }
+                      onChange={(e) => {
+                        draftEdits.bump();
+                        setDraft({
+                          ...draft,
+                          notes: { ...draft.notes, [item.id]: e.target.value },
+                        });
+                      }}
                     />
                   </label>
                   <div className="actions">

@@ -366,6 +366,7 @@ import XCTest
       "routinePromptMax": RoutineLimits.prompt,
       "routineScheduleMax": RoutineLimits.schedule,
       "routineScriptMax": RoutineLimits.script,
+      "historyPageSize": DiscoveryView.historyPageSize,
       "searchQueryMax": DiscoveryView.queryLimit,
       "sectionMax": Preferences.sectionLimit,
       "sectionNameMax": Preferences.sectionNameLimit,

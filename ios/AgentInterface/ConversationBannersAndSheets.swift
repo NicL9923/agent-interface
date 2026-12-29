@@ -199,14 +199,29 @@ struct AttentionView: View {
   var botId: String
   var interacted: () -> Void = {}
   var sendStarted: () -> Void = {}
+  var isConnected: Bool? = nil
+  var refresh: (@MainActor () async -> Void)? = nil
+  var reportError: (@MainActor (Error) -> Void)? = nil
+  var clearError: (@MainActor () -> Void)? = nil
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @Environment(\.transcriptActionsRelay) private var actions
   @State private var answers: QuestionAnswers
-  init(request: Attention, botId: String, interacted: @escaping () -> Void = {}, sendStarted: @escaping () -> Void = {}) {
+  init(
+    request: Attention,
+    botId: String,
+    interacted: @escaping () -> Void = {},
+    sendStarted: @escaping () -> Void = {},
+    isConnected: Bool? = nil,
+    refresh: (@MainActor () async -> Void)? = nil,
+    reportError: (@MainActor (Error) -> Void)? = nil,
+    clearError: (@MainActor () -> Void)? = nil
+  ) {
     self.request = request; self.botId = botId; self.interacted = interacted; self.sendStarted = sendStarted
+    self.isConnected = isConnected; self.refresh = refresh; self.reportError = reportError; self.clearError = clearError
     _answers = State(initialValue: QuestionAnswers(recommending: request.questions ?? []))
   }
+  private var effectiveConnected: Bool { isConnected ?? store.connected }
   @State private var busy = false
   @State private var settled = false
   @FocusState private var focusedQuestion: String?
@@ -230,15 +245,20 @@ struct AttentionView: View {
       }
       if request.kind == "clarify" {
         ForEach(questions) { question in questionView(question).id(questionAnchor(question)).disabled(settled) }
-        Text(settled ? "Answers sent." : !store.connected ? "Connect to send your answers. Your answers stay here while this form is open." : answers.complete(questions) ? "Ready to send." : "Answer every question to send.")
+        Text(settled ? "Answers sent." : !effectiveConnected ? "Connect to send your answers. Your answers stay here while this form is open." : answers.complete(questions) ? "Ready to send." : "Answer every question to send.")
           .font(.footnote).foregroundStyle(Palette.muted)
         Button(busy ? "Sending answers…" : settled ? "Answers sent" : "Send answers", action: sendAnswers).buttonStyle(.accentProminent)
           .controlSize(.large)
-          .disabled(busy || settled || !store.connected || !answers.complete(questions))
+          .disabled(busy || settled || !effectiveConnected || !answers.complete(questions))
           .id("answers-" + request.id)
       } else if secure, let value = request.secure {
-        SecureAttentionView(request: request, botId: botId)
-          .id(request.id + value.binding)
+        SecureAttentionView(
+          request: request,
+          botId: botId,
+          isConnected: isConnected,
+          refresh: refresh
+        )
+        .id(request.id + value.binding)
       } else if let handoff {
         ComputerHandoffView(request: request, handoff: handoff, botId: botId)
       } else {
@@ -298,23 +318,29 @@ struct AttentionView: View {
     if next.options?.isEmpty != false { focusedQuestion = next.id }
   }
   private func sendAnswers() {
-    guard !busy && !settled else { return }
+    guard !busy && !settled && effectiveConnected else { return }
     sendStarted()
-    store.dismissError()
+    if let clearError { clearError() } else { store.dismissError() }
     busy = true
     let scope = store.scope
+    let gate: AppStore.WriteGate = isConnected != nil ? .household : .openChat
     Task {
       defer { busy = false }
       do {
         try await store.perform(
           "/bots/\(APIClient.component(botId))/requests/\(APIClient.component(request.id))",
-          QuestionAnswers.Submission(answers: answers.payload(questions)), gate: .openChat)
+          QuestionAnswers.Submission(answers: answers.payload(questions)), gate: gate)
         guard scope == store.scope else { return }
         settled = true
         AccessibilityNotification.Announcement("Answers sent.").post()
         store.buzz(.decided)
-        await store.refreshConversation()
-      } catch { if scope == store.scope { store.buzz(.failed); store.report(error) } }
+        if let refresh { await refresh() } else { await store.refreshConversation() }
+      } catch {
+        if scope == store.scope {
+          store.buzz(.failed)
+          if let reportError { reportError(error) } else { store.report(error) }
+        }
+      }
     }
   }
 }

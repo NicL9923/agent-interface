@@ -28,6 +28,7 @@ function createFixture() {
   const repo = join(tmp, "repo");
   const bin = join(tmp, "bin");
   mkdirSync(join(repo, ".agents", "tools"), { recursive: true });
+  mkdirSync(join(repo, "scripts"), { recursive: true });
   mkdirSync(join(repo, "ios", "AgentInterface"), { recursive: true });
   mkdirSync(bin, { recursive: true });
 
@@ -39,6 +40,10 @@ function createFixture() {
   ]) {
     copyFileSync(join(TOOLS, file), join(repo, ".agents", "tools", file));
   }
+  copyFileSync(
+    join(TOOLS, "..", "..", "scripts", "ci-changes.mjs"),
+    join(repo, "scripts", "ci-changes.mjs"),
+  );
   writeFileSync(join(repo, "ios", "AgentInterface", "App.swift"), "struct App {}\n", "utf8");
 
   const gitEnv = {
@@ -241,6 +246,140 @@ describe("ios-validation-state.mjs", () => {
         "struct App { let x = 1 }\n",
       );
       expect(f.runState(["full-run"]).status).toBe(1);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it.concurrent("invalidates receipts when external iOS inputs change or disappear, while ignoring unrelated web files", () => {
+    const f = createFixture();
+    try {
+      const helpPath = join(f.repo, "src", "shared", "computer-help.json");
+      mkdirSync(join(f.repo, "src", "shared"), { recursive: true });
+      writeFileSync(helpPath, '{"title":"Help"}\n', "utf8");
+      const before = f.runState(["source"]).stdout.trim();
+
+      // Unrelated web edit keeps the fingerprint intact.
+      writeFileSync(join(f.repo, "src", "unrelated.ts"), "export const ok = true;\n", "utf8");
+      expect(f.runState(["source"]).stdout.trim()).toBe(before);
+
+      // Editing the shared external JSON invalidates it.
+      writeFileSync(helpPath, '{"title":"Updated"}\n', "utf8");
+      const edited = f.runState(["source"]).stdout.trim();
+      expect(edited).not.toBe(before);
+
+      // Deleting it changes the fingerprint again.
+      rmSync(helpPath);
+      expect(f.runState(["source"]).stdout.trim()).not.toBe(edited);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it.concurrent("filters receipts by source before calling xcresulttool and reads counts once on record", () => {
+    const f = createFixture();
+    try {
+      const xcLog = join(f.tmp, "xcresult.log");
+      makeExecutable(
+        join(f.bin, "xcrun"),
+        `#!/usr/bin/env bash
+case "$1 $2 $3" in
+  "simctl list devices")
+    echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-26-0":[{"udid":"SIM-1","deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-16"}]}}'
+    ;;
+  "simctl list runtimes")
+    echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-26-0","version":"26.0","buildversion":"23A1"}]}'
+    ;;
+  "xcresulttool get test-results")
+    path=""
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "--path" ]; then path="$2"; shift 2; else shift; fi
+    done
+    echo "$path" >> ${JSON.stringify(xcLog)}
+    if [ -f "$path/corrupt" ]; then
+      echo '{"result":"Failed","failedTests":1,"passedTests":0,"skippedTests":0,"expectedFailures":0}'
+    else
+      echo '{"result":"Passed","failedTests":0,"passedTests":42,"skippedTests":1,"expectedFailures":0}'
+    fi
+    ;;
+  "--sdk iphonesimulator --show-sdk-build-version")
+    echo "23A1"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`,
+      );
+      const source = f.runState(["source"]).stdout.trim();
+      const cacheDir = join(f.repo, ".private", "ios-validation-cache");
+      mkdirSync(cacheDir, { recursive: true });
+      const goodResult = join(f.repo, ".private", "good.xcresult");
+      const corruptResult = join(f.repo, ".private", "corrupt.xcresult");
+      const staleResult = join(f.repo, ".private", "stale.xcresult");
+      const summary = join(f.repo, ".private", "summary.txt");
+      for (const dir of [goodResult, corruptResult, staleResult])
+        mkdirSync(dir, { recursive: true });
+      writeFileSync(join(corruptResult, "corrupt"), "1");
+      writeFileSync(summary, "ok\n");
+
+      const args = [
+        "-scheme",
+        "AgentInterface",
+        "build-for-testing",
+        "--test-invocation--",
+        "test-without-building",
+      ];
+      // Recording reads xcresulttool exactly once.
+      const goodKey = "a".repeat(64);
+      expect(f.runState(["record", goodKey, source, goodResult, summary, ...args]).status).toBe(0);
+      expect(readFileSync(xcLog, "utf8").trim().split("\n")).toHaveLength(1);
+
+      // Write stale-source receipt and corrupt newer matching receipt.
+      const staleKey = "b".repeat(64);
+      writeFileSync(
+        join(cacheDir, `${staleKey}.json`),
+        JSON.stringify({
+          schema: 2,
+          key: staleKey,
+          exit: 0,
+          result: staleResult,
+          summary,
+          source: "0".repeat(64),
+          full: true,
+          tests: { passed: 42, failed: 0, skipped: 1, expectedFailures: 0 },
+          arguments: args,
+        }),
+      );
+      const corruptKey = "c".repeat(64);
+      const corruptReceiptPath = join(cacheDir, `${corruptKey}.json`);
+      writeFileSync(
+        corruptReceiptPath,
+        JSON.stringify({
+          schema: 2,
+          key: corruptKey,
+          exit: 0,
+          result: corruptResult,
+          summary,
+          source,
+          full: true,
+          tests: { passed: 42, failed: 0, skipped: 1, expectedFailures: 0 },
+          arguments: args,
+        }),
+      );
+      const future = Date.now() / 1000 + 60;
+      const past = Date.now() / 1000 - 60;
+      execFileSync("node", [
+        "-e",
+        `const fs = require("node:fs"); fs.utimesSync(${JSON.stringify(corruptReceiptPath)}, ${future}, ${future}); fs.utimesSync(${JSON.stringify(join(cacheDir, `${goodKey}.json`))}, ${past}, ${past});`,
+      ]);
+
+      writeFileSync(xcLog, "");
+      const full = f.runState(["full-run"]);
+      expect(full.status, full.stderr).toBe(0);
+      expect(JSON.parse(full.stdout).key).toBe(goodKey);
+      const probed = readFileSync(xcLog, "utf8").trim().split("\n");
+      expect(probed).toEqual([corruptResult, goodResult]);
     } finally {
       f.cleanup();
     }

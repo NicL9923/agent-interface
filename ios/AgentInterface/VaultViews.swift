@@ -771,10 +771,16 @@ private struct AddVaultSecretView: View {
 struct SecureAttentionView: View {
   var request: Attention
   var botId: String
+  var isConnected: Bool? = nil
+  var refresh: (@MainActor () async -> Void)? = nil
   @Environment(AppStore.self) private var store
   @Environment(\.scenePhase) private var scenePhase
   @State private var input = SecureRequestInput()
   private var key: String { [store.scope ?? "", botId, request.id, request.secure?.binding ?? ""].joined(separator: "|") }
+  private var effectiveConnected: Bool { isConnected ?? store.connected }
+  private func refreshRequest() async {
+    if let refresh { await refresh() } else { await store.refreshConversation() }
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       if let secure = request.secure, !secure.answerable(by: store.bootstrap?.user.id) {
@@ -806,7 +812,7 @@ struct SecureAttentionView: View {
         if let accepted = input.accepted {
           Label(accepted, systemImage: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(Palette.accent).accessibilityIdentifier("secure.accepted")
         } else if let message = input.message { Text(message).font(.footnote).accessibilityIdentifier("secure.status") }
-        if input.blocked { if input.accepted == nil { Button("Refresh request") { Task { await store.refreshConversation() } }.disabled(input.busy) } }
+        if input.blocked { if input.accepted == nil { Button("Refresh request") { Task { await refreshRequest() } }.disabled(input.busy) } }
         else {
           WrapLayout(spacing: 8, lineSpacing: 8) {
             Button { submit(cancel: false) } label: {
@@ -819,7 +825,7 @@ struct SecureAttentionView: View {
             .font(.caption).foregroundStyle(Palette.secondaryText).accessibilityIdentifier("secure.replyHint")
         }
       }
-    }.disabled(!store.connected || scenePhase == .background)
+    }.disabled(!effectiveConnected || scenePhase == .background)
       .onAppear { input.bind(key) }
       .onChange(of: key) { _, new in input.bind(new) }
       .onChange(of: request.secure) { _, _ in input.bind(key) }
@@ -835,12 +841,12 @@ struct SecureAttentionView: View {
     }
   }
   private func submit(cancel: Bool) {
-    guard let api = store.api, let secure = request.secure, store.connected,
+    guard let api = store.api, let secure = request.secure, effectiveConnected,
       secure.answerable(by: store.bootstrap?.user.id) else { input.clear(); return }
     let binding = key, token = api.token
     input.submit(api: api, botId: botId, requestId: request.id, request: secure, key: binding, cancel: cancel, assistant: assistantName ?? "The assistant",
       current: { store.api === api && api.token == token && key == binding && !store.sessionExpired },
-      refresh: { await store.refreshConversation() })
+      refresh: { await refreshRequest() })
   }
 }
 

@@ -424,4 +424,74 @@ describe("a notification tapped over unsaved work", () => {
     expect(bodies["PATCH /preferences"]).toBeUndefined();
     expect(transcript()).toContain("home says howdy");
   });
+
+  it("WEB-24: parses reminderId on Today notification destinations", () => {
+    expect(destinationOf("/?view=today&reminder=task-42")).toEqual({
+      view: "today",
+      reminderId: "task-42",
+    });
+    expect(destinationOf("/?view=today")).toEqual({ view: "today" });
+  });
+
+  it("WEB-25: strips one-shot braindump query param when its dialog closes", async () => {
+    await act(async () => root.render(createElement("div")));
+    history.replaceState(null, "", "/?braindump=1&bot=home");
+    signedIn = {
+      ...bootstrap,
+      bots: [
+        {
+          id: "home",
+          name: "Home",
+          shared: false,
+          ownerId: "one",
+          model: "test",
+          activity: "idle",
+        },
+        bootstrap.bots[1]!,
+      ],
+      preferences: { ...bootstrap.preferences, mainBotId: "home" },
+    };
+    await act(async () => root.render(createElement(App)));
+    await advance(20);
+    await settled();
+    const closeBrainDump = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Close brain dump"]',
+    );
+    expect(closeBrainDump).not.toBeNull();
+    await act(async () => closeBrainDump!.click());
+    await advance(20);
+    expect(new URLSearchParams(location.search).get("braindump")).toBeNull();
+  });
+
+  it("WEB-14: Ask Main from the command palette appends to the draft when Main is already open", async () => {
+    await act(async () => root.render(createElement("div")));
+    signedIn = {
+      ...bootstrap,
+      preferences: { ...bootstrap.preferences, mainBotId: "home" },
+    };
+    await act(async () => root.render(createElement(App)));
+    await advance(20);
+    const composer = () =>
+      container.querySelector<HTMLTextAreaElement>(".composer textarea, #message")!;
+    await typeInto(composer(), "before");
+    await act(async () => {
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    await settled();
+    const paletteInput = document.body.querySelector<HTMLInputElement>(
+      "dialog.command-palette input",
+    )!;
+    await typeInto(paletteInput, "what is the weather?");
+    await advance(20);
+    const askOption = [
+      ...document.body.querySelectorAll<HTMLElement>('dialog.command-palette [role="option"]'),
+    ].find((option) => option.textContent?.includes("Ask Home"));
+    expect(askOption).toBeDefined();
+    await act(async () => askOption!.click());
+    await advance(50);
+    expect(composer().value).toContain("before");
+    expect(composer().value).toContain("what is the weather?");
+  });
 });

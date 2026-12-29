@@ -171,9 +171,30 @@ export function createHarnessRuntime({
   const rosterWatchers = new Set<() => void>();
   const deleting = new Set<string>();
   const preparations = new Map<string, Set<Promise<void>>>();
+  const botLifetimes = new Map<string, string>();
+  const pendingCleanupRuns = new Set<Promise<void>>();
   const bootId = randomUUID();
   let closed = false;
   let closing: Promise<void> | undefined;
+
+  function rotateBotLifetime(botId: string) {
+    botLifetimes.set(botId, randomUUID());
+  }
+
+  function invalidateBotLifetime(botId: string) {
+    botLifetimes.delete(botId);
+  }
+
+  function botLifetime(botId: string): string | undefined {
+    const bot = getBot(botId);
+    if (!bot) return undefined;
+    let token = botLifetimes.get(botId);
+    if (!token) {
+      token = randomUUID();
+      botLifetimes.set(botId, token);
+    }
+    return token;
+  }
 
   function trackPreparation<T>(botId: string, work: Promise<T>): Promise<T> {
     const pending = preparations.get(botId) ?? new Set<Promise<void>>();
@@ -193,7 +214,10 @@ export function createHarnessRuntime({
   const version = (botId: string) => `${bootId}:0:${store.queue.version(botId)}`;
   const registered = HARNESS_DRIVER_IDS.flatMap((id) => (drivers[id] ? [drivers[id]] : []));
   const availableBot = ({ id, archivedAt }: Pick<ManagedBotRecord, "id" | "archivedAt">) =>
-    validBotId(id) && archivedAt == null && !deleting.has(id);
+    validBotId(id) &&
+    archivedAt == null &&
+    !deleting.has(id) &&
+    !store.managedBots.hasPendingDeletion(id);
   const getBot = (id: string) => {
     const bot = store.managedBots.getManagedBot(id);
     return bot && availableBot(bot) ? bot : undefined;
@@ -251,7 +275,12 @@ export function createHarnessRuntime({
     { idleTtlMs: groupSessionIdleTtlMs, maxIdleSessions, now: clock },
   );
 
-  const nativeIntegrations = createNativeIntegrationsHandler({ store, requireBot });
+  const nativeIntegrations = createNativeIntegrationsHandler({
+    store,
+    requireBot,
+    getBot,
+    botLifetime,
+  });
 
   const workspaceFiles = createWorkspaceFileStore({
     workspaceRoot,
@@ -424,6 +453,9 @@ export function createHarnessRuntime({
     workspaceFiles,
     nativeVault,
     maintenance,
+    stopBotRoutines: (botId) => nativeRoutines.stopBotRuns(botId),
+    rotateBotLifetime,
+    invalidateBotLifetime,
     mcpServersFor,
     availableBot,
     requireBot,
@@ -812,6 +844,7 @@ export function createHarnessRuntime({
           groupCoordinator.close(),
           ...maintenancePromises,
           ...[...preparations.values()].flatMap((pending) => [...pending]),
+          ...[...pendingCleanupRuns],
         ]);
         const driverResults = await Promise.allSettled(
           registered.map(async (driver) => driver.close?.()),
@@ -882,6 +915,9 @@ export function createHarnessRuntime({
   /** Recovers what the last exit cut off, then lets queued work and routines run. */
   function start() {
     nativeGroups.reportInterrupted();
+    const cleanup = botManager.finishPendingDeletions();
+    pendingCleanupRuns.add(cleanup);
+    void cleanup.finally(() => pendingCleanupRuns.delete(cleanup));
     return submissions.start();
   }
 

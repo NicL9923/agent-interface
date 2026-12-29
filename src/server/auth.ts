@@ -127,12 +127,16 @@ export async function installAuth(
   });
   // confirmedAt is when the person last proved their identity, for terminal step-up.
   const signIn = (user: User, reply: FastifyReply, confirmedAt?: number) => {
-    store.accounts.user(user);
     const value = randomBytes(32).toString("hex"),
-      csrf = randomBytes(32).toString("hex");
-    store.accounts.session(hash(value), user.id, csrf, Date.now() + SESSION_MAX_AGE_MS);
-    store.accounts.sessionUsed(hash(value), deviceName(reply.request, "web"));
-    if (confirmedAt) store.accounts.confirmSession(hash(value), confirmedAt);
+      csrf = randomBytes(32).toString("hex"),
+      tokenHash = hash(value),
+      name = deviceName(reply.request, "web");
+    store.transaction(() => {
+      store.accounts.user(user);
+      store.accounts.session(tokenHash, user.id, csrf, Date.now() + SESSION_MAX_AGE_MS);
+      store.accounts.sessionUsed(tokenHash, name);
+      if (confirmedAt) store.accounts.confirmSession(tokenHash, confirmedAt);
+    });
     reply.setCookie("session", value, {
       httpOnly: true,
       secure: secureCookie(config),
@@ -156,28 +160,29 @@ export async function installAuth(
     if (!parsed.success)
       return reply.code(400).send({ error: "Missing or invalid Google credential" });
     const { credential } = parsed.data;
+    let payload;
     try {
-      const payload = await googleIdentity(credential);
-      if (
-        !payload?.sub ||
-        !payload.email ||
-        payload.email_verified !== true ||
-        !config.householdEmails.includes(payload.email.toLowerCase())
-      )
-        return reply.code(403).send({ error: "This account is not in the household allowlist" });
-      return signIn(
-        {
-          id: payload.sub,
-          email: payload.email.toLowerCase(),
-          name: payload.name ?? "Household member",
-          picture: payload.picture,
-        },
-        reply,
-        payload.iat ? Math.min(payload.iat * 1000, Date.now()) : undefined,
-      );
+      payload = await googleIdentity(credential);
     } catch {
       return reply.code(401).send({ error: "Google sign-in could not be verified" });
     }
+    if (
+      !payload?.sub ||
+      !payload.email ||
+      payload.email_verified !== true ||
+      !config.householdEmails.includes(payload.email.toLowerCase())
+    )
+      return reply.code(403).send({ error: "This account is not in the household allowlist" });
+    return signIn(
+      {
+        id: payload.sub,
+        email: payload.email.toLowerCase(),
+        name: payload.name ?? "Household member",
+        picture: payload.picture,
+      },
+      reply,
+      payload.iat ? Math.min(payload.iat * 1000, Date.now()) : undefined,
+    );
   });
   app.post("/api/auth/local", async (req, reply) => {
     if (!config.localDevAuth || !loopback(req.ip))

@@ -51,13 +51,13 @@ export function useCatalogDraft(
     const controller = new AbortController();
     request(`GET /bots/:id/${kind}`, { params: { id: botId }, signal: controller.signal })
       .then((loaded) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || stagedNow.current) return;
         setItems(loaded);
         setBaseline(enabledKey(loaded));
         setSettled({ key: loadKey, status: "ready" });
       })
       .catch((cause) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || stagedNow.current) return;
         reportNow.current((cause as Error).message);
         setSettled({ key: loadKey, status: "error" });
       });

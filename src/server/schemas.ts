@@ -217,7 +217,10 @@ export const queueListQuery = z.strictObject({
     .optional(),
 });
 
-export const queueEditBody = z.strictObject({ text: z.string().max(MAX_MESSAGE_TEXT) });
+export const queueEditBody = z.strictObject({
+  text: z.string().max(MAX_MESSAGE_TEXT),
+  expectedRevision: z.number().int().min(1).optional(),
+});
 
 export const queueReorderBody = z.union([
   z.strictObject({ beforeItemId: z.string().min(1).nullable() }),

@@ -272,21 +272,31 @@ export function createGoogleConnections(
     service: GoogleService,
     tool: string,
     args: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const spec = GOOGLE_SERVICE_SPECS[service];
     const call = async (token: string) => {
+      signal?.throwIfAborted();
       const session = await openMcpSession(spec.url, { Authorization: `Bearer ${token}` }, fetch, {
         timeoutMs: 30_000,
         allowPrivate: false,
+        signal,
       });
-      return session.request("tools/call", { name: tool, arguments: args });
+      signal?.throwIfAborted();
+      return session.request("tools/call", { name: tool, arguments: args }, signal);
     };
     try {
+      signal?.throwIfAborted();
       return await call(await accessToken(userId, service)).catch(async (error) => {
+        if (signal?.aborted) throw error;
         if (!(error instanceof McpHttpError) || error.status !== 401) throw error;
-        return call(await accessToken(userId, service, { force: true }));
+        signal?.throwIfAborted();
+        const refreshed = await accessToken(userId, service, { force: true });
+        signal?.throwIfAborted();
+        return call(refreshed);
       });
     } catch (error) {
+      if (signal?.aborted) throw error;
       if (error instanceof Conflict) throw error;
       if (error instanceof McpRpcError)
         throw new Conflict("Google couldn't answer that. Check the ID or search, then try again.");

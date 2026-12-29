@@ -1,7 +1,7 @@
 import type { StaticOAuthClient } from "./mcp-static-client.js";
 import { isGooglePersonalMcpUrl, validateMcpServerUrl } from "./mcp-server-url.js";
 import { createHash, randomBytes } from "node:crypto";
-import { Conflict, InvalidInput } from "../../shared/errors.js";
+import { Conflict, InvalidInput, NotFound } from "../../shared/errors.js";
 import type { ManagedBotRecord } from "../../shared/harness.js";
 import type {
   IntegrationFlow,
@@ -40,6 +40,7 @@ export interface PendingOAuthFlow {
   flowId: string;
   state: string;
   botId: string;
+  botLifetime?: string;
   name: string;
   url: string;
   scope: SecretScope;
@@ -396,7 +397,8 @@ export interface McpOAuthStorageHooks {
   outboundFetch: OutboundFetch;
   runProbe: (url: string, token: string | undefined) => Promise<McpProbeResult>;
   mcpStore: McpServerStore;
-  onAuthorized: (botId: string, mcpName: string) => void;
+  botLifetime?: (botId: string) => string | undefined;
+  onAuthorized: (botId: string, mcpName: string, expectedLifetime?: string) => boolean;
   now: () => string;
   nowMs: () => number;
 }
@@ -404,7 +406,7 @@ export interface McpOAuthStorageHooks {
 const REFRESH_FAILURE_COOLDOWN_MS = 60_000;
 
 export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
-  const { outboundFetch, runProbe, mcpStore, onAuthorized, now, nowMs } = hooks;
+  const { outboundFetch, runProbe, mcpStore, botLifetime, onAuthorized, now, nowMs } = hooks;
 
   const flowsById = new Map<string, PendingOAuthFlow>();
   const flowsByState = new Map<string, PendingOAuthFlow>();
@@ -479,6 +481,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     const validRedirect = validateHttpEndpointUrl(redirectUri, "OAuth redirect URI", {
       requireHttpsUnlessLoopback: true,
     });
+    const initialBotLifetime = botLifetime?.(bot.id);
     const baselineExisting = existing ? mcpStore.getVersioned(scope, existing.name) : undefined;
     const initialRevision = baselineExisting?.recordRevision;
     const { oauth, answersNameIssuer } = await discoverMcpOAuth(
@@ -489,6 +492,9 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       requestedScopes,
       staticClient,
     );
+    if (botLifetime && botLifetime(bot.id) !== initialBotLifetime) {
+      throw new NotFound("Assistant not found.", "assistant_not_found");
+    }
     // Re-verify the record state after async discovery so a concurrent bearer/OAuth save cannot be overwritten.
     // Only create a preliminary record when no record exists yet. Never mutate or carry old tokens
     // onto a replacement endpoint before the new OAuth flow succeeds!
@@ -545,6 +551,7 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       flowId,
       state,
       botId: bot.id,
+      ...(initialBotLifetime !== undefined ? { botLifetime: initialBotLifetime } : {}),
       name,
       url,
       scope,
@@ -759,6 +766,12 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
     };
 
     const probe = await runProbe(flow.url, completedOAuth.accessToken);
+    if (botLifetime && botLifetime(flow.botId) !== flow.botLifetime) {
+      flow.status = "cancelled";
+      flow.settledKind = "instructions";
+      flow.message = "This assistant was removed or replaced while sign-in was in flight.";
+      return toFlowResponse(flow);
+    }
     const checkedAt = now();
     const status: IntegrationStatus = probe.httpStatus === 401 ? "expired" : probe.status;
     const cas =
@@ -780,7 +793,12 @@ export function createMcpOAuthManager(hooks: McpOAuthStorageHooks) {
       flow.message = "This connection changed or was disconnected while sign-in was in flight.";
       return toFlowResponse(flow);
     }
-    onAuthorized(flow.botId, flow.name);
+    if (!onAuthorized(flow.botId, flow.name, flow.botLifetime)) {
+      flow.status = "cancelled";
+      flow.settledKind = "instructions";
+      flow.message = "This assistant was removed or replaced while sign-in was in flight.";
+      return toFlowResponse(flow);
+    }
 
     flow.status = "approved";
     flow.settledKind = "connected";

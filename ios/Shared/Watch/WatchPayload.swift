@@ -34,6 +34,27 @@ enum WatchPayload {
     }
     return .replace(decoded)
   }
+
+  /// Decides whether an asynchronous message reply from iPhone may replace the Watch's snapshot.
+  /// Rejects replies overtaken by a pushed context change, another account's scope, or an older
+  /// snapshot for the same scope.
+  nonisolated static func resolveReply(
+    current: WidgetSnapshot?,
+    expectedScope: String,
+    startEpoch: UInt64,
+    currentEpoch: UInt64,
+    snapshotData: Data?
+  ) -> WatchContextDecision {
+    guard currentEpoch == startEpoch,
+      let snapshotData,
+      let decoded = try? JSONDecoder().decode(WidgetSnapshot.self, from: snapshotData),
+      decoded.scope == expectedScope
+    else { return .ignore }
+    if let current, current.scope == decoded.scope, decoded.generatedAt < current.generatedAt {
+      return .ignore
+    }
+    return .replace(decoded)
+  }
 }
 
 enum WatchContextDecision: Equatable, Sendable {

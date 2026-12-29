@@ -28,7 +28,7 @@ export const TODAY_SUMMARY_TEXT_CLASS =
   "today-triage-summary m-0 text-sm leading-[1.55] whitespace-pre-wrap [overflow-wrap:anywhere]";
 
 // A datetime-local input takes a wall time. Use the offset on the chosen day, including DST.
-function localTime(date: Date) {
+export function localTime(date: Date) {
   if (!Number.isFinite(date.getTime())) return "";
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }

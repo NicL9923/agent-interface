@@ -120,6 +120,10 @@ export type ActiveTurn = {
   tools: LiveTools;
   artifacts: Map<string, FileRef>;
   unattachedArtifacts: Set<string>;
+  /** Completed tool rows whose immediate persistence failed and must be retried at close. */
+  unsavedRows?: Map<string, Message>;
+  /** Set once a user answer was accepted by the live session; replay would drop the answer. */
+  answeredQuestion?: boolean;
   questions: Map<string, PendingQuestion>;
   /** The approvals this turn is waiting on. */
   approvals: Set<string>;
@@ -345,6 +349,13 @@ export function createTurnEngine({
     if (seq !== undefined && seq > turn.lastWrittenSeq) turn.lastWrittenSeq = seq;
   }
 
+  function persistTurnRow(turn: ActiveTurn, message: Message) {
+    const unsavedRows = (turn.unsavedRows ??= new Map());
+    unsavedRows.set(message.id, message);
+    appendForTurn(turn, [message]);
+    unsavedRows.delete(message.id);
+  }
+
   const sourceOf = (turn: ActiveTurn): UsageSource =>
     turn.item.senderId.startsWith("bot:") ? "handoff" : "chat";
 
@@ -542,6 +553,8 @@ export function createTurnEngine({
       id: `harness-reply-${turn.runId}`,
       ...(replyFiles?.length ? { files: replyFiles } : {}),
     };
+    const unsavedRows = turn.unsavedRows ? [...turn.unsavedRows.values()] : [];
+    const unsavedIds = new Set(unsavedRows.map(({ id }) => id));
     const unfinishedTools = [...turn.tools.values()]
       .filter(({ status }) => status === "running")
       .map((tool) =>
@@ -551,8 +564,10 @@ export function createTurnEngine({
           completedAt: nowIso(),
           error: "Tool execution ended before it reported a result.",
         }),
-      );
+      )
+      .filter(({ id }) => !unsavedIds.has(id));
     const rows = [
+      ...unsavedRows,
       ...unfinishedTools,
       ...(reply.text || reply.reasoning || reply.files?.length ? [reply] : []),
       // A failed or interrupted reply already says that it stopped.
@@ -620,6 +635,7 @@ export function createTurnEngine({
         else if (kind === "completed") store.queue.complete(botId, turn.item.id);
         else store.queue.fail(botId, turn.item.id, reason ?? "The harness turn ended.");
       });
+      turn.unsavedRows?.clear();
       if (kind !== "completed") return;
       try {
         markTurnSynced(turn);
@@ -766,6 +782,7 @@ export function createTurnEngine({
       !turn.toolDispatched &&
       !turn.artifacts.size &&
       !turn.questions.size &&
+      !turn.answeredQuestion &&
       !turn.approvals.size &&
       !turn.unanswered.length &&
       !turn.steering &&
@@ -911,9 +928,18 @@ export function createTurnEngine({
         if (
           turn &&
           active(botId) === turn &&
-          (event.type === "turn.completed" || event.type === "turn.failed")
+          (event.type === "turn.completed" ||
+            event.type === "turn.failed" ||
+            event.type === "session.closed")
         )
-          finish(turn, "failed", "The harness reported a turn failure.");
+          finish(
+            turn,
+            event.type === "session.closed" ? "interrupted" : "failed",
+            event.type === "session.closed"
+              ? "The harness session closed during the reply."
+              : "The harness reported a turn failure.",
+            event.type === "session.closed" ? event.unexpected : undefined,
+          );
       }
     };
   }
@@ -1031,7 +1057,7 @@ export function createTurnEngine({
         const message = toolMessage(turn, tool, attachedFiles);
         if (previous < 0) turn.messages.push(message);
         else turn.messages[previous] = message;
-        appendForTurn(turn, [message]);
+        persistTurnRow(turn, message);
         structural(botId, turn);
         return;
       }
@@ -1470,9 +1496,13 @@ export function createTurnEngine({
       ownerOnly,
     });
     const stopKeepAlive = keepAlive(touchMcp);
+    const abortError = () =>
+      signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("The operation was aborted.", "AbortError");
     let session;
     try {
-      session = await target.driver.openSession(
+      const opened = target.driver.openSession(
         launchPolicy.buildSessionSpec({
           bot,
           target,
@@ -1483,10 +1513,44 @@ export function createTurnEngine({
           noTools,
         }),
       );
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) {
+          reject(abortError());
+          return;
+        }
+        onAbort = () => reject(abortError());
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        session = await Promise.race([opened, aborted]);
+      } catch (error) {
+        // Close a session whose open finishes after cancellation so it can never leak or start work.
+        void opened.then(
+          (lateSession) =>
+            lateSession.close().catch((closeError: unknown) => {
+              logStage(
+                "warn",
+                { botId: bot.id, stage: "oneshot.close", error: closeError },
+                "Failed to close cancelled one-shot harness session",
+              );
+            }),
+          () => undefined,
+        );
+        throw error;
+      } finally {
+        if (onAbort) signal.removeEventListener("abort", onAbort);
+      }
     } catch (error) {
       stopKeepAlive();
       revokeMcp();
       throw error;
+    }
+    if (signal.aborted) {
+      stopKeepAlive();
+      revokeMcp();
+      await session.close().catch(() => undefined);
+      signal.throwIfAborted();
     }
     attempt.opened = true;
     try {

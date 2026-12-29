@@ -666,6 +666,77 @@ describe("draft sync across devices", () => {
     expect(draftPuts("shared")).toHaveLength(2);
   });
 
+  it("WEB-02: does not let an idle tab overwrite another tab's newer dirty draft on offline", async () => {
+    await renderApp();
+    const key = "agent-interface:draft:one:shared";
+    const newerBackup = {
+      text: "Written in another tab",
+      attachments: [],
+      botId: "shared",
+      userId: "one",
+      dirty: true,
+      baseRevision: 0,
+      seq: Date.now() + 5000,
+    };
+    localStorage.setItem(key, JSON.stringify(newerBackup));
+    await act(async () => {
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, newValue: JSON.stringify(newerBackup) }),
+      );
+      window.dispatchEvent(new Event("offline"));
+    });
+    await advance(500);
+    expect(cached("shared")).toMatchObject({
+      text: "Written in another tab",
+      dirty: true,
+    });
+  });
+
+  it("WEB-03: retains dirty drafts in memory across switches when storage is full, warns, recovers online, and clears on sign-out", async () => {
+    const { forgetAccountContent, hasUnsyncedContent, DRAFT_STORAGE_WARNING } =
+      await import("../src/app/storage");
+    await renderApp();
+    await act(async () => {
+      window.dispatchEvent(new Event("offline"));
+    });
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    });
+    try {
+      await type("unsaved note");
+      await advance(500);
+      expect(draftPuts("shared")).toEqual([]);
+      expect(container.textContent).toContain(DRAFT_STORAGE_WARNING);
+      expect(hasUnsyncedContent("one")).toBe(true);
+
+      // Switch to another assistant, type there too, and switch back.
+      await open("Other");
+      await type("other note");
+      await advance(500);
+      await open("Shared");
+      expect(textarea().value).toBe("unsaved note");
+      await open("Other");
+      expect(textarea().value).toBe("other note");
+      await open("Shared");
+      expect(textarea().value).toBe("unsaved note");
+
+      // Reconnecting syncs the retained draft and clears the storage warning once clean.
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await advance(500);
+      expect(draftPuts("shared").length).toBeGreaterThanOrEqual(1);
+      expect(draft("shared").text).toBe("unsaved note");
+
+      // Sign-out clears any retained in-memory draft for that account.
+      forgetAccountContent("one");
+      expect(hasUnsyncedContent("one")).toBe(false);
+    } finally {
+      setItem.mockRestore();
+      forgetAccountContent("one");
+    }
+  });
+
   it("stops retrying a draft save after assistant_not_found while keeping the local copy, and still retries 500", async () => {
     await renderApp();
     vi.mocked(write).mockImplementation(async (path: string, _body?: unknown, method = "POST") => {
@@ -696,5 +767,256 @@ describe("draft sync across devices", () => {
     expect(draftPuts("shared")).toHaveLength(1);
     for (let i = 0; i < 10; i++) await advance(500);
     expect(draftPuts("shared").length).toBeGreaterThan(1);
+  });
+
+  it("WEB-03b: preserves both a quota-retained memory draft and another tab's dirty write when storage resumes", async () => {
+    const {
+      saveDraftLocal,
+      readSavedDraft,
+      hasUnsyncedMemoryDraft,
+      forgetAccountContent,
+      draftKey,
+      DRAFT_STORAGE_WARNING,
+    } = await import("../src/app/storage");
+    const k = draftKey("one", "shared");
+
+    try {
+      // Tab A hits quota failure and retains its dirty draft in memory.
+      const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      });
+      const tabADraft = {
+        text: "Tab A unsaved",
+        attachments: [],
+        botId: "shared",
+        userId: "one",
+        dirty: true,
+        baseRevision: 0,
+        seq: 100,
+      };
+      expect(saveDraftLocal(k, tabADraft)).toBe(false);
+      setItem.mockRestore();
+
+      // Persistence resumes and Tab B writes a dirty draft (with an older seq to prove seq alone is not relied on).
+      const tabBOlder = {
+        text: "Tab B older dirty",
+        attachments: [],
+        botId: "shared",
+        userId: "one",
+        dirty: true,
+        baseRevision: 0,
+        seq: 50,
+      };
+      localStorage.setItem(k, JSON.stringify(tabBOlder));
+
+      // Tab A writes another dirty edit (higher seq): must NOT overwrite Tab B and must NOT lose Tab A.
+      const tabAEdit2 = { ...tabADraft, text: "Tab A edit 2", seq: 200 };
+      expect(saveDraftLocal(k, tabAEdit2)).toBe(false);
+      expect(JSON.parse(localStorage.getItem(k)!)).toMatchObject({
+        text: "Tab B older dirty",
+        dirty: true,
+      });
+      expect(readSavedDraft("one", "shared")).toMatchObject({
+        text: "Tab A edit 2",
+        dirty: true,
+      });
+      expect(hasUnsyncedMemoryDraft("one")).toBe(true);
+
+      // A passive clean draft must NOT discard Tab A's retained memory draft or overwrite Tab B.
+      expect(
+        saveDraftLocal(k, {
+          text: "stale server",
+          attachments: [],
+          botId: "shared",
+          userId: "one",
+          dirty: false,
+          baseRevision: 1,
+        }),
+      ).toBe(false);
+      expect(JSON.parse(localStorage.getItem(k)!)).toMatchObject({
+        text: "Tab B older dirty",
+        dirty: true,
+      });
+      expect(readSavedDraft("one", "shared")).toMatchObject({
+        text: "Tab A edit 2",
+        dirty: true,
+      });
+
+      // When Tab A's retained draft is synced (clean, allowOverwriteDirty), memory clears while Tab B stays intact.
+      expect(
+        saveDraftLocal(
+          k,
+          {
+            text: "Tab A edit 2",
+            attachments: [],
+            botId: "shared",
+            userId: "one",
+            dirty: false,
+            baseRevision: 1,
+          },
+          { allowOverwriteDirty: true },
+        ),
+      ).toBe(true);
+      expect(hasUnsyncedMemoryDraft("one")).toBe(false);
+      expect(JSON.parse(localStorage.getItem(k)!)).toMatchObject({
+        text: "Tab B older dirty",
+        dirty: true,
+      });
+      expect(readSavedDraft("one", "shared")).toMatchObject({
+        text: "Tab B older dirty",
+        dirty: true,
+      });
+
+      // End-to-end check: full quota recovery in App keeps Tab B's dirty draft written after quota failure.
+      // Uses "other" so a backoff left by the preceding 500-retry test for "shared" cannot delay this check.
+      const otherKey = draftKey("one", "other");
+      forgetAccountContent("one");
+      await renderApp();
+      await open("Other");
+      await act(async () => {
+        window.dispatchEvent(new Event("offline"));
+      });
+      const setItem2 = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      });
+      await type("Tab A live");
+      await advance(500);
+      expect(container.textContent).toContain(DRAFT_STORAGE_WARNING);
+      setItem2.mockRestore();
+
+      const tabBNewer = {
+        text: "Tab B live",
+        attachments: [],
+        botId: "other",
+        userId: "one",
+        dirty: true,
+        baseRevision: 0,
+        seq: Date.now() + 10_000,
+      };
+      localStorage.setItem(otherKey, JSON.stringify(tabBNewer));
+
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await advance(500);
+      expect(draft("other").text).toBe("Tab A live");
+      expect(JSON.parse(localStorage.getItem(otherKey)!)).toMatchObject({
+        text: "Tab B live",
+        dirty: true,
+      });
+      expect(hasUnsyncedMemoryDraft("one")).toBe(false);
+      expect(container.textContent).not.toContain(DRAFT_STORAGE_WARNING);
+
+      // Local conflict resolution (ifMatches) also clears memory while keeping Tab B's dirty write.
+      forgetAccountContent("one");
+      const setItem3 = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      });
+      const conflicted = {
+        text: "Tab A conflict",
+        attachments: [],
+        botId: "shared",
+        userId: "one",
+        dirty: true,
+        baseRevision: 1,
+        seq: 300,
+        otherDraft: {
+          text: "Server edit",
+          attachments: [],
+          revision: 1,
+          reason: "edit" as const,
+          sentRevision: 0,
+        },
+      };
+      expect(saveDraftLocal(k, conflicted)).toBe(false);
+      setItem3.mockRestore();
+      localStorage.setItem(
+        k,
+        JSON.stringify({
+          text: "Tab B during conflict",
+          attachments: [],
+          botId: "shared",
+          userId: "one",
+          dirty: true,
+          baseRevision: 0,
+          seq: 250,
+        }),
+      );
+      expect(
+        saveDraftLocal(
+          k,
+          {
+            text: "Server edit",
+            attachments: [],
+            botId: "shared",
+            userId: "one",
+            dirty: false,
+            baseRevision: 1,
+          },
+          { ifMatches: conflicted },
+        ),
+      ).toBe(true);
+      expect(hasUnsyncedMemoryDraft("one")).toBe(false);
+      expect(JSON.parse(localStorage.getItem(k)!)).toMatchObject({
+        text: "Tab B during conflict",
+        dirty: true,
+      });
+    } finally {
+      forgetAccountContent("one");
+    }
+  });
+
+  it("WEB-03c: persists a quota-retained edit once storage resumes if no other tab wrote", async () => {
+    const { saveDraftLocal, hasUnsyncedMemoryDraft, forgetAccountContent, draftKey } =
+      await import("../src/app/storage");
+    const k = draftKey("one", "shared");
+    try {
+      // Tab A successfully saves v1 before quota runs out.
+      expect(
+        saveDraftLocal(k, {
+          text: "v1",
+          attachments: [],
+          botId: "shared",
+          userId: "one",
+          dirty: true,
+          baseRevision: 0,
+          seq: 100,
+        }),
+      ).toBe(true);
+
+      // v2 hits quota failure.
+      const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      });
+      expect(
+        saveDraftLocal(k, {
+          text: "v2",
+          attachments: [],
+          botId: "shared",
+          userId: "one",
+          dirty: true,
+          baseRevision: 0,
+          seq: 150,
+        }),
+      ).toBe(false);
+      setItem.mockRestore();
+
+      // Quota resumes with no other tab write: v3 persists over Tab A's own v1 and clears memory.
+      expect(
+        saveDraftLocal(k, {
+          text: "v3",
+          attachments: [],
+          botId: "shared",
+          userId: "one",
+          dirty: true,
+          baseRevision: 0,
+          seq: 200,
+        }),
+      ).toBe(true);
+      expect(hasUnsyncedMemoryDraft("one")).toBe(false);
+      expect(JSON.parse(localStorage.getItem(k)!)).toMatchObject({ text: "v3", dirty: true });
+    } finally {
+      forgetAccountContent("one");
+    }
   });
 });

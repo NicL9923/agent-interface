@@ -9,24 +9,53 @@ struct QueuedMessage: Codable, Identifiable, Equatable {
   var senderId: String?
   var createdAt: String?
   var priority: String? = nil
+  /// Content edit revision, incremented when text changes. Older servers omit it.
+  var editRevision: Int? = nil
   /// Another member's private message: its words are withheld and this person may not change it.
   var restricted: Bool? = nil
 }
 
-/// Active inline edit for one queued message, tracking its original text so typed changes
-/// survive if the message starts running before Save completes.
-struct QueuedEditState: Equatable {
+/// Latest server copy returned on a `queue_item_conflict` (409) during an edit.
+struct QueuedEditConflict: Equatable {
+  var latestText: String
+  var latestRevision: Int?
+}
+
+/// Active inline edit for one queued message, tracking its original text and revision so typed
+/// changes survive if the message starts running or changes before Save completes.
+struct QueuedEditState: Identifiable, Equatable {
   var id: String
   var original: String
   var draft: String
+  var baseRevision: Int? = nil
+  var conflict: QueuedEditConflict? = nil
 
   var isDirty: Bool { draft != original }
+}
+
+/// Snapshot of a changeable queued item captured when opening Clear all confirmation.
+struct QueueClearTarget: Equatable {
+  var id: String
+  var editRevision: Int?
+  var text: String
+}
+
+/// Body decoded from a 409 `queue_item_conflict` response.
+struct QueueEditConflictBody: Decodable {
+  var error: String?
+  var code: String?
+  var item: QueuedMessage?
+  var items: [QueuedMessage]?
+  var paused: String?
 }
 
 /// Pure formatting helpers for queued messages, mirroring `src/components/QueuePanel.tsx`.
 enum MessageQueueRules {
   static let longTextCharacters = 140
   static let lostEditNotice = "That message already started. Your edit was not sent."
+  static let editConflictCode = "queue_item_conflict"
+  static let editConflictNotice =
+    "This queued message was edited by someone else. Compare both versions before saving."
 
   /// Reconciles an open edit against the latest queue items. If the edited item left the queue
   /// with unsaved changes, those changes are returned as `unsaved` instead of being discarded.
@@ -39,6 +68,46 @@ enum MessageQueueRules {
       return (editing, nil)
     }
     return editing.isDirty ? (nil, editing) : (nil, nil)
+  }
+
+  /// Reconciles per-row drafts against the latest queue items. Clean drafts for removed items are
+  /// dropped; dirty drafts for removed items are moved into `unsaved` instead of being discarded.
+  static func reconcileDrafts(
+    _ drafts: [String: QueuedEditState],
+    activeId: String?,
+    items: [QueuedMessage]
+  ) -> (drafts: [String: QueuedEditState], activeId: String?, unsaved: [QueuedEditState]) {
+    let liveIds = Set(items.map(\.id))
+    var remaining = drafts
+    var unsaved: [QueuedEditState] = []
+    for (id, state) in drafts where !liveIds.contains(id) {
+      remaining.removeValue(forKey: id)
+      if state.isDirty { unsaved.append(state) }
+    }
+    let nextActive = activeId.flatMap { remaining[$0] != nil ? $0 : nil }
+    return (remaining, nextActive, unsaved)
+  }
+
+  /// Applies a completed Save without discarding text typed while the request was in flight.
+  /// Returns nil only when the live draft still matches what was submitted.
+  static func finishSave(
+    _ current: QueuedEditState,
+    submittedDraft: String,
+    savedText: String,
+    savedRevision: Int?
+  ) -> QueuedEditState? {
+    guard current.draft != submittedDraft else { return nil }
+    return QueuedEditState(
+      id: current.id,
+      original: savedText,
+      draft: current.draft,
+      baseRevision: savedRevision ?? current.baseRevision,
+      conflict: nil
+    )
+  }
+
+  static func clearTargets(_ items: [QueuedMessage]) -> [QueueClearTarget] {
+    changeable(items).map { QueueClearTarget(id: $0.id, editRevision: $0.editRevision, text: $0.text) }
   }
 
   /// Why the next message waits for a person, in the web's words. A reason from a newer server
@@ -106,14 +175,29 @@ struct QueueReorder: Encodable {
   }
 }
 
+/// Payload for `PATCH /bots/:id/queue/:itemId`. `expectedRevision` is omitted only for older servers.
+struct QueueEditPayload: Encodable {
+  var text: String
+  var expectedRevision: Int?
+}
+
 /// The queue routes. Each change answers with the queue as it now stands.
 extension APIClient {
   private func queuePath(_ botId: String, _ itemId: String? = nil) -> String {
     "/bots/\(Self.component(botId))/queue" + (itemId.map { "/\(Self.component($0))" } ?? "")
   }
   func queue(_ botId: String) async throws -> BotQueue { try await get(queuePath(botId)) }
-  func editQueued(_ botId: String, _ itemId: String, text: String) async throws -> BotQueue {
-    try await write(queuePath(botId, itemId), ["text": text], method: "PATCH")
+  func editQueued(
+    _ botId: String,
+    _ itemId: String,
+    text: String,
+    expectedRevision: Int? = nil
+  ) async throws -> BotQueue {
+    try await write(
+      queuePath(botId, itemId),
+      QueueEditPayload(text: text, expectedRevision: expectedRevision),
+      method: "PATCH"
+    )
   }
   /// Moves the message in front of `before`, or to the end for nil.
   func reorderQueued(_ botId: String, _ itemId: String, before: String?) async throws -> BotQueue {
@@ -143,12 +227,18 @@ extension APIClient {
   @ObservationIgnored private(set) var scope: String?
   @ObservationIgnored private(set) var botId: String?
   @ObservationIgnored private(set) var generation = 0
+  @ObservationIgnored private var mutationVersion = 0
+  @ObservationIgnored private var nextReadTicket = 0
+  @ObservationIgnored private var appliedReadTicket = 0
 
   /// Binds the controller to `(scope, botId)`, bumping `generation` and clearing transient state
   /// whenever either changes so in-flight requests from another chat or account cannot land here.
   func bind(scope: String?, botId: String) {
     guard self.scope != scope || self.botId != botId else { return }
     generation += 1
+    mutationVersion = 0
+    nextReadTicket = 0
+    appliedReadTicket = 0
     self.scope = scope
     self.botId = botId
     items = []
@@ -162,13 +252,19 @@ extension APIClient {
       && (self.botId == nil || self.botId == botId)
   }
 
-  /// Reads the queue quietly. A failed or stale read keeps what is shown until the next one.
+  /// Reads the queue quietly. Older reads or reads that started before a completed mutation are
+  /// dropped so a slow poll can never revert newer queue state.
   func load(_ api: APIClient, botId: String, scope: String? = nil) async {
     let targetScope = scope ?? self.scope
     let gen = generation
+    let startMutation = mutationVersion
+    nextReadTicket += 1
+    let ticket = nextReadTicket
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return }
     guard let queue = try? await api.queue(botId) else { return }
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return }
+    guard mutationVersion == startMutation, ticket > appliedReadTicket else { return }
+    appliedReadTicket = ticket
     // Read repeatedly: an unchanged queue writes nothing, so the composer above it never renders again.
     show(queue)
   }
@@ -178,12 +274,19 @@ extension APIClient {
     if paused != queue.paused { paused = queue.paused }
   }
 
-  /// Runs one change at a time. A 409 means the message already started, so the queue is read again.
+  private func applyMutation(_ queue: BotQueue) {
+    mutationVersion += 1
+    show(queue)
+  }
+
+  /// Runs one change at a time. A 409 `queue_item_conflict` preserves the edit for comparison; any
+  /// other 409 means the message already started, so the queue is read again.
   @discardableResult func change(
     _ api: APIClient,
     botId: String,
     scope: String? = nil,
     done: String,
+    onConflict: ((QueueEditConflictBody?) -> Void)? = nil,
     _ work: () async throws -> BotQueue
   ) async -> Bool {
     let targetScope = scope ?? self.scope
@@ -194,11 +297,23 @@ extension APIClient {
     do {
       let next = try await work()
       guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
-      show(next)
+      applyMutation(next)
       AccessibilityNotification.Announcement(done).post()
       return true
     } catch let failure as APIError where failure.status == 409 {
       guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+      if failure.code == MessageQueueRules.editConflictCode {
+        let body = failure.body.flatMap { try? JSONDecoder().decode(QueueEditConflictBody.self, from: $0) }
+        error = MessageQueueRules.editConflictNotice
+        if let latestItems = body?.items {
+          applyMutation(BotQueue(items: latestItems, paused: body?.paused))
+        } else {
+          await load(api, botId: botId, scope: targetScope)
+        }
+        guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+        onConflict?(body)
+        return false
+      }
       error = Self.started
       await load(api, botId: botId, scope: targetScope)
     } catch {
@@ -213,39 +328,59 @@ extension APIClient {
     up ? items[index - 1].id : (index + 2 < items.count ? items[index + 2].id : nil)
   }
 
-  /// Cancels every waiting queued message sequentially from back to front. Items that already
-  /// started (409) are skipped gracefully so the remaining queue stays accurate.
-  @discardableResult func clearAll(_ api: APIClient, botId: String, scope: String? = nil) async -> Bool {
+  /// Cancels every waiting queued message sequentially from back to front. When `expectedTargets`
+  /// is given, cancels only those confirmed targets and aborts if the queue changed first.
+  /// Items that already started (409) are skipped gracefully so the remaining queue stays accurate.
+  @discardableResult func clearAll(
+    _ api: APIClient,
+    botId: String,
+    scope: String? = nil,
+    expectedTargets: [QueueClearTarget]? = nil,
+    onCancelled: ((Set<String>) -> Void)? = nil
+  ) async -> Bool {
     let targetScope = scope ?? self.scope
     let gen = generation
-    let changeable = MessageQueueRules.changeable(items)
-    guard !busy, !changeable.isEmpty, isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+    let currentTargets = MessageQueueRules.clearTargets(items)
+    guard !busy, !currentTargets.isEmpty, isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+    let targets: [QueueClearTarget]
+    if let expectedTargets {
+      guard expectedTargets == currentTargets else {
+        error = "The queue changed. Clear all was cancelled."
+        return false
+      }
+      targets = expectedTargets
+    } else {
+      targets = currentTargets
+    }
     busy = true; error = nil
     defer { if generation == gen { busy = false } }
-    let ids = changeable.reversed().map(\.id)
-    let all = changeable.count == items.count
+    let ids = targets.reversed().map(\.id)
+    let all = targets.count == items.count
     var latest: BotQueue?
-    var cancelled = 0
+    var cancelledIds: Set<String> = []
     var skippedStarted = 0
     for id in ids {
       guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
       do {
         latest = try await api.cancelQueued(botId, id)
-        cancelled += 1
+        cancelledIds.insert(id)
       } catch let failure as APIError where failure.status == 409 {
         skippedStarted += 1
         continue
       } catch {
         guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
-        if let latest { show(latest) } else { await load(api, botId: botId, scope: targetScope) }
+        onCancelled?(cancelledIds)
+        if let latest { applyMutation(latest) } else { await load(api, botId: botId, scope: targetScope) }
         guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
         self.error = error.localizedDescription
         return false
       }
     }
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
-    if let latest { show(latest) } else { await load(api, botId: botId, scope: targetScope) }
+    onCancelled?(cancelledIds)
+    if let latest { applyMutation(latest) } else { await load(api, botId: botId, scope: targetScope) }
     guard isCurrent(scope: targetScope, botId: botId, generation: gen) else { return false }
+    let cancelled = cancelledIds.count
     let announcement = skippedStarted > 0
       ? "Cleared \(cancelled) queued \(cancelled == 1 ? "message" : "messages"). \(skippedStarted) already started."
       : "Cleared \(all ? "all " : "")\(cancelled) queued \(all || cancelled != 1 ? "messages" : "message")."
@@ -265,15 +400,28 @@ struct MessageQueuePanel: View {
   @Environment(AppStore.self) private var store
   @Environment(\.colorScheme) private var scheme
   @State private var control = MessageQueueController()
-  @State private var editing: QueuedEditState?
-  @State private var unsavedEdit: QueuedEditState?
+  @State private var drafts: [String: QueuedEditState] = [:]
+  @State private var activeEditId: String?
+  @State private var unsavedEdits: [QueuedEditState] = []
   @State private var expandedIds: Set<String> = []
-  @State private var confirmClearAll = false
+  @State private var clearTargets: [QueueClearTarget]?
   @FocusState private var editorFocused: Bool
   private var supported: Bool { store.bootstrap?.supportsQueue(bot) == true }
   private var canMoveToDraft: Bool { store.draftReady && !store.sending && !store.sendingDraft }
   private var showPanel: Bool {
-    supported && (!control.items.isEmpty || unsavedEdit != nil || control.error != nil)
+    supported && (!control.items.isEmpty || !unsavedEdits.isEmpty || control.error != nil)
+  }
+  private var confirmClearAllBinding: Binding<Bool> {
+    Binding(
+      get: {
+        guard let clearTargets else { return false }
+        return control.items.count > 1
+          && clearTargets == MessageQueueRules.clearTargets(control.items)
+      },
+      set: { shown in
+        if !shown { clearTargets = nil }
+      }
+    )
   }
   var body: some View {
     Group {
@@ -281,18 +429,27 @@ struct MessageQueuePanel: View {
     }
     .onChange(of: "\(store.scope ?? "")|\(bot.id)", initial: true) { _, _ in
       control.bind(scope: store.scope, botId: bot.id)
-      editing = nil
-      unsavedEdit = nil
+      drafts = [:]
+      activeEditId = nil
+      unsavedEdits = []
       expandedIds = []
-      confirmClearAll = false
+      clearTargets = nil
     }
     // A turn that starts or ends changes the queue, so the read starts over then, as it does when the stream says so.
     .task(id: "\(bot.id)|\(store.active)|\(store.scope ?? "")|\(supported)|\(store.queueNotices)") { await poll() }
     .onChange(of: control.items) { _, items in
-      if items.count <= 1 { confirmClearAll = false }
-      let next = MessageQueueRules.reconcileEdit(editing, items: items)
-      editing = next.editing
-      if let lost = next.unsaved { unsavedEdit = lost }
+      if let targets = clearTargets,
+        items.count <= 1 || targets != MessageQueueRules.clearTargets(items)
+      {
+        clearTargets = nil
+        AccessibilityNotification.Announcement("The queue changed. Clear all was cancelled.").post()
+      }
+      let next = MessageQueueRules.reconcileDrafts(drafts, activeId: activeEditId, items: items)
+      drafts = next.drafts
+      activeEditId = next.activeId
+      for lost in next.unsaved where !unsavedEdits.contains(where: { $0.id == lost.id }) {
+        unsavedEdits.append(lost)
+      }
     }
   }
   private func poll() async {
@@ -323,7 +480,7 @@ struct MessageQueuePanel: View {
           }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
           Spacer(minLength: 4)
           if control.items.count > 1 && !MessageQueueRules.changeable(control.items).isEmpty {
-            Button { confirmClearAll = true } label: {
+            Button { clearTargets = MessageQueueRules.clearTargets(control.items) } label: {
               // A 44pt target that keeps the header's compact line.
               Text("Clear all").padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
             }
@@ -351,21 +508,23 @@ struct MessageQueuePanel: View {
         }
         ForEach(Array(control.items.enumerated()), id: \.element.id) { index, item in
           if index > 0 { Divider() }
-          if editing?.id == item.id { editor(item) } else { row(item, index) }
+          if activeEditId == item.id, drafts[item.id] != nil { editor(item) } else { row(item, index) }
         }
       }
-      if let lost = unsavedEdit {
-        if !control.items.isEmpty { Divider() }
+      ForEach(unsavedEdits) { lost in
+        if !control.items.isEmpty || lost.id != unsavedEdits.first?.id { Divider() }
         VStack(alignment: .leading, spacing: 6) {
           Text(MessageQueueRules.lostEditNotice).font(.footnote.weight(.medium)).foregroundStyle(Palette.attention)
           Text(lost.draft).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
           HStack(spacing: 12) {
             Spacer(minLength: 0)
-            Button("Discard") { unsavedEdit = nil }.buttonStyle(.borderless)
+            Button("Discard") {
+              unsavedEdits.removeAll { $0.id == lost.id }
+            }.buttonStyle(.borderless)
             Button("Move to message box") {
               let recovered = QueuedMessage(id: lost.id, text: lost.draft)
               guard store.moveQueuedMessageToDraft(recovered, botId: bot.id, scope: store.scope) != nil else { return }
-              unsavedEdit = nil
+              unsavedEdits.removeAll { $0.id == lost.id }
               onMoveToDraft?()
             }.buttonStyle(.accentProminent).disabled(!canMoveToDraft)
           }
@@ -378,16 +537,30 @@ struct MessageQueuePanel: View {
       // Glass like the message box and status dock beside it, in the composer's one glass container.
       .glassSurface(RoundedRectangle(cornerRadius: 16, style: .continuous))
       .confirmationDialog(
-        MessageQueueRules.clearTitle(control.items),
-        isPresented: $confirmClearAll,
-        titleVisibility: .visible
-      ) {
+        clearTargets.map { targets in
+          let count = targets.count
+          let all = count == control.items.count ? "all " : ""
+          return "Clear \(all)\(count) queued \(count == 1 ? "message" : "messages")?"
+        } ?? MessageQueueRules.clearTitle(control.items),
+        isPresented: confirmClearAllBinding,
+        titleVisibility: .visible,
+        presenting: clearTargets
+      ) { targets in
         Button("Clear all", role: .destructive) {
+          clearTargets = nil
           guard let api = store.api else { return }
           let targetScope = store.scope, targetBotId = bot.id
-          editing = nil
           Task {
-            _ = await control.clearAll(api, botId: targetBotId, scope: targetScope)
+            _ = await control.clearAll(
+              api,
+              botId: targetBotId,
+              scope: targetScope,
+              expectedTargets: targets,
+              onCancelled: { cancelledIds in
+                for id in cancelledIds { drafts.removeValue(forKey: id) }
+                if let open = activeEditId, cancelledIds.contains(open) { activeEditId = nil }
+              }
+            )
           }
         }
       }
@@ -401,11 +574,18 @@ struct MessageQueuePanel: View {
     let expanded = expandedIds.contains(item.id)
     let longText = MessageQueueRules.isLongText(preview)
     let alreadyNext = store.active && index == 0 && item.priority == "send_now"
+    let hasUnsavedDraft = drafts[item.id]?.isDirty == true
     return HStack(alignment: .top, spacing: 8) {
       VStack(alignment: .leading, spacing: 4) {
         Group {
-          if item.priority == "send_now" {
+          if item.priority == "send_now" && hasUnsavedDraft {
+            Text(preview)
+              + Text(" · Next up").foregroundStyle(Palette.muted)
+              + Text(" · Unsaved edit").foregroundStyle(Palette.attention)
+          } else if item.priority == "send_now" {
             Text(preview) + Text(" · Next up").foregroundStyle(Palette.muted)
+          } else if hasUnsavedDraft {
+            Text(preview) + Text(" · Unsaved edit").foregroundStyle(Palette.attention)
           } else {
             Text(preview)
           }
@@ -457,9 +637,17 @@ struct MessageQueuePanel: View {
           .accessibilityIdentifier("queue.sendNow.\(item.id)")
         Menu {
           Button {
-            editing = QueuedEditState(id: item.id, original: item.text, draft: item.text)
+            if drafts[item.id] == nil {
+              drafts[item.id] = QueuedEditState(
+                id: item.id,
+                original: item.text,
+                draft: item.text,
+                baseRevision: item.editRevision
+              )
+            }
+            activeEditId = item.id
             editorFocused = true
-          } label: { Label("Edit", systemImage: "pencil") }
+          } label: { Label(hasUnsavedDraft ? "Resume editing" : "Edit", systemImage: "pencil") }
           Button { move(index, up: true) } label: { Label("Move up", systemImage: "arrow.up.to.line") }.disabled(index == 0)
           Button { move(index, up: false) } label: { Label("Move down", systemImage: "arrow.down.to.line") }
             .disabled(index == control.items.count - 1)
@@ -477,34 +665,116 @@ struct MessageQueuePanel: View {
     }
   }
   private func editor(_ item: QueuedMessage) -> some View {
+    let state = drafts[item.id] ?? QueuedEditState(
+      id: item.id,
+      original: item.text,
+      draft: item.text,
+      baseRevision: item.editRevision
+    )
     let draftBinding = Binding<String>(
-      get: { editing?.id == item.id ? (editing?.draft ?? item.text) : item.text },
+      get: { drafts[item.id]?.draft ?? item.text },
       set: { next in
-        if var current = editing, current.id == item.id {
-          current.draft = next
-          editing = current
-        }
+        var current = drafts[item.id] ?? state
+        current.draft = next
+        drafts[item.id] = current
       }
     )
     let currentDraft = draftBinding.wrappedValue
     let hasAttachments = !(item.attachments?.isEmpty ?? true)
-    let unchanged = currentDraft == item.text || (currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAttachments)
+    let unchanged = currentDraft == state.original
+      || (currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAttachments)
     return VStack(alignment: .trailing, spacing: 6) {
       HintField("Queued message", text: draftBinding, axis: .vertical).lineLimit(1...6).focused($editorFocused)
         .textFieldStyle(.roundedBorder).accessibilityIdentifier("queue.editor")
-      HStack(spacing: 12) {
-        Button("Keep original") { editing = nil }.disabled(control.busy)
-        Button("Save") {
-          let text = currentDraft
-          let targetScope = store.scope, targetBotId = bot.id
-          Task {
-            let api = store.api
-            guard let api else { return }
-            if await control.change(api, botId: targetBotId, scope: targetScope, done: "Saved the queued message.", { try await api.editQueued(targetBotId, item.id, text: text) }) {
-              editing = nil
+      if let conflict = state.conflict {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("This message changed while you were editing.")
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(Palette.attention)
+          Text("Latest saved version: \(conflict.latestText)")
+            .font(.caption)
+            .foregroundStyle(Palette.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          HStack(spacing: 12) {
+            Spacer(minLength: 0)
+            Button("Use latest") {
+              drafts.removeValue(forKey: item.id)
+              if activeEditId == item.id { activeEditId = nil }
+            }.disabled(control.busy)
+            Button("Overwrite with mine") {
+              saveDraft(item, expectedRevisionOverride: conflict.latestRevision)
             }
+            .buttonStyle(.accentProminent)
+            .disabled(
+              control.busy || !store.connected
+                || (currentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasAttachments)
+            )
           }
-        }.buttonStyle(.accentProminent).disabled(control.busy || !store.connected || unchanged).accessibilityIdentifier("queue.save")
+        }
+        .padding(8)
+        .background(Palette.rail(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityIdentifier("queue.conflict")
+      }
+      HStack(spacing: 12) {
+        Button("Keep original") {
+          drafts.removeValue(forKey: item.id)
+          if activeEditId == item.id { activeEditId = nil }
+        }.disabled(control.busy)
+        Button("Save") {
+          saveDraft(item)
+        }.buttonStyle(.accentProminent).disabled(
+          control.busy || !store.connected || state.conflict != nil || unchanged
+        ).accessibilityIdentifier("queue.save")
+      }
+    }
+  }
+  private func saveDraft(_ item: QueuedMessage, expectedRevisionOverride: Int? = nil) {
+    let state = drafts[item.id] ?? QueuedEditState(
+      id: item.id,
+      original: item.text,
+      draft: item.text,
+      baseRevision: item.editRevision
+    )
+    let submittedText = state.draft
+    let expectedRevision = expectedRevisionOverride ?? state.baseRevision
+    let targetScope = store.scope, targetBotId = bot.id
+    Task {
+      guard let api = store.api else { return }
+      let ok = await control.change(
+        api,
+        botId: targetBotId,
+        scope: targetScope,
+        done: "Saved the queued message.",
+        onConflict: { body in
+          let latestItem = body?.item ?? control.items.first(where: { $0.id == item.id })
+          var updated = drafts[item.id] ?? state
+          updated.conflict = QueuedEditConflict(
+            latestText: latestItem?.text ?? item.text,
+            latestRevision: latestItem?.editRevision ?? item.editRevision
+          )
+          drafts[item.id] = updated
+          activeEditId = item.id
+        }
+      ) {
+        try await api.editQueued(
+          targetBotId,
+          item.id,
+          text: submittedText,
+          expectedRevision: expectedRevision
+        )
+      }
+      guard ok, let current = drafts[item.id] else { return }
+      let savedItem = control.items.first(where: { $0.id == item.id })
+      if let remaining = MessageQueueRules.finishSave(
+        current,
+        submittedDraft: submittedText,
+        savedText: savedItem?.text ?? submittedText,
+        savedRevision: savedItem?.editRevision
+      ) {
+        drafts[item.id] = remaining
+      } else {
+        drafts.removeValue(forKey: item.id)
+        if activeEditId == item.id { activeEditId = nil }
       }
     }
   }
@@ -515,7 +785,11 @@ struct MessageQueuePanel: View {
       let ok = await control.change(api, botId: botId, scope: scope, done: "Cancelled the message.") {
         try await api.cancelQueued(botId, item.id)
       }
-      if ok { cancelled(.cancelledQueued(item, botId: botId, scope: scope)) }
+      if ok {
+        drafts.removeValue(forKey: item.id)
+        if activeEditId == item.id { activeEditId = nil }
+        cancelled(.cancelledQueued(item, botId: botId, scope: scope))
+      }
     }
   }
   private func moveToDraft(_ item: QueuedMessage) {
@@ -535,6 +809,8 @@ struct MessageQueuePanel: View {
       }
       // Once DELETE succeeded on the server, hand off durably even if selection changed or sending started mid-flight.
       guard ok || serverCancelled else { return }
+      drafts.removeValue(forKey: item.id)
+      if activeEditId == item.id { activeEditId = nil }
       guard store.moveQueuedMessageToDraft(item, botId: targetBotId, scope: targetScope) != nil else { return }
       if store.selectedBotId == targetBotId && store.scope == targetScope {
         onMoveToDraft?()

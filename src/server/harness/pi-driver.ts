@@ -19,6 +19,7 @@ import type { ModelProvider, ReasoningLevel } from "../../shared/types.js";
 import { childEnv, type ChildEnv, INHERITED_ENVIRONMENT } from "../child-env.js";
 import { spawn } from "../child-process.js";
 import { DEFAULT_CLI_PROBE_MAX_BYTES, probeCliVersion } from "./cli-probe.js";
+import { MCP_BRIDGE_PROTOCOL_SOURCE } from "./mcp-protocol.js";
 import { checkVendorKey, deliverHarnessEvent, readModelImage } from "./driver.js";
 import type {
   HarnessAuthContext,
@@ -474,7 +475,6 @@ import { Type } from "typebox";
 
 const CONFIG_ENV = ${JSON.stringify(PI_MCP_CONFIG_ENV)};
 const APPROVAL_ENV = ${JSON.stringify(PI_APPROVAL_ENV)};
-const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 
 type ServerSpec = {
@@ -504,18 +504,7 @@ function toolInputSummary(input: unknown): string {
   return text.length <= 4_000 ? text : text.slice(0, 4_000) + "\\n... " + (text.length - 4_000) + " more characters";
 }
 
-function parseSseOrJson(body: string, contentType: string): Rpc {
-  if (contentType.includes("text/event-stream")) {
-    for (const line of body.split("\\n")) {
-      const data = line.startsWith("data:") ? line.slice(5).trim() : "";
-      if (data.length === 0) continue;
-      const parsed = JSON.parse(data) as Rpc;
-      if (parsed.id !== undefined || parsed.result !== undefined || parsed.error !== undefined) return parsed;
-    }
-    throw new Error("MCP SSE response had no JSON-RPC payload.");
-  }
-  return JSON.parse(body) as Rpc;
-}
+${MCP_BRIDGE_PROTOCOL_SOURCE}
 
 function httpClient(spec: ServerSpec): Client {
   let nextId = 1;
@@ -536,15 +525,15 @@ function httpClient(spec: ServerSpec): Client {
   };
   return {
     async request(method, params, signal) {
-      const response = await post({ jsonrpc: "2.0", id: nextId++, method, params }, signal);
+      const id = nextId++;
+      const response = await post({ jsonrpc: "2.0", id, method, params }, signal);
       const body = await response.text();
       if (!response.ok) throw new Error("MCP " + method + " failed (" + response.status + "): " + body.slice(0, 400));
       if (body.length === 0) return undefined;
-      const parsed = parseSseOrJson(body, response.headers.get("content-type") ?? "");
+      const parsed = parseSseOrJson(body, response.headers.get("content-type") ?? "", id);
       if (parsed.error) throw new Error(parsed.error.message ?? "MCP " + method + " returned an error");
       if (method === "initialize") {
-        const negotiated = (parsed.result as { protocolVersion?: unknown } | undefined)?.protocolVersion;
-        if (typeof negotiated === "string" && negotiated.length > 0) protocolVersion = negotiated;
+        protocolVersion = negotiateMcpVersion(parsed.result);
       }
       return parsed.result;
     },

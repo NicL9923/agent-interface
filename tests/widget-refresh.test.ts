@@ -311,4 +311,90 @@ describe("widget refresh pushes", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("keeps a rotated device token when APNs returns 410 for the superseded token", async () => {
+    const oldToken = "11".repeat(32);
+    const newToken = "22".repeat(32);
+    const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });
+    config.apns = {
+      teamId: "TEAM123456",
+      keyId: "KEY1234567",
+      topic: "test.agentinterface",
+      privateKeyFile: "unused",
+      environment: "sandbox",
+    };
+    // Case 1: WidgetRefresh
+    store.devices.registerNativeDevice("one", "one", "one-phone", oldToken, "sandbox");
+    let releaseRefresh!: () => void;
+    const refreshStarted = new Promise<void>((resolve) => {
+      widgets = new WidgetRefresh(
+        store,
+        { listBots: async () => bots },
+        config,
+        async (device) => {
+          if (device.token === oldToken) {
+            resolve();
+            await new Promise<void>((done) => {
+              releaseRefresh = done;
+            });
+            throw new ApnsError("Unregistered", 410);
+          }
+        },
+        undefined,
+        () => clock,
+      );
+    });
+    await tick();
+    set("kitchen", { activity: "working" });
+    const inFlightRefresh = tick();
+    await refreshStarted;
+    store.devices.registerNativeDevice("one", "one", "one-phone", newToken, "sandbox");
+    releaseRefresh();
+    await inFlightRefresh;
+    expect(store.devices.nativeDevices("one", "sandbox")).toEqual([
+      { deviceId: "one-phone", token: newToken, environment: "sandbox" },
+    ]);
+
+    // Case 2: BackgroundWorker alert delivery
+    store.devices.registerNativeDevice("one", "one", "one-phone", oldToken, "sandbox");
+    store.notifications.queueNotification("ev-rotate", "one", {
+      title: "Update",
+      body: "Done",
+      url: "/?bot=kitchen",
+      tag: "ev-rotate",
+    });
+    let releaseAlert!: () => void;
+    let alertStarted!: () => void;
+    const startedPromise = new Promise<void>((resolve) => {
+      alertStarted = resolve;
+    });
+    const worker = new BackgroundWorker(
+      store,
+      fakeRuntime({
+        listBots: async () => bots,
+        capabilities: async () =>
+          ({ durableEvents: { supported: false }, idempotency: { supported: false } }) as never,
+      }),
+      config,
+      undefined,
+      async (device) => {
+        if (device.token === oldToken) {
+          alertStarted();
+          await new Promise<void>((done) => {
+            releaseAlert = done;
+          });
+          throw new ApnsError("Unregistered", 410);
+        }
+      },
+    );
+    const alertTick = worker.tick();
+    await startedPromise;
+    store.devices.registerNativeDevice("one", "one", "one-phone", newToken, "sandbox");
+    releaseAlert();
+    await alertTick;
+    await worker.stop();
+    expect(store.devices.nativeDevices("one", "sandbox")).toEqual([
+      { deviceId: "one-phone", token: newToken, environment: "sandbox" },
+    ]);
+  });
 });

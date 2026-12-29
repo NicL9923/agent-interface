@@ -995,4 +995,89 @@ describe("service worker notification taps with the app open", () => {
     await tap(swFail);
     expect(swFail.openWindow).toHaveBeenCalledWith(url);
   });
+
+  it("WEB-24: preserves the reminder parameter on Today notification taps", async () => {
+    const win = openWindowOf();
+    const sw = worker({ windows: [win] });
+    await tap(sw, {
+      title: "Reminder",
+      data: { url: "/?view=today&reminder=task-42" },
+    });
+    expect(win.postMessage).toHaveBeenCalledTimes(1);
+    expect(win.postMessage.mock.calls[0]?.[0]).toEqual({
+      type: "OPEN_CHAT",
+      url: "https://app.example/?view=today&reminder=task-42",
+    });
+  });
+
+  it("WEB-26: falls back to the network when cache open, match, or put fails", async () => {
+    const handlers: Record<string, (event: any) => void> = {};
+    const fetchMock = vi.fn(async (req: Request | string) => {
+      const target = typeof req === "string" ? req : req.url;
+      return target.includes("/assets/") ? js("export const ok = true;") : html();
+    });
+    const brokenCaches = {
+      open: vi.fn(async () => ({
+        match: vi.fn(async () => {
+          throw new Error("cache match failed");
+        }),
+        put: vi.fn(async () => {
+          throw new Error("cache put failed");
+        }),
+      })),
+    };
+    vm.runInNewContext(script(), {
+      self: {
+        location: { origin: "https://app.example" },
+        addEventListener: (type: string, handler: (event: any) => void) => {
+          handlers[type] = handler;
+        },
+        registration: { update: async () => {} },
+      },
+      caches: brokenCaches,
+      URL,
+      Response,
+      fetch: fetchMock,
+    });
+
+    // Navigation succeeds even when cache.match throws.
+    let navPromise!: Promise<Response>;
+    handlers.fetch({
+      request: { url: "https://app.example/", method: "GET", mode: "navigate" },
+      respondWith: (p: Promise<Response>) => {
+        navPromise = p;
+      },
+      waitUntil: (p: Promise<unknown>) => {
+        void p;
+      },
+    });
+    expect(await (await navPromise).text()).toBe("<!doctype html>");
+
+    // Lazy asset succeeds even when cache.match and cache.put throw.
+    let assetPromise!: Promise<Response>;
+    const pending: Promise<unknown>[] = [];
+    handlers.fetch({
+      request: { url: "https://app.example" + WARM[0], method: "GET", mode: "cors" },
+      respondWith: (p: Promise<Response>) => {
+        assetPromise = p;
+      },
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    });
+    expect(await (await assetPromise).text()).toBe("export const ok = true;");
+    await Promise.all(pending);
+
+    // Also works when caches.open itself rejects.
+    brokenCaches.open.mockRejectedValue(new Error("cache open failed"));
+    let navOpenFail!: Promise<Response>;
+    handlers.fetch({
+      request: { url: "https://app.example/", method: "GET", mode: "navigate" },
+      respondWith: (p: Promise<Response>) => {
+        navOpenFail = p;
+      },
+      waitUntil: (p: Promise<unknown>) => {
+        void p;
+      },
+    });
+    expect(await (await navOpenFail).text()).toBe("<!doctype html>");
+  });
 });

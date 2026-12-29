@@ -209,3 +209,80 @@ it("records a queued notification suppressed by reading separately from delivery
     store.close();
   }
 });
+
+it("clears a multi-chat digest by its shown batch tag only after its last applicable chat is read, and handles badge-only updates", async () => {
+  const store = new Store(":memory:");
+  const config = loadConfig({ HOUSEHOLD_EMAILS: "one@example.test,two@example.test" });
+  config.apns = apns();
+  store.accounts.user({ id: "one", name: "one", email: "one@example.test" });
+  store.personalState.savePreferences("one", {
+    ...store.personalState.preferences("one"),
+    followBots: ["alpha", "beta"],
+    notifications: { timezone: "UTC", batchMinutes: 5 },
+  });
+  store.accounts.nativeSession("phone-session", "one", Date.now() + 100000);
+  store.accounts.nativeSession("pad-session", "one", Date.now() + 100000);
+  store.devices.registerNativeDevice("one", "phone-session", "phone", "ab".repeat(32), "sandbox");
+  store.devices.registerNativeDevice("one", "pad-session", "pad", "cd".repeat(32), "sandbox");
+
+  const sentTags: string[] = [];
+  const clears: { device: string; tags: string[]; badge?: number }[] = [];
+  const badges: { device: string; badge: number }[] = [];
+  const worker = new BackgroundWorker(
+    store,
+    fakeRuntime({
+      listBots: async () => [],
+      capabilities: async () =>
+        capabilitiesFixture({
+          idempotency: { supported: false },
+          durableEvents: { supported: false },
+        }),
+    }),
+    config,
+    undefined,
+    async (_device, payload) => {
+      sentTags.push(JSON.parse(payload).tag);
+    },
+    undefined,
+    undefined,
+    async (device, tags, badge) => {
+      clears.push({ device: device.deviceId, tags, badge });
+    },
+    undefined,
+    async (device, badge) => {
+      badges.push({ device: device.deviceId, badge });
+    },
+  );
+  try {
+    const oldTime = Date.now() - 10 * 60_000;
+    store.events.recordEvents(
+      [
+        reply("ev-alpha", { botId: "alpha", runId: "run-alpha" }),
+        reply("ev-beta", { botId: "beta", runId: "run-beta" }),
+      ],
+      "cursor-1",
+    );
+    store.db.prepare("UPDATE outbox SET payload=json_set(payload,'$.queuedAt',?)").run(oldTime);
+    // Active phone gets the digest; closed pad gets a skipped badge-only update.
+    store.devices.deviceActivity("one", "phone-session", "phone", "ios", "active");
+    await worker.tick();
+    expect(sentTags).toHaveLength(1);
+    const batchTag = sentTags[0]!;
+    expect(batchTag).not.toBe("ev-alpha");
+    expect(batchTag).not.toBe("ev-beta");
+
+    // Reading only Alpha must NOT clear the digest tag on the phone yet, while pad can update its badge.
+    store.notifications.chatPresence("one", "alpha", "desktop", "left");
+    await worker.tick();
+    expect(clears).toEqual([]);
+    expect(badges.some((entry) => entry.device === "pad")).toBe(true);
+
+    // Once Beta is also read, the phone receives one clear carrying the exact batch UUID.
+    store.notifications.chatPresence("one", "beta", "desktop", "left");
+    await worker.tick();
+    expect(clears).toEqual([expect.objectContaining({ device: "phone", tags: [batchTag] })]);
+  } finally {
+    await worker.stop();
+    store.close();
+  }
+});

@@ -117,7 +117,14 @@ type ExperienceRequestUnion =
       /** Which saved messages the person searching may read. Others never match. */
       readable: (botId: string, seq: number) => boolean;
     }
-  | { operation: "history"; profile: string; sessionId: string; offset: number; messageId?: string }
+  | {
+      operation: "history";
+      profile: string;
+      sessionId: string;
+      offset: number;
+      messageId?: string;
+      afterSeq?: number;
+    }
   | { operation: "usage"; profile: string; days: number }
   | { operation: "routine_results"; profile: string; routineId: string }
   | { operation: "routine_output"; profile: string; routineId: string; resultId: string }

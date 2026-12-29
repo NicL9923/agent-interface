@@ -27,9 +27,9 @@ struct WatchHomeView: View {
                   }
                 }
                 let ordered = snapshot.ordered
-                let attention = ordered.filter(\.needsAttention)
+                let attention = ordered.filter { $0.standing == .needsYou }
                 let problems = ordered.filter { [.failed, .interrupted, .unchecked].contains($0.standing) }
-                let working = ordered.filter(\.isWorking)
+                let working = ordered.filter { $0.standing == .working }
                 let pinned = ordered.filter { $0.pinned && $0.standing == .quiet }
                 if !attention.isEmpty {
                   Section("Needs you") {
@@ -139,6 +139,11 @@ struct WatchHomeView: View {
           VStack(spacing: 6) { reviewButtons(assistant) }
         }
         .font(.caption2)
+        if assistant.isWorking, let runId = assistant.runId, !runId.isEmpty {
+          Button(role: .destructive) { session.stop(assistant, runId: runId) } label: { Text("Stop").foregroundStyle(.white) }
+            .buttonStyle(.bordered)
+            .font(.caption2)
+        }
       } else if assistant.isWorking, let runId = assistant.runId, !runId.isEmpty {
         Button(role: .destructive) { session.stop(assistant, runId: runId) } label: { Text("Stop").foregroundStyle(.white) }
           .buttonStyle(.bordered)

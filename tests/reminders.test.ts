@@ -9,6 +9,7 @@ import { loadConfig } from "../src/server/config.js";
 import { createReminderMcpTools } from "../src/server/mcp/reminder-tools.js";
 import type { McpBotContext } from "../src/server/mcp/wildbots-mcp.js";
 import { BackgroundWorker } from "../src/server/notifications.js";
+import { fireDueReminders } from "../src/server/reminders.js";
 import { Store } from "../src/server/store.js";
 import { fakeRuntime, signIn } from "./helpers/server.js";
 
@@ -421,6 +422,9 @@ it("does not let its creator reopen a reminder the recipient finished", async ()
   expect(cancelled.json().error).toBe(
     "This reminder is already done, so there is nothing to cancel.",
   );
+  store.db
+    .prepare("UPDATE outbox SET created_at=created_at-?,attempts=10 WHERE state='suppressed'")
+    .run(2 * 86400000);
   const restored = await call("one", "POST", `/reminders/${id}/restore`);
   expect(restored.statusCode).toBe(409);
   expect(restored.json().error).toBe(
@@ -454,4 +458,167 @@ it("sounds a snooze the recipient chose even inside their quiet hours", async ()
   await call("two", "POST", `/reminders/${id}/snooze`, { at: iso(45 * minute) });
   await at(worker, 45 * minute);
   expect(sent).toEqual([expect.objectContaining({ to: "two", body: "Check the oven" })]);
+});
+
+it("keeps Cancel, Done, and Snooze suppressed when an in-flight push fails or succeeds late", async () => {
+  for (const action of ["cancel", "done", "snooze"] as const) {
+    for (const outcome of ["fail", "succeed"] as const) {
+      vi.setSystemTime(T);
+      const { store, call } = await server();
+      const { id } = (
+        await call("one", "POST", "/reminders", { text: `Check ${action}`, at: iso(minute) })
+      ).json().reminder;
+      let releaseSend!: () => void;
+      const sendStarted = new Promise<void>((resolve) => {
+        store.personalState.savePreferences("one", store.personalState.preferences("one"));
+        vi.setSystemTime(T + minute);
+        fireDueReminders(store, T + minute);
+        resolve();
+      });
+      const sent: string[] = [];
+      const gate = new Promise<void>((resolve) => {
+        releaseSend = resolve;
+      });
+      const worker = new BackgroundWorker(
+        store,
+        fakeRuntime({
+          listBots: async () => [],
+          capabilities: async () =>
+            ({ durableEvents: { supported: false }, idempotency: { supported: false } }) as never,
+        }),
+        config,
+        async (_sub, payload) => {
+          sent.push(JSON.parse(payload).body);
+          await gate;
+          if (outcome === "fail")
+            throw Object.assign(new Error("Temporary 503"), { statusCode: 503 });
+        },
+      );
+      await sendStarted;
+      const tick = worker.tick();
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      const res = await call(
+        "one",
+        "POST",
+        `/reminders/${id}/${action}`,
+        action === "snooze" ? { at: iso(11 * minute) } : undefined,
+      );
+      expect(res.statusCode).toBe(200);
+      releaseSend();
+      await tick;
+      const row = store.db
+        .prepare("SELECT state,attempts FROM outbox WHERE event_id=?")
+        .get(`reminder:${id}:${T + minute}`) as { state: string; attempts: number };
+      expect(row.state, `${action}/${outcome}`).toBe("suppressed");
+      expect(row.attempts, `${action}/${outcome}`).toBe(0);
+      // Advancing past retry backoff must not resend the withdrawn alert.
+      vi.setSystemTime(T + 3 * minute);
+      await worker.tick();
+      expect(sent, `${action}/${outcome}`).toHaveLength(1);
+      await worker.stop();
+    }
+  }
+});
+
+it("does not count suppressed outbox rows as abandoned failures", () => {
+  const store = new Store(":memory:");
+  cleanups.push(() => store.close());
+  store.accounts.user({ id: "one", name: "One", email: "one@example.invalid" });
+  store.notifications.queueNotification("ev-sup", "one", { title: "t", body: "b", url: "/" });
+  const { id } = store.db.prepare("SELECT id FROM outbox").get() as { id: string };
+  expect(store.notifications.finishDelivery(id, "suppressed")).toBe(true);
+  expect(store.notifications.finishDelivery(id, "delivered")).toBe(false);
+  expect(store.notifications.retryDelivery(id, 12, "late error")).toBe(false);
+  expect(store.db.prepare("SELECT state FROM outbox WHERE id=?").get(id)).toEqual({
+    state: "suppressed",
+  });
+});
+
+it("resumes a suppressed reminder on restore when only dead endpoints were recorded, and skips when delivered", async () => {
+  const { store, call } = await server();
+  store.db.prepare("DELETE FROM subscriptions WHERE user_id='one'").run();
+  store.notifications.subscribe("one", {
+    endpoint: "https://push.example/dead",
+    keys: { p256dh: "p", auth: "a" },
+  });
+  store.notifications.subscribe("one", {
+    endpoint: "https://push.example/live",
+    keys: { p256dh: "p", auth: "a" },
+  });
+  const { id } = (
+    await call("one", "POST", "/reminders", { text: "Take meds", at: iso(minute) })
+  ).json().reminder;
+  let liveShouldFail = true;
+  const delivered: string[] = [];
+  let deadCalls = 0;
+  const worker = new BackgroundWorker(
+    store,
+    fakeRuntime({
+      listBots: async () => [],
+      capabilities: async () =>
+        ({ durableEvents: { supported: false }, idempotency: { supported: false } }) as never,
+    }),
+    config,
+    async (sub, payload) => {
+      if (sub.endpoint.endsWith("/dead")) {
+        deadCalls++;
+        throw Object.assign(new Error("Gone"), { statusCode: 410 });
+      }
+      if (liveShouldFail) throw Object.assign(new Error("Temporary"), { statusCode: 503 });
+      delivered.push(JSON.parse(payload).body);
+    },
+  );
+  // First pass: /dead returns 410, /live fails transiently.
+  await at(worker, minute);
+  expect(deadCalls).toBe(1);
+  expect(delivered).toEqual([]);
+  // Re-register /dead? No, keep /live only via dead marker preserved on outbox.
+  // Done withdraws the pending retry; restore must resume it and preserve dead:/dead marker.
+  expect((await call("one", "POST", `/reminders/${id}/done`)).statusCode).toBe(200);
+  const restored = await call("one", "POST", `/reminders/${id}/restore`);
+  expect(restored.statusCode).toBe(200);
+  expect(restored.json().reminder.state).toBe("scheduled");
+  expect(
+    store.db.prepare("SELECT attempts,created_at FROM outbox WHERE state='pending'").get(),
+  ).toEqual({ attempts: 0, created_at: Date.now() });
+  liveShouldFail = false;
+  await at(worker, minute + 1000);
+  expect(delivered).toEqual(["Take meds"]);
+  expect(deadCalls).toBe(1);
+  const deadMark = store.db
+    .prepare("SELECT endpoint FROM delivered WHERE endpoint='dead:https://push.example/dead'")
+    .get();
+  expect(deadMark).toEqual({ endpoint: "dead:https://push.example/dead" });
+
+  // Once /live truly received it, done + restore keeps state "due" and never sends again.
+  expect((await call("one", "POST", `/reminders/${id}/done`)).statusCode).toBe(200);
+  const secondRestore = await call("one", "POST", `/reminders/${id}/restore`);
+  expect(secondRestore.json().reminder.state).toBe("due");
+  await at(worker, minute + 2000);
+  expect(delivered).toHaveLength(1);
+  await worker.stop();
+});
+
+it("resolves distinct reminder people once per GET /reminders request while keeping former member names", async () => {
+  const { store, call } = await server();
+  store.accounts.user({ id: "former", name: "Former Member", email: "former@example.invalid" });
+  for (let i = 0; i < 200; i++)
+    store.reminders.create({
+      recipientId: "one",
+      creatorId: i % 2 === 0 ? "one" : "former",
+      text: `Task ${i}`,
+      at: iso(day + i * 1000),
+    });
+  const getUserSpy = vi.spyOn(store.accounts, "getUser");
+  const res = await call("one", "GET", "/reminders");
+  expect(res.statusCode).toBe(200);
+  const rows = res.json().reminders as { creator: { id: string; name: string } }[];
+  expect(rows).toHaveLength(200);
+  expect(rows[0]!.creator).toEqual({ id: "one", name: "one" });
+  expect(rows[1]!.creator).toEqual({ id: "former", name: "Former Member" });
+  // Current household members are pre-seeded from householdMembers(); only the distinct former member is looked up.
+  const lookupsForOne = getUserSpy.mock.calls.filter(([id]) => id === "one").length;
+  const lookupsForFormer = getUserSpy.mock.calls.filter(([id]) => id === "former").length;
+  expect(lookupsForOne).toBeLessThanOrEqual(1);
+  expect(lookupsForFormer).toBe(1);
 });

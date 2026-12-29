@@ -124,7 +124,9 @@ export function fakeGoogle() {
           ? (state.results[message.params.name] ?? {
               content: [{ type: "text", text: `{"tool":"${message.params.name}"}` }],
             })
-          : {},
+          : message.method === "initialize"
+            ? { protocolVersion: "2025-06-18", capabilities: {} }
+            : {},
     });
   }) as typeof fetch;
 

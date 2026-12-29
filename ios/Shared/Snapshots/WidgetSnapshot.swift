@@ -117,8 +117,8 @@ struct WidgetSnapshot: Codable, Equatable {
       return leftAt != rightAt ? leftAt > rightAt : a.offset < b.offset
     }.map(\.element)
   }
-  var attentionCount: Int { assistants.filter(\.needsAttention).count }
-  var workingCount: Int { assistants.filter(\.isWorking).count }
+  var attentionCount: Int { count(.needsYou) }
+  var workingCount: Int { count(.working) }
   private func count(_ standing: Standing) -> Int { assistants.filter { $0.standing == standing }.count }
   private var summaryParts: [String] {
     let attention = attentionCount, failed = count(.failed), interrupted = count(.interrupted)
@@ -208,6 +208,12 @@ extension WidgetSnapshot.Assistant {
   }
 }
 
+enum WidgetSnapshotWriteResult: Equatable, Sendable {
+  case changed
+  case unchanged
+  case failed
+}
+
 /// The snapshot file in the App Group the share extension already uses.
 enum WidgetSnapshotStore {
   static var defaultURL: URL? {
@@ -222,23 +228,35 @@ enum WidgetSnapshotStore {
     guard let url, let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
   }
-  /// Writes or, for `nil`, removes the snapshot. Returns whether widgets should reload.
-  @discardableResult static func write(_ value: WidgetSnapshot?, to url: URL? = defaultURL) -> Bool {
-    guard let url else { return false }
+  /// Writes or, for `nil`, removes the snapshot, distinguishing changed, unchanged, and failed I/O.
+  @discardableResult static func writeResult(_ value: WidgetSnapshot?, to url: URL? = defaultURL) -> WidgetSnapshotWriteResult {
+    guard let url else { return .unchanged }
     guard let value else {
-      guard FileManager.default.fileExists(atPath: url.path) else { return false }
-      try? FileManager.default.removeItem(at: url)
-      return true
+      guard FileManager.default.fileExists(atPath: url.path) else { return .unchanged }
+      do {
+        try FileManager.default.removeItem(at: url)
+        return .changed
+      } catch {
+        return .failed
+      }
     }
     if var stored = read(from: url), value.generatedAt.timeIntervalSince(stored.generatedAt) < rewriteAge {
       stored.generatedAt = value.generatedAt
-      if stored == value { return false }
+      if stored == value { return .unchanged }
     }
-    guard let data = try? JSONEncoder().encode(value) else { return false }
-    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-    // Readable while the device is locked after its first unlock, for Lock Screen widgets.
-    try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-    return true
+    guard let data = try? JSONEncoder().encode(value) else { return .failed }
+    do {
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      // Readable while the device is locked after its first unlock, for Lock Screen widgets.
+      try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      return .changed
+    } catch {
+      return .failed
+    }
+  }
+  /// Writes or, for `nil`, removes the snapshot. Returns whether widgets should reload.
+  @discardableResult static func write(_ value: WidgetSnapshot?, to url: URL? = defaultURL) -> Bool {
+    writeResult(value, to: url) == .changed
   }
 }
 

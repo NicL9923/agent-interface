@@ -79,6 +79,18 @@ struct ShareCaptureView: View {
     return try await api.upload(botId: targetBotId, name: name, mime: mime, data: data)
   }
 
+  static func laterRetentionCopy(createdAt: Date, now: Date = Date()) -> String {
+    let remaining = ShareInbox.lifetime - now.timeIntervalSince(createdAt)
+    if remaining <= 0 {
+      return "Saved drafts expire 7 days after sharing and are removed if you switch accounts. This draft is due to expire."
+    }
+    if remaining < 86_400 {
+      return "Saved drafts expire in less than a day (7 days after sharing) and are removed if you switch accounts."
+    }
+    let days = Int(ceil(remaining / 86_400))
+    return "Saved drafts expire in \(days) \(days == 1 ? "day" : "days") (7 days after sharing) and are removed if you switch accounts."
+  }
+
   private var held: Bool { !botId.isEmpty && store.holdsAdditions(botId) }
   /// The share sheet already chose the assistant, and everything needed to add it is here.
   private var addsNow: Bool {
@@ -107,6 +119,11 @@ struct ShareCaptureView: View {
         Section {
           Button("Add to draft") { Task { await importDraft() } }.disabled(!state.enabled)
           if let hint = state.hint { Text(hint).font(.footnote).foregroundStyle(Palette.secondaryText) }
+        } footer: {
+          Text(Self.laterRetentionCopy(createdAt: capture.createdAt))
+            .font(.footnote)
+            .foregroundStyle(Palette.secondaryText)
+            .accessibilityIdentifier("shareRetentionNote")
         }
         Section { Button("Discard shared draft",role:.destructive) { confirmDiscard = true }.disabled(busy) }
         if busy { ProgressView("Adding to draft…") }
@@ -121,12 +138,21 @@ struct ShareCaptureView: View {
       savedText = capture.text
       botId = store.bootstrap?.bots.contains(where:{$0.id==capture.botId}) == true ? capture.botId! : ""
       savedBotId = botId
-      // The app stopped after taking this text but before saving the emptied share: finish that save,
-      // or, with no files left to add, remove the share. Its text is in the draft or waiting for it.
+      // The app stopped after taking this text or files but before saving the shortened share:
+      // finish that save so nothing is imported or uploaded twice.
+      var changed = false
       if store.sharedTextAdded(capture) {
         capture.text = ""
-        if capture.files.isEmpty { ShareInbox.remove(capture); Task { dismiss() }; return }
-        needsCaptureSave = true; notice = "Its text was already added to the draft."
+        changed = true
+      }
+      let remainingFiles = capture.files.filter { !store.sharedFileAdded(capture, fileName: $0) }
+      if remainingFiles.count != capture.files.count {
+        capture.files = remainingFiles
+        changed = true
+      }
+      if changed {
+        if capture.text.isEmpty && capture.files.isEmpty { ShareInbox.remove(capture); Task { dismiss() }; return }
+        needsCaptureSave = true; notice = "Parts of this share were already added to the draft."
         do { try persist() } catch { self.error = "Could not update this shared draft. Keep this screen open and try again." }
       }
       #if DEBUG
@@ -169,7 +195,14 @@ struct ShareCaptureView: View {
       notice = "That chat already has a draft. Choose Add to draft to add this to it."
       return
     }
-    guard store.draft.attachments.count + capture.files.count <= 10,store.draft.text.utf16.count + capture.text.utf16.count + 2 <= AppStore.maxMessageLength else { error="The combined draft is too large. Keep up to 10 attachments and 50,000 characters.";return }
+    let stagedUploads = store.uploads.items.filter { $0.botId == targetBotId }.count
+    guard DraftComposition.fits(
+      existingText: store.draft.text,
+      existingAttachmentCount: store.draft.attachments.count,
+      addingText: capture.text,
+      addingFileCount: capture.files.count,
+      stagedUploads: stagedUploads
+    ) else { error="The combined draft is too large. Keep up to 10 attachments and 50,000 characters.";return }
     do {
       if !capture.text.isEmpty {
         // Held with Siri's and notification text: it joins once a send on its way settles.
@@ -185,6 +218,12 @@ struct ShareCaptureView: View {
       // Files upload here, and wait in the inbox while a message is still on its way.
       while let name=capture.files.first {
         guard store.generation==expectedGeneration,store.scope==expectedScope,store.selectedBotId==targetBotId,botId==targetBotId else { throw APIError(message:"Return to this assistant to finish importing.",status:409) }
+        if store.sharedFileAdded(capture, fileName: name) {
+          needsCaptureSave = true
+          capture.files.removeFirst()
+          try persist()
+          continue
+        }
         if store.holdsAdditions(targetBotId) { waitingForSend = true; return }
         guard let url = ShareInbox.fileURLs(capture).first else { throw CocoaError(.fileReadTooLarge) }
         let file = try await Self.readAndUploadSharedFile(
@@ -198,12 +237,18 @@ struct ShareCaptureView: View {
           url: url
         )
         guard store.generation==expectedGeneration,store.scope==expectedScope,store.selectedBotId==targetBotId,botId==targetBotId else { throw APIError(message:"The selected account or assistant changed. Review this draft again.",status:409) }
-        // A send that began during the upload holds the file; it uploads again once that settles.
-        guard store.addShared(file:file,botId:targetBotId) else { waitingForSend = store.holdsAdditions(targetBotId);return }
-        capture.files.removeFirst();try persist()
+        // Persist the draft and transfer marker BEFORE shrinking the inbox so a crash never loses the reference.
+        guard store.addShared(file: file, botId: targetBotId, persistImmediately: true) else {
+          if store.holdsAdditions(targetBotId) { waitingForSend = true; return }
+          throw APIError(message: "The combined draft is too large. Keep up to 10 attachments and 50,000 characters.", status: 400)
+        }
+        store.recordSharedFile(capture.id, fileName: name)
+        needsCaptureSave = true
+        capture.files.removeFirst()
+        try persist()
       }
       ShareInbox.remove(capture);dismiss()
       store.conversationRequest = UUID()
-    } catch { self.error = needsCaptureSave ? "Could not save the imported text update. Keep this screen open and try again." : error.localizedDescription }
+    } catch { self.error = needsCaptureSave ? "Could not save the imported draft update. Keep this screen open and try again." : error.localizedDescription }
   }
 }

@@ -55,7 +55,7 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
   let savedStore: SavedItem[];
   let conversation: Conversation;
 
-  function setupApp() {
+  function setupApp(pending?: Promise<SavedItem[]>) {
     savedStore = [
       {
         id: "saved-a1",
@@ -104,7 +104,8 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
         return Promise.resolve({ accounts: [], unavailableBots: [] }) as never;
       if (path === "/mac/devices")
         return Promise.resolve({ available: false, reason: "", devices: [] }) as never;
-      if (path === "/saved") return Promise.resolve([...savedStore]) as never;
+      if (path === "/bots/shared/history/sess-live/saved")
+        return (pending ?? Promise.resolve([...savedStore])) as never;
       return unconfiguredClientApi(init?.method ?? "GET", path);
     });
     vi.mocked(write).mockImplementation((path: string, body?: unknown, method = "POST") => {
@@ -144,6 +145,24 @@ describe("Saved items hydration/unsave, prompt reuse & Try again", () => {
     });
   }
 
+  it("keeps both replies when a save finishes before the initial read", async () => {
+    const delayed = Promise.withResolvers<SavedItem[]>();
+    setupApp(delayed.promise);
+    const initial = [...savedStore];
+    history.replaceState(null, "", "/?bot=shared");
+    const m = mountRoot();
+    await m.render(createElement(App));
+    const button = (id: string, label: string) =>
+      m.container.querySelector<HTMLButtonElement>(
+        `[data-message-id="${id}"] button[aria-label="${label}"]`,
+      );
+    await waitForUi(() => expect(button("a2", "Save reply")).toBeTruthy());
+    await act(async () => button("a2", "Save reply")!.click());
+    await waitForUi(() => expect(button("a2", "Remove from saved")).toBeTruthy());
+    await act(async () => delayed.resolve(initial));
+    expect(button("a1", "Remove from saved")).toBeTruthy();
+    expect(button("a2", "Remove from saved")).toBeTruthy();
+  });
   it("hydrates saved state, toggles unsave/save, reuses user prompt, and regenerates latest reply", async () => {
     setupApp();
     history.replaceState(null, "", "/?bot=shared");

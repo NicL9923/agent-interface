@@ -11,6 +11,8 @@ export interface QueuedMessage {
   /** Who sent it. */
   senderId?: string;
   priority?: QueueItemPriority;
+  /** Content edit revision, incremented when text changes. Older servers omit it. */
+  editRevision?: number;
   createdAt?: string | number;
   /** Another member's private message: its words are withheld and this person may not change it. */
   restricted?: boolean;
@@ -41,6 +43,8 @@ export interface QueueItem {
   priority: QueueItemPriority;
   /** The conversation version at admission. */
   conversationVersion: number;
+  /** Incremented on each text edit so concurrent editors cannot silently overwrite each other. */
+  editRevision: number;
   createdAt: number;
   updatedAt: number;
   claimedAt?: number;
@@ -65,6 +69,8 @@ export interface QueueListResponse {
 
 export interface QueueEditRequest {
   text: string;
+  /** Revision the editor started from. Omitted only by older clients. */
+  expectedRevision?: number;
 }
 
 export type QueueReorderRequest = { beforeItemId: string | null } | { toEnd: true };

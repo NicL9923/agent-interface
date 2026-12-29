@@ -59,7 +59,7 @@ export function createGoogleMcpTools(
           inputSchema,
         })),
       ),
-    async callTool(ctx, name, args) {
+    async callTool(ctx, name, args, signal) {
       for (const service of available(ctx)) {
         const tool = GOOGLE_SERVICE_SPECS[service].tools.find((entry) => entry.name === name);
         if (!tool) continue;
@@ -69,7 +69,7 @@ export function createGoogleMcpTools(
         );
         return untrusted(
           service,
-          await google.callTool(ctx.ownerId!, service, tool.remote, forwarded),
+          await google.callTool(ctx.ownerId!, service, tool.remote, forwarded, signal),
         );
       }
       throw new NotFound("Tool not available.");

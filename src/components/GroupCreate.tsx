@@ -19,6 +19,8 @@ import { Icon } from "./Icon";
  * A name or choice not yet sent is unsaved work: Escape, the close button and the app's own close (the
  * browser's Back) ask before discarding it, as an edited sheet does. Cancel says so itself and does not ask.
  */
+class GroupStorageError extends Error {}
+
 export function GroupCreate({
   bootstrap,
   canSend,
@@ -38,6 +40,7 @@ export function GroupCreate({
   const [name, setName] = useState("");
   const [members, setMembers] = useState<string[]>([]);
   const [saved, setSaved] = useState<PendingGroup | null>(() => pendingGroup(bootstrap.user.id));
+  const pendingAttempt = useRef<{ signature: string; input: PendingGroup } | null>(null);
   const titleId = useId();
   const writable = canSend && bootstrap.connection.connected;
   // A saved request is already kept, so only a form being filled in holds something to lose.
@@ -64,19 +67,46 @@ export function GroupCreate({
     kept?.();
   }, [showingConfirmDiscard]);
   const create = () => {
-    const input = saved || { requestId: crypto.randomUUID(), name: name.trim(), botIds: members };
+    const trimmed = name.trim();
+    const signature = JSON.stringify([trimmed, [...members].sort()]);
+    let input: PendingGroup;
+    if (saved) {
+      input = saved;
+    } else if (pendingAttempt.current?.signature === signature) {
+      input = pendingAttempt.current.input;
+    } else {
+      input = { requestId: crypto.randomUUID(), name: trimmed, botIds: members };
+      pendingAttempt.current = { signature, input };
+    }
+    let persisted = !!saved;
     return action.run(
       async () => {
-        localStorage.setItem(createKey, JSON.stringify(input));
-        setSaved(input);
+        if (!persisted) {
+          try {
+            localStorage.setItem(createKey, JSON.stringify(input));
+            persisted = true;
+            setSaved(input);
+          } catch {
+            throw new GroupStorageError(
+              "Couldn't save this request in your browser, so nothing was sent. Your group details are still here; free browser storage and try again.",
+            );
+          }
+        }
         const value = await request("POST /groups", { body: input });
-        localStorage.removeItem(createKey);
+        try {
+          localStorage.removeItem(createKey);
+        } catch {
+          /* Ignore cleanup failures after the server confirmed creation. */
+        }
+        pendingAttempt.current = null;
         setSaved(null);
         onCreated(value.room);
       },
       {
         onError: (cause) =>
-          `${(cause as Error).message} Retry the saved request to check this room's creation.`,
+          cause instanceof GroupStorageError
+            ? cause.message
+            : `${(cause as Error).message} Retry the saved request to check this room's creation.`,
       },
     );
   };
@@ -207,7 +237,12 @@ export function GroupCreate({
               type="button"
               disabled={busy}
               onClick={() => {
-                localStorage.removeItem(createKey);
+                try {
+                  localStorage.removeItem(createKey);
+                } catch {
+                  /* Ignore storage cleanup failure when discarding locally. */
+                }
+                pendingAttempt.current = null;
                 setName(saved.name);
                 setMembers(saved.botIds);
                 setSaved(null);

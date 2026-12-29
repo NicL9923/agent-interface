@@ -9,11 +9,24 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveHeavyLock } from "../.agents/tools/check-all.mjs";
 
 const CODE_FILE_RE = /\.[cm]?[jt]sx?$/;
 const TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 const VITEST_CONFIG_RE = /^vitest(?:\.[^/]+)?\.config\.[cm]?[jt]s$/;
 const TSCONFIG_RE = /^tsconfig(?:\.[^/]+)?\.json$/;
+
+/** Suites that scan whole folders dynamically rather than referencing individual filenames. */
+const DIRECTORY_TEST_MAPPINGS = [
+  {
+    testFile: "tests/native-contract.test.ts",
+    matches: (file) => /^ios\/AgentInterfaceTests\/Contract\/[^/]+\.json$/.test(file),
+  },
+  {
+    testFile: "tests/css-guards.test.ts",
+    matches: (file) => /^src\/.+\.css$/.test(file),
+  },
+];
 
 const byName = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -21,7 +34,7 @@ function toPosix(path) {
   return path.replaceAll("\\", "/");
 }
 
-function gitLines(cwd, args) {
+function gitPaths(cwd, args) {
   try {
     const out = execFileSync("git", args, {
       cwd,
@@ -29,37 +42,73 @@ function gitLines(cwd, args) {
       stdio: ["ignore", "pipe", "pipe"],
     });
     return out
-      .split(/\r?\n/)
-      .map((line) => toPosix(line.trim()))
-      .filter(Boolean);
-  } catch {
-    return null;
+      .split("\0")
+      .filter((entry) => entry.length > 0)
+      .map(toPosix);
+  } catch (error) {
+    const detail = (error?.stderr ? String(error.stderr) : error?.message || String(error)).trim();
+    throw new Error(`git ${args.join(" ")} failed: ${detail || "unknown error"}`);
   }
 }
 
-export function resolveMergeBase(cwd = process.cwd(), baseRef = "origin/main") {
-  const candidates = baseRef === "origin/main" ? ["origin/main", "main"] : [baseRef];
-  for (const ref of candidates) {
-    const out = gitLines(cwd, ["merge-base", "HEAD", ref]);
-    if (out?.[0]) return out[0];
+function tryGitRef(cwd, ref) {
+  try {
+    const out = execFileSync("git", ["merge-base", "HEAD", ref], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    return out || null;
+  } catch (error) {
+    return {
+      error: (error?.stderr ? String(error.stderr) : error?.message || String(error)).trim(),
+    };
   }
-  return null;
 }
 
-export function listChangedFiles({ cwd = process.cwd(), baseRef = "origin/main" } = {}) {
+export function resolveMergeBase(
+  cwd = process.cwd(),
+  baseRef = "origin/main",
+  { workingTreeOnly = false } = {},
+) {
+  if (baseRef !== "origin/main") {
+    const result = tryGitRef(cwd, baseRef);
+    if (typeof result === "string") return result;
+    const detail = result?.error ? `: ${result.error}` : "";
+    throw new Error(`Invalid --base ref "${baseRef}"${detail}`);
+  }
+  for (const ref of ["origin/main", "main"]) {
+    const result = tryGitRef(cwd, ref);
+    if (typeof result === "string") return result;
+  }
+  if (workingTreeOnly) return null;
+  throw new Error("Could not resolve origin/main or main. Pass --base REF or --working-tree-only.");
+}
+
+export function listChangedFiles({
+  cwd = process.cwd(),
+  baseRef = "origin/main",
+  workingTreeOnly = false,
+} = {}) {
   const files = new Set();
-  const base = resolveMergeBase(cwd, baseRef);
+  const base = workingTreeOnly ? null : resolveMergeBase(cwd, baseRef, { workingTreeOnly });
   if (base) {
-    for (const file of gitLines(cwd, ["diff", "--name-only", `${base}...HEAD`]) ?? []) {
+    for (const file of gitPaths(cwd, [
+      "diff",
+      "--name-only",
+      "--no-renames",
+      "-z",
+      `${base}...HEAD`,
+    ])) {
       files.add(file);
     }
   }
   for (const args of [
-    ["diff", "--name-only"],
-    ["diff", "--cached", "--name-only"],
-    ["ls-files", "--others", "--exclude-standard"],
+    ["diff", "--name-only", "--no-renames", "-z"],
+    ["diff", "--cached", "--name-only", "--no-renames", "-z"],
+    ["ls-files", "--others", "--exclude-standard", "-z"],
   ]) {
-    for (const file of gitLines(cwd, args) ?? []) files.add(file);
+    for (const file of gitPaths(cwd, args)) files.add(file);
   }
   return [...files].sort(byName);
 }
@@ -138,15 +187,24 @@ export function selectChangedTests({ root = process.cwd(), changedFiles }) {
     (file) => CODE_FILE_RE.test(file) && !changedTestSet.has(file) && existsSync(join(root, file)),
   );
 
+  const textMatchedTests = [];
+  const textMatchReasons = {};
+  const nonTestFiles = normalized.filter((file) => !changedTestSet.has(file));
+
+  for (const mapping of DIRECTORY_TEST_MAPPINGS) {
+    if (!allTestSet.has(mapping.testFile)) continue;
+    const hits = nonTestFiles.filter((file) => mapping.matches(file));
+    if (hits.length > 0) {
+      textMatchReasons[mapping.testFile] = [...(textMatchReasons[mapping.testFile] ?? []), ...hits];
+    }
+  }
+
   // Match test files whose source mentions any changed file's basename (covers spawned tools,
   // workflows, Swift files, CSS, JSON, and fixtures that Vitest's import graph cannot see).
-  const needles = normalized
-    .filter((file) => !changedTestSet.has(file))
+  const needles = nonTestFiles
     .map((file) => ({ file, name: basename(file) }))
     .filter((entry) => entry.name.length > 0);
 
-  const textMatchedTests = [];
-  const textMatchReasons = {};
   if (needles.length > 0) {
     for (const testFile of allTests) {
       let text;
@@ -160,11 +218,11 @@ export function selectChangedTests({ root = process.cwd(), changedFiles }) {
         if (text.includes(name)) hits.push(file);
       }
       if (hits.length > 0) {
-        textMatchedTests.push(testFile);
-        textMatchReasons[testFile] = hits;
+        textMatchReasons[testFile] = [...new Set([...(textMatchReasons[testFile] ?? []), ...hits])];
       }
     }
   }
+  textMatchedTests.push(...Object.keys(textMatchReasons).sort(byName));
 
   const explicitTests = [...new Set([...changedTestFiles, ...textMatchedTests])].sort(byName);
   return {
@@ -231,21 +289,27 @@ export function formatPlanSummary(plan) {
 
 export function parseCliArgs(argv) {
   let dryRun = false;
+  let workingTreeOnly = false;
   let baseRef = "origin/main";
   const extraArgs = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--dry-run") {
       dryRun = true;
-    } else if (arg === "--base" && i + 1 < argv.length) {
+    } else if (arg === "--working-tree-only") {
+      workingTreeOnly = true;
+    } else if (arg === "--base") {
+      if (i + 1 >= argv.length) throw new Error("Missing value for --base.");
       baseRef = argv[++i];
     } else if (arg.startsWith("--base=")) {
-      baseRef = arg.slice("--base=".length);
+      const value = arg.slice("--base=".length);
+      if (!value) throw new Error("Missing value for --base.");
+      baseRef = value;
     } else {
       extraArgs.push(arg);
     }
   }
-  return { dryRun, baseRef, extraArgs };
+  return { dryRun, workingTreeOnly, baseRef, extraArgs };
 }
 
 export function runTestChanged({
@@ -253,17 +317,39 @@ export function runTestChanged({
   argv = [],
   changedFiles,
   spawnImpl = spawnSync,
+  resolveHeavyLockImpl = resolveHeavyLock,
+  env = process.env,
   log = (text) => console.log(text),
+  errorLog = (text) => console.error(text),
 } = {}) {
-  const { dryRun, baseRef, extraArgs } = parseCliArgs(argv);
-  const files = changedFiles ?? listChangedFiles({ cwd: root, baseRef });
+  let parsed;
+  let files;
+  try {
+    parsed = parseCliArgs(argv);
+    files =
+      changedFiles ??
+      listChangedFiles({
+        cwd: root,
+        baseRef: parsed.baseRef,
+        workingTreeOnly: parsed.workingTreeOnly,
+      });
+  } catch (error) {
+    errorLog(`test:changed: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+  const { dryRun, extraArgs } = parsed;
   const plan = selectChangedTests({ root, changedFiles: files });
   log(formatPlanSummary(plan));
   const vitestArgs = buildVitestArgs(plan, extraArgs);
   if (dryRun || !vitestArgs) return 0;
-  const result = spawnImpl("pnpm", vitestArgs, { cwd: root, stdio: "inherit" });
+
+  // Use the shared machine lock only when expanding to the full suite and not already held.
+  const heavyLock = plan.mode === "full" ? resolveHeavyLockImpl(env) : null;
+  const command = heavyLock?.mode === "wrap" ? heavyLock.path : "pnpm";
+  const commandArgs = heavyLock?.mode === "wrap" ? ["pnpm", ...vitestArgs] : vitestArgs;
+  const result = spawnImpl(command, commandArgs, { cwd: root, stdio: "inherit" });
   if (result.error) {
-    console.error(`test:changed: failed to run pnpm: ${result.error.message}`);
+    errorLog(`test:changed: failed to run ${command}: ${result.error.message}`);
     return 1;
   }
   return result.status ?? 1;

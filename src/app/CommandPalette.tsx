@@ -606,7 +606,7 @@ export function CommandPalette({
 }
 
 /** One result. Memoized, so typing a filter does not render the rows it leaves unchanged. */
-const PaletteOption = memo(function PaletteOption({
+export const PaletteOption = memo(function PaletteOption({
   command,
   id,
   label,

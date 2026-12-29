@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 export const WORD_TOKEN_RE = /[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu;
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".private"]);
+const isIgnoredSubtree = (relPath) => relPath === "mac/.build" || relPath.startsWith("mac/.build/");
 
 export const AUTHORING_GUIDANCE =
   "Authoring rules: edit active docs in place for future readers, link to source or config instead of copying values, put diff rationale, rollout steps, and run IDs in the PR description, and never delete real requirements or safety rules to fit (raise the budget in scripts/doc-budget.json and justify it in the PR).";
@@ -392,6 +393,7 @@ function discoverTrackedFiles(rootDir) {
         continue;
       const fullPath = join(dir, entry.name);
       const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (isIgnoredSubtree(relPath)) continue;
       const stat = lstatSync(fullPath);
       if (stat.isSymbolicLink()) continue;
       if (stat.isDirectory()) walk(fullPath, relPath);
@@ -696,6 +698,7 @@ export function discoverMarkdownFiles(rootDir, coveredRoots = new Set(["docs"]))
         continue;
       const fullPath = join(dir, entry.name);
       const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (isIgnoredSubtree(relPath)) continue;
       const stat = lstatSync(fullPath);
       if (stat.isSymbolicLink()) {
         let pointsToDir = false;
@@ -726,14 +729,16 @@ export function discoverMarkdownFiles(rootDir, coveredRoots = new Set(["docs"]))
 /** The name of every file in the repository, for docs that leave out the folder. */
 function repoFileNames(rootDir) {
   const names = new Set();
-  const walk = (dir) => {
+  const walk = (dir, relDir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (IGNORED_DIRS.has(entry.name)) continue;
-      if (entry.isDirectory()) walk(join(dir, entry.name));
+      const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+      if (isIgnoredSubtree(relPath)) continue;
+      if (entry.isDirectory()) walk(join(dir, entry.name), relPath);
       else names.add(entry.name);
     }
   };
-  walk(rootDir);
+  walk(rootDir, "");
   return names;
 }
 

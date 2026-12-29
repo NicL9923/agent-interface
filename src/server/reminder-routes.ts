@@ -16,10 +16,12 @@ export function installReminderRoutes(
   const answer = (record: ReminderRecord) => ({ reminder: wireReminder(store, record) });
   apiRoute(app, "GET /reminders", {}, async (req) => {
     const you = signedIn(req).id;
+    const members = householdMembers(store, config);
+    const names = new Map(members.map((member) => [member.id, member.name]));
     return {
       you,
-      members: householdMembers(store, config),
-      reminders: store.reminders.open(you).map((record) => wireReminder(store, record)),
+      members,
+      reminders: store.reminders.open(you).map((record) => wireReminder(store, record, names)),
     };
   });
   apiRoute(

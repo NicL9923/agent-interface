@@ -1,14 +1,11 @@
 # Native API and client contract
 
-The iOS app connects to the self-hosted WildBots application origin (the URL scheme keeps the
-original `agentinterface://` identifier). Runtime credentials, provider auth, and APNs signing
-keys stay on the server; outside loopback development, HTTPS is required. The native app stores
-its opaque bearer token in the Keychain.
+iOS uses the WildBots origin and `agentinterface://` scheme. Require HTTPS beyond loopback.
+Keep the bearer token in Keychain and provider, runtime and APNs credentials on the server.
 
-Exact JSON route signatures and TypeScript shapes live in `src/shared/api.ts` and
-`src/shared/types.ts`, with verified native decoding fixtures in
-`ios/AgentInterfaceTests/Contract/*.json` (`tests/native-contract.test.ts`). Product behavior and
-UI rules live in [Household experience](HouseholdExperience.md),
+See `src/shared/api.ts`, `src/shared/types.ts`, and `ios/AgentInterfaceTests/Contract/*.json`
+for routes, types and decoding fixtures verified by `tests/native-contract.test.ts`.
+Behavior guides include [Household experience](HouseholdExperience.md),
 [Shared computer](SharedComputer.md), [Passwords and logins](PasswordsAndLogins.md),
 [Integrations](Integrations.md), and [WildBots for Mac](MacLink.md).
 
@@ -184,6 +181,8 @@ elsewhere). Private agent exchanges inside shared transcripts are redacted.
   `"confirmMainCleared": true` (else `409 main_share_confirmation_required`).
 - `DELETE /api/bots/:id` purges ownership, drafts, read positions, reply-card state, saved items,
   preference references, notifications, submissions, and trials so reused IDs start clean.
+- Reuse the creation UUID `requestId` on identical `POST /api/routines` retries.
+  Conflicting reuse returns `409 routine_request_conflict`, a deleted routine `409 routine_request_deleted`.
 - Routine delivery guards (`POST /api/routines`, `PUT /api/routines/:id`,
   `PATCH /api/routines/:id/state`, `POST /api/routines/:id/run`, `DELETE /api/routines/:id`,
   `POST /api/bots`, `PATCH /api/bots/:id`): personal assistants accept only their owner as recipient
@@ -254,21 +253,17 @@ sign-in.
 
 ## Harnesses, message queues, and drafts
 
-- `GET /api/bootstrap` returns available `harnesses` (`HarnessOption[]`); each `Bot` carries its
-  `harness` and any per-bot `capabilities` overrides. Send `harness` on `PATCH /api/bots/:id` only
-  when changing it (switching harnesses starts a fresh session). `harnesses` and the runtime status
-  are the last known answers, so no read waits on a CLI version check after the first ever start;
-  stale ones are asked again behind the reply. `POST /api/connection/retry` waits for new answers.
-- **Queue (`queueManagement` capability):** `GET /api/bots/:id/queue`,
-  `PATCH /api/bots/:id/queue/:itemId`, `POST /api/bots/:id/queue/:itemId/reorder`,
-  `POST /api/bots/:id/queue/:itemId/send-now`, and `DELETE /api/bots/:id/queue/:itemId`. Mutations
-  return the updated queue (or `409` if already claimed). `send-now` also sends at once when the
-  assistant is idle. An item private to another member carries `restricted: true`, and changing it
-  answers `409 queue_item_private`. Steering another member's private reply answers
-  `409 turn_private`. The queue carries `paused` (`failures` after two failed replies in a row,
-  `interrupted` after a cut-off reply) while its next message waits for a person. Watch live updates via `?queue=1` on
-  `/api/bots/:id/events`: while that stream is live, web and iOS read the queue on each notice, on
-  connect and every 2 min; the 3 s poll runs only while it is down.
+- `GET /api/bootstrap` returns cached `harnesses` and runtime status with asynchronous refresh.
+  `POST /api/connection/retry` waits for fresh values. Each bot has a harness and optional capability
+  overrides. PATCH `harness` only when switching, which starts a session.
+- **Queue** (`queueManagement`) at `/api/bots/:id/queue` supports GET and per-item
+  PATCH, DELETE, POST `reorder` and `send-now` (immediate when idle). Mutations return the
+  queue or 409 if claimed. Send `editRevision` as `expectedRevision` to detect stale edits
+  (`409 queue_item_conflict`). Restricted items and private steering return
+  `409 queue_item_private` and `409 turn_private` respectively. A `paused` queue awaits
+  intervention after two consecutive failures (`failures`) or interruption (`interrupted`).
+  Refresh on `?queue=1` event stream connection, notices and every two minutes, or every
+  three seconds while disconnected.
 - **Drafts (`SavedDraft` in `src/shared/types.ts`):** `GET /api/bots/:id/draft` and
   `PUT /api/bots/:id/draft` (`{ text, attachments, baseRevision? }`). Stale `baseRevision` returns
   `409 draft_conflict` with the current `draft`; identical content is idempotent. Sending with
@@ -282,6 +277,10 @@ sign-in.
   ones holding some, newest first among equals. Very common words list only their newest 1,000
   matches. Pass `nextCursor` as `cursor` with the same filters.
   `routinesUnavailable` indicates partial results. History pages contain up to 100 messages.
+  Pass `nextAfterSeq` as `afterSeq` for the next page, or use `offset` for older clients.
+  Use `messageId` alone to locate and save an individual reply.
+  `GET /api/bots/:botId/history/:sessionId/saved` returns the signed-in member's
+  `id` and `messageId` pairs for this chat. Search uses the full `GET /api/saved` library.
 - **Today** returns up to 50 unreviewed email and event cards in `readyDrafts`. A revised
   email can include its `previous` draft. Send `{ botId, messageId, cardId }` to
   `PUT /api/today/reviewed` for an idempotent, account-specific receipt. The source must

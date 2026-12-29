@@ -230,6 +230,7 @@ describe("TerminalAttachments", () => {
     shell.say({ type: "output", data: "bye" }, { type: "error", message: "Disk is full." });
     await tick();
     shell.emitter.emit("exit", 0);
+    shell.emitter.emit("close", 0);
     expect(page.events).toEqual([["output", "bye"], ["error", "Disk is full."], ["exit"]]);
     expect(attachments.resume(one, attachment.id, 0)).toBeUndefined();
   });

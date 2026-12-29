@@ -2,7 +2,7 @@ import { routeUrl } from "../shared/api";
 import { questionSummary } from "../shared/questions";
 import { Fragment, useRef, useState } from "react";
 import { request } from "../client-api";
-import { useAction } from "../app/use-action";
+import { useAction, useEditRevision } from "../app/use-action";
 import { useResource } from "../app/use-resource";
 import { FormMessage } from "./ui/form-message";
 import { ActionConfirmationCard } from "./ActionConfirmationCard";
@@ -297,6 +297,8 @@ export function TodayPanel({
   onOutputs,
   onBrainDump,
   notify,
+  focusReminderId,
+  onReminderFocused,
 }: {
   bootstrap: Bootstrap;
   onOpen: (botId: string, routineId?: string) => void;
@@ -306,6 +308,8 @@ export function TodayPanel({
   onBrainDump?: () => void;
   /** Shows the app's short notice, with Undo when there is something to take back. */
   notify?: (message: string, undo?: () => void) => void;
+  focusReminderId?: string;
+  onReminderFocused?: () => void;
 }) {
   // A 304 keeps generatedAt, so record when this client last confirmed the overview.
   const [checkedAt, setCheckedAt] = useState("");
@@ -522,6 +526,7 @@ export function TodayPanel({
   }
 
   const pendingTaskRequest = useRef<{ key: string; requestId: string } | null>(null);
+  const taskEdits = useEditRevision();
 
   function submitNewTask(event: React.FormEvent) {
     event.preventDefault();
@@ -529,6 +534,7 @@ export function TodayPanel({
     const title = taskTitle.trim();
     const notes = taskNotes.trim();
     if (!target || !title || creatingTask) return;
+    const submittedRev = taskEdits.capture();
     const key = JSON.stringify([target, title, notes]);
     if (pendingTaskRequest.current?.key !== key) {
       pendingTaskRequest.current = { key, requestId: crypto.randomUUID() };
@@ -548,9 +554,11 @@ export function TodayPanel({
         });
         if (!current()) return;
         pendingTaskRequest.current = null;
-        setTaskTitle("");
-        setTaskNotes("");
-        setAddingTask(false);
+        if (taskEdits.isCurrent(submittedRev)) {
+          setTaskTitle("");
+          setTaskNotes("");
+          setAddingTask(false);
+        }
         await today.reload();
       },
       {
@@ -793,7 +801,12 @@ export function TodayPanel({
                   </section>
                 )}
               </Fragment>,
-              <TodayReminders key="reminders" />,
+              <TodayReminders
+                key="reminders"
+                userId={bootstrap.user.id}
+                focusReminderId={focusReminderId}
+                onReminderFocused={onReminderFocused}
+              />,
               ...taskRows(followUps, "Follow-ups due", followUpCount),
               (tasks.length > 0 || addingTask || bootstrap.bots.length > 0) && (
                 <div key="tasks" className={TODAY_SECTION_CLASS}>
@@ -825,13 +838,19 @@ export function TodayPanel({
                         placeholder="Task title"
                         value={taskTitle}
                         maxLength={TASK_LIMITS.titleMax}
-                        onChange={(event) => setTaskTitle(event.target.value)}
+                        onChange={(event) => {
+                          taskEdits.bump();
+                          setTaskTitle(event.target.value);
+                        }}
                       />
                       <div className="today-task-form-row grid items-center gap-2 [grid-template-columns:minmax(120px,180px)_1fr] max-[720px]:grid-cols-1">
                         <NativeSelect
                           aria-label="Assign assistant"
                           value={assigned?.id ?? ""}
-                          onChange={(event) => setTaskBotId(event.target.value)}
+                          onChange={(event) => {
+                            taskEdits.bump();
+                            setTaskBotId(event.target.value);
+                          }}
                         >
                           {bootstrap.bots.map((entry) => (
                             <option key={entry.id} value={entry.id}>
@@ -844,7 +863,10 @@ export function TodayPanel({
                           placeholder="Notes (optional)"
                           maxLength={TASK_LIMITS.notesMax}
                           value={taskNotes}
-                          onChange={(event) => setTaskNotes(event.target.value)}
+                          onChange={(event) => {
+                            taskEdits.bump();
+                            setTaskNotes(event.target.value);
+                          }}
                         />
                       </div>
                       <p className={TODAY_SUMMARY_TEXT_CLASS}>

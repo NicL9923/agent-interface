@@ -51,8 +51,80 @@ describe("ops unit installer", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("+ExecStart=");
     expect(result.stdout).toContain("Nothing was changed");
-    expect(readdirSync(units)).toEqual([]);
+    expect(existsSync(units)).toBe(false);
     expect(existsSync(log)).toBe(false);
+  });
+
+  it("handles a removed off-host destination explicitly without touching independent timers", () => {
+    writeFileSync(
+      join(tmp, "bin/systemctl"),
+      `#!/bin/sh
+echo "$*" >> '${log}'
+if [ "$2" = "is-enabled" ]; then
+  echo "\${FAKE_TIMER_STATE:-enabled}"
+  [ "\${FAKE_TIMER_STATE:-enabled}" = "enabled" ] && exit 0 || exit 1
+fi
+`,
+    );
+    chmodSync(join(tmp, "bin/systemctl"), 0o755);
+
+    settings("OFFHOST_BACKUP_DESTINATION=home-nas:backups\n");
+    expect(install("--apply").status).toBe(0);
+    settings("");
+
+    // Preview warns and changes nothing.
+    const preview = install();
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(preview.stdout).toContain("agent-interface-offhost.timer is still enabled");
+    expect(preview.stdout).toContain("--disable-offhost");
+
+    // Apply without --disable-offhost leaves the timer alone.
+    const keep = install("--apply");
+    expect(keep.status, keep.stderr).toBe(0);
+    expect(keep.stdout).toContain("Left agent-interface-offhost.timer unchanged");
+    expect(readFileSync(log, "utf8")).not.toContain("disable --now");
+
+    // Apply with --disable-offhost stops and disables the installer-managed timer.
+    const disable = install("--apply", "--disable-offhost");
+    expect(disable.status, disable.stderr).toBe(0);
+    expect(readFileSync(log, "utf8")).toContain("disable --now agent-interface-offhost.timer");
+
+    // Already disabled reports cleanly without disabling again.
+    writeFileSync(log, "");
+    const already = spawnSync(
+      process.execPath,
+      [tool, "--app-base", appBase, "--apply", "--disable-offhost"],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: tmp,
+          FAKE_TIMER_STATE: "disabled",
+          PATH: `${join(tmp, "bin")}${delimiter}${process.env.PATH}`,
+        },
+      },
+    );
+    expect(already.status, already.stderr).toBe(0);
+    expect(already.stdout).toContain("already disabled");
+    expect(readFileSync(log, "utf8")).not.toContain("disable --now");
+
+    writeFileSync(
+      join(tmp, "bin/systemctl"),
+      '#!/bin/sh\nif [ "$2" = "is-enabled" ]; then exit 1; fi\n',
+    );
+    const unknown = install();
+    expect(unknown.stdout).toContain("could not determine");
+    expect(unknown.stdout).toContain("--disable-offhost");
+    // Independently managed off-host service is never disabled.
+    writeFileSync(
+      join(units, "agent-interface-offhost.service"),
+      "[Service]\nExecStart=/opt/other/offhost.sh\n",
+    );
+    writeFileSync(log, "");
+    const external = install("--apply", "--disable-offhost");
+    expect(external.status, external.stderr).toBe(0);
+    expect(external.stdout).toContain("not managed by");
+    expect(readFileSync(log, "utf8")).not.toContain("disable --now");
   });
 
   it("keeps the Node and command line an installed backup unit uses, and is idempotent", () => {

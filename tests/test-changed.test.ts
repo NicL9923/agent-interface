@@ -158,4 +158,104 @@ describe("test:changed selection", () => {
       { cwd: repo, stdio: "inherit" },
     );
   });
+
+  it("maps contract fixtures and recursive source CSS to their owning suites for edits, additions, renames, and deletions", () => {
+    for (const file of [
+      "ios/AgentInterfaceTests/Contract/bootstrap.json",
+      "ios/AgentInterfaceTests/Contract/brand-new-fixture.json",
+    ]) {
+      const plan = selectChangedTests({ root: REPO_ROOT, changedFiles: [file] });
+      expect(plan.mode).toBe("selected");
+      expect(plan.explicitTests).toContain("tests/native-contract.test.ts");
+    }
+    for (const file of ["src/native-terminal.css", "src/nested/new-style.css"]) {
+      const plan = selectChangedTests({ root: REPO_ROOT, changedFiles: [file] });
+      expect(plan.mode).toBe("selected");
+      expect(plan.explicitTests).toContain("tests/css-guards.test.ts");
+    }
+  });
+
+  it("fails on an invalid explicit --base ref, supports --working-tree-only, and preserves spaced filenames", () => {
+    const repo = tempRepo();
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], {
+        cwd: repo,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    git("init", "-q", "-b", "trunk");
+    writeFileSync(join(repo, "initial.txt"), "base\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "base");
+    writeFileSync(join(repo, "file with spaces.txt"), "hello\n");
+
+    const badLogs: string[] = [];
+    const badCode = runTestChanged({
+      root: repo,
+      argv: ["--base", "mainn"],
+      log: () => {},
+      errorLog: (line: string) => badLogs.push(line),
+    });
+    expect(badCode).toBe(1);
+    expect(badLogs.join("\n")).toContain('Invalid --base ref "mainn"');
+
+    // Without origin/main or main, default fails instead of looking clean.
+    expect(() => listChangedFiles({ cwd: repo })).toThrow(/origin\/main or main/);
+
+    // With --working-tree-only, fresh checkouts still see local changes verbatim.
+    expect(listChangedFiles({ cwd: repo, workingTreeOnly: true })).toEqual([
+      "file with spaces.txt",
+    ]);
+  });
+
+  it("wraps only full-suite expansions when a machine heavy lock is available and not held", () => {
+    const repo = tempRepo();
+    mkdirSync(join(repo, "tests"), { recursive: true });
+    writeFileSync(join(repo, "tests", "a.test.ts"), "export {};\n");
+    const spawnImpl = vi.fn(() => ({ status: 0 }));
+
+    // Full mode with unheld lock wraps with the lock script.
+    runTestChanged({
+      root: repo,
+      argv: ["--maxWorkers=2"],
+      changedFiles: ["tests/setup-ui.ts"],
+      spawnImpl,
+      resolveHeavyLockImpl: () => ({ mode: "wrap", path: "/fake/linux-heavy-lock.sh" }),
+      log: () => {},
+    });
+    expect(spawnImpl).toHaveBeenLastCalledWith(
+      "/fake/linux-heavy-lock.sh",
+      ["pnpm", "exec", "vitest", "run", "--maxWorkers=2"],
+      { cwd: repo, stdio: "inherit" },
+    );
+
+    // Full mode with already-held lock runs pnpm directly without requeueing.
+    runTestChanged({
+      root: repo,
+      changedFiles: ["tests/setup-ui.ts"],
+      spawnImpl,
+      resolveHeavyLockImpl: () => ({ mode: "held", path: "/fake/linux-heavy-lock.sh" }),
+      log: () => {},
+    });
+    expect(spawnImpl).toHaveBeenLastCalledWith("pnpm", ["exec", "vitest", "run"], {
+      cwd: repo,
+      stdio: "inherit",
+    });
+
+    // Selected focused tests never consult or wrap with the heavy lock.
+    const lockSpy = vi.fn(() => ({ mode: "wrap", path: "/fake/linux-heavy-lock.sh" }));
+    runTestChanged({
+      root: repo,
+      changedFiles: ["tests/a.test.ts"],
+      spawnImpl,
+      resolveHeavyLockImpl: lockSpy,
+      log: () => {},
+    });
+    expect(lockSpy).not.toHaveBeenCalled();
+    expect(spawnImpl).toHaveBeenLastCalledWith(
+      "pnpm",
+      ["exec", "vitest", "run", "tests/a.test.ts"],
+      { cwd: repo, stdio: "inherit" },
+    );
+  });
 });

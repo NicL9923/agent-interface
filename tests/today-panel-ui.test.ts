@@ -1079,4 +1079,33 @@ describe("TodayPanel inline triage, tasks, briefs, and follow-ups", () => {
     expect(rowButton.getAttribute("aria-expanded")).toBe("true");
     expect(document.getElementById(panelId!)).not.toBeNull();
   });
+
+  it("WEB-09b: keeps newer task input typed while a task creation save is in flight", async () => {
+    let resolveCreate!: (value: unknown) => void;
+    vi.mocked(api).mockResolvedValue({
+      generatedAt: "2026-11-26T14:00:00Z",
+      frontier: "1",
+      hasMore: false,
+      since: "2026-11-25T14:00:00Z",
+      unavailableBots: [],
+      items: [],
+      events: [],
+      tasks: [],
+    });
+    vi.mocked(write).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    await render(createElement(TodayPanel, { bootstrap, onOpen: vi.fn() }));
+    await click("+ New task");
+    const title = () => container.querySelector<HTMLInputElement>('[aria-label="Task title"]')!;
+    await typeInto(title(), "First task");
+    await act(async () => title().form!.requestSubmit());
+    await typeInto(title(), "Second task");
+    await act(async () => resolveCreate({ task: { id: "t1" } }));
+    expect(container.querySelector(".today-task-form")).not.toBeNull();
+    expect(title().value).toBe("Second task");
+  });
 });

@@ -69,6 +69,7 @@ export function useUrlSync(
   roomId = "",
 ) {
   const routineId = panel?.kind === "routine" ? panel.routineId : null;
+  const panelKind = panel?.kind ?? null;
   const sync = useStableCallback(() => {
     const url = new URL(location.href);
     if (view === "conversation") url.searchParams.delete("view");
@@ -83,14 +84,27 @@ export function useUrlSync(
       url.searchParams.delete("computer");
       url.searchParams.delete("computerTab");
     }
+    if (view !== "today") url.searchParams.delete("reminder");
     if (view !== "find") url.searchParams.delete("tab");
     if (view !== "outputs") url.searchParams.delete("kind");
     if (botId && userId) url.searchParams.set("bot", botId);
     // Replaces, never pushes: switching chats stays one history entry. The entry's state is kept (see history-nav.ts).
     history.replaceState(history.state, "", url);
   });
-  useLayoutEffect(sync, [sync, view, routineId, botId, userId, roomId]);
+  useLayoutEffect(sync, [sync, view, panelKind, routineId, botId, userId, roomId]);
   return sync;
+}
+/** A reminder a link focuses on Today: `/?view=today&reminder=<id>`. */
+export function initialReminder() {
+  const query = new URLSearchParams(location.search);
+  return query.get("view") === "today" ? query.get("reminder") || undefined : undefined;
+}
+/** Once Today has handled the reminder link, drop it from the address so a reload opens cleanly. */
+export function clearReminderParam() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has("reminder")) return;
+  url.searchParams.delete("reminder");
+  history.replaceState(history.state, "", url);
 }
 /** A message a link opens the live conversation at: `?bot=<id>&message=<messageId>`. */
 export function initialMessage() {

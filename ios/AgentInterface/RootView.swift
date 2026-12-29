@@ -344,7 +344,7 @@ struct RootView: View {
     case .outputs: OutputsView().id(store.scope)
     case .lists: HouseholdListsView().id(store.scope)
     case .room: if let room = openedRoom { GroupConversationView(room: room, canSend: store.groupCatalog?.canSend ?? false, onArchived: { archived(room.id) }).id(room.id) }
-    case .search: DiscoveryView(session: discovery).id(ObjectIdentifier(discovery))
+    case .search: DiscoveryView(session: discovery, openBotDetails: { id in settingsBot = store.knownBot(id) }).id(ObjectIdentifier(discovery))
     case .chat:
       if let bot = store.bot {
         ConversationView(bot: bot, edit: { settingsBot = bot }).id(bot.id)

@@ -245,10 +245,14 @@ export class NotificationRepository {
       .prepare(`SELECT d.outbox_id,d.endpoint,o.user_id,o.payload,o.created_at,
         e.value AS event_value,e.created_at AS discovered,
         r.read_at,r.client_id AS reader,
-        EXISTS(SELECT 1 FROM chat_presence p WHERE p.user_id=o.user_id AND p.bot_id=r.bot_id AND p.updated_at>?) AS present
+        COALESCE(dt.tag,json_extract(b.payload,'$.tag'),json_extract(o.payload,'$.tag'),'') AS shown_tag,
+        EXISTS(SELECT 1 FROM chat_presence p WHERE p.user_id=o.user_id AND p.bot_id=json_extract(o.payload,'$.botId') AND p.updated_at>?) AS present
       FROM delivered d
       JOIN outbox o ON o.id=d.outbox_id
-      JOIN chat_reads r ON r.user_id=o.user_id AND r.bot_id=json_extract(o.payload,'$.botId')
+      LEFT JOIN notification_delivery_tags dt ON dt.outbox_id=d.outbox_id AND dt.endpoint=d.endpoint
+      LEFT JOIN notification_batch_items bi ON bi.outbox_id=d.outbox_id
+      LEFT JOIN notification_batches b ON b.id=bi.batch_id
+      LEFT JOIN chat_reads r ON r.user_id=o.user_id AND r.bot_id=json_extract(o.payload,'$.botId')
       LEFT JOIN notification_events e ON e.id=o.event_id
       WHERE (d.endpoint LIKE 'apns:%' OR d.endpoint LIKE 'skipped:apns:%') AND o.created_at>?
         AND NOT EXISTS(SELECT 1 FROM delivered c WHERE c.outbox_id=d.outbox_id AND c.endpoint='cleared:'||d.endpoint)
@@ -261,10 +265,21 @@ export class NotificationRepository {
       created_at: number;
       event_value: string | null;
       discovered: number | null;
-      read_at: number;
-      reader: string;
+      read_at: number | null;
+      reader: string | null;
+      shown_tag: string;
       present: number;
     }[];
+    type Candidate = {
+      outbox_id: string;
+      endpoint: string;
+      user_id: string;
+      tag: string;
+      reader: string;
+      isRead: boolean;
+      skipped: boolean;
+      batched: boolean;
+    };
     const matched: {
       outbox_id: string;
       endpoint: string;
@@ -272,6 +287,7 @@ export class NotificationRepository {
       tag: string;
       reader: string;
     }[] = [];
+    const grouped = new Map<string, Candidate[]>();
     for (const row of rows) {
       const payload = JSON.parse(row.payload) as {
         botId?: string;
@@ -285,17 +301,50 @@ export class NotificationRepository {
         new URL(payload.url ?? "/", "http://app").searchParams.has("routine")
       )
         continue;
-      if (!row.present) {
-        const event = row.event_value ? (JSON.parse(row.event_value) as RuntimeEvent) : undefined;
-        if (row.read_at < eventTime(event?.occurredAt, row.discovered ?? row.created_at)) continue;
+      const event = row.event_value ? (JSON.parse(row.event_value) as RuntimeEvent) : undefined;
+      const isRead =
+        row.present === 1 ||
+        (row.read_at !== null &&
+          row.read_at >= eventTime(event?.occurredAt, row.discovered ?? row.created_at));
+      const skipped = row.endpoint.startsWith("skipped:");
+      const tag = row.shown_tag;
+      const batched = !skipped && !!tag && tag !== (payload.tag ?? "");
+      if (batched) {
+        const key = `${row.user_id}\0${row.endpoint}\0${tag}`;
+        const list = grouped.get(key) ?? [];
+        list.push({
+          outbox_id: row.outbox_id,
+          endpoint: row.endpoint,
+          user_id: row.user_id,
+          tag,
+          reader: row.reader ?? "",
+          isRead,
+          skipped,
+          batched,
+        });
+        grouped.set(key, list);
+        continue;
       }
+      if (!isRead) continue;
       matched.push({
         outbox_id: row.outbox_id,
         endpoint: row.endpoint,
         user_id: row.user_id,
-        tag: payload.tag ?? "",
-        reader: row.reader,
+        tag,
+        reader: row.reader ?? "",
       });
+    }
+    // A digest shares one iOS notification tag across its items; wait until every applicable chat in it is read.
+    for (const entries of grouped.values()) {
+      if (!entries.every((entry) => entry.isRead)) continue;
+      for (const entry of entries)
+        matched.push({
+          outbox_id: entry.outbox_id,
+          endpoint: entry.endpoint,
+          user_id: entry.user_id,
+          tag: entry.tag,
+          reader: entry.reader,
+        });
     }
     if (!matched.length && mark !== undefined) this.readOnDevicesIdle = { mark, now };
     return matched;
@@ -483,29 +532,39 @@ export class NotificationRepository {
       .prepare("SELECT 1 FROM delivered WHERE outbox_id=? AND endpoint=?")
       .get(id, endpoint);
   }
-  markDelivered(id: string, endpoint: string) {
+  markDelivered(id: string, endpoint: string, tag?: string) {
     this.db.prepare("INSERT OR IGNORE INTO delivered VALUES(?,?)").run(id, endpoint);
+    if (tag !== undefined)
+      this.db
+        .prepare("INSERT OR IGNORE INTO notification_delivery_tags VALUES(?,?,?)")
+        .run(id, endpoint, tag);
   }
   /** Still wanted: nothing has sent, dropped or withdrawn it since it was read for delivery. */
   isPending(id: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM outbox WHERE id=? AND state='pending'").get(id);
   }
   finishDelivery(id: string, state: "delivered" | "suppressed" = "delivered") {
-    this.db.prepare("UPDATE outbox SET state=? WHERE id=?").run(state, id);
+    return (
+      this.db.prepare("UPDATE outbox SET state=? WHERE id=? AND state='pending'").run(state, id)
+        .changes > 0
+    );
   }
-  /** Returns true when the notification has used its last attempt and is now failed. */
+  /** Returns true when a still-pending notification used its last attempt and is now failed. */
   retryDelivery(id: string, attempts: number, error?: string) {
     const failed = attempts >= maxDeliveryAttempts;
-    this.db
-      .prepare("UPDATE outbox SET attempts=?,next_attempt=?,last_error=?,state=? WHERE id=?")
-      .run(
-        attempts,
-        Date.now() + Math.min(3600000, 1000 * 2 ** Math.min(attempts, 12)),
-        error ?? null,
-        failed ? "failed" : "pending",
-        id,
-      );
-    return failed;
+    const updated =
+      this.db
+        .prepare(
+          "UPDATE outbox SET attempts=?,next_attempt=?,last_error=?,state=? WHERE id=? AND state='pending'",
+        )
+        .run(
+          attempts,
+          Date.now() + Math.min(3600000, 1000 * 2 ** Math.min(attempts, 12)),
+          error ?? null,
+          failed ? "failed" : "pending",
+          id,
+        ).changes > 0;
+    return updated && failed;
   }
   expireNotifications(now = Date.now()) {
     // Matches the Web Push TTL: push services drop older messages anyway. Rows queued by an

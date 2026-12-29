@@ -80,8 +80,8 @@ export function BackgroundLimitControl({
       )}
       <p className="muted discovery-hint mt-1 mb-2">
         Pauses routines, check-ins, the morning brief and learning once they use this many tokens in
-        a month. Chats and Run now are never stopped. Used this month: {usedTokens.toLocaleString()}{" "}
-        tokens.
+        a month. Chats and Run now stay available. Run now counts toward this limit and can pause
+        scheduled work. Used this month: {usedTokens.toLocaleString()} tokens.
       </p>
       {canChange ? (
         <NativeSelect

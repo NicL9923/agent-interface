@@ -583,6 +583,7 @@ export type OutboundFetch = (
     headers?: Record<string, string>;
     body?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   },
   policy: OutboundPolicy,
 ) => Promise<Response>;
@@ -597,14 +598,18 @@ export function createSafeOutboundFetch(
       requireHttpsUnlessLoopback: policy.requireHttpsUnlessLoopback,
       allowPrivate: policy.allowPrivate,
     });
+    init.signal?.throwIfAborted();
     const timeoutMs = init.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
     if (injectedFetch) {
+      const signal = init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs);
       const response = await injectedFetch(validated, {
         method: init.method,
         headers: init.headers,
         body: init.body,
         redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       });
       if (response.status >= 300 && response.status < 400) {
         throw new Conflict(`Redirects are not allowed for ${policy.label}.`);
@@ -622,6 +627,7 @@ export function createSafeOutboundFetch(
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        init.signal?.removeEventListener("abort", onAbort);
         fn();
       };
       const safeLookup: http.RequestOptions["lookup"] = (hostname, opts, callback) => {
@@ -721,6 +727,15 @@ export function createSafeOutboundFetch(
       const timer = setTimeout(() => {
         req.destroy(new Error(`Request to ${policy.label} timed out.`));
       }, timeoutMs);
+      const onAbort = () => {
+        const reason = init.signal?.reason;
+        req.destroy(
+          reason instanceof Error
+            ? reason
+            : new DOMException("The operation was aborted.", "AbortError"),
+        );
+      };
+      init.signal?.addEventListener("abort", onAbort, { once: true });
       req.on("error", (err) => done(() => reject(err)));
       if (init.body !== undefined) req.write(init.body);
       req.end();

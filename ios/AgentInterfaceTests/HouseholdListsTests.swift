@@ -232,4 +232,91 @@ import XCTest
     await model.load(store)
     XCTAssertEqual(changed.withLock { $0 }, 1, "Different list poll must publish")
   }
+
+  func testChecklistSaveToListRetainsRowIdsAcrossFailureAndReordering() async throws {
+    let shouldFail = OSAllocatedUnfairLock(initialState: true)
+    let listJSON = list
+    let server = FakeServer { request in
+      if shouldFail.withLock({ $0 }) {
+        return .init(status: 503, body: #"{"error":"Try again"}"#)
+      }
+      return .init(body: #"{"list":"# + listJSON + #","added":2}"#)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { FakeExchange.remove(host: server.origin.host!); store.suspend() }
+    store.api = server.api()
+    store.bootstrap = try contractBootstrap()
+
+    let groceries = HouseholdList(id: "g", name: "Groceries", items: [])
+    let hardware = HouseholdList(id: "h", name: "Hardware", items: [])
+    let milk = ChecklistListItem(id: "row-milk", text: "Milk")
+    let eggs = ChecklistListItem(id: "row-eggs", text: "Eggs")
+
+    let saver = SaveToListModel()
+    // Attempt 1: only Milk unchecked -> fails.
+    let a1 = await saver.save(items: [milk], to: groceries, using: store)
+    XCTAssertFalse(a1)
+    // Attempt 2: Eggs unchecked ahead of Milk -> Milk must keep its original UUID!
+    let a2 = await saver.save(items: [eggs, milk], to: groceries, using: store)
+    XCTAssertFalse(a2)
+    // Attempt 3: Different destination list gets distinct UUIDs.
+    let a3 = await saver.save(items: [eggs, milk], to: hardware, using: store)
+    XCTAssertFalse(a3)
+    // Attempt 4: Groceries succeeds -> retires pending UUIDs.
+    shouldFail.withLock { $0 = false }
+    let a4 = await saver.save(items: [eggs, milk], to: groceries, using: store)
+    XCTAssertTrue(a4)
+    // Attempt 5: Intentional new save after success gets fresh UUIDs.
+    let a5 = await saver.save(items: [milk], to: groceries, using: store)
+    XCTAssertTrue(a5)
+
+    let posts: [[[String: String]]] = zip(server.requests, server.bodies)
+      .filter { $0.0.httpMethod == "POST" }
+      .compactMap { _, body in
+        (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["items"] as? [[String: String]]
+      }
+    XCTAssertEqual(posts.count, 5)
+    let firstMilkId = try XCTUnwrap(posts[0].first?["id"])
+    let secondEggsId = try XCTUnwrap(posts[1].first { $0["text"] == "Eggs" }?["id"])
+    let secondMilkId = try XCTUnwrap(posts[1].first { $0["text"] == "Milk" }?["id"])
+    XCTAssertEqual(secondMilkId, firstMilkId, "Row identity must keep Milk's UUID even when Eggs appears before it")
+    XCTAssertNotEqual(secondEggsId, firstMilkId)
+
+    let hardwareMilkId = try XCTUnwrap(posts[2].first { $0["text"] == "Milk" }?["id"])
+    XCTAssertNotEqual(hardwareMilkId, firstMilkId, "Different list must get a fresh UUID")
+
+    let successMilkId = try XCTUnwrap(posts[3].first { $0["text"] == "Milk" }?["id"])
+    XCTAssertEqual(successMilkId, firstMilkId)
+
+    let freshMilkId = try XCTUnwrap(posts[4].first?["id"])
+    XCTAssertNotEqual(freshMilkId, firstMilkId, "New save after confirmed success must get a fresh UUID")
+  }
+
+  func testChecklistSaveToListAvoidsDelimiterCollisions() async throws {
+    let server = FakeServer { _ in .init(status: 503, body: #"{"error":"Try again"}"#) }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { FakeExchange.remove(host: server.origin.host!); store.suspend() }
+    store.api = server.api()
+    store.bootstrap = try contractBootstrap()
+
+    let saver = SaveToListModel()
+    let firstList = HouseholdList(id: "a|b", name: "First", items: [])
+    let secondList = HouseholdList(id: "a", name: "Second", items: [])
+    let first = await saver.save(items: [ChecklistListItem(id: "c", text: "d")], to: firstList, using: store)
+    let second = await saver.save(items: [ChecklistListItem(id: "b|c", text: "d")], to: secondList, using: store)
+    XCTAssertFalse(first)
+    XCTAssertFalse(second)
+
+    let posts: [[[String: String]]] = zip(server.requests, server.bodies)
+      .filter { $0.0.httpMethod == "POST" }
+      .compactMap { _, body in
+        (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["items"] as? [[String: String]]
+      }
+    XCTAssertEqual(posts.count, 2)
+    let firstId = try XCTUnwrap(posts[0].first?["id"])
+    let secondId = try XCTUnwrap(posts[1].first?["id"])
+    XCTAssertNotEqual(firstId, secondId, "List and row IDs containing '|' must not collide")
+  }
 }

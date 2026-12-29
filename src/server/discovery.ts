@@ -5,6 +5,7 @@ import { signedIn } from "./auth.js";
 import type { Bot, Routine, Runtime } from "../shared/types.js";
 import { mapLimit } from "./concurrency.js";
 import {
+  SEARCH_QUERY_LIMIT,
   SEARCH_PAGE_SIZE,
   type AutomationOverview,
   type SearchHit,
@@ -81,7 +82,7 @@ export async function installDiscoveryRoutes(
   apiRoute(app, "GET /search", {}, async (req) => {
     const { q, botId, cursor } = z
       .object({
-        q: z.string().trim().min(1).max(200),
+        q: z.string().trim().min(1).max(SEARCH_QUERY_LIMIT),
         botId: id.optional(),
         cursor: cursorSchema.optional(),
       })
@@ -236,12 +237,25 @@ export async function installDiscoveryRoutes(
   });
   apiRoute(app, "GET /bots/:botId/history/:sessionId", {}, async (req) => {
     const p = z.object({ botId: id, sessionId: id }).parse(req.params);
-    const { offset, messageId } = z
+    const { offset, messageId, afterSeq } = z
       .object({
-        offset: z.coerce.number().int().min(0).max(100000).default(0),
+        offset: z.coerce.number().int().min(0).default(0),
+        afterSeq: z
+          .string()
+          .regex(/^\d+$/)
+          .transform(Number)
+          .pipe(
+            z
+              .number()
+              .int()
+              .nonnegative()
+              .max(Number.MAX_SAFE_INTEGER - 1),
+          )
+          .optional(),
         messageId: id.optional(),
       })
       .strict()
+      .refine((q) => q.messageId === undefined || q.afterSeq === undefined)
       .parse(req.query);
     await bot(signedIn(req).id, p.botId);
     const page = await experience()({
@@ -250,6 +264,7 @@ export async function installDiscoveryRoutes(
       sessionId: p.sessionId,
       offset,
       ...(messageId ? { messageId } : {}),
+      ...(afterSeq === undefined ? {} : { afterSeq }),
     });
     const redact = await redactAgents(store, roster, signedIn(req).id);
     return {
@@ -264,6 +279,12 @@ export async function installDiscoveryRoutes(
         })
         .map(redact.message),
     };
+  });
+  apiRoute(app, "GET /bots/:botId/history/:sessionId/saved", {}, async (req) => {
+    const { botId, sessionId } = z.object({ botId: id, sessionId: id }).parse(req.params);
+    const userId = signedIn(req).id;
+    await bot(userId, botId);
+    return store.personalState.savedReplies(userId, botId, sessionId);
   });
   apiRoute(app, "GET /saved", {}, async (req) => {
     const allowed = new Set((await visible(signedIn(req).id)).map((bot) => bot.id));
@@ -282,7 +303,7 @@ export async function installDiscoveryRoutes(
             botId: id,
             sessionId: id,
             messageId: id.optional(),
-            offset: z.number().int().min(0).max(100000).optional(),
+            offset: z.number().int().min(0).optional(),
             title: z.string().trim().min(1).max(120),
           })
           .strict(),

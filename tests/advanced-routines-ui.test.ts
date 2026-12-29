@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AdvancedRoutineFields } from "../src/components/AdvancedRoutineFields";
 import { RoutineManager } from "../src/app/bot-settings/RoutineManager";
-import { api } from "../src/client-api";
+import { api, write, ApiError } from "../src/client-api";
 import { limitMessage, ROUTINE_LIMITS } from "../src/shared/limits";
 import type { Bootstrap, Routine } from "../src/shared/types";
 import { typeInto } from "./ui-harness";
@@ -12,6 +12,7 @@ vi.mock("../src/client-api", async (original) =>
   (await import("./helpers/request-mock")).withRequest({
     ...(await original<typeof import("../src/client-api")>()),
     api: vi.fn(),
+    write: vi.fn(),
   }),
 );
 let container: HTMLDivElement;
@@ -228,4 +229,154 @@ it("enforces field limits on profile script, routine name, custom schedule, and 
   );
   const submitButton = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
   expect(submitButton.disabled).toBe(true);
+});
+
+it("reuses one creation requestId across uncertain retries and resets it after success (WEB-04)", async () => {
+  vi.useFakeTimers();
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "scrollIntoView",
+  );
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    writable: true,
+    value: vi.fn(),
+  });
+  try {
+    const bootstrap = {
+      user: { id: "u1", name: "Alex", email: "alex@example.test", role: "admin" },
+      household: [{ id: "u1", name: "Alex" }],
+      bots: [{ id: "shared", name: "Household", model: "m", shared: true, activity: "idle" }],
+      preferences: {
+        presentation: "simple",
+        theme: "system",
+        favorites: [],
+        sections: [],
+        followBots: [],
+      },
+      capabilities: { routines: { supported: true } },
+      connection: { connected: true },
+      csrfToken: null,
+    } as unknown as Bootstrap;
+
+    const posted: { requestId?: string; name?: string }[] = [];
+    let failNext = true;
+    vi.mocked(api).mockImplementation(async (path) => {
+      if (path.includes("groups")) return { rooms: [], routineDelivery: false } as never;
+      return [] as never;
+    });
+    vi.mocked(write)
+      .mockReset()
+      .mockImplementation(async (path, payload, method) => {
+        if (path === "/routines/preview") {
+          const body = payload as { botId: string; schedule: string; timezone?: string };
+          return {
+            botId: body.botId,
+            schedule: body.schedule,
+            timezone: body.timezone ?? "UTC",
+            nextRuns: ["2026-10-02T08:00:00.000Z"],
+          } as never;
+        }
+        if ((!method || method === "POST") && path === "/routines") {
+          const body = payload as { requestId?: string; name?: string };
+          posted.push(body);
+          if (posted.length === 2)
+            throw new ApiError("The routine was deleted", 409, "routine_request_deleted");
+          if (failNext) {
+            failNext = false;
+            throw new Error("Timed out");
+          }
+          return {
+            id: `routine-${posted.length}`,
+            ...body,
+          } as never;
+        }
+        throw new Error(`Unexpected write: ${method} ${path}`);
+      });
+
+    const run = vi.fn(async (work: () => Promise<unknown>) => {
+      try {
+        await work();
+      } catch {
+        /* simulate action error capture */
+      }
+    });
+
+    const setError = vi.fn();
+    await act(async () =>
+      root.render(
+        createElement(RoutineManager, {
+          botId: "shared",
+          routines: [],
+          reload: async () => {},
+          bootstrap,
+          advanced: false,
+          actions: {
+            busy: false,
+            error: "",
+            notice: "",
+            setError,
+            setNotice: vi.fn(),
+            run,
+          } as never,
+        }),
+      ),
+    );
+
+    const waitForPreview = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+    };
+
+    // Pick the first preset recipe and wait for debounced preview.
+    const preset = container.querySelector<HTMLButtonElement>(".routine-preset")!;
+    await act(async () => preset.click());
+    await waitForPreview();
+    expect(vi.mocked(write).mock.calls.map((c) => c[0])).toContain("/routines/preview");
+    expect(setError).not.toHaveBeenCalled();
+
+    const submitButton = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(submitButton.disabled).toBe(false);
+    // First attempt fails (timeout).
+    await act(async () => {
+      submitButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(setError).not.toHaveBeenCalled();
+    // Retry same payload -> must reuse the exact same requestId.
+    await act(async () => {
+      submitButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(posted).toHaveLength(2);
+    expect(posted[0]!.requestId).toBeTruthy();
+    expect(posted[1]!.requestId).toBe(posted[0]!.requestId);
+
+    // A definitive rejection closes the first attempt. The next press is a new create.
+    await act(async () => submitButton.click());
+    expect(posted).toHaveLength(3);
+    expect(posted[2]!.requestId).not.toBe(posted[1]!.requestId);
+    // Intentional second creation gets a fresh requestId.
+    await act(async () => preset.click());
+    await waitForPreview();
+    await act(async () => {
+      submitButton.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(posted).toHaveLength(4);
+    expect(posted[3]!.requestId).toBeTruthy();
+    expect(posted[3]!.requestId).not.toBe(posted[2]!.requestId);
+  } finally {
+    if (originalScrollIntoView) {
+      Object.defineProperty(Element.prototype, "scrollIntoView", originalScrollIntoView);
+    } else {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+    vi.useRealTimers();
+  }
 });

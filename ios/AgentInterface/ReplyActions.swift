@@ -1,5 +1,7 @@
 import SwiftUI
 
+struct SavedReplyID: Decodable { let id: String; let messageId: String }
+
 /// Hydrates saved/bookmarked replies for the active `botId` + `sessionId` and toggles Save / Unsave
 /// in place. Owned by `ConversationView` and passed via `.environment(...)` so `AppStore` needs no
 /// extra observed properties.
@@ -13,7 +15,11 @@ import SwiftUI
   @ObservationIgnored private var botId = ""
   @ObservationIgnored private var sessionId: String?
   @ObservationIgnored private var loadTask: Task<Void, Never>?
+  @ObservationIgnored private var loadSeq = 0
   @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var mutationSeq = 0
+  /// Completed toggles recorded while a read is in flight, so a stale GET cannot undo them.
+  @ObservationIgnored private var pendingMerge: [String: (seq: Int, savedId: String?)] = [:]
 
   func configure(api: APIClient?, botId: String, sessionId: String?, connected: Bool) {
     let nextApiId = api.map(ObjectIdentifier.init)
@@ -45,6 +51,8 @@ import SwiftUI
 
   private func resetState() {
     generation += 1
+    mutationSeq = 0
+    pendingMerge = [:]
     loadTask?.cancel()
     loadTask = nil
     if !items.isEmpty { items = [:] }
@@ -53,19 +61,28 @@ import SwiftUI
 
   func isSaved(_ messageId: String) -> Bool { items[messageId] != nil }
 
-  private func load() {
+  func load() {
     guard let api, let sessionId, !botId.isEmpty else { return }
     let run = generation
+    loadSeq += 1
+    let thisLoad = loadSeq
+    let startedSeq = mutationSeq
     let currentBot = botId
     let currentSession = sessionId
     loadTask?.cancel()
     loadTask = Task {
-      defer { if generation == run { loadTask = nil } }
-      guard let fetched: [SavedItem] = try? await api.get("/saved") else { return }
-      guard !Task.isCancelled, generation == run else { return }
+      defer {
+        if generation == run && loadSeq == thisLoad {
+          pendingMerge = pendingMerge.filter { $0.value.seq > startedSeq }
+          loadTask = nil
+        }
+      }
+      guard let fetched: [SavedReplyID] = try? await api.get("/bots/\(APIClient.component(currentBot))/history/\(APIClient.component(currentSession))/saved") else { return }
+      guard !Task.isCancelled, generation == run, loadSeq == thisLoad else { return }
       var map: [String: String] = [:]
-      for item in fetched where item.kind == "session" && item.botId == currentBot && item.sessionId == currentSession {
-        if let messageId = item.messageId { map[messageId] = item.id }
+      for item in fetched { map[item.messageId] = item.id }
+      for (messageId, change) in pendingMerge where change.seq > startedSeq {
+        map[messageId] = change.savedId
       }
       items = map
     }
@@ -90,6 +107,8 @@ import SwiftUI
         if let existingId {
           try await api.delete("/saved/\(APIClient.component(existingId))")
           guard generation == run, store?.scope == scope else { return }
+          mutationSeq += 1
+          if loadTask != nil { pendingMerge[message.id] = (mutationSeq, nil) }
           items.removeValue(forKey: message.id)
           store?.notice = "Removed from saved items."
           AccessibilityNotification.Announcement("Removed from saved items.").post()
@@ -98,6 +117,8 @@ import SwiftUI
           let created: SavedItem = try await api.write("/saved", SavedPointer(botId: targetBotId, kind: "session", sessionId: sessionId,
             messageId: message.id, title: title))
           guard generation == run, store?.scope == scope else { return }
+          mutationSeq += 1
+          if loadTask != nil { pendingMerge[message.id] = (mutationSeq, created.id) }
           items[message.id] = created.id
           store?.notice = "Saved. Find it in Search > Saved items."
           AccessibilityNotification.Announcement("Reply saved.").post()

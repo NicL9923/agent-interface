@@ -468,7 +468,8 @@ import CryptoKit
         value.editComposer { $0.text = "Edited meanwhile" }
         server.sendStatus = 200
         let path = "/api/bots/bot/messages"; server.hold(path)
-        let retry = Task { await value.send(reviewedUncertain: true) }
+        let pendingId = try XCTUnwrap(value.pending?.requestId)
+        let retry = Task { await value.retryPending(requestId: pendingId, botId: "bot") }
         try await server.waitForHeld(path)
         // Edited back to the resent words: still the person's own copy, shown and kept.
         value.editComposer { $0.text = "Send this" }

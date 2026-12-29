@@ -22,8 +22,10 @@ import { useDeviceNotifications } from "./components/use-device-notifications";
 import { botCapability } from "./app/harness";
 import { pinnedShortcutBots } from "./app/palette";
 import {
+  clearReminderParam,
   hasDestination,
   initialPanel,
+  initialReminder,
   initialRoom,
   initialView,
   startsOnToday,
@@ -412,6 +414,7 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     offline,
     appUnavailable,
     pending,
+    setError,
   });
   // The anchored send follows the ID the server gave its message, once the receipt names one.
   const { sentAs } = history;
@@ -604,22 +607,27 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
       ),
   );
   // "Ask Sage…" from the palette opens the main assistant's chat with the question in its draft, once that draft has loaded.
-  const asking = useRef<{ botId: string; text: string } | null>(null);
+  const [asking, setAsking] = useState<{ botId: string; text: string; seq: number } | null>(null);
+  const askSeq = useRef(0);
+  const consumedAskSeq = useRef(0);
   const askMain = useStableCallback((id: string, text: string) => {
-    asking.current = { botId: id, text };
+    askSeq.current += 1;
+    setAsking({ botId: id, text, seq: askSeq.current });
     setPanel(null);
     selectBot(id);
   });
   useEffect(() => {
-    const ask = asking.current;
-    if (!ask || ask.botId !== botId || !draftReady) return;
-    asking.current = null;
+    if (!asking || asking.botId !== botId || !draftReady) return;
+    const { text, seq } = asking;
+    if (consumedAskSeq.current === seq) return;
+    consumedAskSeq.current = seq;
+    setAsking((current) => (current?.seq === seq ? null : current));
     setDraft((previous) => ({
       ...previous,
       dirty: true,
-      text: previous.text.trim() ? `${previous.text.trimEnd()}\n\n${ask.text}` : ask.text,
+      text: previous.text.trim() ? `${previous.text.trimEnd()}\n\n${text}` : text,
     }));
-  }, [botId, draftReady, setDraft]);
+  }, [asking, botId, draftReady, setDraft]);
   // A handoff in a transcript opens the other assistant's chat, and scrolls to a matching exchange message if loaded.
   const pendingExchange = useRef<OpenChatDetail | null>(null);
   useEffect(() => {
@@ -728,11 +736,19 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
     else selectBot(id);
     setOrigins([...origins, source]);
   };
+  const [focusReminderId, setFocusReminderId] = useState<string | undefined>(() =>
+    initialReminder(),
+  );
+  const onReminderFocused = useStableCallback(() => {
+    setFocusReminderId(undefined);
+    clearReminderParam();
+  });
   const goTo = (destination: Destination) => {
     if ("view" in destination) {
       if (destination.view === "group") return selectRoom(destination.roomId);
       if (destination.view === "accounts")
         return setPanel({ kind: "preferences", destination: { kind: "accounts" } });
+      if (destination.view === "today") setFocusReminderId(destination.reminderId);
       return showView(destination.view);
     }
     if (destination.messageId) return openMessage(destination.botId, destination.messageId);
@@ -1222,6 +1238,8 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
                   setView("outputs");
                 }}
                 onBrainDump={openBrainDump}
+                focusReminderId={focusReminderId}
+                onReminderFocused={onReminderFocused}
               />
             </Loading>
           </Activity>
@@ -1488,9 +1506,10 @@ function AccountApp({ start }: { start: "bootstrap" | "signed-out" }) {
             <Loading>
               <ChannelCreateDialog
                 main={main}
-                onClose={() => closePanels("channel-create")}
+                closer={panelClose}
+                onClose={() => sheetClosed("channel-create")}
                 onCreated={(id) => {
-                  closePanels("channel-create");
+                  sheetClosed("channel-create");
                   void session.refreshAfterChange().then((next) => {
                     if (next?.bots.some((bot) => bot.id === id)) selectBot(id);
                   });

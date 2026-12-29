@@ -91,6 +91,47 @@ describe("skills in Behavior", () => {
     expect(h.container.textContent).toContain("No skills were reported by the assistant");
     expect(h.container.textContent).not.toContain("Gateway unavailable");
   });
+
+  it("WEB-10: preserves a skill toggle made while a revisit refresh is still in flight", async () => {
+    let finishSecond!: (value: unknown) => void;
+    h.serve("/bots/shared/skills", [
+      { id: "opt", name: "Optional skill", description: "", enabled: false },
+    ]);
+    await h.open();
+    expect(row("Optional skill").querySelector("input")!.checked).toBe(false);
+
+    // Leave Behavior to Profile and return while the second skills read is held.
+    await click("Profile");
+    h.serve(
+      "/bots/shared/skills",
+      new Promise((resolve) => {
+        finishSecond = resolve;
+      }),
+    );
+    await click("Behavior");
+    await act(async () => row("Optional skill").querySelector("input")!.click());
+    expect(row("Optional skill").querySelector("input")!.checked).toBe(true);
+    expect(h.saveButton().disabled).toBe(false);
+
+    // Resolving the held refresh must not overwrite the staged toggle.
+    await act(async () =>
+      finishSecond([{ id: "opt", name: "Optional skill", description: "", enabled: false }]),
+    );
+    expect(row("Optional skill").querySelector("input")!.checked).toBe(true);
+    expect(h.saveButton().disabled).toBe(false);
+  });
+
+  it("WEB-10: reports a failed revisit refresh when nothing is staged", async () => {
+    h.serve("/bots/shared/skills", [
+      { id: "opt", name: "Optional skill", description: "", enabled: false },
+    ]);
+    await h.open();
+    await click("Profile");
+    h.serve("/bots/shared/skills", () => Promise.reject(new Error("Refresh broke")));
+    await click("Behavior");
+    expect(h.container.textContent).toContain("Refresh broke");
+    expect(h.container.textContent).toContain("Retry loading skills");
+  });
 });
 
 it("keeps required skills enabled when the server reports them disabled", async () => {
@@ -977,5 +1018,32 @@ describe("routines in Automation", () => {
         .click(),
     );
     expect(h.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("WEB-09a: keeps newer routine instructions typed while a save is in flight", async () => {
+    let resolveSave!: (value: unknown) => void;
+    await h.open();
+    h.serve("/routines", [morning]);
+    h.serveWrite("POST /routines/preview", { ...preview, schedule: morning.schedule });
+    h.serveWrite(
+      "PUT /routines/r1",
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    await click("Automation");
+    const editor = () => h.container.querySelector<HTMLFormElement>(".routine-manager > form")!;
+    const instructions = () => editor().querySelector<HTMLTextAreaElement>("textarea")!;
+    await click("Edit", h.container.querySelector(".routine-card")!);
+    await typeInto(instructions(), "Saved earlier");
+    await click("Preview schedule", editor());
+    const submitLabel =
+      editor().querySelector<HTMLButtonElement>('button[type="submit"]')!.textContent!;
+    await click(submitLabel, editor());
+    await typeInto(instructions(), "Newer draft typed while saving");
+    await act(async () => resolveSave({ ...morning, prompt: "Saved earlier" }));
+    expect(instructions().value).toBe("Newer draft typed while saving");
+    expect(h.container.textContent).toContain("newer edits are still unsaved");
   });
 });

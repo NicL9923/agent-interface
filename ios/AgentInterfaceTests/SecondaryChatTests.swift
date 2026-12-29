@@ -46,7 +46,7 @@ import os
         }
         return .init(body: #"{"requestId":"ok","status":"accepted","turn":"started"}"#)
       }
-      return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"approvals":[],"attention":[]}"#)
+      return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"approvals":[],"attention":[],"files":[]}"#)
     }
     let store = AppStore()
     store.widgetSnapshotURL = nil
@@ -372,5 +372,175 @@ import os
     XCTAssertEqual(relay, copy)
     handedOut(file, "source-2")
     XCTAssertEqual(events, ["first:f1:source-1", "second:f1:source-2"])
+    relay.box.open = nil
+  }
+
+  func testSecondarySendErrorSurvivesSuccessfulLoadUntilAccepted() async throws {
+    let nextReceipt = OSAllocatedUnfairLock(initialState: #"{"requestId":"r1","status":"rejected","message":"Too busy"}"#)
+    let server = FakeServer { request in
+      if request.httpMethod == "POST" {
+        return .init(body: nextReceipt.withLock { $0 })
+      }
+      if request.url?.path.hasPrefix("/api/submissions/") == true {
+        return .init(body: nextReceipt.withLock { $0 })
+      }
+      return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"approvals":[],"attention":[],"files":[]}"#)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { store.suspend(); FakeExchange.remove(host: server.origin.host!) }
+    store.api = server.api(token: "tok")
+    store.bootstrap = try sampleBootstrap()
+    let model = SecondaryChatModel(botId: "kitchen")
+
+    // Rejected receipt keeps sendError across the immediate load and a later poll.
+    model.draft = "Hello"
+    await model.send(using: store)
+    XCTAssertEqual(model.sendError, "Too busy")
+    await model.load(using: store)
+    XCTAssertEqual(model.sendError, "Too busy", "Successful poll must preserve refusal reason")
+    XCTAssertNil(model.loadError)
+
+    // Interrupted receipt preserves sendError too.
+    nextReceipt.withLock { $0 = #"{"requestId":"r2","status":"interrupted","message":"Turn interrupted"}"# }
+    await model.send(using: store)
+    XCTAssertEqual(model.sendError, "Turn interrupted")
+
+    // Uncertain receipt followed by reconciliation rejection keeps rejection reason after load.
+    nextReceipt.withLock { $0 = #"{"requestId":"r3","status":"uncertain","message":"Still checking"}"# }
+    await model.send(using: store)
+    XCTAssertEqual(model.sendError, "Still checking")
+    nextReceipt.withLock { $0 = #"{"requestId":"r3","status":"rejected","message":"Refused late"}"# }
+    await model.reconcilePending(using: store)
+    XCTAssertEqual(model.sendError, "Refused late")
+
+    // Accepted receipt clears sendError.
+    nextReceipt.withLock { $0 = #"{"requestId":"r4","status":"accepted","turn":"started"}"# }
+    await model.send(using: store)
+    XCTAssertNil(model.sendError)
+  }
+
+  func testSecondaryLoadIgnoresStaleResponsesAndRefreshFetchesOnceWhenSettling() async throws {
+    let getCount = OSAllocatedUnfairLock(initialState: 0)
+    let server = FakeServer { request in
+      if request.url?.path.hasPrefix("/api/submissions/") == true {
+        let reqId = request.url?.lastPathComponent ?? ""
+        return .init(body: #"{"requestId":"\#(reqId)","status":"accepted","turn":"started"}"#)
+      }
+      let n = getCount.withLock { $0 += 1; return $0 }
+      if n == 1 {
+        return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"approvals":[],"attention":[{"id":"q-old","kind":"clarify","title":"Old question","detail":""}],"files":[]}"#)
+      }
+      return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"approvals":[],"attention":[],"files":[]}"#)
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { store.suspend(); FakeExchange.remove(host: server.origin.host!) }
+    store.api = server.api(token: "tok")
+    store.bootstrap = try sampleBootstrap()
+    let model = SecondaryChatModel(botId: "kitchen")
+    model.sleep = { _ in }
+
+    // Hold the older response containing a question, let a newer empty load finish first.
+    let releaseOld = server.hold(path: "/api/bots/kitchen/conversation")
+    let oldLoad = Task { await model.load(using: store) }
+    try await until { getCount.withLock { $0 } == 1 }
+    await model.load(using: store)
+    XCTAssertFalse(model.needsReview)
+    releaseOld()
+    await oldLoad.value
+    XCTAssertFalse(model.needsReview, "Stale older response must never resurrect a settled question")
+
+    // requestRefresh resolving a settled pending send performs exactly ONE conversation read.
+    model.pending = PendingSubmission(
+      requestId: "settle-1", botId: "kitchen", text: "hi", attachments: [], reviewedInterruption: false)
+    let readsBefore = getCount.withLock { $0 }
+    model.requestRefresh(using: store)
+    try await until { model.pending == nil && getCount.withLock { $0 } >= readsBefore + 1 }
+    try await Task.sleep(for: .milliseconds(30))
+    XCTAssertEqual(getCount.withLock { $0 }, readsBefore + 1, "Resolving a pending send during refresh must read conversation once")
+  }
+
+  func testSecondaryWindowBlocksSendAfterFailedReadAndRequiresInterruptionReview() async throws {
+    let mode = OSAllocatedUnfairLock(initialState: "fail")
+    let server = FakeServer { request in
+      if request.httpMethod == "POST" {
+        return .init(body: #"{"requestId":"ok","status":"accepted","turn":"started"}"#)
+      }
+      switch mode.withLock({ $0 }) {
+      case "fail":
+        return .init(status: 503, body: #"{"error":"Down"}"#)
+      case "interrupted":
+        return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"interrupted"},"approvals":[],"attention":[],"files":[]}"#)
+      default:
+        return .init(body: #"{"botId":"kitchen","messages":[],"activity":{"state":"idle"},"approvals":[],"attention":[],"files":[]}"#)
+      }
+    }
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    defer { store.suspend(); FakeExchange.remove(host: server.origin.host!) }
+    store.api = server.api(token: "tok")
+    store.bootstrap = try sampleBootstrap()
+    let model = SecondaryChatModel(botId: "kitchen")
+
+    // Failed conversation read blocks sending even when household is reachable.
+    await model.load(using: store)
+    XCTAssertTrue(store.householdReachable)
+    XCTAssertFalse(model.connected)
+    model.draft = "Should not send"
+    XCTAssertFalse(model.canSend)
+    await model.send(using: store)
+    XCTAssertEqual(server.requests.filter { $0.httpMethod == "POST" }.count, 0)
+
+    // Interrupted turn blocks sending until interruptionReviewed is true.
+    mode.withLock { $0 = "interrupted" }
+    await model.load(using: store)
+    XCTAssertTrue(model.connected)
+    XCTAssertEqual(model.activity, .interrupted)
+    XCTAssertFalse(model.canSend)
+    await model.send(using: store)
+    XCTAssertEqual(server.requests.filter { $0.httpMethod == "POST" }.count, 0)
+
+    model.interruptionReviewed = true
+    XCTAssertTrue(model.canSend)
+    await model.send(using: store)
+    let sent = zip(server.requests, server.bodies).filter { $0.0.httpMethod == "POST" }.map(\.1)
+    XCTAssertEqual(sent.count, 1)
+    let json = try JSONSerialization.jsonObject(with: sent[0]) as? [String: Any]
+    XCTAssertEqual(json?["reviewedInterruption"] as? Bool, true)
+  }
+
+  func testLocalSignOutWorkDistinguishesPrimaryAndSecondaryWork() throws {
+    let store = AppStore()
+    store.widgetSnapshotURL = nil
+    let api = APIClient(baseURL: URL(string: "https://signout-work.invalid")!)
+    api.token = "tok"
+    store.api = api
+    store.bootstrap = try sampleBootstrap()
+    let scope = try XCTUnwrap(store.scope)
+    defer {
+      store.suspend()
+      SecondaryChatModel.clearAll(forScope: scope)
+      if let draftKey = store.key(.draft, "kitchen") { UserDefaults.standard.removeObject(forKey: draftKey) }
+    }
+
+    // Empty initially.
+    XCTAssertEqual(store.localSignOutWork(), AppStore.LocalSignOutWork(primary: false, secondaryBotIds: []))
+
+    // Secondary-only work.
+    let secondary = SecondaryChatModel(botId: "kitchen")
+    secondary.attach(store)
+    secondary.draft = "Window note"
+    secondary.flushDraftSave()
+    let secOnly = store.localSignOutWork()
+    XCTAssertFalse(secOnly.primary)
+    XCTAssertEqual(secOnly.secondaryBotIds, ["kitchen"])
+
+    // Both primary and secondary work.
+    let dirtyDraft = Draft(text: "Main note", attachments: [], dirty: true)
+    store.save(dirtyDraft, store.key(.draft, "kitchen"))
+    let both = store.localSignOutWork()
+    XCTAssertTrue(both.primary)
+    XCTAssertEqual(both.secondaryBotIds, ["kitchen"])
   }
 }

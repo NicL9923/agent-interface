@@ -431,6 +431,8 @@ private typealias Check = @MainActor (Data) throws -> Void
     "queue-edit": check(BotQueue.self) {
       XCTAssertEqual($0.items.count, 2)
       XCTAssertEqual($0.items.first?.text, "Also pick up extra-virgin olive oil")
+      XCTAssertEqual($0.items.first?.editRevision, 2)
+      XCTAssertEqual($0.items.last?.editRevision, 1)
     },
     "queue-reorder": check(BotQueue.self) {
       XCTAssertEqual($0.items.map(\.text), ["Grab sparkling water", "Also pick up extra-virgin olive oil"])
@@ -505,6 +507,10 @@ private typealias Check = @MainActor (Data) throws -> Void
       XCTAssertEqual(morning.quietHours, RoutineQuietHours(start: "22:00", end: "07:00"))
       XCTAssertEqual(morning.missedPolicy, "skip")
       XCTAssertNil(garden.quietHours)
+    },
+    "saved-replies": check([SavedReplyID].self) {
+      XCTAssertEqual($0.map(\.messageId), ["message-assistant"])
+      XCTAssertFalse($0.first?.id.isEmpty ?? true)
     },
     "saved": check([SavedItem].self) { XCTAssertEqual($0.map(\.kind), ["routine", "session"]) },
     "saved-routine": check(SavedItem.self) { XCTAssertEqual($0.kind, "routine"); XCTAssertNotNil($0.routineId); XCTAssertNotNil($0.resultId) },

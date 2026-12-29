@@ -20,23 +20,54 @@ private struct SignOutSheet: View {
   let signedOut: () -> Void
   @State private var busy = false
   @State private var failure: String?
-  @State private var savedWork = false
+  @State private var localWork = AppStore.LocalSignOutWork()
+  @Environment(\.openWindow) private var openWindow
+
+  private var hasPrimaryWork: Bool {
+    localWork.primary || store.draft.dirty == true || !store.pendings.isEmpty || !store.additions.isEmpty ||
+      !store.uploads.items.isEmpty || store.preferencesDraft != nil
+  }
+
+  private var hasSecondaryWork: Bool { !localWork.secondaryBotIds.isEmpty }
 
   private var unsynced: Bool {
-    savedWork || !store.brainDumpDrafts.isEmpty || store.draft.dirty == true || !store.pendings.isEmpty || !store.additions.isEmpty ||
-      !store.uploads.items.isEmpty || store.preferencesDraft != nil
+    hasPrimaryWork || hasSecondaryWork || !store.brainDumpDrafts.isEmpty
   }
 
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
-        Text("Sign out on this device? Your personal drafts stay saved for your next sign-in.")
+        Text("Sign out on this device? Main chat drafts stay saved for your next sign-in.")
           .font(.headline).accessibilityAddTraits(.isHeader)
         if !store.brainDumpDrafts.isEmpty {
           Text("Unsent Brain dump notes will be cleared when you sign out.")
+            .accessibilityIdentifier("signOutBrainDumpWarning")
         }
-        if unsynced {
-          Text("Some work hasn’t synced. Review drafts, form answers, pending messages, uploads and settings before signing out.")
+        if hasSecondaryWork {
+          let names = localWork.secondaryBotIds.compactMap { store.knownBot($0)?.name }
+          VStack(alignment: .leading, spacing: 8) {
+            Text(names.isEmpty
+              ? "Drafts and unconfirmed sends in other windows will be cleared when you sign out."
+              : "Drafts and unconfirmed sends in other windows (\(names.joined(separator: ", "))) will be cleared when you sign out.")
+              .accessibilityIdentifier("signOutSecondaryWarning")
+            ForEach(localWork.secondaryBotIds, id: \.self) { botId in
+              let botName = store.knownBot(botId)?.name ?? "chat"
+              Button("Review \(botName)") {
+                cancel()
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                  openWindow(id: WindowID.conversation, value: botId)
+                } else {
+                  Task { await store.openConversation(botId: botId, atMessage: nil) }
+                }
+              }
+              .font(.subheadline)
+              .accessibilityIdentifier("signOutReviewSecondary.\(botId)")
+            }
+          }
+        }
+        if hasPrimaryWork {
+          Text("Some main chat work hasn’t synced. Review drafts, form answers, pending messages, uploads and settings before signing out.")
+            .accessibilityIdentifier("signOutPrimaryWarning")
         }
         if let failure { ErrorBanner(message: failure) }
         // No destructive role: the system may paint a prominent one its own red, which this label fails on.
@@ -58,7 +89,7 @@ private struct SignOutSheet: View {
         }.frame(maxWidth: .infinity, minHeight: 44).accessibilityIdentifier("cancelSignOut")
       }.padding().disabled(busy)
     }.presentationDetents([.medium, .large]).interactiveDismissDisabled(busy)
-      .onAppear { savedWork = store.hasLocalSignOutWork() }
+      .onAppear { localWork = store.localSignOutWork() }
   }
 }
 

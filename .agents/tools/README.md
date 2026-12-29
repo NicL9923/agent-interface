@@ -2,7 +2,8 @@
 
 - `node scripts/pinned-bun.mjs exec run .agents/tools/read-performance.mjs` measures read, write, retention, and startup costs on synthetic data.
 - `node .agents/tools/avatar-shapes.mjs [--check] [--sheet OUT.html]`: builds `src/components/avatar-shape-art.ts` from `.agents/tools/avatar-shapes/` (requires `paper@0.12.18`). See [docs/AvatarShapes.md](../../docs/AvatarShapes.md).
-- `node .agents/tools/backup-app.mjs APP_DATABASE BACKUP_DIRECTORY`: checked, compressed online SQLite copy into daily, weekly or pre-deploy sets (`backup-lib.mjs`).
+- `node .agents/tools/backup-app.mjs APP_DATABASE BACKUP_DIRECTORY`: checked, compressed online SQLite copy into daily, weekly or pre-deploy sets (`backup-lib.mjs`, `backup-name.mjs`).
+- `node .agents/tools/restore-local-backup.mjs BACKUP_FILE APP_DATABASE`: stages, checks, and swaps a local backup while preserving the prior database and sidecars for rollback.
 - `node .agents/tools/offhost-backup.mjs keygen|run`: encrypts (`bundle-crypto.mjs`) and sends everything a rebuilt host needs elsewhere.
 - `node .agents/tools/restore-app.mjs --key KEY --into DIR BUNDLE`: restores a bundle and proves it opens.
 - `node .agents/tools/watch-app.mjs --env FILE`: outage alerts from outside the app.

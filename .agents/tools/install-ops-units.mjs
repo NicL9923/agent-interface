@@ -14,6 +14,7 @@ const { values } = parseArgs({
     "app-base": { type: "string", default: join(homedir(), ".local/share/agent-interface") },
     node: { type: "string" },
     apply: { type: "boolean", default: false },
+    "disable-offhost": { type: "boolean", default: false },
   },
 });
 const appBase = resolve(values["app-base"]);
@@ -42,7 +43,6 @@ const settings = parseEnv(await readFile(join(appBase, "shared/app.env"), "utf8"
 for (const key of ["APP_DATABASE", "APP_BACKUP_DIR"])
   if (!settings[key]) throw new Error(`Set ${key} in ${appBase}/shared/app.env first.`);
 
-await mkdir(units, { recursive: true });
 const changed = [];
 for (const name of (await readdir(templates)).sort()) {
   const next = (await readFile(join(templates, name), "utf8"))
@@ -70,16 +70,65 @@ for (const name of (await readdir(templates)).sort()) {
   if (existsSync(`${target}.d`))
     console.log(`Note: drop-in files in ${basename(target)}.d still apply on top of this unit.`);
 }
+const offhostTimer = "agent-interface-offhost.timer";
+const offhostService = "agent-interface-offhost.service";
 const timers = ["agent-interface-backup.timer", "agent-interface-watch.timer"];
 // Its service fails without a destination, so the off-host timer waits for one.
-if (settings.OFFHOST_BACKUP_DESTINATION) timers.push("agent-interface-offhost.timer");
+if (settings.OFFHOST_BACKUP_DESTINATION) timers.push(offhostTimer);
+
+async function isManagedOffhost() {
+  const text = await readFile(join(units, offhostService), "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  return text.includes(
+    `${appBase}/current/.agents/tools/offhost-backup.mjs run --env ${appBase}/shared/app.env`,
+  );
+}
+
+function queryTimerEnabled(timer) {
+  const result = spawnSync("systemctl", ["--user", "is-enabled", timer], { encoding: "utf8" });
+  if (result.error) return undefined;
+  const state = (result.stdout || "").trim();
+  if (["enabled", "enabled-runtime", "linked", "linked-runtime"].includes(state)) return true;
+  if (["disabled", "not-found", "masked", "masked-runtime", "static", "indirect"].includes(state))
+    return false;
+  return undefined;
+}
+
+let offhostDiscrepancy;
+let offhostManaged = false;
+if (!settings.OFFHOST_BACKUP_DESTINATION && existsSync(join(units, offhostTimer))) {
+  offhostManaged = await isManagedOffhost();
+  if (!offhostManaged) {
+    offhostDiscrepancy = "external";
+    console.log(
+      `Note: ${offhostTimer} exists but is not managed by ${appBase}; leaving it untouched.`,
+    );
+  } else {
+    const enabled = queryTimerEnabled(offhostTimer);
+    if (enabled === undefined)
+      console.log(`Warning: could not determine whether ${offhostTimer} is enabled.`);
+    if (enabled !== false) {
+      offhostDiscrepancy = "enabled";
+      console.log(
+        `Note: OFFHOST_BACKUP_DESTINATION is unset, but installer-managed ${offhostTimer} is still ${enabled ? "enabled" : "present"}.`,
+      );
+    }
+  }
+}
 
 if (!changed.length) console.log("Unit files are up to date.");
 if (!values.apply) {
+  const hint =
+    offhostDiscrepancy === "enabled"
+      ? ` Add --disable-offhost to stop and disable ${offhostTimer}.`
+      : "";
   console.log(
-    `Nothing was changed. Run again with --apply to install and enable ${timers.join(", ")}.`,
+    `Nothing was changed. Run again with --apply to install and enable ${timers.join(", ")}.${hint}`,
   );
 } else {
+  await mkdir(units, { recursive: true });
   for (const { target, next, present } of changed) {
     if (present) await copyFile(target, `${target}.previous`);
     await writeFile(target, next, { mode: 0o644 });
@@ -91,5 +140,18 @@ if (!values.apply) {
   systemctl("daemon-reload");
   systemctl("enable", ...timers);
   systemctl("restart", ...timers);
-  console.log(`Installed. Enabled: ${timers.join(", ")}.`);
+  let disabledNote = "";
+  if (offhostDiscrepancy === "enabled") {
+    if (values["disable-offhost"]) {
+      systemctl("disable", "--now", offhostTimer);
+      disabledNote = ` Disabled: ${offhostTimer}.`;
+    } else {
+      console.log(
+        `Left ${offhostTimer} unchanged. Re-run with --apply --disable-offhost to stop and disable it.`,
+      );
+    }
+  } else if (values["disable-offhost"] && offhostManaged && !settings.OFFHOST_BACKUP_DESTINATION) {
+    console.log(`${offhostTimer} is already disabled.`);
+  }
+  console.log(`Installed. Enabled: ${timers.join(", ")}.${disabledNote}`);
 }

@@ -2,8 +2,9 @@
 /**
  * Run this repository's full check battery the same way in every worktree.
  *
- * The command is `.agents/tools/check-all`. It runs typecheck, lint, format, docs, build, bun, test and e2e in that order,
- * stops at the first failure unless told to keep going, and prints one summary table.
+ * The command is `.agents/tools/check-all`. It runs fast checks (typecheck, lint, format, docs, build)
+ * in parallel, then bun, test and e2e sequentially, stops at the first failure unless told to keep
+ * going, and prints one summary table.
  *
  * Around the checks it handles:
  * - Heavy suites timing out under each other: at most `--heavy-slots` of test and e2e share the machine.
@@ -803,6 +804,7 @@ export async function runBattery(
   log = (msg) => console.error(`check-all: ${msg}`),
   env = process.env,
 ) {
+  const batteryStarted = Date.now();
   const names = selectChecks(options);
   if (!names.length) throw new Refusal("Nothing to run after --only and --skip.");
 
@@ -836,8 +838,6 @@ export async function runBattery(
   if (bun?.error && explicitOnly.includes("bun")) {
     throw new Refusal(`--only requested bun, but ${bun.error}`);
   }
-
-  const e2eSteps = names.includes("e2e") ? planE2e(root, env, options.checkTimeout, log) : [];
 
   const skipBuildTypecheck = names.includes("typecheck") && names.includes("build");
   const commands = {
@@ -876,7 +876,7 @@ export async function runBattery(
         { name: "bun:smoke", check: "bun", argv: ["pnpm", "run", "smoke:bun"], container: null },
       ]
     : [];
-  stepMap.e2e = e2eSteps;
+  stepMap.e2e = [];
 
   const stamp = new Date()
     .toISOString()
@@ -975,9 +975,21 @@ export async function runBattery(
         if (result.status === "interrupted") interruptedFast = true;
       }
     }
-    if (interruptedFast) return { results, warnings, interrupted: true };
+    if (interruptedFast) {
+      return {
+        results,
+        warnings,
+        interrupted: true,
+        wallSeconds: (Date.now() - batteryStarted) / 1000,
+      };
+    }
     if (failed.size > 0 && !options.keepGoing) {
-      return { results, warnings, interrupted: false };
+      return {
+        results,
+        warnings,
+        interrupted: false,
+        wallSeconds: (Date.now() - batteryStarted) / 1000,
+      };
     }
   }
 
@@ -1029,7 +1041,14 @@ export async function runBattery(
               `\n--- ${result.name}: last lines (full output: ${logFile}) ---\n${tailLines}\n`,
             );
           }
-          if (result.status === "interrupted") return { results, warnings, interrupted: true };
+          if (result.status === "interrupted") {
+            return {
+              results,
+              warnings,
+              interrupted: true,
+              wallSeconds: (Date.now() - batteryStarted) / 1000,
+            };
+          }
           if (!options.keepGoing) break;
         }
       }
@@ -1052,8 +1071,12 @@ export async function runBattery(
         queuedSec = (Date.now() - qStart) / 1000;
       }
 
-      for (const step of stepMap[check]) {
-        if (stepMap[check].length > 1) log(`${step.name}: started`);
+      // Defer the WebKit probe until e2e actually holds its slot so failed builds never probe.
+      const steps =
+        check === "e2e" ? planE2e(root, env, options.checkTimeout, log) : stepMap[check];
+
+      for (const step of steps) {
+        if (steps.length > 1) log(`${step.name}: started`);
         const { result, tailLines, logFile } = await executeStep(
           check,
           step,
@@ -1069,7 +1092,14 @@ export async function runBattery(
               `\n--- ${result.name}: last lines (full output: ${logFile}) ---\n${tailLines}\n`,
             );
           }
-          if (result.status === "interrupted") return { results, warnings, interrupted: true };
+          if (result.status === "interrupted") {
+            return {
+              results,
+              warnings,
+              interrupted: true,
+              wallSeconds: (Date.now() - batteryStarted) / 1000,
+            };
+          }
         }
       }
       if (failed.has(check) && !options.keepGoing) break;
@@ -1078,10 +1108,15 @@ export async function runBattery(
     }
   }
 
-  return { results, warnings, interrupted: false };
+  return {
+    results,
+    warnings,
+    interrupted: false,
+    wallSeconds: (Date.now() - batteryStarted) / 1000,
+  };
 }
 
-export function renderSummary(results, warnings) {
+export function renderSummary(results, warnings, { wallSeconds } = {}) {
   const lines = [];
   const header = ["check", "result", "queued", "run", "counts"];
   const rows = results.map((r) => [
@@ -1100,24 +1135,25 @@ export function renderSummary(results, warnings) {
   lines.push(fmt(header));
   for (const row of rows) lines.push(fmt(row));
   lines.push("");
-  const totalSec = results.reduce((acc, r) => acc + r.seconds, 0);
   const totalQueued = results.reduce((acc, r) => acc + r.queued, 0);
+  const elapsedSec =
+    typeof wallSeconds === "number" && Number.isFinite(wallSeconds)
+      ? wallSeconds
+      : results.reduce((acc, r) => acc + r.seconds, 0);
+  const timingLabel =
+    totalQueued >= 0.05
+      ? `${formatSeconds(elapsedSec)} wall, ${formatSeconds(totalQueued)} queued for heavy slots`
+      : `${formatSeconds(elapsedSec)} wall`;
   const hardFailed = results.filter((r) => r.status !== "pass" && r.status !== "skipped");
   const skipped = results.filter((r) => r.status === "skipped");
   if (!hardFailed.length && !skipped.length) {
-    lines.push(
-      `All ${results.length} checks passed (${formatSeconds(totalSec)} total, ${formatSeconds(totalQueued)} of it queued for heavy slots)`,
-    );
+    lines.push(`All ${results.length} checks passed (${timingLabel})`);
   } else if (!hardFailed.length) {
     const passedCount = results.length - skipped.length;
-    lines.push(
-      `All ${passedCount} run checks passed, ${skipped.length} skipped (${formatSeconds(totalSec)} total, ${formatSeconds(totalQueued)} of it queued for heavy slots)`,
-    );
+    lines.push(`All ${passedCount} run checks passed, ${skipped.length} skipped (${timingLabel})`);
   } else {
     const failed = results.filter((r) => r.status !== "pass");
-    lines.push(
-      `FAILED: ${failed.map((r) => r.name).join(", ")} (${formatSeconds(totalSec)} total)`,
-    );
+    lines.push(`FAILED: ${failed.map((r) => r.name).join(", ")} (${timingLabel})`);
   }
   for (const w of warnings) lines.push(`warning: ${w}`);
   return lines.join("\n");
@@ -1145,7 +1181,7 @@ export async function main(argv = process.argv.slice(2), { root = ROOT, cache = 
   }
 
   try {
-    const { results, warnings, interrupted } = await runBattery(
+    const { results, warnings, interrupted, wallSeconds } = await runBattery(
       root,
       {
         only: values.only,
@@ -1158,7 +1194,7 @@ export async function main(argv = process.argv.slice(2), { root = ROOT, cache = 
       },
       cache,
     );
-    console.log("\n" + renderSummary(results, warnings));
+    console.log("\n" + renderSummary(results, warnings, { wallSeconds }));
     if (interrupted) return 130;
     return results.every((r) => r.status === "pass" || r.status === "skipped") ? 0 : 1;
   } catch (error) {

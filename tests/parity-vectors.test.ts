@@ -6,7 +6,7 @@ import { accountName, windowSubtitle } from "../src/shared/account-usage.js";
 import { CLIENT_ERROR_LIMITS, MAX_MESSAGE_TEXT, withoutUrlQueries } from "../src/shared/api.js";
 import { REPLY_CHIP_LIMIT } from "../src/shared/artifacts.js";
 import { GROUP_LIMITS } from "../src/shared/collaboration.js";
-import { receipt, SEARCH_QUERY_LIMIT } from "../src/shared/discovery.js";
+import { receipt, HISTORY_PAGE_SIZE, SEARCH_QUERY_LIMIT } from "../src/shared/discovery.js";
 import { DIFF_CELL_LIMIT } from "../src/shared/draft-diff.js";
 import { withoutBotTag } from "../src/shared/event-copy.js";
 import { MAX_ACCOUNT_LABEL } from "../src/shared/harness.js";
@@ -265,6 +265,7 @@ describe("single-source cross-platform parity vectors", () => {
       routinePromptMax: ROUTINE_LIMITS.prompt,
       routineScheduleMax: ROUTINE_LIMITS.schedule,
       routineScriptMax: ROUTINE_LIMITS.script,
+      historyPageSize: HISTORY_PAGE_SIZE,
       searchQueryMax: SEARCH_QUERY_LIMIT,
       sectionMax: SECTION_LIMITS.max,
       sectionNameMax: SECTION_LIMITS.name,

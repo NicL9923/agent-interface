@@ -204,4 +204,26 @@ export class Store {
     // Its sharing record is gone, so open streams must rebuild what they hide.
     this.presentations.noteRemoved();
   }
+  /**
+   * Atomically removes an assistant's data and registry row while reserving its ID in
+   * `bot_deletions` until filesystem cleanup completes.
+   */
+  deleteBotAtomically(botId: string, generation: string, now = Date.now()): boolean {
+    let notifyConfirmations: (() => void) | undefined;
+    const deleted = this.database.transaction(() => {
+      if (!this.managedBots.getManagedBot(botId)) return false;
+      notifyConfirmations = this.retention.forgetBot(botId, { deferNotify: true });
+      const removed = this.managedBots.deleteManagedBot(botId);
+      if (!removed) {
+        throw new Error(`Failed to remove assistant registry row for ${botId}.`);
+      }
+      this.managedBots.recordPendingDeletion(botId, generation, now);
+      return true;
+    });
+    if (deleted) {
+      notifyConfirmations?.();
+      this.presentations.noteRemoved();
+    }
+    return deleted;
+  }
 }

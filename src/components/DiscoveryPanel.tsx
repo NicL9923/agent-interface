@@ -313,6 +313,7 @@ export function DiscoveryPanel({
     messageId?: string,
     searchHit = false,
     title?: string,
+    afterSeq?: number,
   ) {
     await run(async ({ current }) => {
       if (!page) openingHistory.current = true;
@@ -321,7 +322,7 @@ export function DiscoveryPanel({
       try {
         value = await request("GET /bots/:botId/history/:sessionId", {
           params,
-          query: { offset, messageId },
+          query: { offset, messageId, afterSeq },
         });
       } catch (error) {
         if (!searchHit || !messageId || !(error instanceof ApiError) || error.status !== 404)
@@ -549,7 +550,6 @@ export function DiscoveryPanel({
                             botId: page.botId,
                             sessionId: page.sessionId,
                             messageId: message.id,
-                            offset: page.offset,
                             title: "Saved reply",
                           },
                           message.text,
@@ -606,7 +606,15 @@ export function DiscoveryPanel({
               <button
                 disabled={busy || !page.hasMore}
                 onClick={() =>
-                  void history(page.botId, page.sessionId, page.offset + HISTORY_PAGE_SIZE)
+                  void history(
+                    page.botId,
+                    page.sessionId,
+                    page.offset + HISTORY_PAGE_SIZE,
+                    undefined,
+                    false,
+                    undefined,
+                    page.nextAfterSeq,
+                  )
                 }
               >
                 Next page

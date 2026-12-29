@@ -414,19 +414,37 @@ extension AppStore {
       .first { $0.isKeyWindow } ?? ASPresentationAnchor()
   }
 
-  /// Read account-scoped records once when the sign-out sheet opens, including chats off screen.
-  func hasLocalSignOutWork() -> Bool {
-    guard let draftPrefix = key(.draft, ""), let formPrefix = key(.formReply, ""),
-      let secondaryPrefix = key(.secondaryDraft, "") else { return false }
-    for name in UserDefaults.standard.dictionaryRepresentation().keys {
-      if name.hasPrefix(draftPrefix), let saved: Draft = read(name), saved.dirty == true || saved.otherDraft != nil { return true }
-      if name.hasPrefix(formPrefix), let form: SavedFormReply = read(name), form.elsewhere != true,
-        form.state == "editing" || form.state == "checking" { return true }
-      if name.hasPrefix(secondaryPrefix), let saved: SecondaryChatDraftState = read(name),
-        !saved.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saved.pending != nil { return true }
-    }
-    return false
+  struct LocalSignOutWork: Equatable {
+    var primary = false
+    var secondaryBotIds: [String] = []
+    var any: Bool { primary || !secondaryBotIds.isEmpty }
   }
+
+  /// Read account-scoped records once when the sign-out sheet opens, including chats off screen.
+  func localSignOutWork() -> LocalSignOutWork {
+    guard let draftPrefix = key(.draft, ""), let formPrefix = key(.formReply, ""),
+      let secondaryPrefix = key(.secondaryDraft, "") else { return LocalSignOutWork() }
+    var work = LocalSignOutWork()
+    var secondaryBots = Set<String>()
+    for name in UserDefaults.standard.dictionaryRepresentation().keys {
+      if name.hasPrefix(draftPrefix), let saved: Draft = read(name), saved.dirty == true || saved.otherDraft != nil {
+        work.primary = true
+      }
+      if name.hasPrefix(formPrefix), let form: SavedFormReply = read(name), form.elsewhere != true,
+        form.state == "editing" || form.state == "checking" {
+        work.primary = true
+      }
+      if name.hasPrefix(secondaryPrefix), let saved: SecondaryChatDraftState = read(name),
+        !saved.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saved.pending != nil {
+        let botId = String(name.dropFirst(secondaryPrefix.count))
+        if !botId.isEmpty { secondaryBots.insert(botId) }
+      }
+    }
+    work.secondaryBotIds = secondaryBots.sorted()
+    return work
+  }
+
+  func hasLocalSignOutWork() -> Bool { localSignOutWork().any }
 
   /// Revokes this device's server session, then clears it locally. If the server cannot be
   /// reached the token is kept and this returns false, unless `localOnly` accepts that the

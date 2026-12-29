@@ -657,7 +657,7 @@ process.exit(process.env.FAIL_BACKUP ? 1 : 0);
 
   it("takes the pre-deploy copy with the incoming release's tool, apart from daily history", () => {
     mkdirSync(join(fx.repo, ".agents", "tools"), { recursive: true });
-    for (const name of ["backup-app.mjs", "backup-lib.mjs"])
+    for (const name of ["backup-app.mjs", "backup-lib.mjs", "backup-name.mjs"])
       copyFileSync(
         join(REPO_ROOT, ".agents", "tools", name),
         join(fx.repo, ".agents", "tools", name),

@@ -10,6 +10,7 @@ import { quietLog, type FailureTracker, type Log } from "./logging.js";
 import { checkIsolation, probeAccount, type AccountProbe } from "./isolation.js";
 import type { EventLoopMonitor } from "./request-log.js";
 import { findChromeBinary, type SandboxProbe } from "./harness/chrome-sandbox.js";
+import { backupName, isCompletedBackupName } from "../../.agents/tools/backup-name.mjs";
 
 export type CheckStatus = "ok" | "warn" | "fail" | "unconfigured";
 export interface Check {
@@ -33,9 +34,7 @@ export type TerminalHealth = {
   isAvailable(): Promise<boolean>;
   getReason(): Promise<string | undefined>;
 };
-// Completed copies written by .agents/tools/backup-app.mjs; never its .partial files.
-export const backupName =
-  /^agent-interface-\d{4}-\d{2}-\d{2}T[\d.-]+Z-[a-f0-9-]{36}\.sqlite(\.gz)?$/;
+export { backupName };
 const minute = 60_000,
   hour = 60 * minute;
 // Only these make the app unready. Push, backup and disk problems alert but never fail readiness.
@@ -274,8 +273,10 @@ export class HealthMonitor {
     if (!directory) return { status: "unconfigured", detail: "APP_BACKUP_DIR is not set" };
     let newest = 0;
     const scan = async (folder: string) => {
-      for (const file of (await readdir(folder)).filter((name) => backupName.test(name)))
-        newest = Math.max(newest, (await stat(join(folder, file))).mtimeMs);
+      for (const file of (await readdir(folder)).filter((name) => isCompletedBackupName(name))) {
+        const info = await stat(join(folder, file)).catch(() => undefined);
+        if (info && info.isFile() && info.size > 0) newest = Math.max(newest, info.mtimeMs);
+      }
     };
     try {
       // The top folder holds what earlier releases of the backup tool wrote.

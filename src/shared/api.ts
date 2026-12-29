@@ -268,6 +268,10 @@ export type RoutineSave = Pick<Routine, "botId" | "name" | "prompt" | "schedule"
       | "allowUnattendedActions"
     >
   >;
+export type RoutineCreate = RoutineSave & {
+  /** Client-chosen creation ID so uncertain retries return the same routine without duplicating it. */
+  requestId?: string;
+};
 type MemorySave = { revision: string; entries: { id?: string; text: string }[] };
 
 export type DirectRouteKind = "lan" | "tailnet";
@@ -303,9 +307,10 @@ export interface ApiRoutes {
     };
   };
   "GET /bots/:botId/history/:sessionId": {
-    query: { offset?: number; messageId?: string };
+    query: { offset?: number; messageId?: string; afterSeq?: number };
     response: HistoryPage;
   };
+  "GET /bots/:botId/history/:sessionId/saved": { response: { id: string; messageId: string }[] };
   "GET /saved": { response: SavedItem[] };
   "POST /saved": { body: SaveItem; response: SavedItem };
   "DELETE /saved/:id": { response: Ok };
@@ -320,7 +325,7 @@ export interface ApiRoutes {
     response: ProfileMemory;
   };
   "GET /routines": { response: Routine[] };
-  "POST /routines": { body: RoutineSave; response: Routine };
+  "POST /routines": { body: RoutineCreate; response: Routine };
   "PUT /routines/:id": { body: RoutineSave; response: Routine };
   "DELETE /routines/:id": { response: Ok };
   "PATCH /routines/:id/state": { body: { enabled: boolean }; response: Ok };

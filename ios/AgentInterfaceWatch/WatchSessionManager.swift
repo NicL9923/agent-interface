@@ -148,12 +148,14 @@ import WidgetKit
         Task { @MainActor [weak self] in
           guard let self else { return }
           self.busy = false
-          // Never let a late refresh reply repopulate Watch after an account switch or sign-out.
-          if self.contextEpoch == startEpoch,
-            let snapData,
-            let decoded = try? JSONDecoder().decode(WidgetSnapshot.self, from: snapData),
-            decoded.scope == action.scope
-          {
+          // Never let a late refresh reply repopulate Watch after an account switch, sign-out, or newer snapshot.
+          if case .replace(let decoded) = WatchPayload.resolveReply(
+            current: self.snapshot,
+            expectedScope: action.scope,
+            startEpoch: startEpoch,
+            currentEpoch: self.contextEpoch,
+            snapshotData: snapData
+          ) {
             self.replaceSnapshot(decoded)
           }
           self.statusMessage = message ?? (ok ? "Sent to iPhone." : "Could not reach WildBots on iPhone.")

@@ -123,6 +123,7 @@ const apiRouteManifest = {
   "PUT /today/seen": { fixture: "today-seen" },
   "GET /search": { fixture: "search" },
   "GET /bots/:botId/history/:sessionId": { fixture: "history" },
+  "GET /bots/:botId/history/:sessionId/saved": { fixture: "saved-replies" },
   "GET /saved": { fixture: "saved" },
   "POST /saved": { fixture: "saved-session" },
   "DELETE /saved/:id": { exempt: "void-action" },
@@ -1322,6 +1323,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
     });
     await record("queue-edit", "PATCH", `/api/bots/household/queue/${queuedFirst.id}`, {
       text: "Also pick up extra-virgin olive oil",
+      expectedRevision: queuedFirst.editRevision,
     });
     await record("queue-reorder", "POST", `/api/bots/household/queue/${queuedSecond.id}/reorder`, {
       beforeItemId: queuedFirst.id,
@@ -1873,6 +1875,7 @@ it("keeps the server responses the iOS app decodes in sync with the committed co
       resultId,
       title: "Dinner ideas",
     });
+    await record("saved-replies", "GET", "/api/bots/household/history/household/saved");
     await record("saved", "GET", "/api/saved");
     await record("usage-accounts", "GET", "/api/usage/accounts");
     await record("provider-accounts", "GET", "/api/provider-accounts");

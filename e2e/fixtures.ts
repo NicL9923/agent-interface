@@ -121,7 +121,10 @@ const allows = (allowed: AllowedConsoleError, message: ConsoleMessage) =>
     : allowed.text.test(message.text()) && allowed.url.test(message.location().url);
 
 export const test = base.extend<
-  { allowConsoleError: AllowedConsoleError[]; pageHealth: void },
+  {
+    allowConsoleError: AllowedConsoleError[];
+    pageHealth: { expectConsoleError: (status: number, path: string) => Promise<void> };
+  },
   { e2eServer: E2eServer; routesNeedBlockedWorker: void }
 >({
   e2eServer: [
@@ -205,7 +208,22 @@ export const test = base.extend<
       context.pages().forEach(watch);
       context.on("page", watch);
       await resetServer();
-      await use();
+      await use({
+        async expectConsoleError(status, path) {
+          const url = new URL(path, baseURL).href;
+          const index = () =>
+            problems.findIndex(
+              (problem) =>
+                problem.startsWith("Console error: ") &&
+                problem.includes(`status of ${status} `) &&
+                problem.endsWith(`(${url})`),
+            );
+          await expect
+            .poll(index, { message: `Expected HTTP ${status} from ${path}` })
+            .toBeGreaterThanOrEqual(0);
+          problems.splice(index(), 1);
+        },
+      });
       // The browser posts a report after it blocks something, so give a late one a moment to land.
       await expect
         .poll(cspViolations, { timeout: 1000 })

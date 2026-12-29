@@ -35,6 +35,8 @@ export interface NativeSchedulerOptions {
   maxRunMs?: number;
   /** Server-owned quiet hours for managed jobs, including schedules created before this policy. */
   managedQuietHours?: (routine: NativeRoutine) => NativeRoutine["quietHours"];
+  /** Returns false once a routine's assistant is closing or deleted so late admissions never start. */
+  canRun?: (routine: NativeRoutine) => boolean;
   /** Dispatch routine.prompt or routine.scriptCommand through the configured runner. */
   executeRun(
     routine: NativeRoutine,
@@ -56,6 +58,7 @@ export interface NativeSchedulerOptions {
 }
 
 type ActiveRun = {
+  botId: string;
   controller: AbortController;
   fiber: Fiber.Fiber<NativeRoutineRun | undefined, unknown>;
   finished: Promise<NativeRoutineRun | undefined>;
@@ -142,12 +145,18 @@ export class NativeScheduler {
 
   async runNow(routineId: string): Promise<NativeRoutineRun | undefined> {
     if (this.stopped) throw new InvalidInput("The native routine scheduler is stopped.");
+    const existing = this.repository.get(routineId);
+    if (existing && this.options.canRun && !this.options.canRun(existing))
+      throw new InvalidInput("The assistant is being deleted.");
     return this.launch(this.repository.claimManual(routineId, this.now()));
   }
 
   /** Commit admission before returning so every retry, even during launch, sees this run. */
   startTrial(routineId: string, trial: NativeTrial): void {
     if (this.stopped) throw new InvalidInput("The native routine scheduler is stopped.");
+    const existing = this.repository.get(routineId);
+    if (existing && this.options.canRun && !this.options.canRun(existing))
+      throw new InvalidInput("The assistant is being deleted.");
     const claim = this.repository.claimManual(routineId, this.now(), trial);
     void this.launch(claim).catch((error: unknown) => {
       void this.settle(claim.routine, claim.run.id, () =>
@@ -162,6 +171,14 @@ export class NativeScheduler {
     if (!active || active.controller.signal.aborted) return false;
     active.controller.abort();
     return true;
+  }
+
+  /** Aborts and waits for all active or opening routine runs belonging to one assistant. */
+  async stopBotRuns(botId: string): Promise<void> {
+    const runs = [...this.active.values()].filter((run) => run.botId === botId);
+    for (const run of runs) run.controller.abort();
+    if (!runs.length) return;
+    await Promise.allSettled(runs.map((run) => run.finished));
   }
 
   async stop(): Promise<void> {
@@ -179,7 +196,7 @@ export class NativeScheduler {
 
   private launch(claim: NativeRoutineClaim): Promise<NativeRoutineRun | undefined> {
     const controller = new AbortController();
-    const work = Effect.scoped(this.executeEffect(claim, controller.signal)).pipe(
+    const work = Effect.scoped(this.executeEffect(claim, controller)).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           if (this.active.get(claim.routine.id)?.controller === controller)
@@ -193,7 +210,7 @@ export class NativeScheduler {
       Effect.promise(() => Promise.resolve()).pipe(Effect.andThen(work)),
     );
     const finished = Effect.runPromise(Fiber.join(fiber));
-    this.active.set(claim.routine.id, { controller, fiber, finished });
+    this.active.set(claim.routine.id, { botId: claim.routine.botId, controller, fiber, finished });
     return finished;
   }
 
@@ -252,7 +269,11 @@ export class NativeScheduler {
     }
   }
 
-  private executeEffect({ routine, run, dueAt }: NativeRoutineClaim, stopSignal: AbortSignal) {
+  private executeEffect(
+    { routine, run, dueAt }: NativeRoutineClaim,
+    stopController: AbortController,
+  ) {
+    const stopSignal = stopController.signal;
     const { maxRunMs, now, options, repository, tickIntervalMs } = this;
     const quietAt = this.quietAt.bind(this);
     const settle = (write: () => NativeRoutineRun | undefined, announce?: boolean) =>
@@ -285,6 +306,10 @@ export class NativeScheduler {
           | { kind: "completed"; output: string; delivered: boolean }
         >(async () => {
           signal.throwIfAborted();
+          if (options.canRun && !options.canRun(routine)) {
+            stopController.abort();
+            signal.throwIfAborted();
+          }
           if (!repository.isRunRunning(run.id)) return { kind: "deleted" };
           repository.assertRoutineGroupDeliveryAllowed(routine);
           if (isQuietNow())

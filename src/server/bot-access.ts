@@ -500,6 +500,7 @@ export function installBotAccess(
   store: Store,
   runtime: Pick<Runtime, "routines" | "listBots" | "fileBotId">,
   roster = new Roster(runtime, store),
+  options?: { canRetryPendingDeletion?: (req: FastifyRequest) => boolean },
 ) {
   app.addHook("onRoute", (route) => {
     if (!route.url.startsWith("/api/") || scoped.test(route.url)) return;
@@ -528,11 +529,20 @@ export function installBotAccess(
           ? fileBotId(runtime, (req.params as { id: string }).id)
           : undefined;
     req.assistantId = botId;
+    const mayRetryDeletion =
+      req.method === "DELETE" &&
+      url === "/api/bots/:id" &&
+      Boolean(
+        param &&
+        req.user &&
+        store.managedBots.hasPendingDeletion(botId!) &&
+        options?.canRetryPendingDeletion?.(req),
+      );
     if (
       queryIds.length > 1 ||
       queryIds.some((id) => hidden(req, id)) ||
       hidden(req, botId) ||
-      (param && !(await roster.exists(botId!)))
+      (param && !mayRetryDeletion && !(await roster.exists(botId!)))
     )
       return refuse(reply);
   });

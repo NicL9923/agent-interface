@@ -11,6 +11,7 @@ import {
   isNewerVersion,
   MacBroker,
   MAX_FRAME,
+  PROTOCOL,
   MAX_IN_FLIGHT,
   STALE_MS,
   type MacState,
@@ -578,9 +579,22 @@ describe("assistant requests through MacBroker", () => {
     const second = await s.connect(mac);
     expect(await second.next("cancel")).toEqual({ type: "cancel", id: "inv-cancel-reconnect" });
 
+    // Without a result or expiry, a new connection receives the cancel once more.
     const third = await s.connect(mac);
-    await third.settled();
-    expect(third.received("cancel")).toEqual([]);
+    expect(await third.next("cancel")).toEqual({ type: "cancel", id: "inv-cancel-reconnect" });
+
+    // Once the Mac reports a result, future reconnects stop reissuing the cancel.
+    third.send({
+      type: "result",
+      id: "inv-cancel-reconnect",
+      ok: false,
+      error: { code: "cancelled", message: "Cancelled" },
+    });
+    expect(await third.next("ack")).toEqual({ type: "ack", id: "inv-cancel-reconnect" });
+
+    const fourth = await s.connect(mac);
+    await fourth.settled();
+    expect(fourth.received("cancel")).toEqual([]);
   });
 
   it("refuses early what the Mac's grants refuse, and says why", async () => {
@@ -918,6 +932,9 @@ describe("what a Mac offers to add", () => {
     link.send({ type: "hello", protocol: 1, appVersion: "1.0", state: ready });
     // Another member's assistant and a shared one are never offered.
     expect(await link.next("welcome")).toMatchObject({
+      type: "welcome",
+      protocol: PROTOCOL,
+      latestVersion: macVersion.MARKETING_VERSION,
       assistants: [{ id: "patch", name: "Patch" }],
     });
     // Created after this Mac was linked.

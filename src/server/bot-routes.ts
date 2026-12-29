@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   assistantNameMessage,
@@ -230,9 +230,11 @@ export function installBotRoutes(
     roster: Roster;
     directory: BotDirectory;
     requireCapability: RequireCapability;
+    canManageHousehold?: (req: FastifyRequest) => boolean;
   },
 ) {
-  const { runtime, store, roster, directory, requireCapability } = collaborators;
+  const { runtime, store, roster, directory, requireCapability, canManageHousehold } =
+    collaborators;
   const listed = async (botId: string) => {
     const bots = await runtime.listBots();
     const bot = bots.find((row) => row.id === botId);
@@ -370,14 +372,35 @@ export function installBotRoutes(
     return directory.decorate(directory.remember(bot), userId);
   });
   apiRoute(app, "DELETE /bots/:id", {}, async (req) => {
-    await requireCapability("botConfiguration", req.params.id);
+    const id = req.params.id;
+    const pending = store.managedBots.hasPendingDeletion(id);
+    if (pending) {
+      if (!canManageHousehold?.(req)) throw assistantNotFoundError();
+      await requireCapability("botConfiguration", undefined);
+    } else {
+      await requireCapability("botConfiguration", id);
+    }
     // Deleting only closes the rooms that list this assistant, so it needs no routine check, but it waits
     // its turn: a creation reusing the ID then checks the rooms after this record is gone.
     await serialDelivery(store, async () => {
-      await runtime.deleteBot(req.params.id);
-      directory.forget(req.params.id);
-      // A new assistant that reuses this ID starts with no owner, visibility or per-person state.
-      store.forgetBot(req.params.id);
+      const hadManagedBot = Boolean(store.managedBots.getManagedBot(id));
+      try {
+        await runtime.deleteBot(id);
+      } catch (error) {
+        if (
+          store.managedBots.hasPendingDeletion(id) ||
+          (hadManagedBot && !store.managedBots.getManagedBot(id))
+        ) {
+          directory.forget(id);
+          roster.forget();
+        }
+        throw error;
+      }
+      directory.forget(id);
+      // Non-native runtimes do not run deleteBotAtomically, so clear app state for reused IDs.
+      if (!pending && !(hadManagedBot && !store.managedBots.getManagedBot(id))) {
+        store.forgetBot(id);
+      }
     });
     roster.forget();
     return { ok: true };

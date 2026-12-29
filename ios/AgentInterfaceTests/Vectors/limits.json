@@ -28,6 +28,7 @@
   "routinePromptMax": 50000,
   "routineScheduleMax": 500,
   "routineScriptMax": 2000,
+  "historyPageSize": 100,
   "searchQueryMax": 200,
   "sectionMax": 30,
   "sectionNameMax": 100,

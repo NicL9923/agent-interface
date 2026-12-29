@@ -217,7 +217,8 @@ struct TryOnceIntent: AppIntent {
     routineName: String,
     snapshot: RoutineSnapshot?,
     signedInScope: String?,
-    client: APIClient?
+    client: APIClient?,
+    defaults: UserDefaults = .standard
   ) async throws -> String {
     guard let parsed = RoutineEntity.parseScopedId(scopedRoutineId),
       let signedInScope, parsed.scope == signedInScope,
@@ -227,20 +228,42 @@ struct TryOnceIntent: AppIntent {
     }
     guard let snapshot, snapshot.scope == signedInScope else { throw AssistantIntentError.routinesNotLoaded }
     let routineId = parsed.routineId
-    guard snapshot.routines.contains(where: { $0.id == routineId }) else {
+    guard let entry = snapshot.routines.first(where: { $0.id == routineId }) else {
       throw AssistantIntentError.missing
     }
-    let requestId = UUID().uuidString.lowercased()
-    do {
-      let receipt: RoutineRunReceipt = try await client.write(
-        "/routines/\(APIClient.component(routineId))/run",
-        ["requestId": requestId]
-      )
-      return receipt.status == "accepted" || receipt.status == "running"
-        ? "Started \(routineName)."
-        : receipt.summary
-    } catch {
-      throw AssistantIntentError.failed(error.localizedDescription)
+    // If an earlier attempt ended without confirmation, check its status instead of posting again.
+    if let existing = RoutineRunStore.load(scope: signedInScope, routineId: routineId, defaults: defaults),
+      !existing.finished
+    {
+      switch await RoutineRunStore.check(
+        routineId: routineId,
+        requestId: existing.requestId,
+        scope: signedInScope,
+        client: client,
+        defaults: defaults
+      ) {
+      case .success(let receipt):
+        return RoutineRunStore.interpret(receipt, routineName: routineName)
+      case .failure(let error):
+        throw AssistantIntentError.failed(
+          "\(error.localizedDescription) Check \(routineName)'s run status in WildBots before starting another.")
+      }
+    }
+    switch await RoutineRunStore.start(
+      routineId: routineId,
+      botId: entry.botId,
+      scope: signedInScope,
+      client: client,
+      defaults: defaults
+    ) {
+    case .success(let receipt):
+      return RoutineRunStore.interpret(receipt, routineName: routineName)
+    case .failure(let error):
+      if SubmissionWriteOutcome.isDefinitiveRefusal(error) {
+        throw AssistantIntentError.failed(error.localizedDescription)
+      }
+      throw AssistantIntentError.failed(
+        "\(error.localizedDescription) Check \(routineName)'s run status in WildBots before starting another.")
     }
   }
 }
@@ -431,17 +454,13 @@ struct SendAssistantMessageIntent: AppIntent {
       throw AssistantIntentError.failed(receipt.message ?? "\(assistantName) did not accept the message.")
     } catch let error as AssistantIntentError {
       throw error
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch let apiError as APIError {
-      if (400..<500).contains(apiError.status) {
+    } catch {
+      if SubmissionWriteOutcome.isCancellation(error) {
+        throw CancellationError()
+      }
+      if SubmissionWriteOutcome.isDefinitiveRefusal(error), let apiError = error as? APIError {
         throw AssistantIntentError.failed(apiError.localizedDescription)
       }
-      if apiError.code == "CONNECTION_UNAVAILABLE" || apiError.status == 0 {
-        return try await confirmSubmission(requestId: requestId, assistantName: assistantName, using: client)
-      }
-      throw AssistantIntentError.failed(apiError.localizedDescription)
-    } catch {
       return try await confirmSubmission(requestId: requestId, assistantName: assistantName, using: client)
     }
   }

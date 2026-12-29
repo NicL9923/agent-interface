@@ -93,7 +93,7 @@ beforeEach(() => {
     if (path === "/bootstrap?roster=lean") return Promise.resolve(bootstrap) as never;
     if (path === "/groups")
       return Promise.resolve({ supported: false, canSend: false, rooms: [] }) as never;
-    if (path === "/saved") return Promise.resolve([]) as never;
+    if (path.endsWith("/saved")) return Promise.resolve([]) as never;
     if (path.startsWith("/bots/shared/routine-runs"))
       return Promise.resolve({ runs: [], unavailable: [] }) as never;
     if (path === "/bots/shared/draft") return Promise.resolve(savedDraft) as never;

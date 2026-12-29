@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Conflict, InvalidInput, assistantNameMessage } from "../../shared/errors.js";
 import {
   credentialSourceOf,
@@ -53,6 +54,9 @@ export interface BotManagerOptions {
   workspaceFiles: WorkspaceFileStore;
   nativeVault: NativeVaultService;
   maintenance: MaintenanceScheduler;
+  stopBotRoutines: (botId: string) => Promise<void>;
+  rotateBotLifetime: (botId: string) => void;
+  invalidateBotLifetime: (botId: string) => void;
   mcpServersFor: (bot: ManagedBotRecord) => HarnessMcpServerSpec[];
   availableBot: (bot: Pick<ManagedBotRecord, "id" | "archivedAt">) => boolean;
   requireBot: (botId: string) => ManagedBotRecord;
@@ -78,6 +82,9 @@ export function createBotManager({
   workspaceFiles,
   nativeVault,
   maintenance,
+  stopBotRoutines,
+  rotateBotLifetime,
+  invalidateBotLifetime,
   mcpServersFor,
   availableBot,
   requireBot,
@@ -156,7 +163,12 @@ export function createBotManager({
     const botId = id ?? botIdFor(input.name);
     if (!validBotId(botId)) throw new InvalidInput(assistantNameMessage, "assistant_name_invalid");
     const previous = id === undefined ? undefined : requireBot(id);
-    if (id === undefined && store.managedBots.getManagedBot(botId))
+    if (
+      id === undefined &&
+      (store.managedBots.getManagedBot(botId) ||
+        store.managedBots.hasPendingDeletion(botId) ||
+        deleting.has(botId))
+    )
       throw new Conflict("An assistant with this name already exists. Choose another name.");
     const driverId = normalizeHarnessId(input.harness ?? previous?.harness ?? registered[0]?.id);
     if (!driverId || !drivers[driverId])
@@ -311,6 +323,7 @@ export function createBotManager({
       }
       return store.managedBots.getManagedBot(persisted.id) ?? persisted;
     });
+    if (!previous) rotateBotLifetime(saved.id);
     if (audienceChanges) {
       await coordinator.retireSession(botId).catch((error: unknown) => {
         logStage(
@@ -340,10 +353,67 @@ export function createBotManager({
     return detailRow(saved);
   }
 
+  const pendingCleanup = new Map<string, Promise<void>>();
+
+  async function finishPendingDeletions(): Promise<void> {
+    for (const entry of store.managedBots.listPendingDeletions()) {
+      if (deleting.has(entry.id)) continue;
+      deleting.add(entry.id);
+      const task = (async () => {
+        try {
+          await workspaceFiles.removeBotFiles(entry.id);
+          store.managedBots.clearPendingDeletion(entry.id);
+          rosterChanged();
+        } catch (error) {
+          logStage(
+            "warn",
+            { botId: entry.id, stage: "bot.delete.files", error },
+            "Pending assistant file cleanup failed; ID remains reserved for retry",
+          );
+        }
+      })();
+      pendingCleanup.set(entry.id, task);
+      try {
+        await task;
+      } finally {
+        if (pendingCleanup.get(entry.id) === task) pendingCleanup.delete(entry.id);
+        deleting.delete(entry.id);
+      }
+    }
+  }
+
   async function deleteBot(id: string): Promise<void> {
     assertOpen();
+    if (store.managedBots.hasPendingDeletion(id)) {
+      const inflight = pendingCleanup.get(id);
+      if (inflight) {
+        await inflight.catch(() => undefined);
+        if (!store.managedBots.hasPendingDeletion(id)) {
+          rosterChanged();
+          return;
+        }
+      }
+      if (deleting.has(id)) {
+        throw new Conflict("This assistant is still being deleted. Try again shortly.");
+      }
+      deleting.add(id);
+      const task = (async () => {
+        await workspaceFiles.removeBotFiles(id);
+        store.managedBots.clearPendingDeletion(id);
+        rosterChanged();
+      })();
+      pendingCleanup.set(id, task);
+      try {
+        await task;
+      } finally {
+        if (pendingCleanup.get(id) === task) pendingCleanup.delete(id);
+        deleting.delete(id);
+      }
+      return;
+    }
     requireBot(id);
     deleting.add(id);
+    let committed = false;
     try {
       nativeVault.cancelPending(id);
       const current = active(id);
@@ -351,20 +421,27 @@ export function createBotManager({
         current.stopping = true;
         finish(current, "interrupted");
       }
-      // Maintenance writes memory and checkpoint rows. Stop it before those rows are deleted.
+      // Maintenance writes memory and checkpoint rows. Stop it and any routine runs before deletion commits.
       await Promise.all([
         coordinator.closeBot(id),
         groupCoordinator.closeMatching((key) => key.endsWith(`:${id}`)),
         maintenance.cancelBot(id),
+        stopBotRoutines(id),
       ]);
       const pending = preparations.get(id);
       if (pending) await Promise.all([...pending]);
-      await workspaceFiles.removeBotFiles(id);
-      store.forgetBot(id);
-      store.managedBots.deleteManagedBot(id);
-      rosterChanged();
+      // Commit DB removal and the ID reservation atomically before touching workspace files so a DB
+      // failure leaves the assistant, its records, and its uploads intact.
+      const generation = randomUUID();
+      committed = store.deleteBotAtomically(id, generation);
+      if (committed) {
+        invalidateBotLifetime(id);
+        await workspaceFiles.removeBotFiles(id);
+        store.managedBots.clearPendingDeletion(id);
+      }
     } finally {
       deleting.delete(id);
+      if (committed) rosterChanged();
     }
   }
 
@@ -415,6 +492,7 @@ export function createBotManager({
     botDetail,
     saveBot,
     deleteBot,
+    finishPendingDeletions,
     skills,
     setSkills,
     retireCredentialSessions,

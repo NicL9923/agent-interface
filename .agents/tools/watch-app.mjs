@@ -8,13 +8,13 @@ import { dirname, join, resolve } from "node:path";
 import { connect } from "node:tls";
 import { parseArgs, parseEnv } from "node:util";
 import { listDirectory } from "./backup-lib.mjs";
+import { isCompletedBackupName } from "./backup-name.mjs";
 
 const usage = "Usage: node .agents/tools/watch-app.mjs --env FILE [--env FILE...] [--dry-run]";
 const hour = 3600_000,
   day = 24 * hour;
 const timeout = () => AbortSignal.timeout(15_000);
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
-const completedName = /^agent-interface-.*\.sqlite(\.gz)?$/;
 // The app's own checks worth raising from outside. Backups and disk are measured here instead.
 const appChecks = {
   database: "The app database",
@@ -98,16 +98,43 @@ function certificate(url) {
   });
 }
 
-async function appReport() {
+const validCheckStatuses = new Set(["ok", "warn", "fail", "unconfigured"]);
+
+async function appReport({ publicFailed = false } = {}) {
   const url = env.ALERT_LOCAL_URL || `http://127.0.0.1:${env.PORT || 3000}/api/health/ready`;
+  const missingLocal = () =>
+    publicFailed
+      ? []
+      : [["local", "The local readiness checks could not be read; see readiness on the host."]];
   try {
-    const { checks } = await (await fetch(url, { signal: timeout() })).json();
-    return Object.entries(appChecks)
-      .filter(([name]) => ["warn", "fail"].includes(checks?.[name]?.status))
-      .map(([name, label]) => [name, `${label} needs attention; see readiness on the host.`]);
+    const response = await fetch(url, { signal: timeout() });
+    if (response.status !== 200 && response.status !== 503) return missingLocal();
+    const body = await response.json();
+    const checks = body?.checks;
+    if (
+      !checks ||
+      typeof checks !== "object" ||
+      Array.isArray(checks) ||
+      !Object.keys(checks).length
+    )
+      return missingLocal();
+    const problems = [];
+    for (const [name, label] of Object.entries(appChecks)) {
+      if (!(name in checks)) continue;
+      const status = checks[name]?.status;
+      if (status === "ok" || status === "unconfigured") continue;
+      if (status === "warn" || status === "fail") {
+        problems.push([name, `${label} needs attention; see readiness on the host.`]);
+      } else if (!validCheckStatuses.has(status)) {
+        problems.push([
+          name,
+          `${label} reported an unrecognized status; see readiness on the host.`,
+        ]);
+      }
+    }
+    return problems;
   } catch {
-    // The public check reports an app that is down.
-    return [];
+    return missingLocal();
   }
 }
 
@@ -115,9 +142,14 @@ const age = (at) => `${Math.round((Date.now() - at) / hour)} h`;
 
 async function dailyBackup(directory) {
   let newest = 0;
-  for (const folder of [directory, join(directory, "daily")])
-    for (const name of (await listDirectory(folder)).filter((file) => completedName.test(file)))
-      newest = Math.max(newest, (await stat(join(folder, name))).mtimeMs);
+  for (const folder of [directory, join(directory, "daily")]) {
+    for (const name of (await listDirectory(folder)).filter((file) =>
+      isCompletedBackupName(file),
+    )) {
+      const info = await stat(join(folder, name)).catch(() => undefined);
+      if (info && info.isFile() && info.size > 0) newest = Math.max(newest, info.mtimeMs);
+    }
+  }
   if (!newest) return "There is no daily backup.";
   if (Date.now() - newest >= 36 * hour) return `The newest daily backup is ${age(newest)} old.`;
 }
@@ -161,7 +193,9 @@ async function findProblems() {
         }
       }),
   );
-  return [...results.filter(([, problem]) => problem), ...(await appReport())];
+  const problems = results.filter(([, problem]) => problem);
+  const publicFailed = problems.some(([name]) => name === "public");
+  return [...problems, ...(await appReport({ publicFailed }))];
 }
 
 async function send(title, text, recovered) {
@@ -189,6 +223,26 @@ async function send(title, text, recovered) {
   if (!response.ok) throw new Error(`The alert webhook answered ${response.status}.`);
 }
 
+function parseWatchState(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      Array.isArray(parsed.names) &&
+      parsed.names.every((name) => typeof name === "string") &&
+      typeof parsed.sentAt === "number" &&
+      Number.isFinite(parsed.sentAt)
+    ) {
+      return { names: parsed.names, sentAt: parsed.sentAt };
+    }
+  } catch {
+    // Treated like unreadable state below.
+  }
+  return { names: [], sentAt: 0 };
+}
+
 /** Says each new set of problems once, repeats it daily, and says when it clears. */
 async function notify(problems) {
   const file = resolve(
@@ -196,8 +250,8 @@ async function notify(problems) {
   );
   // A missing or damaged state file only means the problems are said again.
   const previous = await readFile(file, "utf8")
-    .then(JSON.parse)
-    .catch(() => ({ names: [] }));
+    .then(parseWatchState)
+    .catch(() => ({ names: [], sentAt: 0 }));
   const names = problems.map(([name]) => name).sort();
   const changed = names.join() !== previous.names.join();
   const due = names.length > 0 && Date.now() - previous.sentAt >= day;

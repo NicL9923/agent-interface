@@ -105,3 +105,46 @@ it.each(["", '{"error":{"code":"ERR_PNPM_AUDIT_BAD_RESPONSE"}}'])(
     expect(result.calls).toEqual([]);
   },
 );
+
+it("merges production and dev reports, labels duplicates, keeps prod-only blocking gate, and aborts on dev registry error", () => {
+  const prodFile = join(dir, "audit-prod.json");
+  const devFile = join(dir, "audit-dev.json");
+  const runDual = (prodJson: string, devJson: string, openIssues: unknown[] = []) => {
+    writeFileSync(prodFile, prodJson);
+    writeFileSync(devFile, devJson);
+    const log = join(dir, "calls.log");
+    rmSync(log, { force: true });
+    const result = spawnSync(process.execPath, [SCRIPT, prodFile, "--dev", devFile], {
+      env: { PATH: `${dir}${delimiter}/usr/bin:/bin`, OPEN_ISSUES: JSON.stringify(openIssues) },
+      encoding: "utf8",
+    });
+    const calls = existsSync(log)
+      ? readFileSync(log, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { args: string[]; body: string })
+      : [];
+    return { ...result, calls, writes: calls.filter((c) => c.args[1] !== "list") };
+  };
+
+  // Dev-only high advisory is reported, labeled dev, and does NOT fail the production gate.
+  const shared = { ...advisory("shared-pkg", "moderate"), id: 101 };
+  const devHigh = { ...advisory("build-only", "high"), id: 202 };
+  const merged = runDual(report(shared), report(shared, devHigh));
+  expect(merged.status, merged.stderr).toBe(0);
+  const body = merged.writes[0].body;
+  expect(body).toContain("| dev | high | build-only |");
+  expect(body).toContain("| production, dev | moderate | shared-pkg |");
+  expect(body.split("\n").filter((line) => line.includes("shared-pkg"))).toHaveLength(1);
+
+  const noId = (item: ReturnType<typeof advisory>) => ({ ...item, id: null });
+  const noIds = runDual(report(noId(shared)), report(noId(devHigh)));
+  expect(noIds.writes[0].body).toContain("shared-pkg");
+  expect(noIds.writes[0].body).toContain("build-only");
+  // Temporary registry failure in --dev fails without modifying any issue.
+  const failed = runDual(report(), '{"error":{"code":"ERR_PNPM_AUDIT_BAD_RESPONSE"}}', [
+    { number: 7, title: TITLE },
+  ]);
+  expect(failed.status).not.toBe(0);
+  expect(failed.calls).toEqual([]);
+});

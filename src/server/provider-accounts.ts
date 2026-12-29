@@ -755,32 +755,34 @@ export function createProviderAccounts({
       const visibleCredentials = store.managedBots
         .listCredentials()
         .filter((credential) => visible(credential, actor));
-      const checkedCredentials = autoCheck
-        ? await Promise.all(
-            visibleCredentials.map(async (credential) => {
-              // Skip if checked recently unless an explicit refresh was requested.
-              const fresh =
-                !refresh &&
-                credential.checkedAt !== undefined &&
-                now() - credential.checkedAt < probeTtlMs;
-              if (fresh) return credential;
-              if (refresh) accountChecks.delete(credential.id);
-              const answer = await withDeadline(
-                cached(accountChecks, credential.id, async () => {
-                  const askedAt = ++asked;
-                  return { askedAt, status: await check(credential) };
-                }).catch(() => undefined),
-                probeTimeoutMs,
-                () => undefined,
-              );
-              return answer ? record(credential, answer.status, answer.askedAt) : credential;
-            }),
-          )
-        : visibleCredentials;
+      const [checkedCredentials, methods] = await Promise.all([
+        autoCheck
+          ? Promise.all(
+              visibleCredentials.map(async (credential) => {
+                // Skip if checked recently unless an explicit refresh was requested.
+                const fresh =
+                  !refresh &&
+                  credential.checkedAt !== undefined &&
+                  now() - credential.checkedAt < probeTtlMs;
+                if (fresh) return credential;
+                if (refresh) accountChecks.delete(credential.id);
+                const answer = await withDeadline(
+                  cached(accountChecks, credential.id, async () => {
+                    const askedAt = ++asked;
+                    return { askedAt, status: await check(credential) };
+                  }).catch(() => undefined),
+                  probeTimeoutMs,
+                  () => undefined,
+                );
+                return answer ? record(credential, answer.status, answer.askedAt) : credential;
+              }),
+            )
+          : Promise.resolve(visibleCredentials),
+        Promise.all(
+          registered.map((driver) => methodFor(driver, actor.canManageHousehold, refresh)),
+        ),
+      ]);
       const listed = checkedCredentials.map((credential) => toAccount(credential, actor));
-      const methods = await Promise.all(
-        registered.map((driver) => methodFor(driver, actor.canManageHousehold, refresh)),
-      );
       return {
         accounts: listed,
         methods,

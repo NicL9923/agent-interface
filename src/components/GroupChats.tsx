@@ -31,11 +31,17 @@ import {
   eventAuthor,
   groupEventFiles,
   renderBotAvatar,
-  saved,
   type GroupComposerHandle,
   type PendingMessage,
   type TranscriptEntry,
 } from "./group-chat-helpers";
+import {
+  clearMatchingGroupDraft,
+  clearMatchingPendingGroupSend,
+  readGroupDraft,
+  readPendingGroupSend,
+  writePendingGroupSend,
+} from "./group-draft";
 import { useGroupFeed } from "./use-group-feed";
 
 export { groupEventFiles };
@@ -79,9 +85,10 @@ function GroupRoomViewInner({
   const key = groupSendKey(bootstrap.user.id, roomId);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const bubbles = bootstrap.preferences.chatStyle !== "classic";
-  const [pending, setPending] = useState<PendingMessage | null>(() => saved<PendingMessage>(key));
-  const [threadId, setThreadId] = useState("");
-  const [replyToId, setReplyToId] = useState("");
+  const [initialDraft] = useState(() => readGroupDraft(key));
+  const [pending, setPending] = useState<PendingMessage | null>(() => readPendingGroupSend(key));
+  const [threadId, setThreadId] = useState(() => initialDraft?.threadId || "");
+  const [replyToId, setReplyToId] = useState(() => initialDraft?.replyToId || "");
   const [filterThreadId, setFilterThreadId] = useState("");
   const [atLatest, setAtLatest] = useState(true);
   const [unseen, setUnseen] = useState(0);
@@ -105,22 +112,30 @@ function GroupRoomViewInner({
   const action = useAction();
   const { busy, error, setError } = action;
   const scope = useRef(key);
+  const mounted = useRef(true);
+  const pendingRef = useRef(pending);
+  const threadIdRef = useRef(threadId);
+  const replyToIdRef = useRef(replyToId);
   const changed = useRef(onChanged);
   useInsertionEffect(() => {
     scope.current = key;
+    pendingRef.current = pending;
+    threadIdRef.current = threadId;
+    replyToIdRef.current = replyToId;
     changed.current = onChanged;
   });
   const announce = useCallback(
     (text: string) => setStatusAnnouncement((previous) => ({ id: (previous?.id ?? 0) + 1, text })),
     [],
   );
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       clearTimeout(copyTimer.current);
       clearTimeout(foundTimer.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   const feed = useGroupFeed(roomId, {
     onMessages: ({
@@ -177,44 +192,53 @@ function GroupRoomViewInner({
   });
   const { room: state, events, more, loadMore, reload, error: loadError, gone, notice } = feed;
 
-  const send = (draftText: string) => {
-    const input = pending || {
+  const send = (draftText: string, draftRev: string) => {
+    const activePending = pendingRef.current;
+    const input: PendingMessage = activePending || {
       requestId: crypto.randomUUID(),
-      threadId: threadId || filterThreadId || crypto.randomUUID(),
+      // WEB-12: filterThreadId is strictly a view filter; only an explicit reply targets a thread.
+      threadId: threadIdRef.current || crypto.randomUUID(),
       text: draftText.trim(),
+      ...(draftRev ? { draftRev } : {}),
+      ...(replyToIdRef.current ? { replyToId: replyToIdRef.current } : {}),
     };
     const attemptKey = key;
+    const body = {
+      requestId: input.requestId,
+      threadId: input.threadId,
+      text: input.text,
+    };
     return action.run(
       async () => {
-        try {
-          localStorage.setItem(attemptKey, JSON.stringify(input));
-        } catch {
-          /* Restricted or full storage must not block sending with the in-memory id. */
-        }
+        writePendingGroupSend(attemptKey, input);
+        pendingRef.current = input;
         setPending(input);
         const response = await request("POST /groups/:roomId/messages", {
           params: { roomId },
-          body: input,
+          body,
         });
         if (response.accepted !== true) throw new Error("WildBots did not confirm this message.");
-        try {
-          localStorage.removeItem(attemptKey);
-          localStorage.removeItem(`${attemptKey}:draft`);
-        } catch {
-          /* Ignore storage errors after delivery succeeded. */
-        }
-        if (scope.current === attemptKey) {
-          setPending(null);
-          composerRef.current?.clearDraft();
-          setThreadId("");
-          setReplyToId("");
+        clearMatchingPendingGroupSend(attemptKey, input.requestId);
+        clearMatchingGroupDraft(attemptKey, input.draftRev, input.text);
+        if (mounted.current && scope.current === attemptKey) {
+          if (pendingRef.current?.requestId === input.requestId) {
+            pendingRef.current = null;
+            setPending(null);
+          }
+          const cleared = composerRef.current?.clearDraft(input.draftRev, input.text) ?? false;
+          if (cleared && threadIdRef.current === input.threadId) {
+            threadIdRef.current = "";
+            replyToIdRef.current = "";
+            setThreadId("");
+            setReplyToId("");
+          }
           scrollLatest.current = true;
           await reload();
         }
       },
       {
         onError: (cause) =>
-          scope.current === attemptKey
+          mounted.current && scope.current === attemptKey
             ? `${(cause as Error).message} The message may have arrived. Retry the same saved message to check, without sending a duplicate.`
             : null,
       },
@@ -271,23 +295,36 @@ function GroupRoomViewInner({
     messages.find((event) => event.event_id === replyToId) || threadRoots.get(threadId);
   const filterRoot = filterThreadId ? threadRoots.get(filterThreadId) : undefined;
   const replyingToLabel = replyingTo ? describeEvent(replyingTo, members, bootstrap.user.id) : "";
-  const handleSend = useStableCallback((draftText: string) => {
-    void send(draftText);
+  const threadUnavailable = Boolean(
+    state && !loadError && !more && threadId && !threadRoots.has(threadId),
+  );
+  const handleSend = useStableCallback((draftText: string, draftRev: string) => {
+    void send(draftText, draftRev);
   });
   const handleNewTopic = useStableCallback(() => {
+    threadIdRef.current = "";
+    replyToIdRef.current = "";
     setThreadId("");
     setReplyToId("");
+    composerRef.current?.syncTarget({});
     composerRef.current?.focus();
   });
-  const handleDiscardPending = useStableCallback(() => {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      /* Ignore unavailable storage. */
-    }
+  const handleDiscardPending = useStableCallback((): PendingMessage | null => {
+    const current = pendingRef.current;
+    if (current) clearMatchingPendingGroupSend(key, current.requestId);
+    pendingRef.current = null;
     setPending(null);
     setError("");
+    return current;
   });
+  const handleRestoreTarget = useStableCallback(
+    (target: { threadId: string; replyToId: string }) => {
+      threadIdRef.current = target.threadId;
+      replyToIdRef.current = target.replyToId;
+      setThreadId(target.threadId);
+      setReplyToId(target.replyToId);
+    },
+  );
   const handleStorageError = useStableCallback((message: string) => {
     setError(message);
   });
@@ -371,8 +408,11 @@ function GroupRoomViewInner({
     composerRef.current?.quote(text);
   });
   const handleReplyInThread = useStableCallback((targetThreadId: string, eventId: string) => {
+    threadIdRef.current = targetThreadId;
+    replyToIdRef.current = eventId;
     setThreadId(targetThreadId);
     setReplyToId(eventId);
+    composerRef.current?.syncTarget({ threadId: targetThreadId, replyToId: eventId });
     composerRef.current?.focus();
   });
   const handleOpenThread = useStableCallback((eventThreadId: string) => {
@@ -810,10 +850,13 @@ function GroupRoomViewInner({
               writable={writable}
               status={status}
               threadId={threadId}
+              replyToId={replyToId}
+              threadUnavailable={threadUnavailable}
               replyingToLabel={replyingToLabel}
               onSend={handleSend}
               onNewTopic={handleNewTopic}
               onDiscardPending={handleDiscardPending}
+              onRestoreTarget={handleRestoreTarget}
               onStorageError={handleStorageError}
               onAnnounce={announce}
             />

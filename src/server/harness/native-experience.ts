@@ -249,6 +249,7 @@ export function createNativeExperienceHandler({
           input.offset,
           HISTORY_PAGE_SIZE,
           input.messageId,
+          input.afterSeq,
         );
         const page: HistoryPage = {
           ...result,

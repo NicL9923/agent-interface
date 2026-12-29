@@ -147,9 +147,18 @@ describe("outage alerts", () => {
       APP_BACKUP_DIR: backups,
       OFFHOST_BACKUP_DESTINATION: "nas:backups",
     };
+    const validName =
+      "agent-interface-2026-01-01T00-00-00.000Z-00000000-0000-4000-8000-000000000001.sqlite.gz";
+    const legacyName =
+      "agent-interface-2026-01-01T00-00-00.000Z-00000000-0000-4000-8000-000000000002.sqlite";
     mkdirSync(join(backups, "daily"), { recursive: true });
     mkdirSync(join(backups, "predeploy"));
-    writeFileSync(join(backups, "predeploy/agent-interface-x.sqlite.gz"), "x");
+    writeFileSync(join(backups, "predeploy", validName), "x");
+    // Stray, malformed, empty, directory and partial files must not count as completed daily backups.
+    writeFileSync(join(backups, "daily/agent-interface-not-a-backup.sqlite"), "x");
+    writeFileSync(join(backups, "daily", `${validName}.partial`), "x");
+    writeFileSync(join(backups, "daily", validName), "");
+    mkdirSync(join(backups, "daily", legacyName));
     await watch(settings);
     expect(JSON.parse(posts[0].body)).toEqual({
       title: "WildBots needs attention",
@@ -157,7 +166,8 @@ describe("outage alerts", () => {
       text: "There is no daily backup.\nNo off-host backup has completed.",
     });
 
-    writeFileSync(join(backups, "daily/agent-interface-x.sqlite.gz"), "x");
+    rmSync(join(backups, "daily", legacyName), { recursive: true });
+    writeFileSync(join(backups, "daily", validName), "x");
     writeFileSync(
       join(backups, "offhost-status.json"),
       JSON.stringify({ lastSuccessAt: new Date(Date.now() - 50 * hour).toISOString() }),
@@ -166,13 +176,105 @@ describe("outage alerts", () => {
     expect(JSON.parse(posts[1].body).text).toBe("The newest off-host backup is 50 h old.");
 
     const old = new Date(Date.now() - 40 * hour);
-    utimesSync(join(backups, "daily/agent-interface-x.sqlite.gz"), old, old);
+    utimesSync(join(backups, "daily", validName), old, old);
     writeFileSync(
       join(backups, "offhost-status.json"),
       JSON.stringify({ lastSuccessAt: new Date().toISOString(), skippedFiles: 0 }),
     );
     await watch(settings);
     expect(JSON.parse(posts[2].body).text).toBe("The newest daily backup is 40 h old.");
+
+    // A nonempty legacy uncompressed copy in the top directory still counts.
+    writeFileSync(join(backups, legacyName), "x");
+    await watch(settings);
+    expect(JSON.parse(posts[3].body).status).toBe("recovered");
+  });
+
+  it("reports missing or malformed local readiness without leaking details and deduplicates when public fails", async () => {
+    const rawServer = await listen(
+      createServer((request, response) => {
+        if (request.url === "/public") {
+          response.writeHead(app.ok ? 200 : 503, { "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: app.ok }));
+        } else if (request.url === "/local-verdict") {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ ok: true }));
+        } else if (request.url === "/local-malformed") {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end("secret stack trace");
+        } else if (request.url === "/local-unconfigured") {
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(
+            JSON.stringify({
+              ok: true,
+              checks: { apns: { status: "unconfigured", detail: "none" } },
+            }),
+          );
+        } else if (request.url === "/hook") {
+          posts.push({ headers: request.headers, body: "" });
+          response.writeHead(200).end();
+        } else if (request.url === "/ping") {
+          pings++;
+          response.end("OK");
+        }
+      }),
+    );
+    const localOrigin = `http://127.0.0.1:${rawServer}`;
+    const base = {
+      ALERT_WEBHOOK_URL: `${origin}/hook`,
+      ALERT_PING_URL: `${origin}/ping`,
+      ALERT_CHECK_URL: `${localOrigin}/public`,
+    };
+
+    // Unconfigured channels remain healthy.
+    expect(
+      (await watch({ ...base, ALERT_LOCAL_URL: `${localOrigin}/local-unconfigured` })).code,
+    ).toBe(0);
+    expect(posts).toHaveLength(0);
+    expect(pings).toBe(1);
+
+    // Verdict-only local response must NOT look healthy.
+    await watch({ ...base, ALERT_LOCAL_URL: `${localOrigin}/local-verdict` });
+    expect(posts).toHaveLength(1);
+    expect(posts[0].body).toContain("local readiness checks could not be read");
+    expect(pings).toBe(1);
+
+    // Malformed local response keeps alerting without leaking raw response body.
+    await watch({ ...base, ALERT_LOCAL_URL: `${localOrigin}/local-malformed` });
+    expect(posts).toHaveLength(1);
+    expect(pings).toBe(1);
+
+    // Unavailable local endpoint keeps alerting when public is healthy.
+    await watch({ ...base, ALERT_LOCAL_URL: "http://127.0.0.1:1/closed" });
+    expect(posts).toHaveLength(1);
+    expect(pings).toBe(1);
+
+    // When public readiness also fails, deduplicate the missing local check problem.
+    app.ok = false;
+    await watch({ ...base, ALERT_LOCAL_URL: "http://127.0.0.1:1/closed" });
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toBe("The public readiness check answered 503.");
+    expect(posts[1].body).not.toContain("local readiness");
+
+    // Recovery fires once both public and local diagnostics are healthy again.
+    app.ok = true;
+    await watch({ ...base, ALERT_LOCAL_URL: `${localOrigin}/local-unconfigured` });
+    expect(posts).toHaveLength(3);
+    expect(posts[2].headers.title).toBe("WildBots recovered");
+    expect(pings).toBe(2);
+  });
+
+  it.each([
+    ["null", "null"],
+    ["empty object", "{}"],
+    ["non-string names", JSON.stringify({ names: [123], sentAt: Date.now() })],
+    ["absent sentAt", JSON.stringify({ names: ["public"] })],
+    ["non-finite sentAt", JSON.stringify({ names: ["public"], sentAt: "yesterday" })],
+  ])("recovers from invalid watch state shape (%s)", async (_label, content) => {
+    writeFileSync(join(tmp, "state.json"), content);
+    app.ok = false;
+    expect((await watch(both())).code).toBe(0);
+    expect(posts).toHaveLength(1);
   });
 
   it("warns on low disk", async () => {

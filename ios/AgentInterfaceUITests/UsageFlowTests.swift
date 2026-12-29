@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// The profile menu on home and the Usage sheet it opens. Debug fixtures stand in for the server
@@ -49,8 +50,56 @@ import XCTest
     let app = launch()
     app.profileMenu.tapWhenReady(timeout: 15)
     app.profileMenuItem("Sign out").tapWhenReady()
-    XCTAssertTrue(app.staticTexts["Sign out on this device? Your personal drafts stay saved for your next sign-in."].waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(app.staticTexts["Sign out on this device? Main chat drafts stay saved for your next sign-in."].waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertFalse(app.staticTexts["signOutPrimaryWarning"].exists)
+    XCTAssertFalse(app.staticTexts["signOutSecondaryWarning"].exists)
+    XCTAssertFalse(app.staticTexts["signOutBrainDumpWarning"].exists)
+    XCTAssertEqual(app.buttons["cancelSignOut"].label, "Stay signed in")
     app.buttons["cancelSignOut"].tapWhenReady()
     XCTAssertTrue(app.profileMenu.waitUntilHittable(), "Cancelling stays signed in on home")
+  }
+
+  func testSignOutShowsPrimaryOnlyWarningAndReturnsToWork() {
+    let app = XCUIApplication.fixture(values: ["SIGN_OUT_WORK": "primary"], home: true)
+    app.profileMenu.tapWhenReady(timeout: 15)
+    app.profileMenuItem("Sign out").tapWhenReady()
+    XCTAssertTrue(app.staticTexts["signOutPrimaryWarning"].waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertFalse(app.staticTexts["signOutSecondaryWarning"].exists)
+    XCTAssertFalse(app.staticTexts["signOutBrainDumpWarning"].exists)
+    XCTAssertEqual(app.buttons["cancelSignOut"].label, "Back to work")
+    app.buttons["cancelSignOut"].tapWhenReady()
+    XCTAssertTrue(app.profileMenu.waitUntilHittable(), "Back to work stays signed in on home")
+  }
+
+  func testSignOutShowsSecondaryWindowWarningAndReviewsChat() {
+    let app = XCUIApplication.fixture(values: ["SIGN_OUT_WORK": "secondary"], home: true)
+    app.profileMenu.tapWhenReady(timeout: 15)
+    app.profileMenuItem("Sign out").tapWhenReady()
+    let warning = app.staticTexts["signOutSecondaryWarning"]
+    XCTAssertTrue(warning.waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(warning.label.contains("Kitchen companion"), warning.label)
+    XCTAssertFalse(app.staticTexts["signOutPrimaryWarning"].exists)
+    XCTAssertFalse(app.staticTexts["signOutBrainDumpWarning"].exists)
+    XCTAssertEqual(app.buttons["cancelSignOut"].label, "Back to work")
+    let review = app.buttons["signOutReviewSecondary.kitchen"]
+    XCTAssertEqual(review.label, "Review Kitchen companion")
+    review.tapWhenReady()
+    if UIDevice.current.userInterfaceIdiom == .pad {
+      XCTAssertTrue(app.navigationBars["Kitchen companion"].waitForExistence(timeout: 10), app.debugDescription)
+    } else {
+      XCTAssertTrue(app.chatHeader("Kitchen companion").waitForExistence(timeout: 10), app.debugDescription)
+    }
+  }
+
+  func testSignOutShowsBrainDumpWarningAndCanSignOut() {
+    let app = XCUIApplication.fixture(values: ["SIGN_OUT_WORK": "brain_dump"], home: true)
+    app.profileMenu.tapWhenReady(timeout: 15)
+    app.profileMenuItem("Sign out").tapWhenReady()
+    XCTAssertTrue(app.staticTexts["signOutBrainDumpWarning"].waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertFalse(app.staticTexts["signOutPrimaryWarning"].exists)
+    XCTAssertFalse(app.staticTexts["signOutSecondaryWarning"].exists)
+    XCTAssertEqual(app.buttons["cancelSignOut"].label, "Back to work")
+    app.buttons["confirmSignOut"].tapWhenReady()
+    XCTAssertTrue(app.buttons["householdSignIn"].waitForExistence(timeout: 10), app.debugDescription)
   }
 }

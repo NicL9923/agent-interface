@@ -34,6 +34,7 @@ export interface HistoryPage {
   messages: Message[];
   offset: number;
   hasMore: boolean;
+  nextAfterSeq?: number;
   targetMessageId?: string;
 }
 export interface SavedItem {

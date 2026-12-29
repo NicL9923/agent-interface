@@ -33,29 +33,54 @@ enum BotSubmission: Equatable {
   }
 }
 
+/// Classifies whether a failed message write may still have been accepted by the server.
+/// Shared by the main chat, secondary windows, and Siri/Shortcuts senders.
+enum SubmissionWriteOutcome {
+  static func isDefinitiveRefusal(_ error: Error) -> Bool {
+    guard let failure = error as? APIError else { return false }
+    return (400..<500).contains(failure.status)
+  }
+
+  static func isCancellation(_ error: Error) -> Bool {
+    error is CancellationError || (error as? URLError)?.code == .cancelled
+  }
+
+  static func isAmbiguous(_ error: Error) -> Bool {
+    !isCancellation(error) && !isDefinitiveRefusal(error)
+  }
+}
+
 // Sending messages and settling unconfirmed sends by their receipts.
 extension AppStore {
-  func send(reviewedUncertain: Bool = false) async {
-    // Rechecked here, not only by the button: retrying an uncertain send skips `canSend`, and a tap can
-    // land as the connection goes.
-    guard let api, let id = selectedBotId, submissions[id]?.isSending != true, connected else { return }
-    let submission: PendingSubmission
-    if reviewedUncertain, case .awaitingConfirmation(var old, _) = submissions[id] {
-      old.reviewedUncertain = true
-      submission = old
-    } else {
-      guard canSend else { return }
-      submission = PendingSubmission(
-        requestId: UUID().uuidString.lowercased(), botId: id, text: draft.text,
-        attachments: draft.attachments, reviewedInterruption: interruptionReviewed,
-        draftBaseRevision: draft.baseRevision ?? 0)
-    }
+  /// Sends the current draft as a new submission. Retrying an unconfirmed send must go through
+  /// `retryPending(requestId:botId:)` so a settled request can never turn into a fresh send.
+  func send() async {
+    guard let api, let id = selectedBotId, submissions[id]?.isSending != true, connected, canSend else { return }
+    let submission = PendingSubmission(
+      requestId: UUID().uuidString.lowercased(), botId: id, text: draft.text,
+      attachments: draft.attachments, reviewedInterruption: interruptionReviewed,
+      draftBaseRevision: draft.baseRevision ?? 0)
+    await submit(submission, via: api, botId: id, isRetry: false)
+  }
+
+  /// Retries one specific unconfirmed submission by its original `requestId`. Never falls through
+  /// to a new send if reconciliation settled, replaced, or switched away from that request.
+  func retryPending(requestId: String, botId: String) async {
+    guard let api, selectedBotId == botId, submissions[botId]?.isSending != true, connected,
+      case .awaitingConfirmation(var old, _) = submissions[botId],
+      old.requestId == requestId
+    else { return }
+    old.reviewedUncertain = true
+    await submit(old, via: api, botId: botId, isRetry: true)
+  }
+
+  private func submit(_ submission: PendingSubmission, via api: APIClient, botId id: String, isRetry: Bool) async {
     submissionChecks[submission.requestId] = nil
     save(submission, key(.pending, id))
     // Until the server shows the send, a save of the sent text from this copy is not new work.
     // A retry sends the same request again; the copy it came from is already marked, and a copy
     // edited since is not it.
-    if !reviewedUncertain { markSent(submission, true) }
+    if !isRetry { markSent(submission, true) }
     submissions[id] = .sending(submission)
     error = nil
     let currentGeneration = generation
@@ -81,7 +106,7 @@ extension AppStore {
       report(error)
       // As on the web, any answer below 500 is the server refusing the message. That includes 408:
       // the server stopped waiting for the request before handling it.
-      if let failure = error as? APIError, (400..<500).contains(failure.status) {
+      if SubmissionWriteOutcome.isDefinitiveRefusal(error), let failure = error as? APIError {
         let rejected = Receipt(
           requestId: submission.requestId, status: "rejected", message: failure.message)
         clearPendingStorage(id)

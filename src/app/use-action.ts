@@ -76,3 +76,18 @@ export function useAction() {
   }, []);
   return { busy, error, notice, run, setError, setNotice, reset };
 }
+
+/**
+ * Tracks a form's edit revision so a delayed save response resets or closes the form
+ * only when the person has not edited it since submitting.
+ */
+export function useEditRevision() {
+  const revision = useRef(0);
+  const bump = useCallback(() => {
+    revision.current += 1;
+    return revision.current;
+  }, []);
+  const capture = useCallback(() => revision.current, []);
+  const isCurrent = useCallback((captured: number) => revision.current === captured, []);
+  return { bump, capture, isCurrent };
+}

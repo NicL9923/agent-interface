@@ -35,7 +35,7 @@ const remember = (id: string) => {
 const button = "min-h-[44px] px-4";
 const heading = "m-0 text-base font-semibold leading-[1.5]";
 
-type Undo = { message: string; run: () => Promise<unknown> };
+type Undo = { id: number; message: string; run: () => Promise<unknown> };
 
 /** The household's shared lists. Each change names one item, so people can edit at the same time. */
 export function ListsPanel() {
@@ -57,6 +57,8 @@ export function ListsPanel() {
   const inFlight = useRef(new Set<string>());
   /** The latest choice for each of those items. The save in flight sends it before it ends. */
   const wanted = useRef(new Map<string, boolean>());
+  const listGenerations = useRef(new Map<string, number>());
+  const nextUndoId = useRef(0);
   const listSectionRef = useRef<HTMLElement>(null);
   const pendingFocus = useRef<string | null>(null);
   const lists = loaded.data?.lists;
@@ -84,38 +86,78 @@ export function ListsPanel() {
     setChosen(id);
     remember(id);
   };
-  /** Shows the server's copy of one list at once. */
-  const show = (changed: HouseholdList) =>
+  const listGen = (id: string) => listGenerations.current.get(id) ?? 0;
+  const bumpListGen = (id: string) => {
+    const next = listGen(id) + 1;
+    listGenerations.current.set(id, next);
+    return next;
+  };
+  /** Shows the server's copy of one list. Only create or explicit restore may insert an absent list. */
+  const show = (changed: HouseholdList, options?: { insert?: boolean; expectedGen?: number }) =>
     loaded.setData((data) => {
+      if (options?.expectedGen !== undefined && listGen(changed.id) !== options.expectedGen)
+        return data;
       const rest = data?.lists ?? [];
-      return {
-        lists: rest.some((item) => item.id === changed.id)
-          ? rest.map((item) => (item.id === changed.id ? changed : item))
-          : [...rest, changed],
-      };
+      if (rest.some((item) => item.id === changed.id))
+        return { lists: rest.map((item) => (item.id === changed.id ? changed : item)) };
+      return options?.insert ? { lists: [...rest, changed] } : data;
     });
   /** Merges only one item from a check response so concurrent checks do not undo each other. */
-  const showItem = (changed: HouseholdList, itemId: string) =>
+  const showItem = (changed: HouseholdList, itemId: string, expectedGen?: number) =>
     loaded.setData((data) => {
-      const rest = data?.lists ?? [];
+      if (!data) return data;
+      if (expectedGen !== undefined && listGen(changed.id) !== expectedGen) return data;
+      const rest = data.lists;
+      if (!rest.some((entry) => entry.id === changed.id)) return data;
       const updated = changed.items.find((entry) => entry.id === itemId);
       return {
-        lists: rest.some((entry) => entry.id === changed.id)
-          ? rest.map((entry) => {
-              if (entry.id !== changed.id) return entry;
-              if (!updated) {
-                return { ...entry, items: entry.items.filter((row) => row.id !== itemId) };
-              }
-              return {
-                ...entry,
-                items: entry.items.some((row) => row.id === itemId)
-                  ? entry.items.map((row) => (row.id === itemId ? updated : row))
-                  : [...entry.items, updated],
-              };
-            })
-          : [...rest, changed],
+        lists: rest.map((entry) => {
+          if (entry.id !== changed.id) return entry;
+          if (!updated) {
+            return { ...entry, items: entry.items.filter((row) => row.id !== itemId) };
+          }
+          return {
+            ...entry,
+            items: entry.items.some((row) => row.id === itemId)
+              ? entry.items.map((row) => (row.id === itemId ? updated : row))
+              : [...entry.items, updated],
+          };
+        }),
       };
     });
+  /** Merges only the explicitly restored item IDs so an older undo cannot resurrect a newer removal. */
+  const showRestoredItems = (
+    changed: HouseholdList,
+    restoredIds: readonly string[],
+    expectedGen?: number,
+  ) =>
+    loaded.setData((data) => {
+      if (!data) return data;
+      if (expectedGen !== undefined && listGen(changed.id) !== expectedGen) return data;
+      const idSet = new Set(restoredIds);
+      const restored = changed.items.filter((entry) => idSet.has(entry.id));
+      if (!restored.length) return data;
+      const restoredById = new Map(restored.map((entry) => [entry.id, entry]));
+      const order = new Map(changed.items.map((entry, index) => [entry.id, index]));
+      return {
+        lists: data.lists.map((entry) => {
+          if (entry.id !== changed.id) return entry;
+          const existingIds = new Set(entry.items.map((row) => row.id));
+          const merged = entry.items.map((row) => restoredById.get(row.id) ?? row);
+          const added = restored.filter((row) => !existingIds.has(row.id));
+          return {
+            ...entry,
+            items: [...merged, ...added].sort(
+              (a, b) =>
+                (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+                (order.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+            ),
+          };
+        }),
+      };
+    });
+  const offerUndo = (message: string, run: () => Promise<unknown>) =>
+    setUndo({ id: ++nextUndoId.current, message, run });
   /** Runs one change per key at a time and says so when it did not save. */
   async function change(
     key: string,
@@ -143,6 +185,7 @@ export function ListsPanel() {
     wanted.current.set(item.id, checked);
     if (running) return;
     const latest = () => wanted.current.get(item.id)!;
+    const gen = listGen(list.id);
     await change(
       item.id,
       () => `Couldn't ${latest() ? "check off" : "uncheck"} ${item.text}.`,
@@ -155,7 +198,7 @@ export function ListsPanel() {
               params: { id: list.id, itemId: item.id },
               body: { checked: sent },
             });
-            showItem(changed, item.id);
+            showItem(changed, item.id, gen);
           } catch (cause) {
             // A newer choice still gets its own try.
             if (latest() === sent) throw cause;
@@ -166,16 +209,20 @@ export function ListsPanel() {
     wanted.current.delete(item.id);
     setSaving(({ [item.id]: _, ...rest }) => rest);
   }
-  const restoreItems = (listId: string, ids: string[]) => async () =>
-    show(
-      (await request("POST /lists/:id/items/restore", { params: { id: listId }, body: { ids } }))
-        .list,
-    );
+  const restoreItems = (listId: string, ids: string[]) => async () => {
+    const gen = listGen(listId);
+    const { list: changed } = await request("POST /lists/:id/items/restore", {
+      params: { id: listId },
+      body: { ids },
+    });
+    showRestoredItems(changed, ids, gen);
+  };
   const remove = (list: HouseholdList, item: ListItem) => {
     const section = item.checked ? done : waiting;
     const other = item.checked ? waiting : done;
     const index = section.findIndex((entry) => entry.id === item.id);
     const nextItem = section[index + 1] ?? section[index - 1] ?? other[0];
+    const gen = listGen(list.id);
     return change(item.id, `Couldn't remove ${item.text}.`, async () => {
       show(
         (
@@ -183,35 +230,39 @@ export function ListsPanel() {
             params: { id: list.id, itemId: item.id },
           })
         ).list,
+        { expectedGen: gen },
       );
+      if (listGen(list.id) !== gen) return;
       pendingFocus.current = nextItem?.id ?? "__add__";
-      setUndo({ message: `Removed ${item.text}.`, run: restoreItems(list.id, [item.id]) });
+      offerUndo(`Removed ${item.text}.`, restoreItems(list.id, [item.id]));
     });
   };
-  const clear = (list: HouseholdList) =>
-    change(list.id, `Couldn't clear ${list.name}.`, async () => {
+  const clear = (list: HouseholdList) => {
+    const gen = listGen(list.id);
+    return change(list.id, `Couldn't clear ${list.name}.`, async () => {
       const result = await request("POST /lists/:id/clear", { params: { id: list.id } });
-      show(result.list);
+      if (listGen(list.id) !== gen) return;
+      show(result.list, { expectedGen: gen });
       const count = result.cleared.length;
       if (count)
-        setUndo({
-          message: `Cleared ${count} checked ${count === 1 ? "item" : "items"}.`,
-          run: restoreItems(list.id, result.cleared),
-        });
+        offerUndo(
+          `Cleared ${count} checked ${count === 1 ? "item" : "items"}.`,
+          restoreItems(list.id, result.cleared),
+        );
     });
+  };
   const removeList = (list: HouseholdList) =>
     change(list.id, `Couldn't delete ${list.name}.`, async () => {
       await request("DELETE /lists/:id", { params: { id: list.id } });
+      bumpListGen(list.id);
       loaded.setData((data) => ({
         lists: (data?.lists ?? []).filter((item) => item.id !== list.id),
       }));
-      setUndo({
-        message: `Deleted ${list.name}.`,
-        run: async () => {
-          const restored = await request("POST /lists/:id/restore", { params: { id: list.id } });
-          show(restored.list);
-          choose(restored.list.id);
-        },
+      offerUndo(`Deleted ${list.name}.`, async () => {
+        const restored = await request("POST /lists/:id/restore", { params: { id: list.id } });
+        bumpListGen(restored.list.id);
+        show(restored.list, { insert: true });
+        choose(restored.list.id);
       });
     });
 
@@ -284,7 +335,8 @@ export function ListsPanel() {
             onCreate={(name) =>
               void change("new", `Couldn't make ${name}.`, async () => {
                 const made = await request("POST /lists", { body: { name } });
-                show(made.list);
+                bumpListGen(made.list.id);
+                show(made.list, { insert: true });
                 choose(made.list.id);
                 setNaming(false);
               })
@@ -300,8 +352,9 @@ export function ListsPanel() {
             </h2>
             <AddItem
               list={list}
-              onAdd={(id, text) =>
-                change("add", `Couldn't add ${text}.`, async () =>
+              onAdd={(id, text) => {
+                const gen = listGen(list.id);
+                return change("add", `Couldn't add ${text}.`, async () =>
                   show(
                     (
                       await request("POST /lists/:id/items", {
@@ -309,9 +362,10 @@ export function ListsPanel() {
                         body: { items: [{ id, text }] },
                       })
                     ).list,
+                    { expectedGen: gen },
                   ),
-                )
-              }
+                );
+              }}
             />
             {waiting.length ? (
               rows(list, waiting)
@@ -345,12 +399,13 @@ export function ListsPanel() {
             <span>{undo.message}</span>
             <Button
               className={button}
-              onClick={() =>
-                void change("undo", "Couldn't undo.", async () => {
-                  await undo.run();
-                  setUndo(undefined);
-                })
-              }
+              onClick={() => {
+                const target = undo;
+                void change(`undo:${target.id}`, "Couldn't undo.", async () => {
+                  await target.run();
+                  setUndo((current) => (current?.id === target.id ? undefined : current));
+                });
+              }}
             >
               Undo
             </Button>

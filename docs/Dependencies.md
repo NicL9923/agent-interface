@@ -24,7 +24,9 @@ Direct dependencies are exact in [package.json](../package.json). Node and Bun p
   and APNs uses built-in cryptography and HTTP/2 with no extra npm dependency.
 - **Testing:** Vitest (with `jsdom` for UI tests) and Playwright (Chromium and WebKit).
 
-A weekly audit fails on high or critical advisories and lists every advisory in one issue.
+A weekly audit checks both production and build/dev dependencies, labels each advisory by scope in
+one issue, fails only on high or critical production advisories, and compares runtime, browser image,
+and workflow action pins with upstream.
 
 ## Command-line type checking
 

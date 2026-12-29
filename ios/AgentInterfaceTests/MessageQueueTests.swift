@@ -159,6 +159,227 @@ import XCTest
     XCTAssertEqual(afterChange.value, 1, "A queue that did change still shows")
     XCTAssertTrue(control.items.isEmpty)
   }
+
+  func testDelayedPollNeverOverwritesCompletedMutationOrNewerRead() async {
+    let gate = ReadGate()
+    let server = FakeServer { request in
+      if request.httpMethod == "PATCH" {
+        return FakeServer.Reply(
+          status: 200,
+          body: #"{"items":[{"id":"q1","text":"Saved","editRevision":2}],"paused":null}"#
+        )
+      }
+      if request.url?.path.hasSuffix("/queue") == true {
+        let count = gate.nextPoll()
+        if count == 1 {
+          await gate.waitForRelease()
+          return FakeServer.Reply(
+            status: 200,
+            body: #"{"items":[{"id":"q1","text":"Before","editRevision":1}],"paused":"interrupted"}"#
+          )
+        }
+        return FakeServer.Reply(
+          status: 200,
+          body: #"{"items":[{"id":"q1","text":"Latest","editRevision":3}]}"#
+        )
+      }
+      return FakeServer.Reply(status: 404, body: #"{"error":"not found"}"#)
+    }
+    let control = MessageQueueController()
+    let api = server.api()
+    let stalePoll = Task { await control.load(api, botId: "ranch") }
+    await gate.waitUntilStarted()
+    let ok = await control.change(api, botId: "ranch", done: "Saved.") {
+      try await api.editQueued("ranch", "q1", text: "Saved", expectedRevision: 1)
+    }
+    XCTAssertTrue(ok)
+    XCTAssertEqual(control.items.first?.text, "Saved")
+    gate.release()
+    await stalePoll.value
+    XCTAssertEqual(control.items.first?.text, "Saved", "Delayed poll must not restore old instructions")
+    XCTAssertNil(control.paused)
+
+    await control.load(api, botId: "ranch")
+    XCTAssertEqual(control.items.first?.text, "Latest")
+  }
+
+  func testQueueItemConflictIsDistinctFromAlreadyStartedAndUpdatesQueue() async {
+    let conflictBody = """
+      {"error":"This queued message was edited by someone else.","code":"queue_item_conflict","item":{"id":"q1","text":"Other edit","editRevision":2},"items":[{"id":"q1","text":"Other edit","editRevision":2}]}
+      """
+    let server = FakeServer { request in
+      request.httpMethod == "PATCH"
+        ? FakeServer.Reply(status: 409, body: conflictBody)
+        : FakeServer.Reply(status: 200, body: #"{"items":[{"id":"q1","text":"Other edit","editRevision":2}]}"#)
+    }
+    let control = MessageQueueController()
+    control.items = [QueuedMessage(id: "q1", text: "Original", editRevision: 1)]
+    var seenConflict: QueueEditConflictBody?
+    let ok = await control.change(
+      server.api(),
+      botId: "ranch",
+      done: "Saved.",
+      onConflict: { seenConflict = $0 }
+    ) {
+      try await server.api().editQueued("ranch", "q1", text: "My edit", expectedRevision: 1)
+    }
+    XCTAssertFalse(ok)
+    XCTAssertEqual(control.error, MessageQueueRules.editConflictNotice)
+    XCTAssertNotEqual(control.error, MessageQueueController.started)
+    XCTAssertEqual(seenConflict?.item?.text, "Other edit")
+    XCTAssertEqual(control.items.first?.text, "Other edit")
+    XCTAssertEqual(control.items.first?.editRevision, 2)
+  }
+
+  func testQueueItemConflictWithoutItemsDropsCallbackAfterBindChange() async {
+    let gate = ReadGate()
+    let conflictBody = """
+      {"error":"This queued message was edited by someone else.","code":"queue_item_conflict","item":{"id":"q1","text":"Other edit","editRevision":2}}
+      """
+    let server = FakeServer { request in
+      if request.httpMethod == "PATCH" {
+        return FakeServer.Reply(status: 409, body: conflictBody)
+      }
+      _ = gate.nextPoll()
+      await gate.waitForRelease()
+      return FakeServer.Reply(status: 200, body: #"{"items":[{"id":"q1","text":"Other edit","editRevision":2}]}"#)
+    }
+    let control = MessageQueueController()
+    control.bind(scope: "scope-1", botId: "ranch")
+    control.items = [QueuedMessage(id: "q1", text: "Original", editRevision: 1)]
+    let api = server.api()
+    let conflicts = ChangeCount()
+    let changeTask = Task {
+      await control.change(
+        api,
+        botId: "ranch",
+        scope: "scope-1",
+        done: "Saved.",
+        onConflict: { _ in conflicts.bump() }
+      ) {
+        try await api.editQueued("ranch", "q1", text: "My edit", expectedRevision: 1)
+      }
+    }
+    await gate.waitUntilStarted()
+    control.bind(scope: "scope-2", botId: "other")
+    gate.release()
+    let ok = await changeTask.value
+    XCTAssertFalse(ok)
+    XCTAssertEqual(conflicts.value, 0, "Conflict callback must not fire after chat or account switch")
+    XCTAssertEqual(control.scope, "scope-2")
+    XCTAssertEqual(control.botId, "other")
+    XCTAssertTrue(control.items.isEmpty)
+    XCTAssertNil(control.error)
+  }
+
+  func testClearAllRejectsStaleTargets() async {
+    let server = FakeServer()
+    let control = MessageQueueController()
+    control.items = [
+      QueuedMessage(id: "a", text: "A", editRevision: 1),
+      QueuedMessage(id: "b", text: "B", editRevision: 1),
+      QueuedMessage(id: "c", text: "C", editRevision: 1),
+    ]
+    let captured = MessageQueueRules.clearTargets(control.items)
+    control.items = [
+      QueuedMessage(id: "b", text: "B", editRevision: 1),
+      QueuedMessage(id: "c", text: "C", editRevision: 1),
+      QueuedMessage(id: "d", text: "D", editRevision: 1),
+    ]
+    let ok = await control.clearAll(server.api(), botId: "ranch", expectedTargets: captured)
+    XCTAssertFalse(ok)
+    XCTAssertTrue(server.requests.isEmpty, "Must not delete when queue changed after confirmation")
+  }
+
+  func testDraftsSurviveRowSwitchAndTypingDuringSave() {
+    let rowA = QueuedEditState(id: "a", original: "Orig A", draft: "Dirty A", baseRevision: 1)
+    let rowB = QueuedEditState(id: "b", original: "Orig B", draft: "Orig B", baseRevision: 1)
+    let reconciled = MessageQueueRules.reconcileDrafts(
+      ["a": rowA, "b": rowB],
+      activeId: "b",
+      items: [QueuedMessage(id: "a", text: "Orig A"), QueuedMessage(id: "b", text: "Orig B")]
+    )
+    XCTAssertEqual(reconciled.drafts["a"]?.draft, "Dirty A")
+    XCTAssertEqual(reconciled.activeId, "b")
+
+    let typedMore = QueuedEditState(id: "a", original: "Orig A", draft: "Submitted and more", baseRevision: 1)
+    let kept = MessageQueueRules.finishSave(
+      typedMore,
+      submittedDraft: "Submitted",
+      savedText: "Submitted",
+      savedRevision: 2
+    )
+    XCTAssertEqual(kept?.draft, "Submitted and more")
+    XCTAssertEqual(kept?.original, "Submitted")
+    XCTAssertEqual(kept?.baseRevision, 2)
+
+    let unchanged = QueuedEditState(id: "a", original: "Orig A", draft: "Submitted", baseRevision: 1)
+    XCTAssertNil(
+      MessageQueueRules.finishSave(
+        unchanged,
+        submittedDraft: "Submitted",
+        savedText: "Submitted",
+        savedRevision: 2
+      )
+    )
+  }
+
+  func testRoutineCreateAttemptKeyStaysStableForIdenticalPayload() {
+    var a = Routine.empty(botId: "ranch")
+    a.name = "Morning"
+    a.prompt = "Check"
+    a.schedule = "every 1h"
+    var b = a
+    XCTAssertEqual(RoutineCreateAttempt.key(for: a), RoutineCreateAttempt.key(for: b))
+    a.roomIds = nil
+    b.roomIds = []
+    XCTAssertEqual(RoutineCreateAttempt.key(for: a), RoutineCreateAttempt.key(for: b))
+    a.roomIds = ["yard", "porch"]
+    b.roomIds = ["porch", "yard"]
+    XCTAssertEqual(RoutineCreateAttempt.key(for: a), RoutineCreateAttempt.key(for: b))
+    b.name = "Evening"
+    XCTAssertNotEqual(RoutineCreateAttempt.key(for: a), RoutineCreateAttempt.key(for: b))
+  }
+}
+
+private final class ReadGate: @unchecked Sendable {
+  private let lock = NSLock()
+  private var polls = 0
+  private var startedCont: CheckedContinuation<Void, Never>?
+  private var releaseCont: CheckedContinuation<Void, Never>?
+  private var started = false
+  private var released = false
+
+  func nextPoll() -> Int {
+    lock.withLock {
+      polls += 1
+      return polls
+    }
+  }
+  func waitUntilStarted() async {
+    await withCheckedContinuation { cont in
+      lock.withLock {
+        if started { cont.resume() } else { startedCont = cont }
+      }
+    }
+  }
+  func waitForRelease() async {
+    await withCheckedContinuation { cont in
+      lock.withLock {
+        started = true
+        startedCont?.resume()
+        startedCont = nil
+        if released { cont.resume() } else { releaseCont = cont }
+      }
+    }
+  }
+  func release() {
+    lock.withLock {
+      released = true
+      releaseCont?.resume()
+      releaseCont = nil
+    }
+  }
 }
 
 /// Counts observation callbacks, which arrive off the test's actor.

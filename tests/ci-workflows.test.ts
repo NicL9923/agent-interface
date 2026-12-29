@@ -3,6 +3,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -768,5 +769,57 @@ describe("the iOS classes that block a pull request", () => {
     expect(extract(ui, "DESTINATION")).toBe(extract(ios, "DESTINATION"));
     expect(ui).not.toContain("ScreenshotTourTests");
     expect(ui).toContain('-destination "$DESTINATION"');
+  });
+
+  it("validates manual ui-tests.yml only selectors and rejects empty or malformed segments", () => {
+    const ui = workflow("ui-tests.yml");
+    const match =
+      /- name: Run native UI tests[\s\S]*?run: \|\n([\s\S]*?)\n      - name: Keep the result bundle/.exec(
+        ui,
+      );
+    expect(match).toBeTruthy();
+    const script = match![1].replace(/^          /gm, "");
+    const run = (only: string) => {
+      const bin = mkdtempSync(join(tmpdir(), "wb-ui-wf-"));
+      try {
+        const log = join(bin, "args.log");
+        writeFileSync(
+          join(bin, "xcodebuild"),
+          `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${JSON.stringify(log)}\n`,
+          { mode: 0o755 },
+        );
+        const res = spawnSync("bash", ["-euo", "pipefail", "-c", script], {
+          env: {
+            ...process.env,
+            ONLY: only,
+            DESTINATION: "sim",
+            PATH: `${bin}:${process.env.PATH}`,
+          },
+          encoding: "utf8",
+        });
+        const args = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+        return { status: res.status, stderr: res.stderr, args };
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    };
+
+    expect(run("").args).toContain("-only-testing:AgentInterfaceUITests");
+    const single = run("VaultFlowTests");
+    expect(single.status).toBe(0);
+    expect(single.args).toContain("-only-testing:AgentInterfaceUITests/VaultFlowTests");
+
+    const multi = run("VaultFlowTests,DailyFlowTests/testSearchOpensTheMatchingReply");
+    expect(multi.status).toBe(0);
+    expect(multi.args).toContain("-only-testing:AgentInterfaceUITests/VaultFlowTests");
+    expect(multi.args).toContain(
+      "-only-testing:AgentInterfaceUITests/DailyFlowTests/testSearchOpensTheMatchingReply",
+    );
+
+    for (const bad of [",,", "VaultFlowTests,", ",VaultFlowTests", "A/B/C", "A/", "/B"]) {
+      const res = run(bad);
+      expect(res.status, `expected ${JSON.stringify(bad)} to fail`).toBe(1);
+      expect(res.args).toEqual([]);
+    }
   });
 });

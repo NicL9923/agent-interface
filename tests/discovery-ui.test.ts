@@ -586,7 +586,6 @@ it("shows history context and speaker names, saves in place once, and preserves 
       botId: "ranch",
       sessionId: "history",
       messageId: "answer",
-      offset: 0,
       title: "binary_sensor.north_gate",
     }),
   );
@@ -608,6 +607,7 @@ it("returns to the same results and drops a pagination answer that arrives after
     sessionId: "history",
     offset: 0,
     hasMore: true,
+    nextAfterSeq: 245,
     messages: [{ id: "a", role: "assistant", text: "The first answer" }],
   };
   vi.mocked(api).mockImplementation(async (path) =>
@@ -632,6 +632,7 @@ it("returns to the same results and drops a pagination answer that arrives after
     container.querySelector<HTMLButtonElement>(".discovery-results .today-row")!.click(),
   );
   await click("Next page");
+  expect(api).toHaveBeenCalledWith("/bots/ranch/history/history?offset=100&afterSeq=245");
   await act(async () => container.querySelector<HTMLButtonElement>(".discovery-back")!.click());
   expect(container.querySelector<HTMLInputElement>('input[type="search"]')!.value).toBe("gate");
   expect(document.activeElement).toBe(container.querySelector(".discovery-results .today-row"));
@@ -702,10 +703,7 @@ it("distinguishes saved replies, dates and exact message pointers from full conv
     container.querySelector<HTMLButtonElement>("#history-a .history-save")!.click(),
   );
   expect(write).toHaveBeenCalledWith("/saved/reply", expect.anything(), "DELETE");
-  expect(write).toHaveBeenCalledWith(
-    "/saved",
-    expect.objectContaining({ messageId: "a", offset: 200 }),
-  );
+  expect(write).toHaveBeenCalledWith("/saved", expect.objectContaining({ messageId: "a" }));
 });
 it("puts a removed saved item back where it was, and says when it can't", async () => {
   const item = (id: string, title: string) => ({

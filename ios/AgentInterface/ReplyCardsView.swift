@@ -560,7 +560,10 @@ struct InteractiveReplyCard: View {
           } else { itineraryItem(item) }
         }
         if card.type == "checklist", store != nil {
-          SaveToListButton(items: (card.items ?? []).filter { !edits.draft.checkedIds.contains($0.id) }.compactMap(\.text))
+          SaveToListButton(items: (card.items ?? []).compactMap { item in
+            guard !edits.draft.checkedIds.contains(item.id), let text = item.text else { return nil }
+            return ChecklistListItem(id: item.id, text: text)
+          })
         }
         if ReplyCards.hasProgress(card: card, state: edits.draft), store != nil {
           Button {

@@ -200,6 +200,35 @@ export class ManagedBotRepository {
     return this.db.prepare("DELETE FROM managed_bots WHERE id=?").run(id).changes === 1;
   }
 
+  hasPendingDeletion(id: string): boolean {
+    return Boolean(
+      this.db
+        .prepare("SELECT 1 FROM bot_deletions WHERE id=? AND files_cleaned_at IS NULL")
+        .get(id),
+    );
+  }
+
+  listPendingDeletions(): { id: string; generation: string; startedAt: number }[] {
+    return this.db
+      .prepare(
+        "SELECT id,generation,started_at AS startedAt FROM bot_deletions WHERE files_cleaned_at IS NULL ORDER BY started_at,id",
+      )
+      .all() as { id: string; generation: string; startedAt: number }[];
+  }
+
+  recordPendingDeletion(id: string, generation: string, startedAt = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO bot_deletions(id,generation,started_at,files_cleaned_at) VALUES(?,?,?,NULL)
+         ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,started_at=excluded.started_at,files_cleaned_at=NULL`,
+      )
+      .run(id, generation, startedAt);
+  }
+
+  clearPendingDeletion(id: string): void {
+    this.db.prepare("DELETE FROM bot_deletions WHERE id=?").run(id);
+  }
+
   setBotHarness(
     id: string,
     harness: HarnessKind,

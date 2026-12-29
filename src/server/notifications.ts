@@ -529,7 +529,13 @@ export class BackgroundWorker {
           },
           channel: this.apns,
           dead: isDeadApnsToken,
-          drop: () => this.store.devices.removeNativeDevice(item.user_id, device.deviceId),
+          drop: () =>
+            this.store.devices.removeNativeDeviceToken(
+              item.user_id,
+              device.deviceId,
+              device.token,
+              device.environment,
+            ),
           describe: (error) => {
             const apns = error instanceof ApnsError ? error : undefined;
             return `APNs ${apns?.apnsStatus ?? "error"}: ${apns?.reason ?? (error instanceof Error ? error.message : String(error))}`;
@@ -568,8 +574,12 @@ export class BackgroundWorker {
         }
         try {
           await target.deliver();
+          const shownTag =
+            target.endpoint.startsWith("apns:") && typeof display.tag === "string"
+              ? display.tag
+              : undefined;
           for (const row of item.items)
-            this.store.notifications.markDelivered(row.id, target.endpoint);
+            this.store.notifications.markDelivered(row.id, target.endpoint, shownTag);
           target.channel.success();
           return "sent";
         } catch (error) {
@@ -699,7 +709,7 @@ export class BackgroundWorker {
         try {
           // Newest first, so the ones most likely still on screen fit.
           // The read lowered the person's badge on every device, including this closed one.
-          await this.sendClear(device, entry.tags.reverse(), badge);
+          await this.sendClear(device, [...new Set([...entry.tags].reverse())], badge);
           this.clears.success();
         } catch (error) {
           this.clears.failure(error);

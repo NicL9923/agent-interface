@@ -3,6 +3,7 @@ import { request } from "../client-api";
 import { buildBrainDumpPrompt, MAX_BRAIN_DUMP_TEXT } from "../shared/brain-dump";
 import type { Bot } from "../shared/types";
 import { brainDumpKey } from "../app/storage";
+import { imeKey } from "../app/ime";
 import { useCloseRequest, type SheetClose } from "../app/close-request";
 import { createDictation, useVoiceSlot, useDictationSession, type Dictation } from "./dictation";
 import { VoiceControls, DictationBanner } from "./VoiceControls";
@@ -12,7 +13,7 @@ import { Dialog } from "./ui/dialog";
 import { FormMessage } from "./ui/form-message";
 import { Textarea } from "./ui/textarea";
 
-type Capture = { text: string; requestId?: string; checking?: boolean };
+type Capture = { text: string; requestId?: string; checking?: boolean; interrupted?: boolean };
 
 function readCapture(key: string): Capture {
   try {
@@ -45,7 +46,7 @@ export function BrainDumpDialog({
   const fieldId = useId();
   const key = brainDumpKey(userId, main.id);
   const [capture, setCapture] = useState(() => readCapture(key));
-  const { text, checking } = capture;
+  const { text, checking, interrupted } = capture;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [voice] = useState(createDictation);
@@ -82,9 +83,9 @@ export function BrainDumpDialog({
     setBusy(true);
     setError("");
     try {
-      const requestId = capture.requestId ?? crypto.randomUUID();
+      const requestId = !interrupted && capture.requestId ? capture.requestId : crypto.randomUUID();
       // Preserve the ID even when the network loses a successful response.
-      setCapture({ ...capture, requestId });
+      setCapture({ text, requestId, checking });
       const receipt = checking
         ? await request("GET /submissions/:id", { params: { id: requestId } })
         : await request("POST /bots/:id/messages", {
@@ -97,10 +98,21 @@ export function BrainDumpDialog({
         receipt.turn === "none"
       ) {
         const rejected = receipt.requestId === requestId && receipt.status === "rejected";
-        setCapture(rejected ? { text } : { text, requestId, checking: true });
+        const wasInterrupted = receipt.requestId === requestId && receipt.status === "interrupted";
+        setCapture(
+          rejected
+            ? { text }
+            : wasInterrupted
+              ? { text, interrupted: true }
+              : { text, requestId, checking: true },
+        );
         setError(
           receipt.message ??
-            (rejected ? "The assistant declined this request." : "Could not confirm delivery."),
+            (rejected
+              ? "The assistant declined this request."
+              : wasInterrupted
+                ? "This request was interrupted before finishing. Review the chat for partial work before sending again."
+                : "Could not confirm delivery."),
         );
         setBusy(false);
         return;
@@ -159,6 +171,7 @@ export function BrainDumpDialog({
           placeholder="Reply to Sarah about Thursday, schedule the vet checkup, compare solar quotes…"
           onChange={(event) => setCapture({ text: event.target.value })}
           onKeyDown={(event) => {
+            if (imeKey(event.nativeEvent)) return;
             if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
               event.preventDefault();
               void submit();
@@ -169,6 +182,12 @@ export function BrainDumpDialog({
           <p role="status">
             Delivery is uncertain. Check the chat before editing. Changing the notes starts a new
             request.
+          </p>
+        )}
+        {interrupted && (
+          <p role="status">
+            This request was interrupted before finishing. Some work may already be in chat. Review
+            the chat before starting a new request.
           </p>
         )}
         {error && <FormMessage tone="error">{error}</FormMessage>}
@@ -190,6 +209,11 @@ export function BrainDumpDialog({
             />
           ))}
         <div className="brain-dump-actions flex flex-wrap justify-end gap-2">
+          {(checking || interrupted) && (
+            <Button type="button" disabled={blocked} onClick={() => onSubmitted(main.id)}>
+              Review in chat
+            </Button>
+          )}
           <Button
             type="submit"
             className="primary"
@@ -200,9 +224,13 @@ export function BrainDumpDialog({
               ? busy
                 ? "Checking…"
                 : "Check delivery"
-              : busy
-                ? "Sending…"
-                : `Triage with ${main.name}`}
+              : interrupted
+                ? busy
+                  ? "Sending…"
+                  : "Send as new request"
+                : busy
+                  ? "Sending…"
+                  : `Triage with ${main.name}`}
           </Button>
         </div>
       </form>

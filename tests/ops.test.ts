@@ -355,9 +355,11 @@ describe("health", () => {
     utimesSync(join(daily, completed), old, old);
     expect(await backup()).toEqual({ status: "warn", detail: "Newest daily backup is 37 h old" });
     expect((await app.inject("/api/health/ready")).statusCode).toBe(200);
-    // An uncompressed copy written by the previous release's tool still counts.
+    // An empty file never counts; a nonempty uncompressed copy from the previous release still does.
     const legacy = leftover.replace(".partial", "");
     writeFileSync(join(backups, legacy), "");
+    expect((await backup()).status).toBe("warn");
+    writeFileSync(join(backups, legacy), "x");
     expect((await backup()).status).toBe("ok");
     utimesSync(join(backups, legacy), old, old);
     tool();

@@ -70,9 +70,14 @@ export class WidgetRefresh {
         await this.send(device);
         this.push.success();
       } catch (error) {
-        // Apple says the token is gone: forget the device, as alert delivery does.
+        // Apple says the token is gone: forget only this token, leaving a replacement untouched.
         if (isDeadApnsToken(error)) {
-          this.store.devices.removeNativeDevice(device.userId, device.deviceId);
+          this.store.devices.removeNativeDeviceToken(
+            device.userId,
+            device.deviceId,
+            device.token,
+            device.environment,
+          );
           continue;
         }
         // Not delivered: the change is still due once the window ends.
