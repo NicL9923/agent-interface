@@ -877,11 +877,13 @@ it("batches widget actions beyond six chats and omits private turns and approval
     title: "Send?",
     summary: "Detail stays out of the widget.",
   };
-  store.confirmations.createPending({
-    ...approval,
-    botId: "b0",
-    origin: { ...originOfTurn, privateTo: ["local-two"] },
-  });
+  for (let index = 0; index < 201; index++)
+    store.confirmations.createPending({
+      ...approval,
+      now: index + 1,
+      botId: "b0",
+      origin: { ...originOfTurn, privateTo: ["local-two"] },
+    });
   const request = store.confirmations.createPending({ ...approval, botId: "b7" });
   for (const url of ["/api/bootstrap?roster=lean&activity=1", "/api/confirmations?activity=1"]) {
     const res = await app.inject({ url, headers });

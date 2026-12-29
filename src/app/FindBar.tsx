@@ -40,9 +40,14 @@ export function FindBar({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [localResult, setLocal] = useState<{ needle: string; matches: FindMatch[] }>({
+  const [localResult, setLocal] = useState<{
+    needle: string;
+    matches: FindMatch[];
+    loadedIds: Set<string>;
+  }>({
     needle: "",
     matches: [],
+    loadedIds: new Set(),
   });
   const [remote, setRemote] = useState<{
     query: string;
@@ -53,7 +58,7 @@ export function FindBar({
     failed?: boolean;
   } | null>(null);
   const [selected, setSelected] = useState<FindMatch | null>(null);
-  const needle = query.trim().toLocaleLowerCase();
+  const needle = query.trim();
   useEffect(() => {
     input.current?.focus();
     input.current?.select();
@@ -64,6 +69,14 @@ export function FindBar({
     timer?: ReturnType<typeof setTimeout>;
   }>({ query: "", scroll: null });
   useEffect(() => () => clearTimeout(scanState.current.timer), []);
+  const runScan = useStableCallback(() => {
+    // Retire history hits only when the same scan can replace them with loaded occurrences.
+    setLocal({
+      needle,
+      matches: scroll.current ? localMatches(shownMessages(scroll.current), needle) : [],
+      loadedIds: new Set(conversation?.messages.map((message) => message.id)),
+    });
+  });
   // Loaded matches follow what is on screen, including replies still arriving. A new query scans
   // at once; streamed conversation updates with the same query coalesce into a trailing scan.
   useEffect(() => {
@@ -71,12 +84,6 @@ export function FindBar({
       scanState.current.query === query && scanState.current.scroll === scroll.current;
     scanState.current.query = query;
     scanState.current.scroll = scroll.current;
-    const runScan = () => {
-      setLocal({
-        needle,
-        matches: scroll.current ? localMatches(shownMessages(scroll.current), query) : [],
-      });
-    };
     if (sameSearch) {
       if (!needle || scanState.current.timer !== undefined) return;
       scanState.current.timer = setTimeout(() => {
@@ -94,7 +101,7 @@ export function FindBar({
     return () => {
       controller.abort();
     };
-  }, [query, needle, conversation, scroll]);
+  }, [query, needle, conversation, scroll, runScan]);
   // Only the latest query's response counts; an older one that lands late is dropped.
   const latest = useRef(0);
   const fetchPage = useStableCallback(
@@ -145,12 +152,12 @@ export function FindBar({
   );
   const matches = useMemo(
     () =>
-      mergeFindMatches(local, remote?.query === query.trim() ? remote.hits : [], {
+      mergeFindMatches(local, remote?.query === needle ? remote.hits : [], {
         botId,
         sessionId: conversation?.sessionId,
-        loadedIds: new Set(conversation?.messages.map((message) => message.id)),
+        loadedIds: localResult.loadedIds,
       }),
-    [local, remote, query, botId, conversation],
+    [local, remote, needle, botId, conversation?.sessionId, localResult.loadedIds],
   );
   const chosen = selected
     ? matches.findIndex(

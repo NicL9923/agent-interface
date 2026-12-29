@@ -102,6 +102,22 @@ const reminder = {
   enabled: true,
 };
 
+it("rejects a stale rename that would rearm a one-time reminder after Run now", async () => {
+  const { service, store } = setup();
+  const routines = service();
+  const opened = await routines.saveRoutine(reminder);
+  await expect(routines.runNow(opened.id)).resolves.toMatchObject({ status: "completed" });
+  await expect(
+    routines.saveRoutine({ ...opened, name: "Call the clinic" }, opened.id),
+  ).rejects.toMatchObject({ statusCode: 409, code: "routine_conflict" });
+  expect(store.nativeRoutines.get(opened.id)).toMatchObject({
+    name: reminder.name,
+    enabled: false,
+    nextRunAt: null,
+  });
+  expect(store.nativeRoutines.claimDue(due)).toEqual({ claims: [], missed: [] });
+});
+
 describe("routines due while the server was down", () => {
   it("runs a one-time routine that came due within 15 minutes of startup", async () => {
     const { service } = setup();

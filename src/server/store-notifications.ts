@@ -437,12 +437,14 @@ export class NotificationRepository {
   newestNotification() {
     return Number(this.db.prepare("SELECT coalesce(max(rowid),0) AS id FROM outbox").get()!.id);
   }
-  urgentSince(userId: string, sequence: number) {
+  urgentSince(userId: string, sequence: number, limit: number) {
     return this.db
       .prepare(`SELECT rowid AS sequence,* FROM outbox
       WHERE rowid>? AND user_id=? AND state='pending' AND next_attempt<=?
-        AND json_extract(payload,'$.kind') IN ('reminder','security') ORDER BY rowid LIMIT 8`)
-      .all(sequence, userId, Date.now()) as unknown as ReturnType<NotificationRepository["outbox"]>;
+        AND json_extract(payload,'$.kind') IN ('reminder','security') ORDER BY rowid LIMIT ?`)
+      .all(sequence, userId, Date.now(), limit) as unknown as ReturnType<
+      NotificationRepository["outbox"]
+    >;
   }
   deliveryGroups(now = Date.now()) {
     const ready = this.outbox();
@@ -457,15 +459,18 @@ export class NotificationRepository {
           .all(readyIdsJson) as { outbox_id: string }[]
       ).map((row) => row.outbox_id),
     );
-    const deliveredIds = new Set(
+    // A frozen digest retries as one send. A row with its own receipts or retry deadlines
+    // must keep them, even if the user turned batching on while that row was backing off.
+    const attemptedIds = new Set(
       (
         this.db
-          .prepare(
-            "SELECT DISTINCT outbox_id FROM delivered WHERE outbox_id IN (SELECT value FROM json_each(?))",
-          )
+          .prepare(`SELECT ready.value AS outbox_id FROM json_each(?) AS ready
+            WHERE EXISTS (SELECT 1 FROM delivered WHERE outbox_id=ready.value)
+               OR EXISTS (SELECT 1 FROM notification_retries WHERE outbox_id=ready.value)`)
           .all(readyIdsJson) as { outbox_id: string }[]
       ).map((row) => row.outbox_id),
     );
+    for (const row of ready) if (row.attempts > 0) attemptedIds.add(row.id);
     const groups: { id: string; user_id: string; payload: string; items: typeof ready }[] = [];
     const seen = new Set<string>();
     for (const item of ready) {
@@ -501,7 +506,7 @@ export class NotificationRepository {
       if (
         !minutes ||
         !payload.kind ||
-        deliveredIds.has(item.id) ||
+        attemptedIds.has(item.id) ||
         payload.kind === "approval" ||
         payload.kind === "failed" ||
         payload.kind === "security" ||
@@ -517,7 +522,7 @@ export class NotificationRepository {
           row.user_id === item.user_id &&
           !seen.has(row.id) &&
           !batchedIds.has(row.id) &&
-          !deliveredIds.has(row.id) &&
+          !attemptedIds.has(row.id) &&
           ["completed", "activity", "interrupted"].includes(JSON.parse(row.payload).kind),
       );
       const batchId = randomUUID();

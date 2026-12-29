@@ -12,6 +12,7 @@ import { chatStream, LIVE_POLL_MS, streamUp } from "./stream-health";
 import type { RefObject } from "react";
 import type { FileRef, SavedDraft } from "../shared/types";
 import { routeUrl, type ApiResponse } from "../shared/api";
+import { MAX_ATTACHMENTS } from "../shared/uploads";
 import {
   ApiError,
   connectionLost,
@@ -601,6 +602,9 @@ export function useDraft({
   }, [botId, userId, setDraft]);
 
   const [uploads, setUploads] = useState<LocalUpload[]>([]);
+  // A cached draft may render before IndexedDB tells us which chats have interrupted files.
+  const [recoveredFor, setRecoveredFor] = useState<string>();
+  const recovering = !!userId && recoveredFor !== userId;
   useEffect(() => {
     if (!userId) return;
     const epoch = identityEpoch.current;
@@ -616,6 +620,9 @@ export function useDraft({
       .catch(() => {
         if (!stopped && epoch === identityEpoch.current)
           setErrorRef.current("Couldn't read pending uploads on this device.");
+      })
+      .finally(() => {
+        if (!stopped && epoch === identityEpoch.current) setRecoveredFor(userId);
       });
     return () => {
       stopped = true;
@@ -676,17 +683,20 @@ export function useDraft({
       return open.botId === item.botId && open.userId === item.userId;
     };
 
+    // Another device can use the last slot while a file is interrupted or in flight.
+    // A completed transfer may already be attached if the browser closed during cleanup.
+    const withAttachment = (draft: Draft): Draft => {
+      if (draft.attachments.some((existing) => existing.id === fileRef.id)) return draft;
+      if (draft.attachments.length >= MAX_ATTACHMENTS)
+        throw new Error("This draft is full. Remove an attachment before retrying.");
+      return { ...draft, attachments: [...draft.attachments, fileRef], dirty: true };
+    };
+
     const attachVisible = () => {
       if (!live() || !shown() || !readyRef.current) return false;
       setDraft((previous) =>
         previous.botId === item.botId && previous.userId === item.userId
-          ? {
-              ...previous,
-              attachments: previous.attachments.some((existing) => existing.id === fileRef.id)
-                ? previous.attachments
-                : [...previous.attachments, fileRef],
-              dirty: true,
-            }
+          ? withAttachment(previous)
           : previous,
       );
       return true;
@@ -748,13 +758,7 @@ export function useDraft({
             baseHash: contentHash(loaded),
           };
         }
-        const target = {
-          ...saved,
-          attachments: saved.attachments.some((existing) => existing.id === fileRef.id)
-            ? saved.attachments
-            : [...saved.attachments, fileRef],
-          dirty: true,
-        };
+        const target = withAttachment(saved);
         if (!live()) return;
         if (!saveDraftLocal(key, target)) setErrorRef.current(DRAFT_STORAGE_WARNING);
         void saveDraft({
@@ -1037,7 +1041,7 @@ export function useDraft({
   );
 
   // A failed file still blocks sending, so a message never goes out quietly missing it.
-  const uploading = uploads.some((item) => item.botId === botId && item.userId === userId);
+  const hasPendingUploads = recovering || uploads.some((item) => item.userId === userId);
   // One array per change, so the composer is not handed a new list every render.
   const shownUploads = useMemo(
     () => uploads.filter((item) => item.botId === botId && item.userId === userId),
@@ -1059,7 +1063,8 @@ export function useDraft({
     refusals: shownRefusals,
     dismissRefusals,
     previews: shownPreviews,
-    uploading,
+    uploading: recovering || shownUploads.length > 0,
+    hasPendingUploads,
     upload,
     retryUpload,
     cancelUpload,

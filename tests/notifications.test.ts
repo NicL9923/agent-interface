@@ -278,6 +278,7 @@ it("keeps each job nonoverlapping across repeated ticks while other jobs are sta
     expect(send).toHaveBeenCalledTimes(1);
     expect(liveTick).toHaveBeenCalledTimes(1);
     expect(discoverEvents).not.toHaveBeenCalled();
+    expect(worker.discoveryEnabled).toBe(true);
     receipt.resolve();
     await vi.waitFor(() => expect(discoverEvents).toHaveBeenCalledTimes(1));
     // The pass also read the default runtime's capabilities for discovery; no later pass reads any.
@@ -541,6 +542,82 @@ it("gives up after 12 attempts and keeps the last delivery error", async () => {
   expect(worker.loop.consecutiveFailures).toBe(0);
   store.close();
 });
+it.each([
+  { failure: "unavailable", freshAttempts: 1 },
+  { failure: "timed out", freshAttempts: 0 },
+])(
+  "keeps a fresh digest's retry budget when an older send is $failure",
+  async ({ failure, freshAttempts }) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 9, 1) });
+    const store = storeWithUsers();
+    const down = "https://push.example.test/down";
+    const healthy = "https://push.example.test/healthy";
+    const keys = { p256dh: "key", auth: "auth" };
+    store.notifications.subscribe("one", { endpoint: down, keys });
+    const enqueue = (id: string) => {
+      store.notifications.queueNotification(id, "one", {
+        title: "Sage",
+        body: id,
+        url: "/?bot=shared",
+        tag: id,
+        kind: "completed",
+        botId: "shared",
+        queuedAt: Date.now(),
+      });
+      return store.notifications.outbox().find((row) => JSON.parse(row.payload).tag === id)!.id;
+    };
+    let recovered = false;
+    const calls: { endpoint: string; body: string }[] = [];
+    const worker = new BackgroundWorker(
+      store,
+      offline,
+      household(),
+      async ({ endpoint }, payload) => {
+        calls.push({ endpoint, body: JSON.parse(payload).body });
+        if (!recovered && endpoint === down) throw new Error(failure);
+      },
+    );
+    try {
+      const old = enqueue("old");
+      for (let attempt = 1; attempt <= 11; attempt++) {
+        await worker.tick();
+        vi.setSystemTime(Date.now() + 1000 * 2 ** attempt);
+      }
+      expect(store.notifications.endpointRetry(old, down)?.attempts).toBe(11);
+      store.personalState.savePreferences("one", {
+        ...store.personalState.preferences("one"),
+        notifications: { timezone: "UTC", batchMinutes: 5 },
+      });
+      const fresh = [enqueue("fresh"), enqueue("newer")];
+      store.notifications.subscribe("one", { endpoint: healthy, keys });
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      await worker.tick();
+      expect(outboxRow(store, old)).toMatchObject({ state: "failed", attempts: 12 });
+      for (const id of fresh) {
+        expect(outboxRow(store, id)).toMatchObject({ state: "pending", attempts: freshAttempts });
+        expect(store.notifications.endpointRetry(id, down)?.attempts ?? 0).toBe(freshAttempts);
+        expect(store.notifications.delivered(id, healthy)).toBe(true);
+      }
+      expect(calls.filter(({ endpoint }) => endpoint === healthy)).toEqual([
+        { endpoint: healthy, body: "old" },
+        { endpoint: healthy, body: "fresh · newer" },
+      ]);
+      recovered = true;
+      calls.length = 0;
+      vi.setSystemTime(Date.now() + 1999);
+      await worker.tick();
+      expect(calls).toEqual([]);
+      vi.setSystemTime(Date.now() + 1);
+      await worker.tick();
+      expect(calls).toEqual([{ endpoint: down, body: "fresh · newer" }]);
+      for (const id of fresh) expect(outboxRow(store, id)?.state).toBe("delivered");
+    } finally {
+      await worker.stop();
+      store.close();
+      vi.useRealTimers();
+    }
+  },
+);
 it("expires day-old pending notifications even when partly delivered or never deliverable", async () => {
   const store = storeWithUsers();
   const old = Date.now() - day - 3600000;
@@ -1231,28 +1308,36 @@ it("isolates a failed capability check and backs off without holding later recei
   }
 });
 
-it("lets a reminder arriving during a backlog overtake ordinary work", async () => {
+it("lets newly due reminders overtake a backlog while giving ordinary work a turn after four", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 9, 1) });
   const store = storeWithUsers();
   store.notifications.subscribe("one", {
     endpoint: "https://push.example.test/healthy",
     keys: { p256dh: "key", auth: "auth" },
   });
-  for (const id of ["first", "second", "third"]) queue(store, id, Date.now());
+  for (const id of ["first", "second", "third"])
+    store.notifications.queueNotification(id, "one", { title: id, body: "", url: "/", tag: id });
+  const dueAt = Date.now() + 1000;
+  const reminders = Array.from({ length: 5 }, (_, index) =>
+    store.reminders.create({
+      recipientId: "one",
+      creatorId: "one",
+      text: `Reminder ${index}`,
+      at: new Date(dueAt).toISOString(),
+    }),
+  );
   const calls: string[] = [];
   const worker = new BackgroundWorker(store, offline, household(), async (_sub, payload) => {
     calls.push(JSON.parse(payload).tag);
-    if (calls.length === 1) {
-      queue(store, "due", Date.now());
-      store.db.exec(
-        "UPDATE outbox SET payload=json_set(payload,'$.kind','reminder') WHERE id='due'",
-      );
-    }
+    if (calls.length === 1) vi.setSystemTime(dueAt);
   });
   try {
     await worker.tick();
-    expect(calls).toEqual(["first", "due", "second", "third"]);
+    const tags = reminders.map(({ id }) => `reminder:${id}`);
+    expect(calls).toEqual(["first", ...tags.slice(0, 4), "second", tags[4], "third"]);
   } finally {
     await worker.stop();
     store.close();
+    vi.useRealTimers();
   }
 });

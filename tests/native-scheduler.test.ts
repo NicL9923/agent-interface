@@ -222,6 +222,29 @@ describe("durable native scheduler", () => {
     expect(repository.get("a")?.nextRunAt).toBe(start + 4000);
   });
 
+  it("rotates assistants across single-slot polls and keeps deferred jobs eligible past grace", () => {
+    const dueAt = start + 1000;
+    for (const id of ["a1", "a2", "a3", "z1"]) {
+      create(id, {
+        botId: id.startsWith("a") ? "alpha" : "zulu",
+        kind: "once",
+        scheduleExpr: new Date(dueAt).toISOString(),
+      });
+    }
+    const order: string[] = [];
+    for (const at of [dueAt, dueAt + 1000, dueAt + 2000, dueAt + 3000]) {
+      const restarted = new NativeRoutineRepository(database);
+      const { claims, missed } = restarted.claimDue(at, 0, undefined, undefined, 1);
+      expect(missed).toEqual([]);
+      expect(claims).toMatchObject([{ dueAt, run: { trigger: "scheduled" } }]);
+      if (at > dueAt) expect(claims[0]!.deferred).toBe(true);
+      const { run } = claims[0]!;
+      order.push(run.routineId);
+      restarted.recordCompletion(run.id, at, "done", false);
+    }
+    expect(order).toEqual(["a1", "z1", "a2", "a3"]);
+  });
+
   it("distinguishes genuine misses, catch-up and quiet occurrences while at capacity", async () => {
     const once = (offset: number) => ({
       kind: "once" as const,
@@ -410,8 +433,12 @@ describe("durable native scheduler", () => {
     ]);
     expect(executeRun).toHaveBeenCalledTimes(1);
     expect(repository.listRuns(catchup.id)).toMatchObject([{ trigger: "catchup", startedAt: now }]);
-    expect(repository.get(skip.id)?.nextRunAt).toBe(start + 4000);
-    expect(repository.get(catchup.id)?.nextRunAt).toBe(start + 4000);
+    for (const routine of [skip, catchup]) {
+      expect(repository.get(routine.id)).toMatchObject({
+        revision: routine.revision,
+        nextRunAt: start + 4000,
+      });
+    }
 
     now = start + 4050;
     await scheduler.tick(100);
@@ -612,14 +639,20 @@ describe("durable native scheduler", () => {
   it("disables scheduled once and try-once jobs as part of the claim", () => {
     const once = create("once", { kind: "once", scheduleExpr: "2026-11-23T06:00:01-06:00" });
     const tryOnce = create("try", { tryOnce: true });
-    expect(repository.claimDue(start + 1000).claims.map(({ routine }) => routine)).toMatchObject([
-      { id: once.id, enabled: false, nextRunAt: null, lastStatus: "running" },
-      { id: tryOnce.id, enabled: false, nextRunAt: null, lastStatus: "running" },
-    ]);
+    expect(repository.claimDue(start + 1000).claims.map(({ routine }) => routine)).toMatchObject(
+      [once, tryOnce].map(({ id, revision }) => ({
+        id,
+        revision: revision + 1,
+        enabled: false,
+        nextRunAt: null,
+        lastStatus: "running",
+      })),
+    );
     for (const routine of [once, tryOnce]) {
       const [run] = repository.listRuns(routine.id);
       repository.recordCompletion(run.id, start + 1100, "done", false);
       expect(repository.get(routine.id)).toMatchObject({
+        revision: routine.revision + 1,
         enabled: false,
         nextRunAt: null,
         lastStatus: "completed",

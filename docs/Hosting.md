@@ -123,6 +123,7 @@ Core `shared/app.env` settings:
 | `APP_ORIGIN`, `APP_DATABASE`    | Public HTTPS origin and SQLite database path.                                    |
 | `GOOGLE_CLIENT_ID`              | Google web client ID, paired with `HOUSEHOLD_EMAILS` allowlist.                  |
 | `WILDBOTS_WORKSPACE_ROOT`       | Optional absolute workspace root (defaults to `harness/` beside `APP_DATABASE`). |
+| `WILDBOTS_MAX_SCHEDULED_RUNS`   | Concurrent scheduled runs (default 2). Manual runs are independent.              |
 | `WILDBOTS_VAULT_KEY`            | Stable random key for the SQLite mini-vault. Retain it for database restores.    |
 | `OPENAI_API_KEY`, `XAI_API_KEY` | Direct voice and Live Talk (OpenAI or Grok), and image generation where wired.   |
 | `APP_BACKUP_DIR`                | Directory written by the backup timer so readiness checks the newest backup.     |
@@ -319,7 +320,6 @@ Warning-only checks (never fail readiness):
 
 - `scheduler`, `discovery`: no successful poll in two minutes when enabled.
 - `receipts`: a message has waited ten minutes for confirmation of admission.
-
 - `apns`, `webPush`: that channel's latest delivery failure is newer than its latest success and
   <24 h old.
 - `backup`: newest daily backup in `APP_BACKUP_DIR` is >36 h old or absent (`unconfigured` if

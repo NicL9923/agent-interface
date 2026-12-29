@@ -32,14 +32,12 @@ export function widgetActivity(
     const turn = runtime.activeTurn(bot.id);
     if (turn && !redact.mayNotRead(turn.origin)) activeRuns.set(bot.id, turn.runId);
   }
-  for (const item of redact.confirmations(
-    store.confirmations.listPendingForBots(
-      bots.map((bot) => bot.id),
-      200,
-    ),
-  )) {
-    if (pendingApprovals.has(item.botId)) continue;
-    pendingApprovals.set(item.botId, item.id);
+  const approvals = store.confirmations.firstPendingActions(
+    bots.map((bot) => bot.id),
+    redact.mayNotRead,
+  );
+  for (const [botId, item] of approvals) {
+    pendingApprovals.set(botId, item.id);
     approvalTitles.set(item.id, item.title);
   }
   return {

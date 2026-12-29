@@ -157,6 +157,7 @@ export interface SaveRoutineExtras {
 
 const ROUTINE_ROOMS_PREFIX = "routine_rooms:";
 const ROUTINE_META_PREFIX = "native_routine_meta:";
+const LAST_SCHEDULED_BOT = "native_routine_last_scheduled_bot";
 
 export type NativeTrial = { requestId: string; senderId: string; botId: string };
 export type NativeRoutineClaim = {
@@ -611,13 +612,15 @@ export class NativeRoutineRepository {
           "SELECT count(*) AS active FROM native_routine_runs WHERE status='running' AND trigger<>'manual'",
         )
         .get() as { active: number };
-      // Oldest first. For simultaneous occurrences give each assistant a turn before its second job.
+      // Oldest first. Within each round, resume after the last assistant served so a poll
+      // with only one free slot doesn't always start with the same assistant.
       const due = this.db
         .prepare(`SELECT ${routineColumns},deferred_due_at AS deferred FROM native_routines r
         WHERE enabled=1 AND next_run_at<=? AND (? OR deferred_due_at IS NOT next_run_at) AND NOT EXISTS (
           SELECT 1 FROM native_routine_runs WHERE routine_id=r.id AND status='running'
-        ) ORDER BY next_run_at,row_number() OVER (PARTITION BY next_run_at,bot_id ORDER BY id),id`)
-        .all(now, Number(active < maxScheduledRuns)) as (RoutineRow & {
+        ) ORDER BY next_run_at,row_number() OVER (PARTITION BY next_run_at,bot_id ORDER BY id),
+          bot_id <= (SELECT value FROM metadata WHERE key=?),bot_id`)
+        .all(now, Number(active < maxScheduledRuns), LAST_SCHEDULED_BOT) as (RoutineRow & {
         deferred: number | null;
       })[];
       const claims: NativeRoutineClaim[] = [];
@@ -643,8 +646,7 @@ export class NativeRoutineRepository {
         const owed = scheduled ? undefined : this.firstOwed(routine, dueAt, earliest, isQuiet);
         // With nothing owed there is nothing to catch up either.
         if (!scheduled && (routine.missedPolicy === "skip" || owed === undefined)) {
-          this.setSchedule(routine.id, next, now);
-          const settled = { ...routine, enabled: next !== null, nextRunAt: next };
+          const settled = this.setSchedule(routine, next, now);
           if (owed !== undefined) missed.push(this.miss(settled, owed, now));
           else if (isQuiet(routine, dueAt)) this.holdForQuietHours(settled, dueAt, now);
           continue;
@@ -653,12 +655,7 @@ export class NativeRoutineRepository {
         const nextRunAt = routine.tryOnce ? null : next;
         if (active + claims.length >= maxScheduledRuns) {
           if (isQuiet(routine, now)) {
-            this.setSchedule(routine.id, nextRunAt, now);
-            this.holdForQuietHours(
-              { ...routine, enabled: nextRunAt !== null, nextRunAt },
-              now,
-              now,
-            );
+            this.holdForQuietHours(this.setSchedule(routine, nextRunAt, now), now, now);
             continue;
           }
           // Keep the occurrence eligible past grace, including across a restart. A genuinely
@@ -669,17 +666,20 @@ export class NativeRoutineRepository {
               .run(routine.id);
           continue;
         }
-        this.setSchedule(routine.id, nextRunAt, now);
+        const advanced = this.setSchedule(routine, nextRunAt, now);
         claims.push({
-          ...this.claim(
-            { ...routine, enabled: nextRunAt !== null, nextRunAt },
-            scheduled ? "scheduled" : "catchup",
-            now,
-          ),
+          ...this.claim(advanced, scheduled ? "scheduled" : "catchup", now),
           dueAt: owed ?? dueAt,
           ...(deferred === dueAt && { deferred: true }),
         });
       }
+      const last = claims.at(-1);
+      if (last)
+        this.db
+          .prepare(
+            "INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+          )
+          .run(LAST_SCHEDULED_BOT, last.routine.botId);
       return { claims, missed };
     });
   }
@@ -881,12 +881,9 @@ export class NativeRoutineRepository {
       )
         throw new Conflict("This routine already has a running execution.");
       this.assertRoutineGroupDeliveryAllowed(routine);
-      if (routine.kind === "once" || routine.tryOnce) {
-        this.setSchedule(id, null, now);
-        routine.enabled = false;
-        routine.nextRunAt = null;
-      }
-      const claim = this.claim(routine, "manual", now);
+      const ready =
+        routine.kind === "once" || routine.tryOnce ? this.setSchedule(routine, null, now) : routine;
+      const claim = this.claim(ready, "manual", now);
       if (trial) {
         if (trial.botId !== routine.botId) throw new NotFound("Routine not found.");
         // The unique request ID and scheduler claim commit together, before any work starts.
@@ -901,12 +898,23 @@ export class NativeRoutineRepository {
     });
   }
 
-  private setSchedule(id: string, next: number | null, now: number): void {
-    this.db
+  private setSchedule(
+    routine: NativeRoutine,
+    nextRunAt: number | null,
+    now: number,
+  ): NativeRoutine {
+    // Consuming a one-time schedule changes the editor's enabled switch. Advancing a
+    // recurring schedule leaves the editor's settings intact.
+    const enabled = nextRunAt !== null;
+    const { revision } = this.db
       .prepare(
-        "UPDATE native_routines SET deferred_due_at=NULL,enabled=?,next_run_at=?,updated_at=? WHERE id=?",
+        `UPDATE native_routines SET revision=revision+?,deferred_due_at=NULL,enabled=?,next_run_at=?,updated_at=?
+         WHERE id=? RETURNING revision`,
       )
-      .run(Number(next !== null), next, now, id);
+      .get(Number(routine.enabled !== enabled), Number(enabled), nextRunAt, now, routine.id) as {
+      revision: number;
+    };
+    return { ...routine, revision, enabled, nextRunAt, updatedAt: now };
   }
 
   private claim(

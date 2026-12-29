@@ -11,7 +11,7 @@ export interface VoiceControlsProps {
   name?: string;
   botId: string;
   disabled?: boolean;
-  /** Transient connection loss prevents starting/submitting, but never discards an active local recording. */
+  /** Offline recordings stay on this device until the person explicitly retries. */
   connectionLost?: boolean;
   /**
    * The app's dictation, which outlives this chat's controls: a recording keeps going when the person
@@ -81,7 +81,7 @@ export function VoiceControls({
   }, [notice, store, botId]);
   const who = { name, avatar };
   const startRecording = () => {
-    if (state !== "idle" || disabled || connectionLost || elsewhere) return;
+    if (state !== "idle" || disabled || elsewhere) return;
     void store.start(botId, who);
   };
   const stopRecording = () => store.stop();
@@ -113,13 +113,15 @@ export function VoiceControls({
             key="record"
             type="button"
             aria-label="Record voice"
-            disabled={disabled || connectionLost || busy || !!recording || !!elsewhere}
+            disabled={disabled || busy || !!recording || !!elsewhere}
             title={
               !supported
                 ? "Microphone recording is unavailable in this browser. You can still type."
                 : elsewhere
                   ? `Finish dictating for ${elsewhere.name || "the other chat"} first.`
-                  : "Record up to two minutes. Review the transcript before sending."
+                  : connectionLost
+                    ? "Record offline. If on-device transcription is unavailable, retry when connected."
+                    : "Record up to two minutes. Review the transcript before sending."
             }
             onClick={startRecording}
           >

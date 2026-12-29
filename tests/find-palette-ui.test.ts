@@ -120,6 +120,101 @@ it("finds loaded messages and navigates older and newer matches with Enter", asy
 });
 
 describe("find ranges", () => {
+  it("uses the original Unicode query for the count, current highlight and scroll target", async () => {
+    vi.useFakeTimers();
+    const scroll = document.createElement("div");
+    scroll.innerHTML =
+      '<article data-message-id="a"><div class="message-text">İzmir and İzmir</div></article>';
+    document.body.append(scroll);
+    const registry = new Map<string, Set<AbstractRange>>();
+    vi.stubGlobal("CSS", { escape: CSS.escape, highlights: registry });
+    vi.stubGlobal(
+      "Highlight",
+      class extends Set<AbstractRange> {
+        constructor(...ranges: AbstractRange[]) {
+          super(ranges);
+        }
+      },
+    );
+    const mount = mountRoot();
+    const open = vi.fn();
+    await mount.render(
+      h(FindBar, {
+        botId: "one",
+        conversation: null,
+        scroll: { current: scroll },
+        openMessage: open,
+        onClose: vi.fn(),
+      }),
+    );
+    const input = mount.container.querySelector<HTMLInputElement>("input")!;
+    await typeInto(input, "İzmir");
+    expect(mount.container.querySelector("[role=status]")?.textContent).toBe("2 of 2");
+    expect([...registry.get("find-match")!].map((range) => range.startOffset)).toEqual([0, 10]);
+    expect([...registry.get("find-current")!][0].startOffset).toBe(10);
+    expect(open).toHaveBeenLastCalledWith("a", false, "İzmir", 1);
+    await key(input, "Enter");
+    expect([...registry.get("find-current")!][0].startOffset).toBe(0);
+  });
+
+  it("keeps a selected history match through page arrival and the delayed transcript scan", async () => {
+    vi.useFakeTimers();
+    const scroll = document.createElement("div");
+    document.body.append(scroll);
+    const older = { id: "old", role: "assistant", text: "Barn then barn" } as const;
+    const newer = { id: "new", role: "assistant", text: "Barn today" } as const;
+    vi.mocked(request)
+      .mockReset()
+      .mockResolvedValueOnce({
+        hits: [{ botId: "one", sessionId: "session", messageId: older.id, text: older.text }],
+      } as never);
+    const mount = mountRoot();
+    const open = vi.fn();
+    const renderPage = (messages: SavedConversation["messages"]) => {
+      scroll.innerHTML = messages
+        .map(
+          (message) =>
+            `<article data-message-id="${message.id}"><div class="message-text">${message.text}</div></article>`,
+        )
+        .join("");
+      return mount.render(
+        h(FindBar, {
+          botId: "one",
+          scroll: { current: scroll },
+          openMessage: open,
+          onClose: vi.fn(),
+          conversation: {
+            botId: "one",
+            sessionId: "session",
+            messages,
+            files: [],
+            activity: { state: "idle" },
+            draft: null,
+            readPosition: null,
+          },
+        }),
+      );
+    };
+    const status = () => mount.container.querySelector("[role=status]")?.textContent;
+    await renderPage([newer]);
+    const input = mount.container.querySelector<HTMLInputElement>("input")!;
+    await typeInto(input, "barn");
+    await advance(350);
+    expect(status()).toBe("2 of 2");
+    await key(input, "Enter");
+    expect(open).toHaveBeenLastCalledWith("old", true, "barn", undefined);
+    open.mockClear();
+    await renderPage([newer]);
+    await renderPage([older, newer]);
+    expect(status()).toBe("1 of 2");
+    await advance(260);
+    expect(status()).toBe("1 of 3");
+    expect(open.mock.calls).toEqual([["old", false, "barn", 0]]);
+    await key(input, "Enter", { shiftKey: true });
+    expect(status()).toBe("2 of 3");
+    expect(open).toHaveBeenLastCalledWith("old", false, "barn", 1);
+  });
+
   it("finds case-insensitive, non-overlapping ranges within readable text nodes", () => {
     const container = document.createElement("div");
     container.innerHTML = `<article data-message-id="one"><div class="message-text">BanAna BANANA <b>banana</b></div><div>banana outside</div></article>

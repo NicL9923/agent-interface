@@ -2096,6 +2096,132 @@ describe("conversation state", () => {
       });
     const chips = () => [...container.querySelectorAll<HTMLElement>(".attachment")];
 
+    // jsdom has no IndexedDB. Hold the read until the draft has rendered and track
+    // whether a retry deletes the browser's only recovery copy.
+    function delayedUpload(botId: string) {
+      const removed = vi.fn(() => ({ result: undefined }));
+      let complete!: () => void;
+      const entry = {
+        id: "waiting",
+        userId: "one",
+        botId,
+        file: image("map.png"),
+        prepared: true,
+        order: 1,
+      };
+      vi.stubGlobal("indexedDB", {
+        open(name: string) {
+          if (name !== "wildbots-uploads-one") throw new Error("Storage unavailable");
+          const request = {
+            onsuccess: () => {},
+            result: {
+              close() {},
+              transaction() {
+                let reading = false;
+                const tx = {
+                  oncomplete: () => {},
+                  objectStore: () => ({
+                    getAll: () => {
+                      reading = true;
+                      complete = () => tx.oncomplete();
+                      return { result: [entry] };
+                    },
+                    put: () => ({ result: entry.id }),
+                    delete: removed,
+                  }),
+                };
+                void Promise.resolve().then(() => {
+                  if (reading) return;
+                  tx.oncomplete();
+                });
+                return tx;
+              },
+            },
+          };
+          void Promise.resolve().then(() => request.onsuccess());
+          return request;
+        },
+      });
+      return { restore: () => act(async () => complete()), removed };
+    }
+
+    it("waits for attachment recovery before sending an already loaded draft", async () => {
+      const queue = delayedUpload("shared");
+      await render();
+      expect(container.querySelector("textarea")!.value).toBe(savedDraft.text);
+      expect(sendButton().disabled).toBe(true);
+      await act(async () => sendButton().click());
+      expect(write).not.toHaveBeenCalledWith("/bots/shared/messages", expect.anything());
+      await queue.restore();
+      expect(sendButton().disabled).toBe(true);
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label="Remove map.png"]')!.click(),
+      );
+      expect(sendButton().disabled).toBe(false);
+    });
+
+    it("keeps a restored upload when a full draft arrives and attaches it after a slot opens", async () => {
+      const queue = delayedUpload("shared");
+      const original = vi.mocked(api).getMockImplementation()!;
+      const attachments = Array.from({ length: 10 }, (_, i) => ({
+        id: "f" + i,
+        name: i + ".txt",
+        mime: "text/plain",
+      }));
+      vi.mocked(api).mockImplementation((path, init) =>
+        path === "/bots/shared/draft"
+          ? (Promise.resolve({ ...savedDraft, attachments }) as never)
+          : original(path, init),
+      );
+      await render();
+      await queue.restore();
+      const retry = () =>
+        act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[aria-label="Retry uploading map.png"]')!
+            .click(),
+        );
+      await retry();
+      await act(async () => uploads[0]!.finish({ id: "map", name: "map.png", mime: "image/png" }));
+      expect(container.querySelector(".attachment-error")?.textContent).toContain(
+        "Remove an attachment",
+      );
+      expect(queue.removed).not.toHaveBeenCalled();
+      expect(sendButton().disabled).toBe(true);
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[aria-label="Remove 0.txt"]')!.click(),
+      );
+      await retry();
+      expect(uploads).toHaveLength(1);
+      expect(chips()).toHaveLength(10);
+      expect(queue.removed).toHaveBeenCalledWith("waiting");
+      expect(sendButton().disabled).toBe(false);
+    });
+
+    it("warns at sign-out about an interrupted upload in another assistant", async () => {
+      const queue = delayedUpload("other");
+      const original = vi.mocked(api).getMockImplementation()!;
+      vi.mocked(api).mockImplementation((path, init) =>
+        path === "/usage/accounts"
+          ? (Promise.resolve({ accounts: [], unavailableBots: [] }) as never)
+          : path === "/mac/devices"
+            ? (Promise.resolve({ available: false, reason: "", devices: [] }) as never)
+            : original(path, init),
+      );
+      await render();
+      await queue.restore();
+      expect(chips()).toHaveLength(0);
+      expect(sendButton().disabled).toBe(false);
+      await act(async () => container.querySelector<HTMLButtonElement>(".home-account")!.click());
+      await act(async () =>
+        [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+          .find((row) => row.textContent?.startsWith("Sign out"))!
+          .click(),
+      );
+      await loaded();
+      expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Unsynced");
+    });
+
     it("uploads a pasted screenshot with visible progress and keeps it in the saved draft", async () => {
       vi.mocked(write).mockImplementation((path: string, _body?: unknown, method = "POST") =>
         path === "/bots/shared/draft" && method === "PUT"

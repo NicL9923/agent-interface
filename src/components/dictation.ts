@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { api } from "../client-api.js";
+import { prepareLocalDictation, startLocalDictation } from "./local-dictation";
 import { talkLive } from "../app/talk-live.js";
 import type { Avatar as AvatarConfig } from "../shared/types";
 import { MAX_RECORDING_SECONDS, MAX_VOICE_BYTES, STOP_SPEECH } from "../shared/voice.js";
@@ -68,6 +69,8 @@ type Run = {
   botId: string;
   who: DictationSession;
   generation: number;
+  localOnly: boolean;
+  local?: ReturnType<typeof startLocalDictation>;
   recorder?: MediaRecorder;
   stream?: MediaStream;
   timer?: ReturnType<typeof setInterval>;
@@ -81,6 +84,7 @@ export function createDictation(): Dictation {
   let run: Run | null = null;
   let generation = 0;
   const hooks: DictationHooks = { deliver: () => false, connectionLost: () => false };
+  const offline = () => hooks.connectionLost() || navigator.onLine === false;
   const emit = () => {
     for (const listener of [...listeners]) listener();
   };
@@ -100,6 +104,10 @@ export function createDictation(): Dictation {
   const releaseMic = (current: Run) => {
     clearInterval(current.timer);
     current.timer = undefined;
+    // MediaRecorder may deliver its final chunk after the connection has recovered.
+    current.localOnly ||= offline();
+    if (current.discarded) current.local?.abort();
+    else current.local?.stop();
     current.stream?.getTracks().forEach((track) => track.stop());
     current.stream = undefined;
   };
@@ -121,34 +129,37 @@ export function createDictation(): Dictation {
     emit();
   };
 
-  async function transcribe(botId: string, blob: Blob, who: DictationSession) {
-    if (hooks.connectionLost()) {
-      patch(botId, {
-        recording: blob,
-        error: "Connection unavailable. Your recording is kept here for retry once reconnected.",
-        state: "idle",
-      });
-      if (run?.botId === botId) end(run);
-      return;
-    }
-    const current: Run =
-      run?.botId === botId ? run : { botId, who, generation: 0, discarded: false };
-    current.generation = ++generation;
+  async function transcribe(current: Run, blob: Blob) {
+    const { botId } = current;
     const controller = new AbortController();
     current.request = controller;
-    run = current;
-    patch(botId, { error: "", notice: "", state: "transcribing" });
-    const form = new FormData();
-    form.append("audio", blob, "recording");
+    patch(botId, { error: "", notice: "", recording: blob, state: "transcribing" });
     try {
-      const result = await api<VoiceTranscript>(
-        `/bots/${encodeURIComponent(botId)}/voice/transcribe`,
-        { method: "POST", body: form, signal: controller.signal },
-      );
+      let text: string;
+      if (current.localOnly || offline()) {
+        text = (await current.local?.result) ?? "";
+        if (generation !== current.generation) return;
+        if (!text) {
+          patch(botId, {
+            error: offline()
+              ? "Connection unavailable. Your recording is kept here. Retry when connected to send it for transcription."
+              : "On-device transcription unavailable. Your recording is kept here. Retry to send it for transcription.",
+          });
+          return;
+        }
+      } else {
+        const form = new FormData();
+        form.append("audio", blob, "recording");
+        const result = await api<VoiceTranscript>(
+          `/bots/${encodeURIComponent(botId)}/voice/transcribe`,
+          { method: "POST", body: form, signal: controller.signal },
+        );
+        text = result.text;
+      }
       if (generation !== current.generation) return;
-      if (!result.text.trim())
+      if (!text.trim())
         patch(botId, { notice: "No speech detected. Try recording again.", recording: null });
-      else if (hooks.deliver(botId, result.text))
+      else if (hooks.deliver(botId, text))
         patch(botId, { recording: null, notice: "Added to your draft. Review it before sending." });
       else
         patch(botId, {
@@ -180,7 +191,7 @@ export function createDictation(): Dictation {
       Object.assign(hooks, change);
     },
     async start(botId, who = {}) {
-      if (run || slot(botId).recording || hooks.connectionLost() || talkLive()) return;
+      if (run || slot(botId).recording || talkLive()) return;
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
         patch(botId, {
           error:
@@ -193,6 +204,8 @@ export function createDictation(): Dictation {
         who: { ...who, botId },
         generation: ++generation,
         discarded: false,
+        // Reconnecting during the permission prompt or capture cannot authorize an upload.
+        localOnly: offline(),
       };
       run = current;
       // Speech from a reply must not end up in the recording.
@@ -200,12 +213,19 @@ export function createDictation(): Dictation {
       patch(botId, { error: "", notice: "", elapsed: 0, state: "requesting" });
       const live = () => generation === current.generation;
       try {
+        const local = current.localOnly ? prepareLocalDictation() : undefined;
         const input = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (!live()) {
           input.getTracks().forEach((track) => track.stop());
           return;
         }
         current.stream = input;
+        current.localOnly ||= offline();
+        if (current.localOnly) {
+          const recognition = await (local ?? prepareLocalDictation());
+          if (!live()) return;
+          if (recognition) current.local = startLocalDictation(recognition, input.getTracks()[0]);
+        }
         const mimeType = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"].find(
           (mime) => MediaRecorder.isTypeSupported(mime),
         );
@@ -251,8 +271,7 @@ export function createDictation(): Dictation {
             end(current);
             return;
           }
-          patch(botId, { recording: blob });
-          void transcribe(botId, blob, current.who);
+          void transcribe(current, blob);
         };
         recorder.start(1000);
         patch(botId, { state: "recording" });
@@ -267,6 +286,7 @@ export function createDictation(): Dictation {
         }, 500);
       } catch (e) {
         if (!live()) return;
+        current.discarded = true;
         releaseMic(current);
         const name = e instanceof DOMException ? e.name : "";
         patch(botId, {
@@ -293,7 +313,14 @@ export function createDictation(): Dictation {
     retry(botId, who = {}) {
       const kept = slot(botId).recording;
       if (!kept || run) return;
-      void transcribe(botId, kept, { ...who, botId });
+      run = {
+        botId,
+        who: { ...who, botId },
+        generation: ++generation,
+        discarded: false,
+        localOnly: false,
+      };
+      void transcribe(run, kept);
     },
     discard(botId) {
       patch(botId, { recording: null, error: "" });

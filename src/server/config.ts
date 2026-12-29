@@ -172,6 +172,7 @@ export const CONFIG_ENV_SPECS = [
 
   // Native agent harnesses & fallback
   { key: "WILDBOTS_WORKSPACE_ROOT", section: "harness" },
+  { key: "WILDBOTS_MAX_SCHEDULED_RUNS", section: "harness" },
   { key: "WILDBOTS_FALLBACK_ENABLED", section: "harness" },
   { key: "WILDBOTS_FALLBACK_HARNESS", section: "harness" },
   { key: "WILDBOTS_FALLBACK_MODEL", section: "harness" },

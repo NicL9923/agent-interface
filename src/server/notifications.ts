@@ -318,11 +318,15 @@ export class BackgroundWorker {
       this.store.events.enqueueKnownEvents();
       // Before delivery, so a due reminder goes out in this same pass. Its failure holds up nothing else.
       let reminders: { error: unknown } | undefined;
-      try {
-        fireDueReminders(this.store);
-      } catch (error) {
-        reminders = { error };
-      }
+      const checkReminders = () => {
+        if (reminders) return;
+        try {
+          fireDueReminders(this.store);
+        } catch (error) {
+          reminders = { error };
+        }
+      };
+      checkReminders();
       const expired = this.store.notifications.expireNotifications();
       if (expired)
         this.log.info({ expired }, "Expired notifications that stayed undelivered for a day");
@@ -332,7 +336,7 @@ export class BackgroundWorker {
         if (removed.sessions || removed.notifications)
           this.log.info(removed, "Removed expired sessions and old notifications");
       }
-      await this.deliver();
+      await this.deliver(checkReminders);
       // Clearing is a courtesy; its failures never hold up delivery.
       try {
         await this.clearRead();
@@ -348,6 +352,8 @@ export class BackgroundWorker {
     }
   }
   private async reconcileRuntime() {
+    // Receipt recovery can stall before the first discovery capability check.
+    this.discoveryEnabled ??= true;
     try {
       // Each assistant's runtime says whether it can look a request up, asked once per pass.
       const asked = new Map<string, Promise<boolean>>();
@@ -423,7 +429,7 @@ export class BackgroundWorker {
       this.discovery.failure(error);
     }
   }
-  private async deliver() {
+  private async deliver(checkReminders: () => void) {
     if (!this.send && !this.sendApns) return;
     const roster = rosterOnce(this.runtime);
     const notifications = this.store.notifications;
@@ -442,22 +448,22 @@ export class BackgroundWorker {
         const kind = JSON.parse(group.payload).kind;
         (kind === "reminder" || kind === "security" ? urgent : ordinary).push(group);
       }
-      const initialUrgent = urgent.length;
-      let after = boundary,
+      let remainingUrgent = 8,
+        after = boundary,
         burst = 0,
         next = 0,
         priority = 0;
       while (next < ordinary.length || priority < urgent.length) {
-        if (
-          next > 0 &&
-          priority === urgent.length &&
-          priority - initialUrgent < 8 &&
-          notifications.newestNotification() > after
-        ) {
+        if (priority === urgent.length && remainingUrgent > 0) {
+          // A reminder can become due during a send without any change to the outbox.
+          checkReminders();
           const latest = notifications.newestNotification();
-          const added = notifications.urgentSince(groups[0].user_id, after);
-          for (const row of added) urgent.push({ ...row, items: [row] });
-          after = added.at(-1)?.sequence ?? latest;
+          if (latest > after) {
+            const added = notifications.urgentSince(groups[0].user_id, after, remainingUrgent);
+            for (const row of added) urgent.push({ ...row, items: [row] });
+            remainingUrgent -= added.length;
+            after = latest;
+          }
         }
         // Keep FIFO order within each class. An ongoing alarm burst must still let chat updates through.
         const direct = priority < urgent.length && (burst < 4 || next === ordinary.length);
@@ -641,8 +647,11 @@ export class BackgroundWorker {
           const count = attempts + 1;
           mostAttempts = Math.max(mostAttempts, count);
           const at = Date.now() + Math.min(3600000, 1000 * 2 ** count);
-          for (const row of item.items)
-            notifications.recordFailure(row.id, target.endpoint, count, at);
+          // Keep the frozen group's endpoint history in sync even across a restart.
+          this.store.transaction(() => {
+            for (const row of item.items)
+              notifications.recordFailure(row.id, target.endpoint, count, at);
+          });
           if (count < maxDeliveryAttempts) nextRetry = Math.min(nextRetry, at);
           if (isTimeoutError(error)) timedOut.set(target.endpoint, failed);
           target.channel.failure(failed);
@@ -689,7 +698,12 @@ export class BackgroundWorker {
       for (const row of item.items) {
         if (failed === undefined) this.store.notifications.finishDelivery(row.id);
         else if (Number.isFinite(nextRetry))
-          notifications.deferDelivery(row.id, mostAttempts, nextRetry, failed.slice(0, 300));
+          notifications.deferDelivery(
+            row.id,
+            Math.max(row.attempts, mostAttempts),
+            nextRetry,
+            failed.slice(0, 300),
+          );
         else if (notifications.retryDelivery(row.id, maxDeliveryAttempts, failed.slice(0, 300)))
           abandoned++;
       }

@@ -110,9 +110,10 @@ and make changes** can only read. Removed and checked items age out with history
 
 ## Drafts and search
 
-Concurrent edits pause sending and sync until you compare drafts and choose one. Search
-includes filenames and routine previews, warns of incomplete results and pages from the
-oldest match.
+Draft offline, then compare conflicting edits before sending. Interrupted attachments wait
+for you to retry. **First unread** and **Resume reading** return to earlier messages.
+**Find** steps through individual matches, including collapsed code. Search covers retained
+messages, filenames and routine results, with older pages and warnings for incomplete results.
 
 ## Offline copies
 
