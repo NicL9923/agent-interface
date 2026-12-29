@@ -21,6 +21,7 @@ declare module "fastify" {
   interface FastifyRequest {
     privacyVersion?: number;
     assistantId?: string;
+    pendingDeletionGeneration?: string;
   }
 }
 
@@ -529,20 +530,18 @@ export function installBotAccess(
           ? fileBotId(runtime, (req.params as { id: string }).id)
           : undefined;
     req.assistantId = botId;
-    const mayRetryDeletion =
-      req.method === "DELETE" &&
-      url === "/api/bots/:id" &&
-      Boolean(
-        param &&
-        req.user &&
-        store.managedBots.hasPendingDeletion(botId!) &&
-        options?.canRetryPendingDeletion?.(req),
-      );
+    if (req.method === "DELETE" && url === "/api/bots/:id" && botId && req.user) {
+      const generation = store.managedBots.pendingDeletionGeneration(botId);
+      if (generation !== undefined) {
+        if (!options?.canRetryPendingDeletion?.(req)) return refuse(reply);
+        req.pendingDeletionGeneration = generation;
+      }
+    }
     if (
       queryIds.length > 1 ||
       queryIds.some((id) => hidden(req, id)) ||
       hidden(req, botId) ||
-      (param && !mayRetryDeletion && !(await roster.exists(botId!)))
+      (param && req.pendingDeletionGeneration === undefined && !(await roster.exists(botId!)))
     )
       return refuse(reply);
   });

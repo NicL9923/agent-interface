@@ -196,7 +196,7 @@ function GroupRoomViewInner({
     const activePending = pendingRef.current;
     const input: PendingMessage = activePending || {
       requestId: crypto.randomUUID(),
-      // WEB-12: filterThreadId is strictly a view filter; only an explicit reply targets a thread.
+      // Only an explicit reply targets a thread. The view filter can stay active for a new topic.
       threadId: threadIdRef.current || crypto.randomUUID(),
       text: draftText.trim(),
       ...(draftRev ? { draftRev } : {}),

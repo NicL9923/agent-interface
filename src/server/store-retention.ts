@@ -250,8 +250,8 @@ export class RetentionRepository {
              )`,
         )
         .run(historyCutoff);
-      // Retain native_trial_receipts and routine_trials indefinitely as compact idempotency records
-      // so a stale browser retrying a manual run's requestId never re-executes external side effects.
+      // Keep routine creation and trial receipts across history pruning
+      // so a stale retry cannot create a second routine or repeat a manual run.
       this.db
         .prepare("DELETE FROM action_confirmations WHERE status<>'pending' AND decided_at<?")
         .run(historyCutoff);

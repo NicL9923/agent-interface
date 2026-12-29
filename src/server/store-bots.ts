@@ -200,12 +200,15 @@ export class ManagedBotRepository {
     return this.db.prepare("DELETE FROM managed_bots WHERE id=?").run(id).changes === 1;
   }
 
+  pendingDeletionGeneration(id: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT generation FROM bot_deletions WHERE id=? AND files_cleaned_at IS NULL")
+      .get(id) as { generation: string } | undefined;
+    return row?.generation;
+  }
+
   hasPendingDeletion(id: string): boolean {
-    return Boolean(
-      this.db
-        .prepare("SELECT 1 FROM bot_deletions WHERE id=? AND files_cleaned_at IS NULL")
-        .get(id),
-    );
+    return this.pendingDeletionGeneration(id) !== undefined;
   }
 
   listPendingDeletions(): { id: string; generation: string; startedAt: number }[] {
