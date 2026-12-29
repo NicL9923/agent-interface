@@ -22,6 +22,7 @@ declare module "fastify" {
     privacyVersion?: number;
     assistantId?: string;
     pendingDeletionGeneration?: string;
+    deletionTarget?: string;
   }
 }
 
@@ -499,7 +500,7 @@ const namedIds = (value: unknown): string[] => {
 export function installBotAccess(
   app: FastifyInstance,
   store: Store,
-  runtime: Pick<Runtime, "routines" | "listBots" | "fileBotId">,
+  runtime: Pick<Runtime, "routines" | "listBots" | "fileBotId" | "botLifetime">,
   roster = new Roster(runtime, store),
   options?: { canRetryPendingDeletion?: (req: FastifyRequest) => boolean },
 ) {
@@ -530,19 +531,19 @@ export function installBotAccess(
           ? fileBotId(runtime, (req.params as { id: string }).id)
           : undefined;
     req.assistantId = botId;
+    if (queryIds.length > 1 || queryIds.some((id) => hidden(req, id)) || hidden(req, botId))
+      return refuse(reply);
     if (req.method === "DELETE" && url === "/api/bots/:id" && botId && req.user) {
       const generation = store.managedBots.pendingDeletionGeneration(botId);
       if (generation !== undefined) {
         if (!options?.canRetryPendingDeletion?.(req)) return refuse(reply);
         req.pendingDeletionGeneration = generation;
+      } else if (runtime.botLifetime) {
+        req.deletionTarget = runtime.botLifetime(botId);
+        if (req.deletionTarget === undefined) return refuse(reply);
       }
     }
-    if (
-      queryIds.length > 1 ||
-      queryIds.some((id) => hidden(req, id)) ||
-      hidden(req, botId) ||
-      (param && req.pendingDeletionGeneration === undefined && !(await roster.exists(botId!)))
-    )
+    if (param && req.pendingDeletionGeneration === undefined && !(await roster.exists(botId!)))
       return refuse(reply);
   });
   // Body and routine checks need the parsed body or the scheduler, so they run just before the handler.

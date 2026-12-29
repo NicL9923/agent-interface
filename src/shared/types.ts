@@ -846,6 +846,8 @@ export interface Runtime {
   botDetail?: (botId: string) => Promise<Bot>;
   watchRoster?: (changed: () => void) => () => void;
   saveBot: (input: BotInput, id?: string) => Promise<Bot>;
+  /** Opaque for the lifetime of one assistant, even when a later one reuses its ID. */
+  botLifetime?: (id: string) => string | undefined;
   deleteBot: (id: string) => Promise<void>;
   /**
    * Interrupts the assistant's running turn. Refuses with a 409 when no run is open, or,

@@ -592,6 +592,7 @@ export function createHarnessRuntime({
     listBots: botManager.listBots,
     botDetail: botManager.botDetail,
     saveBot: botManager.saveBot,
+    botLifetime,
     deleteBot: botManager.deleteBot,
     async conversation(botId, options = {}) {
       const bot = requireBot(botId);

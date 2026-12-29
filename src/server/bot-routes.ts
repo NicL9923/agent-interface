@@ -383,8 +383,11 @@ export function installBotRoutes(
     // Deleting only closes the rooms that list this assistant, so it needs no routine check, but it waits
     // its turn: a creation reusing the ID then checks the rooms after this record is gone.
     await serialDelivery(store, async () => {
-      // A queued cleanup retry must never delete a replacement that reused the same name.
-      if (store.managedBots.pendingDeletionGeneration(id) !== req.pendingDeletionGeneration)
+      // A queued delete must never delete a replacement that reused the same name.
+      if (
+        store.managedBots.pendingDeletionGeneration(id) !== req.pendingDeletionGeneration ||
+        (!pending && runtime.botLifetime?.(id) !== req.deletionTarget)
+      )
         throw assistantNotFoundError();
       const hadManagedBot = Boolean(store.managedBots.getManagedBot(id));
       try {

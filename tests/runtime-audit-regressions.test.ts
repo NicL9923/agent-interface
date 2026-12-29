@@ -237,34 +237,36 @@ describe("SRV-03 atomic assistant deletion and ID reservation", () => {
       ).toBe(404);
 
       chmodSync(botDir, 0o700);
-      // An older cleanup request can still be waiting for capability resolution when the name is reused.
-      const pending = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
+      // Race both a cleanup retry and an ordinary delete against a replacement using the same ID.
       const capabilities = runtime.capabilities.bind(runtime);
-      vi.spyOn(runtime, "capabilities").mockImplementationOnce(async (botId) => {
-        pending.resolve();
-        await release.promise;
-        return capabilities(botId);
-      });
-      const stale = app
-        .inject({ method: "DELETE", url: `/api/bots/${id}`, headers: admin })
-        .then((r) => r.statusCode);
-      await pending.promise;
-      try {
-        const retried = await app.inject({
-          method: "DELETE",
-          url: `/api/bots/${id}`,
-          headers: admin,
+      for (const phase of ["cleanup", "active"]) {
+        const pending = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        vi.spyOn(runtime, "capabilities").mockImplementationOnce(async (botId) => {
+          pending.resolve();
+          await release.promise;
+          return capabilities(botId);
         });
-        expect(retried.statusCode).toBe(200);
-        expect(store.managedBots.hasPendingDeletion(id)).toBe(false);
-        expect(existsSync(botDir)).toBe(false);
-        expect(await createAlpha()).toMatchObject({ id });
-      } finally {
-        release.resolve();
+        const stale = app
+          .inject({ method: "DELETE", url: `/api/bots/${id}`, headers: admin })
+          .then((r) => r.statusCode);
+        await pending.promise;
+        try {
+          const retried = await app.inject({
+            method: "DELETE",
+            url: `/api/bots/${id}`,
+            headers: admin,
+          });
+          expect(retried.statusCode).toBe(200);
+          expect(store.managedBots.hasPendingDeletion(id)).toBe(false);
+          expect(existsSync(botDir)).toBe(false);
+          expect(await createAlpha()).toMatchObject({ id });
+        } finally {
+          release.resolve();
+        }
+        expect(await stale, phase).toBe(404);
+        expect(store.managedBots.getManagedBot(id)).toBeDefined();
       }
-      expect(await stale).toBe(404);
-      expect(store.managedBots.getManagedBot(id)).toBeDefined();
     } finally {
       if (existsSync(botDir)) chmodSync(botDir, 0o700);
       await app.close();

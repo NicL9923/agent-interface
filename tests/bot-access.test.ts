@@ -55,6 +55,10 @@ function runtimeDouble(calls: string[]) {
   const fixed: Record<string, unknown> = {
     status: async () => ({ connected: true }),
     capabilities: async () => new Proxy({}, { get: () => ({ supported: true }) }),
+    botLifetime: (id: string) => {
+      calls.push("botLifetime");
+      return id;
+    },
     botDetail: async (id: string) => ({
       id,
       name: names[id],
