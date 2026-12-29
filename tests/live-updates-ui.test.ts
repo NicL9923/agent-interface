@@ -101,7 +101,11 @@ beforeEach(() => {
           items: [],
           events: [],
         } as T;
-      if (path === "/saved") return [] as T;
+      if (
+        path === "/bots/shared/history/session-one/saved" ||
+        path === "/bots/shared/history/session-two/saved"
+      )
+        return [] as T;
       if (path === "/reminders") return { you: "one", members: [], reminders: [] } as T;
       unexpected.push(`GET ${path}`);
       throw new Error(`This test serves no GET ${path}`);

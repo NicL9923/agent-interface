@@ -377,6 +377,5 @@ it("reuses one creation requestId across uncertain retries and resets it after s
     } else {
       Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     }
-    vi.useRealTimers();
   }
 });
