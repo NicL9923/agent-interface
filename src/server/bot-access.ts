@@ -283,11 +283,6 @@ export async function redactAgents(store: Store, roster: Roster, userId: string)
     message,
     shows,
     mayNotRead,
-    /** Whether a saved message, by its sequence number, may match this person's search. */
-    readable: (botId: string, seq: number) => {
-      const saved = store.transcripts.listRange(botId, seq, seq + 1)[0];
-      return !!saved && shows(saved);
-    },
     /** Calls still running are listed beside the messages. */
     call,
     /** The questions and requests a turn is waiting on. */

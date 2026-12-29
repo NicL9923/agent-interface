@@ -77,6 +77,18 @@ export class SearchRepository {
     };
   }
 
+  /** A delivery can outlive the run and its owner-only marker. Require a readable source. */
+  readableRoutineDelivery(
+    botId: string,
+    id: string,
+    { ownedBotIds, userId, upTo }: RoutineSearchOptions,
+  ) {
+    return !!this.database.db
+      .prepare(`SELECT 1 FROM native_routine_runs r WHERE r.bot_id=? AND r.id=?
+        AND r.rowid<=? AND ${readable}`)
+      .get(botId, id, upTo, JSON.stringify(ownedBotIds), userId, userId);
+  }
+
   /** The preview fallback must enforce the same rule even if the index is unavailable. */
   readableRoutinePreview(id: string, { ownedBotIds, userId, upTo }: RoutineSearchOptions) {
     return !this.database.db

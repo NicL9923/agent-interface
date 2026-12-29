@@ -231,7 +231,7 @@ export function searchTranscriptRows(
     ).id;
   const bots = JSON.stringify(botIds);
   const asked = new Map<number, boolean>();
-  // Only a hand-off's rows, tool output and old hand-off envelopes can be private.
+  // Older routine deliveries may have only their message ID, without a saved origin.
   const shown = (match: Match & { guarded: number }) => {
     if (!readable || !match.guarded) return true;
     let answer = asked.get(match.row);
@@ -244,7 +244,8 @@ export function searchTranscriptRows(
         // CROSS JOIN keeps the index outermost, so it stops after the newest matches.
         // FTS5 silently ignores a rowid bound that is not an integer, as a JS number binds.
         `SELECT f.rowid AS row, m.bot_id AS bot, m.seq, m.role, m.created_at AS at,
-           (m.origin_json IS NOT NULL OR m.role='tool' OR m.text LIKE 'Message from %') AS guarded
+           (m.origin_json IS NOT NULL OR m.message_id GLOB 'routine-run-*'
+             OR m.role='tool' OR m.text LIKE 'Message from %') AS guarded
          FROM ${index} f CROSS JOIN transcript_messages m ON m.row_id=f.rowid
          WHERE ${index} MATCH ? AND f.rowid BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER) AND m.bot_id IN (SELECT value FROM json_each(?))
          ORDER BY f.rowid DESC LIMIT ${MATCH_WINDOW + 1}`,

@@ -707,6 +707,149 @@ it("continues a legacy cursor through older ranked windows without including lat
   expect(last.nextCursor).toBeUndefined();
 });
 
+it("checks delivered routine messages against the original owner even in older search windows", async () => {
+  const startedAt = Date.UTC(2026, 9, 2);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+  cleanups.push(() => {
+    clock.mockRestore();
+  });
+  const { app, runtime, store, headers, memberHeaders } = await setup();
+  const ranch = store.managedBots.getManagedBot("ranch")!;
+  store.managedBots.upsertManagedBot({ ...ranch, shared: false, ownerId: "one" });
+  const routine = await runtime.saveRoutine({
+    botId: "ranch",
+    name: "Report",
+    prompt: "Check",
+    schedule: "every 1h",
+    enabled: false,
+  });
+  store.presentations.savePresentation("ranch", { shared: false, ownerId: "one" });
+  const { run } = store.nativeRoutines.claimManual(routine.id, startedAt);
+  store.nativeRoutines.markOwnerOnly(run.id);
+  const text = "haystack confidential";
+  store.nativeRoutines.recordCompletion(run.id, Date.now(), text, true);
+  const legacy = store.nativeRoutines.claimManual(routine.id, Date.now()).run;
+  store.nativeRoutines.markOwnerOnly(legacy.id);
+  store.nativeRoutines.recordCompletion(legacy.id, Date.now(), text, true);
+  const publicRun = store.nativeRoutines.claimManual(routine.id, startedAt).run;
+  store.nativeRoutines.recordCompletion(publicRun.id, startedAt, "public", true);
+  const delivery = {
+    id: `routine-run-${run.id}`,
+    role: "assistant" as const,
+    text,
+    origin: {
+      kind: "scheduled" as const,
+      visibility: "conversation" as const,
+      routineId: routine.id,
+      runId: run.id,
+    },
+  };
+  store.transcripts.appendMessages(
+    "ranch",
+    [
+      { id: "old", role: "user", text: "haystack" },
+      delivery,
+      { ...delivery, id: "origin-only" },
+      { ...delivery, id: "routine-run-" + legacy.id, origin: undefined },
+      { id: "routine-run-" + publicRun.id, role: "assistant", text: "public" },
+    ],
+    "native",
+  );
+  const page = async (auth: typeof headers, query: string) => {
+    const response = await app.inject({ url: "/api/search?q=" + query, headers: auth });
+    expect(response.statusCode).toBe(200);
+    return response.json();
+  };
+  expect((await page(headers, "confidential")).hits).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ resultId: run.id }),
+      expect.objectContaining({ messageId: delivery.id }),
+      expect.objectContaining({ messageId: "origin-only" }),
+      expect.objectContaining({ messageId: "routine-run-" + legacy.id }),
+    ]),
+  );
+  store.transcripts.appendMessages(
+    "ranch",
+    Array.from({ length: 1000 }, (_, i) => ({
+      id: "newer-" + i,
+      role: "user" as const,
+      text: "haystack",
+    })),
+    "native",
+  );
+  clock.mockReturnValue(startedAt + 1);
+  store.managedBots.upsertManagedBot(ranch);
+  store.presentations.savePresentation("ranch", { shared: true });
+  expect((await page(memberHeaders, "public")).hits).toContainEqual(
+    expect.objectContaining({ messageId: "routine-run-" + publicRun.id }),
+  );
+  let cursor = "";
+  for (let i = 0; i < 50; i++) {
+    const result = await page(memberHeaders, "haystack" + cursor);
+    expect(result.hits).toHaveLength(20);
+    expect(result.nextCursor).toBeTruthy();
+    cursor = "&cursor=" + result.nextCursor;
+  }
+  const last = await page(memberHeaders, "haystack" + cursor);
+  expect(last.hits).toMatchObject([{ messageId: "old" }]);
+  expect(last.nextCursor).toBeUndefined();
+
+  // Exercise the multi-assistant path with a new private owner, then remove the source runs.
+  store.managedBots.upsertManagedBot({ ...ranch, id: "barn", name: "Barn" });
+  store.managedBots.upsertManagedBot({ ...ranch, shared: false, ownerId: "two" });
+  store.presentations.savePresentation("ranch", { shared: false, ownerId: "two" });
+  expect((await page(memberHeaders, "confidential")).hits).toEqual([]);
+  store.nativeRoutines.delete(routine.id);
+  expect((await page(memberHeaders, "confidential")).hits).toEqual([]);
+});
+
+it.each([1, 43])(
+  "continues routine search past %i secret-only matches to the last readable hit",
+  async (hidden) => {
+    const { app, runtime, store, headers } = await setup();
+    const routine = await runtime.saveRoutine({
+      botId: "ranch",
+      name: "Report",
+      prompt: "Check",
+      schedule: "every 1h",
+      enabled: false,
+    });
+    const secret = "vault-canary-value";
+    store.secrets.setSecret({ kind: "bot", id: "ranch" }, "API_KEY", secret, "one");
+    const ids = [];
+    for (let i = 0; i < 21 + hidden; i++) {
+      const { run } = store.nativeRoutines.claimManual(routine.id, 2 * i);
+      store.nativeRoutines.recordCompletion(
+        run.id,
+        2 * i + 1,
+        i < 21 ? "canary seen" : secret,
+        false,
+      );
+      if (i < 21) ids.unshift(run.id);
+    }
+    const page = async (after = "") => {
+      const response = await app.inject({ url: "/api/search?q=canary" + after, headers });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain(secret);
+      return response.json();
+    };
+    const first = await page();
+    expect(first.hits.map((hit: { resultId: string }) => hit.resultId)).toEqual(ids.slice(0, 20));
+    expect(first.nextCursor).toBeTruthy();
+    const last = await page("&cursor=" + first.nextCursor);
+    expect(last.hits).toMatchObject([{ resultId: ids[20] }]);
+    expect(last.nextCursor).toBeUndefined();
+
+    runtime.searchRoutineRuns = async () => {
+      throw new Error("Search offline");
+    };
+    const fallback = await page();
+    expect(fallback.hits.map((hit: { resultId: string }) => hit.resultId)).toEqual(
+      ids.slice(0, 20),
+    );
+  },
+);
+
 it("searches retained routine output beyond the preview, pages tied runs, and redacts secrets", async () => {
   const { app, runtime, store, headers, memberHeaders } = await setup();
   const routine = await runtime.saveRoutine({
