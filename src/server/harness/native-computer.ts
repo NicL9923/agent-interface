@@ -880,11 +880,18 @@ export function createNativeComputerService(
     return bridge;
   }
 
-  function assertBotControlAllowed() {
+  function assertBotControlAllowed(admittedGeneration = controlGeneration) {
     if (control.kind === "human")
       throw new Conflict(
         `${control.actorName} currently has control of the household computer. Wait until they hand control back.`,
       );
+    // Even after handback, queued actions refer to a screen that may have changed.
+    if (admittedGeneration !== controlGeneration) {
+      throw new ComputerLeaseError(
+        "control_changed",
+        "Computer control changed. Take a fresh screenshot or page snapshot before acting.",
+      );
+    }
   }
 
   /**
@@ -935,23 +942,11 @@ export function createNativeComputerService(
     const run = previous.then(async () => {
       if (signal?.aborted) throw new Error("Aborted");
       if (closed) throw new Conflict("The shared desktop service is closed.");
-      if (admittedGeneration !== controlGeneration) {
-        throw new ComputerLeaseError(
-          "control_changed",
-          "Computer control changed. Take a fresh screenshot or page snapshot before acting.",
-        );
-      }
-      assertBotControlAllowed();
+      assertBotControlAllowed(admittedGeneration);
       await ensureRunning();
       if (signal?.aborted) throw new Error("Aborted");
       if (closed) throw new Conflict("The shared desktop service is closed.");
-      if (admittedGeneration !== controlGeneration) {
-        throw new ComputerLeaseError(
-          "control_changed",
-          "Computer control changed. Take a fresh screenshot or page snapshot before acting.",
-        );
-      }
-      assertBotControlAllowed();
+      assertBotControlAllowed(admittedGeneration);
       const leaseId = `lease_${randomBytes(8).toString("hex")}`;
       control = { kind: "bot", leaseId, ...(botId ? { botId } : {}) };
       try {

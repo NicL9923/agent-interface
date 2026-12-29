@@ -56,10 +56,11 @@ describe("custom MCP servers for unattended sessions", () => {
   const reads = { name: "read", annotations: { readOnlyHint: true } };
   type Page = { tools?: unknown; nextCursor?: string };
 
-  async function attached(
+  async function probe(
     pages: Page[],
     { status = 200, sse = false }: { status?: number; sse?: boolean } = {},
   ) {
+    let listedTools = false;
     const fetch = createSafeOutboundFetch(async (_url, init) => {
       const { id, method, params } = JSON.parse(init!.body as string) as {
         id?: number;
@@ -67,7 +68,11 @@ describe("custom MCP servers for unattended sessions", () => {
         params?: { cursor?: string };
       };
       if (id === undefined) return new Response(null, { status: 202 });
-      const result = method === "tools/list" ? pages[Number(params?.cursor ?? 0)] : {};
+      if (method === "tools/list") listedTools = true;
+      const result =
+        method === "tools/list"
+          ? pages[Number(params?.cursor ?? 0)]
+          : { protocolVersion: "2025-06-18" };
       const body = JSON.stringify({ jsonrpc: "2.0", id, result });
       return new Response(sse ? `event: message\ndata: ${body}\n\n` : body, {
         status,
@@ -75,12 +80,21 @@ describe("custom MCP servers for unattended sessions", () => {
       });
     });
     const spec = { name: "notes", transport: "http" as const, url: "http://127.0.0.1:9/mcp" };
-    return (await readOnlyMcpServers([spec], fetch)).length === 1;
+    return {
+      attached: (await readOnlyMcpServers([spec], fetch)).length === 1,
+      listedTools,
+    };
   }
 
   it("attaches a server whose every tool only reads, across pages and event streams", async () => {
-    expect(await attached([{ tools: [reads], nextCursor: "1" }, { tools: [reads] }])).toBe(true);
-    expect(await attached([{ tools: [reads] }], { sse: true })).toBe(true);
+    expect(await probe([{ tools: [reads], nextCursor: "1" }, { tools: [reads] }])).toEqual({
+      attached: true,
+      listedTools: true,
+    });
+    expect(await probe([{ tools: [reads] }], { sse: true })).toEqual({
+      attached: true,
+      listedTools: true,
+    });
   });
 
   it.each<[string, Page[]]>([
@@ -91,10 +105,13 @@ describe("custom MCP servers for unattended sessions", () => {
     ["no list", [{}]],
     ["pages that never end", [{ tools: [reads], nextCursor: "0" }]],
   ])("leaves out a server with %s", async (_, pages) => {
-    expect(await attached(pages)).toBe(false);
+    expect(await probe(pages)).toEqual({ attached: false, listedTools: true });
   });
 
   it("leaves out a server that does not answer", async () => {
-    expect(await attached([{ tools: [reads] }], { status: 500 })).toBe(false);
+    expect(await probe([{ tools: [reads] }], { status: 500 })).toEqual({
+      attached: false,
+      listedTools: false,
+    });
   });
 });

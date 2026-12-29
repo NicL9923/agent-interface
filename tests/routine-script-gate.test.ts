@@ -100,7 +100,10 @@ describe("saving a routine that runs a script", () => {
     rows[0] = { ...rows[0]!, enabled: true };
     const paused = { ...scripted, enabled: false, roomIds: undefined };
     expect((await save(person("two", false), paused, "script1")).statusCode).toBe(200);
-    expect(saveRoutine.mock.calls[0][2]).toBeUndefined();
+    expect(saveRoutine.mock.calls[0][2]).toStrictEqual({
+      recipientIds: [],
+      onAtomicCommit: expect.any(Function),
+    });
     const renamed = { ...paused, name: "Evening" };
     expect((await save(person("two", true), renamed, "script1")).statusCode).toBe(403);
   });
@@ -120,12 +123,20 @@ describe("saving a routine that runs a script", () => {
 
   it("is allowed to a confirmed administrator, who is recorded", async () => {
     expect((await save(admin(), scripted)).statusCode).toBe(200);
-    expect(saveRoutine.mock.calls[0][2]).toEqual({ scriptAuthorId: "local-one" });
+    expect(saveRoutine.mock.calls[0][2]).toStrictEqual({
+      scriptAuthorId: "local-one",
+      recipientIds: [],
+      onAtomicCommit: expect.any(Function),
+    });
     saveRoutine.mockClear();
     expect((await save(admin(), { ...scripted, script: "other.sh" }, "script1")).statusCode).toBe(
       200,
     );
-    expect(saveRoutine.mock.calls[0][2]).toEqual({ scriptAuthorId: "local-one" });
+    expect(saveRoutine.mock.calls[0][2]).toStrictEqual({
+      scriptAuthorId: "local-one",
+      recipientIds: [],
+      onAtomicCommit: expect.any(Function),
+    });
   });
 
   it("is refused to everyone when the household has no terminal administrator", async () => {
@@ -142,10 +153,10 @@ describe("saving a routine that runs a script", () => {
     expect(
       (await save(person("two", false), { ...plain, script: null }, "script1")).statusCode,
     ).toBe(200);
-    expect(saveRoutine.mock.calls.map((call) => call[2])).toEqual([
-      undefined,
-      undefined,
-      undefined,
+    expect(saveRoutine.mock.calls.map((call) => call[2])).toStrictEqual([
+      { recipientIds: [], onAtomicCommit: expect.any(Function) },
+      { recipientIds: [], onAtomicCommit: expect.any(Function) },
+      { recipientIds: [], onAtomicCommit: expect.any(Function) },
     ]);
     const deleted = await created.app.inject({
       method: "DELETE",
