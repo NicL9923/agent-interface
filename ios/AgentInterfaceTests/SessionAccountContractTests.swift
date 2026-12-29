@@ -250,7 +250,7 @@ import Foundation
         value.leftBotId = "family"; value.deletedBotId = "family"
         value.notice = "Member one's notice"; value.earlierFilesFailure = "Member one's failure"
         value.openedFile = PreviewFile(url: FileManager.default.temporaryDirectory.appendingPathComponent("one.txt"))
-        value.searchRequest = UUID(); value.savedRequest = UUID(); value.openGroupRoomId = "room-one"
+        value.searchRequest = UUID(); value.savedRequest = UUID(); value.savedItemRequest = "saved-one"; value.openGroupRoomId = "room-one"
         value.automationsRequest = UUID(); value.outputsRequest = UUID(); value.listsRequest = UUID()
         value.todayRequest = UUID(); value.homeRequest = UUID()
         value.modelAccountsRequested = true
@@ -357,7 +357,7 @@ import Foundation
         presenceReports presenceScope queuedChoices queuedPreferences readFailedFor readFailures readHere readRetry
         readRetryPause receipt receipts recentChats removeDeliveredChats renewalAttemptedAt replyAnnouncement replyFiles
         replyWatch requestedWindow restoredRosterAt restoring resyncPause retryAttempt retryCheckDelays retryCheckKey
-        retryChecks revokeWait rosterFromCache rosterTask routineResult savedRequest scheduledDraftSave scope searchFocusPending searchRequest
+        retryChecks revokeWait rosterFromCache rosterTask routineResult savedRequest savedItemRequest scheduledDraftSave scope searchFocusPending searchRequest
         selectedBotId selectionGeneration selections senderAvatars sending sendingRequests sessionExpired signingIn
         spotlight staleRosterSince stayHome streamHeardAt streamPingInterval submissionChecks suspended todayRequest transcript turns
         draftRetryTasks preferencesEditEpoch preferencesSync submissions unconfirmedDepartures uploads viewingBotId widgetSnapshotURL windowGeneration uploads.items

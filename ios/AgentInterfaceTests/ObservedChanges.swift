@@ -11,7 +11,7 @@ extension AppStore {
       "host": \.host, "api": \.api, "bootstrap": \.bootstrap, "colorScheme": \.colorScheme, "scope": \.scope, "additions": \.additions,
       "haptic": \.haptic, "keyboardCommand": \.keyboardCommand, "searchFocusPending": \.searchFocusPending,
       "conversation": \.conversation, "transcript": \.transcript, "turns": \.turns, "replyFiles": \.replyFiles, "draftRevisions": \.draftRevisions, "echoes": \.echoes, "ownRows": \.ownRows,
-      "selectedBotId": \.selectedBotId, "routineResult": \.routineResult, "todayRequest": \.todayRequest, "searchRequest": \.searchRequest, "savedRequest": \.savedRequest, "automationsRequest": \.automationsRequest, "outputsRequest": \.outputsRequest, "listsRequest": \.listsRequest, "modelAccountsRequested": \.modelAccountsRequested, "openGroupRoomId": \.openGroupRoomId, "listenRequest": \.listenRequest, "focus": \.focus,
+      "selectedBotId": \.selectedBotId, "routineResult": \.routineResult, "todayRequest": \.todayRequest, "searchRequest": \.searchRequest, "savedRequest": \.savedRequest, "savedItemRequest": \.savedItemRequest, "automationsRequest": \.automationsRequest, "outputsRequest": \.outputsRequest, "listsRequest": \.listsRequest, "modelAccountsRequested": \.modelAccountsRequested, "openGroupRoomId": \.openGroupRoomId, "listenRequest": \.listenRequest, "focus": \.focus,
       "draft": \.draft, "draftReady": \.draftReady, "submissions": \.submissions, "brainDumpDrafts": \.brainDumpDrafts,
       "error": \.error, "notice": \.notice, "leftBotId": \.leftBotId, "signingIn": \.signingIn, "loading": \.loading,
       "appUnavailable": \.appUnavailable, "interruptionReviewed": \.interruptionReviewed,
