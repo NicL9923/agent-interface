@@ -439,7 +439,10 @@ import os
     store.api = server.api(token: "tok")
     store.bootstrap = try sampleBootstrap()
     let model = SecondaryChatModel(botId: "kitchen")
-    model.sleep = { _ in }
+    var reachedRefreshPause = false
+    model.sleep = { delay in
+      if delay == SecondaryChatModel.noticeSpacing { reachedRefreshPause = true }
+    }
 
     // Hold the older response containing a question, let a newer empty load finish first.
     let releaseOld = server.hold(path: "/api/bots/kitchen/conversation")
@@ -456,8 +459,9 @@ import os
       requestId: "settle-1", botId: "kitchen", text: "hi", attachments: [], reviewedInterruption: false)
     let readsBefore = getCount.withLock { $0 }
     model.requestRefresh(using: store)
-    try await until { model.pending == nil && getCount.withLock { $0 } >= readsBefore + 1 }
-    try await Task.sleep(for: .milliseconds(30))
+    // The refresh pauses only after reconciliation and the conversation read have both returned.
+    try await until { reachedRefreshPause }
+    XCTAssertNil(model.pending)
     XCTAssertEqual(getCount.withLock { $0 }, readsBefore + 1, "Resolving a pending send during refresh must read conversation once")
   }
 

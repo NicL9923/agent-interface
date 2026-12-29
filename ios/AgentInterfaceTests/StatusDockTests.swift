@@ -126,7 +126,9 @@ import XCTest
     XCTAssertTrue(controller.isSaved("m-new"), "Delayed GET must not undo a completed Save")
 
     // Now the server holds both m-other and m-new; hold GET #2 across Unsave of m-other.
-    getResponse.withLock { $0 = #"[{"id":"s-other","messageId":"m-other"},{"id":"s-new","messageId":"m-new"}]"# }
+    getResponse.withLock {
+      $0 = #"[{"id":"s-other","messageId":"m-other"},{"id":"s-new","messageId":"m-new"},{"id":"s-third","messageId":"m-third"}]"#
+    }
     let releaseSecondGet = server.hold(path: scopedPath)
     controller.load()
     try await until { server.requests.filter { $0.httpMethod == "GET" && $0.url?.path == scopedPath }.count == 2 }
@@ -134,7 +136,8 @@ import XCTest
     controller.toggle(removeMsg, store: store, connected: true)
     try await until { !controller.isSaved("m-other") }
     releaseSecondGet()
-    try await Task.sleep(for: .milliseconds(50))
+    // Only the delayed response includes this third reply, so it must have been applied.
+    try await until { controller.isSaved("m-third") }
     XCTAssertFalse(controller.isSaved("m-other"), "Delayed GET must not resurrect an unsaved reply")
     XCTAssertTrue(controller.isSaved("m-new"), "Unrelated saved reply stays saved")
 
