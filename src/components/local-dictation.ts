@@ -10,21 +10,45 @@ type Recognition = {
   stop: () => void;
   abort: () => void;
 };
+type PackOptions = { langs: string[]; processLocally: true; quality: "dictation" };
 type RecognitionConstructor = {
   new (): Recognition;
-  available?: (options: {
-    langs: string[];
-    processLocally: true;
-    quality: "dictation";
-  }) => Promise<string>;
+  available?: (options: PackOptions) => Promise<string>;
+  install?: (options: PackOptions) => Promise<boolean>;
 };
 
-export async function prepareLocalDictation() {
+const pack = (): PackOptions => ({
+  langs: [navigator.language],
+  processLocally: true,
+  quality: "dictation",
+});
+
+function localSpeech() {
   const browser = window as Window & {
     SpeechRecognition?: RecognitionConstructor;
     webkitSpeechRecognition?: RecognitionConstructor;
   };
-  const Speech = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+}
+
+export function canInstallDictation() {
+  const Speech = localSpeech();
+  return !!(navigator.language && Speech?.available && Speech.install);
+}
+
+// Browsers may mask even installed packs until this site asks from a user gesture.
+export async function installDictation() {
+  try {
+    const Speech = localSpeech();
+    if (!Speech?.install || !(await Speech.install(pack()))) return false;
+    return !!(await prepareLocalDictation());
+  } catch {
+    return false;
+  }
+}
+
+export async function prepareLocalDictation() {
+  const Speech = localSpeech();
   const language = navigator.language;
   if (!Speech?.available || !language) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -35,7 +59,7 @@ export async function prepareLocalDictation() {
     recognition.processLocally = true;
     if (!recognition.processLocally) return;
     const status = await Promise.race([
-      Speech.available({ langs: [language], processLocally: true, quality: "dictation" }),
+      Speech.available(pack()),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, 2000);
       }),

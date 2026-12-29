@@ -129,7 +129,9 @@ the app cannot connect. Sign out to clear them.
 Web requires HTTPS or localhost, microphone permission and `MediaRecorder`. Record up to
 2 minutes or 8 MiB. **Stop and review** returns to the original draft across web navigation.
 Leaving iOS chat stops recording and keeps the audio. Sending waits for transcription or
-discard. Retry failed recordings.
+discard. On supported browsers, choose **Settings > Set up offline dictation** while
+connected. Offline recordings use on-device transcription where available. Only an explicit
+retry sends a failed recording to the server.
 
 The speaker button on a completed reply plays server-generated speech through a short-lived,
 single-use URL bound to the signed-in account. Pause or resume the current reply, drag to

@@ -5,6 +5,44 @@ import { Icon } from "./Icon.js";
 import type { VoiceState } from "../shared/voice.js";
 import { takesLostFocus } from "../app/keep-focus";
 import { createDictation, useDictationSession, useVoiceSlot, type Dictation } from "./dictation";
+import { canInstallDictation, installDictation } from "./local-dictation";
+
+export function OfflineDictationSetup() {
+  const [state, setState] = useState<"idle" | "busy" | "ready" | "failed">("idle");
+  if (!canInstallDictation()) return null;
+  return (
+    <>
+      <h3 className="settings-heading">Offline dictation</h3>
+      <div className="settings-group">
+        <div className="settings-row">
+          <span className="row-text" role="status">
+            <strong>{navigator.language}</strong>
+            <small>
+              {state === "ready"
+                ? "Offline dictation is ready on this browser."
+                : state === "failed"
+                  ? "Couldn’t set up this language. Try again when connected."
+                  : "Your browser may download a language pack to transcribe speech on this device."}
+            </small>
+          </span>
+          {state !== "ready" && (
+            <button
+              type="button"
+              disabled={state === "busy"}
+              className="min-h-11 text-brand"
+              onClick={() => {
+                setState("busy");
+                void installDictation().then((ok) => setState(ok ? "ready" : "failed"));
+              }}
+            >
+              {state === "busy" ? "Setting up…" : "Set up offline dictation"}
+            </button>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
 
 export interface VoiceControlsProps {
   avatar?: AvatarConfig;

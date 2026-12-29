@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDictation, type Dictation } from "../src/components/dictation";
-import { VoiceControls } from "../src/components/VoiceControls";
+import { OfflineDictationSetup, VoiceControls } from "../src/components/VoiceControls";
 import { mountRoot, type Mount } from "./ui-harness";
 
 // The app's dictation outlives one chat's voice controls, which are keyed by chat and remount on a
@@ -113,6 +113,57 @@ describe("the dictation store behind the voice controls", () => {
       stop.mockReset();
       abort.mockReset();
       vi.stubGlobal("SpeechRecognition", LocalSpeech);
+    });
+
+    it("unlocks a masked language pack only on request, then dictates without uploading", async () => {
+      available.mockResolvedValue("downloadable");
+      const microphone = vi.spyOn(navigator.mediaDevices, "getUserMedia");
+      const install = vi.fn(async () => {
+        available.mockResolvedValue("available");
+        return true;
+      });
+      vi.stubGlobal(
+        "SpeechRecognition",
+        class extends LocalSpeech {
+          static install = install;
+        },
+      );
+      await mount.render(createElement(OfflineDictationSetup));
+      expect(install).not.toHaveBeenCalled();
+      await press("Set up offline dictation");
+      expect(install).toHaveBeenCalledWith({
+        langs: [navigator.language],
+        processLocally: true,
+        quality: "dictation",
+      });
+      expect(mount.container.textContent).toContain("ready");
+      expect(microphone).not.toHaveBeenCalled();
+      await controls("ranch", "Ranch hand");
+      await press("Record voice");
+      await press("Stop recording");
+      await act(async () => {
+        LocalSpeech.latest.onresult({ results: [final("Howdy")] });
+        LocalSpeech.latest.onend();
+      });
+      expect(delivered).toEqual([["ranch", "Howdy"]]);
+      expect(transcribe).not.toHaveBeenCalled();
+    });
+    it("keeps setup retryable if the browser declines or masks the pack", async () => {
+      available.mockResolvedValue("downloadable");
+      const install = vi.fn().mockRejectedValueOnce(new Error("Denied")).mockResolvedValue(true);
+      vi.stubGlobal(
+        "SpeechRecognition",
+        class extends LocalSpeech {
+          static install = install;
+        },
+      );
+      await mount.render(createElement(OfflineDictationSetup));
+      await press("Set up offline dictation");
+      expect(mount.container.textContent).toContain("Try again");
+      await press("Set up offline dictation");
+      expect(mount.container.textContent).toContain("Try again");
+      expect(install).toHaveBeenCalledTimes(2);
+      expect(start).not.toHaveBeenCalled();
     });
 
     it("uses only the installed local language and delivers cumulative finals once to the original draft", async () => {
